@@ -1277,6 +1277,10 @@
     ],
     [
       "easyicu.research_agent.agents.progressive_planner",
+      "easyicu.research_agent.agents.progressive_variant_fill"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_planner",
       "easyicu.research_agent.authority.declared_levels"
     ],
     [
@@ -1509,6 +1513,18 @@
     ],
     [
       "easyicu.research_agent.agents.progressive_prompt_contracts",
+      "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_variant_fill",
+      "easyicu.research_agent.planning.progressive_contract"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_variant_fill",
+      "easyicu.research_agent.planning.robustness_variant_menu"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_variant_fill",
       "easyicu.research_agent.schema"
     ],
     [
@@ -12957,6 +12973,10 @@
     ],
     [
       "easyicu.research_agent.planning.family_spec.request",
+      "easyicu.research_agent.planning.population_spec"
+    ],
+    [
+      "easyicu.research_agent.planning.family_spec.request",
       "easyicu.research_agent.planning.progressive_compiler"
     ],
     [
@@ -14489,6 +14509,22 @@
     ],
     [
       "easyicu.research_agent.planning.robustness_plan_mutation",
+      "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_variant_menu",
+      "easyicu.research_agent.planning.family_spec.contract"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_variant_menu",
+      "easyicu.research_agent.planning.progressive_contract"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_variant_menu",
+      "easyicu.research_agent.research_context.stay_events"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_variant_menu",
       "easyicu.research_agent.schema"
     ],
     [
@@ -16900,6 +16936,14 @@
       "easyicu.research_agent.reporting.writer_only_migration"
     ],
     [
+      "easyicu.research_agent.reporting.robustness_consistency",
+      "easyicu.research_agent.execution.runners.effect_scale"
+    ],
+    [
+      "easyicu.research_agent.reporting.robustness_consistency",
+      "easyicu.research_agent.robustness.panel"
+    ],
+    [
       "easyicu.research_agent.reporting.scientific_maturity",
       "easyicu.research_agent.figures.contracts"
     ],
@@ -17258,6 +17302,10 @@
     [
       "easyicu.research_agent.reporting.writer_evidence",
       "easyicu.research_agent.reporting.readiness"
+    ],
+    [
+      "easyicu.research_agent.reporting.writer_evidence",
+      "easyicu.research_agent.reporting.robustness_consistency"
     ],
     [
       "easyicu.research_agent.reporting.writer_evidence",
@@ -18580,9 +18628,9 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4637,
+    "edge_count": 4649,
     "largest_scc_size": 0,
-    "module_count": 925,
+    "module_count": 928,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -18621,6 +18669,7 @@
     "easyicu.research_agent.agents.progressive_payload": "agents/progressive_payload.py",
     "easyicu.research_agent.agents.progressive_planner": "agents/progressive_planner.py",
     "easyicu.research_agent.agents.progressive_prompt_contracts": "agents/progressive_prompt_contracts.py",
+    "easyicu.research_agent.agents.progressive_variant_fill": "agents/progressive_variant_fill.py",
     "easyicu.research_agent.agents.replanner": "agents/replanner.py",
     "easyicu.research_agent.agents.replanner_context": "agents/replanner_context.py",
     "easyicu.research_agent.agents.reporting": "agents/reporting.py",
@@ -19255,6 +19304,7 @@
     "easyicu.research_agent.planning.requirement_typing.source": "planning/requirement_typing/source.py",
     "easyicu.research_agent.planning.robustness_contract": "planning/robustness_contract.py",
     "easyicu.research_agent.planning.robustness_plan_mutation": "planning/robustness_plan_mutation.py",
+    "easyicu.research_agent.planning.robustness_variant_menu": "planning/robustness_variant_menu.py",
     "easyicu.research_agent.planning.runtime_suffix": "planning/runtime_suffix.py",
     "easyicu.research_agent.planning.scientific_action_catalog": "planning/scientific_action_catalog.py",
     "easyicu.research_agent.planning.scientific_review": "planning/scientific_review.py",
@@ -19400,6 +19450,7 @@
     "easyicu.research_agent.reporting.review_disclaimer": "reporting/review_disclaimer.py",
     "easyicu.research_agent.reporting.reviewer": "reporting/reviewer.py",
     "easyicu.research_agent.reporting.revision_figures": "reporting/revision_figures.py",
+    "easyicu.research_agent.reporting.robustness_consistency": "reporting/robustness_consistency.py",
     "easyicu.research_agent.reporting.scientific_maturity": "reporting/scientific_maturity.py",
     "easyicu.research_agent.reporting.side_findings": "reporting/side_findings.py",
     "easyicu.research_agent.reporting.step_summaries": "reporting/step_summaries.py",

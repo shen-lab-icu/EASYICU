@@ -106,13 +106,14 @@ class ConsistencyReport:
         return text
 
 
-def _finite(*values: Optional[float]) -> bool:
-    return all(value is not None and math.isfinite(float(value)) for value in values)
-
-
 def _estimated(row: RobustnessPanelRow) -> bool:
-    return row_was_estimated(row) and row.converged and _finite(
-        row.point_estimate, row.ci_low, row.ci_high
+    return (
+        row_was_estimated(row)
+        and row.converged
+        and all(
+            value is not None and math.isfinite(float(value))
+            for value in (row.point_estimate, row.ci_low, row.ci_high)
+        )
     )
 
 
