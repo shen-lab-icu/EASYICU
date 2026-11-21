@@ -68,6 +68,213 @@ class ManuscriptSectionContractError(RuntimeError):
         )
 
 
+class ManuscriptSectionTruncatedError(ManuscriptSectionContractError):
+    """A Writer section was truncated by a token budget or ended mid-sentence."""
+
+    code = "MANUSCRIPT_SECTION_TRUNCATED"
+
+    def __init__(
+        self,
+        *,
+        section_name: str,
+        max_tokens: int,
+        finish_reason: str | None = "length",
+        partial_text: str = "",
+        repair_receipt: Mapping[str, Any] | None = None,
+    ):
+        self.section_name = section_name
+        self.section_key = manuscript_section_key(section_name)
+        self.max_tokens = int(max_tokens)
+        self.finish_reason = finish_reason
+        self.partial_text = str(partial_text or "")
+        self.missing_subsections: tuple[str, ...] = ()
+        self.repair_receipt = repair_receipt
+        reason = (
+            f"finish_reason={finish_reason!r}"
+            if finish_reason
+            else "incomplete ending without terminal punctuation"
+        )
+        RuntimeError.__init__(
+            self,
+            f"MANUSCRIPT_SECTION_TRUNCATED: Writer section {section_name!r} "
+            f"was truncated ({reason}, max_tokens={self.max_tokens}).",
+        )
+
+
+_MAX_SECTION_REPAIR_TOKENS = 16384
+_MAX_TITLE_REPAIR_TOKENS = 2048
+_REPAIR_FEEDBACK_SAFE_BYTE_LIMIT = 7_600
+
+
+def _repair_initial_max_tokens(spec: ManuscriptSectionSpec) -> int:
+    if spec.key == "title":
+        return min(1024, max(512, 2 * spec.max_tokens))
+    return min(8192, max(2048, 2 * spec.max_tokens))
+
+
+def _escalated_section_max_tokens(spec: ManuscriptSectionSpec, current_max_tokens: int) -> int:
+    cap = _MAX_TITLE_REPAIR_TOKENS if spec.key == "title" else _MAX_SECTION_REPAIR_TOKENS
+    floor = 512 if spec.key == "title" else 2048
+    return min(cap, max(floor, int(current_max_tokens) * 2))
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    suffix = " ...[truncated]"
+    keep = max(0, max_bytes - len(suffix.encode("utf-8")))
+    return encoded[:keep].decode("utf-8", errors="ignore").rstrip() + suffix
+
+
+def _bound_repair_feedback_text(
+    *,
+    prefix: str,
+    detail: str,
+    suffix: str,
+    max_bytes: int = _REPAIR_FEEDBACK_SAFE_BYTE_LIMIT,
+) -> str:
+    """Keep repair feedback within the Writer repair transport byte budget.
+
+    Preserves the repair contract rules, target headings/labels, and verbatim
+    token list by trimming only verbose offending-excerpt lines first.
+    """
+
+    full = prefix + detail + suffix
+    if len(full.encode("utf-8")) <= max_bytes:
+        return full
+    fixed_bytes = len((prefix + suffix).encode("utf-8"))
+    detail_budget = max(256, max_bytes - fixed_bytes)
+    lines = detail.splitlines()
+    if lines:
+        kept_lines: list[str] = []
+        used = 0
+        per_line_cap = max(160, detail_budget // max(1, len(lines)))
+        for line in lines:
+            bounded_line = _truncate_utf8(line, per_line_cap)
+            step = len((bounded_line + "\n").encode("utf-8"))
+            if used + step > detail_budget:
+                break
+            kept_lines.append(bounded_line)
+            used += step
+        bounded_detail = "\n".join(kept_lines) if kept_lines else _truncate_utf8(detail, detail_budget)
+    else:
+        bounded_detail = _truncate_utf8(detail, detail_budget)
+    combined = prefix + bounded_detail + suffix
+    if len(combined.encode("utf-8")) <= max_bytes:
+        return combined
+    return _truncate_utf8(combined, max_bytes)
+
+
+def _call_section_with_truncation_recovery(
+    spec: ManuscriptSectionSpec,
+    *,
+    call_section: Callable[..., str],
+    instruction: str,
+    max_tokens: int,
+    common: Mapping[str, Any],
+    repair_feedback: str = "",
+    receipts: list[Mapping[str, Any]] | None = None,
+) -> str:
+    """Invoke a Writer section call with bounded escalated-budget retry on truncation."""
+
+    def _invoke(cur_instruction: str, cur_tokens: int, cur_feedback: str) -> str:
+        kwargs: dict[str, Any] = {
+            "section_name": spec.section_name,
+            "instruction": cur_instruction,
+            "max_tokens": cur_tokens,
+            **common,
+        }
+        if cur_feedback:
+            kwargs["repair_feedback"] = cur_feedback
+        return call_section(**kwargs)
+
+    try:
+        return _invoke(instruction, max_tokens, repair_feedback)
+    except ManuscriptSectionTruncatedError as first_exc:
+        last_exc = first_exc
+        current_tokens = int(max_tokens)
+        repair = BoundedRepair()
+        if receipts is not None:
+            receipts.append(repair.receipt)
+        truncation_note = (
+            "\n\nTRUNCATION CONTRACT REPAIR:\n"
+            "MANUSCRIPT_SECTION_TRUNCATED: The previous response hit the output "
+            "token budget before finishing this section. Regenerate the complete "
+            "section concisely so every required heading, label, and subsection "
+            "ends in complete sentences with terminal punctuation."
+        )
+        while repair.available:
+            next_tokens = _escalated_section_max_tokens(spec, current_tokens)
+            feedback = RepairFeedback(
+                "MANUSCRIPT_SECTION_TRUNCATED",
+                spec.key,
+                {
+                    "finish_reason": last_exc.finish_reason or "length",
+                    "max_tokens": current_tokens,
+                    "next_max_tokens": next_tokens,
+                },
+            )
+            repair.begin(
+                (feedback,),
+                section_key=spec.key,
+                previous_max_tokens=current_tokens,
+                next_max_tokens=next_tokens,
+            )
+            retry_instruction = instruction if repair_feedback else instruction + truncation_note
+            retry_feedback = (
+                _bound_repair_feedback_text(
+                    prefix="",
+                    detail=repair_feedback,
+                    suffix=truncation_note,
+                )
+                if repair_feedback
+                else ""
+            )
+            try:
+                completed = _invoke(retry_instruction, next_tokens, retry_feedback)
+            except ManuscriptSectionTruncatedError as retry_exc:
+                last_exc = retry_exc
+                current_tokens = next_tokens
+                repair.finish(
+                    "rejected",
+                    findings=(
+                        RepairFeedback(
+                            "MANUSCRIPT_SECTION_TRUNCATED",
+                            spec.key,
+                            {
+                                "finish_reason": retry_exc.finish_reason or "length",
+                                "max_tokens": next_tokens,
+                            },
+                        ),
+                    ),
+                )
+            except BaseException as exc:
+                repair.finish(
+                    "rejected",
+                    findings=(
+                        RepairFeedback(
+                            "MANUSCRIPT_SECTION_REPAIR_INTERRUPTED",
+                            spec.key,
+                            {"error_type": type(exc).__name__},
+                        ),
+                    ),
+                )
+                raise
+            else:
+                repair.finish("resolved", findings=())
+                return completed
+        raise ManuscriptSectionTruncatedError(
+            section_name=spec.section_name,
+            max_tokens=current_tokens,
+            finish_reason=last_exc.finish_reason,
+            partial_text=last_exc.partial_text,
+            repair_receipt=repair.receipt,
+        ) from last_exc
+
+
 class ManuscriptReaderQualityContractError(RuntimeError):
     """Bounded section repairs did not close deterministic reader errors."""
 
@@ -849,12 +1056,13 @@ def repair_existing_manuscript_sections(
             )
             repaired = _ensure_section_heading(
                 spec,
-                call_section(
-                    section_name=spec.section_name,
+                _call_section_with_truncation_recovery(
+                    spec,
+                    call_section=call_section,
                     instruction=spec.instruction,
                     repair_feedback=repair_instruction,
-                    max_tokens=min(8192, 2 * spec.max_tokens),
-                    **common,
+                    max_tokens=_repair_initial_max_tokens(spec),
+                    common=common,
                 ),
             )
             missing_subsections = _missing_required_subsections(spec, repaired)
@@ -1096,11 +1304,27 @@ def repair_named_manuscript_sections(
         )
         current_section, preserved_values = _masked_section_values(sections.get(spec.key, ""))
         protected_tokens = Counter(manuscript_binding_tokens(current_section))
-        instruction = (
+        target_structure_block = ""
+        if spec.key == "abstract":
+            target_structure_block = (
+                "\nTARGET REQUIRED LABELS (every label must appear with non-empty "
+                "evidence-bound prose): **Background:**, **Methods:**, **Results:**, "
+                "**Conclusions:**."
+            )
+        elif spec.required_subsections:
+            target_structure_block = (
+                "\nTARGET REQUIRED SUBSECTIONS (every heading must appear with "
+                "substantive evidence-bound prose): "
+                + ", ".join(f"`### {name}`" for name in spec.required_subsections)
+                + "."
+            )
+        prefix = (
             "EVIDENCE-AUTHORITY CONTRACT REPAIR:\n"
             + "The adjacent deterministic claim policy rejected these sentences "
-            + f"owned by this section:\n{detail}\n"
-            + "Regenerate the complete section. For a numeric result or scientific "
+            + "owned by this section:\n"
+        )
+        suffix = (
+            "\nRegenerate the complete section. For a numeric result or scientific "
             + "conclusion represented by a supplied claim, emit only its exact "
             + "`{claim:<step>.<claim>}` token, alone on its own line as its own "
             + "paragraph; the host supplies its "
@@ -1116,19 +1340,29 @@ def repair_named_manuscript_sections(
             + "for its existing numbers. Keep each marker exactly once, in its "
             + "original subsection; the host restores the literal before validation. "
             + "Do not copy `{audit_value:...}` diagnostic markers into the section."
+            + target_structure_block
             + "\nTOKENS TO KEEP VERBATIM (retain at least these occurrence counts in this section):\n"
             + "\n".join(f"- {token}: {count} occurrence(s)" for token, count in protected_tokens.items())
             + "\nA correction changes only the rejected prose; keep the "
             + "existing evidence/claim tokens and other subsections verbatim."
         )
+        instruction = _bound_repair_feedback_text(
+            prefix=prefix,
+            detail=detail,
+            suffix=suffix,
+        )
+        repair_max_tokens = _repair_initial_max_tokens(spec)
+        if any("MANUSCRIPT_SECTION_TRUNCATED" in item for item in errors):
+            repair_max_tokens = _escalated_section_max_tokens(spec, repair_max_tokens)
         repaired = _ensure_section_heading(
             spec,
-            call_section(
-                section_name=spec.section_name,
+            _call_section_with_truncation_recovery(
+                spec,
+                call_section=call_section,
                 instruction=spec.instruction + "\n\nCURRENT SECTION (retain its bound facts):\n" + current_section,
                 repair_feedback=instruction,
-                max_tokens=min(8192, 2 * spec.max_tokens),
-                **common,
+                max_tokens=repair_max_tokens,
+                common=common,
             ),
         )
         # A section response may contain additional level-two headings.
@@ -1143,6 +1377,15 @@ def repair_named_manuscript_sections(
             raise ManuscriptSectionContractError(
                 section_name=spec.section_name,
                 missing_subsections=missing,
+            )
+        from .manuscript_quality import _section_has_truncated_ending
+
+        if spec.key != "title" and _section_has_truncated_ending(repaired):
+            raise ManuscriptSectionTruncatedError(
+                section_name=spec.section_name,
+                max_tokens=repair_max_tokens,
+                finish_reason=None,
+                partial_text=repaired,
             )
         sections[spec.key] = repaired
         repaired_keys.append(spec.key)
@@ -1213,10 +1456,17 @@ def _repair_section_structure(
             "Write the manuscript section without process notes."
         )
         try:
-            section = _ensure_section_heading(spec, call_section(
-                section_name=spec.section_name, instruction=instruction,
-                max_tokens=min(8192, 2 * spec.max_tokens), **common,
-            ))
+            section = _ensure_section_heading(
+                spec,
+                _call_section_with_truncation_recovery(
+                    spec,
+                    call_section=call_section,
+                    instruction=instruction,
+                    max_tokens=_repair_initial_max_tokens(spec),
+                    common=common,
+                    receipts=receipts,
+                ),
+            )
         except BaseException as exc:
             repair.finish("rejected", findings=(RepairFeedback(
                 "MANUSCRIPT_SECTION_REPAIR_INTERRUPTED", spec.key, {"error_type": type(exc).__name__},
@@ -1260,11 +1510,13 @@ def render_manuscript_sections(
     for spec in manuscript_section_specs(common.get("analysis_plan")):
         section = _ensure_section_heading(
             spec,
-            call_section(
-                section_name=spec.section_name,
+            _call_section_with_truncation_recovery(
+                spec,
+                call_section=call_section,
                 instruction=spec.instruction,
                 max_tokens=spec.max_tokens,
-                **common,
+                common=common,
+                receipts=repair_receipts,
             ),
         )
         sections[spec.key] = _repair_section_structure(
@@ -1326,12 +1578,18 @@ def render_manuscript_sections(
             )
             repaired = _ensure_section_heading(
                 spec,
-                call_section(
-                    section_name=spec.section_name,
+                _call_section_with_truncation_recovery(
+                    spec,
+                    call_section=call_section,
                     instruction=spec.instruction,
                     repair_feedback=repair_instruction,
-                    max_tokens=min(8192, 2 * spec.max_tokens),
-                    **common,
+                    max_tokens=(
+                        _escalated_section_max_tokens(spec, _repair_initial_max_tokens(spec))
+                        if "MANUSCRIPT_SECTION_TRUNCATED" in error_detail
+                        else _repair_initial_max_tokens(spec)
+                    ),
+                    common=common,
+                    receipts=repair_receipts,
                 ),
             )
             missing_subsections = _missing_required_subsections(spec, repaired)
@@ -1376,6 +1634,7 @@ __all__ = [
     "MANUSCRIPT_WRITER_CONTRACT_VERSION",
     "ManuscriptReaderQualityContractError",
     "ManuscriptSectionContractError",
+    "ManuscriptSectionTruncatedError",
     "ManuscriptSectionSpec",
     "manuscript_writer_contract_sha256",
     "quality_repair_section_keys",

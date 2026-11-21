@@ -1878,3 +1878,121 @@ def render_local_outcome_missingness(*, plan: Any, records: Sequence[Mapping[str
         text += (f"\n[^{label}]: value={claim.value}; step={claim.step_id}; "
                  f"field={claim.source_field}; evidence={claim.evidence_id}; sha256={local.sha256}\n")
     return text, local_claims
+
+
+def fill_baseline_cohort_subsection_from_facts(
+    manuscript: str,
+    facts: Sequence[DescriptiveReportFact],
+    *,
+    evidence: Any = None,
+    context: Any = None,
+) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Fill a callout-only or empty Results/Cohort characteristics subsection from verified cohort facts.
+
+    Uses only envelope-verified ``DescriptiveReportFact`` objects for
+    ``Cohort characteristics`` or a verified ``grouped_table_one`` /
+    ``cohort_summary`` statistic record with a matching registered ``cohort_n``
+    numeric claim. Preserves all existing callouts and binding tokens verbatim,
+    and fails closed (no-op) when no verified cohort fact exists.
+    """
+
+    from .manuscript_quality import _CLAIM_PLACEHOLDER_RE, _has_prose, _strip_audit_markup
+
+    results_match = re.search(
+        r"(?ms)(^##\s+Results\s*$)(?P<body>.*?)(?=^##\s+|\Z)",
+        str(manuscript or ""),
+    )
+    if results_match is None:
+        return manuscript, ()
+    results_body = results_match.group("body")
+    sub_match = re.search(
+        r"(?ms)(^###\s+Cohort characteristics\s*$)(?P<body>.*?)(?=^###\s+|\Z)",
+        results_body,
+    )
+    if sub_match is None:
+        return manuscript, ()
+
+    existing = sub_match.group("body")
+    substantive = _strip_audit_markup(existing)
+    substantive = re.sub(
+        r"\bSee\s+(?:Figure|Table)\s+[A-Z]?\d+[a-z]?\s*[.!]?",
+        "",
+        substantive,
+        flags=re.I,
+    )
+    if _has_prose(substantive) or _CLAIM_PLACEHOLDER_RE.search(existing):
+        return manuscript, ()
+
+    candidate_sentences: list[tuple[str, str]] = []
+    for fact in facts or ():
+        if getattr(fact, "subsection", None) == "Cohort characteristics" and getattr(fact, "evidence_id", ""):
+            scaffold = getattr(fact, "scaffold", "")
+            if scaffold and not _fact_present(existing, fact):
+                candidate_sentences.append((scaffold, str(fact.evidence_id)))
+
+    if not candidate_sentences and evidence is not None and callable(getattr(evidence, "records", None)):
+        claims = evidence.numeric_claims() if callable(getattr(evidence, "numeric_claims", None)) else ()
+        for record in evidence.records():
+            if getattr(record, "kind", None) != "statistic":
+                continue
+            eid = str(getattr(record, "evidence_id", "") or "")
+            if not eid:
+                continue
+            try:
+                payload = _verified_evidence_json(
+                    evidence, eid, exact_evidence_id=True, expected_kind="statistic",
+                )
+            except Exception:
+                continue
+            if (
+                not isinstance(payload, dict)
+                or payload.get("status") != "ok"
+                or payload.get("analysis_family") not in {"grouped_table_one", "cohort_summary"}
+            ):
+                continue
+            raw_n = payload.get("cohort_n")
+            if isinstance(raw_n, bool) or not isinstance(raw_n, int) or raw_n <= 0:
+                continue
+            has_claim = any(
+                getattr(claim, "evidence_id", None) == eid
+                and float(getattr(claim, "canonical", -1)) == float(raw_n)
+                for claim in claims
+            )
+            if not has_claim:
+                continue
+            cohort_label = (
+                "The analysis cohort"
+                if is_closed_cohort_product_key(str(payload.get("cohort_input_key") or ""))
+                else "The study cohort"
+            )
+            unit = _analysis_unit(context) if context is not None else "ICU stays"
+            candidate_sentences.append((f"{cohort_label} included {raw_n:,} {unit} {{evidence:{eid}}}.", eid))
+            break
+
+    if not candidate_sentences:
+        return manuscript, ()
+
+    inserted_lines = list(dict.fromkeys(sentence for sentence, _eid in candidate_sentences))
+    existing_trimmed = existing.strip()
+    new_sub_body = (
+        "\n" + "\n\n".join((*inserted_lines, existing_trimmed)) + "\n\n"
+        if existing_trimmed
+        else "\n" + "\n\n".join(inserted_lines) + "\n\n"
+    )
+    updated_results_body = (
+        results_body[: sub_match.start("body")]
+        + new_sub_body
+        + results_body[sub_match.end("body") :]
+    )
+    updated = (
+        manuscript[: results_match.start("body")]
+        + updated_results_body
+        + manuscript[results_match.end("body") :]
+    )
+    receipt = {
+        "code": "MANUSCRIPT_COHORT_CHARACTERISTICS_HOST_FILLED",
+        "section": "Results",
+        "subsection": "Cohort characteristics",
+        "evidence_ids": list(dict.fromkeys(eid for _s, eid in candidate_sentences)),
+    }
+    return updated, (receipt,)

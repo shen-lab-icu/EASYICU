@@ -7,6 +7,11 @@ import re
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
 from ..providers.protocol import LLMClient, LLMMessage
+from ..providers.clients import (
+    clear_provider_call_receipt,
+    current_provider_call_receipt,
+    safe_provider_finish_reason,
+)
 from ..providers.factory import authorized_complete
 from ..research_context.prompt_scope import (
     scoped_coder_context,
@@ -24,6 +29,7 @@ from ..schema import (
     ResearchContext,
 )
 from ..reporting.manuscript_sections import (
+    ManuscriptSectionTruncatedError,
     repair_named_manuscript_sections,
     repair_existing_manuscript_sections,
     render_manuscript_sections,
@@ -422,10 +428,25 @@ class WriterAgent:
                 messages, role="Writer repair",
                 limit_bytes=_WRITER_PROMPT_BYTE_LIMIT + _WRITER_REPAIR_FEEDBACK_BYTE_LIMIT,
             )
+        clear_provider_call_receipt()
         raw = authorized_complete(
             self.llm, messages, max_tokens=max_tokens, temperature=0.3
         ).strip()
-        return _strip_code_fence(raw)
+        cleaned = _strip_code_fence(raw)
+        receipt = current_provider_call_receipt()
+        finish_reason = (
+            receipt.finish_reason
+            if receipt is not None
+            else safe_provider_finish_reason(getattr(self.llm, "last_finish_reason", None))
+        )
+        if finish_reason == "length":
+            raise ManuscriptSectionTruncatedError(
+                section_name=section_name,
+                max_tokens=max_tokens,
+                finish_reason=finish_reason,
+                partial_text=cleaned,
+            )
+        return cleaned
 
     def run(
         self,
