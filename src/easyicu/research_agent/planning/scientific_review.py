@@ -174,6 +174,11 @@ from .sensitivity_authority import (
     NON_READMISSION_INDICATOR,
 )
 from .capability_registry import assess_scientific_capability
+from .progressive_contract import (
+    ProgressiveCohortPredicate,
+    ProgressivePredicateValue,
+    ProgressiveRobustnessIntent,
+)
 from .robustness_contract import complete_case_variables
 from ..contracts.model_retention import (
     RETENTION_BLOCKER_BELOW,
@@ -2408,6 +2413,205 @@ def _complete_case_repeats_primary_findings(plan: AnalysisPlan) -> list[PlanScie
                 "only when the primary keeps unmeasured covariate rows."
             ),
             remediation_route="runtime_capability",
+        )
+    ]
+
+
+_INTENT_SPEC_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
+
+
+def _primary_model_variables_for_variant_menu(
+    context: ResearchContext, plan: AnalysisPlan
+) -> list[str]:
+    names: list[str] = []
+    for step in plan.steps:
+        if step.planned_analysis_role != "primary":
+            continue
+        for requirement in step.model_requirements or ():
+            for value in (
+                requirement.exposure_source,
+                requirement.outcome,
+                *(requirement.covariates or ()),
+                *(term.name for term in (requirement.model_terms or ())),
+            ):
+                text = str(value or "").strip()
+                if text and text not in names:
+                    names.append(text)
+    if not names:
+        known = {item.name for item in context.variables}
+        for step in plan.steps:
+            if step.planned_analysis_role != "primary":
+                continue
+            for value in step.inputs or ():
+                text = str(value or "").strip()
+                if text and text in known and text not in names:
+                    names.append(text)
+    return names
+
+
+def _predicate_value_to_progressive(value: Any, op: str) -> ProgressivePredicateValue:
+    if op in {"missing", "not_missing"} or value is None:
+        return ProgressivePredicateValue(mode="none")
+    if isinstance(value, bool):
+        return ProgressivePredicateValue(mode="boolean", boolean_value=value)
+    if isinstance(value, (int, float)):
+        return ProgressivePredicateValue(mode="number", number_value=float(value))
+    if isinstance(value, str):
+        return ProgressivePredicateValue(mode="string", string_value=value)
+    if isinstance(value, (list, tuple)) and value:
+        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+            return ProgressivePredicateValue(
+                mode="number_list", number_list=[float(v) for v in value]
+            )
+        if all(isinstance(v, str) for v in value):
+            return ProgressivePredicateValue(
+                mode="string_list", string_list=list(value)
+            )
+    raise ValueError(f"unsupported predicate value for op={op!r}")
+
+
+def _concept_predicate_to_progressive(predicate: Any) -> ProgressiveCohortPredicate:
+    window = predicate.time_window
+    return ProgressiveCohortPredicate(
+        concept_id=str(predicate.concept_id),
+        anchor=str(window.anchor),
+        start_offset_hours=float(window.start_offset_hours),
+        end_offset_hours=float(window.end_offset_hours),
+        aggregation=predicate.aggregation,
+        op=predicate.op,
+        value=_predicate_value_to_progressive(predicate.value, predicate.op),
+    )
+
+
+def _robustness_spec_to_intent(
+    spec: Any,
+    *,
+    base_cohort: Optional[CohortDefinition],
+) -> Optional[ProgressiveRobustnessIntent]:
+    if isinstance(spec, ProgressiveRobustnessIntent):
+        return spec
+    raw_id = str(getattr(spec, "spec_id", "") or "").strip()
+    spec_id = raw_id if _INTENT_SPEC_ID_RE.match(raw_id) else "plan_variant"
+    raw_desc = str(getattr(spec, "description", "") or "").strip()
+    description = (
+        raw_desc if 8 <= len(raw_desc) <= 600 else "Locked robustness specification."
+    )
+    override = getattr(spec, "cohort_override", None)
+    if isinstance(override, CohortDefinition):
+        base_excl = (
+            tuple(base_cohort.exclusion)
+            if isinstance(base_cohort, CohortDefinition)
+            else ()
+        )
+        base_incl = (
+            tuple(base_cohort.inclusion)
+            if isinstance(base_cohort, CohortDefinition)
+            else ()
+        )
+        extra_predicates = [
+            predicate for predicate in override.exclusion if predicate not in base_excl
+        ] or [
+            predicate for predicate in override.inclusion if predicate not in base_incl
+        ]
+        if extra_predicates:
+            try:
+                converted = [
+                    _concept_predicate_to_progressive(predicate)
+                    for predicate in extra_predicates[:3]
+                ]
+                return ProgressiveRobustnessIntent(
+                    spec_id=spec_id,
+                    axis="cohort",
+                    description=description,
+                    missing_strategy="none",
+                    cohort_exclusion=converted,
+                )
+            except (ValueError, TypeError, AttributeError):
+                return None
+    cc_vars = (
+        complete_case_variables(spec) if hasattr(spec, "missing_override") else None
+    )
+    if cc_vars:
+        try:
+            return ProgressiveRobustnessIntent(
+                spec_id=spec_id,
+                axis="missing",
+                description=description,
+                missing_strategy="complete_case",
+                complete_case_variables=cc_vars,
+            )
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def _no_independent_robustness_variant_findings(
+    context: ResearchContext,
+    plan: AnalysisPlan,
+    *,
+    required_roles: Sequence[str],
+) -> list[PlanScientificFinding]:
+    """Stop at the plan card when no independent robustness variant is available."""
+
+    if getattr(plan.design_selection, "execution_tier", "article") != "article":
+        return []
+    if "robustness" not in required_roles:
+        return []
+    if any(_method_head(step) == "signed_target_trial_suite" for step in plan.steps):
+        return []
+    from .robustness_variant_menu import build_variant_menu, intent_is_independent
+
+    model_variables = _primary_model_variables_for_variant_menu(context, plan)
+    for spec in plan.robustness_specs:
+        intent = _robustness_spec_to_intent(spec, base_cohort=plan.cohort)
+        if intent is not None and intent_is_independent(
+            intent, context, model_variables=model_variables
+        ):
+            return []
+    menu = build_variant_menu(context, model_variables=model_variables)
+    if any(entry.available for entry in menu):
+        return []
+    unavailable = [entry for entry in menu if not entry.available]
+    reasons_en = "; ".join(
+        f"{entry.label_en}: {entry.unavailable_en}" for entry in unavailable
+    )
+    reasons_zh = "；".join(
+        f"{entry.label_zh}：{entry.unavailable_zh}" for entry in unavailable
+    )
+    return [
+        PlanScientificFinding(
+            code="ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE",
+            severity="blocker",
+            dimension="robustness",
+            message=(
+                "The article contract requires a robustness analysis, but no "
+                "sensitivity analysis that differs from the primary analysis is "
+                f"available on this data ({reasons_en}). "
+                "论文级合同要求稳健性分析，但这份数据上没有可运行的、与主分析不同的敏感性分析"
+                f"（{reasons_zh}）。"
+            ),
+            evidence_refs=[
+                "analysis_plan.json.robustness_specs",
+                "research_context.json.variables",
+                "research_context.json.cohort",
+            ],
+            remediation=(
+                "Ask for the analysis results only, or add the variable the options "
+                "need in a new study version; re-planning on the same data cannot "
+                "supply a missing variable. "
+                "请改为只要分析结果，或在新的研究版本中补充这些选项需要的变量；"
+                "在相同数据上重新规划无法补出缺失变量。"
+            ),
+            remediation_route="study_authority_change",
+            requires_user_authorization=True,
+            authorization_question=(
+                "No sensitivity analysis that differs from the primary analysis is "
+                "available on this data. Would you like to ask for the analysis "
+                "results only, or add the variable the options need in a new study "
+                "version? "
+                "这份数据上没有可运行的、与主分析不同的敏感性分析。您想改为只要分析结果，"
+                "还是在新的研究版本中补充这些选项需要的变量？"
+            ),
         )
     ]
 
@@ -5186,6 +5390,11 @@ def build_plan_scientific_review(
     findings.extend(primary_model_retention_findings(model_retention))
     findings.extend(_missing_category_complete_case_findings(plan))
     findings.extend(_complete_case_repeats_primary_findings(plan))
+    findings.extend(
+        _no_independent_robustness_variant_findings(
+            context, plan, required_roles=content_roles["required_roles"]
+        )
+    )
     from .primary_result_contract import preparation_step_issue
     for preparation_step in plan.steps:
         if preparation_issue := preparation_step_issue(preparation_step, context):

@@ -170,7 +170,10 @@ from ..research_context.outbound import (
 )
 from ..contracts.table_one_semantics import table_one_measurement_columns
 from ..schema import AnalysisPlan, ResearchContext
-from .progressive_variant_fill import fill_foundation_variants
+from .progressive_variant_fill import (
+    fill_foundation_variants,
+    robustness_intent_required,
+)
 from .progressive_payload import (
     parse_progressive_model as _parse_model,
     parse_progressive_foundation_materialization as _parse_foundation_materialization,
@@ -4636,13 +4639,11 @@ class ProgressivePlannerAgent:
                 and resume_outline_validated_callback is not None):
             resume_outline_validated_callback()
 
-        require_robustness_intent = bool(
-            enforce_article_contract
-            and "robustness"
-            in build_article_analysis_contract(
-                article_context,
-                analysis_type=outline.analysis_type,
-            ).required_roles
+        require_robustness_intent = robustness_intent_required(
+            context,
+            article_context=article_context,
+            outline_analysis_type=outline.analysis_type,
+            enforce_article_contract=enforce_article_contract,
         )
         required_label_scopes = required_binary_display_label_scopes(
             context,
