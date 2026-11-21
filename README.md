@@ -22,6 +22,10 @@ and figures on your own computer. Every script, table, statistic and figure is
 hashed into an evidence store; a manuscript reports only numbers that are bound
 to a registered result, and anything it cannot verify is held back.
 
+EasyICU delivers an evidence-bound manuscript draft: a PDF with a draft watermark
+and a .bib reference file, for the researcher to review and revise. Preregistration
+and paper authorisation before formal submission are completed by the researcher.
+
 ![EasyICU workflow: question, data, cohort, analysis, manuscript, PDF and references](docs/images/easyicu_workflow.svg)
 
 **Three ways to use it**
@@ -32,7 +36,7 @@ to a registered result, and anything it cannot verify is held back.
 | **Web app from source** | You run EasyICU from a checkout in your local browser. | `./start_easyicu.sh` (or `start_easyicu.command` / `start_easyicu.bat`); see [Path A](#path-a-native-fastapi-web-interface). |
 | **Python API and CLI** | You script extraction and analysis in code or notebooks. | Install from this repository or the release wheel, then `import easyicu`; see [Path B](#path-b-python-api). |
 
-**Getting a paper.** If you want a manuscript with its PDF and references
+**Getting a paper.** If you want a manuscript draft with its PDF and references
 (.bib), say so in your question, for example "…, write it up as a paper with
 PDF and references". A paper needs the container runtime: Docker with the
 EasyICU runner image, as in the web app from source or on a server. Without
@@ -268,7 +272,7 @@ These limits are written to the local
    to dictionary concepts and the study population.
 3. **Review the complete plan** (population, variables, methods) and approve it.
 4. **Read the result** on the run card: tables, figures, and how far the result
-   can be read. Ask for a paper up front if you want a manuscript, PDF and .bib.
+   can be read. Ask for a paper up front if you want a manuscript draft, PDF and .bib.
 
 The first two screenshots come from the built-in read-only demo, which replays
 one registered MIMIC-IV run without calling a model.
