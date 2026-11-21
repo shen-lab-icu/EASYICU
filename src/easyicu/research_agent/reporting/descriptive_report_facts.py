@@ -291,7 +291,7 @@ def compile_counts_only_report_facts(
                     "level", "n", "denominator", "estimate_pct",
                     *(("ci_low_pct", "ci_high_pct", "confidence_level") if interval is not None else ()),
                 )),
-                cohort_n=None if exposure_only else analysis_n,
+                cohort_n=analysis_n,
                 cohort_source_field=cohort_field, analysis_unit=unit,
                 required_result_sections=() if exposure_only else ("Abstract", "Results"),
                 supporting_evidence_ids=(
@@ -922,7 +922,9 @@ def render_descriptive_report_claims(manuscript: str, facts: Sequence[Descriptiv
                 project, manuscript, flags=re.M,
             )
     automatic = tuple(fact for fact in facts if "Results" in fact.required_result_sections)
-    return place_primary_result_summaries(place_descriptive_report_facts(manuscript, automatic), facts)
+    manuscript = place_descriptive_report_facts(manuscript, automatic)
+    manuscript = _fill_empty_cohort_characteristics_from_cohort_sources(manuscript, facts)
+    return place_primary_result_summaries(manuscript, facts)
 
 
 def restore_descriptive_revision_claims(manuscript: str, facts: Sequence[DescriptiveReportFact]) -> str:
@@ -942,6 +944,73 @@ def restore_descriptive_revision_claims(manuscript: str, facts: Sequence[Descrip
     return text
 
 
+def _subsection_body_span(body: str, heading: re.Match[str]) -> tuple[int, int]:
+    next_heading = re.search(r"^###\s+", body[heading.end():], re.M)
+    stop = heading.end() + next_heading.start() if next_heading else len(body)
+    return heading.end(), stop
+
+
+def _subsection_has_substantive_prose(subsection_body: str) -> bool:
+    """Whether a Results subsection already has prose beyond display callouts."""
+    from .manuscript_quality import _has_prose
+    from .manuscript_surface import _CLAIM_PLACEHOLDER_RE, _strip_audit_markup
+
+    if _CLAIM_PLACEHOLDER_RE.search(subsection_body):
+        return True
+    substantive = re.sub(
+        r"\bSee\s+(?:Figure|Table)\s+[A-Z]?\d+[a-z]?\s*[.!]?",
+        "", _strip_audit_markup(subsection_body), flags=re.I,
+    )
+    return _has_prose(substantive)
+
+
+def _synthesized_cohort_fact(
+    cohort_sources: Sequence[DescriptiveReportFact],
+) -> DescriptiveReportFact | None:
+    # Copy the recorded cohort_n, not a number parsed from prose or an
+    # outcome denominator. Different analysis cohorts cannot be collapsed
+    # into one unqualified cohort count.
+    counts = {_count(fact.cohort_n, positive=True) for fact in cohort_sources}
+    if len(counts) != 1:
+        return None
+    source = cohort_sources[0]
+    return DescriptiveReportFact(
+        subsection="Cohort characteristics",
+        text=f"The analysis cohort comprised {source.cohort_n:,} {source.analysis_unit}",
+        evidence_id=source.evidence_id, source_sha256=source.source_sha256,
+        source_fields=(source.cohort_source_field,),
+    )
+
+
+def _fill_empty_cohort_characteristics_from_cohort_sources(
+    manuscript: str, facts: Sequence[DescriptiveReportFact],
+) -> str:
+    """Fill callout-only Cohort characteristics from a repair fact's cohort_n when needed."""
+    cohort_sources = tuple(
+        fact for fact in facts
+        if fact.cohort_n is not None and "Results" not in fact.required_result_sections
+    )
+    if not cohort_sources:
+        return manuscript
+    section = re.search(r"^## Results[ \t]*$", manuscript, re.M)
+    if section is None:
+        return manuscript
+    following = re.search(r"^##\s+", manuscript[section.end():], re.M)
+    end = section.end() + following.start() if following else len(manuscript)
+    body = manuscript[section.end():end]
+    cohort_heading = re.search(r"^### Cohort characteristics[ \t]*$", body, re.M)
+    if cohort_heading is None:
+        return manuscript
+    body_start, stop = _subsection_body_span(body, cohort_heading)
+    if _subsection_has_substantive_prose(body[body_start:stop]):
+        return manuscript
+    cohort_fact = _synthesized_cohort_fact(cohort_sources)
+    if cohort_fact is None:
+        return manuscript
+    body = body[:cohort_heading.end()] + "\n\n" + cohort_fact.scaffold + "\n" + body[cohort_heading.end():]
+    return manuscript[:section.end()] + body + manuscript[end:]
+
+
 def place_descriptive_report_facts(manuscript: str, facts: Sequence[DescriptiveReportFact]) -> str:
     """Place host-owned Results sentences after filtering, without model prose."""
 
@@ -951,52 +1020,69 @@ def place_descriptive_report_facts(manuscript: str, facts: Sequence[DescriptiveR
     following = re.search(r"^##\s+", manuscript[section.end():], re.M)
     end = section.end() + following.start() if following else len(manuscript)
     body = manuscript[section.end():end]
+    # Modern descriptive reports pair Cohort characteristics with Descriptive
+    # results. Keep primary outcome and exposure-distribution shares in
+    # Descriptive results, while cohort-level facts (grouped Table 1, landmark
+    # cohort, study-population occurrence, group definitions) stay in Cohort
+    # characteristics whenever that heading exists. Legacy layouts stay readable.
+    descriptive_heading = re.search(r"^### Descriptive results[ \t]*$", body, re.M)
+    cohort_heading = re.search(r"^### Cohort characteristics[ \t]*$", body, re.M)
+    destinations: dict[str, list[DescriptiveReportFact]] = {}
+    for fact in facts:
+        if descriptive_heading is not None and (
+            fact.subsection == "Primary outcome"
+            or (
+                fact.subsection == "Cohort characteristics"
+                and (
+                    cohort_heading is None
+                    or fact.cohort_n is not None
+                    or fact.outcome == "exposure_distribution"
+                )
+            )
+        ):
+            name = "Descriptive results"
+        else:
+            name = fact.subsection
+        destinations.setdefault(name, []).append(fact)
+    cohort_sources = tuple(
+        fact for fact in facts
+        if fact.cohort_n is not None and "Results" in fact.required_result_sections
+    )
+    if (descriptive_heading is not None or cohort_heading is not None) and cohort_sources:
+        cohort_fact = _synthesized_cohort_fact(cohort_sources)
+        if cohort_fact is not None:
+            destinations.setdefault("Cohort characteristics", []).append(cohort_fact)
+    owned_targets: dict[str, str | None] = {}
+    for subsection, subsection_facts in destinations.items():
+        has_heading = re.search(rf"^### {re.escape(subsection)}[ \t]*$", body, re.M) is not None
+        for fact in subsection_facts:
+            owned_targets[fact.scaffold] = subsection if has_heading else None
     seen: set[str] = set()
-    owned_lines = {fact.scaffold for fact in facts}
+    current_subsection: str | None = None
     lines = []
     for line in body.splitlines():
-        if line.strip() in owned_lines:
-            if line.strip() in seen:
+        heading_match = re.match(r"^### ([^\r\n]+?)[ \t]*$", line)
+        if heading_match is not None:
+            current_subsection = heading_match.group(1)
+        stripped = line.strip()
+        if stripped in owned_targets:
+            target = owned_targets[stripped]
+            if target is not None and current_subsection != target:
                 continue
-            seen.add(line.strip())
+            if stripped in seen:
+                continue
+            seen.add(stripped)
         lines.append(line)
     body = "\n".join(lines) + ("\n" if body.endswith("\n") else "")
-    # Modern descriptive reports have one primary result section. Keep the
-    # same registered facts together there instead of filling a false
-    # association section with a figure pointer. Legacy layouts stay readable.
-    descriptive_heading = re.search(r"^### Descriptive results[ \t]*$", body, re.M)
-    destinations = {}
-    for fact in facts:
-        name = ("Descriptive results" if descriptive_heading is not None
-                and fact.subsection in {"Cohort characteristics", "Primary outcome"}
-                else fact.subsection)
-        destinations.setdefault(name, []).append(fact)
-    cohort_heading = re.search(r"^### Cohort characteristics[ \t]*$", body, re.M)
-    cohort_sources = tuple(fact for fact in facts if fact.cohort_n is not None)
-    if (descriptive_heading is not None or cohort_heading is not None) and cohort_sources:
-        # Copy the recorded cohort_n, not a number parsed from prose or an
-        # outcome denominator. Different analysis cohorts cannot be collapsed
-        # into one unqualified cohort count.
-        counts = {_count(fact.cohort_n, positive=True) for fact in cohort_sources}
-        if len(counts) == 1:
-            source = cohort_sources[0]
-            cohort_fact = DescriptiveReportFact(
-                subsection="Cohort characteristics",
-                text=f"The analysis cohort comprised {source.cohort_n:,} {source.analysis_unit}",
-                evidence_id=source.evidence_id, source_sha256=source.source_sha256,
-                source_fields=(source.cohort_source_field,),
-            )
-            destinations["Cohort characteristics"] = (
-                *destinations.get("Cohort characteristics", ()), cohort_fact,
-            )
     for subsection, subsection_facts in destinations.items():
         heading = re.search(rf"^### {re.escape(subsection)}[ \t]*$", body, re.M)
         if heading is None:
             continue
-        next_heading = re.search(r"^###\s+", body[heading.end():], re.M)
-        stop = heading.end() + next_heading.start() if next_heading else len(body)
-        existing = body[heading.end():stop].splitlines()
-        missing = list(dict.fromkeys(fact.scaffold for fact in subsection_facts if fact.scaffold not in existing))
+        body_start, stop = _subsection_body_span(body, heading)
+        existing = body[body_start:stop].splitlines()
+        missing = list(dict.fromkeys(
+            fact.scaffold for fact in subsection_facts if fact.scaffold not in existing
+        ))
         if missing:
             body = body[:heading.end()] + "\n\n" + "\n\n".join(missing) + "\n" + body[heading.end():]
     return manuscript[:section.end()] + body + manuscript[end:]

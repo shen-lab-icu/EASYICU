@@ -19,6 +19,7 @@ from ..contracts.manuscript_result_structure import (
     COHORT_RESULT_HEADING,
     PLAN_RESULT_HEADINGS,
     PRIMARY_RESULT_HEADINGS,
+    PRIMARY_RESULT_HEADINGS_BY_FAMILY,
     RESULT_HEADINGS_BY_ROLE,
 )
 from ..contracts.manuscript_sentence_context import (
@@ -651,11 +652,20 @@ def _claim_target_position(
             )
             if heading is not None:
                 return heading.end()
-        pattern = r"^###\s+.*(?:primary\s+association|association|primary\s+model).*$"
-    else:
-        pattern = r"^###\s+.*(?:primary\s+outcome|outcome|cohort).*$"
-    heading = re.search(pattern, results_section, re.I | re.MULTILINE)
-    return heading.end() if heading is not None else 0
+        heading = re.search(
+            r"^###\s+.*(?:primary\s+association|association|primary\s+model).*$",
+            results_section, re.I | re.MULTILINE,
+        )
+        return heading.end() if heading is not None else 0
+    for pattern in (
+        rf"^###\s+{re.escape(PRIMARY_RESULT_HEADINGS_BY_FAMILY['descriptive_epidemiology'])}[ \t]*$",
+        r"^###\s+.*(?:primary\s+outcome|outcome).*$",
+        r"^###\s+.*cohort.*$",
+    ):
+        heading = re.search(pattern, results_section, re.I | re.MULTILINE)
+        if heading is not None:
+            return heading.end()
+    return 0
 
 
 def place_scientific_claim_tokens_in_results(
