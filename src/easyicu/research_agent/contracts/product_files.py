@@ -182,7 +182,7 @@ RUN_DELIVERY_ARTIFACT_NAMES = tuple(dict.fromkeys(
 # destinations, formats, etc.) leave a residue and keep ordinary gap handling.
 _DELIVERY_VERB = (
     r"(?:\b(?:provide|include|deliver|(?:give|send)\s+me|export|generate|supply|share|render)\b"
-    r"|提供|包含|交付|导出|生成|给出)"
+    r"|\bincluding\b|提供|包含|包括|交付|导出|生成|给出)"
 )
 # Asking for the paper itself names no product kind; the card and the named
 # products decide which documents a run delivers.
@@ -316,6 +316,9 @@ def manuscript_request_only(quote: str) -> bool:
     return bool(clauses) and all(_MANUSCRIPT_ONLY.match(clause) for clause in clauses)
 
 
+_DELIVERY_LIST_SEPARATOR = re.compile(r"\s*(?:[、,，]|\band\b|和|及|与|以及)\s*", re.IGNORECASE)
+
+
 def _delivery_object_kinds(clause: str) -> set[DeliverableKind]:
     """Read a neutral object at the start of a delivery command."""
     kinds = set(requested_deliverable_kinds(clause))
@@ -323,6 +326,14 @@ def _delivery_object_kinds(clause: str) -> set[DeliverableKind]:
         for kind, pattern in _DELIVERY_NAMES.items():
             if any(kind in requested_deliverable_kinds(clause[:name.end()]) for name in pattern.finditer(clause)):
                 kinds.add(kind)
+    if not kinds and _DELIVERY_COMMAND.match(clause):
+        # A command that lists its objects ("包括A、B、C和PDF") names each one on
+        # its own: a delivery-only item is requested, and an item that mixes a
+        # method or variable with a document name resolves to nothing, so a
+        # mentioned PDF still cannot hide a scientific requirement.
+        items = _DELIVERY_LIST_SEPARATOR.split(_DELIVERY_COMMAND.sub("", clause, count=1))
+        for item in items:
+            kinds.update(requested_deliverable_kinds(item.strip()))
     return kinds
 
 
