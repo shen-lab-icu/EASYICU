@@ -50,30 +50,121 @@ def is_reader_noun_phrase(text: str) -> bool:
     return _READER_NOUN_PHRASE.fullmatch(" ".join(str(text).split())) is not None
 
 
+DESCRIPTIVE_REPORT_FACTS_OWNER = "easyicu.reporting.descriptive_report_facts_v1"
+
+# Reject authority placeholders, code fences, escapes, control characters,
+# HTML tags/comments, and Markdown link/reference/footnote/citation syntax
+# while allowing approved clinical inequalities ("Age <65 years", ">=65")
+# and balanced single-depth clinical bracket ranges ("SOFA [0-2]").
+_UNSAFE_READER_MARKUP_RE = re.compile(
+    r"[{}`\\]|~~~|[\x00-\x1f\x7f]|<[A-Za-z/!?]|-->|\]\s*[\(\[:]|\[[\^@]|!\["
+)
+
+
+class DescriptiveReportFactError(ValueError):
+    """A descriptive report-fact input violates its sealed contract."""
+
+    def __init__(self, message: str, *, code: str = "descriptive_report_fact_invalid") -> None:
+        super().__init__(message)
+        self.code = code
+        self.owner = DESCRIPTIVE_REPORT_FACTS_OWNER
+        self.phase = "write"
+        self.easyicu_safe_diagnostic = {
+            "owner": DESCRIPTIVE_REPORT_FACTS_OWNER,
+            "phase": "write",
+            "reason_code": code,
+        }
+
+
+def _has_unsafe_reader_markup(text: str) -> bool:
+    if not text or len(text) > 400 or _UNSAFE_READER_MARKUP_RE.search(text):
+        return True
+    depth = 0
+    for ch in text:
+        if ch == "[":
+            depth += 1
+            if depth > 1:
+                return True
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                return True
+    return depth != 0
+
+
 def _count(value: Any, *, positive: bool = False) -> int:
     if type(value) is not int or value < int(positive):
-        raise ValueError("Descriptive fact requires a recorded integer count")
+        raise DescriptiveReportFactError(
+            "Descriptive fact requires a recorded integer count",
+            code="invalid_recorded_count",
+        )
     return value
 
 
 def _level(value: Any) -> str:
     if type(value) not in {bool, int, float, str}:
-        raise ValueError("Unsupported typed distribution level")
+        raise DescriptiveReportFactError(
+            "Unsupported typed distribution level",
+            code="unsupported_distribution_level",
+        )
     if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("Nonfinite distribution level")
+        raise DescriptiveReportFactError(
+            "Nonfinite distribution level",
+            code="nonfinite_distribution_level",
+        )
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def _quoted(value: str) -> str:
-    text = " ".join(value.split())
-    if not text or len(text) > 400 or any(c in text for c in "{}[]`<>\\"):
-        raise ValueError("Unsafe reader coordinate in descriptive fact")
+    text = " ".join(str(value).split())
+    if _has_unsafe_reader_markup(text):
+        raise DescriptiveReportFactError(
+            "Unsafe reader coordinate in descriptive fact",
+            code="unsafe_reader_coordinate",
+        )
     text = text.replace("*", "").replace("_", " ")
     return "“" + text.replace("“", "‘").replace("”", "’") + "”"
 
 
 def _reader_name(value: str) -> str:
     return _quoted(value)[1:-1]
+
+
+def _lookup_level_label(
+    exposure: str,
+    raw_level: Any,
+    level_json: str,
+    labels: Mapping[str, str],
+    citations: Mapping[str, tuple[str, ...]] | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    """Resolve a display label for ``exposure`` at ``raw_level`` across typed keys."""
+    candidates = [f"{exposure}={level_json}"]
+    if isinstance(raw_level, str):
+        candidates.append(f"{exposure}={raw_level}")
+    elif isinstance(raw_level, float) and raw_level.is_integer():
+        candidates.append(f"{exposure}={int(raw_level)}")
+    elif type(raw_level) is int:
+        candidates.append(f"{exposure}={raw_level:.1f}")
+    for key in candidates:
+        if key in labels:
+            return labels[key], tuple(citations.get(key, ())) if citations else ()
+    return candidates[0], ()
+
+
+def _resolve_reader_label(
+    candidate: str,
+    *,
+    fallback: str,
+    quoted: bool = False,
+) -> tuple[str, bool]:
+    """Render ``candidate`` when safe, else fall back to the verified coordinate."""
+    formatter = _quoted if quoted else _reader_name
+    try:
+        return formatter(candidate), True
+    except DescriptiveReportFactError:
+        if candidate == fallback:
+            raise
+        return formatter(fallback), False
 
 
 def _analysis_unit(context) -> str:
@@ -111,7 +202,10 @@ def _estimate(row: Mapping[str, Any], count: int, denominator: int) -> float:
             "ci_low_pct", "ci_high_pct", "confidence_level", "standard_error_pct", "cluster_count",
         ))
     ):
-        raise ValueError("Counts-only report fact contradicts its recorded estimate")
+        raise DescriptiveReportFactError(
+            "Counts-only report fact contradicts its recorded estimate",
+            code="counts_only_estimate_mismatch",
+        )
     return float(value)
 
 
@@ -122,7 +216,10 @@ def _reviewed_wilson(row: Mapping[str, Any], count: int, denominator: int,
     if (interval is None or row.get("interval_method") != "wilson"
             or row.get("covariance") != "binomial_independent"
             or abs(interval[2] - float(level)) > 1e-9):
-        raise ValueError("Wilson interval differs from its reviewed plan")
+        raise DescriptiveReportFactError(
+            "Wilson interval differs from its reviewed plan",
+            code="wilson_plan_mismatch",
+        )
     z = NormalDist().inv_cdf((1.0 + float(level)) / 2.0)
     p = count / denominator
     divisor = 1.0 + z * z / denominator
@@ -130,7 +227,10 @@ def _reviewed_wilson(row: Mapping[str, Any], count: int, denominator: int,
     half_width = z * math.sqrt(p * (1.0 - p) / denominator + z * z / (4.0 * denominator ** 2)) / divisor
     expected = (max(0.0, 100.0 * (centre - half_width)), min(100.0, 100.0 * (centre + half_width)))
     if any(abs(actual - target) > 1e-5 for actual, target in zip(interval[:2], expected)):
-        raise ValueError("Wilson interval contradicts its recorded numerator and denominator")
+        raise DescriptiveReportFactError(
+            "Wilson interval contradicts its recorded numerator and denominator",
+            code="wilson_interval_mismatch",
+        )
     return estimate, interval
 
 
@@ -145,13 +245,19 @@ def _writer_distribution_receipt(summary):
         return exposure_outcome_distribution_result_receipt_valid(summary)
     estimates = summary.get("descriptive_estimates", {})
     if estimates.get("analysis_set") != summary["analysis_set"]:
-        raise ValueError("Exposure subset disagrees with its recorded estimates")
+        raise DescriptiveReportFactError(
+            "Exposure subset disagrees with its recorded estimates",
+            code="exposure_subset_estimates_mismatch",
+        )
     reconciliation = summary.get("source_row_count_reconciliation", {})
     source = _count(reconciliation.get("source_rows"), positive=True)
     analyzed = _count(reconciliation.get("analyzed_rows"), positive=True)
     excluded = _count(reconciliation.get("excluded_missing_exposure_rows"))
     if source != analyzed + excluded or analyzed != _count(summary.get("cohort_n"), positive=True):
-        raise ValueError("Observed exposure denominator does not reconcile to its source")
+        raise DescriptiveReportFactError(
+            "Observed exposure denominator does not reconcile to its source",
+            code="exposure_subset_reconciliation_mismatch",
+        )
     return exposure_outcome_distribution_result_receipt_valid({
         **summary, "analysis_set": "bound_typed_cohort",
         "descriptive_estimates": {**estimates, "analysis_set": "bound_typed_cohort"},
@@ -210,16 +316,31 @@ def compile_counts_only_report_facts(
                     or type(reviewed_level) not in {float, int} or not 0 < reviewed_level < 1
                     or type(summary.get("confidence_level")) not in {float, int}
                     or abs(float(summary["confidence_level"]) - float(reviewed_level)) > 1e-9):
-                raise ValueError("Wilson report fact differs from its reviewed plan")
+                raise DescriptiveReportFactError(
+                    "Wilson report fact differs from its reviewed plan",
+                    code="wilson_plan_mismatch",
+                )
         if record.get("status") != "ok":
-            raise ValueError("A failed record cannot supply report facts")
+            raise DescriptiveReportFactError(
+                "A failed record cannot supply report facts",
+                code="failed_step_record",
+            )
         source = evidence.get(str(record.get("step_summary_evidence_id") or ""))
         if source is None or source.produced_by_step != record.get("step_id"):
-            raise ValueError("Report fact source does not belong to the verified step")
+            raise DescriptiveReportFactError(
+                "Report fact source does not belong to the verified step",
+                code="report_fact_source_owner_mismatch",
+            )
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", source.evidence_id):
-            raise ValueError("Invalid report fact source id")
+            raise DescriptiveReportFactError(
+                "Invalid report fact source id",
+                code="invalid_report_fact_source_id",
+            )
         if not exposure_only and (estimates.get("dependence") is not None or estimates.get("risk_difference") is not None):
-            raise ValueError("Counts-only report facts cannot introduce an inferential contrast")
+            raise DescriptiveReportFactError(
+                "Counts-only report facts cannot introduce an inferential contrast",
+                code="counts_only_inferential_contrast",
+            )
         cohort_n = _count(summary.get("cohort_n"), positive=True)
         subset = summary.get("analysis_set") == "exposure_observed_rows_within_bound_typed_cohort"
         ledger = summary.get("source_row_count_reconciliation", {})
@@ -235,8 +356,11 @@ def compile_counts_only_report_facts(
             window_phrase = " in that window" if parameters[exposure]["window"] is not None else ""
             rules = grouping_rule_texts(parameters[exposure], include_measure=False)
             definition = "; ".join(
-                _reader_name(text.replace("≤", "at most").replace("≥", "at least")
-                             .replace("<", "below").replace(">", "above"))
+                _reader_name(
+                    text.replace("<=", "at most").replace(">=", "at least")
+                    .replace("≤", "at most").replace("≥", "at least")
+                    .replace("<", "below").replace(">", "above")
+                )
                 for text in rules.values()
             )
             if not exposure_only:
@@ -250,8 +374,11 @@ def compile_counts_only_report_facts(
         prevalence = estimates["exposure_prevalence"]
         outcomes = estimates["outcome_absolute_risks"]
         if len(prevalence) != len(outcomes):
-            raise ValueError("Distribution fact level coverage differs")
-        levels: dict[int, tuple[str, str, int]] = {}
+            raise DescriptiveReportFactError(
+                "Distribution fact level coverage differs",
+                code="distribution_level_coverage_mismatch",
+            )
+        levels: dict[int, tuple[str, str, int, tuple[str, ...]]] = {}
         typed_levels: set[tuple[type, str]] = set()
         cohort_count = 0
         shares = []
@@ -261,12 +388,18 @@ def compile_counts_only_report_facts(
             level = _level(row.get("level"))
             identity = (type(row["level"]), level)
             if index in levels or identity in typed_levels:
-                raise ValueError("Duplicate distribution fact level")
+                raise DescriptiveReportFactError(
+                    "Duplicate distribution fact level",
+                    code="duplicate_distribution_level",
+                )
             typed_levels.add(identity)
             count = _count(row.get("n"))
             denominator = _count(row.get("denominator"), positive=True)
             if count > denominator or denominator != cohort_n:
-                raise ValueError("Prevalence fact denominator differs from the cohort")
+                raise DescriptiveReportFactError(
+                    "Prevalence fact denominator differs from the cohort",
+                    code="prevalence_denominator_mismatch",
+                )
             if exposure_only:
                 # The observed distribution is descriptive regardless of the
                 # outcome contrast's uncertainty model. Copy the verified shares.
@@ -276,8 +409,12 @@ def compile_counts_only_report_facts(
             else:
                 estimate, interval = _estimate(row, count, denominator), None
             coordinate = f"{summary['exposure']}={level}"
-            label = _reader_name(reader_display_labels.get(coordinate, coordinate))
-            levels[index] = (level, label, count)
+            raw_label, matched_citations = _lookup_level_label(
+                summary["exposure"], row["level"], level, reader_display_labels, label_citations,
+            )
+            label, used_candidate = _resolve_reader_label(raw_label, fallback=coordinate)
+            used_citations = matched_citations if used_candidate else ()
+            levels[index] = (level, label, count, used_citations)
             cohort_count += count
             prefix = f"descriptive_estimates.exposure_prevalence[{position}]"
             interval_text = (f"; {100 * interval[2]:g}% Wilson CI, {interval[0]:.2f}% to {interval[1]:.2f}%"
@@ -295,14 +432,17 @@ def compile_counts_only_report_facts(
                 cohort_source_field=cohort_field, analysis_unit=unit,
                 required_result_sections=() if exposure_only else ("Abstract", "Results"),
                 supporting_evidence_ids=(
-                    *label_citations.get(coordinate, ()),
+                    *used_citations,
                     *((grouping_record.evidence_id,) if exposure in parameters else ()),
                 ),
                 step_id=record["step_id"], product_id="table:exposure_outcome_distribution",
                 outcome="exposure_distribution",
             ))
         if cohort_count != cohort_n:
-            raise ValueError("Prevalence fact counts do not partition the cohort")
+            raise DescriptiveReportFactError(
+                "Prevalence fact counts do not partition the cohort",
+                code="prevalence_partition_mismatch",
+            )
         population = f"with {measure} recorded{window_phrase}" if subset else "in the analysis cohort"
         share_text = f"Of the {cohort_n:,} {unit} {population}, {_join(share_parts)}"
         if subset:
@@ -327,15 +467,21 @@ def compile_counts_only_report_facts(
         if exposure_only:
             continue
         seen_outcomes: set[int] = set()
-        outcome_label = _reader_name(reader_display_labels.get(summary["outcome"], summary["outcome"]))
+        outcome_name = summary["outcome"]
+        outcome_label, _ = _resolve_reader_label(
+            reader_display_labels.get(outcome_name, outcome_name), fallback=outcome_name,
+        )
         outcome_facts, outcome_parts = [], []
         for position, row in enumerate(outcomes):
             index = _count(row.get("level_index"))
             level = _level(row.get("level"))
             if index in seen_outcomes or index not in levels or level != levels[index][0]:
-                raise ValueError("Outcome fact level does not match its prevalence level")
+                raise DescriptiveReportFactError(
+                    "Outcome fact level does not match its prevalence level",
+                    code="outcome_level_mismatch",
+                )
             seen_outcomes.add(index)
-            _, label, count = levels[index]
+            _, label, count, used_citations = levels[index]
             events = _count(row.get("events"))
             denominator = _count(row.get("denominator"), positive=True)
             missing = _count(row.get("missing_n", 0))
@@ -343,7 +489,10 @@ def compile_counts_only_report_facts(
                 events > denominator or denominator > count or missing > count
                 or (denominator < count and denominator + missing != count)
             ):
-                raise ValueError("Outcome fact denominator differs from its exposure group")
+                raise DescriptiveReportFactError(
+                    "Outcome fact denominator differs from its exposure group",
+                    code="outcome_denominator_mismatch",
+                )
             if method == "wilson":
                 estimate, interval = _reviewed_wilson(row, events, denominator, reviewed_level)
             else:
@@ -357,7 +506,10 @@ def compile_counts_only_report_facts(
                 and claim.outcome == summary["outcome"]
             )]
             if len(matching_claims) > 1:
-                raise ValueError("Ambiguous source-bound descriptive claim")
+                raise DescriptiveReportFactError(
+                    "Ambiguous source-bound descriptive claim",
+                    code="ambiguous_descriptive_claim",
+                )
             interval_text = (f"; {100 * interval[2]:g}% Wilson CI, {interval[0]:.2f}% to {interval[1]:.2f}%"
                              if interval is not None else "")
             outcome_parts.append(f"{estimate:.2f}% ({events:,} of {denominator:,} {unit}{interval_text}) in {label}")
@@ -372,12 +524,17 @@ def compile_counts_only_report_facts(
                 + ((f"{prefix}.missing_n",) if "missing_n" in row else ()),
                 replaces_claim_ref=matching_claims[0].claim_ref if matching_claims else None,
                 outcome_label=outcome_label, group_label=label, estimate_pct=estimate,
-                supporting_evidence_ids=label_citations.get(f"{summary['exposure']}={level}", ()),
+                supporting_evidence_ids=used_citations,
                 step_id=record["step_id"], product_id="table:exposure_outcome_distribution",
                 outcome=summary["outcome"],
             ))
+        outcome_lead = (
+            f"Observed {outcome_label}"
+            if outcome_label.startswith((">", "#"))
+            else outcome_label[:1].upper() + outcome_label[1:]
+        )
         facts.extend(_combined_facts(
-            outcome_facts, f"{outcome_label[:1].upper() + outcome_label[1:]} was {_join(outcome_parts)}",
+            outcome_facts, f"{outcome_lead} was {_join(outcome_parts)}",
         ))
     return tuple(facts)
 
@@ -465,7 +622,10 @@ def _compile_grouped_table_one_cohort_report_facts(projected, evidence, *, conte
             evidence, source_id, exact_evidence_id=True, expected_kind="statistic",
         )
         if source.get("analysis_family") != "grouped_table_one":
-            raise ValueError("Grouped Table 1 source lost its analysis family")
+            raise DescriptiveReportFactError(
+                "Grouped Table 1 source lost its analysis family",
+                code="table_one_family_mismatch",
+            )
         cohort_n = _count(source.get("cohort_n"), positive=True)
         variables = source.get("variables")
         outputs = source.get("output_files")
@@ -474,10 +634,16 @@ def _compile_grouped_table_one_cohort_report_facts(projected, evidence, *, conte
             or any(not isinstance(name, str) or not name.strip() for name in variables)
             or not isinstance(outputs, dict) or not outputs.get("table:table_one")
         ):
-            raise ValueError("Grouped Table 1 source lacks its reviewed roster or output")
+            raise DescriptiveReportFactError(
+                "Grouped Table 1 source lacks its reviewed roster or output",
+                code="table_one_contract_incomplete",
+            )
         record = evidence.get(source_id)
         if record is None or record.produced_by_step != row.get("step_id"):
-            raise ValueError("Grouped Table 1 source does not belong to the verified step")
+            raise DescriptiveReportFactError(
+                "Grouped Table 1 source does not belong to the verified step",
+                code="table_one_owner_mismatch",
+            )
         cohort = (
             "The analysis cohort"
             if is_closed_cohort_product_key(str(source.get("cohort_input_key") or ""))
@@ -542,13 +708,22 @@ def _compile_survival_cohort_report_facts(projected, evidence):
             continue
         population = _count(source.get("n_landmark_population"), positive=True)
         if "n_source" in source and _count(source["n_source"], positive=True) < population:
-            raise ValueError("Survival landmark population exceeds its source cohort")
+            raise DescriptiveReportFactError(
+                "Survival landmark population exceeds its source cohort",
+                code="survival_population_exceeds_source",
+            )
         unit = " ".join(reporting.analysis_unit.split())
         if not is_reader_noun_phrase(unit):
-            raise ValueError("Survival analysis unit is not a reader noun phrase")
+            raise DescriptiveReportFactError(
+                "Survival analysis unit is not a reader noun phrase",
+                code="survival_analysis_unit_invalid",
+            )
         record = evidence.get(source_id)
         if record is None or record.produced_by_step != row.get("step_id"):
-            raise ValueError("Survival source does not belong to the verified step")
+            raise DescriptiveReportFactError(
+                "Survival source does not belong to the verified step",
+                code="survival_source_owner_mismatch",
+            )
         # A suite that records its risk set's events states each event count
         # beside its own denominator; a summary written before that keeps its
         # counts-only sentences.
@@ -557,7 +732,10 @@ def _compile_survival_cohort_report_facts(projected, evidence):
             if "n_events_landmark_population" in source else None
         )
         if events is not None and events > population:
-            raise ValueError("Survival events exceed their landmark population")
+            raise DescriptiveReportFactError(
+                "Survival events exceed their landmark population",
+                code="survival_events_exceed_population",
+            )
         facts.append(DescriptiveReportFact(
             subsection="Cohort characteristics",
             text=f"The landmark analysis cohort included {population:,} {unit}" + (
@@ -575,7 +753,10 @@ def _compile_survival_cohort_report_facts(projected, evidence):
         # both: state the models' smaller set, and its events, beside the cohort.
         modelled = _count(source.get("n_complete_case"), positive=True)
         if modelled > population:
-            raise ValueError("Survival model set exceeds its landmark population")
+            raise DescriptiveReportFactError(
+                "Survival model set exceeds its landmark population",
+                code="survival_model_set_exceeds_population",
+            )
         if modelled < population:
             text = (
                 f"Of the {population:,} {unit} in the landmark analysis cohort, "
@@ -586,7 +767,10 @@ def _compile_survival_cohort_report_facts(projected, evidence):
             if events is not None:
                 modelled_events = _count(source.get("n_events"))
                 if modelled_events > min(modelled, events):
-                    raise ValueError("Survival model events exceed their model set")
+                    raise DescriptiveReportFactError(
+                        "Survival model events exceed their model set",
+                        code="survival_model_events_exceed_set",
+                    )
                 text += f", with {modelled_events:,} events"
                 fields += ("n_events",)
             facts.append(DescriptiveReportFact(
@@ -612,17 +796,29 @@ def _recorded_share(row: Mapping[str, Any], count: int, denominator: int):
         or not 0 <= value <= 100
         or abs(value - 100 * count / denominator) > 1e-5
     ):
-        raise ValueError("Occurrence fact contradicts its recorded share")
+        raise DescriptiveReportFactError(
+            "Occurrence fact contradicts its recorded share",
+            code="occurrence_share_mismatch",
+        )
     bounds = tuple(row.get(key) for key in ("ci_low_pct", "ci_high_pct", "confidence_level"))
     if row.get("interval_method") == "none_counts_only":
         if any(bound is not None for bound in bounds):
-            raise ValueError("A counts-only occurrence share cannot carry an interval")
+            raise DescriptiveReportFactError(
+                "A counts-only occurrence share cannot carry an interval",
+                code="counts_only_occurrence_interval",
+            )
         return float(value), None
     if any(type(bound) not in {float, int} or not math.isfinite(bound) for bound in bounds):
-        raise ValueError("Occurrence share lacks its recorded interval")
+        raise DescriptiveReportFactError(
+            "Occurrence share lacks its recorded interval",
+            code="occurrence_interval_missing",
+        )
     low, high, level = (float(bound) for bound in bounds)
     if not (0 <= low <= value <= high <= 100 and 0 < level < 1):
-        raise ValueError("Occurrence interval does not hold its recorded share")
+        raise DescriptiveReportFactError(
+            "Occurrence interval does not hold its recorded share",
+            code="occurrence_interval_bounds_invalid",
+        )
     return float(value), (low, high, level)
 
 
@@ -658,36 +854,59 @@ def _compile_study_population_occurrence_report_facts(projected, evidence, reade
             continue
         record = evidence.get(source_id)
         if record is None or record.produced_by_step != row.get("step_id"):
-            raise ValueError("Occurrence source does not belong to the verified step")
+            raise DescriptiveReportFactError(
+                "Occurrence source does not belong to the verified step",
+                code="occurrence_source_owner_mismatch",
+            )
         if source.get("typed_cohort_input") not in STUDY_POPULATION_PRODUCTS:
-            raise ValueError("Occurrence source lost its study-cohort binding")
+            raise DescriptiveReportFactError(
+                "Occurrence source lost its study-cohort binding",
+                code="occurrence_study_cohort_binding_lost",
+            )
         estimates = source.get("descriptive_estimates")
         if not isinstance(estimates, dict) or estimates.get("schema_version") != (
             "easyicu.exposure_outcome_descriptive_estimates/1"
         ):
-            raise ValueError("Occurrence source lacks its descriptive estimates")
+            raise DescriptiveReportFactError(
+                "Occurrence source lacks its descriptive estimates",
+                code="occurrence_estimates_missing",
+            )
         prevalence = estimates.get("exposure_prevalence")
         if not isinstance(prevalence, list) or not prevalence:
-            raise ValueError("Occurrence source reports no exposure level")
+            raise DescriptiveReportFactError(
+                "Occurrence source reports no exposure level",
+                code="occurrence_levels_missing",
+            )
         exposure = str(source.get("exposure") or "")
         levels: set[str] = set()
         counts: list[int] = []
         denominators: set[int] = set()
         for position, level_row in enumerate(prevalence):
             if not isinstance(level_row, dict) or _count(level_row.get("level_index")) != position:
-                raise ValueError("Occurrence levels are not in their recorded order")
+                raise DescriptiveReportFactError(
+                    "Occurrence levels are not in their recorded order",
+                    code="occurrence_level_order_invalid",
+                )
             level = _level(level_row.get("level"))
             if level in levels:
-                raise ValueError("Duplicate distribution fact level")
+                raise DescriptiveReportFactError(
+                    "Duplicate distribution fact level",
+                    code="duplicate_distribution_level",
+                )
             levels.add(level)
             count = _count(level_row.get("n"))
             denominator = _count(level_row.get("denominator"), positive=True)
             if count > denominator:
-                raise ValueError("Occurrence count exceeds its denominator")
+                raise DescriptiveReportFactError(
+                    "Occurrence count exceeds its denominator",
+                    code="occurrence_count_exceeds_denominator",
+                )
             counts.append(count)
             denominators.add(denominator)
             share, interval = _recorded_share(level_row, count, denominator)
-            label = _quoted(reader_display_labels.get(f"{exposure}={level}", f"{exposure}={level}"))
+            coordinate = f"{exposure}={level}"
+            raw_label, _ = _lookup_level_label(exposure, level_row["level"], level, reader_display_labels)
+            label, _ = _resolve_reader_label(raw_label, fallback=coordinate, quoted=True)
             prefix = f"descriptive_estimates.exposure_prevalence[{position}]"
             fields = ("level", "n", "denominator", "estimate_pct")
             recorded = f"{share:.2f}%"
@@ -705,7 +924,10 @@ def _compile_study_population_occurrence_report_facts(projected, evidence, reade
                 source_fields=tuple(f"{prefix}.{key}" for key in fields),
             ))
         if len(denominators) != 1 or sum(counts) != denominators.pop():
-            raise ValueError("Occurrence counts do not partition the study cohort")
+            raise DescriptiveReportFactError(
+                "Occurrence counts do not partition the study cohort",
+                code="occurrence_partition_mismatch",
+            )
     return tuple(facts)
 
 
@@ -1096,7 +1318,10 @@ _CJK = re.compile(r"[\u3400-\u9fff]")
 def _read(evidence, record):
     path = verified_run_evidence_path(evidence.root, record)
     if path is None:
-        raise ValueError("Descriptive writer source failed digest verification")
+        raise DescriptiveReportFactError(
+            "Descriptive writer source failed digest verification",
+            code="descriptive_source_digest_mismatch",
+        )
     return path.read_text(encoding="utf-8")
 
 
@@ -1106,9 +1331,10 @@ def _groupings(evidence):
         return None, [], {}
     payload = json.loads(_read(evidence, record))
     rows = exposure_group_label_rows(payload, record_sha256=record.sha256)
+    compiled = payload.get("compiled") if isinstance(payload.get("compiled"), Mapping) else {}
     parameters = {
         item["variable"]: item["derivation"]
-        for item in payload.get("compiled", {}).get("groupings", [])
+        for item in compiled.get("groupings", [])
         if item.get("disposition") == "applied"
     }
     return record, rows, parameters
@@ -1122,10 +1348,11 @@ def manuscript_group_labels(evidence, labels, *, language="en"):
     supplied an unsupported clinical translation.
     """
     named, citations = dict(labels), {}
+    zh = str(language).lower().startswith("zh")
     inequalities = (
-        (("≤", "不高于"), ("≥", "不低于"), ("<", "低于"), (">", "高于"))
-        if str(language).lower().startswith("zh") else
-        (("≤", "at most"), ("≥", "at least"), ("<", "below"), (">", "above"))
+        (("<=", "不高于"), (">=", "不低于"), ("≤", "不高于"), ("≥", "不低于"), ("<", "低于"), (">", "高于"))
+        if zh else
+        (("<=", "at most"), (">=", "at least"), ("≤", "at most"), ("≥", "at least"), ("<", "below"), (">", "above"))
     )
     record, groups, parameters = _groupings(evidence)
     for group in groups:
@@ -1136,10 +1363,25 @@ def manuscript_group_labels(evidence, labels, *, language="en"):
                 label = grouping_rule_texts(parameters[variable], include_measure=False)[level["group"]]
             if label:
                 # Keep inequalities readable without introducing HTML markup.
-                for op, word in inequalities:
-                    label = label.replace(op, word)
-                if re.search(r"[{}\[\]`\\*_#|\n\r]", label):
-                    raise ValueError("Grouping label cannot be carried in a result sentence")
+                if zh:
+                    for op, word in inequalities:
+                        label = label.replace(op, word)
+                else:
+                    for op, word in inequalities:
+                        if op in label:
+                            label = re.sub(
+                                rf"(?P<l>[^\s(\[])?{re.escape(op)}(?P<r>[^\s)\],;])?",
+                                lambda m, w=word: (
+                                    (f"{m['l']} " if m["l"] else "") + w + (f" {m['r']}" if m["r"] else "")
+                                ),
+                                label,
+                            )
+                label = " ".join(label.replace("*", "").replace("_", " ").split())
+                if _has_unsafe_reader_markup(label) or re.search(r"[#|\n\r]", label):
+                    raise DescriptiveReportFactError(
+                        "Grouping label cannot be carried in a result sentence",
+                        code="unsafe_grouping_label",
+                    )
             for code in (str(level["code"]), f"{level['code']:.1f}"):
                 key = f"{variable}={code}"
                 named[key] = label or key
@@ -1162,7 +1404,10 @@ def _continuous_tables(records, evidence):
             record is None or record.kind != "statistic" or record.produced_by_step != row["step_id"]
             or record.evidence_id not in row.get("evidence_ids", ())
         ):
-            raise ValueError("Continuous summary is not active evidence of its producing step")
+            raise DescriptiveReportFactError(
+                "Continuous summary is not active evidence of its producing step",
+                code="continuous_summary_inactive",
+            )
         summary = json.loads(_read(evidence, record))
         if summary.get("interpretation_class") != "continuous_outcome_summary":
             continue
@@ -1172,10 +1417,16 @@ def _continuous_tables(records, evidence):
             and summary.get("adjusted_effect") is None
             and summary.get("uncertainty_interval") is None and not summary.get("inferential_tests")
         ):
-            raise ValueError("Continuous descriptive source exceeds its claim ceiling")
+            raise DescriptiveReportFactError(
+                "Continuous descriptive source exceeds its claim ceiling",
+                code="continuous_claim_ceiling_exceeded",
+            )
         filename = summary.get("output_files", {}).get(CONTINUOUS_OUTCOME_OUTPUT)
         if not filename:
-            raise ValueError("Continuous summary names no owned table")
+            raise DescriptiveReportFactError(
+                "Continuous summary names no owned table",
+                code="continuous_table_unnamed",
+            )
         tables = [
             item for item in evidence.records()
             if item.kind == "table" and item.produced_by_step == row["step_id"]
@@ -1183,35 +1434,65 @@ def _continuous_tables(records, evidence):
             and evidence_artifact_basename_stem(Path(item.relative_path), item.evidence_id) == Path(filename).stem
         ]
         if len(tables) != 1:
-            raise ValueError("Continuous source needs exactly one active owned table")
+            raise DescriptiveReportFactError(
+                "Continuous source needs exactly one active owned table",
+                code="continuous_table_count_invalid",
+            )
         table = tables[0]
         rows = list(csv.DictReader(io.StringIO(_read(evidence, table))))
         seen = set()
         for position, cell in enumerate(rows):
             if cell.get("variable") not in summary.get("outcome_variables", ()):
-                raise ValueError("Continuous table names an undeclared outcome")
+                raise DescriptiveReportFactError(
+                    "Continuous table names an undeclared outcome",
+                    code="continuous_outcome_undeclared",
+                )
             coordinate = (cell.get("variable"), cell.get("row_role"), cell.get("group"))
             if coordinate in seen:
-                raise ValueError("Continuous table duplicates an outcome group")
+                raise DescriptiveReportFactError(
+                    "Continuous table duplicates an outcome group",
+                    code="continuous_group_duplicate",
+                )
             seen.add(coordinate)
             for key in _CONTINUOUS_FIELDS:
                 raw = cell.get(key)
-                value = float(raw) if raw not in (None, "") else None
+                try:
+                    value = float(raw) if raw not in (None, "") else None
+                except (TypeError, ValueError) as exc:
+                    raise DescriptiveReportFactError(
+                        "Invalid continuous outcome value",
+                        code="continuous_value_invalid",
+                    ) from exc
                 if value is not None and not math.isfinite(value):
-                    raise ValueError("Nonfinite continuous result")
+                    raise DescriptiveReportFactError(
+                        "Nonfinite continuous result",
+                        code="continuous_value_nonfinite",
+                    )
                 if key in _COUNTS:
                     if value is None or value < 0 or not value.is_integer():
-                        raise ValueError("Invalid continuous outcome count")
+                        raise DescriptiveReportFactError(
+                            "Invalid continuous outcome count",
+                            code="continuous_count_invalid",
+                        )
                     value = int(value)
                 cell[key] = value
             if cell["n_nonmissing"] + cell["missing_n"] != cell["group_n"]:
-                raise ValueError("Continuous outcome counts do not partition their group")
+                raise DescriptiveReportFactError(
+                    "Continuous outcome counts do not partition their group",
+                    code="continuous_partition_mismatch",
+                )
             quantiles = [cell[key] for key in ("q25", "median", "q75")]
             if cell["n_nonmissing"]:
                 if any(x is None for x in quantiles) or quantiles != sorted(quantiles):
-                    raise ValueError("Continuous quantiles are missing or unordered")
+                    raise DescriptiveReportFactError(
+                        "Continuous quantiles are missing or unordered",
+                        code="continuous_quantiles_invalid",
+                    )
             elif any(x is not None for x in quantiles):
-                raise ValueError("Unobserved outcome cannot supply quantiles")
+                raise DescriptiveReportFactError(
+                    "Unobserved outcome cannot supply quantiles",
+                    code="continuous_unobserved_quantiles",
+                )
             yield row["step_id"], summary, table, position, cell
 
 
@@ -1233,15 +1514,32 @@ def compile_continuous_outcome_report_facts(records, *, evidence, reader_display
             step_id not in planned or outcome not in continuous_outcome_columns(planned[step_id])[1:]
             or summary.get("grouping_variable") != continuous_outcome_columns(planned[step_id])[0]
         ):
-            raise ValueError("Continuous result does not answer its declared plan outcome")
+            raise DescriptiveReportFactError(
+                "Continuous result does not answer its declared plan outcome",
+                code="continuous_plan_mismatch",
+            )
         if row["row_role"] not in {"overall", "exposure_level"}:
-            raise ValueError("Unknown continuous result row role")
-        coordinate = f"{summary['grouping_variable']}={row['group']}"
-        group = _reader_name(labels.get(coordinate, coordinate))
-        label = in_sentence_label(_reader_name(labels.get(outcome, outcome)))
+            raise DescriptiveReportFactError(
+                "Unknown continuous result row role",
+                code="continuous_row_role_unknown",
+            )
+        grouping_var = summary["grouping_variable"]
+        coordinate = f"{grouping_var}={row['group']}"
+        quoted_coordinate = f"{grouping_var}={json.dumps(row['group'], ensure_ascii=False)}"
+        raw_group = labels.get(coordinate, labels.get(quoted_coordinate, coordinate))
+        group, used_group_label = _resolve_reader_label(raw_group, fallback=coordinate)
+        raw_outcome = labels.get(outcome, outcome)
+        outcome_reader, _ = _resolve_reader_label(raw_outcome, fallback=outcome)
+        label = in_sentence_label(outcome_reader)
         unit = row.get("unit") or getattr(variables.get(outcome), "unit", None) or ""
-        if re.search(r"[{}\[\]`<>\\*_#|\n\r]", f"{label}{group}{unit}"):
-            raise ValueError("Unsafe continuous reader label")
+        if (
+            (unit and (_has_unsafe_reader_markup(unit) or re.search(r"[*_#|\n\r]", unit)))
+            or re.search(r"[#|\n\r]", f"{label}{group}")
+        ):
+            raise DescriptiveReportFactError(
+                "Unsafe continuous reader label",
+                code="unsafe_continuous_reader_label",
+            )
         # Use the shared reader precision, including its trailing-zero policy.
         values = {key: round_reader_numeric_display(f"{row[key]:.12f}")[0]
                   for key in ("median", "q25", "q75") if row[key] is not None}
@@ -1256,11 +1554,12 @@ def compile_continuous_outcome_report_facts(records, *, evidence, reader_display
         part = (f"{distribution} in {group}" if role == "group" else
                 f"the overall median was {distribution}" if role == "overall" else
                 f"the median among {row['group_n']:,} {unit_name} with unmeasured exposure was {distribution}")
+        group_citations = citations.get(coordinate, citations.get(quoted_coordinate, ())) if used_group_label else ()
         fact = DescriptiveReportFact(
             subsection="Secondary analyses", text="",
             evidence_id=source.evidence_id, source_sha256=source.sha256,
             source_fields=tuple(f"rows[{position}].{key}" for key in _CONTINUOUS_FIELDS),
-            supporting_evidence_ids=citations.get(coordinate, ()),
+            supporting_evidence_ids=group_citations,
             step_id=step_id, product_id=CONTINUOUS_OUTCOME_OUTPUT, outcome=outcome,
         )
         grouped.setdefault((step_id, source.evidence_id, outcome, label), []).append((role, part, fact))
@@ -1459,21 +1758,21 @@ def render_local_outcome_missingness(*, plan: Any, records: Sequence[Mapping[str
 
     actual_capsule_sha = verified_deferred_input_capsule_digest(run_dir=evidence.root, evidence_store=evidence)
     if actual_capsule_sha is None:
-        raise ValueError("outcome_missing_actual_input_missing")
+        raise DescriptiveReportFactError("outcome_missing_actual_input_missing", code="outcome_missing_actual_input_missing")
     steps = [step for step in getattr(plan, "steps", ())
              if getattr(step, "planned_analysis_role", None) == "primary"
              and getattr(step, "exposure_outcome_distribution_spec", None) is not None]
     if len(steps) != 1:
-        raise ValueError("outcome_missing_primary_distribution_invalid")
+        raise DescriptiveReportFactError("outcome_missing_primary_distribution_invalid", code="outcome_missing_primary_distribution_invalid")
     step = steps[0]
     current = current_successful_step_records(records)
     projected = RegisteredOutputEnvelopeConsumer().authoritative_writer_records(current, evidence_store=evidence)
     matches = [row for row in projected if row.get("step_id") == step.step_id and row.get("status") == "ok"]
     if len(matches) != 1:
-        raise ValueError("outcome_missing_distribution_not_current")
+        raise DescriptiveReportFactError("outcome_missing_distribution_not_current", code="outcome_missing_distribution_not_current")
     row = matches[0]
     if row.get("run_input_capsule_sha256") != actual_capsule_sha:
-        raise ValueError("outcome_missing_actual_input_mismatch")
+        raise DescriptiveReportFactError("outcome_missing_actual_input_mismatch", code="outcome_missing_actual_input_mismatch")
     summary_id = str(row.get("step_summary_evidence_id") or "")
     source = evidence.get(summary_id)
     summary = _verified_evidence_json(evidence, summary_id, exact_evidence_id=True, expected_kind="statistic")
@@ -1484,73 +1783,73 @@ def render_local_outcome_missingness(*, plan: Any, records: Sequence[Mapping[str
             or summary.get("outcome") != step.exposure_outcome_distribution_spec.outcome
             or summary.get("denominator_policy") != "observed_outcome_rows"
             or step.exposure_outcome_distribution_spec.denominator_policy != "observed_outcome_rows"):
-        raise ValueError("outcome_missing_distribution_authority_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_authority_invalid", code="outcome_missing_distribution_authority_invalid")
     reconciliation = summary.get("source_row_count_reconciliation") or {}
     cohort_n = _count(summary.get("cohort_n"))
     if (reconciliation.get("source_rows") != cohort_n
             or reconciliation.get("analyzed_rows") != cohort_n
             or reconciliation.get("excluded_missing_exposure_rows") != 0
             or reconciliation.get("filtering_performed") is not False):
-        raise ValueError("outcome_missing_full_cohort_unavailable")
+        raise DescriptiveReportFactError("outcome_missing_full_cohort_unavailable", code="outcome_missing_full_cohort_unavailable")
     binding = (row.get("writer_artifact_bindings") or {}).get("table:exposure_outcome_distribution")
     if not isinstance(binding, Mapping):
-        raise ValueError("outcome_missing_distribution_table_missing")
+        raise DescriptiveReportFactError("outcome_missing_distribution_table_missing", code="outcome_missing_distribution_table_missing")
     table = evidence.get(binding.get("evidence_id"))
     if (table is None or table.kind != "table" or table.produced_by_step != step.step_id
             or table.sha256 != binding.get("sha256")):
-        raise ValueError("outcome_missing_distribution_table_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_table_invalid", code="outcome_missing_distribution_table_invalid")
     path = verified_run_evidence_path(evidence.root, table)
     if path is None:
-        raise ValueError("outcome_missing_distribution_table_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_table_invalid", code="outcome_missing_distribution_table_invalid")
     with path.open(encoding="utf-8", newline="") as handle:
         table_rows = list(csv.DictReader(handle))
     overall_rows = [item for item in table_rows if item.get("row_role") == "overall"]
     if len(overall_rows) != 1:
-        raise ValueError("outcome_missing_full_cohort_unavailable")
+        raise DescriptiveReportFactError("outcome_missing_full_cohort_unavailable", code="outcome_missing_full_cohort_unavailable")
     overall = overall_rows[0]
     def cell(name: str) -> int:
         value = overall.get(name, "")
         if not re.fullmatch(r"0|[1-9][0-9]*", value):
-            raise ValueError("outcome_missing_distribution_count_invalid")
+            raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
         return int(value)
     missing, known, total = cell("outcome_missing_n"), cell("outcome_observed_n"), cell("n_rows")
     if total != cohort_n or known + missing != total or cell("outcome_denominator") != known:
-        raise ValueError("outcome_missing_distribution_count_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
     claims = evidence.authoritative_numeric_claims(records)
     risks = summary["descriptive_estimates"]["outcome_absolute_risks"]
     if not isinstance(risks, list) or not risks:
-        raise ValueError("outcome_missing_distribution_count_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
     level_rows = [item for item in table_rows if item.get("row_role") == "exposure_level"]
     if len(level_rows) != len(risks):
-        raise ValueError("outcome_missing_distribution_count_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
     levels = {}
     for item in level_rows:
         value = item.get("exposure_level_index", "")
         if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.0+)?", value):
-            raise ValueError("outcome_missing_distribution_count_invalid")
+            raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
         levels[int(float(value))] = item
     if len(levels) != len(level_rows):
-        raise ValueError("outcome_missing_distribution_count_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
     sums = {"missing_n": 0, "denominator": 0}
     for index, risk in enumerate(risks):
         level = levels.get(_count(risk.get("level_index")))
         if level is None:
-            raise ValueError("outcome_missing_distribution_count_invalid")
+            raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
         for key, table_key in (("missing_n", "outcome_missing_n"),
                                ("denominator", "outcome_observed_n")):
             value = level.get(table_key, "")
             if not re.fullmatch(r"0|[1-9][0-9]*", value) or int(value) != risk.get(key):
-                raise ValueError("outcome_missing_distribution_count_invalid")
+                raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
         for key in sums:
             value = _count(risk.get(key))
             field = f"descriptive_estimates.outcome_absolute_risks[{index}].{key}"
             found = [claim for claim in claims if claim.step_id == step.step_id
                      and claim.evidence_id == summary_id and claim.source_field == field]
             if len(found) != 1 or found[0].canonical != value:
-                raise ValueError("outcome_missing_distribution_claim_invalid")
+                raise DescriptiveReportFactError("outcome_missing_distribution_claim_invalid", code="outcome_missing_distribution_claim_invalid")
             sums[key] += value
     if sums != {"missing_n": missing, "denominator": known}:
-        raise ValueError("outcome_missing_distribution_count_invalid")
+        raise DescriptiveReportFactError("outcome_missing_distribution_count_invalid", code="outcome_missing_distribution_count_invalid")
     payload = {"schema_version": "easyicu.local-outcome-missingness/1", "outcome_missing_n": missing,
                "outcome_observed_n": known, "cohort_n": total, "step_id": step.step_id,
                "summary_evidence_id": summary_id, "summary_sha256": source.sha256,
@@ -1568,7 +1867,7 @@ def render_local_outcome_missingness(*, plan: Any, records: Sequence[Mapping[str
         matching = [claim for claim in evidence.numeric_claims() if claim.evidence_id == local.evidence_id
                     and claim.step_id == local.evidence_id and claim.source_field == field]
         if len(matching) != 1 or matching[0].canonical != value:
-            raise ValueError("outcome_missing_local_claim_invalid")
+            raise DescriptiveReportFactError("outcome_missing_local_claim_invalid", code="outcome_missing_local_claim_invalid")
         local_claims[f"outcome_missing_{suffix}"] = matching[0]
     zh = str(language).lower().startswith("zh")
     text = (f"\n\n结局未知人数为 {missing}[^outcome_missing_missing]；结局已知人数为 {known}[^outcome_missing_known]，"
