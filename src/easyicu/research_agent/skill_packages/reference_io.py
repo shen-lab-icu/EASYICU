@@ -126,7 +126,7 @@ def plot_intervals(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from ..execution.runners.effect_scale import describe_effect_scale
+    from ..contracts.effect_scale import describe_effect_scale
     from ..figures.publication import apply_publication_style
 
     palette = apply_publication_style(font_size=8)

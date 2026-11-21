@@ -74,7 +74,7 @@ from .adjusted_association_executor import ADJUSTED_ASSOCIATION_ESTIMATES_COLUMN
 from .exposure_outcome_distribution_executor import (
     EXPOSURE_OUTCOME_DISTRIBUTION_COLUMNS,
 )
-from .effect_scale import describe_effect_scale
+from ...contracts.effect_scale import describe_effect_scale
 from .figure_input_capability import TypedInputCapability
 from .typed_input_binding import load_typed_input
 from ._shared import figure_product as _figure_product, method_head as _method_head

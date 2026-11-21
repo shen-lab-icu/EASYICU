@@ -443,6 +443,7 @@
     "src/easyicu/research_agent/contracts/dependence.py",
     "src/easyicu/research_agent/contracts/descriptive_execution.py",
     "src/easyicu/research_agent/contracts/diagnostic_specs.py",
+    "src/easyicu/research_agent/contracts/effect_scale.py",
     "src/easyicu/research_agent/contracts/endpoint.py",
     "src/easyicu/research_agent/contracts/executed_method_design.py",
     "src/easyicu/research_agent/contracts/execution_result.py",
@@ -929,6 +930,7 @@
     "src/easyicu/research_agent/planning/requirement_typing/source.py",
     "src/easyicu/research_agent/planning/revision_authority_registry.py",
     "src/easyicu/research_agent/planning/robustness_contract.py",
+    "src/easyicu/research_agent/planning/robustness_independence.py",
     "src/easyicu/research_agent/planning/robustness_plan_mutation.py",
     "src/easyicu/research_agent/planning/robustness_variant_menu.py",
     "src/easyicu/research_agent/planning/runtime_suffix.py",
@@ -1611,7 +1613,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "037448b527ec546513b230a001f4692256bb42e5a0cd028f66e95324cf4c8b2a",
+  "scorer_tree_sha256": "cb3056e3e7a7f486664771c2e3a96d55213666972c2a79a3abdf89eba306babf",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [

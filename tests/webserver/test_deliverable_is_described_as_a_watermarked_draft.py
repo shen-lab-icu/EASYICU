@@ -4,6 +4,7 @@ Wording only: no gate, status or code path is exercised here.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,11 +51,8 @@ def test_the_readiness_remediation_and_its_translation_key_stay_in_step() -> Non
         "prose, or record an evidence-backed not-applicable decision before "
         "the researcher revises the draft for submission."
     )
-    assert (
-        '"Address each open reporting item with bound evidence or manuscript "\n'
-        '                    "prose, or record an evidence-backed not-applicable decision before "\n'
-        '                    "the researcher revises the draft for submission."'
-    ) in projection
+    joined = re.sub(r'" "', "", projection)
+    assert sentence in joined
     assert "'" + sentence + "':" in render
 
 

@@ -26,7 +26,7 @@ import math
 from dataclasses import dataclass
 from typing import Literal, Optional
 
-from ..execution.runners.effect_scale import describe_effect_scale
+from ..contracts.effect_scale import describe_effect_scale
 from ..robustness.panel import RobustnessPanel, RobustnessPanelRow, row_was_estimated
 
 Tier = Literal[

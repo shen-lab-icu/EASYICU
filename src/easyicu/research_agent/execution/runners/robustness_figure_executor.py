@@ -102,7 +102,7 @@ from ...figures.robustness import (
     assess_robustness_effect_comparability,
     primary_restatement_rows,
 )
-from .effect_scale import describe_effect_scale
+from ...contracts.effect_scale import describe_effect_scale
 from .figure_input_capability import TypedInputCapability
 from ._shared import figure_product as _figure_product, method_head as _method_head
 

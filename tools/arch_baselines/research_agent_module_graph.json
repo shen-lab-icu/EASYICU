@@ -1530,6 +1530,10 @@
     ],
     [
       "easyicu.research_agent.agents.progressive_variant_fill",
+      "easyicu.research_agent.planning.robustness_independence"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_variant_fill",
       "easyicu.research_agent.planning.robustness_variant_menu"
     ],
     [
@@ -6174,6 +6178,10 @@
     ],
     [
       "easyicu.research_agent.execution.runners.adjusted_association_figure_executor",
+      "easyicu.research_agent.contracts.effect_scale"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.adjusted_association_figure_executor",
       "easyicu.research_agent.contracts.figure_plan"
     ],
     [
@@ -6191,10 +6199,6 @@
     [
       "easyicu.research_agent.execution.runners.adjusted_association_figure_executor",
       "easyicu.research_agent.execution.runners.adjusted_association_executor"
-    ],
-    [
-      "easyicu.research_agent.execution.runners.adjusted_association_figure_executor",
-      "easyicu.research_agent.execution.runners.effect_scale"
     ],
     [
       "easyicu.research_agent.execution.runners.adjusted_association_figure_executor",
@@ -6939,6 +6943,10 @@
     [
       "easyicu.research_agent.execution.runners.deterministic_robustness",
       "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.effect_scale",
+      "easyicu.research_agent.contracts.effect_scale"
     ],
     [
       "easyicu.research_agent.execution.runners.exposure_outcome_distribution_executor",
@@ -7938,6 +7946,10 @@
     ],
     [
       "easyicu.research_agent.execution.runners.robustness_figure_executor",
+      "easyicu.research_agent.contracts.effect_scale"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.robustness_figure_executor",
       "easyicu.research_agent.contracts.figure_plan"
     ],
     [
@@ -7947,10 +7959,6 @@
     [
       "easyicu.research_agent.execution.runners.robustness_figure_executor",
       "easyicu.research_agent.execution.runners.deterministic_robustness"
-    ],
-    [
-      "easyicu.research_agent.execution.runners.robustness_figure_executor",
-      "easyicu.research_agent.execution.runners.effect_scale"
     ],
     [
       "easyicu.research_agent.execution.runners.robustness_figure_executor",
@@ -14525,6 +14533,22 @@
       "easyicu.research_agent.planning.cohort_contract"
     ],
     [
+      "easyicu.research_agent.planning.robustness_independence",
+      "easyicu.research_agent.planning.progressive_contract"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_independence",
+      "easyicu.research_agent.planning.robustness_contract"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_independence",
+      "easyicu.research_agent.planning.robustness_variant_menu"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_independence",
+      "easyicu.research_agent.schema"
+    ],
+    [
       "easyicu.research_agent.planning.robustness_plan_mutation",
       "easyicu.research_agent.schema"
     ],
@@ -16966,7 +16990,7 @@
     ],
     [
       "easyicu.research_agent.reporting.robustness_consistency",
-      "easyicu.research_agent.execution.runners.effect_scale"
+      "easyicu.research_agent.contracts.effect_scale"
     ],
     [
       "easyicu.research_agent.reporting.robustness_consistency",
@@ -16983,6 +17007,10 @@
     [
       "easyicu.research_agent.reporting.scientific_maturity",
       "easyicu.research_agent.planning.novelty_contract"
+    ],
+    [
+      "easyicu.research_agent.reporting.scientific_maturity",
+      "easyicu.research_agent.planning.robustness_independence"
     ],
     [
       "easyicu.research_agent.reporting.scientific_maturity",
@@ -18474,7 +18502,7 @@
     ],
     [
       "easyicu.research_agent.skill_packages.reference_io",
-      "easyicu.research_agent.execution.runners.effect_scale"
+      "easyicu.research_agent.contracts.effect_scale"
     ],
     [
       "easyicu.research_agent.skill_packages.reference_io",
@@ -18657,9 +18685,9 @@
   "metrics": {
     "cyclic_module_count": 2,
     "cyclic_scc_count": 1,
-    "edge_count": 4655,
+    "edge_count": 4662,
     "largest_scc_size": 2,
-    "module_count": 929,
+    "module_count": 931,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -18847,6 +18875,7 @@
     "easyicu.research_agent.contracts.dependence": "contracts/dependence.py",
     "easyicu.research_agent.contracts.descriptive_execution": "contracts/descriptive_execution.py",
     "easyicu.research_agent.contracts.diagnostic_specs": "contracts/diagnostic_specs.py",
+    "easyicu.research_agent.contracts.effect_scale": "contracts/effect_scale.py",
     "easyicu.research_agent.contracts.endpoint": "contracts/endpoint.py",
     "easyicu.research_agent.contracts.executed_method_design": "contracts/executed_method_design.py",
     "easyicu.research_agent.contracts.execution_result": "contracts/execution_result.py",
@@ -19333,6 +19362,7 @@
     "easyicu.research_agent.planning.requirement_typing.source": "planning/requirement_typing/source.py",
     "easyicu.research_agent.planning.revision_authority_registry": "planning/revision_authority_registry.py",
     "easyicu.research_agent.planning.robustness_contract": "planning/robustness_contract.py",
+    "easyicu.research_agent.planning.robustness_independence": "planning/robustness_independence.py",
     "easyicu.research_agent.planning.robustness_plan_mutation": "planning/robustness_plan_mutation.py",
     "easyicu.research_agent.planning.robustness_variant_menu": "planning/robustness_variant_menu.py",
     "easyicu.research_agent.planning.runtime_suffix": "planning/runtime_suffix.py",

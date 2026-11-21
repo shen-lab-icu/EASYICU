@@ -19,7 +19,7 @@ from typing import Any, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..agents.progressive_variant_fill import (
+from ..planning.robustness_independence import (
     panel_row_duplicates_primary,
     robustness_spec_is_independent,
 )
