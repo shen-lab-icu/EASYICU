@@ -1417,15 +1417,19 @@ class _ObservedRequirement:
     verified: bool
     kind: str
     deliverable_kinds: tuple[str, ...]
+    exposure_choice: bool = False
 
     @classmethod
-    def from_feedback(cls, feedback: _RequirementRepair, *, verified: bool) -> _ObservedRequirement:
+    def from_feedback(
+        cls, feedback: _RequirementRepair, *, verified: bool, exposure_choice: bool = False,
+    ) -> _ObservedRequirement:
         return cls(
             feedback=feedback,
             clauses=frozenset(map(normalize_question_quote, feedback.get("clause_quotes") or ())),
             verified=verified,
             kind=feedback.get("kind") or "",
             deliverable_kinds=tuple(sorted(feedback.get("deliverable_kinds") or ())),
+            exposure_choice=exposure_choice,
         )
 
 
@@ -1438,16 +1442,19 @@ def _unmatched_requirements(
     def match(index: int, seen: set[int]) -> bool:
         prior = previous[index]
         for position, row in enumerate(current):
-            if position in seen or not prior.clauses <= row.clauses:
+            if position in seen:
                 continue
-            if prior.verified and (
-                not row.verified or prior.kind != row.kind or prior.deliverable_kinds != row.deliverable_kinds
-            ):
-                continue
-            if not prior.verified and (row.kind == "delivery" or row.deliverable_kinds):
-                kinds = set(neutral_delivery_kinds(prior.feedback["quote"]))
-                if not kinds or not kinds.issuperset(row.deliverable_kinds):
+            if not row.exposure_choice:
+                if not prior.clauses <= row.clauses:
                     continue
+                if prior.verified and (
+                    not row.verified or prior.kind != row.kind or prior.deliverable_kinds != row.deliverable_kinds
+                ):
+                    continue
+                if not prior.verified and (row.kind == "delivery" or row.deliverable_kinds):
+                    kinds = set(neutral_delivery_kinds(prior.feedback["quote"]))
+                    if not kinds or not kinds.issuperset(row.deliverable_kinds):
+                        continue
             seen.add(position)
             if position not in assigned or match(assigned[position], seen):
                 assigned[position] = index
@@ -1567,12 +1574,13 @@ def check_plan_requirements_for_repair(
     present: dict[_RequirementKey, list[_ObservedRequirement]] = defaultdict(list)
     unresolved: list[_RequirementRepair] = []
     for row in rows:
-        if row.get("exposure_choice"):
-            continue  # This changes the estimand and requires a human choice.
+        has_exposure_choice = bool(row.get("exposure_choice"))
         verdict = row.get("gap_verification")
-        host_verified = row.get("verified_by_host") is True
-        uncovered = row["disposition"] == "not_covered" and host_verified
-        unverified_gap = row["disposition"] == "capability_gap" and verdict != "verified"
+        host_verified = row.get("verified_by_host") is True or has_exposure_choice
+        # An exposure-choice row changes the estimand and produces its own human-choice stop,
+        # so it is kept in ``present`` as host-verified without entering ``unresolved``.
+        uncovered = not has_exposure_choice and row["disposition"] == "not_covered" and host_verified
+        unverified_gap = not has_exposure_choice and row["disposition"] == "capability_gap" and verdict != "verified"
         if not (host_verified or unverified_gap):
             continue
         kinds = row.get("deliverable_kinds")
@@ -1596,7 +1604,11 @@ def check_plan_requirements_for_repair(
         }
         key = _requirement_key(feedback)
         if key[0]:
-            present[key].append(_ObservedRequirement.from_feedback(feedback, verified=host_verified))
+            present[key].append(
+                _ObservedRequirement.from_feedback(
+                    feedback, verified=host_verified, exposure_choice=has_exposure_choice,
+                )
+            )
         if uncovered or unverified_gap:
             unresolved.append(feedback)
     omitted_by_key: dict[_RequirementKey, list[_RequirementRepair]] = {}
@@ -1618,14 +1630,42 @@ def check_plan_requirements_for_repair(
     return ()
 
 
+def _plan_claim(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Preserve the plan's unverified attestation when the host restores a prior judgment."""
+
+    claim: dict[str, Any] = {
+        "disposition": row.get("disposition", "attested"),
+        "verified_by_host": False,
+    }
+    for field_name in ("id", "reason_code", "claimed_coverage", "reading_step_ids", "note", "kind"):
+        value = row.get(field_name)
+        if value not in (None, "", []):
+            claim[field_name] = value
+    return claim
+
+
 def _restore_omitted_rows(path: Path, record: Mapping[str, Any], omitted: Sequence[_RequirementRepair]) -> None:
     """Put each dropped requirement back into the review record, marked as the host's doing."""
 
     judged = [dict(row) for row in record.get("judged", ())]
     for item in omitted:
         gap = item.get("gap")
+        item_key = _requirement_key(item)
+        attested_index = next(
+            (
+                index
+                for index, existing in enumerate(judged)
+                if existing.get("disposition") == "attested"
+                and existing.get("verified_by_host") is not True
+                and not existing.get("restored_by_host")
+                and isinstance(existing.get("quote"), str)
+                and _requirement_key(existing) == item_key
+            ),
+            None,
+        )
         row: dict[str, Any] = {
-            "id": item["requirement_id"], "quote": item["quote"],
+            "id": (judged[attested_index].get("id") if attested_index is not None else None) or item["requirement_id"],
+            "quote": item["quote"],
             "disposition": "capability_gap" if gap is not None else "not_covered",
             "verified_by_host": gap is None, "restored_by_host": True,
             "clauses": [{"quote": quote, "disposition": "not_covered"} for quote in item.get("uncovered_clauses", ())],
@@ -1635,7 +1675,11 @@ def _restore_omitted_rows(path: Path, record: Mapping[str, Any], omitted: Sequen
         for key in ("kind", "reason_code", "effect_measure", "deliverable_kinds"):
             if item.get(key):
                 row[key] = item[key]
-        judged.append(row)
+        if attested_index is not None:
+            row["plan_claim"] = _plan_claim(judged[attested_index])
+            judged[attested_index] = row
+        else:
+            judged.append(row)
     path.write_text(
         json.dumps({**record, "judged": judged}, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
