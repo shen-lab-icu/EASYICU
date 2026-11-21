@@ -134,7 +134,10 @@ from ..providers.strict_json_schema import (
     strictify_json_schema,
 )
 from ..providers.structured_retry import call_llm_with_structured_retry
-from .progressive_variant_fill import robustness_intent_required
+from .progressive_variant_fill import (
+    fill_foundation_variants,
+    robustness_intent_required,
+)
 from ..research_context.concept_population import context_data_constraints
 from ..planning.publication_readiness import render_required_plan_shape
 from ..schema import AnalysisPlan, ResearchContext
@@ -1877,7 +1880,22 @@ def run_family_spec_attempt(
         materializations=[],
         prompt_metrics=attempt.prompt_metrics,
     )
+    require_robustness_intent = robustness_intent_required(
+        context,
+        article_context=article_context,
+        outline_analysis_type=outline.analysis_type,
+        enforce_article_contract=enforce_article_contract,
+    )
     foundation_materialization = draft.foundation
+    if require_robustness_intent and any(
+        step.module_id == "robustness_replay" for step in outline.steps
+    ):
+        foundation_materialization = fill_foundation_variants(
+            foundation_materialization,
+            context=context,
+            outline=outline,
+        )
+        draft = replace(draft, foundation=foundation_materialization)
     attempt.foundation = foundation_materialization
     checkpoint_emitter.emit(
         stage="foundation",

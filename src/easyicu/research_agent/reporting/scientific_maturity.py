@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +19,10 @@ from typing import Any, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..agents.progressive_variant_fill import (
+    panel_row_duplicates_primary,
+    robustness_spec_is_independent,
+)
 from ..planning.scientific_review import (
     association_study as _plan_association_study,
     method_source_facts,
@@ -425,17 +428,42 @@ def _novelty_facts(
     }
 
 
-def _robustness_facts(run_dir: Path, plan: Optional[AnalysisPlan]) -> dict[str, Any]:
+def _robustness_facts(
+    run_dir: Path,
+    plan: Optional[AnalysisPlan],
+    context: Optional[ResearchContext] = None,
+) -> dict[str, Any]:
     panel = _read_json(run_dir, "robustness_panel.json")
     rows = [row for row in panel.get("rows") or [] if isinstance(row, Mapping)]
     primary_id = str(panel.get("primary_spec_id") or "primary")
     primary = next((row for row in rows if str(row.get("spec_id")) == primary_id), None)
     variants = [row for row in rows if str(row.get("spec_id")) != primary_id]
-    declared_axes = {
-        str(spec.axis)
-        for spec in (plan.robustness_specs if plan is not None else ())
-        if str(spec.axis)
+    variants_by_id = {
+        str(row.get("spec_id") or "").strip(): row
+        for row in variants
+        if str(row.get("spec_id") or "").strip()
     }
+    if plan is not None:
+        declared_axes = {
+            str(spec.axis)
+            for spec in plan.robustness_specs
+            if str(spec.axis)
+            and robustness_spec_is_independent(
+                spec,
+                context=context,
+                plan=plan,
+                panel_row=variants_by_id.get(spec.spec_id),
+                primary_row=primary,
+            )
+        }
+    else:
+        declared_axes = {
+            str(row.get("axis") or "").strip()
+            for row in variants
+            if str(row.get("axis") or "").strip() not in {"", "primary"}
+            and row.get("converged") is True
+            and not panel_row_duplicates_primary(row, primary)
+        }
     model_grid = _registered_association_model_grid_facts(run_dir)
     family_robustness = _registered_family_robustness_facts(run_dir)
     axes = sorted(
@@ -443,23 +471,6 @@ def _robustness_facts(run_dir: Path, plan: Optional[AnalysisPlan]) -> dict[str, 
         | set(model_grid["axes"])
         | set(family_robustness["axes"])
     )
-
-    def same_estimate(row: Mapping[str, Any]) -> bool:
-        if primary is None:
-            return False
-        keys = ("point_estimate", "ci_low", "ci_high")
-        try:
-            return all(
-                math.isclose(
-                    float(row.get(key)),
-                    float(primary.get(key)),
-                    rel_tol=1e-12,
-                    abs_tol=1e-12,
-                )
-                for key in keys
-            ) and int(row.get("n") or 0) == int(primary.get("n") or 0)
-        except (TypeError, ValueError):
-            return False
 
     return {
         "declared_axes": axes,
@@ -473,7 +484,7 @@ def _robustness_facts(run_dir: Path, plan: Optional[AnalysisPlan]) -> dict[str, 
             or model_grid["variant_count"]
             or family_robustness["variant_count"]
         )
-        and all(same_estimate(row) for row in variants)
+        and all(panel_row_duplicates_primary(row, primary) for row in variants)
         and (
             not model_grid["variant_count"]
             or bool(model_grid["all_variants_duplicate_primary"])
@@ -1063,7 +1074,7 @@ def build_scientific_maturity_audit(
             else {}
         ),
     )
-    robustness = _robustness_facts(run_dir, plan)
+    robustness = _robustness_facts(run_dir, plan, context=context)
     display = (
         dict(display_suite)
         if isinstance(display_suite, Mapping)
