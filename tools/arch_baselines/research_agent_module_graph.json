@@ -813,6 +813,10 @@
     ],
     [
       "easyicu.research_agent.agents.family_spec_planner",
+      "easyicu.research_agent.agents.progressive_variant_fill"
+    ],
+    [
+      "easyicu.research_agent.agents.family_spec_planner",
       "easyicu.research_agent.bounded_repair"
     ],
     [
@@ -922,10 +926,6 @@
     [
       "easyicu.research_agent.agents.family_spec_planner",
       "easyicu.research_agent.providers.structured_retry"
-    ],
-    [
-      "easyicu.research_agent.agents.family_spec_planner",
-      "easyicu.research_agent.reporting.article_contract"
     ],
     [
       "easyicu.research_agent.agents.family_spec_planner",
@@ -1517,11 +1517,19 @@
     ],
     [
       "easyicu.research_agent.agents.progressive_variant_fill",
+      "easyicu.research_agent.planning.analysis_types"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_variant_fill",
       "easyicu.research_agent.planning.progressive_contract"
     ],
     [
       "easyicu.research_agent.agents.progressive_variant_fill",
       "easyicu.research_agent.planning.robustness_variant_menu"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_variant_fill",
+      "easyicu.research_agent.reporting.article_contract"
     ],
     [
       "easyicu.research_agent.agents.progressive_variant_fill",
@@ -14113,6 +14121,10 @@
     ],
     [
       "easyicu.research_agent.planning.publication_readiness",
+      "easyicu.research_agent.authority.declared_levels"
+    ],
+    [
+      "easyicu.research_agent.planning.publication_readiness",
       "easyicu.research_agent.contracts.claim_ceiling"
     ],
     [
@@ -14785,6 +14797,10 @@
     ],
     [
       "easyicu.research_agent.planning.scientific_review",
+      "easyicu.research_agent.planning.progressive_contract"
+    ],
+    [
+      "easyicu.research_agent.planning.scientific_review",
       "easyicu.research_agent.planning.publication_readiness"
     ],
     [
@@ -14798,6 +14814,10 @@
     [
       "easyicu.research_agent.planning.scientific_review",
       "easyicu.research_agent.planning.robustness_contract"
+    ],
+    [
+      "easyicu.research_agent.planning.scientific_review",
+      "easyicu.research_agent.planning.robustness_variant_menu"
     ],
     [
       "easyicu.research_agent.planning.scientific_review",
@@ -18628,7 +18648,7 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4649,
+    "edge_count": 4654,
     "largest_scc_size": 0,
     "module_count": 929,
     "package_count": 43,
