@@ -78,7 +78,7 @@ def test_another_family_universe_is_unchanged(monkeypatch: pytest.MonkeyPatch) -
     study = {
         "modules": ["demographics", "outcome"],
         "cohort": {},
-        "analysis_design": {**_PREDICTION, "analysis_family": "association_study"},
+        "analysis_design": {**_PREDICTION, "analysis_family": "descriptive_epidemiology"},
     }
 
     profile = research_launch_scientific._data_foundation_profile(
