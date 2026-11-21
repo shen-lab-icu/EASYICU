@@ -15,7 +15,8 @@ from ..reporting.article_contract import (
     declared_primary_lineage_step_ids,
     roles_covered_by_plan,
 )
-from ..schema import AnalysisPlan, ResearchContext
+from ..authority.declared_levels import closed_planning_levels_for
+from ..schema import AnalysisPlan, AnalysisStep, ResearchContext
 from ..contracts.claim_ceiling import first_result
 from .analysis_types import canonical_analysis_family, infer_analysis_type, longitudinal_trajectory_requested
 from .figure_strategy import (
@@ -26,7 +27,11 @@ from .figure_strategy import (
 from .study_design import build_study_design_brief
 from .progressive_module_ids import progressive_module_ids_for_analysis_types
 
-from ..contracts.cohort_summary import DESCRIPTIVE_SUMMARY_ACTION
+from ..contracts.cohort_summary import (
+    DESCRIPTIVE_SUMMARY_ACTION,
+    declared_summary_columns,
+    primary_descriptive_summary_scope_error,
+)
 from ..contracts.continuous_outcome_summary import CONTINUOUS_OUTCOME_SUMMARY
 from ..contracts.phenotype_comparison import (
     ASSIGNMENTS_PRODUCT, COMPARISON_ACTION, TRAJECTORY_ASSIGNMENTS_PRODUCT, TRAJECTORY_FREEZE_PRODUCT,
@@ -245,6 +250,66 @@ def requested_outcomes(context: ResearchContext) -> tuple[str, ...]:
     ))
 
 
+def _has_closed_grouping_for_binary_outcome(context: ResearchContext, family: str) -> bool:
+    """Whether a no-exposure descriptive binary-outcome context offers a closed grouping column."""
+
+    outcome = str(context.target_outcome or "").strip()
+    if (
+        family != "descriptive_epidemiology"
+        or context.primary_exposure
+        or not outcome
+        or context.endpoint is None
+        or context.endpoint.kind != "binary"
+    ):
+        return False
+    variables = {v.name: v for v in context.variables}
+    id_columns = set(context.cohort.id_columns)
+    return any(
+        v.name != outcome
+        and v.name not in id_columns
+        and v.role.value not in {"id", "index", "meta", "time"}
+        and len(closed_planning_levels_for(name=v.name, variables=variables)) >= 2
+        for v in context.variables
+    )
+
+
+def blocked_summary_distribution_grouping(
+    *,
+    context: ResearchContext,
+    step: AnalysisStep,
+    analysis_type: str | None = None,
+) -> str | None:
+    """Return closed grouping G when a descriptive primary summary pairs G with a binary target outcome."""
+
+    family = canonical_analysis_family(analysis_type) if analysis_type else infer_analysis_type(context).key
+    outcome = str(context.target_outcome or "").strip()
+    if (
+        family != "descriptive_epidemiology"
+        or not outcome
+        or context.endpoint is None
+        or context.endpoint.kind != "binary"
+    ):
+        return None
+    if any(not is_closed_cohort_product_key(str(value)) for value in step.inputs if ":" in str(value)):
+        return None
+    declared = declared_summary_columns(step)
+    variables = {v.name: v for v in context.variables}
+    if not declared or any(name not in variables for name in declared):
+        return None
+    id_columns = set(context.cohort.id_columns) | {
+        v.name for v in context.variables if v.role.value in {"id", "index"}
+    }
+    non_id = [name for name in declared if name not in id_columns]
+    if len(non_id) != 2 or len(set(non_id)) != 2 or outcome not in non_id:
+        return None
+    grouping = next(name for name in non_id if name != outcome)
+    if variables[grouping].role.value in {"id", "index", "meta", "time"}:
+        return None
+    if len(closed_planning_levels_for(name=grouping, variables=variables)) < 2:
+        return None
+    return grouping
+
+
 def required_plan_shape(
     context: ResearchContext, *, analysis_type: str | None = None, execution_tier: str = "article",
 ) -> tuple[RequiredPlanShape, ...]:
@@ -277,7 +342,7 @@ def required_plan_shape(
             inputs=(context.target_outcome, context.primary_exposure) if grouped_continuous else tuple(measured),
             reason_code=DESCRIPTIVE_PRIMARY_SUMMARY_MISSING,
         ))
-    elif ungrouped and len(measured) > 1:
+    elif ungrouped and len(measured) > 1 and not _has_closed_grouping_for_binary_outcome(context, family):
         # One primary summary takes one measurement; a question about whether,
         # how often or when several were recorded is a primary measurement audit.
         items.append(RequiredPlanShape(
@@ -449,13 +514,31 @@ def _remediations(
             inputs = (context.primary_exposure, *missing_outcomes, *cohorts)
         elif item.kind == "outcome" and module == "exposure_outcome_distribution":
             # Replaces a blocked primary summary, or adds the missing outcome's distribution.
-            source = next((step for step in plan.steps if step.planned_analysis_role == "primary"
-                           and step.scientific_action_id == DESCRIPTIVE_SUMMARY_ACTION), None) \
-                if code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED else None
-            if code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED and source is None:
-                continue
-            inputs = (*((context.primary_exposure,) if context.primary_exposure else ()),
-                      *(missing_outcomes or item.inputs), *cohorts)
+            source = next(
+                (step for step in plan.steps if primary_descriptive_summary_scope_error(step, context=context) is not None),
+                next((step for step in plan.steps if step.planned_analysis_role == "primary"
+                      and step.scientific_action_id == DESCRIPTIVE_SUMMARY_ACTION), None),
+            ) if code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED else None
+            if code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED:
+                if source is None:
+                    continue
+                if (
+                    context.primary_exposure
+                    and context.target_outcome
+                    and context.endpoint is not None
+                    and context.endpoint.kind == "binary"
+                ):
+                    inputs = (context.primary_exposure, *(missing_outcomes or item.inputs), *cohorts)
+                else:
+                    grouping = blocked_summary_distribution_grouping(
+                        context=context, step=source, analysis_type=plan.analysis_type,
+                    )
+                    if grouping is None:
+                        continue
+                    inputs = (grouping, context.target_outcome, *cohorts)
+            else:
+                inputs = (*((context.primary_exposure,) if context.primary_exposure else ()),
+                          *(missing_outcomes or item.inputs), *cohorts)
         elif item.kind in {"outcome", "adjustment"} and primary is not None and primary.model_requirements:
             action, module = primary.scientific_action_id, primary.method
             source = primary if item.kind == "adjustment" or context.target_outcome in missing_outcomes else None
@@ -478,6 +561,19 @@ def _remediations(
             step_id=source.step_id if source else None, action=action, module=module,
             planned_analysis_role=role, inputs=tuple(dict.fromkeys(inputs)),
         ))
+    if code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED and not repairs:
+        family = canonical_analysis_family(plan.analysis_type) if plan.analysis_type else infer_analysis_type(context).key
+        measured = [v.name for v in context.variables if v.role.value not in {"id", "index", "meta", "time"}]
+        source = next(
+            (step for step in plan.steps if primary_descriptive_summary_scope_error(step, context=context) is not None),
+            next((step for step in plan.steps if step.planned_analysis_role == "primary"
+                  and step.scientific_action_id == DESCRIPTIVE_SUMMARY_ACTION), None),
+        )
+        if family == "descriptive_epidemiology" and not context.primary_exposure and len(measured) > 1 and source is not None:
+            repairs.append(PlanShapeRemediation(
+                operation="replace_module", step_id=source.step_id, module="measurement_audit",
+                planned_analysis_role="primary", inputs=tuple(dict.fromkeys((*measured, *cohorts))),
+            ))
     return tuple({repair.model_dump_json(): repair for repair in repairs}.values())
 
 
