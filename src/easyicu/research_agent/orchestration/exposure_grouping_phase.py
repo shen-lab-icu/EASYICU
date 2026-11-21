@@ -954,6 +954,7 @@ def _refuse_empty_groups(
     """
 
     empty: list[str] = []
+    empty_concepts: list[str] = []
     for item in applied:
         rules = exposure_group_rules.read_grouping_rules(item.derivation())
         table = pq.read_table(cohort_path, columns=list(rules.read_columns))
@@ -961,11 +962,14 @@ def _refuse_empty_groups(
             exposure_group_rules.evaluate_grouping(rules, table).drop_null().to_pylist()
         )
         labels = item.record()["labels"]
-        empty.extend(
+        missing = [
             f"{item.grouping.id} {labels[group_id]!r}"
             for group_id, _rule in rules.groups
             if rules.codes[group_id] not in held
-        )
+        ]
+        if missing:
+            empty.extend(missing)
+            empty_concepts.append(item.grouping.concept)
     if empty:
         raise ProgressivePlanCompileError(
             "exposure_group_level_empty",
@@ -973,6 +977,7 @@ def _refuse_empty_groups(
             + "; ".join(empty)
             + ". Revise the grouping's thresholds.",
             path="exposure_groupings",
+            concepts=tuple(dict.fromkeys(empty_concepts)),
         )
 
 
@@ -1057,9 +1062,13 @@ def _stop(
             cause_code=_UNKNOWN_CONCEPT,
             findings=[item.record() for item in blocking],
         )
+    primary = next(
+        (item for item in blocking if item.disposition == "not_applied"), blocking[0]
+    )
+    concepts = tuple(dict.fromkeys(item.grouping.concept for item in blocking))
     code = (
         "exposure_group_not_applied"
-        if any(item.disposition == "not_applied" for item in blocking)
+        if primary.disposition == "not_applied"
         else "exposure_group_requires_extraction"
     )
     lines = "; ".join(
@@ -1070,6 +1079,8 @@ def _stop(
         code,
         f"The study's exposure grouping cannot be applied to this input: {lines}.",
         path="exposure_groupings",
+        cause_code=primary.reason,
+        concepts=concepts,
         findings=[item.record() for item in blocking],
     )
 

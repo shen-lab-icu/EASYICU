@@ -37,7 +37,29 @@
       tr('Discuss retrying the stopped task', '讨论如何重试已停止的任务'),
       tr('I want to retry the stopped task. Help me review what is needed to run it again. ', '我想重试已停止的任务。请帮我检查需要满足哪些条件。'),
     ];
-    if (action.kind === 'edit_plan' && action.params?.change_question === true) pair = [
+    if (action.kind === 'edit_plan' && action.params?.change_question === true && element === 'exposure_grouping') pair = [
+      concept ? tr(`Change how ${concept} is grouped`, `修改 ${concept} 的暴露分组`)
+        : tr('Change the exposure grouping', '修改暴露分组'),
+      concept ? tr(
+        `Change how this study groups ${concept} (for example its thresholds, units, or time window), then generate a fresh plan: `,
+        `请按以下方式修改本研究对 ${concept} 的暴露分组（例如阈值、单位或时间窗），然后重新生成计划：`,
+      ) : tr(
+        'Change how this study groups the exposure (for example its thresholds, units, or time window), then generate a fresh plan: ',
+        '请按以下方式修改本研究的暴露分组（例如阈值、单位或时间窗），然后重新生成计划：',
+      ),
+    ];
+    else if (action.kind === 'edit_plan' && action.params?.change_question === true && element === 'ungrouped_exposure') pair = [
+      concept ? tr(`Analyse ${concept} ungrouped`, `不分组，直接分析 ${concept}`)
+        : tr('Analyse the exposure ungrouped', '不分组，直接分析该暴露'),
+      concept ? tr(
+        `Do not group ${concept} into exposure categories; analyse ${concept} ungrouped instead, then generate a fresh plan.`,
+        `不要把 ${concept} 划分为暴露分组，改为直接分析未分组的 ${concept}，然后重新生成计划。`,
+      ) : tr(
+        'Do not group the exposure into categories; analyse the exposure ungrouped instead, then generate a fresh plan.',
+        '不要对暴露进行分组，改为直接分析未分组的暴露，然后重新生成计划。',
+      ),
+    ];
+    else if (action.kind === 'edit_plan' && action.params?.change_question === true) pair = [
       tr('Revise the research question', '修改研究问题'),
       tr('To address the issue above, I want to revise the research question as follows: ', '为解决上述问题，我想按以下内容修改研究问题：'),
     ];

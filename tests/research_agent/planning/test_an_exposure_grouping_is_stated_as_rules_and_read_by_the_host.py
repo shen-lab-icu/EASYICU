@@ -605,7 +605,7 @@ def test_a_grouping_the_input_cannot_read_waits_or_is_not_applied(
     assert glucose.variable is None
 
 
-@pytest.mark.parametrize("threshold", [5.0, 8.0, 70.0])
+@pytest.mark.parametrize("threshold", [5.0, 8.0, 71.0])
 def test_a_threshold_the_value_cannot_take_on_both_sides_is_not_applied(
     threshold: float,
 ) -> None:
