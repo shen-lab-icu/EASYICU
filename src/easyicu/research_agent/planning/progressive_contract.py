@@ -682,6 +682,24 @@ _CONCEPT_RULE = (
 )
 
 
+def fit_explanatory_text(value: str, limit: int) -> tuple[str, str | None]:
+    """An explanation that fits ``limit``, and its full text when it had to be cut.
+
+    Only prose that explains a declaration may be cut -- never a quote, an id or
+    a closed value.  The cut falls at a word boundary and ends with an ellipsis;
+    the caller keeps the full text beside it, so nothing is lost.
+    """
+
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text, None
+    head = text[: limit - 1]
+    boundary = head.rfind(" ")
+    if boundary >= limit // 2:
+        head = head[:boundary]
+    return head.rstrip(" ,;:") + "\u2026", text[:4_000]
+
+
 class ProgressiveCapabilityGap(BaseModel):
     """Something a question needs that no offered family can express.
 
@@ -697,6 +715,19 @@ class ProgressiveCapabilityGap(BaseModel):
     concept: Optional[str] = Field(default=None, min_length=1, max_length=128)
     element: Optional[CapabilityGapElement] = None
     detail: Optional[str] = Field(default=None, min_length=8, max_length=300)
+    #: The full explanation when ``detail`` was cut to fit; never offered to a Planner.
+    detail_full: SkipJsonSchema[Optional[str]] = Field(
+        default=None, max_length=4_000, exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fit_detail(cls, data: Any) -> Any:
+        if isinstance(data, Mapping) and isinstance(data.get("detail"), str) and "detail_full" not in data:
+            fitted, full = fit_explanatory_text(data["detail"], 300)
+            if full is not None:
+                return {**data, "detail": fitted, "detail_full": full}
+        return data
 
     @model_validator(mode="after")
     def _variable_gaps_name_a_concept(self) -> "ProgressiveCapabilityGap":

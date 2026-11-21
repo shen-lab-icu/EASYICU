@@ -105,6 +105,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from ..canonical_json import canonical_sha256
 from ..contracts.association_execution import primary_binary_effect_measure
@@ -119,6 +120,7 @@ from .progressive_contract import (
     CapabilityGapElement,
     CapabilityGapRequirement,
     ProgressiveCapabilityGap,
+    fit_explanatory_text,
 )
 from .question_quote import (
     QUOTE_NOT_IN_QUESTION,
@@ -426,6 +428,10 @@ class QuestionRequirement(BaseModel):
     coverage: CoverageClaim
     gap: Optional[ProgressiveCapabilityGap] = None
     note: Optional[str] = Field(default=None, max_length=300)
+    #: The full note when it was cut to fit; never offered to a Planner.
+    note_full: SkipJsonSchema[Optional[str]] = Field(
+        default=None, max_length=4_000, exclude_if=lambda value: value is None,
+    )
     #: The binary effect measure an estimand asks for; the host judges it by
     #: the measure the plan's primary reports.  Omitted when absent.
     effect_measure: Optional[BinaryEffectMeasure] = Field(
@@ -441,6 +447,17 @@ class QuestionRequirement(BaseModel):
         default_factory=list, max_length=MAX_REQUIREMENT_CONCEPTS,
         exclude_if=lambda value: not value,
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fit_note(cls, data: Any) -> Any:
+        # A note explains a declaration; a Planner that writes a long one has not
+        # changed what it declared, so the note is cut and kept whole beside it.
+        if isinstance(data, Mapping) and isinstance(data.get("note"), str) and "note_full" not in data:
+            fitted, full = fit_explanatory_text(data["note"], 300)
+            if full is not None:
+                return {**data, "note": fitted, "note_full": full}
+        return data
 
     @field_validator("quote")
     @classmethod
