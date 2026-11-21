@@ -24,6 +24,7 @@ from ..gates.literature_retrieval_gate import literature_retrieval_findings
 from ..literature import LiteratureBundle, manuscript_citable_keys
 from ..planning.figure_strategy import ArticleFigureStrategy
 from ..planning.scientific_review import (
+    PUBLICATION_AUTHORITY_ONLY_FINDINGS,
     PlanScientificReview,
     build_plan_scientific_review,
 )
@@ -160,6 +161,8 @@ def append_required_literature_findings(
                     "reason": "literature_source_integrity_incomplete",
                     "sources": [{"citation_key": issue.citation_key, "reason": issue.reason} for issue in group],
                     "human_review_required": True,
+                    "approval_allowed": True,
+                    "publication_authority_only": True,
                     "excerpt_match_does_not_prove_applicability": True,
                 },
             ))
@@ -399,6 +402,13 @@ def scientific_plan_review_finding(
             "review_score": review.score,
             "top_journal_candidate": review.top_journal_candidate,
             "finding_codes": [item.code for item in review.findings],
+            "publication_authority_only_codes": sorted(
+                {
+                    item.code
+                    for item in review.findings
+                    if item.code in PUBLICATION_AUTHORITY_ONLY_FINDINGS
+                }
+            ),
             "review_evidence_id": SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID,
             "user_authorization_requests": authorization_requests,
         },

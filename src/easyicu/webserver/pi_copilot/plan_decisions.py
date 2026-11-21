@@ -314,6 +314,12 @@ def decision_is_resolved(study: Mapping[str, Any], decision_code: str) -> bool:
             return validate_landmark_survival_declaration(study) is not None
         except ValueError:
             return False
+    if decision_code == "COMPLETE_CASE_SENSITIVITY_REPEATS_PRIMARY":
+        confirmations = study.get("confirmations")
+        return (
+            isinstance(confirmations, Mapping)
+            and confirmations.get("plan_robustness_analysis_only") is True
+        )
     return ScientificConfiguration.inspect(study).decision_is_resolved(decision_code)
 
 
@@ -1231,6 +1237,52 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
             },
         ),
     },
+    "COMPLETE_CASE_SENSITIVITY_REPEATS_PRIMARY": {
+        "options": (
+            {
+                "option_id": "analysis_results_only",
+                "kind": "decision",
+                "confirmation_key": "plan_robustness_analysis_only",
+                "label_en": "Remove duplicate sensitivity and run analysis results only",
+                "label_zh": "移除重复敏感性分析并只要分析结果",
+                "effect_en": (
+                    "Remove the complete-case sensitivity that repeats the primary "
+                    "model, record the narrower robustness limitation, and generate "
+                    "an approvable analysis-only plan."
+                ),
+                "effect_zh": (
+                    "移除与主模型重复的完全病例敏感性分析，记录稳健性覆盖局限，并生成可批准的仅分析计划。"
+                ),
+                "requirement_en": "The final report explicitly states the robustness limitation.",
+                "requirement_zh": "最终报告将明确说明这项稳健性分析局限。",
+                "display_label_en": "Remove duplicate sensitivity (analysis results only)",
+                "display_label_zh": "已移除重复敏感性分析（只要分析结果）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "add_variables_new_version",
+                "kind": "prefill",
+                "label_en": "Add variables for an independent sensitivity in a new version",
+                "label_zh": "在新研究版本中补充独立敏感性分析变量",
+                "effect_en": (
+                    "Put a prefilled request in the message box to add variables "
+                    "supporting an independent sensitivity axis."
+                ),
+                "effect_zh": (
+                    "在输入框填入补充独立敏感性分析变量的请求，核对后发送以创建新研究版本。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请先核对并补充所需变量。",
+                "draft_en": (
+                    "Remove the duplicating complete-case sensitivity and add variables "
+                    "needed for an independent sensitivity analysis in a new study version: "
+                ),
+                "draft_zh": (
+                    "请移除重复的完全病例敏感性分析，并在新的研究版本中补充可运行独立敏感性分析的变量："
+                ),
+            },
+        ),
+    },
     "SURVIVAL_LANDMARK_OWNER_NOT_SEALED": {
         "options": (
             {
@@ -1278,6 +1330,384 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
                 ),
             },
         ),
+    },
+}
+
+#: Grouped forward-action patterns for Class-A analysis-validity blockers that
+#: cannot be repaired by the Planner loop alone.  Every option is non-waivable
+#: (``kind="prefill"``): analysis validity remains blocked until the study or
+#: data configuration changes, while the card always offers concrete next steps.
+_CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
+    "sealed_cohort_retention": {
+        "question_en": (
+            "The primary model cannot be validly evaluated on the sealed cohort "
+            "due to missingness or insufficient evaluable rows. Choose how to "
+            "revise the study."
+        ),
+        "options": (
+            {
+                "option_id": "simplify_covariate_roster",
+                "kind": "prefill",
+                "label_en": "Drop high-missingness covariates in a new study version",
+                "label_zh": "在新研究版本中移除高缺失协变量",
+                "effect_en": (
+                    "Put a prefilled request in the message box to keep only "
+                    "well-observed covariates and regenerate the plan."
+                ),
+                "effect_zh": (
+                    "在输入框填入移除高缺失协变量并重新规划的请求，核对后发送。"
+                ),
+                "requirement_en": "Preserves complete-case evaluability without fabricating values.",
+                "requirement_zh": "在保证模型可估计的前提下不虚构缺失数据。",
+                "draft_en": (
+                    "Create a new study version that removes the high-missingness "
+                    "covariate(s) causing low model retention, keep the primary "
+                    "exposure and outcome, and regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请创建新的研究版本，移除导致可评估样本不足的高缺失协变量，"
+                    "保留主暴露与主结局，然后重新生成计划："
+                ),
+            },
+            {
+                "option_id": "broaden_cohort_or_switch_descriptive",
+                "kind": "prefill",
+                "label_en": "Broaden cohort or switch to a descriptive audit",
+                "label_zh": "放宽人群范围或改为描述性分析",
+                "effect_en": (
+                    "Put a prefilled request in the message box to broaden cohort "
+                    "eligibility or summarize observed variables descriptively."
+                ),
+                "effect_zh": (
+                    "在输入框填入放宽人群条件或改为描述性/缺失率核查的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请先核对后发送。",
+                "draft_en": (
+                    "Broaden the cohort eligibility criteria or switch to a descriptive "
+                    "measurement/outcome summary on this dataset, then regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请放宽人群筛选条件，或改为在当前数据集上进行描述性汇总与缺失核查，再重新生成计划："
+                ),
+            },
+        ),
+    },
+    "cohort_time_zero_ordering": {
+        "question_en": (
+            "Cohort eligibility or its recorded window is not proven decided by "
+            "the plan's time zero. Choose how to align eligibility and time zero."
+        ),
+        "options": (
+            {
+                "option_id": "align_eligibility_to_time_zero",
+                "kind": "prefill",
+                "label_en": "Restrict cohort eligibility to baseline criteria before time zero",
+                "label_zh": "将人群筛选限定在时间零点之前",
+                "effect_en": (
+                    "Put a prefilled request in the message box to keep only eligibility "
+                    "criteria decided at or before time zero and re-prepare the export."
+                ),
+                "effect_zh": (
+                    "在输入框填入仅使用时间零点前可判定的条件并重新准备数据的请求。"
+                ),
+                "requirement_en": "Prevents immortal-time and post-baseline selection bias.",
+                "requirement_zh": "避免不朽时间偏倚和基线后选择偏倚。",
+                "draft_en": (
+                    "Update the cohort eligibility criteria so every inclusion/exclusion "
+                    "criterion is decided by time zero (remove post-time-zero stay-length "
+                    "or late-window filters), re-prepare the export, and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请修改人群纳入排除条件，使所有筛选均在时间零点前确定（移除时间零点后的住院时长或晚窗条件），"
+                    "重新准备数据并重新生成计划。"
+                ),
+            },
+            {
+                "option_id": "move_time_zero_to_landmark",
+                "kind": "prefill",
+                "label_en": "Move time zero to a later landmark after eligibility is decided",
+                "label_zh": "将研究时间零点后移至条件确定的 landmark",
+                "effect_en": (
+                    "Put a prefilled request in the message box to set a later landmark "
+                    "time zero once all eligibility criteria are known."
+                ),
+                "effect_zh": (
+                    "在输入框填入将时间零点后移至所有入组条件确定的时点并重新规划的请求。"
+                ),
+                "requirement_en": "Keeps your intended cohort criteria with valid follow-up alignment.",
+                "requirement_zh": "在保留人群条件的同时保证时间零点对齐。",
+                "draft_en": (
+                    "Keep the stated cohort criteria, move the study's time zero to a "
+                    "landmark hour at or after eligibility is decided, re-prepare the "
+                    "export, and regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请保留当前人群条件，将研究时间零点后移至入组条件完全确定后的 landmark 时点，"
+                    "重新准备数据并重新生成计划："
+                ),
+            },
+        ),
+    },
+    "source_data_or_variable_gap": {
+        "question_en": (
+            "A required concept, ICD source, baseline item, subgroup, or adjustment "
+            "variable is unavailable or unverified in the bound data source. Choose "
+            "how to revise the study."
+        ),
+        "options": (
+            {
+                "option_id": "substitute_available_concept_or_source",
+                "kind": "prefill",
+                "label_en": "Choose an available variable or data source in a new version",
+                "label_zh": "在新研究版本中更换可用变量或数据源",
+                "effect_en": (
+                    "Put a prefilled request in the message box to select a supported "
+                    "concept or another verified database."
+                ),
+                "effect_zh": (
+                    "在输入框填入改用当前数据源支持的变量或更换已核验数据库的请求。"
+                ),
+                "requirement_en": "Never fabricates unobserved measurements or unverified codes.",
+                "requirement_zh": "不会虚构无记录测量值或未经核验的编码。",
+                "draft_en": (
+                    "Replace the unavailable or unverified variable/source requirement "
+                    "with a source-supported variable or verified database in a new study "
+                    "version, then regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请在新的研究版本中将缺失或未核验的变量/数据源条件替换为当前数据支持的变量或已核验数据库，"
+                    "然后重新生成计划："
+                ),
+            },
+            {
+                "option_id": "drop_unavailable_requirement",
+                "kind": "prefill",
+                "label_en": "Revise the question to omit the unavailable requirement",
+                "label_zh": "修订研究问题，去掉不可用的变量或条件",
+                "effect_en": (
+                    "Put a prefilled request in the message box to update the question "
+                    "scope without the missing concept, subgroup, or adjustment."
+                ),
+                "effect_zh": (
+                    "在输入框填入修订问题范围、移除不可用变量/亚组/调整项的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请先核对后发送。",
+                "draft_en": (
+                    "Revise the study question and scope to omit the unavailable variable, "
+                    "baseline item, subgroup, or ICD filter, and regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请修订研究问题与范围，移除当前数据不可用的变量、基线项、亚组或 ICD 条件，然后重新生成计划："
+                ),
+            },
+        ),
+    },
+    "unsupported_design_or_runtime": {
+        "question_en": (
+            "The requested longitudinal trajectory, time-varying runtime, subgroup "
+            "route, patient grouping, or data preparation has no executable owner "
+            "for this study. Choose a supported alternative."
+        ),
+        "options": (
+            {
+                "option_id": "switch_to_supported_design",
+                "kind": "prefill",
+                "label_en": "Switch to a supported analysis design in a new version",
+                "label_zh": "在新研究版本中改用支持的分析设计",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise the study to "
+                    "an executable supported family, fixed landmark, or supported preparation."
+                ),
+                "effect_zh": (
+                    "在输入框填入改用当前可执行分析设计、固定 landmark 或受支持数据准备方式的请求。"
+                ),
+                "requirement_en": "Uses a verified runtime owner without silent fallback.",
+                "requirement_zh": "改用经验证的可执行组件，不进行静默降级。",
+                "draft_en": (
+                    "Revise the study to use a supported executable design (such as a "
+                    "fixed-window landmark/association design, first-stay single-row "
+                    "cohort, or supported preparation policy), then regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请将研究调整为受支持的可执行设计（例如固定窗 landmark/关联设计、每例首次入住队列或受支持的数据准备策略），"
+                    "然后重新生成计划："
+                ),
+            },
+            {
+                "option_id": "drop_unsupported_element",
+                "kind": "prefill",
+                "label_en": "Remove the unsupported design element and regenerate",
+                "label_zh": "移除暂不支持的设计项并重新规划",
+                "effect_en": (
+                    "Put a prefilled request in the message box to drop the unsupported "
+                    "time-varying sensitivity, subgroup, or trajectory requirement."
+                ),
+                "effect_zh": (
+                    "在输入框填入移除暂不支持的时变敏感性、亚组或轨迹要求并重新生成计划的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请先核对后发送。",
+                "draft_en": (
+                    "Remove the unsupported design element from the study request and "
+                    "regenerate the plan on the supported primary analysis: "
+                ),
+                "draft_zh": (
+                    "请从研究要求中移除暂不支持的设计项，保留受支持的主分析并重新生成计划："
+                ),
+            },
+        ),
+    },
+    "descriptive_uncertainty_mismatch": {
+        "question_en": (
+            "The requested descriptive confidence-interval method cannot be bound on "
+            "this cohort without violating unit-independence authority. Choose how to "
+            "proceed."
+        ),
+        "options": (
+            {
+                "option_id": "accept_supported_interval_or_counts_only",
+                "kind": "prefill",
+                "label_en": "Use the source-supported interval method (or counts only)",
+                "label_zh": "改用当前数据支持的置信区间方法（或仅报告计数比例）",
+                "effect_en": (
+                    "Put a prefilled request in the message box to accept patient-clustered "
+                    "intervals or counts/proportions without intervals."
+                ),
+                "effect_zh": (
+                    "在输入框填入采用患者聚类置信区间或仅报告计数与比例的请求。"
+                ),
+                "requirement_en": "Never substitutes a requested CI method silently.",
+                "requirement_zh": "不会静默替换您要求的置信区间方法。",
+                "draft_en": (
+                    "Update the question to accept the source-supported uncertainty method "
+                    "(patient-clustered intervals when patient grouping is available, or "
+                    "counts and proportions without intervals), and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请更新研究问题，改为采用当前数据源支持的置信区间方法（有患者分组时按患者聚类，否则仅报告计数与比例），"
+                    "然后重新生成计划。"
+                ),
+            },
+            {
+                "option_id": "restrict_one_stay_per_patient",
+                "kind": "prefill",
+                "label_en": "Restrict to one ICU stay per patient to meet independence",
+                "label_zh": "限定每位患者仅保留一次 ICU 入住以满足独立性",
+                "effect_en": (
+                    "Put a prefilled request in the message box to keep each patient's "
+                    "first ICU stay when the source verifies patient ordering."
+                ),
+                "effect_zh": (
+                    "在输入框填入限定每位患者首次 ICU 入住以支持独立样本置信区间的请求。"
+                ),
+                "requirement_en": "Requires verified patient/first-stay ordering in the source.",
+                "requirement_zh": "需要数据源提供经核验的患者与首次入住顺序。",
+                "draft_en": (
+                    "Restrict the cohort to each patient's first ICU stay so rows are "
+                    "independent and the requested confidence interval method can execute, "
+                    "then regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将队列限定为每位患者的首次 ICU 入住，使观测行满足独立性以执行所请求的置信区间方法，然后重新生成计划。"
+                ),
+            },
+        ),
+    },
+    "plan_revision_known_gap": {
+        "question_en": (
+            "The plan could not automatically add a requested occurrence or coverage "
+            "step under the revision guard. Choose how to revise the plan."
+        ),
+        "options": (
+            {
+                "option_id": "request_explicit_occurrence_step",
+                "kind": "prefill",
+                "label_en": "Generate a fresh plan including the requested occurrence step",
+                "label_zh": "重新生成包含暴露发生率步骤的完整计划",
+                "effect_en": (
+                    "Put a prefilled request in the message box to generate a fresh plan "
+                    "with an explicit study-cohort exposure occurrence table."
+                ),
+                "effect_zh": (
+                    "在输入框填入重新生成包含研究队列暴露发生率分布步骤的计划请求。"
+                ),
+                "requirement_en": "Preserves your original question and data source.",
+                "requirement_zh": "保留原始研究问题与数据来源。",
+                "draft_en": (
+                    "Generate a fresh candidate plan that includes a study-cohort exposure "
+                    "occurrence/prevalence table alongside the primary analysis."
+                ),
+                "draft_zh": (
+                    "请重新生成一份完整候选计划，在主分析之外加入研究队列的暴露发生率/分布汇总表。"
+                ),
+            },
+            {
+                "option_id": "narrow_question_to_primary_estimand",
+                "kind": "prefill",
+                "label_en": "Focus the question on the primary estimand only",
+                "label_zh": "仅保留主要估计目标并重新规划",
+                "effect_en": (
+                    "Put a prefilled request in the message box to omit the extra "
+                    "occurrence summary requirement."
+                ),
+                "effect_zh": (
+                    "在输入框填入去掉额外暴露发生率汇总要求并重新规划的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请先核对后发送。",
+                "draft_en": (
+                    "Focus the research question on the primary estimand without a "
+                    "separate exposure-occurrence step, and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究问题聚焦于主要估计目标，不需要单独的暴露发生率步骤，然后重新生成计划。"
+                ),
+            },
+        ),
+    },
+}
+
+_CLASS_A_BLOCKER_PATTERN_BY_CODE: Mapping[str, str] = {
+    # Pattern 1: sealed_cohort_retention
+    "PRIMARY_MODEL_NOT_EVALUABLE_ON_SEALED_COHORT": "sealed_cohort_retention",
+    "PRIMARY_MODEL_RETENTION_INSUFFICIENT": "sealed_cohort_retention",
+    # Pattern 2: cohort_time_zero_ordering
+    "CONCEPT_POPULATION_RECORD_UNREADABLE": "cohort_time_zero_ordering",
+    "COHORT_ELIGIBILITY_AFTER_TIME_ZERO": "cohort_time_zero_ordering",
+    "COHORT_PREDICATE_DECIDED_AFTER_TIME_ZERO": "cohort_time_zero_ordering",
+    "COHORT_PREDICATE_COLUMN_WINDOW_UNRECORDED": "cohort_time_zero_ordering",
+    # Pattern 3: source_data_or_variable_gap
+    "HOST_ICD_SOURCE_UNVERIFIED": "source_data_or_variable_gap",
+    "REQUESTED_CONCEPT_NO_DATA": "source_data_or_variable_gap",
+    "ACCEPTED_BASELINE_MATERIALIZATION_MISSING": "source_data_or_variable_gap",
+    "PLAN_INPUT_STRUCTURALLY_UNAVAILABLE": "source_data_or_variable_gap",
+    "STATED_SUBGROUP_UNAVAILABLE": "source_data_or_variable_gap",
+    "STATED_ADJUSTMENT_UNAVAILABLE": "source_data_or_variable_gap",
+    # Pattern 4: unsupported_design_or_runtime
+    "TRAJECTORY_DESIGN_UNSUPPORTED": "unsupported_design_or_runtime",
+    "TRAJECTORY_REPRESENTATION_NOT_LONGITUDINAL": "unsupported_design_or_runtime",
+    "PREDICTION_PATIENT_GROUPING_UNAVAILABLE": "unsupported_design_or_runtime",
+    "PREDICTION_PATIENT_GROUPING_NOT_CARRIED_BY_TRAJECTORY": "unsupported_design_or_runtime",
+    "TIME_VARYING_RUNTIME_UNAVAILABLE": "unsupported_design_or_runtime",
+    "STATED_SUBGROUP_UNSUPPORTED": "unsupported_design_or_runtime",
+    "DATA_PREPARATION_UNSUPPORTED": "unsupported_design_or_runtime",
+    # Pattern 5: descriptive_uncertainty_mismatch
+    "QUESTION_DESCRIPTIVE_UNCERTAINTY_NOT_MET": "descriptive_uncertainty_mismatch",
+    # Known plan-revision gap fallback
+    "REQUESTED_OCCURRENCE_COVERAGE_INCOMPLETE": "plan_revision_known_gap",
+}
+
+_AUTHORIZATION_DECISION_SPECS = {
+    **_AUTHORIZATION_DECISION_SPECS,
+    **{
+        code: {
+            "action_pattern": pattern,
+            "question_en": _CLASS_A_FORWARD_ACTION_PATTERNS[pattern]["question_en"],
+            "options": _CLASS_A_FORWARD_ACTION_PATTERNS[pattern]["options"],
+        }
+        for code, pattern in _CLASS_A_BLOCKER_PATTERN_BY_CODE.items()
     },
 }
 
@@ -1435,8 +1865,15 @@ def plan_decision_context(
             return {"endpoint_options": [], "endpoint_definition_unavailable": True}
         return {"endpoint_options": options} if options else {}
     if code in _AUTHORIZATION_DECISION_SPECS:
+        spec = _AUTHORIZATION_DECISION_SPECS[code]
         projected_options = _projected_authorization_options(code)
-        return {"options": projected_options} if projected_options else {}
+        if not projected_options:
+            return {}
+        context: Dict[str, Any] = {"options": projected_options}
+        pattern = str(spec.get("action_pattern") or "").strip()
+        if pattern:
+            context["action_pattern"] = pattern
+        return context
     if code != "POST_BASELINE_EXPOSURE_TIMING_NOT_CLOSED":
         return {}
     coordinates = _timing_coordinates(plan)
@@ -2545,6 +2982,111 @@ def agent_plan_configuration_available(
     return True
 
 
+def duplicate_primary_robustness_spec_ids(
+    agent_plan: Any,
+) -> tuple[str, ...]:
+    """Identify complete-case robustness specs in ``agent_plan`` that restate primary."""
+
+    from easyicu.research_agent.planning.scientific_review import (
+        _complete_case_specs_restating_primary,
+    )
+    from easyicu.research_agent.schema import AnalysisPlan
+
+    if isinstance(agent_plan, AnalysisPlan):
+        return _complete_case_specs_restating_primary(agent_plan)
+    if not isinstance(agent_plan, Mapping) or not agent_plan:
+        return ()
+    try:
+        parsed = AnalysisPlan.model_validate(agent_plan)
+    except Exception:
+        return ()
+    return _complete_case_specs_restating_primary(parsed)
+
+
+def remove_duplicate_primary_robustness_specs(
+    plan: Any,
+) -> tuple[Any, tuple[str, ...]]:
+    """Remove complete-case robustness specs that duplicate the primary model."""
+
+    from easyicu.research_agent.planning.scientific_review import (
+        strip_duplicate_primary_robustness_specs,
+    )
+
+    return strip_duplicate_primary_robustness_specs(plan)
+
+
+def blocker_forward_action_item(
+    finding: Mapping[str, Any],
+    *,
+    plan: Mapping[str, Any],
+    study: Mapping[str, Any] | None = None,
+) -> Dict[str, Any] | None:
+    """Build one non-waivable forward-action item for a Class-A review blocker."""
+
+    if not isinstance(finding, Mapping):
+        return None
+    code = str(finding.get("code") or "").strip()
+    pattern = _CLASS_A_BLOCKER_PATTERN_BY_CODE.get(code)
+    if not pattern:
+        return None
+    context = plan_decision_context(plan, code, study)
+    if not context.get("options"):
+        return None
+    spec = _AUTHORIZATION_DECISION_SPECS[code]
+    question = (
+        str(finding.get("authorization_question") or "").strip()
+        or str(spec.get("question_en") or "").strip()
+        or str(finding.get("remediation") or "").strip()
+    )
+    row: Dict[str, Any] = {
+        "code": code[:120],
+        "question": question[:1_200],
+        "forward_action_pattern": pattern,
+        "decision_context": context,
+    }
+    evidence = str(finding.get("message") or "").strip()
+    if evidence:
+        row["evidence"] = evidence[:1_600]
+    evidence_refs = finding.get("evidence_refs")
+    if isinstance(evidence_refs, Sequence) and not isinstance(evidence_refs, (str, bytes)):
+        refs = [str(value)[:240] for value in list(evidence_refs)[:12] if str(value).strip()]
+        if refs:
+            row["evidence_refs"] = refs
+    remediation = str(finding.get("remediation") or "").strip()
+    if remediation:
+        row["remediation"] = remediation[:1_600]
+    return row
+
+
+def _strip_duplicate_study_sensitivity_specs(
+    study: Mapping[str, Any],
+    agent_plan: Mapping[str, Any],
+) -> list[dict[str, Any]] | None:
+    """Drop duplicating complete-case specs from StudyContext.sensitivity_specs."""
+
+    raw_specs = study.get("sensitivity_specs")
+    if not isinstance(raw_specs, Sequence) or isinstance(raw_specs, (str, bytes)) or not raw_specs:
+        return None
+    duplicate_ids = set(duplicate_primary_robustness_spec_ids(agent_plan))
+    if not duplicate_ids:
+        return None
+    kept: list[dict[str, Any]] = []
+    removed_any = False
+    for spec in raw_specs:
+        if not isinstance(spec, Mapping):
+            continue
+        spec_id = str(spec.get("spec_id") or "").strip()
+        is_complete_case = (
+            str(spec.get("axis") or "").strip() in {"missing", "missing_data"}
+            and str(spec.get("strategy") or "").strip().casefold() == "complete_case"
+        )
+        if spec_id in duplicate_ids or is_complete_case:
+            removed_any = True
+            continue
+        kept.append(dict(spec))
+    return kept if removed_any else None
+
+
 def compile_plan_decision(
     *,
     decision_code: str,
@@ -2777,12 +3319,17 @@ def compile_plan_decision(
                 details={"decision_code": code, "option_id": option},
             )
         confirmation_key = str(chosen["confirmation_key"])
+        patch: Dict[str, Any] = {
+            "confirmations": configuration.merge_confirmations(
+                **{confirmation_key: True},
+            ),
+        }
+        if confirmation_key == "plan_robustness_analysis_only":
+            cleaned_specs = _strip_duplicate_study_sensitivity_specs(study, agent_plan)
+            if cleaned_specs is not None:
+                patch["sensitivity_specs"] = cleaned_specs
         return CompiledPlanDecision(
-            patch={
-                "confirmations": configuration.merge_confirmations(
-                    **{confirmation_key: True},
-                ),
-            },
+            patch=patch,
             display_label_en=str(chosen["display_label_en"]),
             display_label_zh=str(chosen["display_label_zh"]),
             next_action=str(chosen.get("next_action") or "replan"),

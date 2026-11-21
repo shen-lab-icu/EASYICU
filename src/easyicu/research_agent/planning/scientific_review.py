@@ -2052,6 +2052,33 @@ _EXTERNAL_EVIDENCE_FINDINGS = frozenset(
         "NOVELTY_NOT_ESTABLISHED",
     }
 )
+#: Findings that protect publication, novelty, literature, or article-assembly
+#: authority only (Class B).  They remain visible in the review, readiness, and
+#: manuscript limitations and continue gating ``top_journal_candidate``,
+#: ``publication_ready``, and ``paper_authorized``, but must never block
+#: approving an analysis-only run.
+PUBLICATION_AUTHORITY_ONLY_FINDINGS = frozenset(
+    {
+        "LITERATURE_SOURCE_INTEGRITY_INVALID",
+        "LITERATURE_SOURCE_EVIDENCE_UNVERIFIED",
+        "TOP_JOURNAL_LITERATURE_SEARCH_NOT_ESTABLISHED",
+        "LITERATURE_SEARCH_QUERY_NOT_RECORDED",
+        "DIRECT_COMPARATOR_NOT_ESTABLISHED",
+        "DESIGN_ANALOGUE_NOT_ESTABLISHED",
+        "RECENT_DIRECT_COMPARATOR_NOT_ESTABLISHED",
+        "RECENT_DESIGN_ANALOGUE_NOT_ESTABLISHED",
+        "DIRECT_COMPARATOR_NOT_BOUND_TO_PRIMARY_PLAN",
+        "DESIGN_ANALOGUE_NOT_BOUND_TO_PRIMARY_PLAN",
+        "SCIENTIFIC_STEP_METHOD_SOURCE_NOT_BOUND",
+        "METHOD_SOURCE_DESIGN_ELEMENT_UNSUPPORTED",
+        "APPLICABLE_METHOD_LAYERS_NOT_BOUND",
+        "LITERATURE_DESIGN_ROUTE_NOT_EXPLICIT",
+        "NOVELTY_NOT_ESTABLISHED",
+        "NOVELTY_POSITIONING_REVIEW_REQUIRED",
+        "FIGURE_ROLE_COVERAGE_INCOMPLETE",
+        "ARTICLE_CONTENT_ROLES_INCOMPLETE",
+    }
+)
 _INDEPENDENT_REVIEW_FINDINGS = frozenset(
     {
         "NOVELTY_POSITIONING_REVIEW_REQUIRED",
@@ -2374,6 +2401,52 @@ def _complete_case_specs_restating_primary(plan: AnalysisPlan) -> tuple[str, ...
             and not set(variables) & set(requirement.missing_category_covariates())
             for requirement in primaries
         )
+    )
+
+
+def strip_duplicate_primary_robustness_specs(
+    plan: AnalysisPlan,
+) -> tuple[AnalysisPlan, tuple[str, ...]]:
+    """Remove complete-case robustness specs that restate the primary analysis.
+
+    When a locked complete-case spec drops no row the primary model already
+    requires, keeping it in ``plan.robustness_specs`` only replays the primary
+    estimate.  This repair removes the duplicating specs and trims any replay
+    step that references only removed specs so an authorized analysis-only run
+    carries the narrower-robustness limitation cleanly instead of blocking.
+    """
+
+    repeated = _complete_case_specs_restating_primary(plan)
+    if not repeated:
+        return plan, ()
+    repeated_set = set(repeated)
+    kept_specs = [
+        spec for spec in plan.robustness_specs if spec.spec_id not in repeated_set
+    ]
+    updated_steps: list[AnalysisStep] = []
+    for step in plan.steps:
+        step_spec_ids = list(step.sensitivity_spec_ids or ())
+        if not any(spec_id in repeated_set for spec_id in step_spec_ids):
+            updated_steps.append(step)
+            continue
+        remaining_ids = [
+            spec_id for spec_id in step_spec_ids if spec_id not in repeated_set
+        ]
+        if (
+            step.planned_analysis_role == "sensitivity"
+            and step.robustness_replay_spec is not None
+            and not remaining_ids
+            and not kept_specs
+        ):
+            continue
+        updated_steps.append(
+            step.model_copy(update={"sensitivity_spec_ids": remaining_ids})
+        )
+    return (
+        plan.model_copy(
+            update={"robustness_specs": kept_specs, "steps": updated_steps}
+        ),
+        repeated,
     )
 
 
@@ -3865,7 +3938,7 @@ def build_plan_scientific_review(
         findings.append(PlanScientificFinding(
             code="LITERATURE_SOURCE_INTEGRITY_INVALID" if source_issue.severity == "error"
                  else "LITERATURE_SOURCE_EVIDENCE_UNVERIFIED",
-            severity="blocker" if source_issue.severity == "error" else "major",
+            severity="major",
             dimension="literature_to_plan",
             message=(f"Source {source_issue.citation_key!r} cannot establish the claimed "
                      f"literature binding ({source_issue.reason})."),
@@ -3966,6 +4039,15 @@ def build_plan_scientific_review(
                     ),
                     remediation_route="study_authority_change",
                     requires_user_authorization=not population_amendment_accepted,
+                    authorization_question=(
+                        None
+                        if population_amendment_accepted
+                        else (
+                            "The plan amends the descriptive result's population scope. "
+                            "Accept the declared amendment with this limitation recorded, "
+                            "or restore the original study population?"
+                        )
+                    ),
                 ))
             else:
                 findings.append(PlanScientificFinding(
@@ -5233,9 +5315,16 @@ def build_plan_scientific_review(
                 remediation="Add a prespecified spline/nonlinearity sensitivity with source binding, without changing the headline estimand after results are seen.",
             )
         )
+    no_independent_findings = _no_independent_robustness_variant_findings(
+        context,
+        plan,
+        required_roles=content_roles["required_roles"],
+        sensitivity=sensitivity,
+    )
     if (
         robustness_readiness["status"] == "blocked"
         and robustness_readiness["reason"] == "no_typed_sensitivity_authority"
+        and not (robustness_analysis_only and no_independent_findings)
     ):
         planner_can_repair_robustness = robustness_readiness["planner_revision_supported"]
         findings.append(
@@ -5278,7 +5367,12 @@ def build_plan_scientific_review(
                 ),
             )
         )
-    elif robustness_readiness["status"] == "too_narrow":
+    elif robustness_readiness["status"] == "too_narrow" or (
+        robustness_readiness["status"] == "blocked"
+        and robustness_readiness["reason"] == "no_typed_sensitivity_authority"
+        and robustness_analysis_only
+        and bool(no_independent_findings)
+    ):
         findings.append(
             PlanScientificFinding(
                 code="ROBUSTNESS_AXES_TOO_NARROW",
@@ -5505,14 +5599,7 @@ def build_plan_scientific_review(
     findings.extend(primary_model_retention_findings(model_retention))
     findings.extend(_missing_category_complete_case_findings(plan))
     findings.extend(_complete_case_repeats_primary_findings(plan))
-    findings.extend(
-        _no_independent_robustness_variant_findings(
-            context,
-            plan,
-            required_roles=content_roles["required_roles"],
-            sensitivity=sensitivity,
-        )
-    )
+    findings.extend(no_independent_findings)
     from .primary_result_contract import preparation_step_issue
     for preparation_step in plan.steps:
         if preparation_issue := preparation_step_issue(preparation_step, context):
@@ -5688,6 +5775,13 @@ def build_plan_scientific_review(
             },
             "remediation_buckets": remediation_buckets,
             "automatic_revision_blockers": list(plan_revision_blocker_codes(findings)),
+            "publication_authority_only_findings": sorted(
+                {
+                    item.code
+                    for item in findings
+                    if item.code in PUBLICATION_AUTHORITY_ONLY_FINDINGS
+                }
+            ),
             "remediation_boundary": (
                 "Only agent_plan_revision findings may be fed to a fresh Planner "
                 "without changing StudyContext authority. Runtime-capability "
@@ -5705,6 +5799,7 @@ def build_plan_scientific_review(
 
 
 __all__ = [
+    "PUBLICATION_AUTHORITY_ONLY_FINDINGS",
     "PlanScientificFinding",
     "PlanScientificReview",
     "association_study",
@@ -5732,6 +5827,7 @@ __all__ = [
     "required_method_layers_for_context",
     "required_method_layers_for_plan",
     "scientific_steps",
+    "strip_duplicate_primary_robustness_specs",
     "study_endpoint_required",
     "timing_design_closed",
     "landmark_survival_suite_facts",

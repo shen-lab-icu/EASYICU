@@ -117,8 +117,9 @@ def test_digest_and_fact_integrity_block_the_actual_persisted_review_gate(tmp_pa
         )
         assert not gate.review.approval_allowed
         assert gate.review.status == "changes_required"
-        assert any(f.code == "LITERATURE_SOURCE_INTEGRITY_INVALID" and f.severity == "blocker"
+        assert any(f.code == "LITERATURE_SOURCE_INTEGRITY_INVALID" and f.severity == "major"
                    for f in gate.review.findings)
+        assert not gate.review.top_journal_candidate
         assert gate.finding.detail["approval_allowed"] is False
         assert '"LITERATURE_SOURCE_INTEGRITY_INVALID"' in gate.artifact_path.read_text()
         # Recovery rechecks the exact sealed question, not only the review.

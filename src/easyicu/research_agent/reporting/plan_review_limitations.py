@@ -86,6 +86,18 @@ PLAN_REVIEW_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType(
     }
 )
 
+#: Sentences for Class-B publication/literature/novelty authority findings that
+#: do not block analysis-only approval but must still be stated in Limitations.
+PUBLICATION_AUTHORITY_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType(
+    {
+        "LITERATURE_SOURCE_INTEGRITY_INVALID": (
+            "A cited literature reference in the analysis plan did not pass "
+            "source-integrity verification, so literature-backed design and "
+            "novelty claims remain unverified and withheld"
+        ),
+    }
+)
+
 PLAN_REVIEW_LIMITATION_UNMAPPED = "writer_plan_review_limitation_unmapped"
 PLAN_REVIEW_UNVERIFIED = "writer_plan_review_unverified"
 PLAN_REVIEW_LIMITATIONS_MISSING = "writer_plan_review_limitations_missing"
@@ -129,6 +141,7 @@ def states_a_manuscript_limitation(finding: PlanScientificFinding) -> bool:
         and (
             remediation_route_for_finding(finding) == "study_authority_change"
             or finding.code == "DESCRIPTIVE_INTERVALS_WITHHELD_WITHOUT_PATIENT_GROUPING"
+            or finding.code in PUBLICATION_AUTHORITY_LIMITATION_SENTENCES
         )
     )
 
@@ -170,7 +183,10 @@ def load_plan_review_limitations(
             if states_a_manuscript_limitation(finding)
         )
     )
-    sentences = dict(PLAN_REVIEW_LIMITATION_SENTENCES)
+    sentences = {
+        **PLAN_REVIEW_LIMITATION_SENTENCES,
+        **PUBLICATION_AUTHORITY_LIMITATION_SENTENCES,
+    }
     for finding in review.findings:
         if (finding.code == "DESCRIPTIVE_INTERVALS_WITHHELD_WITHOUT_PATIENT_GROUPING"
                 and finding.descriptive_interval_limitation is not None):
@@ -261,6 +277,7 @@ __all__ = [
     "PLAN_REVIEW_LIMITATION_SENTENCES",
     "PLAN_REVIEW_LIMITATION_UNMAPPED",
     "PLAN_REVIEW_UNVERIFIED",
+    "PUBLICATION_AUTHORITY_LIMITATION_SENTENCES",
     "PlanReviewLimitation",
     "PlanReviewLimitationError",
     "audit_bound_plan_review_limitations",

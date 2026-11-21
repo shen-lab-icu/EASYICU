@@ -108,7 +108,9 @@ def test_an_unevenly_measured_covariate_is_answered_by_the_suites_own_audit(tmp_
     missing_sources = build_plan_scientific_review(
         context=context, plan=bound, require_reportable_capability=True, runtime_authority=authority,
     )
-    assert not missing_sources.approval_allowed
+    assert missing_sources.approval_allowed
+    assert missing_sources.status == "analysis_only"
+    assert not missing_sources.top_journal_candidate
     assert "LITERATURE_SOURCE_INTEGRITY_INVALID" in {finding.code for finding in missing_sources.findings}
 
 
