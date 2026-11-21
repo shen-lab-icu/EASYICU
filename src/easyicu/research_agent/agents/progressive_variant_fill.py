@@ -25,6 +25,7 @@ from ..planning.progressive_contract import (
     ProgressiveRobustnessIntent,
 )
 from ..planning.robustness_independence import (
+    filter_model_variable_names,
     panel_row_duplicates_primary,
     robustness_spec_is_independent,
     variant_intent_is_independent,
@@ -91,22 +92,7 @@ def primary_model_variable_names(
     deduped = list(dict.fromkeys(names))
     if context is None:
         return deduped
-    id_columns = set(context.cohort.id_columns or ())
-    filtered: list[str] = []
-    for name in deduped:
-        if name in id_columns:
-            continue
-        descriptor = context.variable(name)
-        if descriptor is not None:
-            if descriptor.role.value in {"id", "index", "time"}:
-                continue
-            if (
-                descriptor.observation_semantics is not None
-                and descriptor.observation_semantics.kind == "conditional_event_time"
-            ):
-                continue
-        filtered.append(name)
-    return filtered
+    return filter_model_variable_names(context, deduped)
 
 
 def fill_foundation_variants(
