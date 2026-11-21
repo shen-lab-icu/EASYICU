@@ -956,14 +956,21 @@ def _internal_excerpts(section_text: str) -> tuple[str, ...]:
     # implementation identifier and must be rewritten by the section owner.
     visible_text = _LITERATURE_CITATION_RE.sub("", _strip_audit_markup(section_text))
     excerpts: list[str] = []
+    seen_bare: set[str] = set()
     for match in re.finditer(
         r"`([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)`", visible_text
     ):
-        excerpts.append(match.group(0))
+        bare = match.group(1)
+        if bare not in seen_bare:
+            seen_bare.add(bare)
+            excerpts.append(match.group(0))
     for match in re.finditer(
         r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b", visible_text
     ):
-        excerpts.append(match.group(0))
+        token = match.group(0)
+        if token not in seen_bare:
+            seen_bare.add(token)
+            excerpts.append(token)
     lowered = visible_text.casefold()
     for phrase in _INTERNAL_PHRASES:
         if phrase in lowered:
@@ -1221,6 +1228,34 @@ def expected_manuscript_display_labels(
     return tuple(dict.fromkeys(labels))
 
 
+def _repeated_sentence_earlier_sections(
+    sections: Mapping[str, str],
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Map each repeated ``(section, casefolded_sentence)`` to earlier sections."""
+    from .manuscript_surface import _REPEATED_SENTENCE_MIN_CHARS, _SENTENCE_BREAK_RE
+
+    seen: dict[str, list[str]] = {}
+    earlier: dict[tuple[str, str], list[str]] = {}
+    for name, body in sections.items():
+        for paragraph in re.split(r"\n\s*\n", body):
+            lines = [
+                line.strip() for line in paragraph.splitlines()
+                if line.strip() and line.strip()[0] not in "#|!" and not line.strip().startswith("[^")
+            ]
+            for sentence in _SENTENCE_BREAK_RE.split(" ".join(" ".join(lines).split())):
+                if len(sentence) < _REPEATED_SENTENCE_MIN_CHARS:
+                    continue
+                key = sentence.casefold()
+                if key in seen:
+                    bucket = earlier.setdefault((name, key), [])
+                    for prev in seen[key]:
+                        if prev not in bucket:
+                            bucket.append(prev)
+                if name not in seen.setdefault(key, []):
+                    seen[key].append(name)
+    return {coord: tuple(names) for coord, names in earlier.items()}
+
+
 def audit_manuscript_quality(
     bound_text: str,
     *,
@@ -1255,18 +1290,29 @@ def audit_manuscript_quality(
             ))
     # The Abstract restates results by design; elsewhere a sentence said again
     # (one claim closing both Discussion and Conclusion) reads as a template.
-    repeated = repeated_reader_sentences({
+    repeated_sections = {
         name: body for name, body in reader_sections.items()
         if name in _READER_FACING_SECTIONS and name != "Abstract"
-    })
+    }
+    repeated = repeated_reader_sentences(repeated_sections)
+    earlier_by_repeat = _repeated_sentence_earlier_sections(repeated_sections) if repeated else {}
     for section in dict.fromkeys(name for name, _sentence in repeated):
+        section_sentences = tuple(
+            dict.fromkeys(sentence for name, sentence in repeated if name == section)
+        )[:8]
+        earlier = tuple(dict.fromkeys(
+            prev
+            for sentence in section_sentences
+            for prev in earlier_by_repeat.get((section, sentence.casefold()), ())
+        ))
+        where = ", ".join(earlier) if earlier else "the manuscript"
         findings.append(ManuscriptQualityFinding(
             code="MANUSCRIPT_REPEATED_SENTENCE", severity="warning", section=section,
             message=(
-                "A sentence stated earlier in the manuscript is repeated verbatim; state it "
+                f"A sentence stated earlier in {where} is repeated verbatim; state it "
                 "once, then refer back to it or interpret it in new words."
             ),
-            excerpts=tuple(sentence for name, sentence in repeated if name == section)[:8],
+            excerpts=section_sentences,
         ))
     reader_abstract = _abstract_blocks(reader_sections.get("Abstract", ""))
     for section, body in (
