@@ -349,6 +349,11 @@ def _repairs_finding(item: RequiredPlanShape, code: str) -> bool:
 
     return code == item.reason_code or (
         item.kind == "primary_summary" and code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED
+    ) or (
+        # A summary over an exposure and a binary outcome is the exposure/outcome
+        # distribution's answer, so that step replaces the blocked summary.
+        item.kind == "outcome" and item.module == "exposure_outcome_distribution"
+        and code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED
     )
 
 
@@ -442,6 +447,15 @@ def _remediations(
             module = None
         elif item.kind == "outcome" and module == "continuous_outcome_summary":
             inputs = (context.primary_exposure, *missing_outcomes, *cohorts)
+        elif item.kind == "outcome" and module == "exposure_outcome_distribution":
+            # Replaces a blocked primary summary, or adds the missing outcome's distribution.
+            source = next((step for step in plan.steps if step.planned_analysis_role == "primary"
+                           and step.scientific_action_id == DESCRIPTIVE_SUMMARY_ACTION), None) \
+                if code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED else None
+            if code == PRIMARY_SUMMARY_SCOPE_UNRESOLVED and source is None:
+                continue
+            inputs = (*((context.primary_exposure,) if context.primary_exposure else ()),
+                      *(missing_outcomes or item.inputs), *cohorts)
         elif item.kind in {"outcome", "adjustment"} and primary is not None and primary.model_requirements:
             action, module = primary.scientific_action_id, primary.method
             source = primary if item.kind == "adjustment" or context.target_outcome in missing_outcomes else None

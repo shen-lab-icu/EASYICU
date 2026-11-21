@@ -2067,6 +2067,16 @@ _RUNTIME_CAPABILITY_FINDINGS = frozenset(
 )
 
 
+def _states_exposure_and_binary_outcome(context: ResearchContext) -> bool:
+    """Whether the study states an exposure and a two-level outcome: the distribution step's question."""
+
+    endpoint = context.endpoint
+    return bool(
+        context.primary_exposure and context.target_outcome
+        and endpoint is not None and endpoint.kind == "binary"
+    )
+
+
 def remediation_route_for_finding(
     finding: PlanScientificFinding,
 ) -> ScientificRemediationRoute:
@@ -3996,6 +4006,10 @@ def build_plan_scientific_review(
                 ),
                 evidence_refs=["analysis_plan.json", "research_context.json.variables"],
                 remediation=(
+                    "Replace this summary with the exposure_outcome_distribution step for the "
+                    "stated exposure and outcome, keeping this step's id; keep a primary "
+                    "descriptive summary only for one measurement's values."
+                    if _states_exposure_and_binary_outcome(context) else
                     "Plan the availability or missingness (timing only for event-timed concepts) of several measurements "
                     "as the measurement_audit step and remove this summary; keep a primary "
                     "descriptive summary only for one measurement's values."

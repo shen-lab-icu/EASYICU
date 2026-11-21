@@ -14,6 +14,14 @@ def _module(value: str | None) -> str:
     return str(value or "").strip().casefold().split("(", 1)[0].strip()
 
 
+def _step_is_module(step, module: str) -> bool:
+    """A step is a module by its method, or by the typed spec only that module's step carries."""
+
+    if _module(step.method) == _module(module):
+        return True
+    return module == "exposure_outcome_distribution" and step.exposure_outcome_distribution_spec is not None
+
+
 class StructuralRepairScope:
     """Each exact remediation is consumed once, even if two findings name it."""
 
@@ -38,7 +46,7 @@ class StructuralRepairScope:
         related = False
         for code, index, repair in self.scopes:
             action_matches = step.scientific_action_id == repair.action
-            module_matches = repair.module is None or _module(step.method) == _module(repair.module)
+            module_matches = repair.module is None or _step_is_module(step, repair.module)
             if not (repair.action is not None and action_matches or repair.module is not None and module_matches):
                 continue
             related = True

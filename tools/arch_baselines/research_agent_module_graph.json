@@ -18634,7 +18634,7 @@
     "cyclic_scc_count": 0,
     "edge_count": 4650,
     "largest_scc_size": 0,
-    "module_count": 928,
+    "module_count": 929,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -19306,6 +19306,7 @@
     "easyicu.research_agent.planning.requirement_typing.registry": "planning/requirement_typing/registry.py",
     "easyicu.research_agent.planning.requirement_typing.shadow": "planning/requirement_typing/shadow.py",
     "easyicu.research_agent.planning.requirement_typing.source": "planning/requirement_typing/source.py",
+    "easyicu.research_agent.planning.revision_authority_registry": "planning/revision_authority_registry.py",
     "easyicu.research_agent.planning.robustness_contract": "planning/robustness_contract.py",
     "easyicu.research_agent.planning.robustness_plan_mutation": "planning/robustness_plan_mutation.py",
     "easyicu.research_agent.planning.robustness_variant_menu": "planning/robustness_variant_menu.py",
