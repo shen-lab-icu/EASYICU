@@ -54,7 +54,7 @@ def _run_diagnostics(wrapper_dir: Path, fallback: str) -> tuple[str, str, list]:
             raise ValueError("invalid_manifest")
         state = closed(manifest.get("status"), STATES | frozenset({
             "blocked", "analysis_only", "human_review_pending", "locked_pending_human_review",
-            "passed", "not_passed", "diagnostic_only",
+            "passed", "draft_with_open_items", "not_passed", "diagnostic_only",
         }))
         reasons = [manifest.get(key) for key in ("failure_code", "reason_code") if manifest.get(key)]
         return state, "run_manifest", [{"code": code, "state": state} for code in reasons]

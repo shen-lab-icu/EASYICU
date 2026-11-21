@@ -150,6 +150,7 @@ _MANUSCRIPT_ERROR_VALIDATORS = frozenset(
         "manuscript_figure_projection",
         "manuscript_result_sufficiency",
         "writer_agent",
+        "writer_question_coverage",
     }
 )
 from .scientific_maturity import (
@@ -2236,6 +2237,23 @@ def _compute_readiness_gates(
         plan_authority_verified=plan_authority_verified,
         plan_authority_sha256=plan_authority_sha256,
     )
+    from .manuscript_draft_delivery import readiness_editorial_draft_state
+
+    editorial_draft = readiness_editorial_draft_state(
+        run_dir=run_dir,
+        manuscript_text=manuscript_text,
+        active_findings=active_findings,
+        execution_complete=bool(execution["execution_complete"]),
+        analysis_validated=bool(analysis_validated),
+        plan_truncated=bool(plan_truncation["plan_truncated"]),
+        manuscript_generated=bool(manuscript_generated),
+        numeric_verified=bool(numeric_verified),
+        missing_evidence_count=missing_evidence_count,
+        manuscript_ready=bool(completion.manuscript_ready),
+        stop_after_analysis=bool(stop_after_analysis),
+        writer_probe_mode=bool(writer_probe_mode),
+        force_diagnostic_only=bool(force_diagnostic_only),
+    )
     return {
         **execution,
         "scientific_capability": capability_assessment.to_dict(),
@@ -2287,6 +2305,7 @@ def _compute_readiness_gates(
             evidence=evidence,
             per_step_records=per_step_records,
         ),
+        **editorial_draft,
         **publication,
         **display_suite,
         **article_contract,
@@ -2936,6 +2955,11 @@ def _render_author_review_note(
         lines.extend(["", "## Manuscript text gate", ""])
         for error in gates.get("manuscript_text_errors") or []:
             lines.append(f"- {error}")
+        lines.append("")
+    if gates.get("manuscript_draft_with_open_items") and gates.get("manuscript_open_editorial_items"):
+        lines.extend(["", "## Open editorial items for researcher completion", ""])
+        for item in gates.get("manuscript_open_editorial_items") or []:
+            lines.append(f"- `{item.get('code')}` ({item.get('section')}): {item.get('instruction')}")
         lines.append("")
     error_findings = [
         f

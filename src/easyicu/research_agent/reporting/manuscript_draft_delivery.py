@@ -1,0 +1,696 @@
+"""Editorial-only manuscript draft delivery when audit repair exhausts.
+
+When the bounded manuscript audit repair loop exhausts with ONLY editorial
+findings remaining, and the best evidence-bound attempt satisfies every
+unchanged numeric and evidence integrity check, this module delivers that
+evidence-bound attempt as a watermarked DRAFT with a bounded
+``Items for the researcher to complete`` appendix and receipt metadata.
+
+It never weakens STRICT evidence/numeric enforcement, never ships an integrity
+finding or unknown code, and never marks ``manuscript_ready`` or ``passed``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+import hashlib
+import json
+from pathlib import Path
+import re
+import stat
+from typing import Any
+
+from .completion import count_missing_evidence_markers
+from .manuscript_finding_classes import (
+    EDITORIAL_FINDING_CODES,
+    FindingClassification,
+    canonical_section_label,
+    classify_finding,
+    editorial_open_item_instruction,
+    extract_bound_numeric_literals,
+    has_unbound_prose_numbers,
+)
+from .manuscript_labels import recorded_definition_section_errors
+from .manuscript_state import is_not_generated
+from .manuscript_surface import _EVIDENCE_LINK_RE, render_reader_manuscript
+
+EDITORIAL_DRAFT_SCHEMA_VERSION = "easyicu.manuscript_editorial_draft/1"
+EDITORIAL_DRAFT_OUTCOME_STATUS = "draft_with_open_items"
+EDITORIAL_DRAFT_RECEIPT_STATUS = "delivered_with_open_items"
+OPEN_ITEMS_APPENDIX_HEADING = "Items for the researcher to complete"
+
+_RAW_UNBOUND_TOKEN_RE = re.compile(
+    r"\{(?:evidence|claim):[^{}\s]+\}|\[(?:TBD|TODO|TK)\b[^\]]*\]",
+    flags=re.IGNORECASE,
+)
+_FOOTNOTE_BLOCK_START_RE = re.compile(r"(?m)^\[\^[A-Za-z0-9_-]+\]:")
+_EXISTING_APPENDIX_RE = re.compile(
+    rf"(?ms)\n*^##\s+{re.escape(OPEN_ITEMS_APPENDIX_HEADING)}\s*\n.*?(?=^##\s+|\[\^[A-Za-z0-9_-]+\]:|\Z)"
+)
+_ALLOWED_EDITORIAL_ERROR_VALIDATORS = frozenset(
+    {"manuscript_quality", "writer_question_coverage", "critic_agent"}
+)
+_MAX_OPEN_EDITORIAL_ITEMS = 32
+
+
+@dataclass(frozen=True, slots=True)
+class OpenEditorialItem:
+    """One bounded open editorial item surfaced in the draft appendix and UI."""
+
+    code: str
+    section: str
+    instruction: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "code": self.code,
+            "section": self.section,
+            "instruction": self.instruction,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EditorialDraftEligibility:
+    """Result of evaluating whether an exhausted draft may ship with open items."""
+
+    eligible: bool
+    reason: str
+    open_items: tuple[OpenEditorialItem, ...] = ()
+    blocking_findings: tuple[FindingClassification, ...] = ()
+
+
+def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
+    normalized = str(code or "").strip()
+    return OpenEditorialItem(
+        code=normalized,
+        section=canonical_section_label(section),
+        instruction=editorial_open_item_instruction(normalized),
+    )
+
+
+def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditorialItem, ...]:
+    seen: set[tuple[str, str]] = set()
+    ordered: list[OpenEditorialItem] = []
+    for item in items:
+        key = (item.code, item.section)
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(item)
+        if len(ordered) >= _MAX_OPEN_EDITORIAL_ITEMS:
+            break
+    return tuple(ordered)
+
+
+def _active_quality_error_entries(findings: Sequence[Any]) -> list[Mapping[str, Any]]:
+    """Return error findings from the latest manuscript_quality ValidationFinding."""
+
+    latest_quality = None
+    for finding in findings:
+        if getattr(finding, "validator", None) == "manuscript_quality" and getattr(
+            finding, "severity", None
+        ) == "error":
+            latest_quality = finding
+    if latest_quality is None:
+        return []
+    detail = getattr(latest_quality, "detail", None)
+    if not isinstance(detail, Mapping):
+        return []
+    raw = detail.get("findings")
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        return []
+    return [
+        entry
+        for entry in raw
+        if isinstance(entry, Mapping) and str(entry.get("severity") or "") == "error"
+    ]
+
+
+def _classify_rejection_item(
+    item: Any,
+    *,
+    bound_literals: frozenset[str],
+    untraced_numerics: frozenset[str],
+) -> FindingClassification:
+    code = str(getattr(item, "code", "") or "").strip()
+    facts = getattr(item, "facts", None)
+    facts_map: Mapping[str, Any] = facts if isinstance(facts, Mapping) else {}
+    if code == "MANUSCRIPT_REPAIR_REGRESSION":
+        regressed = str(facts_map.get("finding") or "").strip()
+        if regressed:
+            return classify_finding(
+                regressed,
+                facts_map,
+                bound_literals=bound_literals,
+                untraced_numerics=untraced_numerics,
+            )
+    return classify_finding(
+        code,
+        facts_map,
+        bound_literals=bound_literals,
+        untraced_numerics=untraced_numerics,
+    )
+
+
+def evaluate_editorial_draft_eligibility(
+    *,
+    binding: Any,
+    prior_feedback: Sequence[Any],
+    last_rejection: Sequence[Any] = (),
+    findings: Sequence[Any] = (),
+    run_dir: Path | None = None,
+    context: Any = None,
+) -> EditorialDraftEligibility:
+    """Decide strictly whether the best accepted attempt may ship as an open-items draft."""
+
+    bound = str(getattr(binding, "bound", "") or "")
+    if not bound.strip() or is_not_generated(bound):
+        return EditorialDraftEligibility(False, "manuscript_not_generated")
+    if count_missing_evidence_markers(bound) > 0:
+        return EditorialDraftEligibility(False, "missing_evidence_markers")
+    if _RAW_UNBOUND_TOKEN_RE.search(bound):
+        return EditorialDraftEligibility(False, "unresolved_tokens_in_bound")
+    if getattr(binding, "untraced_numerics", ()):
+        return EditorialDraftEligibility(False, "untraced_numerics_present")
+    if getattr(binding, "filter_feedback", ()) or getattr(binding, "filter_loss", ()):
+        return EditorialDraftEligibility(False, "binding_filter_removals_present")
+
+    numeric_map = getattr(binding, "numeric_binding_map", None)
+    has_numeric_map = isinstance(numeric_map, Mapping) and bool(numeric_map)
+    has_evidence_links = bool(_EVIDENCE_LINK_RE.search(bound))
+    if not (has_evidence_links or has_numeric_map):
+        return EditorialDraftEligibility(False, "manuscript_not_evidence_bound")
+
+    if run_dir is not None:
+        bound_path = getattr(binding, "bound_path", None)
+        if bound_path is None or not Path(bound_path).is_file():
+            return EditorialDraftEligibility(False, "bound_manuscript_missing_on_disk")
+        try:
+            if Path(bound_path).read_text(encoding="utf-8") != bound:
+                return EditorialDraftEligibility(False, "bound_manuscript_disk_mismatch")
+        except OSError:
+            return EditorialDraftEligibility(False, "bound_manuscript_unreadable")
+
+    if not has_numeric_map and has_unbound_prose_numbers(
+        bound,
+        numeric_binding_map={},
+        require_inline_markers=True,
+    ):
+        return EditorialDraftEligibility(False, "unbound_number_in_bound_manuscript")
+
+    critique = getattr(binding, "manuscript_critique", None)
+    if critique is not None and getattr(critique, "unsupported_claims", ()):
+        return EditorialDraftEligibility(False, "critique_unsupported_claims")
+
+    if context is not None and recorded_definition_section_errors(bound, context):
+        return EditorialDraftEligibility(False, "definition_not_from_dictionary")
+
+    for finding in findings:
+        validator = str(getattr(finding, "validator", "") or "")
+        severity = str(getattr(finding, "severity", "") or "")
+        detail = getattr(finding, "detail", None)
+        detail_map = detail if isinstance(detail, Mapping) else {}
+        if validator in {"manuscript_numeric_auditor", "evidence_bound_writer"} and (
+            severity == "error"
+            or detail_map.get("missing_evidence_ids")
+            or detail_map.get("removed_sentences")
+            or detail_map.get("reason_code") == "unregistered_evidence_placeholder_removed"
+        ):
+            return EditorialDraftEligibility(False, "binding_authority_failure")
+        if severity == "error":
+            if validator not in _ALLOWED_EDITORIAL_ERROR_VALIDATORS:
+                return EditorialDraftEligibility(False, f"blocking_validator:{validator}")
+            if validator == "critic_agent" and detail_map.get("exception_type"):
+                return EditorialDraftEligibility(False, "critic_agent_exception")
+
+    bound_literals = extract_bound_numeric_literals(
+        bound, numeric_map if isinstance(numeric_map, Mapping) else None
+    )
+    untraced = frozenset(str(x) for x in (getattr(binding, "untraced_numerics", ()) or ()))
+
+    blocking: list[FindingClassification] = []
+    open_items: list[OpenEditorialItem] = []
+
+    for item in prior_feedback:
+        code = str(getattr(item, "code", "") or "").strip()
+        facts = getattr(item, "facts", None)
+        verdict = classify_finding(
+            code,
+            facts if isinstance(facts, Mapping) else None,
+            bound_literals=bound_literals,
+            untraced_numerics=untraced,
+        )
+        if verdict.blocking:
+            blocking.append(verdict)
+        else:
+            open_items.append(_bounded_open_item(code, getattr(item, "path", None)))
+
+    for entry in _active_quality_error_entries(findings):
+        code = str(entry.get("code") or "").strip()
+        verdict = classify_finding(
+            code,
+            entry,
+            bound_literals=bound_literals,
+            untraced_numerics=untraced,
+        )
+        if verdict.blocking:
+            blocking.append(verdict)
+        else:
+            open_items.append(_bounded_open_item(code, entry.get("section")))
+
+    for coverage in getattr(binding, "question_coverage_findings", ()) or ():
+        detail = getattr(coverage, "detail", None)
+        detail_map = detail if isinstance(detail, Mapping) else {}
+        code = str(detail_map.get("reason_code") or "writer_question_part_uncovered").strip()
+        verdict = classify_finding(
+            code,
+            detail_map,
+            bound_literals=bound_literals,
+            untraced_numerics=untraced,
+        )
+        if verdict.blocking:
+            blocking.append(verdict)
+        else:
+            open_items.append(_bounded_open_item(code, "Results"))
+
+    rejection_editorial_items: list[OpenEditorialItem] = []
+    for item in last_rejection:
+        verdict = _classify_rejection_item(
+            item,
+            bound_literals=bound_literals,
+            untraced_numerics=untraced,
+        )
+        if verdict.blocking:
+            blocking.append(verdict)
+        elif str(getattr(item, "code", "") or "").strip() in EDITORIAL_FINDING_CODES:
+            rejection_editorial_items.append(
+                _bounded_open_item(item.code, getattr(item, "path", None))
+            )
+
+    if blocking:
+        return EditorialDraftEligibility(
+            False,
+            "integrity_finding_present",
+            blocking_findings=tuple(blocking),
+        )
+
+    deduped = _dedupe_open_items(open_items or rejection_editorial_items)
+    if not deduped:
+        return EditorialDraftEligibility(False, "no_open_editorial_items")
+
+    return EditorialDraftEligibility(True, "editorial_only", open_items=deduped)
+
+
+def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditorialItem:
+    if isinstance(item, OpenEditorialItem):
+        return item
+    code = str(item.get("code") or "").strip()
+    section = canonical_section_label(item.get("section"))
+    instruction = editorial_open_item_instruction(code)
+    return OpenEditorialItem(code=code, section=section, instruction=instruction)
+
+
+def render_open_items_appendix(
+    items: Sequence[OpenEditorialItem | Mapping[str, Any]],
+) -> str:
+    """Render the bounded researcher appendix containing only code, section, and instruction."""
+
+    coerced = _dedupe_open_items([_coerce_open_item(item) for item in items])
+    lines = [
+        f"## {OPEN_ITEMS_APPENDIX_HEADING}",
+        "",
+        "This evidence-bound draft has open editorial items for the researcher to complete before external review or submission.",
+        "",
+    ]
+    for item in coerced:
+        lines.append(f"- `{item.code}` ({item.section}): {item.instruction}")
+    rendered = "\n".join(lines).strip()
+    if re.search(r"\d", rendered):
+        raise ValueError("open_items_appendix_must_not_contain_digits")
+    return rendered
+
+
+def append_open_items_appendix(
+    bound_text: str,
+    items: Sequence[OpenEditorialItem | Mapping[str, Any]],
+) -> str:
+    """Insert or replace the open-items appendix before trailing footnote definitions."""
+
+    appendix = render_open_items_appendix(items)
+    cleaned = _EXISTING_APPENDIX_RE.sub("", str(bound_text or "")).rstrip()
+    footnote_match = _FOOTNOTE_BLOCK_START_RE.search(cleaned)
+    if footnote_match is not None:
+        head = cleaned[: footnote_match.start()].rstrip()
+        tail = cleaned[footnote_match.start() :].lstrip("\n")
+        return f"{head}\n\n{appendix}\n\n{tail}\n"
+    return f"{cleaned}\n\n{appendix}\n"
+
+
+def _persist_receipt(run_dir: Path | None, evidence: Any, receipt: Mapping[str, Any]) -> None:
+    if run_dir is None:
+        return
+    path = run_dir / "manuscript_audit_repair.json"
+    path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if evidence is not None:
+        evidence.register_file(
+            kind="log",
+            description="Bounded final manuscript audit repair attempts and authority checks.",
+            source_path=path,
+            evidence_id="manuscript_audit_repair",
+            producer="pipeline",
+            generation_mode="system",
+            on_sha_change="new_id",
+        )
+
+
+def maybe_deliver_editorial_draft(
+    *,
+    current: Any,
+    binding: Any,
+    prior_feedback: Sequence[Any],
+    last_rejection: Sequence[Any],
+    findings: list[Any],
+    start: int,
+    run_dir: Path | None,
+    evidence: Any,
+    receipt: dict[str, Any],
+    context: Any = None,
+) -> tuple[bool, Any]:
+    """Deliver the best accepted draft with open editorial items when eligible."""
+
+    verdict = evaluate_editorial_draft_eligibility(
+        binding=binding,
+        prior_feedback=prior_feedback,
+        last_rejection=last_rejection,
+        findings=findings[start:],
+        run_dir=run_dir,
+        context=context,
+    )
+    if not verdict.eligible:
+        return False, binding
+
+    updated_bound = append_open_items_appendix(binding.bound, verdict.open_items)
+    bound_sha = hashlib.sha256(updated_bound.encode("utf-8")).hexdigest()
+
+    updated_critique = getattr(binding, "manuscript_critique", None)
+    if updated_critique is not None and getattr(updated_critique, "status", None) == "blocked":
+        updated_critique = updated_critique.model_copy(update={"status": "needs_revision"})
+
+    bound_path = getattr(binding, "bound_path", None)
+    if run_dir is not None:
+        target_bound = Path(bound_path) if bound_path is not None else (run_dir / "manuscript_scaffold_bound.md")
+        target_bound.write_text(updated_bound, encoding="utf-8")
+        if evidence is not None:
+            evidence.register_file(
+                kind="log",
+                description="Evidence-bound manuscript draft with open editorial items appendix.",
+                source_path=target_bound,
+                evidence_id="manuscript_scaffold_bound",
+                producer="pipeline",
+                generation_mode="system",
+                on_sha_change="new_id",
+            )
+        reader_path = run_dir / "manuscript_reader.md"
+        reader_path.write_text(render_reader_manuscript(updated_bound), encoding="utf-8")
+        if evidence is not None:
+            evidence.register_file(
+                kind="log",
+                description="Non-authoritative reader view for draft with open editorial items.",
+                source_path=reader_path,
+                evidence_id="manuscript_reader",
+                producer="pipeline",
+                generation_mode="system",
+                metadata={"authoritative_manuscript": False, "source_sha256": bound_sha},
+                on_sha_change="new_id",
+            )
+        if updated_critique is not None:
+            critique_path = run_dir / "manuscript_critique.json"
+            critique_path.write_text(updated_critique.model_dump_json(indent=2), encoding="utf-8")
+            if evidence is not None:
+                evidence.register_file(
+                    kind="log",
+                    description="CriticAgent manuscript review report (editorial draft needs revision).",
+                    source_path=critique_path,
+                    evidence_id="manuscript_critique",
+                    producer="pipeline",
+                    generation_mode="system",
+                    on_sha_change="new_id",
+                )
+
+    for index in range(start, len(findings)):
+        finding = findings[index]
+        if (
+            getattr(finding, "validator", None) == "critic_agent"
+            and getattr(finding, "severity", None) == "error"
+            and "marked manuscript as blocked:" in str(getattr(finding, "message", ""))
+        ):
+            findings[index] = finding.model_copy(
+                update={
+                    "message": str(finding.message).replace(
+                        "marked manuscript as blocked:",
+                        "marked manuscript as needs_revision:",
+                        1,
+                    )
+                }
+            )
+
+    open_item_dicts = [item.as_dict() for item in verdict.open_items]
+    receipt["status"] = EDITORIAL_DRAFT_RECEIPT_STATUS
+    receipt["delivered_with_open_items"] = {
+        "schema_version": EDITORIAL_DRAFT_SCHEMA_VERSION,
+        "delivered": True,
+        "manuscript_outcome": EDITORIAL_DRAFT_OUTCOME_STATUS,
+        "open_item_count": len(open_item_dicts),
+        "items": open_item_dicts,
+        "delivered_bound_sha256": bound_sha,
+    }
+    _persist_receipt(run_dir, evidence, receipt)
+
+    updates: dict[str, Any] = {"bound": updated_bound}
+    if updated_critique is not None:
+        updates["manuscript_critique"] = updated_critique
+    updated_binding = replace(binding, **updates)
+    return True, updated_binding
+
+
+def _read_regular_json(path: Path) -> dict[str, Any] | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def is_delivered_with_open_items(
+    run_dir: Path | None,
+    bound_text: str | None = None,
+) -> bool:
+    """Return True iff the persisted repair receipt certifies an editorial draft for ``bound_text``."""
+
+    if run_dir is None:
+        return False
+    receipt = _read_regular_json(Path(run_dir) / "manuscript_audit_repair.json")
+    if not receipt or receipt.get("status") != EDITORIAL_DRAFT_RECEIPT_STATUS:
+        return False
+    block = receipt.get("delivered_with_open_items")
+    if not isinstance(block, Mapping) or block.get("delivered") is not True:
+        return False
+    declared = str(block.get("delivered_bound_sha256") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", declared):
+        return False
+    if bound_text is not None:
+        actual = hashlib.sha256(bound_text.encode("utf-8")).hexdigest()
+        return actual == declared
+    return True
+
+
+def sync_delivered_editorial_draft_sha256(
+    run_dir: Path | None,
+    evidence: Any,
+    bound_text: str,
+) -> bool:
+    """Update the receipt's bound digest after host-local post-binding suffixes."""
+
+    if run_dir is None:
+        return False
+    receipt = _read_regular_json(Path(run_dir) / "manuscript_audit_repair.json")
+    if not receipt or receipt.get("status") != EDITORIAL_DRAFT_RECEIPT_STATUS:
+        return False
+    block = receipt.get("delivered_with_open_items")
+    if not isinstance(block, dict) or block.get("delivered") is not True:
+        return False
+    block["delivered_bound_sha256"] = hashlib.sha256(bound_text.encode("utf-8")).hexdigest()
+    _persist_receipt(Path(run_dir), evidence, receipt)
+    return True
+
+
+def _validated_receipt_items(
+    raw_items: Any,
+    *,
+    bound_literals: frozenset[str] | None = None,
+) -> list[dict[str, str]] | None:
+    if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)) or not raw_items:
+        return None
+    normalized: list[OpenEditorialItem] = []
+    for entry in raw_items[:_MAX_OPEN_EDITORIAL_ITEMS]:
+        if not isinstance(entry, Mapping):
+            return None
+        code = str(entry.get("code") or "").strip()
+        # Use code classification; editorial items only carry code/section/instruction.
+        if code not in EDITORIAL_FINDING_CODES:
+            return None
+        if code == "writer_question_part_uncovered":
+            # Receipt item itself is a bounded summary; full coverage check happens
+            # on active_findings below.
+            pass
+        else:
+            verdict = classify_finding(code, {}, bound_literals=bound_literals)
+            if verdict.blocking:
+                return None
+        normalized.append(_bounded_open_item(code, entry.get("section")))
+    deduped = _dedupe_open_items(normalized)
+    return [item.as_dict() for item in deduped] if deduped else None
+
+
+def readiness_editorial_draft_state(
+    *,
+    run_dir: Path,
+    manuscript_text: str,
+    active_findings: Sequence[Any],
+    execution_complete: bool,
+    analysis_validated: bool,
+    plan_truncated: bool,
+    manuscript_generated: bool,
+    numeric_verified: bool,
+    missing_evidence_count: int,
+    manuscript_ready: bool,
+    stop_after_analysis: bool,
+    writer_probe_mode: bool,
+    force_diagnostic_only: bool,
+) -> dict[str, Any]:
+    """Compute digest-verified readiness axes for an editorial-only delivered draft."""
+
+    empty = {
+        "manuscript_draft_with_open_items": False,
+        "manuscript_open_editorial_items": [],
+        "manuscript_open_editorial_item_count": 0,
+    }
+    if (
+        manuscript_ready
+        or stop_after_analysis
+        or writer_probe_mode
+        or force_diagnostic_only
+        or plan_truncated
+        or not execution_complete
+        or not analysis_validated
+        or not manuscript_generated
+        or not numeric_verified
+        or missing_evidence_count != 0
+        or not manuscript_text.strip()
+        or is_not_generated(manuscript_text)
+    ):
+        return empty
+
+    receipt = _read_regular_json(Path(run_dir) / "manuscript_audit_repair.json")
+    if not receipt or receipt.get("status") != EDITORIAL_DRAFT_RECEIPT_STATUS:
+        return empty
+    block = receipt.get("delivered_with_open_items")
+    if not isinstance(block, Mapping) or block.get("delivered") is not True:
+        return empty
+    declared_sha = str(block.get("delivered_bound_sha256") or "").strip().lower()
+    actual_sha = hashlib.sha256(manuscript_text.encode("utf-8")).hexdigest()
+    if not re.fullmatch(r"[0-9a-f]{64}", declared_sha) or declared_sha != actual_sha:
+        return empty
+
+    critique = _read_regular_json(Path(run_dir) / "manuscript_critique.json")
+    if critique is not None:
+        if critique.get("status") == "blocked" or critique.get("unsupported_claims"):
+            return empty
+
+    for finding in active_findings:
+        if getattr(finding, "severity", None) != "error":
+            continue
+        validator = str(getattr(finding, "validator", "") or "")
+        if validator not in _ALLOWED_EDITORIAL_ERROR_VALIDATORS:
+            return empty
+        detail = getattr(finding, "detail", None)
+        detail_map = detail if isinstance(detail, Mapping) else {}
+        if validator == "critic_agent" and detail_map.get("exception_type"):
+            return empty
+        if validator == "writer_question_coverage":
+            code = str(detail_map.get("reason_code") or "writer_question_part_uncovered")
+            if classify_finding(code, detail_map).blocking:
+                return empty
+
+    bound_literals = extract_bound_numeric_literals(manuscript_text)
+    quality_audit = _read_regular_json(Path(run_dir) / "manuscript_quality_audit.json")
+    if quality_audit is not None:
+        raw_findings = quality_audit.get("findings")
+        if isinstance(raw_findings, Sequence) and not isinstance(raw_findings, (str, bytes)):
+            for entry in raw_findings:
+                if not isinstance(entry, Mapping):
+                    continue
+                if str(entry.get("severity") or "") != "error":
+                    continue
+                code = str(entry.get("code") or "").strip()
+                verdict = classify_finding(code, entry, bound_literals=bound_literals)
+                if verdict.blocking:
+                    return empty
+
+    items = _validated_receipt_items(block.get("items"), bound_literals=bound_literals)
+    if not items:
+        return empty
+
+    return {
+        "manuscript_draft_with_open_items": True,
+        "manuscript_open_editorial_items": items,
+        "manuscript_open_editorial_item_count": len(items),
+    }
+
+
+def project_draft_open_editorial_items(
+    run_dir: Path | None,
+    axes: Mapping[str, Any],
+) -> list[dict[str, str]]:
+    """Read bounded researcher-to-complete editorial items for UI/readiness projections."""
+
+    if not axes.get("manuscript_draft_with_open_items") or axes.get("manuscript_ready"):
+        return []
+    raw_items = axes.get("manuscript_open_editorial_items")
+    items = _validated_receipt_items(raw_items)
+    if items:
+        return items
+    if run_dir is None:
+        return []
+    receipt = _read_regular_json(Path(run_dir) / "manuscript_audit_repair.json")
+    if not receipt or receipt.get("status") != EDITORIAL_DRAFT_RECEIPT_STATUS:
+        return []
+    block = receipt.get("delivered_with_open_items")
+    if not isinstance(block, Mapping) or block.get("delivered") is not True:
+        return []
+    return _validated_receipt_items(block.get("items")) or []
+
+
+__all__ = [
+    "EDITORIAL_DRAFT_OUTCOME_STATUS",
+    "EDITORIAL_DRAFT_RECEIPT_STATUS",
+    "EDITORIAL_DRAFT_SCHEMA_VERSION",
+    "EditorialDraftEligibility",
+    "OPEN_ITEMS_APPENDIX_HEADING",
+    "OpenEditorialItem",
+    "append_open_items_appendix",
+    "evaluate_editorial_draft_eligibility",
+    "is_delivered_with_open_items",
+    "maybe_deliver_editorial_draft",
+    "project_draft_open_editorial_items",
+    "readiness_editorial_draft_state",
+    "render_open_items_appendix",
+    "sync_delivered_editorial_draft_sha256",
+]

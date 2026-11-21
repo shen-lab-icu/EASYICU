@@ -564,9 +564,16 @@ def build_research_workflow_snapshot(
     # a diagnostic explanation when Writer fails closed.  Only the Research
     # Agent's manuscript_ready gate or a separately verified report revision
     # proves availability for review. Neither is a completed human review.
+    manuscript_outcome_row = run_row.get("manuscript_outcome")
+    manuscript_draft_open_items = bool(
+        isinstance(manuscript_outcome_row, Mapping)
+        and manuscript_outcome_row.get("status") == "draft_with_open_items"
+    )
     has_manuscript = bool(
         manuscript_artifact_present and (
-            gate_checks.get("manuscript_ready") is True or report_revision_ready
+            gate_checks.get("manuscript_ready") is True
+            or report_revision_ready
+            or manuscript_draft_open_items
         )
     )
     executed_analysis_validated = bool(
@@ -1382,6 +1389,8 @@ def build_research_workflow_snapshot(
                 if report_repair_running
                 else "report_revision_ready_for_review"
                 if analysis_complete and has_manuscript and report_revision_ready
+                else "manuscript_draft_with_open_items"
+                if analysis_complete and has_manuscript and manuscript_draft_open_items
                 else "manuscript_draft_ready_for_review"
                 if analysis_complete and has_manuscript
                 else (run_row.get("manuscript_outcome") or {}).get("reason_code")

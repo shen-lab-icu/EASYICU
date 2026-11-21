@@ -487,16 +487,21 @@ def run_manuscript_audit_repair(
         receipt.update(status="exhausted" if errors and not repair.available else row["status"],
                        remaining_codes=remaining)
         _persist(run_dir, evidence, receipt)
+    host_fallback_error: EvidenceEnforcementError | None = None
     filter_unresolved = any(item.code in FILTER_FINDING_CODES for item in (*prior_feedback, *last_rejection))
     if errors and not repair.available and _coverage_findings(binding) and not filter_unresolved:
         try:
             fallback = _host_question_repair(
                 current, binding, bind, section_errors, findings, context, prior_feedback, receipt,
             )
-        except EvidenceEnforcementError:
-            _record_unresolved_coverage(receipt, binding)
-            _persist(run_dir, evidence, receipt)
-            raise
+        except EvidenceEnforcementError as exc:
+            if (exc.detail or {}).get("code") == "writer_question_part_uncovered":
+                host_fallback_error = exc
+                fallback = None
+            else:
+                _record_unresolved_coverage(receipt, binding)
+                _persist(run_dir, evidence, receipt)
+                raise
         if fallback:
             current, binding, errors = fallback
             _accept_binding(findings, binding)
@@ -505,6 +510,19 @@ def run_manuscript_audit_repair(
             remaining = _remaining_codes(errors, binding, last_rejection)
             receipt.update(status="exhausted" if remaining else "pass", remaining_codes=remaining)
     _record_unresolved_coverage(receipt, binding)
+    if (errors or last_rejection or host_fallback_error is not None) and not filter_unresolved:
+        from .manuscript_draft_delivery import maybe_deliver_editorial_draft
+
+        delivered, binding = maybe_deliver_editorial_draft(
+            current=current, binding=binding, prior_feedback=prior_feedback,
+            last_rejection=last_rejection, findings=findings, start=start,
+            run_dir=run_dir, evidence=evidence, receipt=receipt, context=context,
+        )
+        if delivered:
+            return current, binding
+    if host_fallback_error is not None:
+        _persist(run_dir, evidence, receipt)
+        raise host_fallback_error
     if not errors and not last_rejection and _coverage_findings(binding):
         receipt["status"] = "non_repairable"
     if last_rejection:

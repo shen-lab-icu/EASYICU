@@ -637,7 +637,35 @@ def _manuscript_status(
     manuscript_ready = bool(axes.get("manuscript_ready"))
     publication_ready = bool(axes.get("publication_ready"))
     paper_authorized = bool(axes.get("paper_authorized"))
+    from easyicu.research_agent.reporting.manuscript_draft_delivery import (
+        project_draft_open_editorial_items,
+    )
+
+    draft_open_editorial_items = project_draft_open_editorial_items(run_dir, axes)
+    draft_with_open_items = (
+        bool(axes.get("manuscript_draft_with_open_items"))
+        and not manuscript_ready
+        and bool(draft_open_editorial_items)
+    )
     findings: list[ScientificReadinessFinding] = []
+    if draft_with_open_items:
+        codes_preview = ", ".join(item["code"] for item in draft_open_editorial_items[:8])
+        findings.append(
+            ScientificReadinessFinding(
+                code="MANUSCRIPT_DRAFT_RESEARCHER_TO_COMPLETE",
+                domain="manuscript",
+                severity="minor",
+                message=(
+                    f"Evidence-bound draft delivered with {len(draft_open_editorial_items)} "
+                    f"open editorial item(s) marked researcher-to-complete ({codes_preview})."
+                ),
+                evidence_refs=["manuscript_audit_repair.json"],
+                remediation=(
+                    "Complete the open editorial items listed in the draft appendix "
+                    "before external review or submission."
+                ),
+            )
+        )
     if open_items:
         findings.append(
             ScientificReadinessFinding(
@@ -726,23 +754,40 @@ def _manuscript_status(
             "Automated reporting items are closed, but researcher-to-complete "
             "disclosure items remain before submission."
             if human_disclosure_only_pending
-            else "Draft generation is not equivalent to publication readiness."
+            else (
+                "Evidence-bound draft delivered with editorial items marked "
+                "researcher-to-complete; publication authority has not been granted."
+                if draft_with_open_items
+                else "Draft generation is not equivalent to publication readiness."
+            )
         )
     )
+    domain_refs = ["run_status.json", "reporting_checklist_strobe.json"]
+    if draft_with_open_items:
+        domain_refs.append("manuscript_audit_repair.json")
     domain = ScientificDomainReadiness(
         domain="manuscript",
         status=domain_status,
         summary=domain_summary,
-        evidence_refs=["run_status.json", "reporting_checklist_strobe.json"],
+        evidence_refs=domain_refs,
     )
     return (
         domain,
         findings,
         {
             "evidence_bound_draft_generated": manuscript_ready,
+            "evidence_bound_draft_available": manuscript_ready or draft_with_open_items,
+            "draft_with_open_items": draft_with_open_items,
             "publication_ready": publication_ready,
             "paper_authorized": paper_authorized,
             "open_reporting_items": open_items,
+            "n_researcher_to_complete": (
+                len(researcher_to_complete_items) + len(draft_open_editorial_items)
+            ),
+            "draft_researcher_to_complete": {
+                "n_items": len(draft_open_editorial_items),
+                "items": draft_open_editorial_items,
+            },
             "reporting_checklist": {
                 "n_addressed": len(addressed_items),
                 "n_researcher_to_complete": len(researcher_to_complete_items),

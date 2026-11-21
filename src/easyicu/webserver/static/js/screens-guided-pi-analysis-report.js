@@ -142,7 +142,10 @@
       && revision.publication_authorized === false && revision.analysis_steps_executed === 0
       && /^[a-f0-9]{64}$/.test(String(revision.output_sha256 || ''))
       && revision.output_sha256 === provenance.manuscript_sha256;
-    const manuscriptReady = revisionReady || !!(sourceManifest.readiness && sourceManifest.readiness.manuscript_ready === true);
+    const manuscriptReady = revisionReady || !!(sourceManifest.readiness && (
+      sourceManifest.readiness.manuscript_ready === true
+      || sourceManifest.readiness.manuscript_draft_with_open_items === true
+    ));
     const resultSummary = window.EasyICU.guidedPi.optional('resultSummary');
     const registeredSummary = resultSummary
       ? resultSummary.summarize(p.result_tables || {}, p.plan, context)

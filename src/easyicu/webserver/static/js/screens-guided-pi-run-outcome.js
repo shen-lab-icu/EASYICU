@@ -108,6 +108,8 @@
         'Complete the missing sections using the reporting checklist and this run’s evidence.', '按报告清单补齐缺失章节，内容以本次研究证据为准。'],
       MANUSCRIPT_RENDER_QA_INCOMPLETE: ['Manuscript PDF checks are incomplete', '论文 PDF 尚未完成核对',
         'Generate the PDF for the current draft and verify its figures, numbers and layout.', '生成当前草稿对应的 PDF，核对图表、数字及排版并保留核对记录。'],
+      MANUSCRIPT_DRAFT_RESEARCHER_TO_COMPLETE: ['Draft delivered with editorial items for researcher completion', '草稿已生成，仍有待研究者补充的编辑项',
+        'Review the open editorial items listed in the draft appendix before external review or submission.', '对外审阅或投稿前，请按草稿附录逐项完善待补充的编辑项。'],
       FORMAL_PREREGISTRATION_NOT_ESTABLISHED: ['Study preregistration is unverified', '研究预注册尚未核实',
         'Manually verify external protocol registration, its date and its match to the approved plan; report writing is not preregistration.', '人工核对外部研究注册、注册时间及其与已批准方案的一致性；补写报告不能替代预注册。'],
     });
@@ -197,6 +199,9 @@
       return Boolean(analysis && ['complete', 'review_required'].includes(String(analysis.status || '')));
     }
 
+    const draftWithOpenItems = run => Boolean(run && run.manuscript_outcome
+      && run.manuscript_outcome.status === 'draft_with_open_items');
+
     // One host-derived collection powers both the persistent shelf and reader.
     // A new report revision must never fall back to the historical source PDF.
     function collection(latestRun, workflow) {
@@ -215,10 +220,11 @@
           sha256: ledger.sha256, label: tr(en, zh), media_type: 'application/json',
         });
       };
+      const openItemsDraft = draftWithOpenItems(latestRun);
       addReport('full_analysis_report.json', 'Study overview', '研究总览');
       add('result_tables.json', 'Result tables', '结果表');
       if (latestRun.figure_count !== 0) add('figure_gallery.json', 'Figures', '图表');
-      if (!previewExcluded(latestRun) && (latestRun.manuscript_ready === true || latestRun.report_revision_ready === true)) {
+      if (!previewExcluded(latestRun) && (latestRun.manuscript_ready === true || latestRun.report_revision_ready === true || openItemsDraft)) {
         addReport('article_report.json', 'Article', '文章');
       }
       if (resources.some(row => row.artifact === 'manuscript_scaffold.bib')) {
@@ -228,8 +234,8 @@
         add('literature_evidence.json', 'References', '文献');
       }
       if (latestRun.report_revision_pdf_ready === true) add('manuscript_revision.pdf', 'Current PDF', '当前 PDF');
-      else if (latestRun.manuscript_ready === true && latestRun.report_revision_ready !== true) {
-        add('manuscript_scaffold.pdf', 'Manuscript PDF', '稿件 PDF');
+      else if ((latestRun.manuscript_ready === true || openItemsDraft) && latestRun.report_revision_ready !== true) {
+        add('manuscript_scaffold.pdf', openItemsDraft ? 'Report draft (PDF)' : 'Manuscript PDF', openItemsDraft ? '报告草稿（PDF）' : '稿件 PDF');
       }
       add('scientific_readiness.json', 'Scientific review', '科学审阅');
       return rows;
@@ -514,6 +520,8 @@
       const validated = latestRun.analysis_validated === true;
       const numericVerified = latestRun.numeric_verified === true;
       const manuscriptReady = latestRun.manuscript_ready === true || latestRun.report_revision_ready === true;
+      const openItemsDraft = draftWithOpenItems(latestRun);
+      const draftDeliverable = manuscriptReady || openItemsDraft;
       const hidePreview = previewExcluded(latestRun);
       const figureCount = Number.isInteger(latestRun.figure_count) ? latestRun.figure_count : null;
       const resources = visibleArtifactRefs(latestRun);
@@ -533,7 +541,7 @@
         if (analysisReport) detailActions.push(resourceButton(
           analysisReport, tr('View complete analysis report', '查看完整分析报告'),
         ));
-        if (articleReport && manuscriptReady && !hidePreview) detailActions.push(resourceButton(
+        if (articleReport && draftDeliverable && !hidePreview) detailActions.push(resourceButton(
           articleReport, tr('View article report with figures', '查看含图文章报告'),
         ));
         if (technicalReport) detailActions.push(resourceButton(
@@ -545,12 +553,15 @@
         if (pdf) detailActions.push(resourceButton(pdf, tr('View current report PDF', '查看当前报告 PDF')));
       }
       // Never present the historical source PDF as the current revision.
-      if (latestRun.manuscript_ready === true && latestRun.report_revision_ready !== true) {
+      if ((latestRun.manuscript_ready === true || openItemsDraft) && latestRun.report_revision_ready !== true) {
         const manuscriptPdf = resources.find(row => row && row.artifact === 'manuscript_scaffold.pdf');
         if (manuscriptPdf) {
+          const pdfLabel = openItemsDraft
+            ? tr('View report draft PDF', '查看报告草稿 PDF')
+            : tr('View LaTeX manuscript PDF', '查看 LaTeX 论文');
           detailActions.push(resourceButton(
-            { ...manuscriptPdf, label: tr('View LaTeX manuscript PDF', '查看 LaTeX 论文') },
-            tr('View LaTeX manuscript PDF', '查看 LaTeX 论文'),
+            { ...manuscriptPdf, label: pdfLabel },
+            pdfLabel,
           ));
         }
       }
@@ -566,7 +577,7 @@
         `<button class="btn sm" type="button" data-gpi-run-outcome-data>${iconHtml('viz', 13)} ${esc(tr('Open data visualization', '打开数据可视化'))}</button>`,
       ];
       detailActions.push(...Object.keys(labels).map(name => {
-          if (name === 'manuscript_provenance.json' && !manuscriptReady) return '';
+          if (name === 'manuscript_provenance.json' && !draftDeliverable) return '';
           if (name === 'figure_gallery.json' && latestRun.figure_count === 0) return '';
           const resource = resources.find(row => row && row.artifact === name);
           const label = tr(labels[name][0], labels[name][1]);
@@ -592,7 +603,9 @@
       if (!primaryActions.length && !detailActions.length) return '';
       const manuscript = latestRun.manuscript_outcome;
       const manuscriptNotice = validated && manuscript && manuscript.status === 'not_passed' && !manuscriptReady
-        ? `<p data-manuscript-outcome="not_passed" data-manuscript-run="${esc(latestRun.run_id)}">${esc(manuscriptNotPassedText(manuscript.reason_code))}</p>` : '';
+        ? `<p data-manuscript-outcome="not_passed" data-manuscript-run="${esc(latestRun.run_id)}">${esc(manuscriptNotPassedText(manuscript.reason_code))}</p>`
+        : validated && manuscript && manuscript.status === 'draft_with_open_items' && !manuscriptReady
+        ? `<p data-manuscript-outcome="draft_with_open_items" data-manuscript-run="${esc(latestRun.run_id)}">${esc(tr('Evidence-bound draft delivered with open editorial items for the researcher to complete.', '已生成证据绑定草稿，仍有待研究者补充完善的编辑项。'))}</p>` : '';
       const figureNote = figureCount === 0
         ? `<p class="gpi-run-outcome-figure-note">${esc(tr('No figure was registered for this analysis; review the result tables first.', '本次分析未登记图件；请先查看结果表。'))}</p>`
         : '';
