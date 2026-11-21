@@ -235,7 +235,7 @@ def test_approved_cohort_binding_refuses_an_unrecorded_concept(tmp_path, monkeyp
     )
     assert diagnostic_path is not None
     receipt = json.loads((tmp_path / diagnostic_path).read_text(encoding="utf-8"))
-    assert receipt["typed_failure"] == {
+    assert {k: v for k, v in receipt["typed_failure"].items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.execution.cohort_authority_v1",
         "reason_code": "execution_cohort_schema_invalid",
         "phase": "execution_input_binding",
@@ -343,7 +343,7 @@ def test_cohort_rebind_receipt_reports_the_active_step(tmp_path, monkeypatch):
     )
     assert diagnostic_path is not None
     receipt = json.loads((tmp_path / diagnostic_path).read_text(encoding="utf-8"))
-    assert receipt["typed_failure"] == {
+    assert {k: v for k, v in receipt["typed_failure"].items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.execution.cohort_authority_v1",
         "reason_code": "execution_cohort_schema_invalid",
         "phase": "execute",

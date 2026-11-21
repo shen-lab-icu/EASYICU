@@ -218,7 +218,7 @@ def test_pipeline_failure_keeps_typed_http_status_across_exception_chain(tmp_pat
     )
     payload = json.loads((tmp_path / relative).read_text())
     assert payload["failure_type"] == "provider_http"
-    assert payload["typed_failure"] == {
+    assert {k: v for k, v in payload["typed_failure"].items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.providers.http_transport_v1",
         "reason_code": "provider_http_error",
         "status_code": status,
@@ -254,7 +254,7 @@ def test_a_scientific_authority_plan_failure_keeps_its_typed_cause(tmp_path, lin
     )
     payload = json.loads((tmp_path / relative).read_text())
     assert payload["schema_version"] == "easyicu.web-research-pipeline-failure/4"
-    assert payload["typed_failure"] == {
+    assert {k: v for k, v in payload["typed_failure"].items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.current_case_scientific_authority_v1",
         "reason_code": "current_case_scientific_authority_invalid",
         "exception_type": "CurrentCaseScientificAuthorityError",
@@ -319,7 +319,7 @@ def test_cohort_binding_failure_before_any_step_uses_planned_coordinates(event):
                 cohort_step_id="select_reviewed_records",
             )
 
-    assert agent_pipeline_runs._safe_pipeline_typed_failure(caught.value) == {
+    assert {k: v for k, v in agent_pipeline_runs._safe_pipeline_typed_failure(caught.value).items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.execution.cohort_authority_v1",
         "reason_code": "execution_cohort_schema_invalid",
         "phase": "execution_input_binding",
@@ -338,7 +338,7 @@ def test_cohort_binding_failure_uses_fallback_after_step_id_validation(cohort_st
         cohort_step_id=cohort_step_id,
     )
 
-    assert agent_pipeline_runs._safe_pipeline_typed_failure(failure) == {
+    assert {k: v for k, v in agent_pipeline_runs._safe_pipeline_typed_failure(failure).items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.execution.cohort_authority_v1",
         "reason_code": "execution_cohort_schema_invalid",
         "phase": "execution_input_binding",

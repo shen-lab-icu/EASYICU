@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from collections.abc import Mapping
 from contextlib import contextmanager
 import re
+import sys
 
 
 _PHASES = {"planning": "plan", "plan": "plan", "execute": "execute", "execution": "execute",
@@ -18,10 +19,86 @@ _EXCEPTIONS = {kind: kind.__name__ for kind in (
     AssertionError, OSError, FileNotFoundError, PermissionError, TimeoutError,
     ImportError, ModuleNotFoundError, ZeroDivisionError, MemoryError,
 )}
+_EXCEPTION_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
+_MODULE_NAME_RE = re.compile(r"^[A-Za-z0-9_.]{1,120}$")
 EXECUTION_FAILURE_CODES = frozenset({
     "research_pipeline_execution_failed", "research_pipeline_approved_run_failed",
     "research_pipeline_review_resume_failed",
 })
+
+
+def _is_easyicu_module(module: object) -> bool:
+    return isinstance(module, str) and (module == "easyicu" or module.startswith("easyicu."))
+
+
+def _expand_exception_chain(chain) -> list[BaseException]:
+    """Expand an exception chain across ``cause``, ``__cause__``, and ``__context__``."""
+    seen: set[int] = set()
+    expanded: list[BaseException] = []
+    for item in chain:
+        current = item
+        while isinstance(current, BaseException) and id(current) not in seen and len(expanded) < 16:
+            seen.add(id(current))
+            expanded.append(current)
+            nxt = getattr(current, "cause", None)
+            if not isinstance(nxt, BaseException) or id(nxt) in seen:
+                nxt = current.__cause__
+            if not isinstance(nxt, BaseException) or id(nxt) in seen:
+                nxt = current.__context__
+            current = nxt
+    return expanded
+
+
+def _safe_exception_class(error: object) -> str | None:
+    """Record a class name only when it is a top-level class defined in EasyICU."""
+    if not isinstance(error, BaseException):
+        return None
+    cls = type(error)
+    module = getattr(cls, "__module__", None)
+    name = getattr(cls, "__name__", None)
+    qualname = getattr(cls, "__qualname__", None)
+    if not _is_easyicu_module(module):
+        return None
+    if not isinstance(name, str) or not isinstance(qualname, str) or qualname != name:
+        return None
+    if _EXCEPTION_CLASS_RE.fullmatch(name) is None:
+        return None
+    defining_module = sys.modules.get(module)
+    if defining_module is None or getattr(defining_module, name, None) is not cls:
+        return None
+    return name
+
+
+def _format_frame_location(module: object, lineno: object) -> str | None:
+    if not isinstance(module, str) or _MODULE_NAME_RE.fullmatch(module) is None:
+        return None
+    if type(lineno) is not int or lineno <= 0:
+        return None
+    return f"{module}:{lineno}"
+
+
+def _raised_at(error: object) -> dict[str, str | None]:
+    """Extract only validated ``module:lineno`` coordinates from an exception traceback."""
+    if not isinstance(error, BaseException):
+        return {"top": None, "easyicu": None}
+    tb = getattr(error, "__traceback__", None)
+    top: str | None = None
+    easyicu: str | None = None
+    seen: set[int] = set()
+    steps = 0
+    while tb is not None and id(tb) not in seen and steps < 10_000:
+        seen.add(id(tb))
+        steps += 1
+        frame = getattr(tb, "tb_frame", None)
+        globals_map = getattr(frame, "f_globals", None)
+        module = globals_map.get("__name__") if isinstance(globals_map, Mapping) else None
+        lineno = getattr(tb, "tb_lineno", None)
+        formatted = _format_frame_location(module, lineno)
+        top = formatted
+        if _is_easyicu_module(module):
+            easyicu = formatted
+        tb = getattr(tb, "tb_next", None)
+    return {"top": top, "easyicu": easyicu}
 
 
 def safe_execution_step_id(value):
@@ -95,7 +172,9 @@ def execution_failure_diagnostic(chain, *, observed_coordinates_only=False):
     prose, traceback locals, or an arbitrary diagnostic dict would turn data
     into authority and potentially disclose it.
     """
+    expanded = _expand_exception_chain(chain)
     error = next((error for error in reversed(chain) if isinstance(getattr(error, "easyicu_failure_location", None), FailureLocation)), chain[-1])
+    innermost = expanded[-1] if expanded else error
     location = getattr(error, "easyicu_failure_location", None)
     if not isinstance(location, FailureLocation):
         location = FailureLocation()
@@ -112,4 +191,6 @@ def execution_failure_diagnostic(chain, *, observed_coordinates_only=False):
         "reason_code": "execution_step_raised" if phase == "execute" and step != "unknown" else "pipeline_operation_raised",
         **coordinates,
         "exception_type": _EXCEPTIONS.get(type(error), "UnclassifiedError"),
+        "exception_class": _safe_exception_class(innermost),
+        "raised_at": _raised_at(innermost),
     }
