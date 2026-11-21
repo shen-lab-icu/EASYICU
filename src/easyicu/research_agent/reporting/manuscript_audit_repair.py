@@ -622,7 +622,7 @@ def _host_structural_evidence_fallback(
     candidate = replace(current, scaffold=scaffold)
     try:
         require_preserved_section_tokens(current.scaffold, scaffold, unique_sections)
-        checked = _check_candidate(candidate, bind, findings, start, _numeric_authority(binding), context)
+        checked = _check_candidate(candidate, bind, findings, start, binding, context)
         next_errors, next_feedback = _repair_targets(candidate, checked, section_errors)
     except EvidenceEnforcementError as exc:
         row.update(
