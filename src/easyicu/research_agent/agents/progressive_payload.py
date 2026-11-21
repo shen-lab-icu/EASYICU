@@ -1628,7 +1628,10 @@ def _request_cached(
     definitions["ProgressiveSkeletonStep"]["properties"].pop("data_preparation", None)
     # A restricted-cohort robustness variant is added by the host from its own
     # variant menu; the Planner neither sees nor authors it.
-    definitions["ProgressiveRobustnessIntent"]["properties"].pop("cohort_exclusion", None)
+    # (The suffix revision schema does not carry robustness intents at all.)
+    definitions.get("ProgressiveRobustnessIntent", {}).get("properties", {}).pop(
+        "cohort_exclusion", None
+    )
     _bind_step_rosters(
         definitions,
         variable_names=variable_names,

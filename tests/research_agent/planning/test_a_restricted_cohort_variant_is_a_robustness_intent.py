@@ -105,3 +105,14 @@ def test_the_planner_never_sees_the_host_only_exclusion_field():
     )
 
     assert "cohort_exclusion" not in request.schema_json
+
+
+def test_neither_the_initial_nor_the_suffix_schema_offers_the_host_only_field():
+    from easyicu.research_agent.agents.progressive_payload import progressive_structured_output_request
+
+    for suffix in (False, True):
+        request = progressive_structured_output_request(
+            analysis_types=["association"], variable_names=["exposure_flag", "outcome_flag"],
+            scientific_action_ids=["adjusted_association.fit"], suffix=suffix,
+        )
+        assert "cohort_exclusion" not in request.schema_json
