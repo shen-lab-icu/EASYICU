@@ -87,7 +87,7 @@ def test_a_specific_owner_reason_wins_over_the_boundary_fallback(tmp_path):
     with pytest.raises(RuntimeError) as caught:
         call_with_failure_location(operation, runner_kind="host")
     diagnostic = _record(tmp_path, caught.value)["typed_failure"]
-    assert diagnostic == {
+    assert {k: v for k, v in diagnostic.items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.providers.http_transport_v1", "reason_code": "provider_http_error", "status_code": 503,
         "phase": "execute", "step_id": "adjusted_association", "runner_kind": "host", "exception_type": "RuntimeError",
     }

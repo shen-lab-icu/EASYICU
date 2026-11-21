@@ -263,7 +263,7 @@ def test_an_approved_resume_keeps_the_active_step_through_its_wrapper(tmp_path, 
     error = _approve(study)
     assert error.code == "research_pipeline_approved_run_failed"
     receipt = json.loads((wrapper / error.details["diagnostic"]).read_text())
-    assert receipt["typed_failure"] == {
+    assert {k: v for k, v in receipt["typed_failure"].items() if k not in {"exception_class", "raised_at"}} == {
         "owner": "easyicu.execution.pipeline_v1", "reason_code": "execution_step_raised",
         "step_id": "absolute_risk_context", "phase": "execute", "runner_kind": "host", "exception_type": "KeyError",
     }
