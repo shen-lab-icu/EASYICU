@@ -51,16 +51,23 @@ class ChecklistItem:
     section: str
     statement: str
     # Autofill fields
-    status: str = "open"  # "addressed" | "partial" | "open" | "not_applicable"
+    # "addressed" | "partial" | "open" | "not_applicable" | "researcher_to_complete"
+    status: str = "open"
     evidence_ids: List[str] = field(default_factory=list)
     rationale: Optional[str] = None
+    manuscript_sections: List[str] = field(default_factory=list)
+    completion_owner: Optional[str] = None
+    action_required: Optional[str] = None
     # What the checklist item is hoping to see; used by the auto-fill
     # heuristic to decide ``addressed`` vs ``partial``.
     required_evidence_aliases: Tuple[str, ...] = ()
     required_keywords: Tuple[str, ...] = ()
+    required_manuscript_sections: Tuple[str, ...] = ()
+    bound_manuscript_closes_prose: bool = False
+    human_disclosure: bool = False
 
     def to_json(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             "item_id": self.item_id,
             "section": self.section,
             "statement": self.statement,
@@ -68,6 +75,13 @@ class ChecklistItem:
             "evidence_ids": list(self.evidence_ids),
             "rationale": self.rationale,
         }
+        if self.manuscript_sections:
+            payload["manuscript_sections"] = list(self.manuscript_sections)
+        if self.completion_owner is not None:
+            payload["completion_owner"] = self.completion_owner
+        if self.action_required is not None:
+            payload["action_required"] = self.action_required
+        return payload
 
 
 @dataclass
@@ -79,10 +93,18 @@ class ChecklistReport:
     items: List[ChecklistItem] = field(default_factory=list)
 
     def summary(self) -> Dict[str, Any]:
-        counts = {"addressed": 0, "partial": 0, "open": 0, "not_applicable": 0}
+        counts = {
+            "addressed": 0,
+            "partial": 0,
+            "open": 0,
+            "not_applicable": 0,
+            "researcher_to_complete": 0,
+        }
         for i in self.items:
             counts[i.status] = counts.get(i.status, 0) + 1
         n_total = len(self.items)
+        # Human-disclosure items stay in the closable denominator so they are
+        # never silently dropped or counted as passed before a researcher acts.
         n_closable = n_total - counts.get("not_applicable", 0)
         n_addressed = counts.get("addressed", 0) + counts.get("partial", 0) * 0.5
         coverage = (n_addressed / n_closable) if n_closable else 0.0
@@ -93,7 +115,20 @@ class ChecklistReport:
             "n_addressed": counts.get("addressed", 0),
             "n_partial": counts.get("partial", 0),
             "n_open": counts.get("open", 0),
+            "n_researcher_to_complete": counts.get("researcher_to_complete", 0),
             "n_not_applicable": counts.get("not_applicable", 0),
+            "addressed_item_ids": [
+                i.item_id for i in self.items if i.status == "addressed"
+            ],
+            "researcher_to_complete_item_ids": [
+                i.item_id for i in self.items if i.status == "researcher_to_complete"
+            ],
+            "open_item_ids": [
+                i.item_id for i in self.items if i.status in {"open", "partial"}
+            ],
+            "not_applicable_item_ids": [
+                i.item_id for i in self.items if i.status == "not_applicable"
+            ],
             "coverage": round(coverage, 3),
         }
 
@@ -114,6 +149,7 @@ class ChecklistReport:
             (
                 f"Coverage: **{s['coverage']:.0%}** "
                 f"({s['n_addressed']} addressed / {s['n_partial']} partial / "
+                f"{s['n_researcher_to_complete']} researcher-to-complete / "
                 f"{s['n_open']} open / {s['n_not_applicable']} n/a; "
                 f"total {s['n_total']})"
             ),
@@ -122,7 +158,12 @@ class ChecklistReport:
             "|---|---|---|---|---|",
         ]
         for i in self.items:
-            ev = ", ".join(f"`{e}`" for e in i.evidence_ids) or "—"
+            refs = [f"`{e}`" for e in i.evidence_ids]
+            if i.manuscript_sections:
+                refs.extend(f"§{sec}" for sec in i.manuscript_sections)
+            if not refs and i.status == "researcher_to_complete" and i.completion_owner:
+                refs.append(f"Owner: {i.completion_owner}")
+            ev = ", ".join(refs) or "—"
             lines.append(
                 "| {iid} | {sec} | {stmt} | {st} | {ev} |".format(
                     iid=i.item_id,
@@ -151,6 +192,7 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
             "observational",
             "retrospective",
             "case-control",
+            "cross-sectional",
         ),
         "required_evidence_aliases": ("manuscript_scaffold_bound",),
     },
@@ -188,7 +230,13 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
         "id": "6",
         "section": "Methods",
         "statement": "Give the eligibility criteria, sources and methods of participant selection.",
-        "required_evidence_aliases": ("research_context", "table_one"),
+        "required_evidence_aliases": (
+            "research_context",
+            "table_one",
+            "cohort_flow",
+            "cohort_attrition",
+            "cohort_locked",
+        ),
     },
     {
         "id": "7",
@@ -206,13 +254,30 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
         "id": "9",
         "section": "Methods",
         "statement": "Describe any efforts to address potential sources of bias.",
-        "required_evidence_aliases": ("missingness", "cohort_audit", "g_method_weight_diagnostics"),
+        "required_evidence_aliases": (
+            "missingness",
+            "measurement_missingness",
+            "data_preparation_provenance",
+            "cohort_audit",
+            "measurement_process_audit",
+            "exposure_component_completeness_audit",
+            "balance_positivity_context",
+            "g_method_weight_diagnostics",
+            "causal_audit_report",
+            "methodological_rigor_report",
+        ),
     },
     {
         "id": "10",
         "section": "Methods",
         "statement": "Explain how the study size was arrived at.",
-        "required_evidence_aliases": ("research_context", "table_one"),
+        "required_evidence_aliases": (
+            "research_context",
+            "table_one",
+            "cohort_flow",
+            "cohort_attrition",
+            "cohort_summary",
+        ),
     },
     {
         "id": "11",
@@ -224,37 +289,96 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
         "id": "12a",
         "section": "Methods",
         "statement": "Describe all statistical methods, including those used to control for confounding.",
-        "required_evidence_aliases": ("analysis_plan", "primary_association", "g_method_receipt"),
+        "required_evidence_aliases": (
+            "analysis_plan",
+            "primary_association",
+            "adjusted_association",
+            "association_estimates",
+            "g_method_receipt",
+        ),
     },
     {
         "id": "12b",
         "section": "Methods",
         "statement": "Describe any methods used to examine subgroups and interactions.",
+        "required_evidence_aliases": (
+            "prespecified_effect_modification",
+            "fairness_subgroups",
+            "subgroup_analysis",
+            "subgroup_estimates",
+            "interaction_analysis",
+            "effect_modification",
+        ),
         "required_keywords": (
             "subgroup",
             "interaction",
             "stratified",
+            "stratification",
             "effect modification",
             "effect modifier",
         ),
+        "required_manuscript_sections": ("methods",),
+        "bound_manuscript_closes_prose": True,
     },
     {
         "id": "12c",
         "section": "Methods",
         "statement": "Explain how missing data were addressed.",
-        "required_evidence_aliases": ("missingness", "data_preparation_provenance"),
+        "required_evidence_aliases": (
+            "missingness",
+            "measurement_missingness",
+            "missing_data",
+            "data_preparation_provenance",
+        ),
+        "required_keywords": (
+            "missing data",
+            "missingness",
+            "complete-case",
+            "complete case",
+            "multiple imputation",
+            "imputation",
+        ),
+        "required_manuscript_sections": ("methods",),
+        "bound_manuscript_closes_prose": True,
     },
     {
         "id": "12d",
         "section": "Methods",
         "statement": "If applicable, explain how loss to follow-up was addressed.",
-        "required_keywords": ("loss to follow-up", "censoring"),
+        "required_keywords": (
+            "loss to follow-up",
+            "lost to follow-up",
+            "censoring",
+            "censored",
+            "follow-up completeness",
+            "complete follow-up",
+        ),
+        "required_manuscript_sections": ("methods",),
+        "bound_manuscript_closes_prose": True,
     },
     {
         "id": "12e",
         "section": "Methods",
         "statement": "Describe any sensitivity analyses.",
-        "required_evidence_aliases": ("multiple_testing_report", "causal_audit_report"),
+        "required_evidence_aliases": (
+            "multiple_testing_report",
+            "causal_audit_report",
+            "robustness_panel",
+            "robustness_summary",
+            "robustness_matrix",
+            "robustness_specs_locked",
+            "sensitivity_analysis",
+            "sensitivity_analyses",
+            "e_values",
+        ),
+        "required_keywords": (
+            "sensitivity analysis",
+            "sensitivity analyses",
+            "robustness analysis",
+            "robustness analyses",
+        ),
+        "required_manuscript_sections": ("methods",),
+        "bound_manuscript_closes_prose": True,
     },
     {
         # "Numbers at each stage" is the participant-flow / attrition item, NOT
@@ -270,6 +394,10 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
             "cohort_flow",
             "participant_flow",
             "study_flow",
+            "eligibility_flow",
+            "selection_flow",
+            "cohort_counts",
+            "target_trial_eligibility_flow",
         ),
     },
     {
@@ -284,6 +412,8 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
             "table_one",
             "baseline_characteristics",
             "cohort_characteristics",
+            "cohort_summary",
+            "participant_characteristics",
         ),
     },
     {
@@ -306,6 +436,8 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
             # import-free by design, so the tie to that constant is a boundary
             # contract test rather than an import.
             "exposure_outcome_distribution",
+            "absolute_risk_context",
+            "outcome_summary",
         ),
     },
     {
@@ -322,10 +454,13 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
             "final_results_summary",
             "g_method_estimates",
             "adjusted_association",
+            "unadjusted_association",
             "association_estimates",
+            "effect_estimates",
             "evidence_bound_answer_to_research",
             "robustness_panel",
             "robustness_summary",
+            "robustness_matrix",
         ),
     },
     {
@@ -335,8 +470,14 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
         "required_evidence_aliases": (
             "robustness_panel",
             "robustness_summary",
+            "robustness_matrix",
             "multiple_testing_report",
             "causal_audit_report",
+            "prespecified_effect_modification",
+            "fairness_subgroups",
+            "e_values",
+            "sensitivity_analysis",
+            "subgroup_analysis",
         ),
     },
     {
@@ -347,19 +488,55 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
             "primary_association",
             "final_results_summary",
             "evidence_bound_answer_to_research",
+            "adjusted_association",
+            "association_estimates",
+            "g_method_estimates",
+            "exposure_outcome_distribution",
+            "outcome_incidence",
+            "outcome_rate",
+            "cohort_summary",
+            "robustness_panel",
+            "robustness_summary",
+            "robustness_matrix",
         ),
     },
     {
         "id": "19",
         "section": "Discussion",
         "statement": "Discuss limitations of the study, taking into account sources of potential bias or imprecision.",
-        "required_keywords": ("limitation", "residual confounding", "imprecision"),
+        "required_keywords": (
+            "limitation",
+            "residual confounding",
+            "unmeasured confounding",
+            "imprecision",
+            "selection bias",
+            "information bias",
+            "measurement bias",
+            "misclassification",
+        ),
+        "required_manuscript_sections": ("discussion", "limitations"),
+        "bound_manuscript_closes_prose": True,
     },
     {
         "id": "20",
         "section": "Discussion",
         "statement": "Give a cautious overall interpretation of results considering objectives, limitations, multiplicity and other evidence.",
-        "required_keywords": ("interpretation", "in context", "considering limitations"),
+        "required_keywords": (
+            "interpretation",
+            "interpreted cautiously",
+            "cautious interpretation",
+            "interpret cautiously",
+            "cautiously interpreted",
+            "over-interpreted",
+            "overinterpreted",
+            "in context",
+            "in the context of",
+            "considering limitations",
+            "interpreted in light of",
+            "cautious conclusion",
+        ),
+        "required_manuscript_sections": ("discussion", "conclusion"),
+        "bound_manuscript_closes_prose": True,
     },
     {
         "id": "21",
@@ -368,14 +545,31 @@ _STROBE_TEMPLATE: Tuple[Dict[str, Any], ...] = (
         "required_keywords": (
             "generalisability",
             "generalizability",
+            "generalisab",
+            "generalizab",
+            "generalise",
+            "generalize",
             "external validity",
+            "transportability",
+            "external applicability",
+            "applicability to other",
         ),
+        "required_manuscript_sections": ("discussion", "limitations"),
+        "bound_manuscript_closes_prose": True,
     },
     {
         "id": "22",
         "section": "Other",
         "statement": "Give the source of funding and the role of the funders for the present study.",
         "required_keywords": ("funding", "supported by"),
+        "human_disclosure": True,
+        "completion_owner": "Corresponding author / study investigators",
+        "action_required": (
+            "Disclose all funding sources and the role of funders (and verify "
+            "author conflicts of interest and ethics/data-access statements "
+            "required by the target journal) in the manuscript administrative "
+            "sections before submission."
+        ),
     },
 )
 
@@ -388,6 +582,15 @@ def _strobe_items() -> List[ChecklistItem]:
             statement=row["statement"],
             required_evidence_aliases=tuple(row.get("required_evidence_aliases", ())),
             required_keywords=tuple(row.get("required_keywords", ())),
+            required_manuscript_sections=tuple(
+                row.get("required_manuscript_sections", ())
+            ),
+            bound_manuscript_closes_prose=bool(
+                row.get("bound_manuscript_closes_prose", False)
+            ),
+            human_disclosure=bool(row.get("human_disclosure", False)),
+            completion_owner=row.get("completion_owner"),
+            action_required=row.get("action_required"),
         )
         for row in _STROBE_TEMPLATE
     ]
@@ -1160,23 +1363,184 @@ def _available_aliases(evidence_records: Iterable[Any]) -> set:
 _STEM_KEYWORD_RE = re.compile(r"[a-z]{6,}$")
 
 
+def _keyword_pattern(keyword: str) -> str:
+    kw = keyword.strip()
+    if _STEM_KEYWORD_RE.fullmatch(kw):
+        return r"\b" + re.escape(kw) + r"[a-z]*"
+    return r"\b" + re.escape(kw) + r"\b"
+
+
 def _keyword_hit(text: str, keyword: str) -> bool:
     if not text or not keyword:
         return False
-    kw = keyword.strip()
-    if _STEM_KEYWORD_RE.fullmatch(kw):
-        pattern = r"\b" + re.escape(kw) + r"[a-z]*"
-    else:
-        pattern = r"\b" + re.escape(kw) + r"\b"
-    return re.search(pattern, text, flags=re.IGNORECASE) is not None
+    return re.search(_keyword_pattern(keyword), text, flags=re.IGNORECASE) is not None
 
 
-_NON_SUBSTANTIVE_KEYWORD_CONTEXT_RE = re.compile(
-    r"\b(?:no|not|none|without|unavailable|unknown|pending|placeholder)\b"
-    r"|requires?\s+(?:author|manual)\s+verification"
-    r"|(?:should|must)\s+be\s+(?:completed|verified|added)",
+_PLACEHOLDER_CONTEXT_RE = re.compile(
+    r"requires?\s+(?:author|manual|repository-owner)\s+verification"
+    r"|(?:should|must)\s+be\s+(?:completed|verified|added|supplied|confirmed)"
+    r"|\b(?:placeholder|pending|tbd|to be determined|to be completed)\b",
     flags=re.IGNORECASE,
 )
+
+_OMISSION_VERB_FRAGMENT = (
+    r"(?:available|performed|conducted|assessed|evaluated|reported|done|"
+    r"examined|included|discussed|addressed|described|specified|provided|"
+    r"applicable|undertaken|explored|tested|estimated)"
+)
+_OMISSION_INFINITIVE_FRAGMENT = (
+    r"(?:perform|conduct|assess|evaluate|report|examine|include|discuss|"
+    r"address|describe|specify|provide|undertake|explore|test|estimate)"
+)
+
+
+def _keyword_context_is_non_substantive(context: str, keyword: str) -> bool:
+    """Return True when ``context`` is a placeholder or negates doing the item.
+
+    Scientific caveats naturally use words like ``not`` or ``without`` (e.g.,
+    "residual confounding cannot be ruled out and causal inference is not
+    supported", "should not be over-interpreted", "generalizability is not
+    established without external validation", "no loss to follow-up"). Those
+    are substantive reporting statements, unlike placeholder notices or
+    statements that an analysis/discussion was not performed or unavailable.
+    """
+    if not context:
+        return True
+    if _PLACEHOLDER_CONTEXT_RE.search(context):
+        return True
+    kw_re = _keyword_pattern(keyword)
+    patterns = (
+        rf"\bno\b[^,.;:!?]{{0,60}}(?:{kw_re})[^,.;:!?]{{0,60}}\b(?:{_OMISSION_VERB_FRAGMENT}|analysis|analyses|variants?|testing|evaluation|assessment|checks?)\b",
+        rf"(?:{kw_re})[^,.;:!?]{{0,60}}\b(?:(?:was|were|is|are|been)\s+)?(?:not|never)\s+{_OMISSION_VERB_FRAGMENT}\b",
+        rf"\b(?:not|never)\s+{_OMISSION_VERB_FRAGMENT}\b[^,.;:!?]{{0,60}}(?:{kw_re})",
+        rf"\b(?:did|do|does|could)\s+not\s+{_OMISSION_INFINITIVE_FRAGMENT}\b[^,.;:!?]{{0,60}}(?:{kw_re})",
+        rf"\bwithout\s+(?:any\s+)?(?:{kw_re})\s+(?:analysis|analyses|testing|evaluation|assessment|variants?)\b",
+        rf"(?:{kw_re})[^,.;:!?]{{0,40}}\b(?:unavailable|unassessed|unreported|omitted|unknown)\b",
+        rf"\b(?:unavailable|unassessed|unreported|omitted|unknown)\b[^,.;:!?]{{0,40}}(?:{kw_re})",
+        rf"\bnone\b[^,.;:!?]{{0,40}}(?:{kw_re})",
+        rf"(?:{kw_re})[^,.;:!?]{{0,40}}\bnone\b",
+    )
+    return any(re.search(pat, context, flags=re.IGNORECASE) for pat in patterns)
+
+
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+
+_CANONICAL_SECTION_ALIASES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("abstract", ("abstract", "summary")),
+    ("introduction", ("introduction", "background")),
+    ("methods", ("methods", "materials and methods", "methodology", "study methods")),
+    ("results", ("results", "findings")),
+    ("limitations", ("limitations", "strengths and limitations")),
+    ("discussion", ("discussion", "interpretation")),
+    ("conclusion", ("conclusion", "conclusions")),
+    ("funding", ("funding", "funding statement")),
+    ("ethics", ("ethics", "ethics approval", "ethical approval")),
+    ("conflicts", ("conflicts of interest", "competing interests", "disclosures")),
+)
+
+
+def _canonical_section_name(heading: str) -> str:
+    clean = re.sub(r"[^a-z0-9\s]", " ", heading.lower()).strip()
+    clean = re.sub(r"\s+", " ", clean)
+    for canonical, aliases in _CANONICAL_SECTION_ALIASES:
+        if clean in aliases or any(clean.startswith(a + " ") for a in aliases):
+            return canonical
+    return clean
+
+
+def _parse_manuscript_sections(text: str) -> Tuple[bool, List[Tuple[str, str, str]]]:
+    """Parse markdown headings into ``(canonical_top, display_path, prose)`` blocks."""
+    has_section_headings = False
+    top_label = ""
+    top_canonical = ""
+    sub_label = ""
+    current_lines: List[str] = []
+    sections: List[Tuple[str, str, str]] = []
+
+    def _flush() -> None:
+        prose = "\n".join(current_lines).strip()
+        if prose:
+            display = f"{top_label} > {sub_label}" if (top_label and sub_label) else top_label
+            sections.append((top_canonical, display, prose))
+
+    for raw_line in str(text or "").splitlines():
+        match = _HEADING_RE.match(raw_line.strip())
+        if match:
+            level = len(match.group(1))
+            title = match.group(2).strip()
+            if level == 2:
+                _flush()
+                current_lines = []
+                has_section_headings = True
+                top_label = title
+                top_canonical = _canonical_section_name(title)
+                sub_label = ""
+            elif level >= 3:
+                _flush()
+                current_lines = []
+                has_section_headings = True
+                sub_label = title
+                if not top_label:
+                    top_label = title
+                    top_canonical = _canonical_section_name(title)
+            else:
+                # Level-1 title heading: never treated as body prose.
+                continue
+        else:
+            current_lines.append(raw_line)
+    _flush()
+    return has_section_headings, sections
+
+
+def _substantive_section_keyword_hits(
+    text: str,
+    keywords: Iterable[str],
+    *,
+    allowed_sections: Sequence[str] = (),
+) -> Tuple[List[str], List[str]]:
+    """Return ``(matched_keywords, matched_section_labels)`` from affirmative prose.
+
+    Markdown headings and non-substantive/placeholder/omission sentences never
+    count as evidence. When ``allowed_sections`` is specified and the manuscript
+    contains markdown ``##``/``###`` headings, only prose inside matching
+    sections is searched so a keyword mentioned in Methods cannot falsely close
+    a Discussion or Limitations item.
+    """
+    kw_list = list(keywords)
+    if not text or not kw_list:
+        return [], []
+    has_headings, parsed_sections = _parse_manuscript_sections(text)
+    allowed = {s.strip().lower() for s in allowed_sections if s and s.strip()}
+    if allowed and has_headings:
+        candidate_blocks = [
+            (display, prose)
+            for top_canonical, display, prose in parsed_sections
+            if top_canonical in allowed
+        ]
+    else:
+        candidate_blocks = [(display, prose) for _, display, prose in parsed_sections]
+
+    matched_keywords: List[str] = []
+    matched_sections: List[str] = []
+    for keyword in kw_list:
+        hit_for_kw = False
+        for display, prose in candidate_blocks:
+            contexts = [
+                part.strip()
+                for part in re.split(r"(?<=[.!?。！？])|\n", prose)
+                if part.strip()
+            ]
+            if any(
+                _keyword_hit(context, keyword)
+                and not _keyword_context_is_non_substantive(context, keyword)
+                for context in contexts
+            ):
+                hit_for_kw = True
+                if display and display not in matched_sections:
+                    matched_sections.append(display)
+        if hit_for_kw:
+            matched_keywords.append(keyword)
+    return matched_keywords, matched_sections
 
 
 def _substantive_keyword_hits(text: str, keywords: Iterable[str]) -> List[str]:
@@ -1185,21 +1549,7 @@ def _substantive_keyword_hits(text: str, keywords: Iterable[str]) -> List[str]:
     Markdown headings and negative/placeholder sentences describe missing
     content; they are not evidence that a reporting item was addressed.
     """
-
-    prose = "\n".join(
-        line
-        for line in str(text or "").splitlines()
-        if not line.lstrip().startswith("#")
-    )
-    contexts = [part.strip() for part in re.split(r"(?<=[.!?。！？])|\n", prose)]
-    hits: List[str] = []
-    for keyword in keywords:
-        if any(
-            _keyword_hit(context, keyword)
-            and not _NON_SUBSTANTIVE_KEYWORD_CONTEXT_RE.search(context)
-            for context in contexts
-        ):
-            hits.append(keyword)
+    hits, _ = _substantive_section_keyword_hits(text, keywords)
     return hits
 
 
@@ -1231,41 +1581,93 @@ def _autofill_item(
     manuscript_text: str,
     keyword_only_is_addressed: bool = False,
 ) -> None:
+    if item.human_disclosure:
+        owner = item.completion_owner or "Corresponding author / study investigators"
+        action = (
+            item.action_required
+            or "Complete and verify this human-disclosure item before submission."
+        )
+        item.status = "researcher_to_complete"
+        item.evidence_ids = []
+        item.manuscript_sections = []
+        item.completion_owner = owner
+        item.action_required = action
+        item.rationale = f"Researcher to complete ({owner}): {action}"
+        return
+
     matched_evidence = [
         a
         for a in item.required_evidence_aliases
         if _alias_satisfied(a, available_aliases)
     ]
-    matched_keywords = _substantive_keyword_hits(
-        manuscript_text, item.required_keywords
+    matched_keywords, matched_sections = _substantive_section_keyword_hits(
+        manuscript_text,
+        item.required_keywords,
+        allowed_sections=item.required_manuscript_sections,
     )
-    # Multi-alias rows are interpreted as alternatives (at least one of
-    # these artefacts satisfies the item); that matches how reporting
-    # guidelines actually read. Keyword lists are also alternatives.
     has_any_evidence = bool(matched_evidence)
     has_any_keyword = bool(matched_keywords)
-    if item.required_evidence_aliases and item.required_keywords:
-        # Both kinds specified: addressed only when both types match.
-        if has_any_evidence and has_any_keyword:
+    has_bound_manuscript = _alias_satisfied(
+        "manuscript_scaffold_bound", available_aliases
+    )
+
+    if item.bound_manuscript_closes_prose:
+        # Either a real domain evidence artefact OR a substantive affirmative
+        # passage in a bound manuscript closes the item. A bound manuscript
+        # lacking the required passage leaves the item strictly OPEN.
+        evidence_out = list(matched_evidence)
+        if has_any_evidence:
             item.status = "addressed"
-        elif has_any_evidence or has_any_keyword:
-            item.status = "partial"
-        else:
-            item.status = "open"
-    elif item.required_evidence_aliases:
-        item.status = "addressed" if has_any_evidence else "open"
-    elif item.required_keywords:
-        if has_any_keyword:
+            if (
+                has_any_keyword
+                and has_bound_manuscript
+                and "manuscript_scaffold_bound" not in evidence_out
+            ):
+                evidence_out.append("manuscript_scaffold_bound")
+        elif has_any_keyword and has_bound_manuscript:
+            item.status = "addressed"
+            evidence_out.append("manuscript_scaffold_bound")
+        elif has_any_keyword:
             item.status = "addressed" if keyword_only_is_addressed else "partial"
         else:
             item.status = "open"
+        item.evidence_ids = evidence_out
+        item.manuscript_sections = list(matched_sections)
     else:
-        item.status = "open"
-    item.evidence_ids = list(matched_evidence)
-    if matched_keywords:
-        item.rationale = "Keyword match(es): " + ", ".join(
-            f"`{k}`" for k in matched_keywords
+        # Multi-alias rows are interpreted as alternatives (at least one of
+        # these artefacts satisfies the item); that matches how reporting
+        # guidelines actually read. Keyword lists are also alternatives.
+        if item.required_evidence_aliases and item.required_keywords:
+            # Both kinds specified: addressed only when both types match.
+            if has_any_evidence and has_any_keyword:
+                item.status = "addressed"
+            elif has_any_evidence or has_any_keyword:
+                item.status = "partial"
+            else:
+                item.status = "open"
+        elif item.required_evidence_aliases:
+            item.status = "addressed" if has_any_evidence else "open"
+        elif item.required_keywords:
+            if has_any_keyword:
+                item.status = "addressed" if keyword_only_is_addressed else "partial"
+            else:
+                item.status = "open"
+        else:
+            item.status = "open"
+        item.evidence_ids = list(matched_evidence)
+        item.manuscript_sections = list(matched_sections)
+
+    rationale_parts: List[str] = []
+    if item.manuscript_sections:
+        rationale_parts.append(
+            "Manuscript section(s): " + ", ".join(item.manuscript_sections)
         )
+    if matched_keywords:
+        rationale_parts.append(
+            "Keyword match(es): " + ", ".join(f"`{k}`" for k in matched_keywords)
+        )
+    if rationale_parts:
+        item.rationale = "; ".join(rationale_parts)
     elif item.status == "open":
         needed = list(item.required_evidence_aliases) + list(item.required_keywords)
         if needed:
@@ -1284,6 +1686,20 @@ def _autofill_item(
 # writer did not address it) — we never auto-N/A a follow-up design.
 _STROBE_FOLLOWUP_KINDS = frozenset({"survival_analysis"})
 
+# Purely descriptive cohort kinds have no confounder-adjusted regression model
+# by design; STROBE 16 asks for unadjusted estimates and, "if applicable",
+# confounder-adjusted estimates with precision.
+_STROBE_DESCRIPTIVE_ONLY_KINDS = frozenset(
+    {"descriptive_epidemiology", "descriptive_cohort", "descriptive"}
+)
+_STROBE_DESCRIPTIVE_ESTIMATE_ALIASES: Tuple[str, ...] = (
+    "exposure_outcome_distribution",
+    "outcome_incidence",
+    "outcome_rate",
+    "absolute_risk_context",
+    "cohort_summary",
+)
+
 
 def build_strobe_checklist(
     *,
@@ -1294,8 +1710,9 @@ def build_strobe_checklist(
 ) -> ChecklistReport:
     aliases = _available_aliases(evidence_records)
     items = _strobe_items()
-    kind = str(task_kind) if task_kind else None
+    kind = str(task_kind).strip().lower() if task_kind else None
     followup_applicable = kind is None or kind in _STROBE_FOLLOWUP_KINDS
+    is_descriptive_only = kind in _STROBE_DESCRIPTIVE_ONLY_KINDS
     for item in items:
         if item.item_id == "12d" and not followup_applicable:
             # No follow-up dimension in this design: loss to follow-up cannot
@@ -1307,6 +1724,10 @@ def build_strobe_checklist(
                 "longitudinal follow-up, so there is no loss to follow-up to address."
             )
             continue
+        if item.item_id == "16" and is_descriptive_only:
+            item.required_evidence_aliases = (
+                item.required_evidence_aliases + _STROBE_DESCRIPTIVE_ESTIMATE_ALIASES
+            )
         _autofill_item(
             item=item,
             available_aliases=aliases,

@@ -599,13 +599,41 @@ def _manuscript_status(
     checklist = _read_json(run_dir, "reporting_checklist_strobe.json")
     raw_items = checklist.get("items")
     raw_items = raw_items if isinstance(raw_items, list) else []
-    open_items = [
-        _text(item.get("item_id"), 40)
-        for item in raw_items
-        if isinstance(item, Mapping)
-        and _text(item.get("status"), 40).lower()
-        not in {"addressed", "complete", "completed", "not_applicable", "na"}
-    ]
+    addressed_items: list[str] = []
+    researcher_to_complete_items: list[str] = []
+    researcher_to_complete_details: list[dict[str, Any]] = []
+    open_items: list[str] = []
+    not_applicable_items: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        item_id = _text(item.get("item_id"), 40)
+        status = _text(item.get("status"), 40).lower()
+        if status in {"addressed", "complete", "completed"}:
+            addressed_items.append(item_id)
+        elif status in {"not_applicable", "na"}:
+            not_applicable_items.append(item_id)
+        elif status in {"researcher_to_complete", "researcher-to-complete"}:
+            researcher_to_complete_items.append(item_id)
+            researcher_to_complete_details.append(
+                {
+                    "item_id": item_id,
+                    "section": _text(item.get("section"), 120) or None,
+                    "statement": _text(item.get("statement"), 400) or None,
+                    "completion_owner": (
+                        _text(item.get("completion_owner"), 160)
+                        or "Corresponding author / study investigators"
+                    ),
+                    "action_required": (
+                        _text(item.get("action_required"), 600)
+                        or _text(item.get("rationale"), 600)
+                        or "Complete and verify this human-disclosure item before submission."
+                    ),
+                }
+            )
+        else:
+            open_items.append(item_id)
+
     manuscript_ready = bool(axes.get("manuscript_ready"))
     publication_ready = bool(axes.get("publication_ready"))
     paper_authorized = bool(axes.get("paper_authorized"))
@@ -616,12 +644,43 @@ def _manuscript_status(
                 code="REPORTING_CHECKLIST_ITEMS_OPEN",
                 domain="manuscript",
                 severity="major",
-                message="The reporting checklist contains unresolved items.",
+                message=(
+                    f"Reporting checklist status: {len(addressed_items)} addressed, "
+                    f"{len(researcher_to_complete_items)} researcher-to-complete, "
+                    f"{len(open_items)} still open ({', '.join(open_items)})."
+                ),
                 evidence_refs=["reporting_checklist_strobe.json"],
                 remediation=(
-                    "Address each item or record an evidence-backed not-applicable decision "
-                    "before calling the draft submission-ready."
+                    "Address each open reporting item with bound evidence or manuscript "
+                    "prose, or record an evidence-backed not-applicable decision before "
+                    "calling the draft submission-ready."
                 ),
+            )
+        )
+    if researcher_to_complete_items:
+        owners = ", ".join(
+            dict.fromkeys(
+                row["completion_owner"] for row in researcher_to_complete_details
+            )
+        )
+        actions = "; ".join(
+            f"Item {row['item_id']} ({row['completion_owner']}): {row['action_required']}"
+            for row in researcher_to_complete_details
+        )
+        findings.append(
+            ScientificReadinessFinding(
+                code="REPORTING_CHECKLIST_RESEARCHER_TO_COMPLETE",
+                domain="manuscript",
+                severity="minor",
+                message=(
+                    f"Reporting checklist status: {len(addressed_items)} addressed, "
+                    f"{len(researcher_to_complete_items)} researcher-to-complete "
+                    f"({', '.join(researcher_to_complete_items)}), "
+                    f"{len(open_items)} still open. "
+                    f"Human disclosure required by: {owners}."
+                ),
+                evidence_refs=["reporting_checklist_strobe.json"],
+                remediation=actions,
             )
         )
     if not (publication_ready and paper_authorized):
@@ -642,16 +701,38 @@ def _manuscript_status(
             )
         )
     passed = (
-        manuscript_ready and publication_ready and paper_authorized and not open_items
+        manuscript_ready
+        and publication_ready
+        and paper_authorized
+        and not open_items
+        and not researcher_to_complete_items
+    )
+    human_disclosure_only_pending = (
+        manuscript_ready
+        and publication_ready
+        and paper_authorized
+        and not open_items
+        and bool(researcher_to_complete_items)
+    )
+    domain_status: DomainState = (
+        "passed"
+        if passed
+        else ("review_required" if human_disclosure_only_pending else "blocked")
+    )
+    domain_summary = (
+        "The exact run is publication-ready and paper-authorized."
+        if passed
+        else (
+            "Automated reporting items are closed, but researcher-to-complete "
+            "disclosure items remain before submission."
+            if human_disclosure_only_pending
+            else "Draft generation is not equivalent to publication readiness."
+        )
     )
     domain = ScientificDomainReadiness(
         domain="manuscript",
-        status="passed" if passed else "blocked",
-        summary=(
-            "The exact run is publication-ready and paper-authorized."
-            if passed
-            else "Draft generation is not equivalent to publication readiness."
-        ),
+        status=domain_status,
+        summary=domain_summary,
         evidence_refs=["run_status.json", "reporting_checklist_strobe.json"],
     )
     return (
@@ -662,6 +743,17 @@ def _manuscript_status(
             "publication_ready": publication_ready,
             "paper_authorized": paper_authorized,
             "open_reporting_items": open_items,
+            "reporting_checklist": {
+                "n_addressed": len(addressed_items),
+                "n_researcher_to_complete": len(researcher_to_complete_items),
+                "n_open": len(open_items),
+                "n_not_applicable": len(not_applicable_items),
+                "addressed_item_ids": addressed_items,
+                "researcher_to_complete_item_ids": researcher_to_complete_items,
+                "open_item_ids": open_items,
+                "not_applicable_item_ids": not_applicable_items,
+                "researcher_to_complete_items": researcher_to_complete_details,
+            },
         },
     )
 
