@@ -14826,10 +14826,6 @@
     ],
     [
       "easyicu.research_agent.planning.scientific_review",
-      "easyicu.research_agent.planning.progressive_contract"
-    ],
-    [
-      "easyicu.research_agent.planning.scientific_review",
       "easyicu.research_agent.planning.publication_readiness"
     ],
     [
@@ -14843,6 +14839,10 @@
     [
       "easyicu.research_agent.planning.scientific_review",
       "easyicu.research_agent.planning.robustness_contract"
+    ],
+    [
+      "easyicu.research_agent.planning.scientific_review",
+      "easyicu.research_agent.planning.robustness_independence"
     ],
     [
       "easyicu.research_agent.planning.scientific_review",
