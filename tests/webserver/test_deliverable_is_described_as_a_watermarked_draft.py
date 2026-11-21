@@ -46,10 +46,15 @@ def test_the_readiness_remediation_and_its_translation_key_stay_in_step() -> Non
     projection = _read(WEB / "scientific_readiness_projection.py")
     render = _read(JS / "screens-agent-render.js")
     sentence = (
-        "Address each item or record an evidence-backed not-applicable decision "
-        "before the researcher revises the draft for submission."
+        "Address each open reporting item with bound evidence or manuscript "
+        "prose, or record an evidence-backed not-applicable decision before "
+        "the researcher revises the draft for submission."
     )
-    assert '"Address each item or record an evidence-backed not-applicable decision " "before the researcher revises the draft for submission."' in projection
+    assert (
+        '"Address each open reporting item with bound evidence or manuscript "\n'
+        '                    "prose, or record an evidence-backed not-applicable decision before "\n'
+        '                    "the researcher revises the draft for submission."'
+    ) in projection
     assert "'" + sentence + "':" in render
 
 

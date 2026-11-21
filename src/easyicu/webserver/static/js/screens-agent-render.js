@@ -1192,7 +1192,7 @@
     'The run has no independent, source-bound comparison showing how its population/setting, exposure/time zero, outcome/estimand, analysis/robustness, data-source transportability, and clinical or methodological contribution differ from retained comparison sources.': '当前运行缺少独立且绑定来源的对照，尚未说明研究人群与场景、暴露与时间零点、结局与估计目标、分析与稳健性、数据来源可迁移性，以及临床或方法学贡献与保留文献有何差异。',
     'Create a comparator matrix from retained source excerpts, record substantive differences on all six dimensions, and obtain independent review. A new database/concept instantiation alone is not a novelty claim.': '依据保留的原文证据建立对照矩阵，记录六个维度的实质差异并完成独立审阅。仅更换数据库或实现同一概念，不能单独构成创新性。',
     'The reporting checklist contains unresolved items.': '报告规范检查表中仍有未解决项目。',
-    'Address each item or record an evidence-backed not-applicable decision before the researcher revises the draft for submission.': '逐项处理，或记录有证据支持的“不适用”判断后，研究者再修订稿件以准备投稿。',
+    'Address each open reporting item with bound evidence or manuscript prose, or record an evidence-backed not-applicable decision before the researcher revises the draft for submission.': '逐项处理，或记录有证据支持的“不适用”判断后，研究者再修订稿件以准备投稿。',
     'An evidence-bound draft exists at most; publication authority has not been granted by the Research Agent gates.': '当前最多形成了证据绑定草稿；研究闸门尚未授予投稿使用权限。',
     'Close scientific, display, reporting, provenance, and human-review gates on one exact run authority before external use.': '在同一精确运行版本上关闭科学、展示、报告、溯源和人工审阅闸门后，方可对外使用。',
   });
