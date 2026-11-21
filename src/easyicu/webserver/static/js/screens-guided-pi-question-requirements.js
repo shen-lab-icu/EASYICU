@@ -24,6 +24,13 @@
   }
 
   function itemLine(item, tr) {
+    const line = itemLineText(item, tr);
+    return item.restored_by_host === true
+      ? line + tr(' (the revised plan left this out; EasyICU restored it from the previous draft)', '（修订后的计划漏掉了这一项，EasyICU 按上一稿补回）')
+      : line;
+  }
+
+  function itemLineText(item, tr) {
     const quote = clip(item.quote, QUOTE_LIMIT);
     if (item.disposition === 'not_covered') {
       const choice = item.exposure_choice;

@@ -63,7 +63,6 @@ from ..contracts.runtime import (
     WritePhaseResult,
 )
 from ..planning.approval_stops import DELIVERY_APPROVAL_STOPS, delivery_approval_stop, judged_on_plan_under_review
-from ..planning.progressive_contract import ProgressivePlanCompileError
 from ..planning.question_quote import normalize_question_quote
 from ..providers.structured_retry import automatic_retry_limit
 from ..schema import AnalysisPlan, PipelineResult
@@ -490,8 +489,59 @@ def human_review_requests_for_plan(
         requests.append(request)
 
     if root is not None:
-        check_plan_requirements_for_repair(Path(root), requests)
+        restored = check_plan_requirements_for_repair(Path(root), requests)
+        if restored:
+            restored_request = restored_requirements_request(restored, plan_authority)
+            if not any(
+                (request.payload or {}).get("reason") == restored_request.payload["reason"]
+                for request in requests
+            ):
+                requests.append(restored_request)
     return tuple(requests)
+
+
+def restored_requirements_request(
+    restored: Sequence[Mapping[str, Any]], plan_authority: Mapping[str, Any],
+) -> HumanReviewRequest:
+    """The stop for requirements the revised draft dropped and the host put back.
+
+    The revised plan cannot be approved while the question still asks for what
+    no step answers, whichever draft carried the requirement.
+    """
+
+    from ..planning.question_requirements import QUESTION_REQUIREMENT_APPROVAL_STOPS
+
+    all_gaps = all(row.get("gap") is not None for row in restored)
+    reason = QUESTION_REQUIREMENT_APPROVAL_STOPS["capability_gap" if all_gaps else "not_covered"]
+    quotes = " ".join(f"\u201c{row['quote']}\u201d" for row in restored)
+    payload = {
+        "validator": "question_requirements",
+        "severity": "error",
+        "reason": reason,
+        "evidence_ids": ["analysis_plan"],
+        "capability_request_sha256": None,
+        "approval_allowed": False,
+        "review_status": None,
+        "review_score": None,
+        "top_journal_candidate": None,
+        "finding_codes": [],
+        "review_evidence_id": None,
+        "user_authorization_requests": [],
+        "restored_by_host": True,
+        **plan_authority,
+    }
+    return HumanReviewRequest.create(
+        kind="scientific_stop",
+        summary=(
+            "This plan cannot be approved: the research question asks for "
+            + ("an analysis " if len(restored) == 1 else "analyses ")
+            + ("this plan cannot answer. " if all_gaps else "that no step of the plan answers. ")
+            + "The revised draft left it out, so the host restored it from the previous draft: "
+            + quotes
+        )[:1_000],
+        authority_sha256=_review_digest(payload),
+        payload=payload,
+    )
 
 
 def _human_review_decision_record(
@@ -1488,8 +1538,16 @@ def planning_repair_prompt() -> str:
     )
 
 
-def check_plan_requirements_for_repair(run_dir: Path, requests: Sequence[HumanReviewRequest]) -> None:
-    """Read the host's judgment of the final shaped plan before it can pause."""
+def check_plan_requirements_for_repair(
+    run_dir: Path, requests: Sequence[HumanReviewRequest]
+) -> tuple[_RequirementRepair, ...]:
+    """Read the host's judgment of the final shaped plan before it can pause.
+
+    Returns the requirements a repaired draft dropped that the host put back
+    into the review record: a repair cannot lose a requirement the host judged
+    unanswered, and it cannot fail the whole plan for it either -- the
+    requirement reaches the same approval stop it had.
+    """
     from ..planning.question_requirements import (
         QUESTION_REQUIREMENTS_REVIEW_FILENAME,
         QUESTION_REQUIREMENT_APPROVAL_STOPS,
@@ -1497,12 +1555,12 @@ def check_plan_requirements_for_repair(run_dir: Path, requests: Sequence[HumanRe
 
     state = _ACTIVE_REPAIR.get()
     if state is None or not state.planner_started:
-        return
+        return ()
     reasons = {request.payload.get("reason") for request in requests}
     if reasons.intersection(DELIVERY_APPROVAL_STOPS):
-        return
+        return ()
     if not state.observed and not reasons.intersection(QUESTION_REQUIREMENT_APPROVAL_STOPS.values()):
-        return
+        return ()
     path = run_dir / QUESTION_REQUIREMENTS_REVIEW_FILENAME
     record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     rows = record.get("judged", ())
@@ -1549,19 +1607,39 @@ def check_plan_requirements_for_repair(run_dir: Path, requests: Sequence[HumanRe
                 omitted_by_key[key] = missing
     omitted = [item for missing in omitted_by_key.values() for item in missing]
     if not unresolved and not omitted:
-        return
+        return ()
     feedback = _Feedback(QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], (*unresolved, *omitted))
     if state.retry(feedback):
         state.observed.append(present)
         raise _RetryPlan()
     if omitted:
-        error = ProgressivePlanCompileError(
-            "progressive_question_requirement_repair_omitted",
-            "The revised plan no longer provides a host judgment for a previously unanswered requirement.",
-            path="question_requirements",
-        )
-        error.easyicu_plan_repair = state.receipt
-        raise error
+        _restore_omitted_rows(path, record, omitted)
+        return tuple(omitted)
+    return ()
+
+
+def _restore_omitted_rows(path: Path, record: Mapping[str, Any], omitted: Sequence[_RequirementRepair]) -> None:
+    """Put each dropped requirement back into the review record, marked as the host's doing."""
+
+    judged = [dict(row) for row in record.get("judged", ())]
+    for item in omitted:
+        gap = item.get("gap")
+        row: dict[str, Any] = {
+            "id": item["requirement_id"], "quote": item["quote"],
+            "disposition": "capability_gap" if gap is not None else "not_covered",
+            "verified_by_host": gap is None, "restored_by_host": True,
+            "clauses": [{"quote": quote, "disposition": "not_covered"} for quote in item.get("uncovered_clauses", ())],
+        }
+        if gap is not None:
+            row.update(gap=gap, gap_verification=item["host_verdict"], gap_fact=item.get("host_fact"))
+        for key in ("kind", "reason_code", "effect_measure", "deliverable_kinds"):
+            if item.get(key):
+                row[key] = item[key]
+        judged.append(row)
+    path.write_text(
+        json.dumps({**record, "judged": judged}, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _check_feedback(check: Mapping[str, Any], state: _Repair) -> _Feedback:

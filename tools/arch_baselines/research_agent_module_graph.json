@@ -11265,10 +11265,6 @@
     ],
     [
       "easyicu.research_agent.orchestration.workflow",
-      "easyicu.research_agent.planning.progressive_contract"
-    ],
-    [
-      "easyicu.research_agent.orchestration.workflow",
       "easyicu.research_agent.planning.question_quote"
     ],
     [
@@ -18632,7 +18628,7 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4650,
+    "edge_count": 4649,
     "largest_scc_size": 0,
     "module_count": 929,
     "package_count": 43,

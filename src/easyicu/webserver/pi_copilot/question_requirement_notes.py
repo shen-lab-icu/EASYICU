@@ -57,6 +57,9 @@ def _item(row: Mapping[str, Any]) -> Dict[str, Any]:
     note = _text(row.get("note"), _NOTE_LIMIT)
     if note:
         item["note"] = note
+    if row.get("restored_by_host") is True:
+        # The revised draft dropped it; the host put it back from the previous draft.
+        item["restored_by_host"] = True
     gap = row.get("gap")
     if isinstance(gap, Mapping):
         item["gap_requirement"] = _text(gap.get("requirement"), 80)

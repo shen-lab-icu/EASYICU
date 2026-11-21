@@ -52,7 +52,7 @@ def run_script(tmp_path, *script, check_failure=None):
             kind="scientific_stop", summary=reason,
             authority_sha256="a" * 64, payload={"reason": reason},
         )
-        check_plan_requirements_for_repair(tmp_path, (request,))
+        result.restored.append(check_plan_requirements_for_repair(tmp_path, (request,)))
         return reason
 
     def classify(error):
@@ -63,6 +63,7 @@ def run_script(tmp_path, *script, check_failure=None):
     def result():
         return run_plan_with_repairs(run, check_failure=check_failure or classify, notify=notices.append)
 
+    result.restored = []
     return result, prompts, notices
 
 
@@ -164,10 +165,9 @@ def test_omitting_one_of_two_host_verified_rows_cannot_unlock_approval(tmp_path,
         tmp_path, ([covered, missing], NOT_COVERED),
         ([{**covered, "id": "renumbered"}], "operator_plan_approval_required"),
     )
-    with pytest.raises(ProgressivePlanCompileError) as error:
-        result()
-    assert error.value.reason_code == "progressive_question_requirement_repair_omitted"
-    assert error.value.easyicu_plan_repair["outcome"] == "repeated_failure"
+    _, stop = result()
+    # The host puts the dropped requirement back, so it still stops approval.
+    assert result.restored[-1] and stop["outcome"] == "repeated_failure"
     assert len(prompts) == 2 and notices == [1]
     assert '"requirement_id":"r2"' in prompts[1]
 
@@ -198,9 +198,9 @@ def test_an_unverified_claim_cannot_replace_previously_verified_requirement(tmp_
     result, _, notices = run_script(
         tmp_path, ([covered, missing], NOT_COVERED), ([covered, claim], GAP), ([covered, claim], GAP),
     )
-    with pytest.raises(ProgressivePlanCompileError) as error:
-        result()
-    assert error.value.reason_code == "progressive_question_requirement_repair_omitted"
+    result()
+    # The host puts the dropped requirement back, so it still stops approval.
+    assert result.restored[-1]
     assert notices == [1, 2]
 
 
@@ -247,10 +247,9 @@ def test_dropping_an_unanswered_requirement_cannot_unlock_approval(tmp_path):
     result, prompts, notices = run_script(
         tmp_path, ([first], NOT_COVERED), ([], "operator_plan_approval_required"),
     )
-    with pytest.raises(ProgressivePlanCompileError) as error:
-        result()
-    assert error.value.reason_code == "progressive_question_requirement_repair_omitted"
-    assert error.value.easyicu_plan_repair["outcome"] == "repeated_failure"
+    _, stop = result()
+    # The host puts the dropped requirement back, so it still stops approval.
+    assert result.restored[-1] and stop["outcome"] == "repeated_failure"
     assert len(prompts) == 2 and len(notices) == 1
 
 
@@ -884,9 +883,9 @@ def test_an_unanswered_methods_clause_cannot_disappear_from_its_row(tmp_path):
         tmp_path, ([row], NOT_COVERED),
         ([{**row, "disposition": "covered", "clauses": [units]}], "operator_plan_approval_required"),
     )
-    with pytest.raises(ProgressivePlanCompileError) as error:
-        result()
-    assert error.value.reason_code == "progressive_question_requirement_repair_omitted"
+    result()
+    # The host puts the dropped requirement back, so it still stops approval.
+    assert result.restored[-1]
     assert notices == [1]
 
 
@@ -1035,9 +1034,9 @@ def test_repair_cannot_relabel_an_unverified_scientific_gap_as_delivery(tmp_path
     result, _, notices = run_script(
         tmp_path, ([prior], NOT_COVERED), ([disguised], "operator_plan_approval_required"),
     )
-    with pytest.raises(ProgressivePlanCompileError) as error:
-        result()
-    assert error.value.reason_code == "progressive_question_requirement_repair_omitted"
+    result()
+    # The host puts the dropped requirement back, so it still stops approval.
+    assert result.restored[-1]
     assert notices == [1]
 
 
