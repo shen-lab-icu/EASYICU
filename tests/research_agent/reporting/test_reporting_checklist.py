@@ -31,7 +31,8 @@ def test_strobe_empty_inputs_are_mostly_open(ra):
     # All items instantiated.
     assert len(report.items) == 27
     # With no evidence and no manuscript, nothing should be addressed.
-    assert all(i.status in {"open", "partial"} for i in report.items)
+    # Funding and similar disclosures are the researcher's to write: never addressed.
+    assert all(i.status in {"open", "partial", "researcher_to_complete"} for i in report.items)
     summary = report.summary()
     assert summary["n_addressed"] == 0
 
@@ -68,8 +69,8 @@ def test_strobe_common_ids_fill_key_methods_items(ra):
     assert by_id["12e"].status == "addressed"  # sensitivity
     assert by_id["15"].status == "addressed"  # outcome events
     assert by_id["16"].status == "addressed"  # primary association
-    # Funding prose is visible but remains partial until evidence is bound.
-    assert by_id["22"].status == "partial"
+    # Funding prose is visible but stays the researcher's to complete: never addressed from prose alone.
+    assert by_id["22"].status == "researcher_to_complete"
     # "retrospective cohort" keyword satisfies item 1a.
     assert by_id["1a"].status == "addressed"
 
@@ -98,7 +99,7 @@ def test_strobe_keyword_only_items_reject_negation_and_placeholders(ra):
     by_id = {item.item_id: item for item in report.items}
 
     assert by_id["12b"].status == "open"
-    assert by_id["22"].status == "open"
+    assert by_id["22"].status == "researcher_to_complete"
 
 
 # ---------------------------------------------------------------------------
