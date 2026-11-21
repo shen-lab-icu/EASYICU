@@ -805,6 +805,7 @@ class _PlanGenerationResult:
     used_mock_llm: bool
     planner_prompt_metrics: Optional[Dict[str, Any]]
     proposed_plan: AnalysisPlan
+    cohort_intent: Optional[Any] = None
 
 
 def _resume_compatible_plan(
@@ -2326,7 +2327,7 @@ class ResearchAgentPipeline:
         reused_prior_plan = False
         reused_plan_path: Optional[Path] = None
         migrated_plan_path: Optional[Path] = None
-        proposed_plan: Optional[AnalysisPlan] = None
+        proposed_plan, cohort_intent = None, None
         development_authority_plan = None
         development_locked_plan_loaded = False
         if resume_state is not None:
@@ -2491,10 +2492,10 @@ class ResearchAgentPipeline:
                     )
                     if isinstance(progressive_result, _progressive_planning.ProgressiveDesignCanaryDraft):
                         return progressive_result
-                    plan = progressive_result.plan
-                    plan_generation_mode = progressive_result.generation_mode
+                    plan, plan_generation_mode = progressive_result.plan, progressive_result.generation_mode
                     planner_prompt_metrics = dict(progressive_result.prompt_metrics)
                     dropped_plan_keys = progressive_result.facts.dropped_plan_keys
+                    cohort_intent = getattr(progressive_result.facts.skeleton, "cohort", None)
                 else:
                     plan = planner.run(agent_context, **planner_run_kwargs)
                     planner_prompt_metrics = know_how_binding.prompt_metrics(
@@ -2671,7 +2672,7 @@ class ResearchAgentPipeline:
             plan_generation_mode=plan_generation_mode,
             used_mock_llm=used_mock_llm,
             planner_prompt_metrics=planner_prompt_metrics,
-            proposed_plan=proposed_plan,
+            proposed_plan=proposed_plan, cohort_intent=cohort_intent,
         )
 
     def _validate_and_persist_plan(
@@ -2832,9 +2833,9 @@ class ResearchAgentPipeline:
             )
         if self._required_primary_cohort_selection_mode is not None:
             conflict = caller_bound_population_conflict(
-                plan,
-                context=agent_context,
-                required_selection_mode=self._required_primary_cohort_selection_mode,
+                plan, context=agent_context, required_selection_mode=self._required_primary_cohort_selection_mode,
+                cohort_intent=generation.cohort_intent,
+                resumed_plan_dir=reused_plan_path.parent if reused_prior_plan and reused_plan_path else None,
             )
             if conflict is not None:
                 raise CohortAuthorityError(conflict, reason_code="caller_bound_population_mode_conflict")

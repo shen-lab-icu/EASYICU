@@ -38,7 +38,12 @@ from ...research_context.stay_events import recorded_event_time_semantics
 from ...research_context.export_selection import export_applied_selection
 from ...research_context.minimum_stay import minimum_icu_stay_hours
 from ...schema import ResearchContext
-from ..population_spec import STUDY_WORDING_COHORT_FIELDS
+from ..population_spec import (
+    STUDY_WORDING_COHORT_FIELDS,
+    AgeYears,
+    FirstObservedIcuSingleHospitalAdult,
+    IcuStayHours,
+)
 from ...contracts.claim_ceiling import tier_from_planning_contract
 from ..figure_plan_mutation import requires_visualization_step
 from ...trajectory.plan_contract import trajectory_context_is_bound
@@ -84,7 +89,11 @@ from ..question_requirements import (
     concept_relatives,
     named_question_concepts,
 )
-from ..progressive_compiler import cohort_identity_columns, compile_cohort_predicate
+from ..progressive_compiler import (
+    cohort_identity_columns,
+    compile_cohort_predicate,
+    stated_population,
+)
 from .contract import (
     BASELINE_ASSOCIATION_FAMILY_ID,
     DESCRIPTIVE_FAMILY_ID,
@@ -737,14 +746,133 @@ def _prediction_risk_set(
     }
 
 
+def _resumed_cohort_intent(resumed_plan_dir: Any) -> Any:
+    """Recover the progressive cohort intent saved beside a resumed plan, if any."""
+
+    if resumed_plan_dir is None:
+        return None
+    from pathlib import Path
+
+    from ..progressive_contract import ProgressivePlanSkeleton
+
+    skeleton_path = Path(resumed_plan_dir) / "progressive_plan_skeleton.json"
+    if not skeleton_path.is_file():
+        return None
+    try:
+        return ProgressivePlanSkeleton.model_validate_json(
+            skeleton_path.read_text(encoding="utf-8")
+        ).cohort
+    except (OSError, ValueError):
+        return None
+
+
+def _compiled_criteria_retain_typed_bounds(
+    compiled_criteria: Sequence[Any], *, context: ResearchContext
+) -> bool:
+    """Whether compiled population criteria retain every unabsorbed caller bound."""
+
+    cohort = _typed_cohort_constraints(context)
+    resolution = population_grouping_resolution(context)
+    preset = str(cohort.get("preset") or "").strip().lower()
+    raw_age_min = (
+        _optional_number(cohort.get("age_min"))
+        if "age_min" not in resolution.absorbed_fields
+        else None
+    )
+    if raw_age_min is not None and raw_age_min <= 0:
+        raw_age_min = None
+    if (
+        preset in {"adult_all", "adult_first"}
+        and "age_min" not in resolution.absorbed_fields
+    ):
+        age_min = max(18.0, raw_age_min) if raw_age_min is not None else 18.0
+    else:
+        age_min = raw_age_min
+    raw_age_max = (
+        _optional_number(cohort.get("age_max"))
+        if "age_max" not in resolution.absorbed_fields
+        else None
+    )
+    age_max = raw_age_max if raw_age_max is not None and raw_age_max < 100.0 else None
+    minimum_icu_hours = (
+        minimum_icu_stay_hours(context)
+        if "min_icu_los_hours" not in resolution.absorbed_fields
+        else None
+    )
+    criteria = [item.criterion for item in compiled_criteria]
+    ages = [item for item in criteria if isinstance(item, AgeYears)]
+    stays = [item for item in criteria if isinstance(item, IcuStayHours)]
+    has_single_hospital_adult = any(
+        isinstance(item, FirstObservedIcuSingleHospitalAdult) and item.role == "include"
+        for item in criteria
+    )
+    if age_min is not None and not (
+        any(item.min_years is not None and item.min_years >= age_min for item in ages)
+        or (has_single_hospital_adult and age_min <= 18.0)
+    ):
+        return False
+    if age_max is not None and not any(
+        item.max_years is not None and item.max_years <= age_max for item in ages
+    ):
+        return False
+    if minimum_icu_hours is not None and not any(
+        item.min_hours is not None and item.min_hours >= minimum_icu_hours
+        for item in stays
+    ):
+        return False
+    return True
+
+
+def _stated_population_satisfies_filtered_caller(
+    plan: Any,
+    *,
+    context: ResearchContext,
+    cohort_intent: Any,
+) -> bool:
+    """Whether a compiled typed ``population_spec`` honors a filtered caller mode.
+
+    When the Planner states a non-empty ``population_spec`` and Step 2b
+    (:func:`stated_population`) compiles every criterion to ``applied_by_source``
+    (already proven on the bound input) or an unapplied/extraction-required
+    disposition (which refuses approval, never planning), the compiled cohort
+    emits no row predicates and carries ``selection_mode='all_input_rows'``.
+    That satisfies the caller's filtered mode only when the spec recompiles
+    cleanly, ``plan.cohort`` matches the compiled definition exactly, and every
+    unabsorbed caller typed bound is retained.
+    """
+
+    cohort = getattr(plan, "cohort", None)
+    if cohort is None or cohort_intent is None:
+        return False
+    if getattr(cohort_intent, "population_spec", None) is None:
+        return False
+    try:
+        compiled = stated_population(cohort_intent, context=context, plan=plan)
+    except ValueError:
+        return False
+    if compiled is None or not compiled.criteria:
+        return False
+    if cohort.plan_dict() != compiled.cohort_definition(cohort.name).plan_dict():
+        return False
+    return _compiled_criteria_retain_typed_bounds(compiled.criteria, context=context)
+
+
 def caller_bound_population_conflict(
-    plan: Any, *, context: ResearchContext, required_selection_mode: str
+    plan: Any,
+    *,
+    context: ResearchContext,
+    required_selection_mode: str,
+    cohort_intent: Any = None,
+    resumed_plan_dir: Any = None,
 ) -> Optional[str]:
     """Why a plan's cohort does not keep the population its caller binds, or None.
 
     It keeps it when its selection mode is the caller's. A filtered binding
     also admits every input row when the host absorbs all saved restrictions
-    into the declared grouping. A caller that binds
+    into the declared grouping, or when the Planner stated a non-empty typed
+    ``population_spec`` retaining the caller's unabsorbed bounds whose host
+    compilation leaves every criterion applied by the source or listed as
+    unapplied for review approval. A caller that binds
     every input row also admits a static prediction's cohort that adds only
     its risk set, the stays still in the ICU after the prediction time
     (``prediction_risk_set_predicates``): compared as typed predicates, with
@@ -756,9 +884,18 @@ def caller_bound_population_conflict(
     observed = str(getattr(cohort, "selection_mode", "") or "")
     if observed == required_selection_mode:
         return None
-    if (observed == "all_input_rows" and required_selection_mode == "predicate_filtered"
-            and authorized_population_mode(required_selection_mode, context) == observed):
-        return None
+    if observed == "all_input_rows" and required_selection_mode == "predicate_filtered":
+        if authorized_population_mode(required_selection_mode, context) == observed:
+            return None
+        intent = (
+            cohort_intent
+            if cohort_intent is not None
+            else _resumed_cohort_intent(resumed_plan_dir)
+        )
+        if _stated_population_satisfies_filtered_caller(
+            plan, context=context, cohort_intent=intent
+        ):
+            return None
     conflict = (
         "Planner primary cohort selection mode does not match the caller-bound "
         f"contract: expected {required_selection_mode!r}, observed {observed!r}"
