@@ -159,8 +159,8 @@ from .distribution_authority import (
 from .method_literature import method_binding_support
 from .novelty_contract import NOVELTY_REVIEW_DIMENSIONS
 from .publication_readiness import (
-    DESCRIPTIVE_PRIMARY_SUMMARY_MISSING, bind_required_plan_shape, build_publication_readiness_facts,
-    required_plan_shape, requested_outcomes,
+    DESCRIPTIVE_PRIMARY_SUMMARY_MISSING, bind_required_plan_shape, blocked_summary_distribution_grouping,
+    build_publication_readiness_facts, required_plan_shape, requested_outcomes,
 )
 from .study_design_playbook import family_requires_novelty_review
 from ..contracts.analysis_design import (
@@ -2067,13 +2067,29 @@ _RUNTIME_CAPABILITY_FINDINGS = frozenset(
 )
 
 
-def _states_exposure_and_binary_outcome(context: ResearchContext) -> bool:
-    """Whether the study states an exposure and a two-level outcome: the distribution step's question."""
+def _states_exposure_and_binary_outcome(
+    context: ResearchContext,
+    *,
+    step: Optional[AnalysisStep] = None,
+    analysis_type: Optional[str] = None,
+) -> bool:
+    """Whether the study or blocked summary pairs a closed grouping with a two-level outcome."""
 
     endpoint = context.endpoint
-    return bool(
-        context.primary_exposure and context.target_outcome
-        and endpoint is not None and endpoint.kind == "binary"
+    if (
+        context.primary_exposure
+        and context.target_outcome
+        and endpoint is not None
+        and endpoint.kind == "binary"
+    ):
+        return True
+    if step is None:
+        return False
+    return (
+        blocked_summary_distribution_grouping(
+            context=context, step=step, analysis_type=analysis_type,
+        )
+        is not None
     )
 
 
@@ -4009,7 +4025,9 @@ def build_plan_scientific_review(
                     "Replace this summary with the exposure_outcome_distribution step for the "
                     "stated exposure and outcome, keeping this step's id; keep a primary "
                     "descriptive summary only for one measurement's values."
-                    if _states_exposure_and_binary_outcome(context) else
+                    if _states_exposure_and_binary_outcome(
+                        context, step=step, analysis_type=plan.analysis_type,
+                    ) else
                     "Plan the availability or missingness (timing only for event-timed concepts) of several measurements "
                     "as the measurement_audit step and remove this summary; keep a primary "
                     "descriptive summary only for one measurement's values."
