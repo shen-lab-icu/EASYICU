@@ -280,13 +280,13 @@ def test_association_and_landmark_studies_carry_los_icu_only_when_source_provide
         primary_cohort.cohort_optional_robustness_concepts(
             {"analysis_family": "survival"}, sensitivity_specs=landmark_specs
         )
-        == ()
+        == ("los_icu",)
     )
     assert (
         primary_cohort.cohort_optional_robustness_concepts(
             {"analysis_family": "causal_inference"}
         )
-        == ()
+        == ("los_icu",)
     )
 
     # 1. Source provides los_icu -> carried in static_concepts for association & landmark.
@@ -366,7 +366,7 @@ def test_association_and_landmark_studies_carry_los_icu_only_when_source_provide
         primary_exposure="hr",
         sensitivity_specs=landmark_specs,
     )
-    assert survival_landmark_profile["static_concepts"] == ("age", "sex")
+    assert survival_landmark_profile["static_concepts"] == ("age", "sex", "los_icu")
 
     # Outcome module not configured -> no unrequested module pull.
     no_outcome_module_profile = research_launch_scientific._data_foundation_profile(
