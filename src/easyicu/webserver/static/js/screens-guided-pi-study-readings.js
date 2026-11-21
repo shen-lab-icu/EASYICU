@@ -1,4 +1,4 @@
-/* Owner: host-owned study-family and variance readings in the confirmation.
+/* Owner: host-owned study-family, family-pin and variance readings in the confirmation.
    Display only. This owner neither re-reads the question nor writes study
    fields, resolves conflicts or grants approval. */
 (function () {
@@ -8,6 +8,7 @@
     descriptive_epidemiology: ['descriptive research', '描述性研究'],
     association_study: ['association research', '关联研究'],
     prediction_model: ['prediction research', '预测研究'],
+    dynamic_prediction: ['landmark prediction research', '动态预测研究'],
     survival_analysis: ['survival research', '生存研究'],
     causal_inference: ['causal research', '因果研究'],
     trajectory_clustering: ['trajectory research', '轨迹研究'],
@@ -37,6 +38,13 @@
         `题目与当前设计不一致：已保存设计是${familyName(conflict, tr)}。请核对这一差异，系统没有自动修改设计。`,
       ));
     }
+    const pin = configuration.study_family_pin;
+    const design = configuration.analysis_design;
+    if (!reading && pin && pin.source === 'approved_plan' && knownFamily(pin.family)
+        && design && design.analysis_family === pin.family) lines.push(tr(
+      `Study type: ${familyName(pin.family, tr)}, kept from the plan you approved for this question.`,
+      `研究类型：${familyName(pin.family, tr)}，沿用你为这个问题批准过的方案。`,
+    ));
     if (variance && variance.conflict === 'counts_only_not_requested') lines.push(tr(
       'The current design reports counts without intervals, but no researcher request for counts only was recorded.',
       '当前设计只报告计数、不计算区间，但没有记录到研究者要求只计数。',

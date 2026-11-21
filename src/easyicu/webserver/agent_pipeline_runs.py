@@ -9493,6 +9493,13 @@ def resume_research_pipeline(
             pending=outcome,
             compiled_configuration_source_run_id=compiled_source,
         )
+    if resolved == "approved":
+        from easyicu.webserver.study_family_pin import record_approved_plan_family
+
+        # The approved plan's family is kept for the next launch of this question.
+        record_approved_plan_family(
+            entry.study, plan=_pending_plan_authority(entry.pending), run_id=key
+        )
     outcome = resume_result.outcome
     projection = _write_terminal_projection(
         job=job,

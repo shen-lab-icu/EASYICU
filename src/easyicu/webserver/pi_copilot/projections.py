@@ -193,6 +193,7 @@ def project_study_context(
     if question:
         reject_sensitive_message(question)
     from easyicu.webserver.causal_trial_reading import normalize_causal_trial_reading
+    from easyicu.webserver.study_family_pin import STUDY_FAMILY_PIN_FIELD, normalize_study_family_pin
     from easyicu.webserver.study_family_reading import normalize_study_family_reading
     from easyicu.webserver.design_variance_basis import normalize_design_variance_basis
     from easyicu.webserver.question_family_check import (
@@ -206,6 +207,7 @@ def project_study_context(
     for field, normalize in (
         ("causal_trial_reading", normalize_causal_trial_reading),
         ("study_family_reading", normalize_study_family_reading),
+        (STUDY_FAMILY_PIN_FIELD, normalize_study_family_pin),
         (QUESTION_FAMILY_CHECK_FIELD, normalize_question_family_check),
         ("design_variance_basis", normalize_design_variance_basis),
         ("stated_adjustments", normalize_stated_variables),
@@ -453,6 +455,7 @@ def project_study_setup_receipt(study: Mapping[str, Any]) -> StudySetupReceipt:
             "execution_concepts",
             "analysis_design",
             "study_family_reading",
+            "study_family_pin",
             "question_family_check",
             "stated_adjustments",
             "stated_subgroups",

@@ -39,6 +39,10 @@ from easyicu.webserver.study_family_reading import (
     family_reading_rests_on,
     normalize_study_family_reading,
 )
+from easyicu.webserver.study_family_pin import (
+    STUDY_FAMILY_PIN_FIELD,
+    normalize_study_family_pin,
+)
 from easyicu.webserver.study_question_wording import (
     normalize_question_text,
     normalize_question_wording,
@@ -111,6 +115,7 @@ _CONTEXT_FIELDS = {
     "target_trial_design",
     "causal_trial_reading",
     "study_family_reading",
+    STUDY_FAMILY_PIN_FIELD,
     QUESTION_FAMILY_CHECK_FIELD,
     "question_wording",
     "stated_adjustments",
@@ -1434,6 +1439,7 @@ def _default_context(context_id: str, timestamp: str) -> Dict[str, Any]:
         "target_trial_design": {},
         "causal_trial_reading": None,
         "study_family_reading": None,
+        STUDY_FAMILY_PIN_FIELD: None,
         QUESTION_FAMILY_CHECK_FIELD: None,
         "question_wording": None,
         "design_variance_basis": None,
@@ -1662,6 +1668,24 @@ def _sanitize_patch(
                 {
                     "error": "study_family_reading_invalid",
                     "field": "study_family_reading",
+                    "reason": str(exc),
+                }
+            ) from exc
+    if STUDY_FAMILY_PIN_FIELD in raw:
+        # The host remembers the family of an approved plan (``study_family_pin``).
+        if not allow_study_family_reading:
+            raise StudyContextError(
+                {"error": "study_family_pin_server_owned", "field": STUDY_FAMILY_PIN_FIELD}
+            )
+        try:
+            patch[STUDY_FAMILY_PIN_FIELD] = normalize_study_family_pin(
+                raw.get(STUDY_FAMILY_PIN_FIELD)
+            )
+        except ValueError as exc:
+            raise StudyContextError(
+                {
+                    "error": "study_family_pin_invalid",
+                    "field": STUDY_FAMILY_PIN_FIELD,
                     "reason": str(exc),
                 }
             ) from exc

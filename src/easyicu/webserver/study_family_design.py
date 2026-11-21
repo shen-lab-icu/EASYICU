@@ -19,6 +19,11 @@ question's words read another family, the reading is recorded beside it with
 that conflict (:func:`family_reading_conflict`), so the study card shows the
 difference; nothing stops.  A causal design is ``causal_trial_design``'s.
 
+Where the question's words read no family and the study states no design, the
+family an approved plan of this study already used for this question is
+recorded instead (:mod:`easyicu.webserver.study_family_pin`), so the same
+question is not planned another way on the next run.
+
 The design follows the bound source's patient grouping, as the causal one
 does: a source that groups stays by patient gets patient-clustered variance,
 one that cannot gets model-based variance, and the study's dependence rule
@@ -46,6 +51,7 @@ from easyicu.webserver.design_variance_basis import (
     USER_WORDS,
     counts_only_request,
 )
+from easyicu.webserver.study_family_pin import pinned_family
 from easyicu.webserver.study_family_reading import (
     StudyFamilyReading,
     planner_stated_family,
@@ -292,7 +298,12 @@ def record_unset_family_design(
         # reads, asking the researcher to declare what the question says).
         family = planner_stated_family(question)
         if family not in _PREPARED_FROM_DESIGN:
-            return study
+            # The question's words read no family: the one an approved plan
+            # of this study already used for this question is kept, so the
+            # same question is not planned another way on the next run.
+            family = pinned_family(study, question)
+            if family is None:
+                return study
         patch = {"analysis_design": family_design_for(study, family)}
     # Inferring a missing family must not replace the researcher's existing
     # design. In particular, a source-derived variance default is not a

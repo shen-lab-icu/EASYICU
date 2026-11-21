@@ -1585,6 +1585,7 @@
     "src/easyicu/webserver/stratified_result_projection.py",
     "src/easyicu/webserver/study_contexts.py",
     "src/easyicu/webserver/study_family_design.py",
+    "src/easyicu/webserver/study_family_pin.py",
     "src/easyicu/webserver/study_family_reading.py",
     "src/easyicu/webserver/study_family_scope.py",
     "src/easyicu/webserver/study_intent.py",
@@ -1609,7 +1610,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "0bfa6acb907e062405905419bd01208919239192eff7fb52b9a58a234dee2a7d",
+  "scorer_tree_sha256": "c25078dad6e595e2486246be0d424bb47aa5cd2646a116e6b884fe876b010160",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
