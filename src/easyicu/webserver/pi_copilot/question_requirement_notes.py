@@ -60,6 +60,21 @@ def _item(row: Mapping[str, Any]) -> Dict[str, Any]:
     if row.get("restored_by_host") is True:
         # The revised draft dropped it; the host put it back from the previous draft.
         item["restored_by_host"] = True
+    plan_claim = row.get("plan_claim")
+    if isinstance(plan_claim, Mapping):
+        claim_disposition = _text(plan_claim.get("disposition"), 40)
+        if claim_disposition:
+            claim_view: Dict[str, Any] = {"disposition": claim_disposition}
+            claim_note = _text(plan_claim.get("note"), _NOTE_LIMIT)
+            if claim_note:
+                claim_view["note"] = claim_note
+            steps = [
+                step for value in list(plan_claim.get("reading_step_ids") or ())[:8]
+                if (step := _text(value, 80))
+            ]
+            if steps:
+                claim_view["reading_step_ids"] = steps
+            item["plan_claim"] = claim_view
     gap = row.get("gap")
     if isinstance(gap, Mapping):
         item["gap_requirement"] = _text(gap.get("requirement"), 80)
