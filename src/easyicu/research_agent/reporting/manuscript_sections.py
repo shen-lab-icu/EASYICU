@@ -24,7 +24,12 @@ from .manuscript_baseline import baseline_naming_instruction, baseline_reporting
 from .manuscript_result_structure import required_result_subsections, result_section_instruction
 from .manuscript_surface import MANUSCRIPT_SECTION_LENGTH_TARGETS
 from .population_selection import analyzed_population, writer_population_block
-from ..bounded_repair import BoundedRepair, RepairFeedback
+from ..bounded_repair import (
+    BoundedRepair,
+    RepairFeedback,
+    bound_feedback_excerpt,
+    bound_feedback_excerpts,
+)
 from ..schema import AnalysisPlan
 
 
@@ -546,6 +551,19 @@ def _assemble_scientific_sections(sections: Mapping[str, str]) -> str:
     )
 
 
+_SENTENCE_EXCERPT_CODES = frozenset({
+    "MANUSCRIPT_REPEATED_SENTENCE",
+    "MANUSCRIPT_REPEATED_PARAGRAPH",
+    "MANUSCRIPT_METRIC_UNNAMED",
+    "MANUSCRIPT_VARIABLE_DEFINITION_CONTEXT_MISSING",
+    "MANUSCRIPT_SECTION_TRUNCATED",
+})
+_SUBSECTION_EXCERPT_CODES = frozenset({
+    "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
+    "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY",
+})
+
+
 def _quality_repair_specs(
     scientific: str,
     *,
@@ -603,7 +621,9 @@ def _quality_repair_specs(
         for key in owner_keys:
             detail = f"{finding.code}: {finding.message}"
             if finding.excerpts:
-                detail += " Offending text: " + "; ".join(finding.excerpts)
+                bounded = bound_feedback_excerpts(finding.excerpts)
+                separator = " | " if finding.code in _SENTENCE_EXCERPT_CODES else "; "
+                detail += " Offending text: " + separator.join(bounded)
             if finding.code == "MANUSCRIPT_BASELINE_METHODS_INCOMPLETE":
                 detail += "\n" + baseline_naming_instruction({
                     name: aliases for name, aliases in (expected_baseline_mentions or {}).items()
@@ -920,16 +940,63 @@ def manuscript_section_key(section_name: str) -> str:
     )
 
 
+_FINDING_LINE_SPLIT_RE = re.compile(
+    r"\n(?=[ \t]*-[ \t]+(?:MANUSCRIPT_[A-Z0-9_]+|OWNER_CLAIM_TARGET_ABSENT)\b)"
+)
+_REPEATED_EARLIER_RE = re.compile(r"stated earlier in ([^;]+) is repeated verbatim")
+_REQUIRED_SUBSECTION_RE = re.compile(r"Required subsection '([^']+)'")
+
+
+def _feedback_facts_from_entry(code: str, section: str, entry: str) -> dict[str, Any]:
+    head = entry.splitlines()[0] if entry else ""
+    facts: dict[str, Any] = {}
+    excerpts: tuple[str, ...] = ()
+    if " Offending text: " in head:
+        raw_excerpts = head.split(" Offending text: ", 1)[1]
+        parts = (
+            raw_excerpts.split(" | ")
+            if code in _SENTENCE_EXCERPT_CODES
+            else raw_excerpts.split("; ")
+        )
+        excerpts = bound_feedback_excerpts(parts)
+        if excerpts:
+            facts["excerpts"] = list(excerpts)
+    if code in _SUBSECTION_EXCERPT_CODES:
+        subsection = excerpts[0] if excerpts else ""
+        if not subsection and (match := _REQUIRED_SUBSECTION_RE.search(head)):
+            subsection = match.group(1)
+        if subsection:
+            facts["subsection"] = bound_feedback_excerpt(subsection)
+    if code == "MANUSCRIPT_REPEATED_SENTENCE":
+        owner = next(
+            (spec.section_name for spec in MANUSCRIPT_SECTION_SPECS if spec.key == section),
+            section,
+        )
+        earlier: list[str] = []
+        if match := _REPEATED_EARLIER_RE.search(head):
+            raw_where = match.group(1).strip()
+            if raw_where.casefold() != "the manuscript":
+                earlier = [part.strip() for part in raw_where.split(",") if part.strip()]
+        facts["sections"] = list(bound_feedback_excerpts((*earlier, owner)))
+    return facts
+
+
 def manuscript_repair_feedback(
     errors: Mapping[str, Sequence[str]],
 ) -> tuple[RepairFeedback, ...]:
-    return tuple(
-        RepairFeedback(code, section)
-        for section, rows in errors.items()
-        for row in rows
-        for code in re.findall(r"\b(?:MANUSCRIPT_[A-Z0-9_]+|OWNER_CLAIM_TARGET_ABSENT)\b", row)
-        or ["MANUSCRIPT_EDITORIAL_FINDING"]
-    )
+    items: list[RepairFeedback] = []
+    for section, rows in errors.items():
+        for row in rows:
+            for entry in _FINDING_LINE_SPLIT_RE.split(row):
+                codes = (
+                    re.findall(r"\b(?:MANUSCRIPT_[A-Z0-9_]+|OWNER_CLAIM_TARGET_ABSENT)\b", entry)
+                    or ["MANUSCRIPT_EDITORIAL_FINDING"]
+                )
+                for code in codes:
+                    items.append(
+                        RepairFeedback(code, section, _feedback_facts_from_entry(code, section, entry))
+                    )
+    return tuple(items)
 
 
 def manuscript_repair_regressions(
@@ -1021,7 +1088,11 @@ def repair_named_manuscript_sections(
         if not errors:
             continue
         detail, _feedback_values = _masked_section_values(
-            "\n".join(f"- {item}" for item in errors[:12]), prefix="audit",
+            "\n".join(
+                item if item.lstrip().startswith("- ") else f"- {item}"
+                for item in errors[:12]
+            ),
+            prefix="audit",
         )
         current_section, preserved_values = _masked_section_values(sections.get(spec.key, ""))
         protected_tokens = Counter(manuscript_binding_tokens(current_section))

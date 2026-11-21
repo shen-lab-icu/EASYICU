@@ -17,7 +17,7 @@ import re
 from typing import Any, Callable, Mapping, Sequence
 
 from ..authority.evidence_store import EvidenceEnforcementError
-from ..bounded_repair import BoundedRepair, RepairFeedback
+from ..bounded_repair import BoundedRepair, RepairFeedback, bound_feedback_excerpts
 from ..contracts.manuscript_sentence_context import (
     AUDIT_SENTENCE_CITATIONS_RE, EVIDENCE_LINK_PATTERN, EVIDENCE_TOKEN_PATTERN,
     coalesced_sentence_deletions, contextual_sentence_deletion, manuscript_regions, prose_label_end, prose_sentences,
@@ -314,6 +314,8 @@ def _host_question_repair(current, binding, bind, section_errors, findings, cont
     row.update(status="pass", numeric_checks="pass", evidence_checks="pass",
                output_sha256=hashlib.sha256(scaffold.encode()).hexdigest(),
                output_bound_sha256=hashlib.sha256(checked.bound.encode()).hexdigest())
+    if feedback:
+        row["remaining_findings"] = [item.as_dict() for item in feedback]
     return candidate, checked, errors
 
 
@@ -386,6 +388,8 @@ def run_manuscript_audit_repair(
                     detail = f"Last attempt introduced {finding} in {item.path}. Preserve sections that passed."
                 else:
                     detail = item.facts.get("message", "Check the reported section against the previous draft.")
+                    if rejected := bound_feedback_excerpts(item.facts.get("excerpts", ())):
+                        detail += " Rejected sentences: " + " | ".join(rejected)
                 request[key] = (*request[key], f"{item.code}: {detail}")
         protected = _numeric_authority(binding)
         row = repair.begin(
@@ -441,8 +445,15 @@ def run_manuscript_audit_repair(
             codes = _CODE.findall(str(exc)) or ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"]
             if detail:
                 row["authority_failure"] = detail
+            rejected = bound_feedback_excerpts((
+                *(detail.get("removed_sentences") or ()),
+                *(detail.get("unsupported_scientific_claim_sentences") or ()),
+            ))
+            rejection_facts: dict[str, Any] = {"message": str(exc)}
+            if rejected:
+                rejection_facts["excerpts"] = list(rejected)
             last_rejection = tuple(
-                RepairFeedback(code, detail.get("section", "manuscript"), {"message": str(exc)})
+                RepairFeedback(code, detail.get("section", "manuscript"), dict(rejection_facts))
                 for code in codes
             )
             if detail.get("code") == LOSS_STOP:
