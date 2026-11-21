@@ -134,7 +134,7 @@ from ..providers.strict_json_schema import (
     strictify_json_schema,
 )
 from ..providers.structured_retry import call_llm_with_structured_retry
-from ..reporting.article_contract import build_article_analysis_contract
+from .progressive_variant_fill import robustness_intent_required
 from ..research_context.concept_population import context_data_constraints
 from ..planning.publication_readiness import render_required_plan_shape
 from ..schema import AnalysisPlan, ResearchContext
@@ -1592,12 +1592,11 @@ def run_family_spec_attempt(
         return draft
 
     def validate_foundation(foundation: ProgressivePlanFoundation, outline: ProgressivePlanOutline) -> None:
-        require_robustness_intent = bool(
-            enforce_article_contract
-            and "robustness"
-            in build_article_analysis_contract(
-                article_context, analysis_type=outline.analysis_type,
-            ).required_roles
+        require_robustness_intent = robustness_intent_required(
+            context,
+            article_context=article_context,
+            outline_analysis_type=outline.analysis_type,
+            enforce_article_contract=enforce_article_contract,
         )
         # Population findings retain their spec retry. Label-only findings
         # leave parsing with the projection, for the targeted repair owner.
