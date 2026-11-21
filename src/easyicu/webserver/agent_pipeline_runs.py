@@ -8299,6 +8299,19 @@ def make_research_pipeline_run_runner(
                         "research_pipeline_plan_primary_outcome_missing",
                         "The requested outcome roster lost its primary endpoint.",
                     )
+            elif (
+                pipeline_outcome_columns is None
+                and pipeline_target
+                and not metadata_only_planning
+                and not trial_run
+                and execution_resume_inputs is None
+                and grouped_continuation is None
+            ):
+                # Keep host-carried non-analysis stay columns (such as optional
+                # ``los_icu`` for early-stay robustness replay) from being
+                # guessed into ``cohort.outcome_columns`` when the question did
+                # not name explicit outcome phrases.
+                pipeline_outcome_columns = (str(pipeline_target),)
             if trial_run and execution_resume_inputs is None:
                 # The coordinates the compile for the trial's card named.
                 trial_coordinates = target_trial_run_coordinates(scientific, acquisition)

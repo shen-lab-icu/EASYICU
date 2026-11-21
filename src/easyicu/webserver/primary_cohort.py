@@ -14,7 +14,7 @@ import json
 import re
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from easyicu.webserver.input_validation import parse_bool
 
@@ -502,6 +502,29 @@ def planner_selectable_cohort(cohort: Any) -> Dict[str, Any]:
 #: window for the stays still in the ICU after it.
 _PREDICTION_ANALYSIS_FAMILY = "prediction_model"
 
+#: Association-style analysis families whose host robustness menu offers the
+#: early-stay exclusion ("exclude ICU stays shorter than 24 h") whenever the
+#: sealed variable roster carries ``los_icu`` with a recognised stay unit.
+_ASSOCIATION_ROBUSTNESS_ANALYSIS_FAMILIES = frozenset(
+    {
+        "association",
+        "association_study",
+        "ordinal_dose_response",
+    }
+)
+
+
+def _has_landmark_sensitivity_spec(sensitivity_specs: Sequence[Any]) -> bool:
+    for spec in sensitivity_specs or ():
+        strategy = (
+            spec.get("strategy")
+            if isinstance(spec, Mapping)
+            else getattr(spec, "strategy", None)
+        )
+        if str(strategy or "").strip().lower() == "landmark":
+            return True
+    return False
+
 
 def cohort_required_concepts(cohort: Any, analysis_design: Any = None) -> Tuple[str, ...]:
     """Stay-level concepts the typed cohort's own predicates read.
@@ -517,6 +540,31 @@ def cohort_required_concepts(cohort: Any, analysis_design: Any = None) -> Tuple[
     design = analysis_design if isinstance(analysis_design, Mapping) else {}
     prediction = str(design.get("analysis_family") or "").strip() == _PREDICTION_ANALYSIS_FAMILY
     return ("los_icu",) if int(execution["min_icu_los_hours"]) > 0 or prediction else ()
+
+
+def cohort_optional_robustness_concepts(
+    analysis_design: Any = None,
+    *,
+    sensitivity_specs: Sequence[Any] = (),
+) -> Tuple[str, ...]:
+    """Stay-level concepts carried optionally for host-owned robustness replay.
+
+    Association-style studies (adjusted association, ordinal dose-response, and
+    landmark association studies whose family is otherwise unset) carry
+    ``los_icu`` as a host-owned, non-analysis static column whenever the
+    selected export and modules provide it, so the host robustness menu can
+    offer the early-stay exclusion variant.  Unlike
+    :func:`cohort_required_concepts`, missing concepts never block launch: a
+    source without ``los_icu`` keeps the previous roster and empty-menu stop.
+    """
+
+    design = analysis_design if isinstance(analysis_design, Mapping) else {}
+    family = str(design.get("analysis_family") or "").strip().lower()
+    if family in _ASSOCIATION_ROBUSTNESS_ANALYSIS_FAMILIES:
+        return ("los_icu",)
+    if not family and _has_landmark_sensitivity_spec(sensitivity_specs):
+        return ("los_icu",)
+    return ()
 
 
 def planning_selection_mode(cohort: Any) -> Optional[str]:
@@ -537,6 +585,7 @@ def planning_selection_mode(cohort: Any) -> Optional[str]:
 
 
 __all__ = [
+    "cohort_optional_robustness_concepts",
     "cohort_required_concepts",
     "ADMISSION_ELIGIBILITY_FIELDS",
     "ADULT_AGE_FLOOR_YEARS",

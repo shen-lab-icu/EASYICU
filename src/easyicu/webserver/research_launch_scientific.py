@@ -2291,6 +2291,39 @@ def _data_foundation_profile(
             )
         if concept_id not in static_concepts:
             static_concepts.append(concept_id)
+    # Carry optional stay-level robustness coordinates (e.g. ``los_icu`` for the
+    # host's early-stay exclusion variant) for association-style studies when
+    # the bound export and configured modules already provide them.  Unlike
+    # ``cohort_required_concepts``, an absent concept never blocks or triggers
+    # extraction: sources without it keep the honest empty-menu stop.
+    try:
+        resolved_analysis_design = resolve_study_analysis_design(study)
+    except ResearchPipelineRunError:
+        raw_design = study.get("analysis_design")
+        resolved_analysis_design = (
+            dict(raw_design) if isinstance(raw_design, Mapping) else {}
+        )
+    raw_study_sensitivities = study.get("sensitivity_specs")
+    combined_sensitivities = (
+        *sensitivity_specs,
+        *(
+            tuple(raw_study_sensitivities)
+            if isinstance(raw_study_sensitivities, (list, tuple))
+            else ()
+        ),
+    )
+    for concept_id in primary_cohort.cohort_optional_robustness_concepts(
+        resolved_analysis_design,
+        sensitivity_specs=combined_sensitivities,
+    ):
+        cohort_meta = by_id.get(concept_id)
+        if (
+            cohort_meta is not None
+            and Path(cohort_meta.file_name).stem.lower() in {"demographics", "outcome"}
+            and (not cohort_meta.typed_metadata or cohort_meta.column_role == "value")
+            and concept_id not in static_concepts
+        ):
+            static_concepts.append(concept_id)
     # A first-stay cohort needs no readmission column: the host restricts the
     # universe with its verified first-ICU-stay coordinate before planning.
     requested_outcomes = tuple(
