@@ -672,19 +672,28 @@ def _inside_domain(
     grouping: ExposureGroupSpec, rule: GroupRule, column: str, context: ResearchContext
 ) -> None:
     """A threshold the concept's declared range holds on both of its sides."""
+    from .cohort_predicate_domain import threshold_separates_range
 
     variable = next(
         (item for item in context.variables if str(item.name) == column), None
     )
     bounds = list(getattr(variable, "valid_range", None) or ())
-    if len(bounds) != 2 or not all(_is_number(bound) for bound in bounds):
-        return
-    low, high = (float(bound) for bound in bounds)
-    if not low < rule.value < high:
+    if len(bounds) == 2 and all(_is_number(bound) for bound in bounds):
+        low, high = (float(bound) for bound in bounds)
+    else:
+        levels = [
+            float(level)
+            for level in (getattr(variable, "ordinal_levels", None) or ())
+            if _is_number(level)
+        ]
+        if len(levels) < 2:
+            return
+        low, high = min(levels), max(levels)
+    if not threshold_separates_range(rule.op, rule.value, low, high):
         raise _Unread(
             "exposure_group_threshold_outside_domain",
             f"{grouping.id} compares the {rule.summary} of {grouping.concept!r} with "
-            f"{rule.value:g}, but {column!r} declares values from {low:g} to "
+            f"{rule.op} {rule.value:g}, but {column!r} declares values from {low:g} to "
             f"{high:g}, so the threshold cannot separate its stays.",
         )
 

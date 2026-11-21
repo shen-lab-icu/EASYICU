@@ -176,6 +176,37 @@ def _event_status(levels: Sequence[Any]) -> bool:
     )
 
 
+def threshold_separates_range(
+    op: str, value: float, low: float, high: float
+) -> bool:
+    """Whether ``x <op> value`` has both matching and non-matching values in ``[low, high]``.
+
+    On a closed declared range ``[low, high]`` with ``low < high``:
+    - ``>=`` and ``<`` separate iff ``low < value <= high`` (``high`` sits on the ``>=`` side);
+    - ``<=`` and ``>`` separate iff ``low <= value < high`` (``low`` sits on the ``<=`` side);
+    - ``==`` and ``!=`` separate iff ``low <= value <= high``.
+    """
+
+    if any(
+        isinstance(bound, bool)
+        or not isinstance(bound, numbers.Real)
+        or not math.isfinite(float(bound))
+        for bound in (value, low, high)
+    ):
+        return False
+    v, lo, hi = float(value), float(low), float(high)
+    if lo >= hi:
+        return False
+    normalized = str(op or "").strip()
+    if normalized in (">=", "<"):
+        return lo < v <= hi
+    if normalized in ("<=", ">"):
+        return lo <= v < hi
+    if normalized in ("==", "!="):
+        return lo <= v <= hi
+    return False
+
+
 def _value_text(value: Any) -> str:
     if isinstance(value, (list, tuple)):
         return json.dumps(list(value), ensure_ascii=False)
@@ -537,4 +568,5 @@ __all__ = [
     "cohort_predicates_outside_column_domain",
     "cohort_emptied_exposure_levels",
     "population_emptied_exposure_levels",
+    "threshold_separates_range",
 ]

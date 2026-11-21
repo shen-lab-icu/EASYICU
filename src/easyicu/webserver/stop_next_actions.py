@@ -584,6 +584,40 @@ def stop_reason_codes(reason: str, detail: Mapping[str, Any]) -> tuple[str, ...]
     return tuple(item for item in (*codes, _code(detail.get("cause_code"))) if item is not None)
 
 
+def _exposure_grouping_stop_actions(
+    codes: tuple[str, ...], concept: str | None
+) -> list[StopNextAction] | None:
+    """Forward choices when an exposure grouping cannot be staged as stated."""
+
+    change_grouping = _action(
+        "edit_plan",
+        PlanEditParams(
+            element="exposure_grouping", concept=concept, change_question=True
+        ),
+    )
+    analyse_ungrouped = _action(
+        "edit_plan",
+        PlanEditParams(
+            element="ungrouped_exposure", concept=concept, change_question=True
+        ),
+    )
+    if "exposure_group_requires_extraction" in codes:
+        return [
+            _action("reexport_data", DataExtractionParams()),
+            change_grouping,
+            analyse_ungrouped,
+        ]
+    if "exposure_group_not_applied" in codes:
+        return [
+            _action("edit_plan", PlanEditParams()),
+            change_grouping,
+            analyse_ungrouped,
+        ]
+    if "exposure_group_level_empty" in codes:
+        return [change_grouping, analyse_ungrouped]
+    return None
+
+
 def next_actions_for_stop(
     reason_code: str,
     detail: Mapping[str, Any] | None = None,
@@ -629,6 +663,9 @@ def next_actions_for_stop(
     element = _code(detail.get("element"))
     step = _step_id(detail.get("step_id"))
     concept = _code(detail.get("concept")) or next(iter(concepts), None)
+    grouping_actions = _exposure_grouping_stop_actions(codes, concept)
+    if grouping_actions is not None:
+        return grouping_actions
     coordinate_absent = "study_coordinate_unavailable" in codes
     data_stop = "data" in policies
     if (data_stop or coordinate_absent) and not concepts and concept is not None:
