@@ -30,6 +30,7 @@ from ..authority.target_trial_scientific_claims import (
 )
 from .readiness import _blocked_outcome_step_ids
 from .manuscript_provenance import verified_evidence_json as _verified_evidence_json
+from .robustness_consistency import robustness_consistency, writer_lines as consistency_writer_lines
 from ..robustness.panel import (
     ROBUSTNESS_NOT_ESTIMABLE_REASONS,
     RobustnessPanel,
@@ -1953,6 +1954,7 @@ def _render_robustness_panel_block(
             f"contrast={row.contrast_id or 'not declared'}, unit={row.effect_unit or 'not declared'}, "
             f"notes={row.notes}, cite={{evidence:{row.evidence_id}}}"
         )
+    lines.extend(consistency_writer_lines(robustness_consistency(panel)))
     return lines
 
 

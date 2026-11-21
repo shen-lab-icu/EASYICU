@@ -84,3 +84,23 @@ def test_variants_on_another_scale_are_not_summarised():
     report = robustness_consistency(_panel(other))
 
     assert not report.comparable and report.variants == ()
+
+
+def test_the_writer_digest_states_every_variant_including_the_inconsistent_one():
+    from easyicu.research_agent.reporting.robustness_consistency import writer_lines
+
+    lines = writer_lines(robustness_consistency(_panel(
+        _row("agrees", 1.4, 1.1, 1.8), _row("disagrees", 0.8, 0.6, 1.1),
+    )))
+    text = "\n".join(lines)
+
+    assert "for EVERY independent variant" in text
+    assert "spec_id=agrees is consistent with the primary analysis in direction and magnitude" in text
+    assert "spec_id=disagrees is not consistent in direction" in text
+    assert not any(number in text for number in ("1.4", "0.8", "1.1", "0.6"))  # estimates stay behind citations
+
+
+def test_the_writer_gets_no_consistency_lines_without_a_comparable_variant():
+    from easyicu.research_agent.reporting.robustness_consistency import writer_lines
+
+    assert writer_lines(robustness_consistency(_panel())) == []

@@ -169,10 +169,52 @@ def robustness_consistency(panel: RobustnessPanel) -> ConsistencyReport:
     )
 
 
+_TIER_WORDS = {
+    "direction_and_magnitude_consistent": (
+        "consistent with the primary analysis in direction and magnitude (same side "
+        "of the null, point estimate inside the primary 95% confidence interval)"
+    ),
+    "direction_consistent_magnitude_differs": (
+        "consistent in direction but different in magnitude (same side of the null, "
+        "point estimate outside the primary 95% confidence interval)"
+    ),
+    "direction_opposite": (
+        "not consistent in direction (on the other side of the null, or at it)"
+    ),
+}
+
+
+def writer_lines(report: ConsistencyReport) -> list[str]:
+    """Digest lines that make the Writer state every variant's agreement.
+
+    Words only, no new numbers: each variant's own numbers stay behind its
+    evidence citation.  The lines carry the rule that no variant may be left out.
+    """
+
+    if not report.comparable or not report.variants:
+        return []
+    lines = [
+        "consistency with the primary (fixed rule, no P value): state this for EVERY "
+        "independent variant below, including any that is not consistent; never "
+        "report only the variants that agree with the primary."
+    ]
+    for item in report.variants:
+        lines.append(
+            f"consistency: spec_id={item.spec_id} is {_TIER_WORDS[item.tier]}; "
+            f"its 95% confidence interval {'includes' if item.ci_includes_null else 'excludes'} the null."
+        )
+    lines.append(
+        f"consistency: the primary 95% confidence interval "
+        f"{'includes' if report.primary_ci_includes_null else 'excludes'} the null."
+    )
+    return lines
+
+
 __all__ = [
     "ConsistencyReport",
     "TIERS",
     "VariantConsistency",
     "classify_variant",
     "robustness_consistency",
+    "writer_lines",
 ]
