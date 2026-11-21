@@ -1042,7 +1042,9 @@
     "src/easyicu/research_agent/reporting/manuscript_baseline.py",
     "src/easyicu/research_agent/reporting/manuscript_bibliographic_years.py",
     "src/easyicu/research_agent/reporting/manuscript_definition_numerics.py",
+    "src/easyicu/research_agent/reporting/manuscript_draft_delivery.py",
     "src/easyicu/research_agent/reporting/manuscript_figures.py",
+    "src/easyicu/research_agent/reporting/manuscript_finding_classes.py",
     "src/easyicu/research_agent/reporting/manuscript_gate_state.py",
     "src/easyicu/research_agent/reporting/manuscript_labels.py",
     "src/easyicu/research_agent/reporting/manuscript_literature.py",
@@ -1613,7 +1615,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "5c509aba3eaf88ef72b9efbc6b658d089a498c7c66c2aa98375953f8c0c8681c",
+  "scorer_tree_sha256": "6cbde5f38eb8cee081a52120b758c8911dff1c5d6e54a52747585dc2b7220158",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
