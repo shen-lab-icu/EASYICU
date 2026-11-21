@@ -1231,6 +1231,51 @@ def _normalise_adjustment_set(
     return tuple(sorted(values))
 
 
+_EMPTY_ADJUSTMENT_CLAUSE_RE = re.compile(
+    r"^(?:none|nothing|empty|absent|omitted|unadjusted|not\s+applicable|n/a|"
+    r"no\s+(?:covariates?|variables?|confounders?|adjustment|model|terms?)|"
+    r"not\s+(?:performed|applied|included|used|undertaken|conducted|adjusted))\b|"
+    r"\b(?:was|were)\s+not\s+(?:performed|applied|included|used|undertaken|conducted|fitted|estimated|adjusted)\b|"
+    r"^(?:included|used|applied|performed|specified|declared|fitted|estimated|required)(?:\s+in\b.*)?$",
+    re.I,
+)
+_EMPTY_ADJUSTMENT_TOKENS = frozenset({
+    "none",
+    "nothing",
+    "empty",
+    "absent",
+    "omitted",
+    "unadjusted",
+    "not applicable",
+    "n/a",
+    "no covariates",
+    "no variables",
+    "no confounders",
+    "no adjustment",
+})
+
+
+def _is_empty_or_negated_adjustment_clause(raw: str) -> bool:
+    cleaned = re.sub(r"\s+", " ", _strip_audit_markup(raw).replace("`", "")).strip(" .;:")
+    if not cleaned:
+        return True
+    if _EMPTY_ADJUSTMENT_CLAUSE_RE.search(cleaned):
+        return True
+    return cleaned.casefold() in _EMPTY_ADJUSTMENT_TOKENS
+
+
+def _is_unadjusted_descriptive_plan(analysis_plan: AnalysisPlan | None) -> bool:
+    if analysis_plan is None:
+        return False
+    if primary_result_heading(analysis_plan) != "Descriptive results":
+        return False
+    for step in getattr(analysis_plan, "steps", ()) or ():
+        for req in getattr(step, "model_requirements", ()) or ():
+            if getattr(req, "covariates", None):
+                return False
+    return True
+
+
 def _adjustment_sets(
     sections: Mapping[str, str],
     reader_display_labels: Mapping[str, str] | None = None,
@@ -1238,14 +1283,15 @@ def _adjustment_sets(
     found: dict[str, tuple[str, ...]] = {}
     methods = _strip_audit_markup(sections.get("Methods", ""))
     method_patterns = (
-        r"adjustment covariates were\s+([^.;]+)",
-        r"adjustment set (?:comprised|included|was)\s+([^.;]+)",
-        r"model was adjusted for\s+([^.;]+)",
+        r"(?<!\bno\s)(?<!\bwithout\s)\badjustment covariates were\s+([^.;\n]+)",
+        r"(?<!\bno\s)\badjustment set (?:comprised|included|was)\s+([^.;\n]+)",
+        r"(?<!\bno\s)\bmodel was adjusted for\s+([^.;\n]+)",
     )
     method_sets = {
         _normalise_adjustment_set(match.group(1), reader_display_labels)
         for pattern in method_patterns
         for match in re.finditer(pattern, methods, flags=re.I)
+        if not _is_empty_or_negated_adjustment_clause(match.group(1))
     }
     method_sets.discard(())
     if len(method_sets) == 1:
@@ -1255,19 +1301,21 @@ def _adjustment_sets(
     result_sets = {
         _normalise_adjustment_set(match.group(1), reader_display_labels)
         for match in re.finditer(
-            r"after adjustment for\s+(.+),\s+[^,.\n]+?\s+"
+            r"(?<!\bno\s)(?<!\bwithout\s)(?<!\bnot\s)\bafter adjustment for\s+([^.;\n]+?),\s+[^,.;\n]+?\s+"
             r"(?:was|were|had|showed)\b",
             results,
             flags=re.I,
         )
+        if not _is_empty_or_negated_adjustment_clause(match.group(1))
     }
     result_sets.update(
         _normalise_adjustment_set(match.group(1), reader_display_labels)
         for match in re.finditer(
-            r",\s+after adjustment for\s+([^.;]+)",
+            r",\s+(?<!\bwithout\s)after adjustment for\s+([^.;\n]+)",
             results,
             flags=re.I,
         )
+        if not _is_empty_or_negated_adjustment_clause(match.group(1))
     )
     result_sets.discard(())
     if len(result_sets) == 1:
@@ -1853,7 +1901,8 @@ def audit_manuscript_quality(
             )
         )
     if (
-        "Methods" in adjustments
+        not _is_unadjusted_descriptive_plan(analysis_plan)
+        and "Methods" in adjustments
         and "Results" in adjustments
         and adjustments["Methods"] != adjustments["Results"]
     ):

@@ -234,32 +234,49 @@ def _reviewed_wilson(row: Mapping[str, Any], count: int, denominator: int,
     return estimate, interval
 
 
-def _writer_distribution_receipt(summary):
+def _writer_distribution_receipt(summary, *, allow_secondary: bool = False):
     """Admit the owner's observed-exposure subset only with its closed ledger.
 
     The execution receipt's whole-cohort policy remains unchanged; this is
     writer admission of an explicitly reported subset, never relabelling it
     as the full cohort.
     """
-    if summary.get("analysis_set") != "exposure_observed_rows_within_bound_typed_cohort":
-        return exposure_outcome_distribution_result_receipt_valid(summary)
-    estimates = summary.get("descriptive_estimates", {})
-    if estimates.get("analysis_set") != summary["analysis_set"]:
+    candidate = summary
+    if (
+        allow_secondary
+        and isinstance(summary, Mapping)
+        and summary.get("analysis_role") == "secondary"
+        and summary.get("typed_cohort_input") not in STUDY_POPULATION_PRODUCTS
+        and isinstance(summary.get("descriptive_estimates"), Mapping)
+        and summary["descriptive_estimates"].get("analysis_role") == "secondary"
+    ):
+        candidate = {
+            **summary,
+            "analysis_role": "primary",
+            "descriptive_estimates": {
+                **summary["descriptive_estimates"],
+                "analysis_role": "primary",
+            },
+        }
+    if candidate.get("analysis_set") != "exposure_observed_rows_within_bound_typed_cohort":
+        return exposure_outcome_distribution_result_receipt_valid(candidate)
+    estimates = candidate.get("descriptive_estimates", {})
+    if estimates.get("analysis_set") != candidate["analysis_set"]:
         raise DescriptiveReportFactError(
             "Exposure subset disagrees with its recorded estimates",
             code="exposure_subset_estimates_mismatch",
         )
-    reconciliation = summary.get("source_row_count_reconciliation", {})
+    reconciliation = candidate.get("source_row_count_reconciliation", {})
     source = _count(reconciliation.get("source_rows"), positive=True)
     analyzed = _count(reconciliation.get("analyzed_rows"), positive=True)
     excluded = _count(reconciliation.get("excluded_missing_exposure_rows"))
-    if source != analyzed + excluded or analyzed != _count(summary.get("cohort_n"), positive=True):
+    if source != analyzed + excluded or analyzed != _count(candidate.get("cohort_n"), positive=True):
         raise DescriptiveReportFactError(
             "Observed exposure denominator does not reconcile to its source",
             code="exposure_subset_reconciliation_mismatch",
         )
     return exposure_outcome_distribution_result_receipt_valid({
-        **summary, "analysis_set": "bound_typed_cohort",
+        **candidate, "analysis_set": "bound_typed_cohort",
         "descriptive_estimates": {**estimates, "analysis_set": "bound_typed_cohort"},
     })
 
@@ -287,18 +304,22 @@ def compile_counts_only_report_facts(
     facts: list[DescriptiveReportFact] = []
     for record in verified_records:
         summary = record.get("step_summary", {})
-        if not _writer_distribution_receipt(summary):
+        if not _writer_distribution_receipt(summary, allow_secondary=include_repair_facts):
             continue
         method = summary.get("interval_method")
         estimates = summary["descriptive_estimates"]
-        exposure_only = method != "none_counts_only" and (
-            method != "wilson" or summary.get("effective_interval_method", method) != "wilson"
-            or estimates.get("dependence") is not None or estimates.get("risk_difference") is not None
+        is_secondary = summary.get("analysis_role") == "secondary"
+        exposure_only = is_secondary or (
+            method != "none_counts_only" and (
+                method != "wilson" or summary.get("effective_interval_method", method) != "wilson"
+                or estimates.get("dependence") is not None or estimates.get("risk_difference") is not None
+            )
         )
         if exposure_only:
             step = next((step for step in getattr(plan, "steps", ()) if step.step_id == record["step_id"]), None)
             spec = getattr(step, "exposure_outcome_distribution_spec", None)
-            if (not include_repair_facts or spec is None or step.planned_analysis_role != "primary"
+            expected_role = "secondary" if is_secondary else "primary"
+            if (not include_repair_facts or spec is None or step.planned_analysis_role != expected_role
                     or spec.exposure != summary.get("exposure") or spec.outcome != summary.get("outcome")):
                 continue
         elif method == "wilson":
@@ -421,14 +442,17 @@ def compile_counts_only_report_facts(
                              if interval is not None else "")
             share_parts.append(f"{count:,} ({estimate:.2f}%{interval_text}) {'had ' if not share_parts else ''}{label}")
             shares.append(DescriptiveReportFact(
-                subsection=primary_result_heading(plan) if exposure_only else "Cohort characteristics",
+                subsection=(
+                    ("Secondary analyses" if is_secondary else primary_result_heading(plan))
+                    if exposure_only else "Cohort characteristics"
+                ),
                 text="",
                 evidence_id=source.evidence_id, source_sha256=source.sha256,
                 source_fields=tuple(f"{prefix}.{key}" for key in (
                     "level", "n", "denominator", "estimate_pct",
                     *(("ci_low_pct", "ci_high_pct", "confidence_level") if interval is not None else ()),
                 )),
-                cohort_n=analysis_n,
+                cohort_n=None if is_secondary else analysis_n,
                 cohort_source_field=cohort_field, analysis_unit=unit,
                 required_result_sections=() if exposure_only else ("Abstract", "Results"),
                 supporting_evidence_ids=(
@@ -547,7 +571,14 @@ def verified_descriptive_source_records(projected, evidence, *, include_repair_f
         summary = row.get("step_summary", {})
         if not (
             isinstance(summary, dict) and "descriptive_estimates" in summary
-            and summary.get("analysis_role") == "primary"
+            and (
+                summary.get("analysis_role") == "primary"
+                or (
+                    include_repair_facts
+                    and summary.get("analysis_role") == "secondary"
+                    and summary.get("typed_cohort_input") not in STUDY_POPULATION_PRODUCTS
+                )
+            )
             and (include_repair_facts or summary.get("interval_method") in {"none_counts_only", "wilson"})
         ):
             continue
@@ -922,6 +953,8 @@ def _compile_study_population_occurrence_report_facts(projected, evidence, reade
                 ),
                 evidence_id=record.evidence_id, source_sha256=record.sha256,
                 source_fields=tuple(f"{prefix}.{key}" for key in fields),
+                step_id=row["step_id"], product_id="table:exposure_outcome_distribution",
+                outcome="exposure_distribution",
             ))
         if len(denominators) != 1 or sum(counts) != denominators.pop():
             raise DescriptiveReportFactError(
@@ -1258,7 +1291,10 @@ def place_descriptive_report_facts(manuscript: str, facts: Sequence[DescriptiveR
                 and (
                     cohort_heading is None
                     or fact.cohort_n is not None
-                    or fact.outcome == "exposure_distribution"
+                    or (
+                        fact.outcome == "exposure_distribution"
+                        and not fact.text.startswith("In the study cohort, ")
+                    )
                 )
             )
         ):
@@ -1630,6 +1666,13 @@ def _question_subsection_spans(visible: str) -> dict[str, int]:
 
 
 def _question_fact_subsection(fact: DescriptiveReportFact, headings: Mapping[str, int]) -> str:
+    if (
+        fact.subsection == "Cohort characteristics"
+        and fact.cohort_n is None
+        and fact.text.startswith("In the study cohort, ")
+        and "Cohort characteristics" in headings
+    ):
+        return "Cohort characteristics"
     if "Descriptive results" in headings and fact.subsection in {"Cohort characteristics", "Primary outcome"}:
         return "Descriptive results"
     return fact.subsection
@@ -1709,8 +1752,10 @@ def writer_question_coverage(manuscript, *, plan, facts, evidence, claims=(), cl
                       (fact.step_id, fact.product_id, fact.outcome) == (step_id, product, part)
                       and cited_fact(fact) is not None]
         if candidates:
-            if any(covered(fact) for fact in candidates):
+            missing_candidates = [fact for fact in candidates if not covered(fact)]
+            if not missing_candidates:
                 continue
+            candidates = missing_candidates
         elif product == "table:exposure_outcome_distribution" and part != "exposure_distribution":
             # Interval analyses already report each outcome risk via the
             # registered scientific claim renderer. Keep its original wording.

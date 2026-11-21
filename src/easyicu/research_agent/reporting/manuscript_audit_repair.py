@@ -142,6 +142,10 @@ def _codes(errors: Mapping[str, Sequence[str]]) -> list[str]:
     })
 
 
+def _claim_payload(claim: Any) -> dict[str, Any]:
+    return claim.to_dict() if callable(getattr(claim, "to_dict", None)) else dict(claim)
+
+
 def _numeric_authority(binding: Any) -> Counter:
     """Ignore footnote renumbering, retain section, value and source identity."""
     claims = getattr(binding, "numeric_binding_map", {})
@@ -150,9 +154,108 @@ def _numeric_authority(binding: Any) -> Counter:
         for match in _MARKER.finditer(text):
             claim = claims.get(match["claim"])
             if claim is not None:
-                payload = claim.to_dict() if callable(getattr(claim, "to_dict", None)) else dict(claim)
+                payload = _claim_payload(claim)
                 result[(section, match["literal"], json.dumps(payload, sort_keys=True, default=str))] += 1
     return result
+
+
+def _sentence_numeric_occurrences(
+    binding: Any,
+) -> list[tuple[tuple[str, str, str], tuple[str, str, frozenset[str], str, Any], str]]:
+    """Map every bound numeric marker to its exact authority and verbatim sentence context."""
+    claims = getattr(binding, "numeric_binding_map", {})
+    bound = getattr(binding, "bound", "")
+    if not bound or not claims:
+        return []
+    occurrences = []
+    for span in sentence_spans(bound, include_structural=True):
+        fragment = bound[span.start:span.end]
+        if "[^claim_" not in fragment:
+            continue
+        plain_sentence = _normalized_text(re.sub(r"\[\^claim_\d+\]", "", fragment))
+        for match in _MARKER.finditer(fragment):
+            claim = claims.get(match["claim"])
+            if claim is None:
+                continue
+            payload = _claim_payload(claim)
+            exact_key = (
+                span.section,
+                match["literal"],
+                json.dumps(payload, sort_keys=True, default=str),
+            )
+            sentence_context = (
+                span.section,
+                plain_sentence,
+                span.evidence_ids,
+                match["literal"],
+                payload.get("canonical"),
+            )
+            occurrences.append((exact_key, sentence_context, str(payload.get("step_id") or "")))
+    return occurrences
+
+
+def _numeric_authority_changed(before_binding: Any, after_binding: Any) -> bool:
+    """Return True if any bound literal or source changed beyond a cross-step tie-break shift.
+
+    Inserting a verified host fact (such as an exposure-distribution sentence)
+    earlier in Results updates ``bind_numeric_values``'s ``previous_step_id``
+    cursor. An unmodified existing sentence that already cited both steps and
+    still binds the exact same literal and canonical value under STRICT mode
+    must not be rejected as a fabricated authority change. Any altered literal,
+    display format, citation, prose context, canonical value, or same-step
+    field reassignment remains strictly rejected.
+    """
+    before_exact = _numeric_authority(before_binding)
+    after_exact = _numeric_authority(after_binding)
+    missing = before_exact - after_exact
+    if not missing:
+        return False
+    added = after_exact - before_exact
+    added_step_ids = {
+        str(json.loads(payload_json).get("step_id") or "")
+        for (_section, _literal, payload_json) in added
+        if payload_json
+    }
+    added_step_ids.discard("")
+    if not added_step_ids:
+        return True
+
+    before_by_exact: dict[tuple[str, str, str], list[tuple[tuple[str, str, frozenset[str], str, Any], str]]] = {}
+    for exact_key, sentence_ctx, step_id in _sentence_numeric_occurrences(before_binding):
+        before_by_exact.setdefault(exact_key, []).append((sentence_ctx, step_id))
+
+    after_added_by_ctx: dict[tuple[str, str, frozenset[str], str, Any], list[str]] = {}
+    remaining_added = Counter(added)
+    for exact_key, sentence_ctx, step_id in _sentence_numeric_occurrences(after_binding):
+        if remaining_added[exact_key] > 0:
+            remaining_added[exact_key] -= 1
+            after_added_by_ctx.setdefault(sentence_ctx, []).append(step_id)
+
+    for exact_key, needed in missing.items():
+        prior_entries = list(before_by_exact.get(exact_key) or ())
+        if len(prior_entries) < needed:
+            return True
+        matched = 0
+        for sentence_ctx, old_step_id in prior_entries:
+            if matched >= needed:
+                break
+            candidates = after_added_by_ctx.get(sentence_ctx)
+            if not candidates:
+                continue
+            replacement_idx = next(
+                (
+                    idx
+                    for idx, new_step_id in enumerate(candidates)
+                    if new_step_id and new_step_id != old_step_id and new_step_id in added_step_ids
+                ),
+                None,
+            )
+            if replacement_idx is not None:
+                candidates.pop(replacement_idx)
+                matched += 1
+        if matched < needed:
+            return True
+    return False
 
 
 def _authority_failed(findings: Sequence[Any], binding: Any) -> bool:
@@ -248,8 +351,8 @@ def _repair_targets(draft, binding, section_errors):
         code = detail["reason_code"]
         feedback.append(RepairFeedback(code, "results", detail))
         text = " ".join(
-            f'Under ### {fact["subsection"]}, add {fact["claim_placeholder"]} alone on its own line. '
-            f'The verified host fact reads "{fact["text"]}".'
+            f'Under ### {fact["subsection"]}, add {fact["claim_placeholder"]} alone on its own line '
+            f'(emit only this token, not prose or diagnostic markers). The verified host fact reads "{fact["text"]}".'
             for fact in detail["repair_facts"]
         )
         errors["results"] = (*errors.get("results", ()), f"{code}: {finding.message} {text}")
@@ -270,7 +373,7 @@ def _remaining_codes(errors, binding, rejection=()):
     )
 
 
-def _check_candidate(candidate, bind, findings, start, protected, context):
+def _check_candidate(candidate, bind, findings, start, before_binding, context):
     binding = bind(candidate)
     if definition_errors := recorded_definition_section_errors(binding.bound, context):
         raise EvidenceEnforcementError(
@@ -280,7 +383,7 @@ def _check_candidate(candidate, bind, findings, start, protected, context):
     _filter_stop(binding)
     if _binding_invariant_failed(findings[start:], binding):
         raise EvidenceEnforcementError("MANUSCRIPT_AUDIT_NON_REPAIRABLE: repaired evidence or numeric checks failed.")
-    if not getattr(binding, "filter_feedback", ()) and protected - _numeric_authority(binding):
+    if not getattr(binding, "filter_feedback", ()) and _numeric_authority_changed(before_binding, binding):
         raise EvidenceEnforcementError("MANUSCRIPT_REPAIR_AUTHORITY_CHANGED: an existing bound number or source changed.")
     return binding
 
@@ -574,7 +677,7 @@ def _host_question_repair(current, binding, bind, section_errors, findings, cont
     candidate = replace(current, scaffold=scaffold)
     try:
         require_preserved_section_tokens(current.scaffold, scaffold, ("results",))
-        checked = _check_candidate(candidate, bind, findings, start, _numeric_authority(binding), context)
+        checked = _check_candidate(candidate, bind, findings, start, binding, context)
         errors, feedback = _repair_targets(candidate, checked, section_errors)
     except EvidenceEnforcementError as exc:
         row.update(status="rejected", codes=_codes({"results": (str(exc),)}) or ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"])
@@ -699,7 +802,7 @@ def run_manuscript_audit_repair(
                 require_preserved_section_tokens(current.scaffold, spliced, tuple(errors))
                 if spliced != candidate.scaffold:
                     candidate = replace(candidate, scaffold=spliced)
-                checked = _check_candidate(candidate, bind, findings, candidate_start, protected, context)
+                checked = _check_candidate(candidate, bind, findings, candidate_start, binding, context)
                 next_errors, next_feedback = _repair_targets(candidate, checked, section_errors)
                 candidate_removals = getattr(checked, "filter_feedback", ())
                 regressions = manuscript_repair_regressions(
@@ -762,6 +865,28 @@ def run_manuscript_audit_repair(
                 _persist(run_dir, evidence, receipt)
                 raise
             repair.finish("rejected", findings=last_rejection, error_type=type(exc).__name__)
+        except ValueError as exc:
+            codes = _CODE.findall(str(exc)) or ["MANUSCRIPT_AUDIT_REPAIR_FAILED"]
+            if "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED" in codes:
+                last_rejection = (RepairFeedback(
+                    "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",
+                    "manuscript",
+                    {
+                        "message": (
+                            f"{exc}. Preserve every {{manuscript_value:...}} marker verbatim, "
+                            "never copy {{audit_value:...}} diagnostic markers, and emit only "
+                            "exact {{claim:...}} placeholders for host facts."
+                        ),
+                    },
+                ),)
+                repair.finish("rejected", findings=last_rejection, error_type=type(exc).__name__)
+            else:
+                repair.finish("rejected", findings=tuple(RepairFeedback(code, "manuscript") for code in codes),
+                              error_type=type(exc).__name__)
+                receipt.update(status="rejected", remaining_codes=codes)
+                _record_unresolved_coverage(receipt, binding)
+                _persist(run_dir, evidence, receipt)
+                raise
         except Exception as exc:
             codes = _CODE.findall(str(exc)) or ["MANUSCRIPT_AUDIT_REPAIR_FAILED"]
             repair.finish("rejected", findings=tuple(RepairFeedback(code, "manuscript") for code in codes),

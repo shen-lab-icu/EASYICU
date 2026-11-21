@@ -857,14 +857,7 @@ def _descriptive_cohort_distribution_inputs(
         plan.steps, source=flow
     ):
         return None
-    producer = next(
-        step for step in plan.steps if str(step.step_id) == distribution_owner
-    )
-    spec = producer.exposure_outcome_distribution_spec
-    if (
-        spec is not None
-        and spec.schema_version == "easyicu.exposure_outcome_distribution/3"
-    ):
+    if not any(str(step.step_id) == distribution_owner for step in plan.steps):
         return None
     return DESCRIPTIVE_COHORT_DISTRIBUTION_COMPOSITE_INPUTS
 

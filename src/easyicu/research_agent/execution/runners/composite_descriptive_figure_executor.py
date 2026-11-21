@@ -561,13 +561,33 @@ def _render_cohort_distribution_figure(
 
     flow_key, distribution_key = input_keys
     panel_specs = [
-        ("cohort_accounting", "Cohort accounting", "cohort_accounting",
-         "cohort_accounting", "cohort_flow", flow_key),
-        ("exposure_prevalence", "Exposure distribution", "descriptive_result",
-         "distribution", "prevalence_panel", distribution_key),
-        ("outcome_absolute_risk", "Observed outcome by exposure",
-         "descriptive_result", "descriptive_result", "point_absolute_risk",
-         distribution_key),
+        (
+            "cohort_accounting",
+            "Cohort accounting",
+            "cohort_accounting",
+            "cohort_accounting",
+            "cohort_flow",
+            flow_key,
+            "This panel renders every recorded eligibility step of the bound cohort ledger.",
+        ),
+        (
+            "exposure_prevalence",
+            "Exposure distribution",
+            "distribution",
+            "distribution",
+            "prevalence_panel",
+            distribution_key,
+            "This panel renders the cohort share in every exposure level from the bound distribution table.",
+        ),
+        (
+            "outcome_absolute_risk",
+            "Observed outcome by exposure",
+            "descriptive_result",
+            "descriptive_result",
+            "point_absolute_risk",
+            distribution_key,
+            "This panel renders the observed outcome proportion in every exposure level from the bound distribution table.",
+        ),
     ]
     contract = make_figure_contract(
         figure_id=f"figure:{figure_product}",
@@ -586,14 +606,14 @@ def _render_cohort_distribution_figure(
                 "role": role,
                 "article_role": article_role,
                 "chart_type": chart_type,
-                "claim": f"This panel renders every row of {source}.",
-                "evidence_ids": [evidence[source]],
+                "claim": claim,
+                "evidence_ids": [eid for eid in (evidence[source],) if eid],
                 "metadata": {
                     "source_products": [source],
                     "source_data": [f"{source.partition(':')[2]}_source_data.csv"],
                 },
             }
-            for panel_id, title, role, article_role, chart_type, source in panel_specs
+            for panel_id, title, role, article_role, chart_type, source, claim in panel_specs
         ],
         source_data=source_files,
         statistics_note=(
