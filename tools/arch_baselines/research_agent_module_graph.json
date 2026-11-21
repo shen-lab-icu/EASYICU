@@ -1,5 +1,10 @@
 {
-  "cyclic_sccs": [],
+  "cyclic_sccs": [
+    [
+      "easyicu.research_agent.reporting.descriptive_report_facts",
+      "easyicu.research_agent.reporting.manuscript_quality"
+    ]
+  ],
   "dynamic_literal_imports": [
     {
       "kind": "importlib.import_module",
@@ -16045,6 +16050,10 @@
     ],
     [
       "easyicu.research_agent.reporting.descriptive_report_facts",
+      "easyicu.research_agent.reporting.manuscript_quality"
+    ],
+    [
+      "easyicu.research_agent.reporting.descriptive_report_facts",
       "easyicu.research_agent.reporting.manuscript_result_structure"
     ],
     [
@@ -18646,10 +18655,10 @@
   ],
   "legacy_surfaces": {},
   "metrics": {
-    "cyclic_module_count": 0,
-    "cyclic_scc_count": 0,
-    "edge_count": 4654,
-    "largest_scc_size": 0,
+    "cyclic_module_count": 2,
+    "cyclic_scc_count": 1,
+    "edge_count": 4655,
+    "largest_scc_size": 2,
     "module_count": 929,
     "package_count": 43,
     "top_level_module_count": 39
