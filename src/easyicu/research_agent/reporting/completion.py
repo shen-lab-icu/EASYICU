@@ -34,7 +34,7 @@ class ManuscriptOutcome(BaseModel):
     """A deliverable verdict; passing never grants publication authority."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-    status: Literal["passed", "not_passed", "not_requested", "pending"]
+    status: Literal["passed", "draft_with_open_items", "not_passed", "not_requested", "pending"]
     reason_code: Literal[
         "manuscript_checks_not_passed", "evidence_complete_not_satisfied",
         "numeric_verified_not_satisfied", "writer_provider_transport_unavailable",
@@ -114,6 +114,14 @@ def completion_outcomes(
         and axes.get("evidence_complete") is True and axes.get("numeric_verified") is True
     ):
         manuscript = ManuscriptOutcome(status="passed")
+    elif (
+        analysis.status == "completed"
+        and axes.get("manuscript_ready") is not True
+        and axes.get("manuscript_draft_with_open_items") is True
+        and axes.get("numeric_verified") is True
+        and axes.get("missing_evidence_count") in (0, None)
+    ):
+        manuscript = ManuscriptOutcome(status="draft_with_open_items")
     else:
         stop = writer_stop(axes.get("writer_stop"))
         reason = analysis_reason or (stop or {}).get("reason_code")
@@ -162,8 +170,9 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
     if failures:
         gates.update(
             host_delivery_failure=next(iter(failures.values())), completion_status="diagnostic_only",
-            forced_diagnostic_only=True, manuscript_ready=False, publication_ready=False,
-            submission_ready=False, publication_artifacts_ready=False, paper_authorized=False,
+            forced_diagnostic_only=True, manuscript_ready=False, manuscript_draft_with_open_items=False,
+            publication_ready=False, submission_ready=False, publication_artifacts_ready=False,
+            paper_authorized=False,
         )
 
 

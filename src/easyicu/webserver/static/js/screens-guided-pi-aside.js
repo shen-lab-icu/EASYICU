@@ -214,6 +214,8 @@
         const cause = decisionPending(run) ? tr('Make one design choice in the conversation.', '需要你在对话中做一项设计选择。')
           : run.manuscript_outcome && run.manuscript_outcome.status === 'not_passed' && status.key === 'done'
           ? host.manuscriptNotPassedText(run.manuscript_outcome.reason_code)
+          : run.manuscript_outcome && run.manuscript_outcome.status === 'draft_with_open_items' && status.key === 'done'
+          ? tr('Evidence-bound draft delivered; editorial items remain for the researcher to complete.', '已生成证据绑定草稿；仍有编辑项待研究者完善。')
           : ['failed', 'blocked'].includes(status.key) && run.gate_reason_code && typeof host.runFailureText === 'function'
           ? String(host.runFailureText(run.gate_reason_code, { code: run.gate_detail_code, missing: run.gate_missing_concepts, cause: run.gate_detail_cause_code, mismatchFields: run.gate_detail_mismatch_fields || (run.gate_detail && run.gate_detail.mismatch_fields), statedVariable: run.gate_detail && run.gate_detail.stated_variable }) || '') : '';
         const count = Number(run.artifact_count || 0);

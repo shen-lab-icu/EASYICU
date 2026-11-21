@@ -85,7 +85,14 @@ class RunGate:
             except ValidationError:
                 recorded = None
             if recorded is not None and (
-                recorded.status == manuscript.status or recorded.status == "not_requested"
+                recorded.status == manuscript.status
+                or recorded.status == "not_requested"
+                or (
+                    recorded.status == "draft_with_open_items"
+                    and analysis.status == "completed"
+                    and axes.get("numeric_verified") is True
+                    and axes.get("manuscript_ready") is not True
+                )
             ):
                 manuscript = recorded
             elif manuscript.status == "not_passed" and analysis.status == "completed":

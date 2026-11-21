@@ -4333,6 +4333,9 @@ def _readiness_axes(run_dir: Path) -> Dict[str, Any]:
             "analysis_validated",
             "manuscript_ready",
             "manuscript_generated",
+            "manuscript_draft_with_open_items",
+            "manuscript_open_editorial_items",
+            "manuscript_open_editorial_item_count",
             "publication_ready",
             "paper_authorized",
             "display_suite_complete",
@@ -5307,7 +5310,13 @@ def _write_projection(
             provenance=manuscript_provenance, documents=manuscript_documents, pdf_receipt=pdf_receipt,
         )
         if failed_deliveries:
-            axes = {**axes, "manuscript_ready": False, "publication_ready": False, "paper_authorized": False}
+            axes = {
+                **axes,
+                "manuscript_ready": False,
+                "manuscript_draft_with_open_items": False,
+                "publication_ready": False,
+                "paper_authorized": False,
+            }
         if "article_preview" in failed_deliveries:
             manuscript_text, manuscript_provenance, claims = "", {}, []
         if "manuscript_pdf" in failed_deliveries:

@@ -3106,6 +3106,9 @@ def _append_deferred_source_flow(
     findings.append(ValidationFinding(validator="first_observed_local_report", severity="info",
         message="Source population counts were bound locally after model review; no model reviewed or received this host-generated section.",
         evidence_ids=["first_observed_source_flow", record.evidence_id]))
+    from .manuscript_draft_delivery import sync_delivered_editorial_draft_sha256
+
+    sync_delivered_editorial_draft_sha256(run_dir, evidence, bound)
     return replace(binding, bound=bound, numeric_binding_map=claims)
 
 
@@ -3217,7 +3220,9 @@ def _publish_and_audit_manuscript(
 
     if pipeline._enable_latex or pdf_requested:
         try:
-            draft_watermark = pdf_requested or pipeline._latex_draft_watermark
+            from .manuscript_draft_delivery import is_delivered_with_open_items
+
+            draft_watermark = pdf_requested or is_delivered_with_open_items(run_dir, bound) or pipeline._latex_draft_watermark
             emit_progress(
                 "latex",
                 "Rendering LaTeX and BibTeX scaffold.",
@@ -4014,6 +4019,16 @@ def _draft_bind_and_repair_manuscript(
         draft=draft_candidate, bind=bind_candidate, section_errors=section_errors,
         findings=findings, run_dir=run_dir, evidence=evidence, skip_repair=writer_probe_mode, context=context,
     )
+    from .manuscript_draft_delivery import is_delivered_with_open_items
+
+    if not writer_probe_mode and is_delivered_with_open_items(run_dir, binding.bound):
+        record_result_facts(binding.bound, binding.primary_result_facts, run_dir=run_dir, evidence=evidence)
+        _persist_reader_artifacts(
+            bound=binding.bound, numeric_binding_map=binding.numeric_binding_map, run_dir=run_dir,
+            evidence=evidence, findings=findings, context=context, plan=execute_result.plan,
+            literature=literature, evidence_records=evidence.current_verified_records(per_step_records),
+            untraced_numerics=binding.untraced_numerics,
+        )
     if draft.scaffold != initial_draft.scaffold or (
         getattr(initial_draft, "unregistered_evidence", ()) and draft is not initial_draft
     ):
