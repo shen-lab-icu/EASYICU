@@ -102,15 +102,35 @@ def test_a_changed_question_a_stated_design_or_no_pin_leaves_the_study_alone(tmp
     assert writes == []
 
 
-def test_the_questions_own_words_come_before_the_pin(tmp_path, monkeypatch):
+def test_the_pin_stands_over_a_fresh_reading_and_a_disagreeing_reading_is_shown(tmp_path, monkeypatch):
     writes = _writes(monkeypatch)
-    pin = family_pin_record(family="descriptive_epidemiology", question="What proportion had shock?", run_id="r")
-    study = _study(tmp_path, question="What proportion had shock?", **{STUDY_FAMILY_PIN_FIELD: pin})
+    question = "Is lactate associated with mortality?"
+    pin = family_pin_record(family="descriptive_epidemiology", question=question, run_id="r")
+    study = _study(tmp_path, question=question, **{STUDY_FAMILY_PIN_FIELD: pin})
 
-    record_unset_family_design(study, question="Is lactate associated with mortality?")
+    launched = record_unset_family_design(study, question=question)
 
     (write,) = writes
-    assert write["analysis_design"]["analysis_family"] == "association_study"
+    assert write["analysis_design"]["analysis_family"] == "descriptive_epidemiology"
+    # The words read an association study: the difference is recorded beside the design.
+    conflict = write["study_family_reading"]["conflict"]
+    assert conflict["design_family"] == "descriptive_epidemiology"
+    assert launched["analysis_design"]["analysis_family"] == "descriptive_epidemiology"
+
+
+def test_a_family_the_researcher_settled_in_the_conversation_comes_before_the_pin(tmp_path, monkeypatch):
+    from easyicu.webserver import study_family_design as owner
+
+    writes = _writes(monkeypatch)
+    pin = family_pin_record(family="descriptive_epidemiology", question=QUESTION, run_id="r")
+    study = _study(tmp_path, **{STUDY_FAMILY_PIN_FIELD: pin})
+    monkeypatch.setattr(
+        owner, "checked_family_design",
+        lambda *_a, **_k: owner.CheckedFamily(disagreement=False, family="association_study", design=None),
+    )
+
+    assert record_unset_family_design(study, question=QUESTION) is study
+    assert writes == []
 
 
 def test_approving_a_plan_pins_its_family_once(monkeypatch):

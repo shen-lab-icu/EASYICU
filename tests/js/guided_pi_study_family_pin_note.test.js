@@ -31,6 +31,10 @@ assert.equal(notes({ study_family_pin: pin, analysis_design: {} }), '');
 const reading = { family: 'descriptive_epidemiology', source: 'question_wording', elements: [{ element: 'proportion', evidence: '比例' }] };
 const read = notes({ study_family_reading: reading, study_family_pin: pin, analysis_design: { analysis_family: 'descriptive_epidemiology' } });
 assert.ok(!read.includes('kept from the plan you approved'));
+// A reading of another family stays beside the pin: both lines show.
+const clash = notes({ study_family_reading: { ...reading, family: 'association_study', conflict: { design_family: 'descriptive_epidemiology' } },
+  study_family_pin: pin, analysis_design: { analysis_family: 'descriptive_epidemiology' } });
+assert.ok(clash.includes('kept from the plan you approved') && clash.includes('differ'));
 // A pin with another source or an unknown family is not shown.
 assert.equal(notes({ study_family_pin: { ...pin, source: 'x' }, analysis_design: { analysis_family: 'descriptive_epidemiology' } }), '');
 assert.equal(notes({ study_family_pin: { ...pin, family: 'nope' }, analysis_design: { analysis_family: 'nope' } }), '');

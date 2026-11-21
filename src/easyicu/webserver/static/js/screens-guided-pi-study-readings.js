@@ -40,7 +40,7 @@
     }
     const pin = configuration.study_family_pin;
     const design = configuration.analysis_design;
-    if (!reading && pin && pin.source === 'approved_plan' && knownFamily(pin.family)
+    if ((!reading || reading.conflict) && pin && pin.source === 'approved_plan' && knownFamily(pin.family)
         && design && design.analysis_family === pin.family) lines.push(tr(
       `Study type: ${familyName(pin.family, tr)}, kept from the plan you approved for this question.`,
       `研究类型：${familyName(pin.family, tr)}，沿用你为这个问题批准过的方案。`,

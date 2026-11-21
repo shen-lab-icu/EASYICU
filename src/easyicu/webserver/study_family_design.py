@@ -19,10 +19,11 @@ question's words read another family, the reading is recorded beside it with
 that conflict (:func:`family_reading_conflict`), so the study card shows the
 difference; nothing stops.  A causal design is ``causal_trial_design``'s.
 
-Where the question's words read no family and the study states no design, the
-family an approved plan of this study already used for this question is
-recorded instead (:mod:`easyicu.webserver.study_family_pin`), so the same
-question is not planned another way on the next run.
+Where the study states no design, the family an approved plan of this study
+already used for this exact question is recorded instead of a fresh reading
+(:mod:`easyicu.webserver.study_family_pin`), so the same question is not
+planned another way on the next run; a reading of another family is recorded
+beside it as a conflict.
 
 The design follows the bound source's patient grouping, as the causal one
 does: a source that groups stays by patient gets patient-clustered variance,
@@ -280,9 +281,22 @@ def record_unset_family_design(
     if checked.disagreement:
         # The researcher chooses first; the launch's scope check says so.
         return study
-    decision = None if checked.family else question_family_design(question, study)
+    # The family an approved plan of this study used for this exact question
+    # stands over each run's own reading of the words, which is what flips the
+    # same question between families; a family the researcher settled in the
+    # conversation (``checked.family``) is theirs and still comes first.  A
+    # reading that reads another family is recorded beside the design, so the
+    # study card shows the difference.
+    pinned = None if checked.family else pinned_family(study, question)
+    decision = None if checked.family or pinned else question_family_design(question, study)
     patch: Dict[str, Any]
-    if checked.design is not None:
+    if pinned is not None:
+        pinned_design = family_design_for(study, pinned)
+        patch = {"analysis_design": pinned_design}
+        conflict = family_reading_conflict(question, pinned_design)
+        if conflict is not None:
+            patch[STUDY_FAMILY_READING_FIELD] = conflict
+    elif checked.design is not None:
         patch = {"analysis_design": dict(checked.design)}
     elif checked.family:
         return study
@@ -298,12 +312,7 @@ def record_unset_family_design(
         # reads, asking the researcher to declare what the question says).
         family = planner_stated_family(question)
         if family not in _PREPARED_FROM_DESIGN:
-            # The question's words read no family: the one an approved plan
-            # of this study already used for this question is kept, so the
-            # same question is not planned another way on the next run.
-            family = pinned_family(study, question)
-            if family is None:
-                return study
+            return study
         patch = {"analysis_design": family_design_for(study, family)}
     # Inferring a missing family must not replace the researcher's existing
     # design. In particular, a source-derived variance default is not a

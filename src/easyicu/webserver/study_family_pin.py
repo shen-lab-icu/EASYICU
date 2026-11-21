@@ -6,7 +6,8 @@ routing picks one, and the same question can be routed differently on the next
 run.  Once the researcher approves a plan, the host remembers that plan's
 family (``study_family_pin``).  The next launch for the same question and the
 same study, with still no stated design, plans on it by recording it as the
-study's design before the plan is made.
+study's design before the plan is made, over that run's own reading of the
+question's words.
 
 What this does not do:
 
@@ -15,8 +16,8 @@ What this does not do:
   approval, so the approved run's digest is unchanged, and the pin becomes the
   study's ``analysis_design`` only at the next launch, before its plan exists.
 * It never overrides a family the researcher states.  A study with a design
-  keeps it; the question's own words (``study_family_reading``) and the
-  conversation's checked reading come first; a changed question ends the pin
+  keeps it; a family the researcher settled in the conversation comes first
+  (the question's own words do not: they are what flips); a changed question ends the pin
   (the question's digest no longer matches); and a researcher who edits the
   design's family states another one, which then stands.
 * Only the families whose design is the family itself are pinned.
