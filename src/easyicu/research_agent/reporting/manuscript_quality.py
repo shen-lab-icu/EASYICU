@@ -827,6 +827,333 @@ def repair_reader_structure_from_existing_prose(
     return repaired, tuple(repairs)
 
 
+def _upsert_abstract_label(
+    abstract: str,
+    label: str,
+    body: str,
+    *,
+    multiline: bool = False,
+    replace_caveat: bool = False,
+) -> str:
+    """Populate an existing empty Abstract label or insert it in canonical order."""
+
+    sep = "\n\n" if multiline else " "
+    pattern = re.compile(
+        rf"(^\*\*{re.escape(label)}:\*\*)(?P<existing>.*?)(?=^\*\*[^*\n]+:\*\*|^#{1,6}\s|\Z)",
+        flags=re.I | re.M | re.S,
+    )
+    match = pattern.search(abstract)
+    if match is not None:
+        existing = match.group("existing").strip()
+        if existing and not replace_caveat:
+            return abstract
+        replacement_tail = f"{sep}{body.strip()}" + (
+            f"\n\n{existing}" if replace_caveat and existing else ""
+        )
+        suffix = "\n\n" if match.end() < len(abstract) else ""
+        return (
+            abstract[: match.start()]
+            + f"{match.group(1)}{replacement_tail}{suffix}"
+            + abstract[match.end() :].lstrip("\n")
+        ).strip()
+
+    block = f"**{label}:**{sep}{body.strip()}"
+    order = _ABSTRACT_LABELS
+    target_index = order.index(label) if label in order else len(order)
+    for following in order[target_index + 1 :]:
+        next_match = re.search(
+            rf"(?mi)^\*\*{re.escape(following)}:\*\*",
+            abstract,
+        )
+        if next_match is not None:
+            prefix = abstract[: next_match.start()].rstrip()
+            rest = abstract[next_match.start() :].lstrip("\n")
+            return (f"{prefix}\n\n{block}\n\n{rest}" if prefix else f"{block}\n\n{rest}").strip()
+    trimmed = abstract.rstrip()
+    return f"{trimmed}\n\n{block}".strip() if trimmed else block
+
+
+def fill_descriptive_baseline_conclusion(
+    manuscript: str,
+    *,
+    allow_descriptive_baseline_conclusion: bool = False,
+) -> tuple[str, tuple[Mapping[str, str], ...]]:
+    """Fill an empty or caveat-only Conclusion for verified baseline-only studies.
+
+    Uses only the policy-admitted neutral organization sentence from
+    ``RESULT_ORGANIZATION_SENTENCES`` and never fires unless explicitly gated
+    on verified descriptive/baseline study evidence with no inferential claims.
+    """
+
+    if not allow_descriptive_baseline_conclusion:
+        return manuscript, ()
+    from ..authority.manuscript_claim_policy import RESULT_ORGANIZATION_SENTENCES
+
+    repaired = str(manuscript or "")
+    conclusion = _sections(repaired).get("Conclusion")
+    if conclusion is None or _CLAIM_PLACEHOLDER_RE.search(conclusion) is not None:
+        return repaired, ()
+    stripped = _strip_audit_markup(conclusion).strip()
+    caveat_only = bool(
+        stripped
+        and re.fullmatch(
+            r"Independent validation is required\s*\.?",
+            stripped,
+            flags=re.I,
+        )
+    )
+    if _has_prose(conclusion) and not caveat_only:
+        return repaired, ()
+    sentence = RESULT_ORGANIZATION_SENTENCES[0]
+    body = f"{sentence}\n\n{conclusion.strip()}" if caveat_only else sentence
+    repaired = _replace_section_body(repaired, "Conclusion", body)
+    return repaired, (
+        {
+            "code": "MANUSCRIPT_CONCLUSION_HOST_FILLED",
+            "section": "Conclusion",
+            "source": "policy_admitted_baseline_scope_sentence",
+        },
+    )
+
+
+def fill_missing_abstract_labels_from_bound_sections(
+    manuscript: str,
+    *,
+    primary_result_facts: Sequence[Any] = (),
+    allow_descriptive_baseline_conclusion: bool = False,
+) -> tuple[str, tuple[Mapping[str, str], ...]]:
+    """Deterministically fill missing or empty Abstract labels from bound sections.
+
+    Preserves all existing prose and binding tokens, enforces STRICT evidence
+    and neutral-findings rules for every copied sentence, and inserts omitted
+    label headers in canonical order (`Background`, `Methods`, `Results`,
+    `Conclusions`). Fails closed when no bound sentence or verified fact exists.
+    """
+
+    from ..authority.manuscript_claim_policy import (
+        RESULT_ORGANIZATION_SENTENCES,
+        _carries_numeric_value,
+        _looks_qualitative_scientific_assertion,
+        _looks_result_like_sentence,
+        _neutral_findings_text,
+    )
+
+    repaired = str(manuscript or "")
+    repairs: list[Mapping[str, str]] = []
+    section_map = _sections(repaired)
+    abstract = section_map.get("Abstract")
+    if abstract is None:
+        return repaired, ()
+
+    def _has_citation(sentence: str) -> bool:
+        return (
+            "{evidence:" in sentence
+            or "{claim:" in sentence
+            or _EVIDENCE_LINK_RE.search(sentence) is not None
+            or _LITERATURE_CITATION_RE.search(sentence) is not None
+        )
+
+    def _is_bare_callout(sentence: str) -> bool:
+        visible = _strip_audit_markup(sentence).strip()
+        stripped = re.sub(
+            r"\b(?:See|Reported in|As shown in)\s+(?:Figure|Table)\s+[A-Z]?\d+[a-z]?\s*[.!]?",
+            "",
+            visible,
+            flags=re.I,
+        )
+        return not _has_prose(stripped)
+
+    # 1. Background
+    if not _abstract_label_has_prose(abstract, "Background"):
+        intro = section_map.get("Introduction", "")
+        candidate = next(
+            (
+                sentence.strip()
+                for sentence in re.split(r"(?<=[.!?])\s+|\n\s*\n", intro)
+                if _has_prose(sentence)
+                and _has_citation(sentence)
+                and not _looks_qualitative_scientific_assertion(sentence)
+                and not _carries_numeric_value(sentence)
+            ),
+            None,
+        )
+        if candidate is not None:
+            abstract = _upsert_abstract_label(abstract, "Background", candidate)
+            repaired = _replace_section_body(repaired, "Abstract", abstract)
+            repairs.append(
+                {
+                    "code": "MANUSCRIPT_ABSTRACT_BACKGROUND_HOST_FILLED",
+                    "section": "Abstract",
+                    "source": "bound_introduction_sentence",
+                }
+            )
+
+    # 2. Methods
+    if not _abstract_label_has_prose(abstract, "Methods"):
+        methods_body = section_map.get("Methods", "")
+        methods_subs = _subsections(methods_body)
+        ordered_blocks = [
+            methods_subs.get(name, "")
+            for name in ("Study design and cohort", "Statistical analysis", "Variables")
+        ]
+        if not any(ordered_blocks):
+            ordered_blocks = [methods_body]
+        candidate = None
+        for block in ordered_blocks:
+            for sentence in re.split(r"(?<=[.!?])\s+|\n\s*\n", block):
+                cleaned = sentence.strip()
+                if not cleaned or cleaned.startswith("#") or not _has_prose(cleaned):
+                    continue
+                if has_dependent_opener(_strip_audit_markup(cleaned)):
+                    continue
+                if _carries_numeric_value(cleaned):
+                    continue
+                if _looks_qualitative_scientific_assertion(cleaned):
+                    continue
+                if _looks_result_like_sentence(cleaned) and not (
+                    "{evidence:" in cleaned or _EVIDENCE_LINK_RE.search(cleaned) is not None
+                ):
+                    continue
+                candidate = cleaned
+                break
+            if candidate is not None:
+                break
+        if candidate is not None:
+            abstract = _upsert_abstract_label(abstract, "Methods", candidate)
+            repaired = _replace_section_body(repaired, "Abstract", abstract)
+            repairs.append(
+                {
+                    "code": "MANUSCRIPT_ABSTRACT_METHODS_HOST_FILLED",
+                    "section": "Abstract",
+                    "source": "bound_methods_sentence",
+                }
+            )
+
+    # 3. Results
+    if not _abstract_label_has_prose(abstract, "Results"):
+        candidate = None
+        is_claim = False
+        for fact in primary_result_facts or ():
+            eid = str(getattr(fact, "evidence_id", "") or "").strip()
+            fact_text = str(
+                getattr(fact, "abstract_text", None) or getattr(fact, "text", "") or ""
+            ).strip()
+            if not eid or not fact_text:
+                continue
+            formatted = f"{fact_text} {{evidence:{eid}}}."
+            if _neutral_findings_text(formatted):
+                candidate = formatted
+                break
+        if candidate is None:
+            results_body = section_map.get("Results", "")
+            results_subs = _subsections(results_body)
+            ordered_results = [
+                *(results_subs[name] for name in ("Cohort characteristics", *PRIMARY_RESULT_HEADINGS) if name in results_subs),
+                *(body for name, body in results_subs.items() if name not in {"Cohort characteristics", *PRIMARY_RESULT_HEADINGS}),
+            ] or [results_body]
+            for block in ordered_results:
+                for sentence in re.split(r"(?<=[.!?])\s+|\n\s*\n", block):
+                    cleaned = sentence.strip()
+                    if not cleaned or cleaned.startswith("#") or not _has_prose(cleaned):
+                        continue
+                    if _CLAIM_PLACEHOLDER_RE.fullmatch(cleaned.rstrip(".!?")):
+                        candidate = cleaned
+                        is_claim = True
+                        break
+                    if _is_bare_callout(cleaned):
+                        continue
+                    if not ("{evidence:" in cleaned or _EVIDENCE_LINK_RE.search(cleaned) is not None):
+                        continue
+                    if not _neutral_findings_text(cleaned):
+                        continue
+                    candidate = cleaned
+                    break
+                if candidate is not None:
+                    break
+        if candidate is not None:
+            abstract = _upsert_abstract_label(abstract, "Results", candidate, multiline=is_claim)
+            repaired = _replace_section_body(repaired, "Abstract", abstract)
+            repairs.append(
+                {
+                    "code": "MANUSCRIPT_ABSTRACT_RESULTS_HOST_FILLED",
+                    "section": "Abstract",
+                    "source": "verified_primary_result_fact" if primary_result_facts else "bound_results_sentence",
+                }
+            )
+
+    # 4. Conclusions
+    abstract_conclusion = _abstract_blocks(abstract).get("conclusions", "")
+    caveat_only = _CLAIM_PLACEHOLDER_RE.search(abstract_conclusion) is None and bool(
+        re.fullmatch(
+            r"Independent validation is required\s*\.?",
+            _strip_audit_markup(abstract_conclusion).strip(),
+            flags=re.I,
+        )
+    )
+    if not _abstract_label_has_prose(abstract, "Conclusions") or caveat_only:
+        conclusion_body = section_map.get("Conclusion", "")
+        results_norm = re.sub(
+            r"\s+", " ", _strip_audit_markup(section_map.get("Results", "")),
+        ).casefold()
+        claim_candidates = tuple(
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+|\n\s*\n", conclusion_body)
+            if _has_prose(sentence) and _CLAIM_PLACEHOLDER_RE.fullmatch(sentence.rstrip(".!?"))
+        )
+        if claim_candidates:
+            abstract = _upsert_abstract_label(
+                abstract,
+                "Conclusions",
+                "\n\n".join(dict.fromkeys(claim_candidates)),
+                multiline=True,
+                replace_caveat=caveat_only,
+            )
+            repaired = _replace_section_body(repaired, "Abstract", abstract)
+            repairs.append(
+                {
+                    "code": "MANUSCRIPT_ABSTRACT_CONCLUSIONS_HOST_FILLED",
+                    "section": "Abstract",
+                    "source": "existing_conclusion_claim_token",
+                }
+            )
+        else:
+            neutral_candidate = next(
+                (
+                    sentence.strip()
+                    for sentence in re.split(r"(?<=[.!?])\s+|\n\s*\n", conclusion_body)
+                    if _has_prose(sentence)
+                    and not re.fullmatch(
+                        r"Independent validation is required\s*\.?",
+                        _strip_audit_markup(sentence).strip(),
+                        flags=re.I,
+                    )
+                    and _neutral_findings_text(sentence)
+                    and re.sub(r"\s+", " ", _strip_audit_markup(sentence)).strip(" .").casefold()
+                    not in results_norm
+                ),
+                None,
+            )
+            if neutral_candidate is None and allow_descriptive_baseline_conclusion:
+                neutral_candidate = RESULT_ORGANIZATION_SENTENCES[0]
+            if neutral_candidate is not None:
+                abstract = _upsert_abstract_label(
+                    abstract,
+                    "Conclusions",
+                    neutral_candidate,
+                    replace_caveat=caveat_only,
+                )
+                repaired = _replace_section_body(repaired, "Abstract", abstract)
+                repairs.append(
+                    {
+                        "code": "MANUSCRIPT_ABSTRACT_CONCLUSIONS_HOST_FILLED",
+                        "section": "Abstract",
+                        "source": "bound_conclusion_or_baseline_scope_sentence",
+                    }
+                )
+
+    return repaired, tuple(repairs)
+
+
 _ADJUSTMENT_SET_QUALIFIER = (
     r"(?:exact|full|complete|same|prespecified|pre-specified|declared|sealed|following)"
 )
@@ -1683,6 +2010,8 @@ __all__ = [
     "ManuscriptQualityFinding",
     "audit_manuscript_quality",
     "expected_manuscript_display_labels",
+    "fill_descriptive_baseline_conclusion",
+    "fill_missing_abstract_labels_from_bound_sections",
     "repair_registered_display_callouts",
     "repair_reader_internal_phrases",
     "repair_incompatible_reader_labels",

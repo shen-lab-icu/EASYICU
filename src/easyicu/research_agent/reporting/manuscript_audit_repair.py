@@ -23,11 +23,24 @@ from ..contracts.manuscript_sentence_context import (
     coalesced_sentence_deletions, contextual_sentence_deletion, manuscript_regions, prose_label_end, prose_sentences,
     sentence_deletion_bounds,
 )
-from .descriptive_report_facts import insert_question_fact_tokens
+from .descriptive_report_facts import (
+    fill_baseline_cohort_subsection_from_facts,
+    insert_question_fact_tokens,
+)
+from .manuscript_baseline import (
+    baseline_reporting_mentions,
+    extract_baseline_mentions_from_feedback,
+    fill_missing_baseline_methods_statement,
+)
 from .manuscript_labels import recorded_definition_section_errors
+from .manuscript_quality import (
+    fill_descriptive_baseline_conclusion,
+    fill_missing_abstract_labels_from_bound_sections,
+)
 from .manuscript_sections import (
     MANUSCRIPT_SECTION_SPECS,
     ManuscriptSectionContractError,
+    ManuscriptSectionTruncatedError,
     manuscript_binding_tokens,
     manuscript_repair_feedback,
     manuscript_repair_regressions,
@@ -283,6 +296,271 @@ def _accept_binding(findings, binding):
         ]
 
 
+def _scope_evidence_enforcement_rejections(
+    scaffold: str,
+    codes: Sequence[str],
+    detail: Mapping[str, Any],
+    message: str,
+) -> tuple[RepairFeedback, ...]:
+    """Scope STRICT evidence-enforcement rejections to their owning section(s)."""
+
+    explicit_section = detail.get("section")
+    raw_rejected = (
+        *(detail.get("removed_sentences") or ()),
+        *(detail.get("unsupported_scientific_claim_sentences") or ()),
+    )
+    if explicit_section in _SECTION_ORDER or not raw_rejected:
+        rejected = bound_feedback_excerpts(raw_rejected)
+        rejection_facts: dict[str, Any] = {"message": message}
+        if rejected:
+            rejection_facts["excerpts"] = list(rejected)
+        target_path = explicit_section if explicit_section in _SECTION_ORDER else "manuscript"
+        return tuple(
+            RepairFeedback(code, target_path, dict(rejection_facts))
+            for code in codes
+        )
+
+    spans = sentence_spans(scaffold, include_structural=True)
+    by_norm: dict[str, list[str]] = {}
+    by_key: dict[str, list[str]] = {}
+    for span in spans:
+        owner = _section_owner(span.section)
+        if owner == "manuscript":
+            continue
+        raw_norm = _normalized_text(scaffold[span.start:span.end]).casefold()
+        if raw_norm:
+            by_norm.setdefault(raw_norm, []).append(owner)
+        if span.key:
+            by_key.setdefault(span.key, []).append(owner)
+
+    scoped: dict[str, list[str]] = {}
+    for sentence in raw_rejected:
+        text = str(sentence or "").strip()
+        if not text:
+            continue
+        norm = _normalized_text(text).casefold()
+        key = sentence_key(text)
+        owners = by_norm.get(norm) or by_key.get(key) or ()
+        if owners:
+            for owner in dict.fromkeys(owners):
+                scoped.setdefault(owner, []).append(text)
+        else:
+            scoped.setdefault("manuscript", []).append(text)
+
+    items: list[RepairFeedback] = []
+    for owner, sentences in scoped.items():
+        rejected = bound_feedback_excerpts(sentences)
+        rejection_facts = {"message": message}
+        if rejected:
+            rejection_facts["excerpts"] = list(rejected)
+        for code in codes:
+            items.append(RepairFeedback(code, owner, dict(rejection_facts)))
+    if not items:
+        return tuple(RepairFeedback(code, "manuscript", {"message": message}) for code in codes)
+    return tuple(items)
+
+
+def _verified_evidence_ids(current: Any, evidence: Any) -> tuple[str, ...]:
+    names: list[str] = []
+    for raw in getattr(current, "current_evidence_names", ()) or ():
+        eid = str(raw or "").strip()
+        if eid and eid not in names:
+            names.append(eid)
+    for rec in getattr(current, "current_verified_evidence_records", ()) or ():
+        eid = str(getattr(rec, "evidence_id", "") or "").strip()
+        if eid and eid not in names:
+            names.append(eid)
+    if not names and evidence is not None and callable(getattr(evidence, "records", None)):
+        for rec in evidence.records():
+            eid = str(getattr(rec, "evidence_id", "") or "").strip()
+            if eid and eid not in names:
+                names.append(eid)
+    return tuple(names)
+
+
+def _is_descriptive_baseline_study(
+    scaffold: str,
+    *,
+    primary_result_facts: Sequence[Any],
+    verified_ids: Sequence[str],
+    expected_baseline_mentions: Mapping[str, Sequence[str]],
+) -> bool:
+    """True only when registered evidence confirms a descriptive/baseline-only study."""
+
+    if "{claim:" in scaffold:
+        return False
+    inferential_headings = (
+        "### Model performance",
+        "### Primary association",
+        "### Primary survival comparison",
+        "### Primary outcome",
+        "### Trajectory",
+    )
+    if any(re.search(rf"(?mi)^{re.escape(h)}\s*$", scaffold) for h in inferential_headings):
+        return False
+    has_cohort_fact = any(
+        getattr(fact, "subsection", None) == "Cohort characteristics"
+        for fact in (primary_result_facts or ())
+    )
+    has_table_one = "table_one" in verified_ids
+    return bool(has_cohort_fact or (has_table_one and expected_baseline_mentions))
+
+
+def _host_structural_evidence_fallback(
+    current: Any,
+    binding: Any,
+    bind: Callable[[Any], Any],
+    section_errors: Callable[[Any, Any], Mapping[str, tuple[str, ...]]],
+    findings: list[Any],
+    context: Any,
+    evidence: Any,
+    errors: Mapping[str, Sequence[str]],
+    prior_feedback: Sequence[RepairFeedback],
+    receipt: dict[str, Any],
+    *,
+    require_full_resolution: bool,
+) -> tuple[Any, Any, dict[str, tuple[str, ...]]] | None:
+    """Apply deterministic, evidence-bound host fills after Writer attempts exhaust.
+
+    Only uses registered evidence and policy-admitted baseline boundaries. Re-runs
+    the full unchanged STRICT evidence, numeric binding, and regression checks;
+    rejects and discards any candidate that fails them.
+    """
+
+    scaffold = str(current.scaffold or "")
+    applied_fills: list[dict[str, Any]] = []
+    changed_sections: list[str] = []
+    verified_ids = _verified_evidence_ids(current, evidence)
+    primary_facts = tuple(getattr(binding, "primary_result_facts", ()) or ())
+
+    # 1. Results / Cohort characteristics from verified Table 1 / cohort facts
+    results_err = "\n".join(errors.get("results", ()))
+    if any(
+        code in results_err
+        for code in ("MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY", "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY")
+    ):
+        updated, fills = fill_baseline_cohort_subsection_from_facts(
+            scaffold, primary_facts, evidence=evidence, context=context,
+        )
+        if fills and updated != scaffold:
+            scaffold = updated
+            applied_fills.extend(dict(item) for item in fills)
+            changed_sections.append("results")
+
+    # 2. Methods / Variables baseline statement from accepted baseline mentions + verified evidence
+    methods_msgs = tuple(errors.get("methods", ()))
+    methods_err = "\n".join(methods_msgs)
+    expected_baseline = extract_baseline_mentions_from_feedback(methods_msgs)
+    if context is not None:
+        for key, aliases in baseline_reporting_mentions(context).items():
+            expected_baseline.setdefault(key, aliases)
+    if "MANUSCRIPT_BASELINE_METHODS_INCOMPLETE" in methods_err:
+        updated, fills = fill_missing_baseline_methods_statement(
+            scaffold,
+            expected_mentions=expected_baseline,
+            context=context,
+            allowed_evidence_ids=verified_ids,
+        )
+        if fills and updated != scaffold:
+            scaffold = updated
+            applied_fills.extend(dict(item) for item in fills)
+            changed_sections.append("methods")
+
+    descriptive_baseline = _is_descriptive_baseline_study(
+        scaffold,
+        primary_result_facts=primary_facts,
+        verified_ids=verified_ids,
+        expected_baseline_mentions=expected_baseline,
+    )
+
+    # 3. Conclusion (baseline-only studies with policy-admitted scope sentence)
+    conclusion_err = "\n".join(errors.get("conclusion", ()))
+    if descriptive_baseline and any(
+        code in conclusion_err
+        for code in ("MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION", "MANUSCRIPT_SECTION_EMPTY")
+    ):
+        updated, fills = fill_descriptive_baseline_conclusion(
+            scaffold, allow_descriptive_baseline_conclusion=True,
+        )
+        if fills and updated != scaffold:
+            scaffold = updated
+            applied_fills.extend(dict(item) for item in fills)
+            changed_sections.append("conclusion")
+
+    # 4. Abstract labels from bound sections + verified primary result facts
+    abstract_err = "\n".join(errors.get("abstract", ()))
+    if any(
+        code in abstract_err
+        for code in (
+            "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
+            "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION",
+            "MANUSCRIPT_SECTION_TRUNCATED",
+        )
+    ):
+        updated, fills = fill_missing_abstract_labels_from_bound_sections(
+            scaffold,
+            primary_result_facts=primary_facts,
+            allow_descriptive_baseline_conclusion=descriptive_baseline,
+        )
+        if fills and updated != scaffold:
+            scaffold = updated
+            applied_fills.extend(dict(item) for item in fills)
+            changed_sections.append("abstract")
+
+    if not applied_fills:
+        return None
+
+    unique_sections = tuple(dict.fromkeys(changed_sections))
+    prior_row = receipt.get("host_fallback")
+    row = dict(prior_row) if isinstance(prior_row, Mapping) else {}
+    row["fills"] = applied_fills
+    receipt["host_fallback"] = row
+    start = len(findings)
+    candidate = replace(current, scaffold=scaffold)
+    try:
+        require_preserved_section_tokens(current.scaffold, scaffold, unique_sections)
+        checked = _check_candidate(candidate, bind, findings, start, _numeric_authority(binding), context)
+        next_errors, next_feedback = _repair_targets(candidate, checked, section_errors)
+    except EvidenceEnforcementError as exc:
+        row.update(
+            status="rejected",
+            codes=_codes({"manuscript": (str(exc),)}) or ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"],
+        )
+        _discard_candidate_findings(findings, start)
+        if require_full_resolution:
+            return None
+        raise
+
+    non_filter_prior = tuple(item for item in prior_feedback if item.code not in FILTER_FINDING_CODES)
+    non_filter_next = tuple(item for item in next_feedback if item.code not in FILTER_FINDING_CODES)
+    regressions = manuscript_repair_regressions(non_filter_prior, non_filter_next)
+    unresolved_coverage = any(
+        finding.detail["repair_facts"] for finding in _coverage_findings(checked)
+    )
+    if (
+        getattr(checked, "filter_feedback", ())
+        or regressions
+        or unresolved_coverage
+        or (require_full_resolution and next_errors)
+    ):
+        row.update(status="rejected", regressions=[item.as_dict() for item in regressions])
+        _discard_candidate_findings(findings, start)
+        return None
+
+    row.update(
+        status="pass",
+        numeric_checks="pass",
+        evidence_checks="pass",
+        output_sha256=hashlib.sha256(scaffold.encode()).hexdigest(),
+        output_bound_sha256=hashlib.sha256(checked.bound.encode()).hexdigest(),
+    )
+    if next_feedback:
+        row["remaining_findings"] = [item.as_dict() for item in next_feedback]
+    else:
+        row.pop("remaining_findings", None)
+    return candidate, checked, next_errors
+
+
 def _host_question_repair(current, binding, bind, section_errors, findings, context, prior_feedback, receipt):
     slots = [
         {**fact, **{key: finding.detail[key] for key in ("step_id", "product_id", "outcome")}}
@@ -380,6 +658,13 @@ def run_manuscript_audit_repair(
                 names = item.facts.get("missing_subsections", ())
                 if names:
                     detail = ", ".join(names)
+                elif item.code == "MANUSCRIPT_SECTION_TRUNCATED":
+                    detail = (
+                        f"Previous repair of {item.path} was truncated "
+                        f"({item.facts.get('finish_reason', 'length')}, "
+                        f"max_tokens={item.facts.get('max_tokens', 'unknown')}). "
+                        "Finish every required label and subsection in complete sentences."
+                    )
                 elif item.code in FILTER_FINDING_CODES:
                     if item not in prior_feedback:
                         request[key] = (*request[key], _filter_instruction(item))
@@ -432,6 +717,17 @@ def run_manuscript_audit_repair(
                 ):
                     _accept_binding(findings, checked)
                     current, binding, errors, prior_feedback = candidate, checked, next_errors, next_feedback
+        except ManuscriptSectionTruncatedError as exc:
+            last_rejection = (RepairFeedback(
+                "MANUSCRIPT_SECTION_TRUNCATED",
+                manuscript_section_key(exc.section_name),
+                {
+                    "finish_reason": exc.finish_reason or "truncated_ending",
+                    "max_tokens": exc.max_tokens,
+                    "message": str(exc),
+                },
+            ),)
+            repair.finish("rejected", findings=last_rejection, error_type=type(exc).__name__)
         except ManuscriptSectionContractError as exc:
             last_rejection = (RepairFeedback(
                 "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY", manuscript_section_key(exc.section_name),
@@ -445,16 +741,11 @@ def run_manuscript_audit_repair(
             codes = _CODE.findall(str(exc)) or ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"]
             if detail:
                 row["authority_failure"] = detail
-            rejected = bound_feedback_excerpts((
-                *(detail.get("removed_sentences") or ()),
-                *(detail.get("unsupported_scientific_claim_sentences") or ()),
-            ))
-            rejection_facts: dict[str, Any] = {"message": str(exc)}
-            if rejected:
-                rejection_facts["excerpts"] = list(rejected)
-            last_rejection = tuple(
-                RepairFeedback(code, detail.get("section", "manuscript"), dict(rejection_facts))
-                for code in codes
+            last_rejection = _scope_evidence_enforcement_rejections(
+                candidate.scaffold if "candidate" in locals() and getattr(candidate, "scaffold", None) else current.scaffold,
+                codes,
+                detail,
+                str(exc),
             )
             if detail.get("code") == LOSS_STOP:
                 repair.finish("hard_stop", findings=last_rejection, error_type=type(exc).__name__)
@@ -502,6 +793,33 @@ def run_manuscript_audit_repair(
             _accept_binding(findings, binding)
             if not errors:
                 last_rejection = ()
+            remaining = _remaining_codes(errors, binding, last_rejection)
+            receipt.update(status="exhausted" if remaining else "pass", remaining_codes=remaining)
+    if errors and not repair.available:
+        try:
+            structural_fallback = _host_structural_evidence_fallback(
+                current,
+                binding,
+                bind,
+                section_errors,
+                findings,
+                context,
+                evidence,
+                errors,
+                prior_feedback,
+                receipt,
+                require_full_resolution=filter_unresolved,
+            )
+        except EvidenceEnforcementError:
+            _record_unresolved_coverage(receipt, binding)
+            _persist(run_dir, evidence, receipt)
+            raise
+        if structural_fallback:
+            current, binding, errors = structural_fallback
+            _accept_binding(findings, binding)
+            if not errors:
+                last_rejection = ()
+                filter_unresolved = False
             remaining = _remaining_codes(errors, binding, last_rejection)
             receipt.update(status="exhausted" if remaining else "pass", remaining_codes=remaining)
     _record_unresolved_coverage(receipt, binding)
