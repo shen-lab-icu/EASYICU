@@ -8,6 +8,12 @@ choice among variants:
 * ``direction_consistent_magnitude_differs``: same side, outside that CI;
 * ``direction_opposite``: on the other side of the null, or exactly at it.
 
+Dependency note (module graph): this module imports
+``execution.runners.effect_scale`` only for the no-effect value of a declared
+effect scale (1 for ratios, 0 for differences).  It is the one edge from
+``reporting`` into ``execution``, accepted for 0.1.5; the pure helper moves to
+``contracts`` in 0.1.6 and an architecture test then forbids the edge.
+
 Every independent, estimated variant is placed in one tier; a variant that
 could not be estimated and a restatement of the primary are listed and never
 counted as support.  Whether an interval includes the null is reported
