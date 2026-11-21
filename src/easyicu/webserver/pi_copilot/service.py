@@ -3188,6 +3188,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 data_handling=self._data_handling_for_session(record),
                 note_credentialed_history=lambda: self._note_credentialed_history(record.session_id),
                 propose_multi_database=lambda request: propose_multi_database(self, request, _message_job_id=job.id),
+                confirm_plan_decision=lambda **kwargs: self.confirm_plan_decision(
+                    record.session_id,
+                    project_id=str(record.project_id or ""),
+                    expected_revision=int(record.binding.study_revision or 0),
+                    run_id=str(record.binding.run_id or ""),
+                    **kwargs,
+                ),
                 expected_replan_source_run_id=revision_run_id,
                 expected_exposure_decision=exposure_decision,
                 user_message=text,

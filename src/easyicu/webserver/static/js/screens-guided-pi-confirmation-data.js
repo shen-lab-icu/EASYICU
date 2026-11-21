@@ -263,7 +263,10 @@
         ${pending ? `<p><strong>${esc(tr('Current decision', '当前待确认'))}：</strong>${esc(pending.quote)}</p>` : `<p>${esc(tr('All listed omissions are recorded. Review the complete plan before approving execution.', '所列局限已逐条记录，请继续审阅完整计划后再决定是否批准执行。'))}</p>`}</div>`;
     }
 
+    let lastAuthorizationItem = null;
+
     function localizedAuthorizationQuestion(item) {
+      if (item && typeof item === 'object' && item.code) lastAuthorizationItem = item;
       const code = String((item && item.code) || '');
       const known = {
         OUTCOME_DEFINITION_UNRESOLVED: tr(
@@ -478,7 +481,27 @@
 
     function timingAlternativesHtml(copy) {
       const rows = copy && Array.isArray(copy.alternatives) ? copy.alternatives : [];
-      return rows.map(row => `<button class="btn sm" type="button" data-gpi-composer-prefill="${esc(row.draft)}" data-gpi-timing-alternative="${esc(row.id)}">${esc(row.label)}</button>`).join('');
+      if (rows.length) {
+        return rows.map(row => `<button class="btn sm" type="button" data-gpi-composer-prefill="${esc(row.draft)}" data-gpi-timing-alternative="${esc(row.id)}">${esc(row.label)}</button>`).join('');
+      }
+      if (!copy || (Array.isArray(copy.options) && copy.options.length)) return '';
+      const review = (host.workflow() || {}).plan_review_summary || {};
+      const questions = Array.isArray(review.authorization_questions) ? review.authorization_questions : [];
+      const activeItem = (
+        lastAuthorizationItem
+        && lastAuthorizationItem.decision_context
+        && Array.isArray(lastAuthorizationItem.decision_context.options)
+        && lastAuthorizationItem.decision_context.options.length
+        && (!questions.length || questions.some(q => q && q.code === lastAuthorizationItem.code))
+      )
+        ? lastAuthorizationItem
+        : questions.find(q => q && q.decision_context && Array.isArray(q.decision_context.options) && q.decision_context.options.length) || null;
+      if (!activeItem) return '';
+      const owner = window.EasyICU && window.EasyICU.guidedPi && typeof window.EasyICU.guidedPi.optional === 'function'
+        ? window.EasyICU.guidedPi.optional('planDecisions')
+        : null;
+      if (!owner || typeof owner.optionsHtml !== 'function') return '';
+      return owner.optionsHtml(activeItem, { tr, esc, disabled: Boolean(host.busy && host.busy()) });
     }
 
     // The study's first-stay setting the reviewed population does not list

@@ -2625,10 +2625,15 @@ def _no_independent_robustness_variant_findings(
     reasons_zh = "；".join(
         f"{entry.label_zh}：{entry.unavailable_zh}" for entry in unavailable
     )
+    from ..research_context.concept_population import context_data_constraints
+
+    raw_confirmations = context_data_constraints(context).get("confirmations")
+    confirmations = raw_confirmations if isinstance(raw_confirmations, Mapping) else {}
+    robustness_analysis_only = confirmations.get("plan_robustness_analysis_only") is True
     return [
         PlanScientificFinding(
             code="ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE",
-            severity="blocker",
+            severity="major" if robustness_analysis_only else "blocker",
             dimension="robustness",
             message=(
                 "The article contract requires a robustness analysis, but no "
@@ -2643,21 +2648,31 @@ def _no_independent_robustness_variant_findings(
                 "research_context.json.cohort",
             ],
             remediation=(
-                "Ask for the analysis results only, or add the variable the options "
+                "The researcher authorized analysis results only with this "
+                "robustness limitation recorded; carry the limitation in the "
+                "report, or add the missing variables in a new study version. "
+                "研究者已授权仅输出分析结果并记录该稳健性局限；报告中需保留此局限，"
+                "或在新的研究版本中补充缺失变量。"
+                if robustness_analysis_only
+                else "Ask for the analysis results only, or add the variable the options "
                 "need in a new study version; re-planning on the same data cannot "
                 "supply a missing variable. "
                 "请改为只要分析结果，或在新的研究版本中补充这些选项需要的变量；"
                 "在相同数据上重新规划无法补出缺失变量。"
             ),
             remediation_route="study_authority_change",
-            requires_user_authorization=True,
+            requires_user_authorization=not robustness_analysis_only,
             authorization_question=(
-                "No sensitivity analysis that differs from the primary analysis is "
-                "available on this data. Would you like to ask for the analysis "
-                "results only, or add the variable the options need in a new study "
-                "version? "
-                "这份数据上没有可运行的、与主分析不同的敏感性分析。您想改为只要分析结果，"
-                "还是在新的研究版本中补充这些选项需要的变量？"
+                None
+                if robustness_analysis_only
+                else (
+                    "No sensitivity analysis that differs from the primary analysis is "
+                    "available on this data. Would you like to ask for the analysis "
+                    "results only, or add the variable the options need in a new study "
+                    "version? "
+                    "这份数据上没有可运行的、与主分析不同的敏感性分析。您想改为只要分析结果，"
+                    "还是在新的研究版本中补充这些选项需要的变量？"
+                )
             ),
         )
     ]
@@ -3916,6 +3931,13 @@ def build_plan_scientific_review(
         "primary_model": "the primary model's eligible complete-case population",
         "analysis_cohort": "the broader analysis cohort",
     }
+    raw_review_confirmations = context_data_constraints(context).get("confirmations")
+    review_confirmations = (
+        raw_review_confirmations if isinstance(raw_review_confirmations, Mapping) else {}
+    )
+    population_amendment_accepted = (
+        review_confirmations.get("plan_population_scope_amendment_accepted") is True
+    )
     if population_requirements is not None:
         for required in population_requirements.populations:
             matches = [step for step in plan.steps if required.output_product in step.expected_outputs]
@@ -3929,18 +3951,34 @@ def build_plan_scientific_review(
                 "proposed_scope": step.population_scope if step is not None else None,
                 "reason": reason, "explicit_amendment": declared,
             })
-            findings.append(PlanScientificFinding(
-                code="POPULATION_SCOPE_AMENDMENT_DECLARED" if declared else "PLAN_POPULATION_REQUIREMENT_DRIFT",
-                severity="major" if declared else "blocker", dimension="icu_clinical_design",
-                message=(f"The descriptive result changes its population from {population_labels[required.population_scope]} "
-                         f"to {population_labels.get(step.population_scope if step else None, 'a missing or ambiguous population')}. "
-                         f"Declared amendment: {reason or 'none'}."),
-                evidence_refs=["research_context", "analysis_plan"],
-                remediation=("Review this explicit scientific scope change in the complete new plan; the reason is not execution approval."
-                             if declared else "Restore the source-bound population or declare an intentional scientific amendment for complete-plan review."),
-                remediation_route="study_authority_change" if declared else "agent_plan_revision",
-                requires_user_authorization=declared,
-            ))
+            if declared:
+                findings.append(PlanScientificFinding(
+                    code="POPULATION_SCOPE_AMENDMENT_DECLARED",
+                    severity="major", dimension="icu_clinical_design",
+                    message=(f"The descriptive result changes its population from {population_labels[required.population_scope]} "
+                             f"to {population_labels.get(step.population_scope if step else None, 'a missing or ambiguous population')}. "
+                             f"Declared amendment: {reason}."),
+                    evidence_refs=["research_context", "analysis_plan"],
+                    remediation=(
+                        "The researcher confirmed this declared descriptive population amendment; retain the scope change as a limitation in the report."
+                        if population_amendment_accepted
+                        else "Review this explicit scientific scope change in the complete new plan; the reason is not execution approval."
+                    ),
+                    remediation_route="study_authority_change",
+                    requires_user_authorization=not population_amendment_accepted,
+                ))
+            else:
+                findings.append(PlanScientificFinding(
+                    code="PLAN_POPULATION_REQUIREMENT_DRIFT",
+                    severity="blocker", dimension="icu_clinical_design",
+                    message=(f"The descriptive result changes its population from {population_labels[required.population_scope]} "
+                             f"to {population_labels.get(step.population_scope if step else None, 'a missing or ambiguous population')}. "
+                             f"Declared amendment: none."),
+                    evidence_refs=["research_context", "analysis_plan"],
+                    remediation="Restore the source-bound population or declare an intentional scientific amendment for complete-plan review.",
+                    remediation_route="agent_plan_revision",
+                    requires_user_authorization=False,
+                ))
     # The signed survival suite describes its own Table 1 roster by exposure:
     # a binary suite by its status, a continuous one by tertiles of its value.
     survival_suite = _signed_survival_suite_step(plan, runtime_authority)
@@ -5064,6 +5102,15 @@ def build_plan_scientific_review(
                 authorization_question="Do you want a new study version that executes these sensitivity analyses, or should the requested outputs be reduced?",
             )
         )
+    unadjusted_analysis_only = (
+        review_confirmations.get("plan_unadjusted_analysis_only") is True
+    )
+    adjustment_limitation_accepted = (
+        review_confirmations.get("plan_adjustment_limitation_accepted") is True
+    )
+    robustness_analysis_only = (
+        review_confirmations.get("plan_robustness_analysis_only") is True
+    )
     if association_study(plan) and not covariates:
         planner_owned = covariate_selection != "exact"
         findings.append(
@@ -5082,10 +5129,12 @@ def build_plan_scientific_review(
                 remediation_route=(
                     "agent_plan_revision" if planner_owned else "study_authority_change"
                 ),
-                requires_user_authorization=not planner_owned,
+                requires_user_authorization=(
+                    not planner_owned and not unadjusted_analysis_only
+                ),
                 authorization_question=(
                     None
-                    if planner_owned
+                    if planner_owned or unadjusted_analysis_only
                     else "Keep the analysis descriptive, or authorize a new clinically timed adjustment strategy?"
                 ),
             )
@@ -5128,13 +5177,23 @@ def build_plan_scientific_review(
                 ),
                 evidence_refs=["research_context.json.user_preferences"],
                 remediation=(
-                    "Record one confounding rationale and one baseline temporal "
+                    "The researcher authorized analysis results with unbound "
+                    "adjustment rationale/timing recorded as a limitation; carry "
+                    "this limitation in the report, or record a rationale and "
+                    "baseline timing for every exact covariate in a new version."
+                    if adjustment_limitation_accepted
+                    else "Record one confounding rationale and one baseline temporal "
                     "role for every exact covariate in a new StudyContext revision."
                 ),
-                requires_user_authorization=True,
+                remediation_route="study_authority_change",
+                requires_user_authorization=not adjustment_limitation_accepted,
                 authorization_question=(
-                    "Do you approve the clinical rationale and baseline timing for "
-                    "every exact adjustment covariate in a new study version?"
+                    None
+                    if adjustment_limitation_accepted
+                    else (
+                        "Do you approve the clinical rationale and baseline timing for "
+                        "every exact adjustment covariate in a new study version?"
+                    )
                 ),
             )
         )
@@ -5234,8 +5293,17 @@ def build_plan_scientific_review(
                     "analysis_plan.json.robustness_specs",
                 ],
                 remediation=(
-                    "Prespecify only task-supported sensitivity alternatives "
+                    "The researcher authorized analysis results with narrower "
+                    "robustness coverage; retain this limitation in the report, "
+                    "or add supported sensitivity variables in a new study version."
+                    if robustness_analysis_only
+                    else "Prespecify only task-supported sensitivity alternatives "
                     "appropriate to this study family before execution."
+                ),
+                remediation_route=(
+                    "study_authority_change"
+                    if robustness_analysis_only
+                    else "agent_plan_revision"
                 ),
             )
         )

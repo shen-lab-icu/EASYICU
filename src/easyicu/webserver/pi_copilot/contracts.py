@@ -508,6 +508,7 @@ class ToolExecutionContext:
         note_credentialed_history: Optional[Callable[[], None]] = None,
         quick_answer_submit: Callable[..., dict | QuickProposal | None] | None = None,
         propose_multi_database: Optional[Callable[[MultiDatabaseRequest], Dict[str, Any]]] = None,
+        confirm_plan_decision: Optional[Callable[..., Dict[str, Any]]] = None,
         expected_replan_source_run_id: str = "",
         expected_exposure_decision: Optional[Mapping[str, Any]] = None,
     ) -> None:
@@ -519,6 +520,7 @@ class ToolExecutionContext:
             dict(expected_exposure_decision) if expected_exposure_decision else None
         )
         self.quick_answer_submit = quick_answer_submit
+        self.confirm_plan_decision = confirm_plan_decision
         from easyicu.research_agent.providers.client_trust import DataHandling
 
         self.data_handling = DataHandling(data_handling)

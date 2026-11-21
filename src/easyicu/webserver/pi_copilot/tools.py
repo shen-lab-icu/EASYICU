@@ -2803,6 +2803,192 @@ def _state_target_trial(
     return _result(context, **target_trial_setup.submitted_tool_result(study, job))
 
 
+def _confirm_plan_decision(
+    context: ToolExecutionContext, params: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Record one typed plan-review user-authorization choice via the card owner.
+
+    Reuses ``PiCopilotService.confirm_plan_decision`` (the exact owner behind
+    ``POST /plan-decision-selection``).  Never approves or starts execution,
+    never interprets free-text, and spends the one-use Configure grant only on
+    an accepted typed decision.
+    """
+
+    from . import plan_decisions, plan_review_progress
+
+    study = _bound_context(context.session.binding)
+    if not study or not study.get("id"):
+        return _result(
+            context,
+            status="blocked",
+            code="plan_decision_study_context_required",
+            summary="Bind the study before recording a plan-review decision.",
+            owner="easyicu.webserver.pi_copilot.plan_decisions",
+        )
+    bound_run_id = str(context.session.binding.run_id or "").strip()
+    if not bound_run_id:
+        return _result(
+            context,
+            status="blocked",
+            code="plan_decision_run_mismatch",
+            summary="No reviewed plan run is currently bound to this conversation.",
+            owner="easyicu.webserver.pi_copilot.plan_decisions",
+        )
+    if "configure" not in context.allowed_actions:
+        grant_block = _consume_action(context, "configure")
+        if grant_block is not None:
+            return grant_block
+    decision_code = str(params.get("decision_code") or "").strip()
+    option_id = str(params.get("option_id") or "").strip()
+    card_sha256 = str(params.get("card_sha256") or "").strip() or None
+    try:
+        if context.confirm_plan_decision is not None:
+            receipt = context.confirm_plan_decision(
+                decision_code=decision_code,
+                option_id=option_id,
+                card_sha256=card_sha256,
+            )
+        else:
+            # Direct unit-test execution without a service wrapper runs the same owner checks.
+            context_id = str(study["id"])
+            current_revision = int(study.get("revision") or 0)
+            rows = list_bound_run_history(
+                study_context_id=context_id,
+                project_root=research_pipeline_project_root(context_id),
+                limit=50,
+            )
+            row = next(
+                (item for item in rows if str(item.get("run_id") or "") == bound_run_id),
+                None,
+            )
+            if row is None:
+                raise PiCopilotError(
+                    "plan_decision_run_not_found",
+                    "The reviewed plan is no longer available for this project.",
+                    status_code=409,
+                )
+            review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
+            payloads = review.get("artifact_payloads")
+            payloads = payloads if isinstance(payloads, Mapping) else {}
+            scientific_review = payloads.get("scientific_plan_review.json")
+            findings = (
+                scientific_review.get("findings")
+                if isinstance(scientific_review, Mapping)
+                else None
+            )
+            authorized_codes = {
+                str(item.get("code") or "")
+                for item in findings or []
+                if isinstance(item, Mapping)
+                and item.get("requires_user_authorization") is True
+            }
+            if decision_code not in authorized_codes or plan_decisions.decision_is_resolved(
+                study, decision_code
+            ):
+                raise PiCopilotError(
+                    "plan_decision_not_required_by_review",
+                    "The selected decision is not an unresolved human choice in this review.",
+                    status_code=409,
+                    details={"decision_code": decision_code},
+                )
+            agent_plan = payloads.get("agent_plan.json")
+            if not isinstance(agent_plan, Mapping):
+                raise PiCopilotError(
+                    "plan_decision_plan_missing",
+                    "The reviewed plan payload is unavailable.",
+                    status_code=409,
+                )
+            plan_review_progress.validate_choice_source(study, row)
+            compiled = plan_decisions.compile_plan_decision(
+                decision_code=decision_code,
+                option_id=option_id,
+                study=study,
+                agent_plan=agent_plan,
+                card_sha256=card_sha256,
+                wrapper_dir=Path(row["project_dir"]),
+            )
+            updated_row = study_contexts.upsert_context(
+                {"id": context_id, **compiled.patch},
+                expected_revision=current_revision,
+                require_revision=True,
+                lifecycle_write=False,
+            )
+            plan_review_progress.record_choice(
+                before=study,
+                after=updated_row,
+                run=row,
+                decision_code=decision_code,
+                option_id=option_id,
+            )
+            remaining = [
+                code
+                for code in authorized_codes
+                if not plan_decisions.decision_is_resolved(updated_row, code)
+            ]
+            receipt = {
+                "ok": True,
+                "status": "confirmed",
+                "code": "plan_decision_confirmed",
+                "decision_code": decision_code,
+                "option_id": option_id,
+                "study_context_id": context_id,
+                "study_context_revision": int(updated_row.get("revision") or 0),
+                "display_label": {
+                    "en": compiled.display_label_en,
+                    "zh": compiled.display_label_zh,
+                },
+                "next_action": "continue_review" if remaining else compiled.next_action,
+                "remaining_decision_codes": sorted(remaining),
+            }
+    except (PiCopilotError, plan_decisions.PlanDecisionError) as exc:
+        return _result(
+            context,
+            status="blocked",
+            code=exc.code,
+            summary=str(exc),
+            owner="easyicu.webserver.pi_copilot.plan_decisions",
+            details=dict(exc.details or {}),
+        )
+    except study_contexts.StudyContextError as exc:
+        return _result(
+            context,
+            status="blocked",
+            code=str(exc.detail.get("error") or "plan_decision_update_blocked"),
+            summary="The StudyContext owner rejected the plan choice.",
+            owner="easyicu.webserver.pi_copilot.plan_decisions",
+            details=dict(exc.detail or {}),
+        )
+    grant_block = _consume_action(context, "configure")
+    if grant_block is not None:  # pragma: no cover - defensive guard
+        return grant_block
+    updated = study_contexts.get_context(str(study["id"])) or study
+    workflow_view = _workflow_snapshot(context, study_override=updated)
+    context.invalidate_authority("plan_decision_confirmed")
+    label = receipt.get("display_label") if isinstance(receipt.get("display_label"), Mapping) else {}
+    label_en = str(label.get("en") or option_id)
+    return _result(
+        context,
+        status="ok",
+        code="plan_decision_confirmed",
+        summary=(
+            f"Recorded typed plan-review choice {decision_code}={option_id} ({label_en}). "
+            "Host rebind follows; this does not approve or start plan execution."
+        ),
+        owner="easyicu.webserver.pi_copilot.plan_decisions",
+        details={
+            "decision_code": receipt.get("decision_code") or decision_code,
+            "option_id": receipt.get("option_id") or option_id,
+            "display_label": dict(label),
+            "next_action": receipt.get("next_action"),
+            "remaining_decision_codes": list(receipt.get("remaining_decision_codes") or ()),
+            "study": project_study_context(updated),
+            "workflow": workflow_view,
+            "rebind_required": True,
+            "host_rebind_after_turn": True,
+        },
+    )
+
+
 def _idea_projection(payload: Mapping[str, Any]) -> Dict[str, Any]:
     ideas = payload.get("idea_ledger")
     ideas = ideas if isinstance(ideas, list) else []
@@ -5107,6 +5293,7 @@ _DISPATCH = {
     "easyicu_inspect_interpretation": _inspect_interpretation,
     "easyicu_inspect_manuscript": _inspect_manuscript,
     "easyicu_update_study_context": _update_study_context,
+    "easyicu_confirm_plan_decision": _confirm_plan_decision,
     "easyicu_state_target_trial": _state_target_trial,
     "easyicu_mine_ideas": _mine_ideas,
     "easyicu_search_literature": _search_literature,
