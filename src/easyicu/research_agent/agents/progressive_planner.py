@@ -170,6 +170,7 @@ from ..research_context.outbound import (
 )
 from ..contracts.table_one_semantics import table_one_measurement_columns
 from ..schema import AnalysisPlan, ResearchContext
+from .progressive_variant_fill import fill_foundation_variants
 from .progressive_payload import (
     parse_progressive_model as _parse_model,
     parse_progressive_foundation_materialization as _parse_foundation_materialization,
@@ -4857,6 +4858,10 @@ class ProgressivePlannerAgent:
             revision_limit=automatic_retry_limit(_MAX_COMPILE_REVISIONS), progress_callback=progress_callback,
             resumed=resume_checkpoint is not None, on_repaired=lambda item: setattr(self._attempt, "foundation", item),
         )
+        if require_robustness_intent:
+            foundation_materialization = fill_foundation_variants(
+                foundation_materialization, context=context, outline=outline,
+            )
         foundation = foundation_materialization.foundation
         self._attempt.foundation = foundation_materialization
         if not resume_foundation_reused:

@@ -341,9 +341,22 @@ class ProgressiveRobustnessIntent(BaseModel):
     description: str = Field(min_length=8, max_length=600)
     missing_strategy: Literal["none", "complete_case"] = "none"
     complete_case_variables: list[str] = Field(default_factory=list)
+    #: Extra exclusions that make this a restricted-cohort variant of the
+    #: primary analysis (axis ``cohort``).  The host replays the sealed primary
+    #: model on the primary cohort minus these rows.  Omitted from the digest
+    #: when empty, so intents sealed before it existed keep their identity.
+    cohort_exclusion: list[ProgressiveCohortPredicate] = Field(
+        default_factory=list, max_length=3, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _missing_strategy_shape(self) -> "ProgressiveRobustnessIntent":
+        if self.cohort_exclusion and (
+            self.axis != "cohort" or self.missing_strategy != "none"
+        ):
+            raise ValueError(
+                "cohort_exclusion requires axis='cohort' and missing_strategy='none'"
+            )
         if self.missing_strategy == "complete_case":
             if self.axis != "missing" or not self.complete_case_variables:
                 raise ValueError(

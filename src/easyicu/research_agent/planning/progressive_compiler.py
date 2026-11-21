@@ -9,7 +9,7 @@ unlocked suffix instead of rewriting an already-valid prefix.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
@@ -1041,6 +1041,9 @@ def validate_progressive_foundation(
         )
     variables = {item.name: item for item in context.variables}
     for intent in foundation.robustness_intents:
+        if intent.cohort_exclusion:
+            _validate_cohort_variant_intent(intent, context=context)
+            continue
         if intent.missing_strategy != "complete_case":
             raise _fail(
                 "progressive_robustness_intent_not_replayable",
@@ -1067,6 +1070,79 @@ def validate_progressive_foundation(
                 + ", ".join(conditional_event_times),
                 path=(f"robustness_intents.{intent.spec_id}.complete_case_variables"),
             )
+
+
+def _validate_cohort_variant_intent(intent: Any, *, context: ResearchContext) -> None:
+    """A restricted-cohort variant must exclude rows by known cohort concepts."""
+
+    known = set(sealed_cohort_concept_ids(context))
+    unknown = sorted({item.concept_id for item in intent.cohort_exclusion} - known)
+    if unknown:
+        raise _fail(
+            "progressive_cohort_variant_concept_unknown",
+            f"restricted-cohort variant uses concepts outside the sealed cohort roster: {unknown!r}",
+            path=f"robustness_intents.{intent.spec_id}.cohort_exclusion",
+        )
+    try:
+        with cohort_concept_id_scope(tuple(known)):
+            for item in intent.cohort_exclusion:
+                compile_cohort_predicate(item)
+    except (ValueError, TypeError) as exc:
+        raise _fail(
+            "progressive_cohort_variant_predicate_invalid",
+            str(exc),
+            path=f"robustness_intents.{intent.spec_id}.cohort_exclusion",
+        ) from exc
+
+
+def rebase_cohort_variants(
+    plan: AnalysisPlan, skeleton: ProgressivePlanSkeleton, *, context: ResearchContext
+) -> AnalysisPlan:
+    """Express each restricted-cohort variant on the plan's FINAL cohort.
+
+    The variant is the primary cohort minus its own exclusions.  A stated
+    population spec decides the plan's cohort only after assembly, so the
+    override is rebased here rather than when the intent is first compiled.
+    """
+
+    with cohort_concept_id_scope(_context_cohort_concept_ids(context)):
+        extra = {
+            item.spec_id: tuple(
+                compile_cohort_predicate(p) for p in item.cohort_exclusion
+            )
+            for item in skeleton.robustness_intents
+            if item.cohort_exclusion
+        }
+    if not extra:
+        return plan
+    base = plan.cohort
+    specs = []
+    for spec in plan.robustness_specs:
+        if spec.spec_id in extra:
+            spec = replace(
+                spec,
+                cohort_override=CohortDefinition(
+                    name=f"{base.name}__{spec.spec_id}"[:128],
+                    inclusion=tuple(base.inclusion),
+                    exclusion=(*base.exclusion, *extra[spec.spec_id]),
+                    selection_mode="predicate_filtered",
+                ),
+            )
+        specs.append(spec)
+    return plan.model_copy(update={"robustness_specs": specs})
+
+
+def _variant_cohort_placeholder(
+    item: Any, *, context: ResearchContext
+) -> Optional[CohortDefinition]:
+    if not item.cohort_exclusion:
+        return None
+    with cohort_concept_id_scope(_context_cohort_concept_ids(context)):
+        return CohortDefinition(
+            name=item.spec_id,
+            exclusion=tuple(compile_cohort_predicate(p) for p in item.cohort_exclusion),
+            selection_mode="predicate_filtered",
+        )
 
 
 def _compile_robustness_intents(
@@ -1128,6 +1204,9 @@ def _compile_robustness_intents(
                 axis=item.axis,
                 description=item.description,
                 missing_override=missing_override,
+                # Placeholder; ``rebase_cohort_variants`` states it on the
+                # plan's final cohort once that is decided.
+                cohort_override=_variant_cohort_placeholder(item, context=context),
             )
         )
     return compiled
@@ -3886,6 +3965,7 @@ def compile_progressive_plan(
                 cohort_name=skeleton.cohort.name,
                 context=context,
             )
+        plan = rebase_cohort_variants(plan, skeleton, context=context)
     except ProgressivePlanCompileError:
         raise
     except (ValidationError, ValueError, ScientificActionGapError) as exc:

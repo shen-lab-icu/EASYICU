@@ -157,6 +157,7 @@ _SAFE_VALIDATION_FIELDS = frozenset(
         "cohort_objective",
         "comparison",
         "complete_case_variables",
+        "cohort_exclusion",
         "concept_ids",
         "criterion",
         "decision_reason",
