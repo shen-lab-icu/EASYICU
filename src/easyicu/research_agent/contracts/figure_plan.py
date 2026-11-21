@@ -890,6 +890,33 @@ EXPOSURE_OUTCOME_DISTRIBUTION_COUNTS_ONLY_FIGURE_PANELS = (
         source_products=(EXPOSURE_OUTCOME_DISTRIBUTION_INPUT,),
     ),
 )
+#: One descriptive main figure that carries the cohort ledger beside the
+#: exposure/outcome distribution, so a descriptive primary figure covers both
+#: required main roles (distribution and cohort accounting).
+DESCRIPTIVE_COHORT_DISTRIBUTION_COMPOSITE_INPUTS = (
+    COHORT_FLOW_INPUT,
+    EXPOSURE_OUTCOME_DISTRIBUTION_INPUT,
+)
+DESCRIPTIVE_COHORT_DISTRIBUTION_FIGURE_PANELS = (
+    DeterministicFigurePanelTemplate(
+        panel_id="cohort_accounting",
+        article_role="cohort_accounting",
+        chart_type="cohort_flow",
+        source_products=(COHORT_FLOW_INPUT,),
+    ),
+    DeterministicFigurePanelTemplate(
+        panel_id="exposure_prevalence",
+        article_role="distribution",
+        chart_type="prevalence_panel",
+        source_products=(EXPOSURE_OUTCOME_DISTRIBUTION_INPUT,),
+    ),
+    DeterministicFigurePanelTemplate(
+        panel_id="outcome_absolute_risk",
+        article_role="descriptive_result",
+        chart_type="point_absolute_risk",
+        source_products=(EXPOSURE_OUTCOME_DISTRIBUTION_INPUT,),
+    ),
+)
 GROUPED_DESCRIPTIVE_DISTRIBUTION_FIGURE_PANELS = (
     DeterministicFigurePanelTemplate(
         panel_id="grouped_distribution",

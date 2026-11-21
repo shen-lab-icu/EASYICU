@@ -13153,6 +13153,10 @@
     ],
     [
       "easyicu.research_agent.planning.figure_plan_shaping",
+      "easyicu.research_agent.planning.analysis_types"
+    ],
+    [
+      "easyicu.research_agent.planning.figure_plan_shaping",
       "easyicu.research_agent.planning.figure_strategy"
     ],
     [
@@ -18628,7 +18632,7 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4649,
+    "edge_count": 4650,
     "largest_scc_size": 0,
     "module_count": 928,
     "package_count": 43,

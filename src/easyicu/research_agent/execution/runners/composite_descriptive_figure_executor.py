@@ -22,6 +22,7 @@ from ...contracts.figure_plan import (
     ABSOLUTE_RISK_ASSOCIATION_COMPOSITE_INPUTS,
     BALANCE_ASSOCIATION_COMPOSITE_INPUTS,
     COHORT_BALANCE_ASSOCIATION_COMPOSITE_INPUTS,
+    DESCRIPTIVE_COHORT_DISTRIBUTION_COMPOSITE_INPUTS,
 )
 from ...figures.publication import (
     add_panel_label,
@@ -44,6 +45,11 @@ COMPOSITE_DESCRIPTIVE_FIGURE_INPUTS = (
     "table:exposure_outcome_distribution",
     "table:missingness_measurement_audit",
     "table:measurement_process_audit",
+)
+#: The two-table profile: the cohort ledger beside the exposure/outcome
+#: distribution, for a descriptive plan whose audit tables are named otherwise.
+COMPOSITE_DESCRIPTIVE_COHORT_DISTRIBUTION_FIGURE_INPUTS = (
+    DESCRIPTIVE_COHORT_DISTRIBUTION_COMPOSITE_INPUTS
 )
 COMPOSITE_DESCRIPTIVE_ROBUSTNESS_FIGURE_INPUTS = (
     "table:cohort_flow",
@@ -182,6 +188,7 @@ _REQUIRED_COLUMNS = {
 _COMPOSITE_DESCRIPTIVE_FIGURE_PROFILES = (
     COMPOSITE_DESCRIPTIVE_FIGURE_INPUTS,
     COMPOSITE_DESCRIPTIVE_ROBUSTNESS_FIGURE_INPUTS,
+    COMPOSITE_DESCRIPTIVE_COHORT_DISTRIBUTION_FIGURE_INPUTS,
     COMPOSITE_ASSOCIATION_PUBLICATION_FIGURE_INPUTS,
     COMPOSITE_ASSOCIATION_SUMMARY_PUBLICATION_FIGURE_INPUTS,
     COMPOSITE_ASSOCIATION_MEASUREMENT_PUBLICATION_FIGURE_INPUTS,
@@ -436,6 +443,220 @@ def _write_exact_source(bound: BoundTypedInput, *, out_dir: Path) -> str:
     return name
 
 
+def _validated_levels(
+    distribution: pd.DataFrame, display_labels: Mapping[str, str]
+) -> tuple[pd.DataFrame, list[str]]:
+    """Exposure-level rows with integer counts and reconciled percentages."""
+
+    levels = distribution.loc[
+        distribution["row_role"].astype(str).eq("exposure_level")
+    ].copy()
+    if levels.empty:
+        raise ValueError("exposure/outcome distribution has no exposure-level rows")
+    labels = _exposure_labels(levels, dict(display_labels or {}))
+    levels["n_rows"] = _integer_series(levels, "n_rows")
+    levels["exposure_denominator"] = _integer_series(levels, "exposure_denominator")
+    levels["outcome_events"] = _integer_series(levels, "outcome_events")
+    levels["outcome_denominator"] = _integer_series(levels, "outcome_denominator")
+    levels["exposure_pct"] = _finite_series(levels, "exposure_pct")
+    levels["outcome_rate_pct"] = _finite_series(levels, "outcome_rate_pct")
+    _assert_percentage(
+        reported=levels["exposure_pct"],
+        numerator=levels["n_rows"],
+        denominator=levels["exposure_denominator"],
+        label="exposure percentage",
+    )
+    _assert_percentage(
+        reported=levels["outcome_rate_pct"],
+        numerator=levels["outcome_events"],
+        denominator=levels["outcome_denominator"],
+        label="outcome percentage",
+    )
+    return levels, labels
+
+
+def _cohort_flow_labels(flow: pd.DataFrame) -> list[str]:
+    labels = []
+    for index, row in flow.iterrows():
+        concept = row.get("concept_id")
+        predicate = row.get("predicate_kind")
+        if concept is not None and not pd.isna(concept):
+            labels.append(_reader_label(concept))
+        elif predicate is not None and not pd.isna(predicate):
+            labels.append(_reader_label(predicate))
+        else:
+            labels.append(f"Cohort step {index + 1}")
+    return labels
+
+
+def _render_cohort_distribution_figure(
+    *,
+    bound: Mapping[str, BoundTypedInput],
+    out_dir: Path,
+    step_id: str,
+    figure_product: str,
+    input_keys: tuple[str, ...],
+    display_labels: Mapping[str, str],
+) -> dict[str, Any]:
+    """One descriptive main figure: cohort ledger plus exposure and outcome.
+
+    Panel A is the bound cohort ledger; panel B the share of the cohort in each
+    exposure level; panel C the observed, unadjusted outcome proportion in that
+    level with its bound numerator and denominator.  Every shown value is a
+    bound estimate or the arithmetic ratio of a shown numerator and denominator.
+    """
+
+    import matplotlib.pyplot as plt
+
+    flow = bound["table:cohort_flow"].frame.copy()
+    levels, labels = _validated_levels(
+        bound["table:exposure_outcome_distribution"].frame.copy(), display_labels
+    )
+    remaining = _integer_series(flow, "n_remaining")
+    if (remaining < 0).any():
+        raise ValueError("cohort-flow counts must be non-negative")
+
+    source_files = [
+        _write_exact_source(bound[key], out_dir=out_dir) for key in input_keys
+    ]
+    evidence = {key: str(item.evidence_id or "") for key, item in bound.items()}
+
+    palette = apply_publication_style(font_size=7.0)
+    fig = plt.figure(figsize=(7.2, 4.6), constrained_layout=True)
+    grid = fig.add_gridspec(2, 2, width_ratios=[1.15, 1.0])
+
+    ax = fig.add_subplot(grid[:, 0])
+    render_cohort_flow_axis(ax, flow, _cohort_flow_labels(flow), compact=True)
+    ax.set_title("Cohort accounting", loc="left", pad=12)
+    add_panel_label(ax, "A", x=-0.12, y=1.04)
+
+    positions = np.arange(len(levels))
+    ax = fig.add_subplot(grid[0, 1])
+    ax.bar(positions, levels["exposure_pct"], 0.6, color=palette["blue"])
+    for x, pct, count in zip(positions, levels["exposure_pct"], levels["n_rows"]):
+        ax.text(x, pct, f"n={int(count)}", ha="center", va="bottom", fontsize=5.8)
+    ax.set_xticks(positions, labels)
+    ax.set_ylim(0, 112)
+    ax.set_ylabel("Cohort share (%)")
+    ax.set_title("Exposure distribution", loc="left", pad=12)
+    add_panel_label(ax, "B", x=-0.2, y=1.04)
+
+    ax = fig.add_subplot(grid[1, 1])
+    ax.bar(positions, levels["outcome_rate_pct"], 0.6, color=palette["orange"])
+    ceiling = max(float(levels["outcome_rate_pct"].max()) * 1.35, 5.0)
+    for x, pct, events, total in zip(
+        positions,
+        levels["outcome_rate_pct"],
+        levels["outcome_events"],
+        levels["outcome_denominator"],
+    ):
+        ax.text(
+            x, pct, f"{int(events)}/{int(total)}", ha="center", va="bottom", fontsize=5.8
+        )
+    ax.set_xticks(positions, labels)
+    ax.set_ylim(0, min(ceiling, 112.0))
+    ax.set_ylabel("Observed outcome (%)")
+    ax.set_title("Observed outcome by exposure", loc="left", pad=12)
+    add_panel_label(ax, "C", x=-0.2, y=1.04)
+
+    flow_key, distribution_key = input_keys
+    panel_specs = [
+        ("cohort_accounting", "Cohort accounting", "cohort_accounting",
+         "cohort_accounting", "cohort_flow", flow_key),
+        ("exposure_prevalence", "Exposure distribution", "descriptive_result",
+         "distribution", "prevalence_panel", distribution_key),
+        ("outcome_absolute_risk", "Observed outcome by exposure",
+         "descriptive_result", "descriptive_result", "point_absolute_risk",
+         distribution_key),
+    ]
+    contract = make_figure_contract(
+        figure_id=f"figure:{figure_product}",
+        core_claim=(
+            "The bound cohort ledger and the exposure/outcome distribution "
+            "state who was analysed, how the cohort divides by exposure, and "
+            "the observed outcome in each exposure level."
+        ),
+        archetype="quantitative_grid",
+        width_mm=183.0,
+        height_mm=float(fig.get_figheight()) * 25.4,
+        panels=[
+            {
+                "panel_id": panel_id,
+                "title": title,
+                "role": role,
+                "article_role": article_role,
+                "chart_type": chart_type,
+                "claim": f"This panel renders every row of {source}.",
+                "evidence_ids": [evidence[source]],
+                "metadata": {
+                    "source_products": [source],
+                    "source_data": [f"{source.partition(':')[2]}_source_data.csv"],
+                },
+            }
+            for panel_id, title, role, article_role, chart_type, source in panel_specs
+        ],
+        source_data=source_files,
+        statistics_note=(
+            "All source rows and original value columns are preserved. "
+            "Displayed percentages are bound estimates or arithmetic ratios of "
+            "the shown bound numerator and denominator; no model is fit."
+        ),
+        reader_caption=(
+            "(A) Cohort accounting: records remaining after each recorded "
+            "eligibility step of the bound cohort ledger. (B) Exposure "
+            "distribution: the share of the cohort in each exposure level, "
+            "with the number of records. (C) Observed outcome by exposure: "
+            "events over records in each exposure level, unadjusted. Values "
+            "are read from the registered tables; the figure fits no model "
+            "and applies no further selection."
+        ),
+    )
+    outputs = save_publication_figure(
+        fig,
+        out_dir / figure_product,
+        contract=contract,
+        formats=("png", "svg", "pdf", "tiff"),
+        dpi=300,
+    )
+    plt.close(fig)
+
+    for item in bound.values():
+        if sha256_file(item.path) != item.sha256:
+            raise ValueError(f"typed input changed while rendering: {item.input_key}")
+    figure_files = [path.name for key, path in outputs.items() if key != "contract"]
+    summary = {
+        "step_id": step_id,
+        "status": "ok",
+        "analysis_status": "ok",
+        "method": "deterministic_composite_descriptive_figure",
+        "analysis_family": "descriptive",
+        "deterministic_standard_analysis": "composite_descriptive_figure",
+        "rendering_only": True,
+        "source_inputs": list(input_keys),
+        "input_bindings": [
+            {
+                "input_key": key,
+                "evidence_id": item.evidence_id,
+                "sha256": item.sha256,
+                "loaded": True,
+                "row_count": item.row_count,
+            }
+            for key, item in bound.items()
+        ],
+        "source_data_files": source_files,
+        "figure_files": figure_files,
+        "figure_path": f"{figure_product}.png",
+        "figure_contract": f"{figure_product}.figure_contract.json",
+        "contract_files": [f"{figure_product}.figure_contract.json"],
+        "output_files": {f"figure:{figure_product}": f"{figure_product}.png"},
+    }
+    (out_dir / "step_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return summary
+
+
 def run_composite_descriptive_figure(
     *,
     out_dir: Path,
@@ -509,6 +730,16 @@ def run_composite_descriptive_figure(
             panel_placements=panel_placements,
         )
 
+    if tuple(input_keys) == COMPOSITE_DESCRIPTIVE_COHORT_DISTRIBUTION_FIGURE_INPUTS:
+        return _render_cohort_distribution_figure(
+            bound=bound,
+            out_dir=out_dir,
+            step_id=step_id,
+            figure_product=figure_product,
+            input_keys=tuple(input_keys),
+            display_labels=display_labels,
+        )
+
     flow = bound["table:cohort_flow"].frame.copy()
     distribution = bound["table:exposure_outcome_distribution"].frame.copy()
     missingness = bound["table:missingness_measurement_audit"].frame.copy()
@@ -523,30 +754,7 @@ def run_composite_descriptive_figure(
         else None
     )
 
-    levels = distribution.loc[
-        distribution["row_role"].astype(str).eq("exposure_level")
-    ].copy()
-    if levels.empty:
-        raise ValueError("exposure/outcome distribution has no exposure-level rows")
-    labels = _exposure_labels(levels, dict(display_labels or {}))
-    levels["n_rows"] = _integer_series(levels, "n_rows")
-    levels["exposure_denominator"] = _integer_series(levels, "exposure_denominator")
-    levels["outcome_events"] = _integer_series(levels, "outcome_events")
-    levels["outcome_denominator"] = _integer_series(levels, "outcome_denominator")
-    levels["exposure_pct"] = _finite_series(levels, "exposure_pct")
-    levels["outcome_rate_pct"] = _finite_series(levels, "outcome_rate_pct")
-    _assert_percentage(
-        reported=levels["exposure_pct"],
-        numerator=levels["n_rows"],
-        denominator=levels["exposure_denominator"],
-        label="exposure percentage",
-    )
-    _assert_percentage(
-        reported=levels["outcome_rate_pct"],
-        numerator=levels["outcome_events"],
-        denominator=levels["outcome_denominator"],
-        label="outcome percentage",
-    )
+    levels, labels = _validated_levels(distribution, dict(display_labels or {}))
     missingness["n_total"] = _integer_series(missingness, "n_total")
     missingness["missing_n"] = _integer_series(missingness, "missing_n")
     missingness["missing_pct"] = _finite_series(missingness, "missing_pct")
@@ -594,16 +802,7 @@ def run_composite_descriptive_figure(
     remaining = _integer_series(flow, "n_remaining")
     if (remaining < 0).any():
         raise ValueError("cohort-flow counts must be non-negative")
-    flow_labels = []
-    for index, row in flow.iterrows():
-        concept = row.get("concept_id")
-        predicate = row.get("predicate_kind")
-        if concept is not None and not pd.isna(concept):
-            flow_labels.append(_reader_label(concept))
-        elif predicate is not None and not pd.isna(predicate):
-            flow_labels.append(_reader_label(predicate))
-        else:
-            flow_labels.append(f"Cohort step {index + 1}")
+    flow_labels = _cohort_flow_labels(flow)
     render_cohort_flow_axis(ax, flow, flow_labels, compact=True)
     ax.set_title("Cohort accounting", loc="left", pad=12)
     add_panel_label(ax, "A", x=-0.12, y=1.04)
@@ -811,6 +1010,7 @@ __all__ = [
     "COMPOSITE_ASSOCIATION_PUBLICATION_FIGURE_INPUTS",
     "COMPOSITE_ASSOCIATION_ROBUSTNESS_PUBLICATION_FIGURE_INPUTS",
     "COMPOSITE_ASSOCIATION_SUMMARY_PUBLICATION_FIGURE_INPUTS",
+    "COMPOSITE_DESCRIPTIVE_COHORT_DISTRIBUTION_FIGURE_INPUTS",
     "COMPOSITE_DESCRIPTIVE_FIGURE_INPUTS",
     "COMPOSITE_DESCRIPTIVE_ROBUSTNESS_FIGURE_INPUTS",
     "composite_descriptive_figure_consumed_input_keys",

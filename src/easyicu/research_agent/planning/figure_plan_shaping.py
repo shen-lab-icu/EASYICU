@@ -28,6 +28,8 @@ from ..contracts.figure_plan import (
     CROSS_SECTIONAL_PHENOTYPING_FIGURE_PANELS,
     DATA_QUALITY_AUDIT_ROLES,
     DATA_QUALITY_FIGURE_PANELS,
+    DESCRIPTIVE_COHORT_DISTRIBUTION_COMPOSITE_INPUTS,
+    DESCRIPTIVE_COHORT_DISTRIBUTION_FIGURE_PANELS,
     DeterministicFigurePanelTemplate,
     EXPOSURE_OUTCOME_DISTRIBUTION_COUNTS_ONLY_FIGURE_PANELS,
     CANONICAL_MEASUREMENT_PROCESS_PRODUCT_IDS,
@@ -65,6 +67,7 @@ from ..schema import (
     ResearchContext,
     ValidationFinding,
 )
+from .analysis_types import canonical_analysis_family
 from .figure_strategy import (
     DATA_QUALITY_FIGURE_PRODUCT,
     DATA_QUALITY_FIGURE_REQUIRED_INPUTS,
@@ -830,6 +833,87 @@ def select_deterministic_result_renderers(
     return plan, findings
 
 
+def _descriptive_cohort_distribution_inputs(
+    plan: AnalysisPlan, distribution_owner: str
+) -> tuple[str, str] | None:
+    """The two tables of the descriptive main figure, when both are closed.
+
+    A descriptive article's main figure must show the exposure/outcome
+    distribution and the cohort ledger together.  That holds only when the
+    plan's cohort ledger has exactly one producer that no dedicated renderer
+    already draws, and the distribution table carries the standard columns.
+    Anything else keeps the single-source figure.
+    """
+
+    if canonical_analysis_family(plan.analysis_type) != "descriptive_epidemiology":
+        return None
+    flow = COHORT_FLOW_INPUT
+    flow_owners = [
+        str(step.step_id)
+        for step in plan.steps
+        if flow in {str(output) for output in step.expected_outputs}
+    ]
+    if len(flow_owners) != 1 or dedicated_renderer_consumes_typed_source(
+        plan.steps, source=flow
+    ):
+        return None
+    producer = next(
+        step for step in plan.steps if str(step.step_id) == distribution_owner
+    )
+    spec = producer.exposure_outcome_distribution_spec
+    if (
+        spec is not None
+        and spec.schema_version == "easyicu.exposure_outcome_distribution/3"
+    ):
+        return None
+    return DESCRIPTIVE_COHORT_DISTRIBUTION_COMPOSITE_INPUTS
+
+
+def _bind_descriptive_cohort_distribution_figure(
+    plan: AnalysisPlan,
+    steps: list[AnalysisStep],
+    step_id: str,
+    figure_output: str,
+    sources: tuple[str, str],
+    distribution_owner: str,
+) -> tuple[AnalysisPlan, list[ValidationFinding]]:
+    figure_step = AnalysisStep(
+        step_id=step_id,
+        planned_analysis_role="auxiliary",
+        intent=(
+            "Render the exact cohort ledger beside the exposure/outcome "
+            "distribution as the descriptive main figure, using their "
+            "registered deterministic contracts. Do not refit a model, change "
+            "denominators, or scan run files."
+        ),
+        method="visualization",
+        inputs=list(sources),
+        expected_outputs=[figure_output],
+        icu_rule_refs=["visualization_rule"],
+        input_consumption_contracts=[
+            ArtifactConsumptionContract(input_key=source, mode="all_rows")
+            for source in sources
+        ],
+    )
+    return plan.model_copy(update={"steps": [*steps, figure_step]}), [
+        ValidationFinding(
+            validator="descriptive_context_figure_contract",
+            severity="warning",
+            message=(
+                "Bound a rendering-only descriptive main figure to the cohort "
+                "ledger and the exposure/outcome distribution."
+            ),
+            detail={
+                "reason": "descriptive_cohort_distribution_figure_bound",
+                "step_id": step_id,
+                "source_step_id": distribution_owner,
+                "source_products": list(sources),
+                "figure_output": figure_output,
+            },
+        )
+    ]
+
+
 def ensure_descriptive_context_figure_step(
     *,
     plan: AnalysisPlan,
@@ -853,11 +937,18 @@ def ensure_descriptive_context_figure_step(
     if len(owners) != 1 or dedicated_renderer_consumes_typed_source(
         plan.steps,
         source=source,
+        # The descriptive main figure draws the cohort ledger beside it.
+        compatible_companions=frozenset({COHORT_FLOW_INPUT}),
     ):
         return plan, []
     steps = list(plan.steps)
     step_id = _next_step_id(steps, "descriptive_context_figure")
     figure_output = _next_figure_output(steps, "figure:descriptive_context")
+    composite = _descriptive_cohort_distribution_inputs(plan, owners[0])
+    if composite is not None:
+        return _bind_descriptive_cohort_distribution_figure(
+            plan, steps, step_id, figure_output, composite, owners[0]
+        )
     figure_step = AnalysisStep(
         step_id=step_id,
         planned_analysis_role="auxiliary",
@@ -932,6 +1023,9 @@ def ensure_cohort_accounting_figure_step(
     if dedicated_renderer_consumes_typed_source(
         steps,
         source=source,
+        compatible_companions=frozenset({EXPOSURE_OUTCOME_DISTRIBUTION_INPUT})
+        if source == COHORT_FLOW_INPUT
+        else frozenset(),
     ):
         return plan, []
     # A runtime adapter may expose the primary population only after the
@@ -1251,6 +1345,9 @@ def bind_deterministic_figure_panels(
         frozenset({COHORT_FLOW_INPUT}): COHORT_FLOW_FIGURE_PANELS,
         frozenset({EXPOSURE_OUTCOME_DISTRIBUTION_INPUT}): (
             EXPOSURE_OUTCOME_DISTRIBUTION_FIGURE_PANELS
+        ),
+        frozenset(DESCRIPTIVE_COHORT_DISTRIBUTION_COMPOSITE_INPUTS): (
+            DESCRIPTIVE_COHORT_DISTRIBUTION_FIGURE_PANELS
         ),
         frozenset({GROUPED_DESCRIPTIVE_DISTRIBUTION_INPUT}): (
             GROUPED_DESCRIPTIVE_DISTRIBUTION_FIGURE_PANELS
