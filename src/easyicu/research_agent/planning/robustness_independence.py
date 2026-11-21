@@ -15,7 +15,92 @@ from typing import Any, Mapping, Optional, Sequence
 from ..schema import AnalysisPlan, ResearchContext
 from .progressive_contract import ProgressiveRobustnessIntent
 from .robustness_contract import RobustnessSpec, complete_case_variables
-from .robustness_variant_menu import intent_is_independent, model_variables_with_missing_values
+from .robustness_variant_menu import (
+    VariantMenuEntry,
+    intent_is_independent,
+    model_variables_with_missing_values,
+)
+
+
+def filter_model_variable_names(
+    context: ResearchContext, names: Sequence[str]
+) -> list[str]:
+    """Keep statistical model variables, excluding ids, time axes, and conditional event times."""
+
+    deduped = list(
+        dict.fromkeys(str(name).strip() for name in names if str(name or "").strip())
+    )
+    id_columns = set(context.cohort.id_columns or ())
+    filtered: list[str] = []
+    for name in deduped:
+        if name in id_columns:
+            continue
+        descriptor = context.variable(name)
+        if descriptor is not None:
+            if descriptor.role.value in {"id", "index", "time"}:
+                continue
+            if (
+                descriptor.observation_semantics is not None
+                and descriptor.observation_semantics.kind == "conditional_event_time"
+            ):
+                continue
+        filtered.append(name)
+    return filtered
+
+
+def evaluate_variant_menu_independence(
+    menu: Sequence[VariantMenuEntry],
+    context: ResearchContext,
+    *,
+    model_variables: Sequence[str],
+    base_cohort: Any = None,
+) -> tuple[tuple[VariantMenuEntry, ...], tuple[VariantMenuEntry, ...]]:
+    """Split host menu entries into genuinely independent vs unavailable ones.
+
+    An entry that is metadata-available on its own (e.g., ``los_icu`` is
+    present with ``n_stays >= 100``) but already subsumed by ``base_cohort``
+    cannot differ from the primary analysis and becomes unavailable with
+    bilingual reasons so plan-stage fill and review share one verdict.
+    """
+
+    independent: list[VariantMenuEntry] = []
+    unavailable: list[VariantMenuEntry] = []
+    for entry in menu:
+        if not entry.available or entry.intent is None:
+            unavailable.append(entry)
+            continue
+        if variant_intent_is_independent(
+            entry.intent,
+            context,
+            model_variables=model_variables,
+            base_cohort=base_cohort,
+        ):
+            independent.append(entry)
+            continue
+        if entry.kind == "early_stay_exclusion":
+            reason_en = (
+                "the primary cohort already excludes stays shorter than 24 hours, "
+                "so this restriction would repeat the primary analysis"
+            )
+            reason_zh = "主队列已排除住院不足 24 小时的病例，该限制会与主分析完全相同"
+        else:
+            reason_en = (
+                "this variant is already enforced by the primary analysis and "
+                "would repeat the primary estimate"
+            )
+            reason_zh = "主分析已满足该变体条件，重新拟合会与主分析完全相同"
+        unavailable.append(
+            VariantMenuEntry(
+                kind=entry.kind,
+                spec_id=entry.spec_id,
+                label_en=entry.label_en,
+                label_zh=entry.label_zh,
+                intent=None,
+                unavailable_en=reason_en,
+                unavailable_zh=reason_zh,
+            )
+        )
+    return tuple(independent), tuple(unavailable)
 
 
 def _is_real_number(value: Any) -> bool:
@@ -201,14 +286,17 @@ def robustness_spec_is_independent(
             if not cc_vars:
                 return False
             if context is not None:
-                if model_variables_with_missing_values(context, cc_vars):
+                effective_vars = filter_model_variable_names(context, cc_vars)
+                if not effective_vars:
+                    return False
+                if model_variables_with_missing_values(context, effective_vars):
                     return True
                 if panel_row is not None:
                     all_explicitly_zero = all(
                         (desc := context.variable(name)) is not None
                         and desc.missingness is not None
                         and int(desc.missingness.n_missing) == 0
-                        for name in cc_vars
+                        for name in effective_vars
                     )
                     return not all_explicitly_zero
                 return False
@@ -251,6 +339,8 @@ def robustness_spec_is_independent(
 
 
 __all__ = [
+    "evaluate_variant_menu_independence",
+    "filter_model_variable_names",
     "panel_row_duplicates_primary",
     "robustness_spec_is_independent",
     "variant_intent_is_independent",

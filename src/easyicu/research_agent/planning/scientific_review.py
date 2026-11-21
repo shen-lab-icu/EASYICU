@@ -174,11 +174,6 @@ from .sensitivity_authority import (
     NON_READMISSION_INDICATOR,
 )
 from .capability_registry import assess_scientific_capability
-from .progressive_contract import (
-    ProgressiveCohortPredicate,
-    ProgressivePredicateValue,
-    ProgressiveRobustnessIntent,
-)
 from .robustness_contract import complete_case_variables
 from ..contracts.model_retention import (
     RETENTION_BLOCKER_BELOW,
@@ -2417,9 +2412,6 @@ def _complete_case_repeats_primary_findings(plan: AnalysisPlan) -> list[PlanScie
     ]
 
 
-_INTENT_SPEC_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
-
-
 def _primary_model_variables_for_variant_menu(
     context: ResearchContext, plan: AnalysisPlan
 ) -> list[str]:
@@ -2437,8 +2429,17 @@ def _primary_model_variables_for_variant_menu(
                 text = str(value or "").strip()
                 if text and text not in names:
                     names.append(text)
+    known = {item.name for item in context.variables}
+    if not names and plan.adjustment_proposal is not None:
+        for value in (
+            context.primary_exposure,
+            context.target_outcome,
+            *(plan.adjustment_proposal.covariates or ()),
+        ):
+            text = str(value or "").strip()
+            if text and text in known and text not in names:
+                names.append(text)
     if not names:
-        known = {item.name for item in context.variables}
         for step in plan.steps:
             if step.planned_analysis_role != "primary":
                 continue
@@ -2446,103 +2447,130 @@ def _primary_model_variables_for_variant_menu(
                 text = str(value or "").strip()
                 if text and text in known and text not in names:
                     names.append(text)
-    return names
+    from .robustness_independence import filter_model_variable_names
+
+    return filter_model_variable_names(context, names)
 
 
-def _predicate_value_to_progressive(value: Any, op: str) -> ProgressivePredicateValue:
-    if op in {"missing", "not_missing"} or value is None:
-        return ProgressivePredicateValue(mode="none")
-    if isinstance(value, bool):
-        return ProgressivePredicateValue(mode="boolean", boolean_value=value)
-    if isinstance(value, (int, float)):
-        return ProgressivePredicateValue(mode="number", number_value=float(value))
-    if isinstance(value, str):
-        return ProgressivePredicateValue(mode="string", string_value=value)
-    if isinstance(value, (list, tuple)) and value:
-        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
-            return ProgressivePredicateValue(
-                mode="number_list", number_list=[float(v) for v in value]
-            )
-        if all(isinstance(v, str) for v in value):
-            return ProgressivePredicateValue(
-                mode="string_list", string_list=list(value)
-            )
-    raise ValueError(f"unsupported predicate value for op={op!r}")
-
-
-def _concept_predicate_to_progressive(predicate: Any) -> ProgressiveCohortPredicate:
-    window = predicate.time_window
-    return ProgressiveCohortPredicate(
-        concept_id=str(predicate.concept_id),
-        anchor=str(window.anchor),
-        start_offset_hours=float(window.start_offset_hours),
-        end_offset_hours=float(window.end_offset_hours),
-        aggregation=predicate.aggregation,
-        op=predicate.op,
-        value=_predicate_value_to_progressive(predicate.value, predicate.op),
-    )
-
-
-def _robustness_spec_to_intent(
-    spec: Any,
+def _plan_has_executable_non_spec_independent_sensitivity(
+    context: ResearchContext,
+    plan: AnalysisPlan,
     *,
-    base_cohort: Optional[CohortDefinition],
-) -> Optional[ProgressiveRobustnessIntent]:
-    if isinstance(spec, ProgressiveRobustnessIntent):
-        return spec
-    raw_id = str(getattr(spec, "spec_id", "") or "").strip()
-    spec_id = raw_id if _INTENT_SPEC_ID_RE.match(raw_id) else "plan_variant"
-    raw_desc = str(getattr(spec, "description", "") or "").strip()
-    description = (
-        raw_desc if 8 <= len(raw_desc) <= 600 else "Locked robustness specification."
-    )
-    override = getattr(spec, "cohort_override", None)
-    if isinstance(override, CohortDefinition):
-        base_excl = (
-            tuple(base_cohort.exclusion)
-            if isinstance(base_cohort, CohortDefinition)
-            else ()
-        )
-        base_incl = (
-            tuple(base_cohort.inclusion)
-            if isinstance(base_cohort, CohortDefinition)
-            else ()
-        )
-        extra_predicates = [
-            predicate for predicate in override.exclusion if predicate not in base_excl
-        ] or [
-            predicate for predicate in override.inclusion if predicate not in base_incl
-        ]
-        if extra_predicates:
-            try:
-                converted = [
-                    _concept_predicate_to_progressive(predicate)
-                    for predicate in extra_predicates[:3]
-                ]
-                return ProgressiveRobustnessIntent(
-                    spec_id=spec_id,
-                    axis="cohort",
-                    description=description,
-                    missing_strategy="none",
-                    cohort_exclusion=converted,
-                )
-            except (ValueError, TypeError, AttributeError):
-                return None
-    cc_vars = (
-        complete_case_variables(spec) if hasattr(spec, "missing_override") else None
-    )
-    if cc_vars:
-        try:
-            return ProgressiveRobustnessIntent(
-                spec_id=spec_id,
-                axis="missing",
-                description=description,
-                missing_strategy="complete_case",
-                complete_case_variables=cc_vars,
+    model_variables: Sequence[str],
+    sensitivity: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """Whether ``plan`` already executes an independent sensitivity outside ``robustness_specs``.
+
+    Only typed, executable sensitivity owners count: sealed suites, host-owned
+    robustness actions, validated covariate/exposure functional-form refits,
+    signed landmark-spline linear sensitivities, executed non-primary-design
+    prespecified sensitivity specs (excluding complete-case, which stays under
+    :func:`robustness_spec_is_independent`), and non-complete-case missing-data
+    preparation when missingness exists.
+    """
+
+    if any(_method_head(step) == "signed_target_trial_suite" for step in plan.steps):
+        return True
+    if sensitivity is not None:
+        if sensitivity.get("sealed_suite_axes") or sensitivity.get("host_action_axes"):
+            return True
+    else:
+        if any(
+            sealed_suite_prespecified_axes(
+                method=str(step.method or ""),
+                rule_refs=step.icu_rule_refs,
+                expected_outputs=step.expected_outputs,
             )
-        except (ValueError, TypeError):
-            return None
-    return None
+            for step in plan.steps
+        ):
+            return True
+        if host_action_prespecified_axes(plan.steps):
+            return True
+
+    from .primary_result_contract import preparation_step_issue
+    from .robustness_variant_menu import model_variables_with_missing_values
+
+    has_replay_step = any(
+        step.planned_analysis_role == "sensitivity"
+        and step.robustness_replay_spec is not None
+        and _has_scientific_output(step)
+        for step in plan.steps
+    )
+    has_missing = bool(model_variables_with_missing_values(context, model_variables))
+    for step in scientific_steps(plan):
+        preparation = preparation_for_step(step)
+        if (
+            preparation is not None
+            and preparation.missing_data is not None
+            and str(getattr(preparation.missing_data, "strategy", "") or "")
+            .strip()
+            .casefold()
+            != "complete_case"
+            and preparation_step_issue(step, context) is None
+            and has_missing
+        ):
+            return True
+        if not executable_scientific_step(step):
+            continue
+        method = _method_head(step)
+        if (
+            step.planned_analysis_role == "sensitivity"
+            and method in FUNCTIONAL_FORM_EXECUTABLE_METHODS
+            and (
+                step.scientific_capability == ASSOCIATION_BINARY_SENSITIVITY_CAPABILITY_ID
+                or _signed_temporal_result_projection(step, plan)
+            )
+            and step.sensitivity_spec_ids
+            and step.functional_form_spec is not None
+            and bool(step.expected_outputs)
+            and str(step.expected_outputs[0]).startswith("table:")
+            and tuple(step.expected_outputs)
+            == functional_form_products(
+                step.expected_outputs[0],
+                include_effects=len(step.expected_outputs) != 1,
+            )
+            and (len(step.expected_outputs) == 1 or step.scientific_capability is None)
+        ):
+            return True
+        if (
+            step.planned_analysis_role == "primary"
+            and method == "signed_landmark_restricted_cubic_spline"
+            and _bound_to_runtime_contract(step)
+            and has_replay_step
+            and any(
+                str(product).startswith("table:")
+                and "linear" in str(product).casefold()
+                and "sensitivity" in str(product).casefold()
+                for product in step.expected_outputs
+            )
+        ):
+            return True
+
+    if sensitivity is not None:
+        executed_spec_ids = set(sensitivity.get("executed_spec_ids") or ())
+        if executed_spec_ids:
+            typed_specs = {spec.spec_id: spec for spec in _sensitivity_specs(context)}
+            for spec_id in executed_spec_ids:
+                spec = typed_specs.get(spec_id)
+                if spec is None:
+                    continue
+                if spec.strategy in _PRIMARY_DESIGN_STRATEGIES:
+                    continue
+                if spec.strategy == "complete_case":
+                    continue
+                if spec.axis == "timing" and not timing_design_closed(plan):
+                    continue
+                if spec.axis == "repeated_stays" and not repeated_unit_design_closed(
+                    context, plan
+                ):
+                    continue
+                if (
+                    spec.strategy in {"multiple_imputation", "inverse_probability_weighting"}
+                    and not has_missing
+                ):
+                    continue
+                return True
+    return False
 
 
 def _no_independent_robustness_variant_findings(
@@ -2550,6 +2578,7 @@ def _no_independent_robustness_variant_findings(
     plan: AnalysisPlan,
     *,
     required_roles: Sequence[str],
+    sensitivity: Optional[Mapping[str, Any]] = None,
 ) -> list[PlanScientificFinding]:
     """Stop at the plan card when no independent robustness variant is available."""
 
@@ -2557,21 +2586,39 @@ def _no_independent_robustness_variant_findings(
         return []
     if "robustness" not in required_roles:
         return []
-    if any(_method_head(step) == "signed_target_trial_suite" for step in plan.steps):
-        return []
-    from .robustness_variant_menu import build_variant_menu, intent_is_independent
+    from .robustness_independence import (
+        evaluate_variant_menu_independence,
+        robustness_spec_is_independent,
+    )
+    from .robustness_variant_menu import build_variant_menu
 
     model_variables = _primary_model_variables_for_variant_menu(context, plan)
-    for spec in plan.robustness_specs:
-        intent = _robustness_spec_to_intent(spec, base_cohort=plan.cohort)
-        if intent is not None and intent_is_independent(
-            intent, context, model_variables=model_variables
-        ):
-            return []
-    menu = build_variant_menu(context, model_variables=model_variables)
-    if any(entry.available for entry in menu):
+    if _plan_has_executable_non_spec_independent_sensitivity(
+        context,
+        plan,
+        model_variables=model_variables,
+        sensitivity=sensitivity,
+    ):
         return []
-    unavailable = [entry for entry in menu if not entry.available]
+    if any(
+        robustness_spec_is_independent(
+            spec,
+            context=context,
+            plan=plan,
+            model_variables=model_variables,
+        )
+        for spec in plan.robustness_specs
+    ):
+        return []
+    menu = build_variant_menu(context, model_variables=model_variables)
+    available, unavailable = evaluate_variant_menu_independence(
+        menu,
+        context,
+        model_variables=model_variables,
+        base_cohort=plan.cohort,
+    )
+    if available:
+        return []
     reasons_en = "; ".join(
         f"{entry.label_en}: {entry.unavailable_en}" for entry in unavailable
     )
@@ -5392,7 +5439,10 @@ def build_plan_scientific_review(
     findings.extend(_complete_case_repeats_primary_findings(plan))
     findings.extend(
         _no_independent_robustness_variant_findings(
-            context, plan, required_roles=content_roles["required_roles"]
+            context,
+            plan,
+            required_roles=content_roles["required_roles"],
+            sensitivity=sensitivity,
         )
     )
     from .primary_result_contract import preparation_step_issue
