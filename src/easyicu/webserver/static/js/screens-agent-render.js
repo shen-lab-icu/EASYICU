@@ -53,7 +53,7 @@
     const hints = {
       gate_reportable: t('All evidence checks passed — findings may be reported.', '所有证据检查已通过 —— 结论可报告。'),
       reportable: t('All evidence checks passed — findings may be reported.', '所有证据检查已通过 —— 结论可报告。'),
-      publication_ready: t('All evidence checks passed and the manuscript is publication-ready.', '所有证据检查通过，手稿达到可发表状态。'),
+      publication_ready: t('All evidence checks passed. The manuscript is still a draft for the researcher to review and revise before submission.', '所有证据检查通过。手稿仍是草稿，需研究者审阅修改后再投稿。'),
       manuscript_ready: t('Evidence checks passed and a manuscript draft was written.', '证据检查通过，已写出手稿草稿。'),
       analysis_only: t('The run finished but claims stay locked until STRICT evidence + human sign-off pass.', '运行已完成，但在 STRICT 证据与人工签署通过前结论保持锁定。'),
       signed_analysis_only: t('A human signed off, but evidence verification still keeps claims non-reportable.', '已有人工签署，但证据核验仍使结论不可报告。'),
@@ -1192,7 +1192,7 @@
     'The run has no independent, source-bound comparison showing how its population/setting, exposure/time zero, outcome/estimand, analysis/robustness, data-source transportability, and clinical or methodological contribution differ from retained comparison sources.': '当前运行缺少独立且绑定来源的对照，尚未说明研究人群与场景、暴露与时间零点、结局与估计目标、分析与稳健性、数据来源可迁移性，以及临床或方法学贡献与保留文献有何差异。',
     'Create a comparator matrix from retained source excerpts, record substantive differences on all six dimensions, and obtain independent review. A new database/concept instantiation alone is not a novelty claim.': '依据保留的原文证据建立对照矩阵，记录六个维度的实质差异并完成独立审阅。仅更换数据库或实现同一概念，不能单独构成创新性。',
     'The reporting checklist contains unresolved items.': '报告规范检查表中仍有未解决项目。',
-    'Address each item or record an evidence-backed not-applicable decision before calling the draft submission-ready.': '逐项处理，或记录有证据支持的“不适用”判断后，才能将稿件标记为可投稿。',
+    'Address each item or record an evidence-backed not-applicable decision before the researcher revises the draft for submission.': '逐项处理，或记录有证据支持的“不适用”判断后，研究者再修订稿件以准备投稿。',
     'An evidence-bound draft exists at most; publication authority has not been granted by the Research Agent gates.': '当前最多形成了证据绑定草稿；研究闸门尚未授予投稿使用权限。',
     'Close scientific, display, reporting, provenance, and human-review gates on one exact run authority before external use.': '在同一精确运行版本上关闭科学、展示、报告、溯源和人工审阅闸门后，方可对外使用。',
   });

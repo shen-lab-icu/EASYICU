@@ -210,8 +210,8 @@ _FIRST_REPORT: Dict[str, _Text] = {
     ),
     "manuscript": (
         "manuscript", "Manuscript PDF", "稿件 PDF",
-        "The manuscript this run produced, for download.",
-        "本次运行生成的稿件，可下载。",
+        "The evidence-bound manuscript draft this run produced (draft watermark), for review and download.",
+        "本次运行生成的证据绑定稿件草稿（带草稿水印），供审阅和下载。",
     ),
     "draft": (
         "manuscript", "Report draft (PDF)", "报告草稿（PDF）",

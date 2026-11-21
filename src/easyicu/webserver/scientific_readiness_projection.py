@@ -620,7 +620,7 @@ def _manuscript_status(
                 evidence_refs=["reporting_checklist_strobe.json"],
                 remediation=(
                     "Address each item or record an evidence-backed not-applicable decision "
-                    "before calling the draft submission-ready."
+                    "before the researcher revises the draft for submission."
                 ),
             )
         )
