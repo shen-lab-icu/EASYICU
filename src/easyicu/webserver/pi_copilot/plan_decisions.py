@@ -763,6 +763,551 @@ def _planned_window_for_agent_landmark(
 _ENDPOINT_DECISION = "OUTCOME_DEFINITION_UNRESOLVED"
 
 
+_AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
+    "ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE": {
+        "options": (
+            {
+                "option_id": "analysis_results_only",
+                "kind": "decision",
+                "confirmation_key": "plan_robustness_analysis_only",
+                "label_en": "Analysis results only",
+                "label_zh": "只要分析结果",
+                "effect_en": (
+                    "Record that no independent sensitivity variant is available on this data "
+                    "and generate an approvable analysis-only plan."
+                ),
+                "effect_zh": (
+                    "记录当前数据缺少独立敏感性分析的局限，并生成可批准的仅分析计划。"
+                ),
+                "requirement_en": "The final report will explicitly state this robustness limitation.",
+                "requirement_zh": "最终报告将明确说明这项稳健性分析局限。",
+                "display_label_en": "Analysis results only (robustness limitation recorded)",
+                "display_label_zh": "只要分析结果（已记录稳健性分析局限）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "add_variables_new_version",
+                "kind": "prefill",
+                "label_en": "Add variables, generate a new study version",
+                "label_zh": "补充变量，生成新的研究版本",
+                "effect_en": (
+                    "Put a prefilled request in the message box to add variables or change "
+                    "extraction for a new study version."
+                ),
+                "effect_zh": (
+                    "在输入框填入补充变量与提取变更的请求，核对后发送以创建新研究版本。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review and edit the request first.",
+                "requirement_zh": "不会自动发送，请先核对并补充所需变量。",
+                "draft_en": (
+                    "Add the variables needed for an independent sensitivity analysis "
+                    "(such as ICU length of stay or additional baseline covariates) and "
+                    "generate a new study version: "
+                ),
+                "draft_zh": (
+                    "请补充可运行独立敏感性分析所需的变量（例如 ICU 住院时长或更多基线变量），"
+                    "并生成新的研究版本："
+                ),
+            },
+        ),
+    },
+    "ROBUSTNESS_AXES_TOO_NARROW": {
+        "options": (
+            {
+                "option_id": "analysis_results_only",
+                "kind": "decision",
+                "confirmation_key": "plan_robustness_analysis_only",
+                "label_en": "Analysis results only",
+                "label_zh": "只要分析结果",
+                "effect_en": (
+                    "Record narrower robustness coverage as a limitation and generate an "
+                    "approvable analysis-only plan."
+                ),
+                "effect_zh": (
+                    "将稳健性分析维度较窄记为局限，并生成可批准的仅分析计划。"
+                ),
+                "requirement_en": "The final report will explicitly state the narrower robustness coverage.",
+                "requirement_zh": "最终报告将明确说明稳健性分析维度较窄的局限。",
+                "display_label_en": "Analysis results only (narrower robustness recorded)",
+                "display_label_zh": "只要分析结果（已记录稳健性维度局限）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "add_variables_new_version",
+                "kind": "prefill",
+                "label_en": "Add variables, generate a new study version",
+                "label_zh": "补充变量，生成新的研究版本",
+                "effect_en": (
+                    "Put a prefilled request in the message box to add supported sensitivity "
+                    "variables or axes in a new study version."
+                ),
+                "effect_zh": (
+                    "在输入框填入补充敏感性分析变量或维度的请求，核对后发送以创建新研究版本。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review and edit the request first.",
+                "requirement_zh": "不会自动发送，请先核对并补充所需变量。",
+                "draft_en": (
+                    "Add variables or supported sensitivity axes for a new study version "
+                    "and regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请补充可支持的敏感性分析变量或维度，创建新的研究版本并重新生成计划："
+                ),
+            },
+        ),
+    },
+    "UNADJUSTED_ASSOCIATION_NOT_ARTICLE_GRADE": {
+        "options": (
+            {
+                "option_id": "keep_descriptive_only",
+                "kind": "decision",
+                "confirmation_key": "plan_unadjusted_analysis_only",
+                "label_en": "Keep unadjusted descriptive analysis",
+                "label_zh": "保留未调整的描述性分析",
+                "effect_en": (
+                    "Record the unadjusted descriptive scope and generate an approvable "
+                    "analysis-only plan."
+                ),
+                "effect_zh": (
+                    "记录未调整描述性分析局限，并生成可批准的仅分析计划。"
+                ),
+                "requirement_en": "The report states that the primary comparison is unadjusted.",
+                "requirement_zh": "报告将明确说明主比较未做混杂调整。",
+                "display_label_en": "Keep unadjusted analysis (descriptive limitation recorded)",
+                "display_label_zh": "保留未调整分析（已记录描述性局限）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "add_adjustment_new_version",
+                "kind": "prefill",
+                "label_en": "Add adjustment variables in a new study version",
+                "label_zh": "在新研究版本中增加调整变量",
+                "effect_en": (
+                    "Put a prefilled request in the message box to specify baseline "
+                    "adjustment covariates in a new study version."
+                ),
+                "effect_zh": (
+                    "在输入框填入添加基线调整协变量的请求，核对后发送。"
+                ),
+                "requirement_en": "Nothing is sent automatically; specify the covariates before sending.",
+                "requirement_zh": "不会自动发送，请先填写需要调整的基线变量。",
+                "draft_en": (
+                    "Create a new study version with clinically timed baseline adjustment "
+                    "covariates: "
+                ),
+                "draft_zh": (
+                    "请创建新的研究版本，并按基线时序加入以下调整协变量："
+                ),
+            },
+        ),
+    },
+    "ADJUSTMENT_RATIONALE_OR_TIMING_UNBOUND": {
+        "options": (
+            {
+                "option_id": "accept_adjustment_limitation",
+                "kind": "decision",
+                "confirmation_key": "plan_adjustment_limitation_accepted",
+                "label_en": "Analysis results only (record adjustment limitation)",
+                "label_zh": "只要分析结果（记录协变量局限）",
+                "effect_en": (
+                    "Record that covariate rationale/baseline timing is unbound and generate "
+                    "an approvable analysis-only plan."
+                ),
+                "effect_zh": (
+                    "记录协变量混杂理由或基线时间定位未完整绑定的局限，并生成可批准的仅分析计划。"
+                ),
+                "requirement_en": "The report explicitly states the residual-confounding limitation.",
+                "requirement_zh": "报告将明确说明残余混杂与基线时间定位局限。",
+                "display_label_en": "Analysis results only (adjustment limitation recorded)",
+                "display_label_zh": "只要分析结果（已记录调整变量局限）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "record_covariate_rationale_new_version",
+                "kind": "prefill",
+                "label_en": "Specify rationale and baseline timing in a new version",
+                "label_zh": "在新版本中补充协变量理由与基线时间",
+                "effect_en": (
+                    "Put a prefilled request in the message box to record clinical rationales "
+                    "and baseline timing for each covariate."
+                ),
+                "effect_zh": (
+                    "在输入框填入补充各协变量临床理由与基线时间定位的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请核对后发送。",
+                "draft_en": (
+                    "Record the confounding rationale and pre-time-zero baseline timing for "
+                    "each exact adjustment covariate in a new study version: "
+                ),
+                "draft_zh": (
+                    "请在新研究版本中为每个调整协变量补充混杂理由与时间零点前的基线定位："
+                ),
+            },
+        ),
+    },
+    "POPULATION_SCOPE_AMENDMENT_DECLARED": {
+        "options": (
+            {
+                "option_id": "accept_population_scope_amendment",
+                "kind": "decision",
+                "confirmation_key": "plan_population_scope_amendment_accepted",
+                "label_en": "Accept declared population scope change",
+                "label_zh": "接受已声明的人群范围变更",
+                "effect_en": (
+                    "Record acceptance of the declared descriptive population amendment "
+                    "and generate an approvable plan with this limitation noted."
+                ),
+                "effect_zh": (
+                    "记录对已声明人群范围变更的确认，并在报告局限中说明该变更。"
+                ),
+                "requirement_en": "The report notes that the descriptive result uses the amended population.",
+                "requirement_zh": "报告将说明该描述性结果对应变更后的人群范围。",
+                "display_label_en": "Accept declared population amendment",
+                "display_label_zh": "已接受声明的人群范围变更",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "restore_original_population",
+                "kind": "prefill",
+                "label_en": "Restore original study population",
+                "label_zh": "恢复原定研究人群",
+                "effect_en": (
+                    "Put a prefilled request in the message box to restore the original "
+                    "population scope in a revised plan."
+                ),
+                "effect_zh": (
+                    "在输入框填入恢复原定人群范围并修订计划的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请核对后发送。",
+                "draft_en": (
+                    "Revise the plan to restore the original study population scope without "
+                    "amending the descriptive cohort."
+                ),
+                "draft_zh": (
+                    "请修订计划，恢复原定研究人群范围，不更改描述性结果的队列范围。"
+                ),
+            },
+        ),
+    },
+    "QUESTION_UNCERTAINTY_UNRESOLVED": {
+        "options": (
+            {
+                "option_id": "specify_confidence_level",
+                "kind": "prefill",
+                "label_en": "Specify exact confidence interval level (e.g. 95% CI)",
+                "label_zh": "明确置信区间水平（如 95% 置信区间）",
+                "effect_en": (
+                    "Put a prefilled request in the message box stating the exact confidence "
+                    "level to report."
+                ),
+                "effect_zh": (
+                    "在输入框填入明确置信区间水平的请求，核对后发送。"
+                ),
+                "requirement_en": "Clarifies the question before regenerating the plan.",
+                "requirement_zh": "明确题面要求后再重新生成计划。",
+                "draft_en": (
+                    "Please report 95% confidence intervals (not cardiac index) for the "
+                    "primary estimates and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请为主要估计报告 95% 置信区间（指置信区间而非心指数），并重新生成计划。"
+                ),
+            },
+            {
+                "option_id": "omit_confidence_intervals",
+                "kind": "prefill",
+                "label_en": "Report point estimates without confidence intervals",
+                "label_zh": "只报告点估计，不报告置信区间",
+                "effect_en": (
+                    "Put a prefilled request in the message box to report counts/point "
+                    "estimates without confidence intervals."
+                ),
+                "effect_zh": (
+                    "在输入框填入不报告置信区间、仅报告点估计/计数的请求。"
+                ),
+                "requirement_en": "Clarifies the question before regenerating the plan.",
+                "requirement_zh": "明确题面要求后再重新生成计划。",
+                "draft_en": (
+                    "Do not report confidence intervals; report point estimates and counts "
+                    "only, and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "不需要报告置信区间，只报告点估计和计数，并重新生成计划。"
+                ),
+            },
+        ),
+    },
+    "REQUESTED_DOSE_RESPONSE_NOT_ESTIMABLE": {
+        "options": (
+            {
+                "option_id": "compare_two_levels",
+                "kind": "prefill",
+                "label_en": "Ask for the two-level comparison instead",
+                "label_zh": "改为比较两个暴露水平",
+                "effect_en": (
+                    "Put a prefilled request in the message box to reframe the question "
+                    "around the two available exposure levels."
+                ),
+                "effect_zh": (
+                    "在输入框填入改为比较两个暴露水平的请求，核对后发送。"
+                ),
+                "requirement_en": "A two-level contrast cannot stand in for a dose-response gradient.",
+                "requirement_zh": "两水平对比不能替代剂量反应梯度，需明确修订问题。",
+                "draft_en": (
+                    "Revise the research question to estimate the comparison between the two "
+                    "exposure levels instead of a dose-response gradient, and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究问题改为比较当前暴露的两个水平（不做剂量反应梯度），并重新生成计划。"
+                ),
+            },
+            {
+                "option_id": "use_graded_exposure",
+                "kind": "prefill",
+                "label_en": "Use a graded or continuous exposure in a new study version",
+                "label_zh": "在新研究版本中改用分级或连续暴露",
+                "effect_en": (
+                    "Put a prefilled request in the message box to select a continuous or "
+                    "multi-level exposure variable."
+                ),
+                "effect_zh": (
+                    "在输入框填入指定连续或至少三水平有序暴露变量的请求。"
+                ),
+                "requirement_en": "Dose-response estimation requires at least three ordered levels or a continuous exposure.",
+                "requirement_zh": "剂量反应估计至少需要三个有序水平或连续暴露。",
+                "draft_en": (
+                    "Create a new study version using a continuous or multi-level ordered "
+                    "exposure for the dose-response analysis: "
+                ),
+                "draft_zh": (
+                    "请在新研究版本中改用以下连续或至少三水平有序暴露变量来做剂量反应分析："
+                ),
+            },
+        ),
+    },
+    "PRIMARY_EXPOSURE_TIME_ANCHOR_MISMATCH": {
+        "options": (
+            {
+                "option_id": "adopt_owner_clinical_anchor",
+                "kind": "prefill",
+                "label_en": "Adopt the concept owner's clinical definition anchor",
+                "label_zh": "采用概念所有者发布的临床定义锚点",
+                "effect_en": (
+                    "Put a prefilled request in the message box to align the study's time "
+                    "zero with the exposure concept's published anchor."
+                ),
+                "effect_zh": (
+                    "在输入框填入使研究时间零点与暴露概念临床定义锚点一致的请求。"
+                ),
+                "requirement_en": "Aligns declared time zero with the executable exposure definition.",
+                "requirement_zh": "使声明的时间零点与可执行暴露定义保持一致。",
+                "draft_en": (
+                    "Update the study's declared clinical time zero to match the primary "
+                    "exposure concept's published clinical-definition anchor, then regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究声明的时间零点调整为与主暴露概念发布的临床定义锚点一致，然后重新生成计划。"
+                ),
+            },
+            {
+                "option_id": "revise_exposure_anchor_new_version",
+                "kind": "prefill",
+                "label_en": "Use another exposure definition in a new study version",
+                "label_zh": "在新研究版本中更换匹配的暴露定义",
+                "effect_en": (
+                    "Put a prefilled request in the message box to choose a new exposure "
+                    "definition matching your declared clinical time zero."
+                ),
+                "effect_zh": (
+                    "在输入框填入更换与目标时间零点匹配的暴露定义的请求。"
+                ),
+                "requirement_en": "Preserves your intended clinical time zero with a matching concept.",
+                "requirement_zh": "保留目标时间零点并更换与之匹配的暴露定义。",
+                "draft_en": (
+                    "Keep my declared clinical time zero and create a new study version "
+                    "with an exposure definition anchored to that time zero: "
+                ),
+                "draft_zh": (
+                    "请保留我声明的时间零点，并在新的研究版本中改用锚定该时间零点的暴露定义："
+                ),
+            },
+        ),
+    },
+    "PRIMARY_EXPOSURE_TIME_ANCHOR_UNVERIFIED": {
+        "options": (
+            {
+                "option_id": "adopt_owner_clinical_anchor",
+                "kind": "prefill",
+                "label_en": "Align time zero with the bound exposure window",
+                "label_zh": "使时间零点与绑定暴露的定义对齐",
+                "effect_en": (
+                    "Put a prefilled request in the message box to align declared time zero "
+                    "with the exposure's verified anchor."
+                ),
+                "effect_zh": (
+                    "在输入框填入对齐研究时间零点与暴露锚点的请求。"
+                ),
+                "requirement_en": "Resolves the unverified anchor before regenerating the plan.",
+                "requirement_zh": "解决未核实的时间锚点后再重新生成计划。",
+                "draft_en": (
+                    "Align the study's declared clinical time zero with the bound primary "
+                    "exposure definition anchor, then regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究声明的时间零点与当前主暴露概念已核实的定义锚点对齐，然后重新生成计划。"
+                ),
+            },
+            {
+                "option_id": "revise_exposure_anchor_new_version",
+                "kind": "prefill",
+                "label_en": "Use a verified anchored exposure in a new study version",
+                "label_zh": "在新研究版本中改用带核实锚点的暴露定义",
+                "effect_en": (
+                    "Put a prefilled request in the message box to choose an exposure "
+                    "concept with a verified clinical-definition anchor."
+                ),
+                "effect_zh": (
+                    "在输入框填入改用带已核实临床锚点暴露定义的请求。"
+                ),
+                "requirement_en": "Preserves your intended clinical time zero in a new study version.",
+                "requirement_zh": "在新研究版本中保留目标时间零点。",
+                "draft_en": (
+                    "Create a new study version with a primary exposure concept whose "
+                    "clinical-definition anchor matches my declared time zero: "
+                ),
+                "draft_zh": (
+                    "请在新研究版本中改用临床定义锚点与我声明的时间零点一致的主暴露概念："
+                ),
+            },
+        ),
+    },
+    "STUDY_TIME_ZERO_MISMATCH": {
+        "options": (
+            {
+                "option_id": "align_time_zero_to_window",
+                "kind": "prefill",
+                "label_en": "Use the observation window's start as time zero",
+                "label_zh": "以观察窗起点作为研究时间零点",
+                "effect_en": (
+                    "Put a prefilled request in the message box to set study time zero to "
+                    "the materialized observation window's origin."
+                ),
+                "effect_zh": (
+                    "在输入框填入将研究时间零点设为已物化观察窗起点的请求。"
+                ),
+                "requirement_en": "Aligns the declared time zero with the data's measurement origin.",
+                "requirement_zh": "使声明的时间零点与数据观察窗起点一致。",
+                "draft_en": (
+                    "Set the study's time zero to the materialized observation window's "
+                    "origin (ICU admission) and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究时间零点设为已物化观察窗的起点（入 ICU 时刻），并重新生成计划。"
+                ),
+            },
+            {
+                "option_id": "revise_window_start_new_version",
+                "kind": "prefill",
+                "label_en": "Re-extract windows from the declared time zero",
+                "label_zh": "按声明的时间零点重新提取观察窗",
+                "effect_en": (
+                    "Put a prefilled request in the message box to create a new study "
+                    "version whose windows count from the declared time zero."
+                ),
+                "effect_zh": (
+                    "在输入框填入按声明的时间零点重新提取数据并创建新研究版本的请求。"
+                ),
+                "requirement_en": "Requires a new extraction anchored to your declared time zero.",
+                "requirement_zh": "需要按声明的时间零点重新提取数据。",
+                "draft_en": (
+                    "Keep my declared time zero and prepare a new study version whose "
+                    "observation windows count from that time zero: "
+                ),
+                "draft_zh": (
+                    "请保留我声明的时间零点，并在新的研究版本中按该时间零点重新提取观察窗："
+                ),
+            },
+        ),
+    },
+    "SURVIVAL_LANDMARK_OWNER_NOT_SEALED": {
+        "options": (
+            {
+                "option_id": "supply_survival_landmark_coordinates",
+                "kind": "prefill",
+                "label_en": "Specify survival horizon, landmark and covariates",
+                "label_zh": "指定生存随访时限、landmark 与协变量",
+                "effect_en": (
+                    "Put a prefilled request in the message box to supply the fixed-horizon "
+                    "mortality endpoint, landmark hour and baseline covariates."
+                ),
+                "effect_zh": (
+                    "在输入框填入固定时限死亡结局、landmark 起点和基线协变量的请求。"
+                ),
+                "requirement_en": "Seals the survival landmark coordinates before regenerating the plan.",
+                "requirement_zh": "补齐生存分析坐标后再重新生成计划。",
+                "draft_en": (
+                    "For the survival analysis, specify the fixed-horizon mortality outcome, "
+                    "landmark hour, follow-up duration, and baseline covariates as follows: "
+                ),
+                "draft_zh": (
+                    "生存分析请按以下固定时限死亡结局、landmark 小时数、随访时长和基线协变量设置："
+                ),
+            },
+            {
+                "option_id": "use_alternative_outcome_design",
+                "kind": "prefill",
+                "label_en": "Switch to a supported binary outcome association design",
+                "label_zh": "改用支持的二分类结局关联设计",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise the plan to a "
+                    "binary mortality association design instead of survival."
+                ),
+                "effect_zh": (
+                    "在输入框填入改为二分类结局关联分析的请求。"
+                ),
+                "requirement_en": "Replaces the unsealed survival suite with a supported estimator.",
+                "requirement_zh": "用当前可直接执行的关联分析替代未封存的生存组件。",
+                "draft_en": (
+                    "Revise the study design to evaluate the binary mortality association "
+                    "instead of a landmark survival model, and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究设计改为二分类死亡结局的关联分析（不使用生存模型），并重新生成计划。"
+                ),
+            },
+        ),
+    },
+}
+
+
+def _projected_authorization_options(decision_code: str) -> list[Dict[str, Any]]:
+    """Return UI- and agent-safe option descriptors for one registered decision code."""
+
+    spec = _AUTHORIZATION_DECISION_SPECS.get(decision_code)
+    if not spec:
+        return []
+    projected: list[Dict[str, Any]] = []
+    for raw in spec.get("options") or ():
+        row: Dict[str, Any] = {
+            "option_id": str(raw["option_id"]),
+            "kind": str(raw["kind"]),
+            "label_en": str(raw["label_en"]),
+            "label_zh": str(raw["label_zh"]),
+            "effect_en": str(raw["effect_en"]),
+            "effect_zh": str(raw["effect_zh"]),
+        }
+        if raw.get("requirement_en") or raw.get("requirement_zh"):
+            row["requirement_en"] = str(raw.get("requirement_en") or "")
+            row["requirement_zh"] = str(raw.get("requirement_zh") or "")
+        if raw.get("kind") == "prefill":
+            row["draft_en"] = str(raw.get("draft_en") or "")
+            row["draft_zh"] = str(raw.get("draft_zh") or "")
+        projected.append(row)
+    return projected
+
+
 def _requested_endpoint_coordinates(study: Mapping[str, Any]) -> Dict[str, Any]:
     from easyicu.webserver.research_launch_scientific import (
         _metadata_only_planning_coordinates,
@@ -889,6 +1434,9 @@ def plan_decision_context(
         if not options and _requested_endpoint_coordinates(study or {}).get("target_outcome"):
             return {"endpoint_options": [], "endpoint_definition_unavailable": True}
         return {"endpoint_options": options} if options else {}
+    if code in _AUTHORIZATION_DECISION_SPECS:
+        projected_options = _projected_authorization_options(code)
+        return {"options": projected_options} if projected_options else {}
     if code != "POST_BASELINE_EXPOSURE_TIMING_NOT_CLOSED":
         return {}
     coordinates = _timing_coordinates(plan)
@@ -2205,6 +2753,39 @@ def compile_plan_decision(
             display_label_en="Use the proposed adjustment set",
             display_label_zh="已采用计划建议的调整变量",
             next_action="replan",
+        )
+
+    if code in _AUTHORIZATION_DECISION_SPECS:
+        spec = _AUTHORIZATION_DECISION_SPECS[code]
+        decision_options = [
+            row for row in (spec.get("options") or ()) if row.get("kind") == "decision"
+        ]
+        if not decision_options:
+            raise PlanDecisionError(
+                "plan_decision_requires_study_revision",
+                "This scientific review blocker cannot be waived; revise the study configuration or research question instead.",
+                details={"decision_code": code, "option_id": option},
+            )
+        chosen = next(
+            (row for row in decision_options if row.get("option_id") == option),
+            None,
+        )
+        if chosen is None:
+            raise PlanDecisionError(
+                "plan_decision_option_unknown",
+                "The selected option is not available for this scientific review decision.",
+                details={"decision_code": code, "option_id": option},
+            )
+        confirmation_key = str(chosen["confirmation_key"])
+        return CompiledPlanDecision(
+            patch={
+                "confirmations": configuration.merge_confirmations(
+                    **{confirmation_key: True},
+                ),
+            },
+            display_label_en=str(chosen["display_label_en"]),
+            display_label_zh=str(chosen["display_label_zh"]),
+            next_action=str(chosen.get("next_action") or "replan"),
         )
 
     if code != "POST_BASELINE_EXPOSURE_TIMING_NOT_CLOSED":

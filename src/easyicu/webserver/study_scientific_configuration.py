@@ -311,6 +311,21 @@ class ScientificConfiguration:
             "REQUIRED_SENSITIVITY_IS_PROTOCOL_ONLY": (
                 "plan_required_sensitivities_executable",
             ),
+            "ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE": (
+                "plan_robustness_analysis_only",
+            ),
+            "ROBUSTNESS_AXES_TOO_NARROW": (
+                "plan_robustness_analysis_only",
+            ),
+            "UNADJUSTED_ASSOCIATION_NOT_ARTICLE_GRADE": (
+                "plan_unadjusted_analysis_only",
+            ),
+            "ADJUSTMENT_RATIONALE_OR_TIMING_UNBOUND": (
+                "plan_adjustment_limitation_accepted",
+            ),
+            "POPULATION_SCOPE_AMENDMENT_DECLARED": (
+                "plan_population_scope_amendment_accepted",
+            ),
         }.get(code, ())
         return any(confirmations.get(key) is True for key in keys)
 

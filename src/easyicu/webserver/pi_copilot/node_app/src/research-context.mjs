@@ -121,8 +121,13 @@ export class ResearchContextMemory {
     const workflow = receipt?.details?.workflow;
     const setup = workflow?.study_setup_receipt;
     const binding = receipt?.authority;
-    const update = receipt?.code === "study_context_updated"
-      && receipt?.owner === "easyicu.webserver.study_contexts";
+    const update = (
+      receipt?.code === "study_context_updated"
+      && receipt?.owner === "easyicu.webserver.study_contexts"
+    ) || (
+      receipt?.code === "plan_decision_confirmed"
+      && receipt?.owner === "easyicu.webserver.pi_copilot.plan_decisions"
+    );
     const inspection = receipt?.code === "easyicu_research_workflow_projected"
       && receipt?.owner === "easyicu.webserver.pi_copilot.workflow";
     const sameStudy = validId(setup?.study_context_id)

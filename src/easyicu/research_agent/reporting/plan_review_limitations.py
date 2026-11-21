@@ -72,6 +72,17 @@ PLAN_REVIEW_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType(
             "selection, are subject to selection bias, and do not describe all "
             "eligible patients"
         ),
+        "ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE": (
+            "No sensitivity analysis distinct from the primary specification "
+            "was available on the supplied data; this run was authorized for "
+            "analysis results with that limitation recorded rather than "
+            "independent robustness evaluation"
+        ),
+        "ROBUSTNESS_AXES_TOO_NARROW": (
+            "The analysis plan covered fewer distinct robustness dimensions "
+            "than the study family calls for; this run was authorized for "
+            "analysis results with that narrower robustness coverage recorded"
+        ),
     }
 )
 
