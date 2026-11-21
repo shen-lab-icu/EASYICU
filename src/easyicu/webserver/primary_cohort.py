@@ -502,28 +502,22 @@ def planner_selectable_cohort(cohort: Any) -> Dict[str, Any]:
 #: window for the stays still in the ICU after it.
 _PREDICTION_ANALYSIS_FAMILY = "prediction_model"
 
-#: Association-style analysis families whose host robustness menu offers the
-#: early-stay exclusion ("exclude ICU stays shorter than 24 h") whenever the
-#: sealed variable roster carries ``los_icu`` with a recognised stay unit.
-_ASSOCIATION_ROBUSTNESS_ANALYSIS_FAMILIES = frozenset(
+#: Inferential analysis families that can reach the host robustness menu
+#: (including the families whose article contract invokes
+#: ``robustness_intent_required`` as well as survival and treatment-response
+#: studies) and therefore carry optional ``los_icu`` whenever the bound export
+#: provides it.  Descriptive, prediction (already cohort-required), and
+#: data-quality/audit families stay excluded.
+_OPTIONAL_ROBUSTNESS_ANALYSIS_FAMILIES = frozenset(
     {
-        "association",
         "association_study",
         "ordinal_dose_response",
+        "repeated_measures",
+        "survival",
+        "causal_inference",
+        "treatment_response",
     }
 )
-
-
-def _has_landmark_sensitivity_spec(sensitivity_specs: Sequence[Any]) -> bool:
-    for spec in sensitivity_specs or ():
-        strategy = (
-            spec.get("strategy")
-            if isinstance(spec, Mapping)
-            else getattr(spec, "strategy", None)
-        )
-        if str(strategy or "").strip().lower() == "landmark":
-            return True
-    return False
 
 
 def cohort_required_concepts(cohort: Any, analysis_design: Any = None) -> Tuple[str, ...]:
@@ -549,20 +543,29 @@ def cohort_optional_robustness_concepts(
 ) -> Tuple[str, ...]:
     """Stay-level concepts carried optionally for host-owned robustness replay.
 
-    Association-style studies (adjusted association, ordinal dose-response, and
-    landmark association studies whose family is otherwise unset) carry
-    ``los_icu`` as a host-owned, non-analysis static column whenever the
-    selected export and modules provide it, so the host robustness menu can
-    offer the early-stay exclusion variant.  Unlike
+    At launch the analysis family is often still unset because the Planner
+    decides it after the variable roster is sealed.  Carry ``los_icu`` as a
+    host-owned, non-analysis static column whenever the selected export and
+    modules provide it and the declared family is either unset (not
+    counts-only) or resolves via :func:`canonical_analysis_family` to an
+    inferential family that can reach the robustness menu.  Descriptive,
+    prediction (already handled by :func:`cohort_required_concepts`), and
+    data-quality/audit families remain excluded.  Unlike
     :func:`cohort_required_concepts`, missing concepts never block launch: a
     source without ``los_icu`` keeps the previous roster and empty-menu stop.
     """
 
+    del sensitivity_specs
     design = analysis_design if isinstance(analysis_design, Mapping) else {}
-    family = str(design.get("analysis_family") or "").strip().lower()
-    if family in _ASSOCIATION_ROBUSTNESS_ANALYSIS_FAMILIES:
+    if str(design.get("variance_estimator") or "").strip().lower() == "none_counts_only":
+        return ()
+    raw_family = str(design.get("analysis_family") or "").strip()
+    if not raw_family:
         return ("los_icu",)
-    if not family and _has_landmark_sensitivity_spec(sensitivity_specs):
+    from easyicu.research_agent.planning.analysis_types import canonical_analysis_family
+
+    canonical = canonical_analysis_family(raw_family)
+    if canonical in _OPTIONAL_ROBUSTNESS_ANALYSIS_FAMILIES:
         return ("los_icu",)
     return ()
 
