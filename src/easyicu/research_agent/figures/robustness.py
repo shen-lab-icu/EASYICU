@@ -277,6 +277,7 @@ def draw_robustness_coverage(
     color: str,
     title: str = "Sensitivity-analysis coverage",
     label_formatter: Callable[[Any], str] | None = None,
+    max_label_px: float | None = None,
 ) -> dict[str, Any]:
     """Draw a compact audit strip without implying effect comparability.
 
@@ -285,6 +286,8 @@ def draw_robustness_coverage(
     keeps the exact numerator/denominator text.  No rows, counts, or authority
     semantics are changed.
     """
+    from matplotlib.font_manager import FontProperties
+    from .publication import wrap_figure_label
 
     result = prepare_robustness_coverage(frame)
     columns = [
@@ -332,6 +335,21 @@ def draw_robustness_coverage(
             f"{axis}: {contrast}"
             for axis, contrast in zip(row_labels, result["contrast_id"])
         ]
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    label_budget = max_label_px
+    if label_budget is None:
+        label_budget = (
+            min(float(fig.bbox.width) * 0.19, float(fig.dpi) * 1.15)
+            if len(fig.axes) > 1
+            else min(float(fig.bbox.width) * 0.30, float(fig.dpi) * 1.20)
+        )
+    row_font = FontProperties(size=5.8)
+    row_labels = [
+        wrap_figure_label(lbl, renderer=renderer, font=row_font, width=max(label_budget, 72.0))
+        for lbl in row_labels
+    ]
     ax.set_yticks(
         np.arange(len(result)),
         row_labels,
@@ -344,7 +362,12 @@ def draw_robustness_coverage(
         spine.set_visible(False)
     for boundary in np.arange(0.5, len(result) - 0.5, 1.0):
         ax.axhline(boundary, color="#ECEFF1", linewidth=0.6, zorder=0)
-    ax.set_xlabel("Registered specifications meeting each condition")
+    xlabel_text = (
+        "Registered specifications\nmeeting each condition"
+        if len(fig.axes) > 1
+        else "Registered specifications meeting each condition"
+    )
+    ax.set_xlabel(xlabel_text)
     ax.set_title(title, loc="left", pad=7)
     return {
         "chart_type": "sensitivity_coverage_matrix",
@@ -370,14 +393,28 @@ def save_association_coverage_audit(
         1, len(panels), figsize=(7.2, 2.5), squeeze=False, layout="constrained",
     )
     contracts = []
+    max_rows = 1
+    max_lines = 1
     try:
+        label_budget = (
+            min(float(fig.bbox.width) * 0.30, float(fig.dpi) * 1.20)
+            if len(panels) == 1
+            else min(float(fig.bbox.width) * 0.19, float(fig.dpi) * 1.15)
+        )
         for letter, ax, (panel_id, title, role, chart, source) in zip(
             "abcd", axes.flat, panels,
         ):
             frame = frames[source]
             matrix = source == "table:robustness_matrix"
             coverage = robustness_matrix_to_coverage(frame) if matrix else frame
-            metadata = draw_robustness_coverage(ax, coverage, color=color, title=title)
+            metadata = draw_robustness_coverage(
+                ax, coverage, color=color, title=title, max_label_px=label_budget,
+            )
+            max_rows = max(max_rows, len(ax.get_yticks()))
+            max_lines = max(
+                max_lines,
+                max((len(t.get_text().splitlines()) for t in ax.get_yticklabels()), default=1),
+            )
             metadata.update({
                 "source_products": [source],
                 "source_data": [f"{source.partition(':')[2]}_source_data.csv"],
@@ -394,9 +431,14 @@ def save_association_coverage_audit(
                 "chart_type": chart, "claim": "Registered sensitivity specification status.",
                 "evidence_ids": [evidence[source]], "metadata": metadata,
             })
+        needed_h = max(2.5, 1.05 + 0.28 * max_rows * max_lines)
+        if needed_h > fig.get_figheight():
+            fig.set_size_inches(fig.get_figwidth(), needed_h, forward=False)
         contract = make_figure_contract(
             figure_id=f"figure:{out_path.name}", core_claim="Sensitivity execution coverage only.",
-            archetype="quantitative_grid", width_mm=183, height_mm=64,
+            archetype="quantitative_grid",
+            width_mm=float(fig.get_figwidth() * 25.4),
+            height_mm=float(fig.get_figheight() * 25.4),
             panels=contracts,
             source_data=[f"{source.partition(':')[2]}_source_data.csv" for *_, source in panels],
             reader_caption=(
@@ -408,6 +450,7 @@ def save_association_coverage_audit(
         )
         return save_publication_figure(
             fig, out_path, contract=contract, formats=("png", "svg", "pdf", "tiff"), dpi=300,
+            pad_inches=0.12,
         )
     finally:
         plt.close(fig)

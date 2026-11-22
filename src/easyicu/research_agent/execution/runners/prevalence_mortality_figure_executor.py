@@ -27,6 +27,7 @@ from ...figures.publication import (
     make_figure_contract,
     save_publication_figure,
     style_category_axis,
+    wrap_figure_label,
 )
 from ...schema import AnalysisStep
 from .figure_input_capability import TypedInputCapability
@@ -446,8 +447,19 @@ def run_prevalence_mortality_figure(
         1,
         2,
         figsize=(183 / 25.4, 86 / 25.4),
-        gridspec_kw={"width_ratios": [0.95, 1.15]},
+        gridspec_kw={"width_ratios": [1.0, 1.12]},
+        constrained_layout=True,
     )
+    from matplotlib.font_manager import FontProperties
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    tick_font = FontProperties(size=6.5)
+    max_cat_px = float(fig.bbox.width) * 0.20
+    wrapped_categories = [
+        wrap_figure_label(lbl, renderer=renderer, font=tick_font, width=max_cat_px)
+        for lbl in category_labels
+    ]
     prevalence_counts = pd.to_numeric(grouped["exposure_count"]).astype(int).to_numpy()
     prevalence_values = 100.0 * prevalence_counts / locked_n
     positions = np.arange(2)
@@ -458,9 +470,10 @@ def run_prevalence_mortality_figure(
         height=0.58,
     )
     ax_a.set_yticks(positions)
-    ax_a.set_yticklabels(category_labels)
+    ax_a.set_yticklabels(wrapped_categories, fontsize=6.5)
     ax_a.invert_yaxis()
-    ax_a.set_xlim(0, 100)
+    ax_a.set_xlim(0, 112)
+    ax_a.set_xticks([0, 20, 40, 60, 80, 100])
     ax_a.set_xlabel("Analysis cohort (%)")
     ax_a.set_title("Exposure prevalence", loc="left", pad=4)
     ax_a.grid(axis="x", color=palette["neutral_light"], linewidth=0.55)
@@ -469,12 +482,14 @@ def run_prevalence_mortality_figure(
         prevalence_values,
         prevalence_counts,
     ):
-        ax_a.text(
-            min(float(percentage) + 1.0, 97.0),
-            bar.get_y() + bar.get_height() / 2,
+        inside = percentage >= 68.0
+        ax_a.annotate(
             f"{float(percentage):.1f}%  n={int(count):,}",
+            xy=(float(percentage), bar.get_y() + bar.get_height() / 2),
+            xytext=(-4, 0) if inside else (4, 0),
+            textcoords="offset points",
             va="center",
-            ha="left" if percentage < 94 else "right",
+            ha="right" if inside else "left",
             fontsize=6.1,
         )
     add_panel_label(ax_a, "A", x=-0.14, y=1.04)
@@ -489,35 +504,31 @@ def run_prevalence_mortality_figure(
     )
     style_category_axis(ax_b)
     ax_b.set_yticks(positions)
-    ax_b.set_yticklabels(category_labels)
+    ax_b.set_yticklabels(wrapped_categories, fontsize=6.5)
     ax_b.invert_yaxis()
-    upper = min(100.0, max(5.0, float(mortality_high.max()) * 1.35))
+    upper = min(100.0, max(5.0, float(mortality_high.max()) * 1.45))
     ax_b.set_xlim(0, upper)
     ax_b.set_xlabel("In-hospital mortality (%)")
     ax_b.set_title("Absolute mortality risk", loc="left", pad=4)
     ax_b.grid(axis="x", color=palette["neutral_light"], linewidth=0.55)
-    for position, estimate, event_n, denominator_n in zip(
+    for position, estimate, ci_hi, event_n, denominator_n in zip(
         positions,
         mortality,
+        mortality_high,
         deaths,
         observed,
     ):
-        label_on_right = estimate < upper * 0.68
-        label_x = (
-            float(estimate) + upper * 0.025
-            if label_on_right
-            else max(float(estimate) - upper * 0.06, upper * 0.02)
-        )
-        ax_b.text(
-            label_x,
-            position,
+        label_on_right = ci_hi < upper * 0.62
+        ax_b.annotate(
             f"{float(estimate):.1f}%  {int(event_n):,}/{int(denominator_n):,}",
-            va="center",
-            ha="left" if label_on_right else "right",
+            xy=(float(ci_hi if label_on_right else estimate), position),
+            xytext=(4, 0) if label_on_right else (0, 6),
+            textcoords="offset points",
+            va="center" if label_on_right else "bottom",
+            ha="left" if label_on_right else "center",
             fontsize=6.1,
         )
     add_panel_label(ax_b, "B", x=-0.14, y=1.04)
-    fig.subplots_adjust(left=0.16, right=0.98, bottom=0.20, top=0.84, wspace=0.48)
 
     contract = make_figure_contract(
         figure_id=f"figure:{_FIGURE_PRODUCT}",
@@ -526,8 +537,8 @@ def run_prevalence_mortality_figure(
             "rendered from two reconciled, digest-verified parent tables."
         ),
         archetype="quantitative_grid",
-        width_mm=183.0,
-        height_mm=86.0,
+        width_mm=float(fig.get_figwidth() * 25.4),
+        height_mm=float(fig.get_figheight() * 25.4),
         panels=[
             {
                 "panel_id": "A",
@@ -573,6 +584,7 @@ def run_prevalence_mortality_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.08,
     )
     plt.close(fig)
     figure_files = [path.name for key, path in outputs.items() if key != "contract"]

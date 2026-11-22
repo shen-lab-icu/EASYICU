@@ -1001,6 +1001,7 @@ def run_measurement_missingness_figure(
     ax.set_xlabel("Share of the declared cohort (%)")
     ax.set_title("Data availability and applicability")
     # Each row's count reads in its own column to the right of the scale.
+    annotation_texts: list[str] = []
     for y, name in zip(positions, variables):
         entry = per_variable[name]
         if entry["conditional"]:
@@ -1010,6 +1011,7 @@ def run_measurement_missingness_figure(
             )
         else:
             annotation = f"{entry['missing']:,}/{entry['eligible']:,} missing"
+        annotation_texts.append(annotation)
         ax.annotate(
             annotation,
             xy=(1.0, y),
@@ -1020,12 +1022,55 @@ def run_measurement_missingness_figure(
             ha="left",
             fontsize=6.3,
             color=palette["ink_3"],
+            annotation_clip=False,
         )
     if any(entry["conditional"] for entry in per_variable.values()):
         ax.set_xlabel(
             "Share of the declared cohort (%)\n"
             "Conditional event times are applicable only when the event occurs"
         )
+    # Wrap long variable labels by pixel width so neither y-ticks nor right-side
+    # applicability counts clip outside the canvas.
+    from matplotlib.font_manager import FontProperties
+
+    fig.canvas.draw()
+    canvas = fig.canvas.get_renderer()
+    tick_font = FontProperties(size=6.5)
+    max_left_px = min(float(fig.bbox.width) * 0.24, float(fig.dpi) * 1.38)
+    wrapped_labels = [
+        wrap_figure_label(lbl, renderer=canvas, font=tick_font, width=max_left_px)
+        for lbl in labels
+    ]
+    ax.set_yticklabels(wrapped_labels, fontsize=6.5)
+    max_lines = max((len(lbl.splitlines()) for lbl in wrapped_labels), default=1)
+    if max_lines > 1:
+        height_mm = max(height_mm, 34.0 + max(6.0, 4.0 * max_lines + 2.6) * len(variables))
+        fig.set_size_inches(fig.get_figwidth(), height_mm / 25.4, forward=False)
+    fig.canvas.draw()
+    canvas = fig.canvas.get_renderer()
+    widest_left = max(
+        (float(label.get_window_extent(canvas).width) for label in ax.get_yticklabels()),
+        default=0.0,
+    )
+    ann_font = FontProperties(size=6.3)
+    widest_right = max(
+        (
+            float(canvas.get_text_width_height_descent(txt, ann_font, False)[0])
+            for txt in annotation_texts
+        ),
+        default=0.0,
+    )
+    left_px_need = widest_left + fig.dpi * 0.14
+    right_px_need = widest_right + fig.dpi * 0.16
+    min_bar_px = float(fig.bbox.width) * 0.36
+    if left_px_need + right_px_need + min_bar_px > float(fig.bbox.width):
+        new_w_in = (left_px_need + right_px_need + min_bar_px) / float(fig.dpi)
+        fig.set_size_inches(min(new_w_in, 10.5), height_mm / 25.4, forward=False)
+        fig.canvas.draw()
+        canvas = fig.canvas.get_renderer()
+    left_frac = min(0.46, max(0.14, left_px_need / float(fig.bbox.width)))
+    right_frac = max(left_frac + 0.32, min(0.86, 1.0 - right_px_need / float(fig.bbox.width)))
+    fig.subplots_adjust(left=left_frac, right=right_frac, bottom=0.26, top=0.82)
     # The key sits under the axis label, never on the panel title.
     legend_below(
         ax,
@@ -1037,11 +1082,9 @@ def run_measurement_missingness_figure(
         borderaxespad=0.1,
     )
     add_panel_label(ax, "a", x=-0.02, y=1.0)
-    fig.subplots_adjust(left=0.2, right=0.8, bottom=0.24, top=0.8)
-    canvas = fig.canvas.get_renderer()
-    widest = max(label.get_window_extent(canvas).width for label in ax.get_yticklabels())
-    fig.subplots_adjust(left=max(0.12, (widest + fig.dpi * 0.12) / fig.bbox.width))
     # The letter sits on the title's baseline at the figure's edge.
+    fig.canvas.draw()
+    canvas = fig.canvas.get_renderer()
     box = ax.get_window_extent(canvas)
     title_bottom = ax.title.get_window_extent(canvas).y0
     ax.texts[-1].set_position(
@@ -1055,8 +1098,8 @@ def run_measurement_missingness_figure(
             "rendered separately from every row of one digest-verified audit table."
         ),
         archetype="quantitative_grid",
-        width_mm=183.0,
-        height_mm=height_mm,
+        width_mm=float(fig.get_figwidth() * 25.4),
+        height_mm=float(fig.get_figheight() * 25.4),
         panels=[
             {
                 "panel_id": panel_template.panel_id,
@@ -1090,6 +1133,7 @@ def run_measurement_missingness_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.12,
     )
     plt.close(fig)
     figure_files = [path.name for key, path in outputs.items() if key != "contract"]

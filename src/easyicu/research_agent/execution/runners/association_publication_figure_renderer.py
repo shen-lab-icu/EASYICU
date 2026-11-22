@@ -27,6 +27,7 @@ from ...figures.publication import (
     save_publication_figure,
     style_category_axis,
     style_value_axis,
+    wrap_figure_label,
 )
 from ...figures.display_labels import (
     concise_clinical_level, display_label, effect_measure_label, grouped_axis_labels,
@@ -794,6 +795,40 @@ def _association_caption(
     return " ".join([*clauses, _reader_caption(panels, letters="abcd")])
 
 
+def _wrap_y_ticks_px(ax: Any, *, max_px: float, fontsize: float) -> int:
+    """Wrap y-axis tick labels by rendered pixel width; returns max line count."""
+    from matplotlib.font_manager import FontProperties
+
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    font = FontProperties(size=fontsize)
+    raw = [tick.get_text() for tick in ax.get_yticklabels()]
+    wrapped = [
+        wrap_figure_label(lbl, renderer=renderer, font=font, width=max(max_px, 60.0))
+        for lbl in raw
+    ]
+    ax.set_yticks(ax.get_yticks(), wrapped, fontsize=fontsize)
+    return max((len(lbl.splitlines()) for lbl in wrapped), default=1)
+
+
+def _ensure_status_strip_room(fig: Any, status_axes: list[Any]) -> None:
+    """Ensure 3-column coverage/status strips have enough width for tick spacing."""
+    for _ in range(3):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        min_w_pt = min(
+            float(ax.get_window_extent(renderer).width) * 72.0 / float(fig.dpi)
+            for ax in status_axes
+        )
+        if min_w_pt >= 140.0:
+            break
+        cur_w, cur_h = fig.get_size_inches()
+        if cur_w >= 11.5:
+            break
+        fig.set_size_inches(min(cur_w + 1.1, 11.5), cur_h, forward=False)
+
+
 def _render_cohort_balance_association_figure(
     *,
     bound: Mapping[str, BoundTypedInput],
@@ -866,7 +901,7 @@ def _render_cohort_balance_association_figure(
         if label is None or (not isinstance(label, str) and pd.isna(label)):
             label = row.get("predicate_kind")
         flow_labels.append(_label(label) if label is not None else f"Step {index + 1}")
-    render_cohort_flow_axis(axes[0, 0], flow, flow_labels, compact=True)
+    axes[0, 0].set_axis_off()
     axes[0, 0].set_title("Cohort accounting", loc="left", pad=12)
     add_panel_label(axes[0, 0], "A", x=-0.12, y=1.04)
 
@@ -913,6 +948,23 @@ def _render_cohort_balance_association_figure(
     )
     add_panel_label(axes[1, 1], "D", x=-0.12, y=1.04)
 
+    max_y_px = float(fig.bbox.width) * 0.20
+    b_lines = _wrap_y_ticks_px(axes[0, 1], max_px=max_y_px, fontsize=5.5)
+    c_lines = _wrap_y_ticks_px(axes[1, 0], max_px=max_y_px, fontsize=6.0)
+    d_lines = max(
+        (len(t.get_text().splitlines()) for t in axes[1, 1].get_yticklabels()), default=1
+    )
+    _ensure_status_strip_room(fig, [axes[1, 1]])
+    cur_w, cur_h = fig.get_size_inches()
+    top_need = 2.6 + 0.22 * len(balance) * b_lines if b_lines > 1 else 0.0
+    bot_need = 1.6 + 0.26 * max(len(adjusted) * c_lines, len(robustness) * d_lines) if max(c_lines, d_lines) > 1 else 0.0
+    if top_need + bot_need > cur_h:
+        fig.set_size_inches(cur_w, top_need + bot_need, forward=False)
+
+    # Settle constrained_layout before rendering Panel A cohort flow.
+    fig.canvas.draw()
+    render_cohort_flow_axis(axes[0, 0], flow, flow_labels, compact=True)
+
     panel_rows = (
         ("A", "Cohort accounting", "cohort_accounting", "cohort_flow", input_keys[0]),
         (
@@ -944,7 +996,7 @@ def _render_cohort_balance_association_figure(
             "adjusted association and its prespecified robustness estimates."
         ),
         archetype="quantitative_grid",
-        width_mm=183.0,
+        width_mm=float(fig.get_figwidth()) * 25.4,
         height_mm=float(fig.get_figheight()) * 25.4,
         panels=[
             {
@@ -977,6 +1029,7 @@ def _render_cohort_balance_association_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.12,
     )
     plt.close(fig)
 
@@ -1109,6 +1162,22 @@ def _render_balance_association_figure(
     _robustness_coverage(axes[1, 1], robustness_summary, color=palette["orange"])
     add_panel_label(axes[1, 1], "D", x=-0.12, y=1.04)
 
+    max_y_px = float(fig.bbox.width) * 0.20
+    a_lines = _wrap_y_ticks_px(axes[0, 0], max_px=max_y_px, fontsize=5.5)
+    b_lines = _wrap_y_ticks_px(axes[0, 1], max_px=max_y_px, fontsize=6.0)
+    c_lines = max(
+        (len(t.get_text().splitlines()) for t in axes[1, 0].get_yticklabels()), default=1
+    )
+    d_lines = max(
+        (len(t.get_text().splitlines()) for t in axes[1, 1].get_yticklabels()), default=1
+    )
+    _ensure_status_strip_room(fig, [axes[1, 0], axes[1, 1]])
+    cur_w, cur_h = fig.get_size_inches()
+    top_need = 1.8 + 0.25 * max(len(balance) * a_lines, len(adjusted) * b_lines)
+    bot_need = 1.8 + 0.26 * max(len(robustness) * c_lines, len(robustness_summary) * d_lines)
+    if max(a_lines, b_lines, c_lines, d_lines) > 1 and top_need + bot_need > cur_h:
+        fig.set_size_inches(cur_w, top_need + bot_need, forward=False)
+
     panels = (
         (
             "baseline_balance",
@@ -1146,8 +1215,8 @@ def _render_balance_association_figure(
             "association and its prespecified robustness estimates."
         ),
         archetype="quantitative_grid",
-        width_mm=183.0,
-        height_mm=178.0,
+        width_mm=float(fig.get_figwidth()) * 25.4,
+        height_mm=float(fig.get_figheight()) * 25.4,
         panels=[
             {
                 "panel_id": panel_id,
@@ -1178,6 +1247,7 @@ def _render_balance_association_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.12,
     )
     plt.close(fig)
 
@@ -1516,16 +1586,23 @@ def render_association_publication_figure(
             capsize=2.5,
             label="Outcome risk",
         )
-        ax.legend(frameon=False, fontsize=7.5)
-        rotate_levels = (
-            len(level_labels) > 3 or max(map(len, level_labels), default=0) > 18
-        )
+        ax.legend(frameon=False, fontsize=7.0)
+        ax.set_xlim(-0.55, len(x) - 0.45)
+        bar_tops = [*prevalence_values, *risk_values]
+        if prevalence_yerr is not None:
+            bar_tops.extend(prevalence_values + prevalence_yerr[1])
+        if risk_yerr is not None:
+            bar_tops.extend(risk_values + risk_yerr[1])
+        max_bar_top = max(float(v) for v in bar_tops) if bar_tops else 100.0
+        ax.set_ylim(0, min(max(max_bar_top * 1.28, 15.0), 125.0))
+        if ax.get_ylim()[1] > 100.0:
+            ax.set_yticks([t for t in ax.get_yticks() if 0.0 <= t <= 100.0])
         ax.set_xticks(
             x,
             level_labels,
-            rotation=20 if rotate_levels else 0,
-            ha="right" if rotate_levels else "center",
-            fontsize=7.5,
+            rotation=0,
+            ha="center",
+            fontsize=6.5,
         )
         ax.set_xlabel(display_label(exposure_name, labels))
         ax.set_ylabel("Percent")
@@ -1811,9 +1888,50 @@ def render_association_publication_figure(
         fig.set_size_inches(183 / 25.4, 137 / 25.4)
     if len(fig.axes) == 2:
         _inset_forest_row_labels(axes[0, 1])
+        wrap_axis_tick_labels(axes[0, 0], "x")
     else:
-        wrap_axis_tick_labels(axes[0, 1], "y", width=fig.bbox.width * 0.32)
-    wrap_axis_tick_labels(axes[0, 0], "x")
+        max_y_px = min(float(fig.bbox.width) * 0.19, float(fig.dpi) * 1.38)
+        _wrap_y_ticks_px(axes[0, 1], max_px=max_y_px, fontsize=6.5)
+        for lower_ax in fig.axes:
+            if lower_ax in {axes[0, 0], axes[0, 1]}:
+                continue
+            if lower_ax.get_yticklabels() and any(t.get_text() for t in lower_ax.get_yticklabels()):
+                _wrap_y_ticks_px(
+                    lower_ax,
+                    max_px=min(float(fig.bbox.width) * 0.15, float(fig.dpi) * 1.08),
+                    fontsize=5.8,
+                )
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        if distribution is not None:
+            from matplotlib.font_manager import FontProperties
+
+            pitch_px = float(axes[0, 0].get_window_extent(renderer).width) / max(len(x) + 0.10, 1.0)
+            slot_px = max(pitch_px * 0.80, 28.0)
+            tick_fs = 6.5
+            tick_font = FontProperties(size=tick_fs)
+            wrapped_x = [
+                wrap_figure_label(lbl, renderer=renderer, font=tick_font, width=slot_px)
+                for lbl in level_labels
+            ]
+            # If words still split in a narrow 2x2 column, step tick font down within journal floor.
+            if any(
+                any(w not in set(c.split()) for w in orig.split() if len(w) <= 18)
+                for orig, c in zip(level_labels, wrapped_x)
+            ):
+                tick_fs = 5.8
+                tick_font = FontProperties(size=tick_fs)
+                wrapped_x = [
+                    wrap_figure_label(lbl, renderer=renderer, font=tick_font, width=slot_px)
+                    for lbl in level_labels
+                ]
+            axes[0, 0].set_xticks(x, wrapped_x, fontsize=tick_fs)
+            max_x_lines = max((len(lbl.splitlines()) for lbl in wrapped_x), default=1)
+            if max_x_lines > 2:
+                cur_w, cur_h = fig.get_size_inches()
+                fig.set_size_inches(cur_w, max(cur_h, 5.4 + 0.22 * (max_x_lines - 2)), forward=False)
+        else:
+            wrap_axis_tick_labels(axes[0, 0], "x")
     # Keep the declared physical canvas through the shared tight-crop exporter.
     from matplotlib.patches import Rectangle
 

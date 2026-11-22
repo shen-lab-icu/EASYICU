@@ -82,6 +82,7 @@ from ...figures.publication import (
     save_publication_figure,
     style_category_axis,
     style_value_axis,
+    wrap_figure_label,
 )
 from ...contracts.figure_plan import (
     ROBUSTNESS_COMPLETE_CASE_INPUT,
@@ -1240,10 +1241,46 @@ def run_robustness_figure(
     if chart_type == "specification_grid":
         fig.subplots_adjust(left=0.02, right=0.98, bottom=0.08, top=0.9)
     else:
+        from matplotlib.font_manager import FontProperties
+
+        raw_spec_labels = [_reader_label(label) for label in rows["__label"]]
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        tick_font = FontProperties(size=6.5)
+        widest_raw = max(
+            (float(renderer.get_text_width_height_descent(lbl, tick_font, False)[0]) for lbl in raw_spec_labels),
+            default=0.0,
+        )
+        width_mm = 120.0
+        if widest_raw > fig.bbox.width * 0.40:
+            width_mm = min(180.0, max(148.0, 120.0 + (widest_raw - fig.bbox.width * 0.40) / fig.dpi * 25.4 * 0.6))
+            fig.set_size_inches(width_mm / 25.4, height_mm / 25.4, forward=False)
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+        max_label_px = min(float(fig.bbox.width) * 0.32, float(fig.dpi) * 1.38)
+        wrapped_spec = [
+            wrap_figure_label(lbl, renderer=renderer, font=tick_font, width=max_label_px)
+            for lbl in raw_spec_labels
+        ]
+        ax.set_yticklabels(wrapped_spec, fontsize=6.5)
+        max_lines = max((len(lbl.splitlines()) for lbl in wrapped_spec), default=1)
+        if max_lines > 1:
+            row_pitch_mm = max(6.0, 3.8 * max_lines + 2.8)
+            height_mm = max(height_mm, 24.0 + row_pitch_mm * len(rows))
+            fig.set_size_inches(width_mm / 25.4, height_mm / 25.4, forward=False)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        widest_left = max(
+            (float(lbl.get_window_extent(renderer).width) for lbl in ax.get_yticklabels()),
+            default=0.0,
+        )
+        left_frac = min(0.54, max(0.42, (widest_left + 14.0) / float(fig.bbox.width)))
         figure_mm = fig.get_figheight() * 25.4
         top_mm = 10.0 if chart_type == "sensitivity_forest" and anchor_bound else 6.0
-        fig.subplots_adjust(left=0.42, right=0.98, bottom=12.0 / figure_mm,
+        fig.subplots_adjust(left=left_frac, right=0.96, bottom=12.0 / figure_mm,
                             top=1.0 - top_mm / figure_mm)
+        for leg in fig.legends:
+            leg.set_bbox_to_anchor((left_frac, 1.0))
 
     contract = make_figure_contract(
         figure_id=figure_product,
@@ -1338,6 +1375,7 @@ def run_robustness_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.12,
     )
     plt.close(fig)
     figure_files = [path.name for key, path in outputs.items() if key != "contract"]
