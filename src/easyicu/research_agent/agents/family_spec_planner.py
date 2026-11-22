@@ -86,6 +86,7 @@ from ..planning.capability_gap import (
 )
 from ..planning.family_spec.landmark_categorical_template import reconcile_population_grouping
 from ..planning.question_requirements import (
+    DEFAULT_SECTION_BY_KIND,
     QUESTION_REQUIREMENTS_GUIDE,
     QuestionRequirementsError,
     exposure_arrangement_decisions,
@@ -1075,7 +1076,11 @@ def question_requirement_gap_feedback(
     """Reconsider scientific gaps that lack host verification."""
     feedback = []
     for index, item in enumerate(spec.question_requirements):
-        if item.gap is None or requirement_delivery_kinds(item):
+        if item.gap is None or requirement_delivery_kinds(item) or (
+            item.kind in DEFAULT_SECTION_BY_KIND
+            and not item.concepts
+            and item.gap.concept is None
+        ):
             continue
         if (
             item.gap.requirement == "estimand_unsupported"

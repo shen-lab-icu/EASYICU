@@ -1574,6 +1574,11 @@ def check_plan_requirements_for_repair(
     present: dict[_RequirementKey, list[_ObservedRequirement]] = defaultdict(list)
     unresolved: list[_RequirementRepair] = []
     for row in rows:
+        if row.get("disposition") in {
+            "covered_by_default_section",
+            "adopted_default_with_limitation",
+        }:
+            continue
         has_exposure_choice = bool(row.get("exposure_choice"))
         verdict = row.get("gap_verification")
         host_verified = row.get("verified_by_host") is True or has_exposure_choice
