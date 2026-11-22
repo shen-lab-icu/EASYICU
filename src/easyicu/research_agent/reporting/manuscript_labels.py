@@ -242,7 +242,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
     for name, variable in variables.items():
         if not include_unlabeled and name not in result:
             continue
-        if name in result and result[name] != name:
+        if name in result:
             continue
         if _is_row_identity(variable):
             continue

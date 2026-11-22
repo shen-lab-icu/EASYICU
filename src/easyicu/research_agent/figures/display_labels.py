@@ -205,10 +205,10 @@ def figure_language_labels(
 ) -> dict[str, str]:
     """Keep only labels a figure can show in its own (English) text.
 
-    A CJK variable label can use its registered English name or the supplied
-    English source description. A sealed grouping's descriptions also carry
-    its English level names (``variable=level``), including ones the Planner
-    did not label.
+    A CJK variable label uses the supplied English source description when
+    available, or its registered English name. A sealed grouping's descriptions
+    also carry its English level names (``variable=level``), including ones the
+    Planner did not label.
     """
 
     english = {
@@ -225,16 +225,14 @@ def figure_language_labels(
             result.setdefault(scope, scope_text)
     for key, label in (display_labels or {}).items():
         text = _figure_text(label)
+        if text is None:
+            text = _figure_text(english.get(str(key)))
         if text is None and has_cjk(label):
             registered = paper_language_display_labels(None, {str(key): label}).get(str(key))
             if registered != key:
                 text = _figure_text(registered)
         if text is not None:
             result[str(key)] = text
-            continue
-        description = _figure_text(english.get(str(key)))
-        if description is not None:
-            result[str(key)] = description
     return result
 
 

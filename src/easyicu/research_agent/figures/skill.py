@@ -1477,9 +1477,8 @@ class PublicationFigureSkill:
             header_y = -0.75
             ax.set_ylim(len(source_df) - 0.5, header_y - 0.15)
             ax.set_xlabel(
-                "Primary effect estimate (95% CI"
-                + ("; * reconstructed from SE" if has_reconstructed_ci else "")
-                + ")"
+                "Primary effect estimate (95% CI)"
+                + ("\n* reconstructed from SE" if has_reconstructed_ci else "")
             )
             ax.set_title("Pre-specified robustness panel", loc="left", pad=8)
             ax.grid(
