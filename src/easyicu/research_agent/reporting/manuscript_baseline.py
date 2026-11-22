@@ -71,11 +71,46 @@ def missing_baseline_method_mentions(
     )
 
 
+def _filter_mentions_to_table_one(
+    mentions: Mapping[str, Sequence[str]],
+    table_one_variables: Sequence[str],
+    context: ResearchContext | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Restrict baseline mention targets to variables present in Table 1."""
+
+    table_set = {str(v).strip().casefold() for v in table_one_variables if str(v).strip()}
+    if not table_set:
+        return {}
+    by_name: dict[str, Any] = {}
+    if isinstance(context, ResearchContext):
+        by_name = {v.name.casefold(): v for v in context.variables}
+    table_concepts = set(table_set)
+    for var_key in list(table_set):
+        desc = by_name.get(var_key)
+        src = getattr(desc, "source_concept", None) if desc is not None else None
+        if src:
+            table_concepts.add(str(src).strip().casefold())
+    filtered: dict[str, tuple[str, ...]] = {}
+    for required, aliases in mentions.items():
+        candidates = {str(required).strip().casefold()}
+        candidates.update(str(a).strip().casefold() for a in aliases if str(a).strip())
+        if candidates & table_concepts:
+            filtered[required] = tuple(aliases)
+    return filtered
+
+
 def baseline_reporting_mentions(
     context: ResearchContext | None,
     reader_display_labels: Mapping[str, str] | None = None,
+    *,
+    table_one_variables: Sequence[str] | None = None,
 ) -> dict[str, tuple[str, ...]]:
-    """Return source names and approved reader labels for every accepted row."""
+    """Return source names and approved reader labels for every accepted row.
+
+    When ``table_one_variables`` is provided (the executed Table 1 variable
+    roster), only baseline variables actually represented in Table 1 are
+    returned so Methods never claims a variable that Table 1 lacks.
+    """
 
     if not isinstance(context, ResearchContext):
         return {}
@@ -101,7 +136,52 @@ def baseline_reporting_mentions(
             mentions[required] = tuple(dict.fromkeys(
                 " ".join(alias.split()) for alias in aliases if alias.strip()
             ))
+    if table_one_variables is not None:
+        return _filter_mentions_to_table_one(mentions, table_one_variables, context)
     return mentions
+
+
+def methods_baseline_variables_absent_from_table_one(
+    methods_variables_prose: str,
+    *,
+    table_one_variables: Sequence[str],
+    expected_baseline_mentions: Mapping[str, Sequence[str]] | None = None,
+    reader_display_labels: Mapping[str, str] | None = None,
+    context: ResearchContext | None = None,
+) -> tuple[str, ...]:
+    """Return baseline variables named in Methods/Variables that Table 1 lacks."""
+
+    table_set = {str(v).strip().casefold() for v in table_one_variables if str(v).strip()}
+    if not table_set or not str(methods_variables_prose or "").strip():
+        return ()
+
+    candidates: dict[str, tuple[str, ...]] = {}
+    if context is not None:
+        candidates.update(baseline_reporting_mentions(context, reader_display_labels))
+    for key, aliases in (expected_baseline_mentions or {}).items():
+        merged = list(candidates.get(key, ()))
+        for alias in aliases:
+            cleaned = " ".join(str(alias).split())
+            if cleaned and cleaned not in merged:
+                merged.append(cleaned)
+        if merged:
+            candidates[key] = tuple(merged)
+    if not candidates:
+        return ()
+
+    in_table = set(_filter_mentions_to_table_one(candidates, table_one_variables, context))
+    prose = str(methods_variables_prose)
+    absent_named: list[str] = []
+    for name, aliases in candidates.items():
+        if name in in_table:
+            continue
+        if any(
+            re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", prose, re.I)
+            for alias in aliases
+            if alias
+        ):
+            absent_named.append(name)
+    return tuple(dict.fromkeys(absent_named))
 
 
 _BASELINE_CONTRACT_MARKER = "ACCEPTED BASELINE NAMING CONTRACT:\n"
@@ -277,6 +357,37 @@ def render_baseline_methods_statement(
     return sentence, tuple(covered)
 
 
+def _mentions_from_table_one_variables(
+    table_one_variables: Sequence[str],
+    context: ResearchContext | None = None,
+    reader_display_labels: Mapping[str, str] | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Build reader mention aliases directly from executed Table 1 variables."""
+
+    labels = reader_display_labels or {}
+    by_name = (
+        {v.name: v for v in context.variables}
+        if isinstance(context, ResearchContext)
+        else {}
+    )
+    mentions: dict[str, tuple[str, ...]] = {}
+    for raw_name in table_one_variables:
+        name = str(raw_name or "").strip()
+        if not name:
+            continue
+        aliases = [name]
+        if labels.get(name):
+            aliases.append(str(labels[name]))
+        desc_obj = by_name.get(name)
+        if desc_obj is not None:
+            description = " ".join(str(desc_obj.description or "").split())
+            if description and len(description) <= 100 and not re.search(r"[.;\n]", description):
+                aliases.append(description)
+                aliases.append(re.sub(r"^patient\s+", "", description, flags=re.I))
+        mentions[name] = tuple(dict.fromkeys(" ".join(a.split()) for a in aliases if a.strip()))
+    return mentions
+
+
 def fill_missing_baseline_methods_statement(
     manuscript: str,
     *,
@@ -285,19 +396,28 @@ def fill_missing_baseline_methods_statement(
     reader_display_labels: Mapping[str, str] | None = None,
     allowed_evidence_ids: Sequence[str] = (),
     language: str = "en",
+    table_one_variables: Sequence[str] | None = None,
 ) -> tuple[str, tuple[dict[str, Any], ...]]:
     """Deterministically fill omitted baseline variable mentions in Methods/Variables.
 
     Fails closed (returns the manuscript unchanged) when no verified registered
     evidence owner exists, when no safe reader label exists, or when `## Methods`
-    is absent. Never alters existing text or binding tokens.
+    is absent. Never alters existing text or binding tokens. When
+    ``table_one_variables`` is provided, only variables represented in Table 1
+    are included in the generated baseline sentence.
     """
 
     from .manuscript_surface import _strip_audit_markup
 
     mentions: dict[str, tuple[str, ...]] = {}
     if context is not None:
-        mentions.update(baseline_reporting_mentions(context, reader_display_labels))
+        mentions.update(
+            baseline_reporting_mentions(
+                context,
+                reader_display_labels,
+                table_one_variables=table_one_variables,
+            )
+        )
     for key, aliases in (expected_mentions or {}).items():
         merged = list(mentions.get(key, ()))
         for alias in aliases:
@@ -306,6 +426,14 @@ def fill_missing_baseline_methods_statement(
                 merged.append(cleaned)
         if merged:
             mentions[key] = tuple(merged)
+    if table_one_variables is not None:
+        mentions = _filter_mentions_to_table_one(mentions, table_one_variables, context)
+        if not mentions:
+            mentions = _mentions_from_table_one_variables(
+                table_one_variables,
+                context=context,
+                reader_display_labels=reader_display_labels,
+            )
     if not mentions:
         return manuscript, ()
 

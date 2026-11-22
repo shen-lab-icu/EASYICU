@@ -30,6 +30,11 @@ from .bibtex import (
 )
 from .manuscript_figures import ManuscriptFigure
 from .manuscript_labels import has_cjk, normalize_paper_language
+from .manuscript_surface import (
+    is_audit_section_title,
+    strip_audit_and_provenance_for_reader,
+    strip_hash_notes,
+)
 from ..literature import (
     CitationRecord,
     LiteratureBundle,
@@ -164,7 +169,13 @@ def _claim_link(claim_id: str, claim_base_url: Optional[str]) -> str:
     return "claim-" + re.sub(r"[^A-Za-z0-9.-]+", "-", claim_id).strip("-")
 
 
-def _md_inline_to_latex(line: str, *, claim_base_url: Optional[str] = None) -> str:
+def _md_inline_to_latex(
+    line: str,
+    *,
+    claim_base_url: Optional[str] = None,
+    defined_footnotes: Optional[frozenset[str]] = None,
+    strip_footnotes: bool = False,
+) -> str:
     """Convert markdown inline syntax to LaTeX.
 
     The function expects raw markdown — do NOT pre-escape special
@@ -174,6 +185,18 @@ def _md_inline_to_latex(line: str, *, claim_base_url: Optional[str] = None) -> s
     remaining plain text, then put the rendered LaTeX back.
     """
     placeholders: list = []
+    # Strip any raw evidence/claim placeholders defensively so internal tokens
+    # never leak into reader LaTeX or PDFs.
+    line = re.sub(r"\{(?:evidence|claim):[^}\n]+\}", "", line)
+
+    def _keep_footnote_link(claim_id: str) -> bool:
+        if strip_footnotes:
+            return False
+        if claim_base_url:
+            return True
+        if defined_footnotes is None:
+            return True
+        return claim_id in defined_footnotes
 
     def _link(match: "re.Match[str]") -> str:
         url = _escape_url(match.group("url"))
@@ -203,7 +226,11 @@ def _md_inline_to_latex(line: str, *, claim_base_url: Optional[str] = None) -> s
         return f"\x00{len(placeholders) - 1}\x00"
 
     def _numeric_marker(match: "re.Match[str]") -> str:
-        target = _claim_link(match.group("id"), claim_base_url)
+        claim_id = match.group("id")
+        if not _keep_footnote_link(claim_id):
+            placeholders.append("")
+            return f"\x00{len(placeholders) - 1}\x00"
+        target = _claim_link(claim_id, claim_base_url)
         command = r"\href" if claim_base_url else r"\hyperlink"
         placeholders.append(
             r"\textsuperscript{"
@@ -211,15 +238,19 @@ def _md_inline_to_latex(line: str, *, claim_base_url: Optional[str] = None) -> s
             + "{"
             + target
             + r"}{\texttt{"
-            + _escape_latex(match.group("id"))
+            + _escape_latex(claim_id)
             + "}}}"
         )
         return f"\x00{len(placeholders) - 1}\x00"
 
     def _bound_numeric_marker(match: "re.Match[str]") -> str:
-        target = _claim_link(match.group("id"), claim_base_url)
-        command = r"\href" if claim_base_url else r"\hyperlink"
+        claim_id = match.group("id")
         value = _escape_latex(match.group("value"))
+        if not _keep_footnote_link(claim_id):
+            placeholders.append(value)
+            return f"\x00{len(placeholders) - 1}\x00"
+        target = _claim_link(claim_id, claim_base_url)
+        command = r"\href" if claim_base_url else r"\hyperlink"
         placeholders.append(command + "{" + target + "}{" + value + "}")
         return f"\x00{len(placeholders) - 1}\x00"
 
@@ -245,8 +276,7 @@ def _md_inline_to_latex(line: str, *, claim_base_url: Optional[str] = None) -> s
         return f"\x00{len(placeholders) - 1}\x00"
 
     def _scientific_numeric_marker(match: "re.Match[str]") -> str:
-        target = _claim_link(match.group("id"), claim_base_url)
-        command = r"\href" if claim_base_url else r"\hyperlink"
+        claim_id = match.group("id")
         value = (
             "$"
             + _escape_latex(match.group("coefficient"))
@@ -254,6 +284,11 @@ def _md_inline_to_latex(line: str, *, claim_base_url: Optional[str] = None) -> s
             + _escape_latex(str(int(match.group("exponent"))))
             + "}$"
         )
+        if not _keep_footnote_link(claim_id):
+            placeholders.append(value)
+            return f"\x00{len(placeholders) - 1}\x00"
+        target = _claim_link(claim_id, claim_base_url)
+        command = r"\href" if claim_base_url else r"\hyperlink"
         placeholders.append(command + "{" + target + "}{" + value + "}")
         return f"\x00{len(placeholders) - 1}\x00"
 
@@ -302,6 +337,7 @@ def scaffold_to_latex(
     claim_base_url: Optional[str] = None,
     language: str = "en",
     source_database: Optional[str] = None,
+    reader_hygiene: bool = False,
 ) -> str:
     """Convert the markdown manuscript scaffold into a LaTeX document.
 
@@ -335,10 +371,17 @@ def scaffold_to_latex(
     # when evidence ids are unresolved. pdflatex would otherwise emit
     # raw ``<!`` text into the rendered PDF.
     markdown = _HTML_COMMENT_PATTERN.sub("", markdown)
+    if reader_hygiene:
+        markdown, _ = strip_audit_and_provenance_for_reader(markdown)
     # A strict evidence filter can remove an unsupported generated title while
     # preserving the Markdown H1 marker. Treat a bare leading H1 as absent
     # metadata; the caller-supplied host title remains authoritative.
     markdown = re.sub(r"\A\s*#\s*(?:\n|\Z)", "", markdown, count=1)
+    defined_footnotes = frozenset(
+        m.group("id")
+        for line in markdown.splitlines()
+        if (m := _NUMERIC_FOOTNOTE_DEFINITION_PATTERN.match(line.strip())) is not None
+    )
 
     if bibliography is not None:
         allowed_citation_keys = set(manuscript_citable_keys(bibliography))
@@ -468,6 +511,8 @@ def scaffold_to_latex(
                 leading_title_body,
                 claim_base_url=claim_base_url,
                 language=paper_language,
+                defined_footnotes=defined_footnotes,
+                strip_footnotes=reader_hygiene,
             )
         )
         parts.append("")
@@ -477,7 +522,11 @@ def scaffold_to_latex(
             if body:
                 parts.append(
                     _render_body(
-                        body, claim_base_url=claim_base_url, language=paper_language,
+                        body,
+                        claim_base_url=claim_base_url,
+                        language=paper_language,
+                        defined_footnotes=defined_footnotes,
+                        strip_footnotes=reader_hygiene,
                     )
                 )
                 parts.append("")
@@ -485,13 +534,19 @@ def scaffold_to_latex(
         cmd = section_cmd.get(level, r"\paragraph")
         if title_text.strip().lower() in {"title"}:
             continue  # already in \maketitle
+        if is_audit_section_title(title_text):
+            continue  # audit/provenance sections live in manuscript_audit_appendix.md
         if title_text.strip().lower() == "discussion":
             parts.append(r"\section{Discussion}")
             parts.append("")
             if body:
                 parts.append(
                     _render_body(
-                        body, claim_base_url=claim_base_url, language=paper_language,
+                        body,
+                        claim_base_url=claim_base_url,
+                        language=paper_language,
+                        defined_footnotes=defined_footnotes,
+                        strip_footnotes=reader_hygiene,
                     )
                 )
                 parts.append("")
@@ -501,7 +556,11 @@ def scaffold_to_latex(
         if body:
             parts.append(
                 _render_body(
-                    body, claim_base_url=claim_base_url, language=paper_language,
+                    body,
+                    claim_base_url=claim_base_url,
+                    language=paper_language,
+                    defined_footnotes=defined_footnotes,
+                    strip_footnotes=reader_hygiene,
                 )
             )
             parts.append("")
@@ -556,7 +615,8 @@ def scaffold_to_latex(
                     cells[0] = r"\hspace*{1em}" + cells[0].lstrip()
                 parts.append(" & ".join(cells) + r" \\")
             parts.extend([r"\bottomrule", r"\end{longtable}"])
-            for note in table.notes:
+            clean_notes, _relocated_hash_notes = strip_hash_notes(table.notes)
+            for note in clean_notes:
                 parts.append(r"\par\noindent " + _escape_latex(note))
             parts.extend([r"\endgroup", ""])
 
@@ -679,6 +739,8 @@ def _render_body(
     *,
     claim_base_url: Optional[str] = None,
     language: str = "en",
+    defined_footnotes: Optional[frozenset[str]] = None,
+    strip_footnotes: bool = False,
 ) -> str:
     """Render a section body: bullets become itemize, paragraphs stay as-is."""
     paper_language = normalize_paper_language(language)
@@ -693,7 +755,13 @@ def _render_body(
         out.append(r"\begin{itemize}")
         for b in bullet_buffer:
             out.append(
-                "  \\item " + _md_inline_to_latex(b, claim_base_url=claim_base_url)
+                "  \\item "
+                + _md_inline_to_latex(
+                    b,
+                    claim_base_url=claim_base_url,
+                    defined_footnotes=defined_footnotes,
+                    strip_footnotes=strip_footnotes,
+                )
             )
         out.append(r"\end{itemize}")
         bullet_buffer.clear()
@@ -701,6 +769,8 @@ def _render_body(
     for line in lines:
         definition = _NUMERIC_FOOTNOTE_DEFINITION_PATTERN.match(line.strip())
         if definition:
+            if strip_footnotes:
+                continue
             flush_bullets()
             if not provenance_started:
                 out.extend([
@@ -733,7 +803,14 @@ def _render_body(
             if stripped == "":
                 out.append("")
             else:
-                out.append(_md_inline_to_latex(stripped, claim_base_url=claim_base_url))
+                out.append(
+                    _md_inline_to_latex(
+                        stripped,
+                        claim_base_url=claim_base_url,
+                        defined_footnotes=defined_footnotes,
+                        strip_footnotes=strip_footnotes,
+                    )
+                )
     flush_bullets()
     return "\n".join(out)
 

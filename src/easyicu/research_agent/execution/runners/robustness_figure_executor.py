@@ -1159,12 +1159,17 @@ def run_robustness_figure(
         draw_interval_rows(
             ax, estimates, lows, highs, drawn_independent, palette=palette, color="blue", null=null_value,
         )
-        if scale_contract.multiplicative:
-            ax.set_xscale("log")
-            from matplotlib.ticker import FuncFormatter, MaxNLocator, NullLocator
-            ax.xaxis.set_major_locator(MaxNLocator(nbins=4, min_n_ticks=3))
-            ax.xaxis.set_major_formatter(FuncFormatter(lambda value, _pos: f"{value:g}"))
-            ax.xaxis.set_minor_locator(NullLocator())
+        from ._shared import apply_data_driven_interval_xlim
+
+        apply_data_driven_interval_xlim(
+            ax,
+            estimates=estimates,
+            lows=lows,
+            highs=highs,
+            multiplicative=bool(scale_contract.multiplicative),
+            null_value=null_value,
+            extra_values=[anchor_value] if anchor_value is not None else (),
+        )
         # The anchor the specifications are compared against. Drawn whenever the
         # plan bound it, because binding it is what asks for it to be shown.
         if anchor_value is not None:

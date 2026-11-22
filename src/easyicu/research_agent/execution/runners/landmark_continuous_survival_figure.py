@@ -231,7 +231,6 @@ def _render(
     from ...figures.publication import (
         add_panel_label,
         apply_publication_style,
-        configure_ratio_axis,
         curve_kwargs,
         draw_interval_rows,
         draw_number_at_risk,
@@ -355,7 +354,17 @@ def _render(
         draw_interval_rows(
             ax_hr, estimates, lows, highs, positions, palette=palette, color="blue", null=1.0,
         )
-        configure_ratio_axis(ax_hr, lows=lows, highs=highs)
+        from ._shared import apply_data_driven_interval_xlim
+
+        apply_data_driven_interval_xlim(
+            ax_hr,
+            estimates=estimates,
+            lows=lows,
+            highs=highs,
+            multiplicative=True,
+            null_value=1.0,
+            pad_ratio=1.12,
+        )
         style_category_axis(ax_hr)
         ax_hr.set_yticks(
             positions,

@@ -59,26 +59,33 @@ from ..figures.skill import PublicationFigureSkill
 from ..publication_skills import compile_publication_skill_activation
 from .latex import scaffold_to_latex
 from .manuscript_tables import (
+    ManuscriptTablePopulationMismatchError,
     ManuscriptTableProjectionError,
     ReaderTableCallout,
     build_manuscript_tables,
     declared_table_callouts,
+    extract_primary_analysis_n,
     reader_table_digest,
 )
 from .manuscript_figures import (
     ManuscriptFigureProjectionError,
+    ReaderFigureCallout,
     build_manuscript_figures,
+    declared_figure_callouts,
+    reader_figure_digest,
     register_manuscript_figure_projection,
     select_figure_exports,
 )
 from .publication_disclosure_review import persist_publication_disclosure_review
 from .manuscript_literature import (
     audit_manuscript_literature,
+    drop_unverified_literature_citations,
     remove_sentences_with_unknown_literature_keys,
     repair_evidence_ids_mistyped_as_literature,
     repair_missing_context_section_citations,
     repair_missing_methods_method_citation,
     render_writer_literature_digest,
+    verified_literature_bundle,
 )
 from .manuscript_quality import (
     ManuscriptQualityFinding,
@@ -105,7 +112,10 @@ from .manuscript_source_name import (
     ensure_registered_source_database_facts,
     registered_source_database_name,
 )
-from .manuscript_surface import repair_filtered_section_openers
+from .manuscript_surface import (
+    repair_filtered_section_openers,
+    write_manuscript_audit_appendix,
+)
 from .administrative_authority import load_manuscript_administrative_authority
 from .manuscript_provenance import (
     ManuscriptProvenanceError,
@@ -822,6 +832,7 @@ class _DraftStageResult:
     writer_error_message: Optional[str]
     scaffold: str
     reader_tables: tuple[ReaderTableCallout, ...] = ()
+    reader_figures: tuple[ReaderFigureCallout, ...] = ()
     absent_owner_claim_targets: tuple[Mapping[str, Any], ...] = ()
     unregistered_evidence: tuple[UnregisteredEvidence, ...] = ()
 
@@ -1761,6 +1772,70 @@ def _citation_repair_findings(
     return findings
 
 
+def _build_and_register_writer_evidence_digest(
+    pipeline: Any,
+    *,
+    context: Any,
+    evidence: Any,
+    per_step_records: Sequence[Dict[str, Any]],
+    run_dir: Path,
+    population: AnalyzedPopulation | None,
+    extra_digests: Sequence[str] = (),
+) -> str:
+    """Build, persist, and register the authoritative Writer evidence digest."""
+    writer_authority_records = (
+        RegisteredOutputEnvelopeConsumer().authoritative_writer_records(
+            current_step_records(per_step_records),
+            evidence_store=evidence,
+        )
+    )
+    if pipeline._writer_digest_widened:
+        writer_evidence_digest = _render_writer_evidence_digest_v2(
+            writer_authority_records,
+            context=context,
+            run_dir=run_dir,
+            evidence=evidence,
+            secondary_cap_per_step=pipeline._writer_digest_secondary_cap_per_step,
+            population=population,
+        )
+    else:
+        writer_evidence_digest = _render_writer_evidence_digest(
+            context=context,
+            run_dir=run_dir,
+            per_step_records=writer_authority_records,
+            evidence=evidence,
+            population=population,
+        )
+    for digest_block in extra_digests:
+        if digest_block:
+            writer_evidence_digest = (
+                writer_evidence_digest.rstrip("\n") + "\n\n" + digest_block + "\n"
+            )
+    writer_digest_path = run_dir / "writer_evidence_digest.md"
+    writer_digest_path.write_text(writer_evidence_digest, encoding="utf-8")
+    evidence.register_text(
+        kind="log",
+        description=(
+            "Writer evidence digest "
+            f"({'v2 widened' if pipeline._writer_digest_widened else 'v1 primary-only'})."
+        ),
+        text=writer_evidence_digest,
+        filename="writer_evidence_digest.md",
+        evidence_id="writer_evidence_digest",
+        on_sha_change="new_id",
+        producer="pipeline",
+        generation_mode="system",
+        metadata={
+            "writer_digest_widened": bool(pipeline._writer_digest_widened),
+            "step_result_envelope_authority": True,
+            "writer_digest_secondary_cap_per_step": int(
+                pipeline._writer_digest_secondary_cap_per_step
+            ),
+        },
+    )
+    return writer_evidence_digest
+
+
 def _draft_manuscript(
     pipeline: Any,
     *,
@@ -1804,6 +1879,12 @@ def _draft_manuscript(
     reader_tables = declared_table_callouts(
         plan=execute_result.plan, evidence_records=current_verified_evidence_records, run_dir=run_dir,
         context=context, language=run_language,
+    )
+    reader_figures = declared_figure_callouts(
+        evidence_records=current_verified_evidence_records,
+        run_dir=run_dir,
+        analysis_plan=execute_result.plan,
+        language=run_language,
     )
     preferred_writer_evidence_names = _preferred_writer_evidence_names(
         evidence,
@@ -1866,51 +1947,22 @@ def _draft_manuscript(
         )
     writer_error_message: Optional[str] = None
     try:
-        writer_authority_records = (
-            RegisteredOutputEnvelopeConsumer().authoritative_writer_records(
-                current_step_records(per_step_records),
-                evidence_store=evidence,
+        extra_digests = tuple(
+            block
+            for block in (
+                reader_table_digest(reader_tables) if reader_tables else "",
+                reader_figure_digest(reader_figures) if reader_figures else "",
             )
+            if block
         )
-        if pipeline._writer_digest_widened:
-            writer_evidence_digest = _render_writer_evidence_digest_v2(
-                writer_authority_records,
-                context=context,
-                run_dir=run_dir,
-                evidence=evidence,
-                secondary_cap_per_step=pipeline._writer_digest_secondary_cap_per_step,
-                population=population,
-            )
-        else:
-            writer_evidence_digest = _render_writer_evidence_digest(
-                context=context,
-                run_dir=run_dir,
-                per_step_records=writer_authority_records,
-                evidence=evidence,
-                population=population,
-            )
-        if reader_tables:
-            writer_evidence_digest = (
-                writer_evidence_digest.rstrip("\n") + "\n\n" + reader_table_digest(reader_tables) + "\n"
-            )
-        writer_digest_path = run_dir / "writer_evidence_digest.md"
-        writer_digest_path.write_text(writer_evidence_digest, encoding="utf-8")
-        evidence.register_text(
-            kind="log",
-            description=(
-                "Writer evidence digest "
-                f"({'v2 widened' if pipeline._writer_digest_widened else 'v1 primary-only'})."
-            ),
-            text=writer_evidence_digest, filename="writer_evidence_digest.md",
-            evidence_id="writer_evidence_digest", on_sha_change="new_id",
-            producer="pipeline", generation_mode="system",
-            metadata={
-                "writer_digest_widened": bool(pipeline._writer_digest_widened),
-                "step_result_envelope_authority": True,
-                "writer_digest_secondary_cap_per_step": int(
-                    pipeline._writer_digest_secondary_cap_per_step
-                ),
-            },
+        writer_evidence_digest = _build_and_register_writer_evidence_digest(
+            pipeline,
+            context=context,
+            evidence=evidence,
+            per_step_records=per_step_records,
+            run_dir=run_dir,
+            population=population,
+            extra_digests=extra_digests,
         )
         if section_repair is None:
             scaffold = _render_or_resume_writer_scaffold(
@@ -2251,6 +2303,7 @@ def _draft_manuscript(
         writer_error_message=writer_error_message,
         scaffold=scaffold,
         reader_tables=reader_tables,
+        reader_figures=reader_figures,
         absent_owner_claim_targets=absent_owner_claim_targets,
         unregistered_evidence=unregistered_evidence,
     )
@@ -2499,6 +2552,8 @@ def _filter_manuscript_numbers(
         bound, evidence=evidence, per_step_records=per_step_records, literature=literature,
         removal_spans=numeric_spans, **method_fact_binding(evidence, per_step_records),
     )
+    if removed:
+        filtered = repair_filtered_section_openers(filtered, before_filter=bound)
     if not (removed or evidence_drops):
         return filtered, (), (), None
     before, numeric_drops, feedback = numeric_removal_feedback(bound, numeric_spans)
@@ -2530,36 +2585,18 @@ def _filter_manuscript_numbers(
     return filtered, feedback, loss, repair_scaffold
 
 
-def _bind_and_review_manuscript(
-    pipeline: Any,
-    *,
-    critic: CriticAgent,
-    evidence: Any,
-    findings: List[ValidationFinding],
-    literature: Optional[LiteratureBundle],
-    per_step_records: Sequence[Dict[str, Any]],
-    current_evidence_names: Sequence[str],
+def _apply_binding_literature_hygiene(
     scaffold: str,
-    writer_error_message: Optional[str],
-    writer_probe_mode: bool,
-    writer_probe_failed_steps: Sequence[str],
+    *,
+    literature: Optional[LiteratureBundle],
+    current_evidence_names: Sequence[str],
+    evidence: Any,
     run_dir: Path,
-    reader_display_labels: Mapping[str, str],
-    manuscript_language: str,
+    findings: List[ValidationFinding],
     context: ResearchContext | None = None,
     plan: AnalysisPlan | None = None,
-    reader_tables: Sequence[ReaderTableCallout] = (),
-    unregistered_evidence: Sequence[UnregisteredEvidence] = (),
-) -> _BindingStageResult:
-    """Bind manuscript claims to current evidence and persist the critique."""
-    claim_labels = reader_claim_labels(context, reader_display_labels)
-    writer_scaffold = scaffold
-    primary_result_facts = compile_primary_counts_only_report_facts(
-        per_step_records, evidence=evidence, reader_display_labels=reader_display_labels,
-        context=context, manuscript_language=manuscript_language, plan=plan,
-        include_repair_facts=True,
-    )
-    scaffold, selected_question_facts = take_question_fact_tokens(scaffold, primary_result_facts)
+) -> str:
+    """Sanitize mistyped, unknown, and unverified literature citations before binding."""
     scaffold, mistyped_literature_repairs = repair_evidence_ids_mistyped_as_literature(
         scaffold,
         literature,
@@ -2595,11 +2632,83 @@ def _bind_and_review_manuscript(
                 },
             )
         )
+    unverified_drop = drop_unverified_literature_citations(
+        scaffold,
+        literature,
+        plan=plan,
+        database=getattr(getattr(context, "cohort", None), "database", None),
+        require_venue_or_identifier=False,
+    )
+    if unverified_drop.dropped_keys:
+        scaffold = unverified_drop.manuscript
+        findings.append(
+            ValidationFinding(
+                validator="manuscript_literature",
+                severity="warning",
+                message=(
+                    "Dropped literature/plan citation(s) failing completeness "
+                    "verification: " + ", ".join(unverified_drop.dropped_keys)
+                ),
+                detail={
+                    "dropped_keys": list(unverified_drop.dropped_keys),
+                    "reasons_by_key": {
+                        k: list(v) for k, v in unverified_drop.reasons_by_key.items()
+                    },
+                    "editorial_open_items": list(unverified_drop.editorial_open_items),
+                },
+            )
+        )
     # Rewrites after the write-phase repair can drop the comparator citation.
-    scaffold = _restore_binding_context_citations(scaffold, literature=literature, findings=findings)
+    scaffold = _restore_binding_context_citations(
+        scaffold, literature=literature, findings=findings
+    )
     _persist_literature_audit(
         scaffold, literature=literature, evidence=evidence,
         run_dir=run_dir, findings=findings,
+    )
+    return scaffold
+
+
+def _bind_and_review_manuscript(
+    pipeline: Any,
+    *,
+    critic: CriticAgent,
+    evidence: Any,
+    findings: List[ValidationFinding],
+    literature: Optional[LiteratureBundle],
+    per_step_records: Sequence[Dict[str, Any]],
+    current_evidence_names: Sequence[str],
+    scaffold: str,
+    writer_error_message: Optional[str],
+    writer_probe_mode: bool,
+    writer_probe_failed_steps: Sequence[str],
+    run_dir: Path,
+    reader_display_labels: Mapping[str, str],
+    manuscript_language: str,
+    context: ResearchContext | None = None,
+    plan: AnalysisPlan | None = None,
+    reader_tables: Sequence[ReaderTableCallout] = (),
+    reader_figures: Sequence[ReaderFigureCallout] = (),
+    unregistered_evidence: Sequence[UnregisteredEvidence] = (),
+) -> _BindingStageResult:
+    """Bind manuscript claims to current evidence and persist the critique."""
+    claim_labels = reader_claim_labels(context, reader_display_labels)
+    writer_scaffold = scaffold
+    primary_result_facts = compile_primary_counts_only_report_facts(
+        per_step_records, evidence=evidence, reader_display_labels=reader_display_labels,
+        context=context, manuscript_language=manuscript_language, plan=plan,
+        include_repair_facts=True,
+    )
+    scaffold, selected_question_facts = take_question_fact_tokens(scaffold, primary_result_facts)
+    scaffold = _apply_binding_literature_hygiene(
+        scaffold,
+        literature=literature,
+        current_evidence_names=current_evidence_names,
+        evidence=evidence,
+        run_dir=run_dir,
+        findings=findings,
+        context=context,
+        plan=plan,
     )
 
     enforce = partial(evidence.enforce_evidence_bound_scaffold, per_step_records=per_step_records)
@@ -2666,9 +2775,12 @@ def _bind_and_review_manuscript(
     # Reapply only host-registered callouts before the unchanged binding gates.
     evidence_bound_scaffold, _display_callouts = repair_registered_display_callouts(
         evidence_bound_scaffold,
-        expected_display_labels=expected_manuscript_display_labels(current_evidence_names, reader_tables),
+        expected_display_labels=expected_manuscript_display_labels(
+            current_evidence_names, reader_tables, reader_figures=reader_figures
+        ),
         analysis_plan=plan,
         reader_tables=reader_tables,
+        reader_figures=reader_figures,
     )
     bound_unfiltered = evidence.bind_manuscript(
         evidence_bound_scaffold,
@@ -2925,10 +3037,24 @@ def _bind_and_review_manuscript(
         evidence=evidence,
         findings=findings,
         expected_display_labels=expected_manuscript_display_labels(
-            current_evidence_names, reader_tables
+            current_evidence_names, reader_tables, reader_figures=reader_figures
         ),
         reader_display_labels=reader_display_labels,
-        expected_baseline_mentions=baseline_reporting_mentions(context, reader_display_labels),
+        expected_baseline_mentions=baseline_reporting_mentions(
+            context,
+            reader_display_labels,
+            table_one_variables=(
+                tuple(
+                    item.name
+                    for step in plan.steps
+                    if step.table_one_spec is not None
+                    for item in step.table_one_spec.variables
+                )
+                if plan is not None
+                and any(step.table_one_spec is not None for step in plan.steps)
+                else None
+            ),
+        ),
         registered_diagnostic_kinds=registered_diagnostic_kinds,
     )
     if not writer_probe_mode:
@@ -3146,9 +3272,24 @@ def _append_deferred_source_flow(
     _persist_manuscript_quality_artifacts(bound=bound, bound_evidence_id=record.evidence_id,
         run_dir=run_dir, evidence=evidence, findings=findings, analysis_plan=plan,
         expected_primary_result_facts=binding.primary_result_facts,
-        expected_display_labels=expected_manuscript_display_labels(draft.current_evidence_names, draft.reader_tables),
+        expected_display_labels=expected_manuscript_display_labels(
+            draft.current_evidence_names, draft.reader_tables, reader_figures=draft.reader_figures
+        ),
         reader_display_labels=dict(plan.display_labels or {}),
-        expected_baseline_mentions=baseline_reporting_mentions(context, plan.display_labels))
+        expected_baseline_mentions=baseline_reporting_mentions(
+            context,
+            plan.display_labels,
+            table_one_variables=(
+                tuple(
+                    item.name
+                    for step in plan.steps
+                    if step.table_one_spec is not None
+                    for item in step.table_one_spec.variables
+                )
+                if any(step.table_one_spec is not None for step in plan.steps)
+                else None
+            ),
+        ))
     findings.append(ValidationFinding(validator="first_observed_local_report", severity="info",
         message="Source population counts were bound locally after model review; no model reviewed or received this host-generated section.",
         evidence_ids=["first_observed_source_flow", record.evidence_id]))
@@ -3215,6 +3356,83 @@ def _record_host_deliveries(
     _atomic_write_text(run_dir / HOST_DELIVERY_RECEIPT, json.dumps(payload, sort_keys=True), expected_root=run_dir)
 
 
+def _run_post_binding_causal_audit(
+    *,
+    bound_path: Path,
+    current_verified_evidence_records: Sequence[Any],
+    evidence: Any,
+    findings: List[ValidationFinding],
+    run_dir: Path,
+) -> None:
+    """Run the post-binding O18 causal-claim audit and register its outputs."""
+    try:
+        bound_text = bound_path.read_text(encoding="utf-8")
+    except Exception:
+        bound_text = ""
+    causal_report = run_causal_audit(
+        evidence_records=current_verified_evidence_records,
+        run_dir=run_dir,
+        bound_manuscript=bound_text,
+    )
+    causal_json = run_dir / "causal_audit_report.json"
+    causal_md = run_dir / "causal_audit_report.md"
+    causal_report.write_json(causal_json)
+    causal_report.write_markdown(causal_md)
+    if evidence.get("causal_audit_report") is None:
+        evidence.register_file(
+            kind="statistic",
+            description=(
+                "Causal-claim audit (O18): effect labels "
+                "(associational / causal_explicit / "
+                "causal_overclaimed) and causal-language hits."
+            ),
+            source_path=causal_json,
+            evidence_id="causal_audit_report",
+            producer="pipeline",
+            generation_mode="system",
+        )
+    if evidence.get("causal_audit_summary") is None:
+        evidence.register_file(
+            kind="log",
+            description="Human-readable causal-audit summary (O18).",
+            source_path=causal_md,
+            evidence_id="causal_audit_summary",
+            producer="pipeline",
+            generation_mode="system",
+        )
+    summary = causal_report.summary()
+    if summary["n_effects_labelled"] > 0 or summary["n_language_errors"] > 0:
+        findings.append(
+            ValidationFinding(
+                validator="causal_audit",
+                severity="info",
+                message=(
+                    f"Labelled {summary['n_effects_labelled']} effect(s); "
+                    f"{summary['n_associational']} associational, "
+                    f"{summary['n_causal_explicit']} causal_explicit, "
+                    f"{summary['n_causal_overclaimed']} causal_overclaimed."
+                ),
+                evidence_ids=["causal_audit_report"],
+                detail=summary,
+            )
+        )
+    for hit in causal_report.language_hits:
+        findings.append(
+            ValidationFinding(
+                validator="causal_audit",
+                severity=hit.severity,
+                message=(
+                    f"Causal language over {hit.strength} pattern "
+                    f"`{hit.pattern}` cited "
+                    f"{hit.linked_effect_labels or 'no labelled effect'}."
+                ),
+                evidence_ids=list(hit.linked_evidence_ids)
+                + ["causal_audit_report"],
+                detail={"sentence": hit.sentence[:280]},
+            )
+        )
+
+
 def _publish_and_audit_manuscript(
     pipeline: Any,
     *,
@@ -3245,9 +3463,15 @@ def _publish_and_audit_manuscript(
     export_bibtex = "references" in requested or (selection is None and pipeline._enable_latex)
     bib_path = run_dir / "manuscript_scaffold.bib"
     bibtex = ""
+    verified_lit = verified_literature_bundle(
+        literature,
+        plan=plan,
+        database=getattr(getattr(context, "cohort", None), "database", None),
+        require_venue_or_identifier=False,
+    )
     if export_bibtex:
         try:
-            bibtex = render_bibtex(literature)
+            bibtex = render_bibtex(verified_lit)
             if bibtex or "references" in requested:
                 bib_path.write_text(bibtex or EMPTY_BIBTEX, encoding="utf-8")
                 if evidence.get("manuscript_bibliography") is None:
@@ -3312,31 +3536,49 @@ def _publish_and_audit_manuscript(
                         evidence_ids=list(figures_without_latex_export),
                     )
                 )
+            primary_analysis_n = extract_primary_analysis_n(
+                per_step_records, plan=plan
+            )
+            reader_tables_built = build_manuscript_tables(
+                plan=plan,
+                evidence_records=current_verified_evidence_records,
+                run_dir=run_dir,
+                context=context,
+                language=paper_language,
+                primary_analysis_n=primary_analysis_n,
+            )
+            effective_title = (
+                manuscript_title
+                or f"EasyICU research-agent: {context.research_question}"
+            )
+            write_manuscript_audit_appendix(
+                run_dir,
+                bound_text=bound,
+                tables=reader_tables_built,
+                figures=figure_projection.figures,
+                title=effective_title,
+                evidence=evidence,
+            )
             tex = scaffold_to_latex(
                 # The bound manuscript remains the auditable authority on
                 # disk.  The PDF is a reader artifact, so render the existing
                 # deterministic reader projection rather than exposing raw
-                # numeric-footnote definitions and evidence identifiers.
+                # numeric-footnote definitions, audit sections, hashes, and
+                # evidence identifiers (relocated to manuscript_audit_appendix.md).
                 markdown=render_reader_manuscript(bound),
-                title=manuscript_title
-                or f"EasyICU research-agent: {context.research_question}",
+                title=effective_title,
                 authors=manuscript_authors or ["EasyICU research-agent"],
-                bibliography=literature,
+                bibliography=verified_lit,
                 bibliography_basename=bib_basename,
                 inline_bibliography=not export_bibtex,
                 venue_template=pipeline._latex_venue_template,
                 figures=figure_projection.figures,
                 figure_context=[note["text"] for note in figure_projection.context_notes],
-                tables=build_manuscript_tables(
-                    plan=plan,
-                    evidence_records=current_verified_evidence_records,
-                    run_dir=run_dir,
-                    context=context,
-                    language=paper_language,
-                ),
+                tables=reader_tables_built,
                 draft_watermark=draft_watermark,
                 language=paper_language,
                 source_database=source_database,
+                reader_hygiene=True,
             )
             tex_path = run_dir / "manuscript_scaffold.tex"
             tex_path.write_text(tex, encoding="utf-8")
@@ -3415,6 +3657,18 @@ def _publish_and_audit_manuscript(
                 validator="manuscript_figure_projection", severity="error",
                 message=f"Source-bound figure projection failed: {exc}",
             ))
+        except ManuscriptTablePopulationMismatchError as exc:
+            findings.append(ValidationFinding(
+                validator="manuscript_table_projection",
+                severity="error",
+                message=str(exc),
+                detail={
+                    "reason_code": exc.code,
+                    "table_one_n": exc.table_one_n,
+                    "primary_analysis_n": exc.primary_analysis_n,
+                    "step_id": exc.step_id,
+                },
+            ))
         except ManuscriptTableProjectionError as exc:
             findings.append(ValidationFinding(
                 validator="manuscript_table_projection", severity="error", message=str(exc),
@@ -3434,72 +3688,13 @@ def _publish_and_audit_manuscript(
     # warning; causal_overclaimed-with-causal-language is an
     # error.
     if pipeline._enable_causal_audit:
-        try:
-            bound_text = bound_path.read_text(encoding="utf-8")
-        except Exception:
-            bound_text = ""
-        causal_report = run_causal_audit(
-            evidence_records=current_verified_evidence_records,
+        _run_post_binding_causal_audit(
+            bound_path=bound_path,
+            current_verified_evidence_records=current_verified_evidence_records,
+            evidence=evidence,
+            findings=findings,
             run_dir=run_dir,
-            bound_manuscript=bound_text,
         )
-        causal_json = run_dir / "causal_audit_report.json"
-        causal_md = run_dir / "causal_audit_report.md"
-        causal_report.write_json(causal_json)
-        causal_report.write_markdown(causal_md)
-        if evidence.get("causal_audit_report") is None:
-            evidence.register_file(
-                kind="statistic",
-                description=(
-                    "Causal-claim audit (O18): effect labels "
-                    "(associational / causal_explicit / "
-                    "causal_overclaimed) and causal-language hits."
-                ),
-                source_path=causal_json,
-                evidence_id="causal_audit_report",
-                producer="pipeline",
-                generation_mode="system",
-            )
-        if evidence.get("causal_audit_summary") is None:
-            evidence.register_file(
-                kind="log",
-                description="Human-readable causal-audit summary (O18).",
-                source_path=causal_md,
-                evidence_id="causal_audit_summary",
-                producer="pipeline",
-                generation_mode="system",
-            )
-        summary = causal_report.summary()
-        if summary["n_effects_labelled"] > 0 or summary["n_language_errors"] > 0:
-            findings.append(
-                ValidationFinding(
-                    validator="causal_audit",
-                    severity="info",
-                    message=(
-                        f"Labelled {summary['n_effects_labelled']} effect(s); "
-                        f"{summary['n_associational']} associational, "
-                        f"{summary['n_causal_explicit']} causal_explicit, "
-                        f"{summary['n_causal_overclaimed']} causal_overclaimed."
-                    ),
-                    evidence_ids=["causal_audit_report"],
-                    detail=summary,
-                )
-            )
-        for hit in causal_report.language_hits:
-            findings.append(
-                ValidationFinding(
-                    validator="causal_audit",
-                    severity=hit.severity,
-                    message=(
-                        f"Causal language over {hit.strength} pattern "
-                        f"`{hit.pattern}` cited "
-                        f"{hit.linked_effect_labels or 'no labelled effect'}."
-                    ),
-                    evidence_ids=list(hit.linked_evidence_ids)
-                    + ["causal_audit_report"],
-                    detail={"sentence": hit.sentence[:280]},
-                )
-            )
 
     # Methodological-rigor gate: does the analysis METHOD match the locked
     # study-design family? Catches a survival question answered with a static
@@ -4064,6 +4259,7 @@ def _draft_bind_and_repair_manuscript(
             context=context,
             plan=execute_result.plan,
             reader_tables=draft.reader_tables,
+            reader_figures=draft.reader_figures,
             unregistered_evidence=getattr(draft, "unregistered_evidence", ()),
         )
 
@@ -4076,10 +4272,23 @@ def _draft_bind_and_repair_manuscript(
             repairable_warning_codes=REPAIRABLE_MANUSCRIPT_CODES,
             expected_primary_result_facts=binding.primary_result_facts,
             expected_display_labels=expected_manuscript_display_labels(
-                draft.current_evidence_names, draft.reader_tables,
+                draft.current_evidence_names, draft.reader_tables, reader_figures=draft.reader_figures,
             ),
             reader_display_labels=dict(execute_result.plan.display_labels or {}),
-            expected_baseline_mentions=baseline_reporting_mentions(context, execute_result.plan.display_labels),
+            expected_baseline_mentions=baseline_reporting_mentions(
+                context,
+                execute_result.plan.display_labels,
+                table_one_variables=(
+                    tuple(
+                        item.name
+                        for step in execute_result.plan.steps
+                        if step.table_one_spec is not None
+                        for item in step.table_one_spec.variables
+                    )
+                    if any(step.table_one_spec is not None for step in execute_result.plan.steps)
+                    else None
+                ),
+            ),
             registered_diagnostic_kinds=registered_diagnostic_kinds_from_records(
                 per_step_records, evidence=evidence
             ),

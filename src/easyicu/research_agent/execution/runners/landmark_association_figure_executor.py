@@ -437,8 +437,6 @@ def _draw_sensitivity_forest(
 ) -> None:
     """Compare the primary and independent-refit contrasts on one OR scale."""
 
-    from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter
-
     primary = primary_curve.copy()
     sensitivity = sensitivity_contrasts.copy()
     if len(sensitivity) < 2:
@@ -528,23 +526,18 @@ def _draw_sensitivity_forest(
         palette=palette, color="orange", marker="o", label="Sensitivity",
         clip_rounding=True,
     )
-    lower_limit = float(positive.min()) / 1.06
-    upper_limit = float(positive.max()) * 1.06
-    candidate_ticks = (0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0)
-    visible = [
-        tick for tick in candidate_ticks if lower_limit <= tick <= upper_limit
-    ]
-    if 1.0 not in visible and lower_limit <= 1.0 <= upper_limit:
-        visible.append(1.0)
-    if len(visible) > 4:
-        visible = [visible[0], *visible[1:-1:2], visible[-1]][:4]
-        if lower_limit <= 1.0 <= upper_limit and 1.0 not in visible:
-            visible = sorted({*visible[:3], 1.0})
-    ax.set_xlim(lower_limit, upper_limit)
-    ax.xaxis.set_major_locator(FixedLocator(sorted(set(visible))))
-    ax.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
-    ax.xaxis.set_minor_locator(FixedLocator([]))
-    ax.xaxis.set_minor_formatter(NullFormatter())
+    from ._shared import apply_data_driven_interval_xlim
+
+    apply_data_driven_interval_xlim(
+        ax,
+        estimates=np.concatenate([primary_estimates, sensitivity_estimates]),
+        lows=np.concatenate([primary_low, sensitivity_low]),
+        highs=np.concatenate([primary_high, sensitivity_high]),
+        multiplicative=True,
+        null_value=1.0,
+        pad_ratio=1.10,
+        max_ticks=4,
+    )
     ax.set_yticks(
         positions,
         [

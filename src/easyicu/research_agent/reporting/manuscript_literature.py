@@ -2,18 +2,32 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
-from typing import Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..bibliographic_metadata import complete_missing_authors
 from ..literature import (
+    CitationRecord,
     LiteratureBundle,
     manuscript_citable_keys,
     manuscript_citable_records,
 )
+from ..planning.literature_source_integrity import inspect_plan_literature_sources
 from ..planning.method_literature import METHOD_CARDS
 from ..schema import AnalysisPlan
+from .manuscript_surface import remove_dangling_referent_sentences
+
+MANUSCRIPT_UNVERIFIED_CITATION_DROPPED = "MANUSCRIPT_UNVERIFIED_CITATION_DROPPED"
+_PLACEHOLDER_TITLE_TOKENS = frozenset(
+    {"tbd", "todo", "tk", "unknown", "untitled", "n/a", "na", "none", "unverified", "placeholder"}
+)
+_VALID_YEAR_RE = re.compile(r"^(?:18|19|20)\d{2}$")
+_RETRACTED_OR_UNVERIFIED_NOTICE_RE = re.compile(
+    r"\b(?:retract(?:ed|ion)|unverified|incomplete\s+metadata)\b", re.I
+)
 
 
 _CITATION_BLOCK = re.compile(
@@ -132,7 +146,212 @@ def remove_sentences_with_unknown_literature_keys(
             else:
                 kept.append(sentence)
         cleaned.append("".join(kept))
-    return "".join(cleaned), unknown, removed
+    result_text = "".join(cleaned)
+    result_text, dangling_removed = remove_dangling_referent_sentences(
+        result_text, before_filter=manuscript or ""
+    )
+    return result_text, unknown, removed + len(dangling_removed)
+
+
+@dataclass(frozen=True)
+class UnverifiedCitationDropResult:
+    """Result of dropping literature/plan references failing completeness checks."""
+
+    manuscript: str
+    dropped_keys: tuple[str, ...]
+    reasons_by_key: dict[str, tuple[str, ...]]
+    editorial_open_items: tuple[dict[str, Any], ...]
+
+
+def _record_completeness_failures(
+    record: CitationRecord,
+    *,
+    require_venue_or_identifier: bool = True,
+) -> tuple[str, ...]:
+    enriched, _receipt = complete_missing_authors(record.model_dump(mode="json"))
+    reasons: list[str] = []
+    title = " ".join(str(enriched.get("title") or "").split())
+    if not title or len(title) < 3 or title.casefold().rstrip(".") in _PLACEHOLDER_TITLE_TOKENS:
+        reasons.append("missing_or_placeholder_title")
+    year = str(enriched.get("year") or "").strip()
+    if not _VALID_YEAR_RE.fullmatch(year):
+        reasons.append("missing_or_invalid_year")
+    venue = str(enriched.get("venue") or "").strip()
+    has_locator = any(
+        str(enriched.get(field) or "").strip() for field in ("venue", "doi", "pmid", "url")
+    )
+    if require_venue_or_identifier and not (venue or has_locator):
+        reasons.append("missing_venue_and_identifier")
+    notices = enriched.get("bibliographic_notices") or ()
+    if any(_RETRACTED_OR_UNVERIFIED_NOTICE_RE.search(str(n or "")) for n in notices):
+        reasons.append("retracted_or_unverified_notice")
+    return tuple(dict.fromkeys(reasons))
+
+
+def verify_literature_reference_completeness(
+    literature: Optional[LiteratureBundle],
+    *,
+    plan: Optional[AnalysisPlan] = None,
+    database: Optional[str] = None,
+    require_venue_or_identifier: bool = True,
+) -> dict[str, tuple[str, ...]]:
+    """Map each citation key failing completeness/integrity checks to its reason codes."""
+
+    if literature is None:
+        return {}
+    failures: dict[str, list[str]] = {}
+    citable = set(manuscript_citable_keys(literature))
+    for record in literature.citations:
+        if record.key not in citable:
+            failures.setdefault(record.key, []).append("not_manuscript_citable")
+            continue
+        for reason in _record_completeness_failures(
+            record, require_venue_or_identifier=require_venue_or_identifier
+        ):
+            failures.setdefault(record.key, []).append(reason)
+    if plan is not None:
+        for issue in inspect_plan_literature_sources(plan, literature, database=database):
+            if issue.severity == "error":
+                failures.setdefault(issue.citation_key, []).append(issue.reason)
+    return {key: tuple(dict.fromkeys(reasons)) for key, reasons in failures.items() if reasons}
+
+
+def verified_literature_bundle(
+    literature: Optional[LiteratureBundle],
+    *,
+    plan: Optional[AnalysisPlan] = None,
+    database: Optional[str] = None,
+    require_venue_or_identifier: bool = True,
+) -> Optional[LiteratureBundle]:
+    """Return a bundle filtered to references passing completeness verification."""
+
+    if literature is None:
+        return None
+    failing = set(
+        verify_literature_reference_completeness(
+            literature,
+            plan=plan,
+            database=database,
+            require_venue_or_identifier=require_venue_or_identifier,
+        )
+    )
+    if not failing:
+        return literature
+    return literature.model_copy(
+        update={
+            "citations": [c for c in literature.citations if c.key not in failing],
+            "screening_decisions": [
+                d for d in literature.screening_decisions if d.citation_key not in failing
+            ],
+        }
+    )
+
+
+def _section_for_offset(text: str, offset: int) -> str:
+    section = "Manuscript"
+    for match in _HEADING.finditer(text or ""):
+        if match.start() > offset:
+            break
+        if len(match.group("marks")) <= 2:
+            section = match.group("title").strip()
+    return section
+
+
+def drop_unverified_literature_citations(
+    manuscript: str,
+    literature: Optional[LiteratureBundle],
+    *,
+    plan: Optional[AnalysisPlan] = None,
+    database: Optional[str] = None,
+    require_venue_or_identifier: bool = True,
+) -> UnverifiedCitationDropResult:
+    """Drop citations failing completeness verification; emit open items for dependent claims.
+
+    A failing reference is never left as an unverified citation in reader prose,
+    ``.bib``, or PDF. If a citation block also carries verified keys, only the
+    failing key is dropped; if a claim depended solely on dropped key(s), the
+    marker is dropped and a typed editorial open item is recorded.
+    """
+
+    text = str(manuscript or "")
+    if literature is None or not text:
+        return UnverifiedCitationDropResult(text, (), {}, ())
+    failing_map = verify_literature_reference_completeness(
+        literature,
+        plan=plan,
+        database=database,
+        require_venue_or_identifier=require_venue_or_identifier,
+    )
+    citable = set(manuscript_citable_keys(literature))
+    cited_keys = set(_citation_keys(text))
+    for key in cited_keys - citable:
+        failing_map.setdefault(key, ("not_manuscript_citable",))
+    failing_cited = sorted(cited_keys & set(failing_map))
+    if not failing_cited:
+        return UnverifiedCitationDropResult(text, (), {}, ())
+    failing_set = set(failing_cited)
+
+    open_items: list[dict[str, Any]] = []
+    # Split into paragraphs & sentences to track whether a claim lost all its
+    # literature support when the unverified key was dropped.
+    parts = re.split(r"(\n{2,})", text)
+    rebuilt: list[str] = []
+    offset = 0
+    for part in parts:
+        if not part or part.startswith("\n") or part.lstrip().startswith("#"):
+            rebuilt.append(part)
+            offset += len(part)
+            continue
+        sentences = re.split(r"(?<=[.!?])(?=[ \t]+\S)", part)
+        out_sentences: list[str] = []
+        local_offset = offset
+        for sentence in sentences:
+            keys_in_sentence = _citation_keys(sentence)
+            dropped_in_sentence = sorted(set(keys_in_sentence) & failing_set)
+            if not dropped_in_sentence:
+                out_sentences.append(sentence)
+                local_offset += len(sentence)
+                continue
+            remaining_verified = [k for k in keys_in_sentence if k not in failing_set]
+
+            def _clean_block(match: re.Match[str]) -> str:
+                body = match.group("body")
+
+                def _clean_key(km: re.Match[str]) -> str:
+                    return "" if km.group("key") in failing_set else km.group(0)
+
+                cleaned_body = _CITATION_KEY.sub(_clean_key, body)
+                cleaned_body = re.sub(r"\s*;\s*(?=;|$)", "", cleaned_body).strip(" ;")
+                if not _CITATION_KEY.search(cleaned_body):
+                    return ""
+                return f"[{cleaned_body}]"
+
+            cleaned_sentence = _CITATION_BLOCK.sub(_clean_block, sentence)
+            cleaned_sentence = re.sub(r"[ \t]+([,.;:!?])", r"\1", cleaned_sentence)
+            cleaned_sentence = re.sub(r"[ \t]{2,}", " ", cleaned_sentence)
+            out_sentences.append(cleaned_sentence)
+            if not remaining_verified:
+                section = _section_for_offset(text, local_offset)
+                open_items.append(
+                    {
+                        "code": MANUSCRIPT_UNVERIFIED_CITATION_DROPPED,
+                        "section": section,
+                        "dropped_keys": dropped_in_sentence,
+                        "reasons": {k: list(failing_map[k]) for k in dropped_in_sentence},
+                    }
+                )
+            local_offset += len(sentence)
+        rebuilt.append("".join(out_sentences))
+        offset += len(part)
+
+    cleaned_text = "".join(rebuilt)
+    cleaned_text = re.sub(r"\n{3,}", "\n\n", cleaned_text)
+    return UnverifiedCitationDropResult(
+        manuscript=cleaned_text,
+        dropped_keys=tuple(failing_cited),
+        reasons_by_key={k: failing_map[k] for k in failing_cited},
+        editorial_open_items=tuple(open_items),
+    )
 
 
 def repair_evidence_ids_mistyped_as_literature(
@@ -534,10 +753,15 @@ def audit_manuscript_literature(
 
 
 __all__ = [
+    "MANUSCRIPT_UNVERIFIED_CITATION_DROPPED",
     "ManuscriptLiteratureAudit",
+    "UnverifiedCitationDropResult",
     "audit_manuscript_literature",
+    "drop_unverified_literature_citations",
     "remove_sentences_with_unknown_literature_keys",
     "repair_missing_context_section_citations",
     "repair_missing_methods_method_citation",
     "render_writer_literature_digest",
+    "verified_literature_bundle",
+    "verify_literature_reference_completeness",
 ]

@@ -28,9 +28,10 @@ Unification notes (fail-closed direction only):
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Mapping, Sequence
 
 from ...contracts.product_identity import FIGURE_PRODUCT_ID, figure_product, method_head
 
@@ -87,9 +88,119 @@ def write_json(path: Path, value: Mapping[str, Any]) -> None:
     )
 
 
+_RATIO_TICK_BASES = (1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0)
+
+
+def apply_data_driven_interval_xlim(
+    ax: Any,
+    *,
+    estimates: Sequence[float],
+    lows: Sequence[float],
+    highs: Sequence[float],
+    multiplicative: bool,
+    null_value: float | None = None,
+    extra_values: Sequence[float] = (),
+    pad_ratio: float = 1.15,
+    linear_pad_fraction: float = 0.12,
+    max_ticks: int = 5,
+) -> tuple[float, float]:
+    """Set data-driven forest/risk x-limits and ticks covering every mark and CI.
+
+    No hard-coded upper or lower range is used. On multiplicative (log-ratio)
+    scales, ticks are generated dynamically across decades and always include a
+    clean labelled tick at or above the highest plotted interval bound (and at
+    or below the lowest), plus the null reference when finite and positive.
+    """
+
+    values: list[float] = []
+    for seq in (estimates, lows, highs, extra_values):
+        for raw in seq:
+            if raw is None:
+                continue
+            val = float(raw)
+            if math.isfinite(val):
+                values.append(val)
+    if null_value is not None and math.isfinite(float(null_value)):
+        if not multiplicative or float(null_value) > 0.0:
+            values.append(float(null_value))
+    if not values:
+        raise ValueError("interval axis requires at least one finite value")
+
+    if not multiplicative:
+        raw_low = min(values)
+        raw_high = max(values)
+        span = max(raw_high - raw_low, 0.25)
+        pad = span * max(float(linear_pad_fraction), 0.05)
+        lower_limit = raw_low - pad
+        upper_limit = raw_high + pad
+        ax.set_xlim(lower_limit, upper_limit)
+        return (lower_limit, upper_limit)
+
+    if any(v <= 0.0 for v in values):
+        raise ValueError("multiplicative ratio axis bounds must be positive")
+
+    raw_low = min(values)
+    raw_high = max(values)
+    min_exp = int(math.floor(math.log10(raw_low))) - 1
+    max_exp = int(math.ceil(math.log10(raw_high))) + 1
+    candidates = sorted(
+        {
+            round(base * (10.0 ** exp), 12)
+            for exp in range(min_exp, max_exp + 1)
+            for base in _RATIO_TICK_BASES
+            if base * (10.0 ** exp) > 0.0
+        }
+    )
+    upper_tick = next(c for c in candidates if c >= raw_high - 1e-12)
+    lower_tick = next(c for c in reversed(candidates) if c <= raw_low + 1e-12)
+    lower_limit = min(raw_low / max(float(pad_ratio), 1.05), lower_tick / 1.06)
+    upper_limit = max(raw_high * max(float(pad_ratio), 1.05), upper_tick * 1.06)
+
+    in_range = [c for c in candidates if lower_limit <= c <= upper_limit]
+    anchors: set[float] = {lower_tick, upper_tick}
+    if null_value is not None and lower_limit <= float(null_value) <= upper_limit:
+        anchors.add(float(null_value))
+    pool = sorted(set(in_range) | anchors)
+    limit = max(3, int(max_ticks))
+    if len(pool) <= limit:
+        ticks = pool
+    else:
+        selected = set(anchors)
+        while len(selected) < limit:
+            ordered = sorted(selected)
+            gaps = list(zip(ordered, ordered[1:]))
+            if not gaps:
+                break
+            gap_lo, gap_hi = max(
+                gaps, key=lambda pair: math.log(pair[1]) - math.log(pair[0])
+            )
+            inner = [c for c in pool if gap_lo < c < gap_hi]
+            if not inner:
+                break
+            midpoint = 0.5 * (math.log(gap_lo) + math.log(gap_hi))
+            selected.add(min(inner, key=lambda c: abs(math.log(c) - midpoint)))
+        ticks = sorted(selected)
+
+    from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter, NullLocator
+
+    def _plain_ratio(val: float, _pos: int) -> str:
+        if val >= 100 or (val >= 1 and math.isclose(val, round(val), abs_tol=1e-9)):
+            return f"{round(val):g}"
+        return f"{val:.3g}"
+
+    ax.set_xscale("log")
+    ax.set_xlim(lower_limit, upper_limit)
+    ax.xaxis.set_major_locator(FixedLocator(ticks))
+    ax.xaxis.set_major_formatter(FuncFormatter(_plain_ratio))
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.xaxis.set_minor_formatter(NullFormatter())
+    return (lower_limit, upper_limit)
+
+
 __all__ = [
     "FIGURE_PRODUCT_ID",
     "TYPED_KEY",
+    "apply_data_driven_interval_xlim",
     "figure_product",
     "is_safe_figure_product_id",
     "method_head",

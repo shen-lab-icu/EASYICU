@@ -767,7 +767,6 @@ def _render_figure(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
-    from matplotlib.ticker import NullFormatter, NullLocator
 
     from ...figures.publication import (
         add_panel_label,
@@ -878,14 +877,17 @@ def _render_figure(
             color="blue", null=1.0, log=True,
         )
         style_category_axis(ax_hr)
-        lower_limit = min(ci_low * 0.9, 0.9)
-        upper_limit = max(ci_high * 1.1, 1.1)
-        ax_hr.set_xlim(lower_limit, upper_limit)
-        tick_candidates = (0.25, 0.5, 1.0, 2.0, 4.0)
-        ticks = [tick for tick in tick_candidates if lower_limit <= tick <= upper_limit]
-        ax_hr.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
-        ax_hr.xaxis.set_minor_locator(NullLocator())
-        ax_hr.xaxis.set_minor_formatter(NullFormatter())
+        from ._shared import apply_data_driven_interval_xlim
+
+        apply_data_driven_interval_xlim(
+            ax_hr,
+            estimates=[hazard_ratio],
+            lows=[ci_low],
+            highs=[ci_high],
+            multiplicative=True,
+            null_value=1.0,
+            pad_ratio=1.12,
+        )
         _fit_row_label_to_gutter(
             fig, ax=ax_hr, neighbour=ax_km, label=sealed.exposed_group_label
         )
@@ -915,6 +917,17 @@ def _render_figure(
         draw_interval_rows(
             ax_hr, estimates, lows, highs, positions, palette=palette,
             color="blue", null=1.0, log=True,
+        )
+        from ._shared import apply_data_driven_interval_xlim
+
+        apply_data_driven_interval_xlim(
+            ax_hr,
+            estimates=estimates,
+            lows=lows,
+            highs=highs,
+            multiplicative=True,
+            null_value=1.0,
+            pad_ratio=1.12,
         )
         style_category_axis(ax_hr)
         ax_hr.set_yticks(

@@ -62,7 +62,6 @@ from ...figures.display_labels import (
 from ...figures.publication import (
     add_panel_label,
     apply_publication_style,
-    configure_ratio_axis,
     draw_interval_rows,
     interval_text,
     label_rows,
@@ -82,7 +81,7 @@ from .exposure_outcome_distribution_executor import (
 from ...contracts.effect_scale import describe_effect_scale
 from .figure_input_capability import TypedInputCapability
 from .typed_input_binding import load_typed_input
-from ._shared import figure_product as _figure_product, method_head as _method_head
+from ._shared import apply_data_driven_interval_xlim, figure_product as _figure_product, method_head as _method_head
 
 __all__ = [
     "ADJUSTED_ASSOCIATION_FIGURE_INPUT",
@@ -831,10 +830,14 @@ def run_association_overview_figure(
     draw_interval_rows(
         ax, values, lows, highs, y, palette=palette, color="blue", null=scale.null_value,
     )
-    if scale.multiplicative and all(value > 0 for value in lows):
-        configure_ratio_axis(
-            ax, lows=lows, highs=highs, null_value=scale.null_value
-        )
+    apply_data_driven_interval_xlim(
+        ax,
+        estimates=values,
+        lows=lows,
+        highs=highs,
+        multiplicative=bool(scale.multiplicative and all(value > 0 for value in lows)),
+        null_value=scale.null_value,
+    )
     raw_forest_labels = [_reader_label(rows["__label"].iloc[index]) for index in drawable]
     ax.set_yticks(y, raw_forest_labels)
     ax.set_ylim(len(y) - 0.5, -0.5)
@@ -1092,10 +1095,14 @@ def run_adjusted_association_figure(
     # doubling belong at equal distances from the null. Only a recognised ratio
     # scale gets this; an unrecognised one keeps a linear axis rather than a
     # transform nobody declared.
-    if scale.multiplicative and all(value > 0 for value in lows):
-        configure_ratio_axis(
-            ax, lows=lows, highs=highs, null_value=scale.null_value
-        )
+    apply_data_driven_interval_xlim(
+        ax,
+        estimates=estimates,
+        lows=lows,
+        highs=highs,
+        multiplicative=bool(scale.multiplicative and all(value > 0 for value in lows)),
+        null_value=scale.null_value,
+    )
 
     ax.set_yticks(list(range(len(rows))))
     ax.set_yticklabels([_reader_label(label) for label in rows["__label"]])

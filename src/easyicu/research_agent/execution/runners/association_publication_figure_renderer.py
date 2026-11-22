@@ -19,7 +19,6 @@ from ...figures.publication import (
     PALETTE_CLINICAL,
     add_panel_label,
     apply_publication_style,
-    configure_ratio_axis,
     draw_interval_rows,
     interval_text,
     label_rows,
@@ -161,14 +160,30 @@ def _forest(
     if ratio:
         if (frame[[estimate_column, "ci_low", "ci_high"]] <= 0).any().any():
             raise ValueError("ratio-scale estimates and intervals must be positive")
-        low = min(float(lows.min()), 1.0) / 1.3
-        high = max(float(highs.max()), 1.0) * 1.3
-        configure_ratio_axis(ax, lows=lows, highs=highs)
-        ax.set_xlim(low, high)
+        from ._shared import apply_data_driven_interval_xlim
+
+        apply_data_driven_interval_xlim(
+            ax,
+            estimates=estimates,
+            lows=lows,
+            highs=highs,
+            multiplicative=True,
+            null_value=1.0,
+            pad_ratio=1.25,
+        )
         names = {_RATIO_SCALE_NAMES[scale] for scale in scales}
         name = names.pop() if len(names) == 1 else "Ratio"
         ax.set_xlabel(f"{name} (95% CI, log scale)")
     else:
+        from ._shared import apply_data_driven_interval_xlim
+
+        apply_data_driven_interval_xlim(
+            ax,
+            estimates=estimates,
+            lows=lows,
+            highs=highs,
+            multiplicative=False,
+        )
         ax.set_xlabel(
             f"{effect_measure_label(next(iter(scales), 'estimate'))} (95% CI)"
         )
