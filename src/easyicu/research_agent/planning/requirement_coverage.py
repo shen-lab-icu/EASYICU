@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..authority.robustness_replay_step_spec import robustness_replay_spec_is_emittable
 from ..contracts.analysis_design import PlanShapeRemediation as PlanShapeRemediation
 from ..contracts.claim_ceiling import first_result
 from ..contracts.descriptive_execution import exposure_outcome_distribution_execution_verdict
@@ -47,6 +48,7 @@ from ..contracts.product_identity import is_canonical_typed_product_token, typed
 from ..methods.descriptive_inputs import REQUESTED_CONCEPT_NO_DATA, context_columns_without_data
 from .adjustment_authority import concept_relatives
 from .question_quote import normalize_question_quote
+from .robustness_contract import RobustnessPlanError, validate_planner_robustness_specs
 
 if TYPE_CHECKING:
     from ..schema import AnalysisPlan, AnalysisStep, ResearchContext
@@ -712,24 +714,21 @@ def sensitivity_analysis_owner_steps(
     """Steps with a typed robustness replay or sensitivity analysis contract."""
 
     from ..contracts.phenotyping_execution import cross_sectional_phenotyping_owns_step
-    from .robustness_contract import ROBUSTNESS_REPLAY_OUTPUT_PRODUCT_KINDS
 
-    robustness_vars = _robustness_spec_variables(plan)
-    has_robustness_specs = bool(getattr(plan, "robustness_specs", None))
+    try:
+        validate_planner_robustness_specs(getattr(plan, "robustness_specs", None) or ())
+    except RobustnessPlanError:
+        robustness_vars = None
+    else:
+        robustness_vars = _robustness_spec_variables(plan)
     owners: list[str] = []
     for step in plan.steps:
-        replay = getattr(step, "robustness_replay_spec", None)
-        outputs = set(step.expected_outputs)
-        if replay is not None and getattr(replay, "products", None) and has_robustness_specs:
-            expected_tokens = {
-                f"{ROBUSTNESS_REPLAY_OUTPUT_PRODUCT_KINDS.get(item.output, 'table')}:{item.product_id}"
-                for item in replay.products
-            }
-            if expected_tokens <= outputs:
+        if getattr(step, "robustness_replay_spec", None) is not None:
+            if robustness_vars is not None and robustness_replay_spec_is_emittable(step):
                 available = set(step.inputs) | robustness_vars
                 if not denoted or _step_consumes_all(denoted, available):
                     owners.append(step.step_id)
-                    continue
+            continue
         if step.planned_analysis_role != "sensitivity":
             continue
         has_typed_sensitivity = (

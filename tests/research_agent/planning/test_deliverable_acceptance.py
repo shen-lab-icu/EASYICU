@@ -697,6 +697,49 @@ def test_unsplit_pdf_clause_gets_named_stop(tmp_path, monkeypatch, language, tie
     assert ("批准并开始分析" if zh else "Approve and start analysis") not in card
 
 
+@pytest.mark.parametrize("language", ("en", "zh"))
+def test_selected_pdf_owner_is_required_even_when_the_science_clause_is_covered(tmp_path, monkeypatch, language):
+    zh = language == "zh"
+    delivery = REQUESTS[PDF][zh]
+    science = ("Include a reproducible analysis", "请提供可复现的分析")[zh]
+    quote = f"{delivery}; {science}"
+    context, attempt, contract = _plan(f"{BASE[zh]} {quote}.", "article", {
+        "id": "r1", "kind": "analysis", "quote": quote, "concepts": [],
+        "clauses": [delivery, science], "coverage": "plan",
+    })
+    plan = attempt.output
+    assert plan.deliverables.confirmed and PDF in plan.deliverables.requested
+    (owner,) = [step for step in plan.steps if step.host_delivery_kind == PDF]
+    evidence, findings, (approval,), review = _requirements(tmp_path, context, attempt, contract)
+    assert approval.payload["reason"] == "operator_plan_approval_required"
+    [pdf_clause, science_clause] = review["judged"][0]["clauses"]
+    assert pdf_clause["disposition"] == "covered"
+    assert pdf_clause["evidence"]["owner_step_ids_by_kind"] == {PDF: [owner.step_id]}
+    assert science_clause["disposition"] == "covered"
+
+    reviewed_plan = plan.model_copy(update={"steps": [step for step in plan.steps if step != owner]})
+    requests = human_review_requests_for_plan(
+        findings=findings, plan=reviewed_plan, evidence=evidence, require_plan_review=True,
+    )
+    assert requests and all(row.payload["approval_allowed"] is False for row in requests)
+    assert {row.payload["reason"] for row in requests} == {"question_requirement_not_covered"}
+    assert any(row.payload.get("deliverable_kinds") == [PDF] for row in requests)
+    review = json.loads((tmp_path / "question_requirements_review.json").read_text())
+    [missing_pdf, unchanged_science] = review["judged"][0]["clauses"]
+    assert unchanged_science == science_clause
+    assert missing_pdf["quote"] == delivery
+    assert missing_pdf["disposition"] == "not_covered"
+    assert missing_pdf["evidence"] is None
+    with pytest.raises(ValueError, match="scientific-stop request cannot be approved"):
+        _run_approved_handoff(
+            context, reviewed_plan, evidence, findings,
+            lambda _plan: pytest.fail("the missing PDF owner reached the Writer"),
+        )
+    card = _confirmation(tmp_path, monkeypatch, language, _fixture_profile("article"), context.research_question, requests)
+    assert delivery in card
+    assert ("批准并开始分析" if zh else "Approve and start analysis") not in card
+
+
 @pytest.mark.parametrize("kind", HOST_DELIVERY_KINDS)
 def test_confirmed_card_exclusion_controls_the_producer(tmp_path, monkeypatch, kind):
     context, attempt, contract = _plan(BASE[0], "article")

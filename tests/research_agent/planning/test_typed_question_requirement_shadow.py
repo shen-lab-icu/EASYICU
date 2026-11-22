@@ -154,8 +154,15 @@ def test_same_18_parts_with_scripted_intake(shadow_events) -> None:
             shadow_events.clear()
             proposals = [] if facet == "delivery" else [proposal("r1", quote, _SCRIPTED_KEYS.get(facet), facet=facet)]
             context, plan, requirement = _legacy_inputs(facet, quote)
+            judged = _judge_legacy(context, plan, requirement)
+            if facet == "method":
+                [entry] = judged
+                assert entry.disposition == "attested"
+                assert entry.reason_code == "question_requirement_attested"
+                assert entry.verified_by_host is False
+                assert entry.owner_step_ids == ()
             summary = observe_requirements(
-                _judge_legacy(context, plan, requirement), plan=plan, question=quote,
+                judged, plan=plan, question=quote,
                 context=context, proposals=proposals,
             )
             [row] = _shadow_event(shadow_events)["parts"]
@@ -169,7 +176,6 @@ def test_same_18_parts_with_scripted_intake(shadow_events) -> None:
     assert counts["delivery"] == {"covered": 2}
     assert counts["time_zero"] == {"unknown": 2}
     assert counts["unit"] == {"unknown": 2}
-    # An atomic method quote remains an attestation when its only support is step intent.
     assert differences == Counter(v2_under_typing=1)
 
 

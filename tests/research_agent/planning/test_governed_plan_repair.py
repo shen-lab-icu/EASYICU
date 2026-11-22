@@ -316,27 +316,33 @@ def _complete_case_replay(product, column):
 
 
 @pytest.mark.parametrize("quote", ["Include a sensitivity analysis", "请提供敏感性分析"])
-@pytest.mark.parametrize("include_owner", [True, False])
-def test_host_delivery_depends_on_the_current_plan_owner(quote, include_owner):
+@pytest.mark.parametrize("replay_state", ["valid", "labels_only", "no_grid", "wrong_kind"])
+def test_sensitivity_requires_a_typed_replay_and_grid(quote, replay_state):
     item = QuestionRequirement(id="r1", kind="analysis", quote=quote, coverage="plan")
     replay, spec = _complete_case_replay("sensitivity", "signal")
     step = AnalysisStep(
         step_id="robustness", intent="Check uncertainty",
         planned_analysis_role="sensitivity", method="sensitivity_analysis", inputs=["signal"],
-        scientific_action_id="association.robustness_panel", expected_outputs=["table:sensitivity"],
-        robustness_replay_spec=replay,
+        scientific_action_id="association.robustness_panel",
+        expected_outputs=["statistic:sensitivity" if replay_state == "wrong_kind" else "table:sensitivity"],
+        robustness_replay_spec=None if replay_state == "labels_only" else replay,
     )
     plan = AnalysisPlan(
-        research_question=quote, analysis_type="association", steps=[step] if include_owner else [],
-        robustness_specs=[spec] if include_owner else [],
+        research_question=quote, analysis_type="association", steps=[step],
+        robustness_specs=[] if replay_state == "no_grid" else [spec],
     )
     (judged,) = judge_question_requirements(
         (item,), plan=plan, family_template=False, relatives=lambda _: frozenset(),
         check_gap=lambda _: pytest.fail("No gap was declared"), question=quote,
     )
-    assert judged.disposition == ("covered" if include_owner else "not_covered")
-    if include_owner:
+    if replay_state == "valid":
+        assert judged.disposition == "covered"
         assert judged.delivery["source"] == "host_verified"
+        assert judged.delivery["owner_step_ids_by_kind"] == {"sensitivity_analyses": [step.step_id]}
+    else:
+        assert judged.disposition == "not_covered"
+        assert judged.owner_step_ids == ()
+        assert judged.delivery is None
 
 
 @pytest.mark.parametrize("quote", [
@@ -344,7 +350,8 @@ def test_host_delivery_depends_on_the_current_plan_owner(quote, include_owner):
     "missing data handling, repeated stay handling, analysis diagnostics, and sensitivity analyses.",
     "请提供基于文献的研究设计、数据和人群描述、可复现的分析、缺失数据处理、重复住院处理、分析诊断和敏感性分析。",
 ])
-def test_generic_deliverables_use_their_typed_owners(quote):
+@pytest.mark.parametrize("extra_output", [False, True])
+def test_generic_deliverables_use_their_typed_owners(quote, extra_output):
     from easyicu.research_agent.contracts.dependence import PlannedDependenceRequirement
     from easyicu.research_agent.contracts.runtime_dependence import RuntimeDependenceContract
     from tests.research_agent.planning.scientific_review_fixtures import (
@@ -371,6 +378,8 @@ def test_generic_deliverables_use_their_typed_owners(quote):
         scientific_action_id="descriptive.descriptive_summary", expected_outputs=["table:sensitivity"],
         inputs=["exposure"], robustness_replay_spec=replay,
     )
+    if extra_output:
+        sensitivity.expected_outputs.append("table:unmapped_result")
     plan = AnalysisPlan(
         research_question=quote, analysis_type="descriptive_epidemiology",
         steps=[primary, _traditional_table_one_step(), audit, sensitivity], robustness_specs=[spec],
@@ -380,6 +389,11 @@ def test_generic_deliverables_use_their_typed_owners(quote):
         (item,), plan=plan, family_template=False, relatives=lambda _: frozenset(),
         check_gap=lambda _: pytest.fail("No gap was declared"), question=quote,
     )
+    if extra_output:
+        assert row.disposition == "not_covered"
+        assert row.owner_step_ids == ()
+        assert row.delivery is None
+        return
     assert row.disposition == "covered"
     assert row.delivery["owner_step_ids_by_kind"] == {
         "literature_grounded_design": [primary.step_id],
@@ -620,7 +634,10 @@ def test_terminal_repair_diagnostic_projects_only_safe_receipt_fields(tmp_path, 
     assert "synthetic validator detail" not in (tmp_path / diagnostic).read_text()
 
 
-def test_review_rechecks_a_removed_host_deliverable_owner(tmp_path):
+@pytest.mark.parametrize("revision", [
+    "removed_step", "labels_only", "no_grid", "unmapped_output", "wrong_kind", "invalid_grid",
+])
+def test_review_rechecks_sensitivity_replay_ownership(tmp_path, revision):
     from types import SimpleNamespace
 
     from easyicu.research_agent.orchestration.progressive_planning import question_requirement_outcome
@@ -655,18 +672,48 @@ def test_review_rechecks_a_removed_host_deliverable_owner(tmp_path):
     findings = question_requirement_outcome(context=context, plan=plan, facts=facts, run_dir=tmp_path)
     assert findings == []
     evidence = SimpleNamespace(root=tmp_path, records=lambda: ())
-    approved_candidate = human_review_requests_for_plan(
+    (approval,) = human_review_requests_for_plan(
         findings=findings, plan=plan, evidence=evidence, require_plan_review=True,
     )
-    assert [row.payload["reason"] for row in approved_candidate] == ["operator_plan_approval_required"]
+    assert approval.payload["reason"] == "operator_plan_approval_required"
+    assert approval.payload.get("approval_allowed", True) is True
+    review_path = tmp_path / QUESTION_REQUIREMENTS_REVIEW_FILENAME
+    [covered] = json.loads(review_path.read_text())["judged"]
+    assert covered["disposition"] == "covered"
+    assert covered["delivery"]["owner_step_ids_by_kind"] == {
+        "reproducible_analysis": [primary.step_id],
+        "sensitivity_analyses": [sensitivity.step_id],
+    }
+
+    revised_steps = {
+        "removed_step": [primary],
+        "labels_only": [primary, sensitivity.model_copy(update={"robustness_replay_spec": None})],
+        "unmapped_output": [primary, sensitivity.model_copy(update={
+            "expected_outputs": [*sensitivity.expected_outputs, "table:unmapped_result"],
+        })],
+        "wrong_kind": [primary, sensitivity.model_copy(update={"expected_outputs": ["statistic:stability"]})],
+    }
+    revised_grids = {
+        "no_grid": [],
+        "invalid_grid": [RobustnessSpec(
+            spec_id=spec.spec_id, axis=spec.axis, description=spec.description,
+            missing_override={"strategy": "complete_case"},
+        )],
+    }
+    revised = plan.model_copy(update={
+        "steps": revised_steps.get(revision, plan.steps),
+        "robustness_specs": revised_grids.get(revision, plan.robustness_specs),
+    })
     (uncovered,) = human_review_requests_for_plan(
-        findings=findings, plan=plan.model_copy(update={"steps": [primary]}),
-        evidence=evidence, require_plan_review=True,
+        findings=findings, plan=revised, evidence=evidence, require_plan_review=True,
     )
     assert uncovered.payload["reason"] == NOT_COVERED
     assert uncovered.payload["approval_allowed"] is False
-    review = json.loads((tmp_path / QUESTION_REQUIREMENTS_REVIEW_FILENAME).read_text())
-    assert [clause["disposition"] for clause in review["judged"][0]["clauses"]] == ["covered", "not_covered"]
+    [unchanged, rejected_replay] = json.loads(review_path.read_text())["judged"][0]["clauses"]
+    assert unchanged["disposition"] == "covered"
+    assert unchanged["evidence"]["owner_step_ids_by_kind"] == {"reproducible_analysis": [primary.step_id]}
+    assert rejected_replay["disposition"] == "not_covered"
+    assert rejected_replay["evidence"] is None
 
 
 @pytest.mark.parametrize("edit_deliverables", [False, True])
@@ -1125,3 +1172,70 @@ def test_a_confirmed_selection_without_its_owner_blocks_approval_even_without_a_
     assert request.payload["reason"] == NOT_COVERED
     assert request.payload["approval_allowed"] is False
     assert request.payload["deliverable_kinds"] == [kind]
+
+
+@pytest.mark.parametrize("owner_revision", ["removed", "empty_identity"])
+def test_review_refuses_a_selected_pdf_without_a_bindable_owner(tmp_path, owner_revision):
+    from types import SimpleNamespace
+
+    from easyicu.research_agent.contracts.product_files import PlanDeliverables
+    from easyicu.research_agent.orchestration.progressive_planning import question_requirement_outcome
+    from easyicu.research_agent.orchestration.workflow import (
+        build_pipeline_workflow, human_review_requests_for_plan,
+    )
+    from easyicu.research_agent.planning.requirement_coverage import bind_confirmed_host_delivery
+    from easyicu.research_agent.schema import CohortDescriptor, ResearchContext
+
+    science = "Include a reproducible analysis"
+    question = f"{science}. Export a manuscript PDF."
+    context = ResearchContext(
+        research_question=question, variables=[],
+        cohort=CohortDescriptor(cohort_name="synthetic", database="synthetic", n_stays=0),
+    )
+    primary = AnalysisStep(
+        step_id="primary", intent="Estimate the association", planned_analysis_role="primary",
+        scientific_action_id="association.adjusted_association", expected_outputs=["table:estimate"],
+    )
+    selection = PlanDeliverables(requested=("manuscript_pdf",), confirmed=True, source="user_edit")
+    plan = bind_confirmed_host_delivery(
+        AnalysisPlan(research_question=question, analysis_type="association", steps=[primary]), selection,
+    )
+    _, pdf_owner = plan.steps
+    # The Planner recorded the science. The confirmed selection owns the PDF obligation.
+    facts = SimpleNamespace(family_template=True, question_requirements=[
+        QuestionRequirement(id="r1", kind="analysis", quote=science, coverage="plan"),
+    ])
+    findings = question_requirement_outcome(context=context, plan=plan, facts=facts, run_dir=tmp_path)
+    evidence = SimpleNamespace(root=tmp_path, records=lambda: ())
+    (approval,) = human_review_requests_for_plan(
+        findings=findings, plan=plan, evidence=evidence, require_plan_review=True,
+    )
+    assert approval.payload["reason"] == "operator_plan_approval_required"
+    review_path = tmp_path / QUESTION_REQUIREMENTS_REVIEW_FILENAME
+    [covered] = json.loads(review_path.read_text())["judged"]
+    assert covered["disposition"] == "covered"
+    assert covered["delivery"]["owner_step_ids_by_kind"] == {"reproducible_analysis": [primary.step_id]}
+
+    steps = [primary]
+    if owner_revision == "empty_identity":
+        steps.append(pdf_owner.model_copy(update={"step_id": ""}))
+    revised = plan.model_copy(update={"steps": steps})
+    workflow = build_pipeline_workflow(
+        plan_invoker=lambda: SimpleNamespace(plan=revised, aborted_result=None),
+        human_review_invoker=lambda state: human_review_requests_for_plan(
+            findings=findings, plan=state.plan, evidence=evidence, require_plan_review=True,
+        ),
+        execute_invoker=lambda _state: pytest.fail("a plan without a PDF owner reached execution"),
+        write_invoker=lambda *_args: pytest.fail("a plan without a PDF owner reached the Writer"),
+        finalise_invoker=lambda *_args: pytest.fail("a plan without a PDF owner reached finalization"),
+    )
+    (stop,) = workflow.start().requests
+    assert stop.payload["reason"] == NOT_COVERED
+    assert stop.payload["approval_allowed"] is False
+    assert stop.payload["deliverable_kinds"] == ["manuscript_pdf"]
+    assert json.loads(review_path.read_text())["judged"] == [covered]
+    with pytest.raises(ValueError, match="scientific-stop request cannot be approved"):
+        workflow.resume([{
+            "review_id": stop.review_id, "authority_sha256": stop.authority_sha256,
+            "decision": "approved", "reviewer": "Synthetic operator", "decided_at": "2026-01-01T00:00:00Z",
+        }])

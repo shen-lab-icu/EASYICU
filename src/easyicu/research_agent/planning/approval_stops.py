@@ -26,6 +26,7 @@ from ..contracts.product_files import (
     HOST_DELIVERY_CLARIFICATION,
     HOST_DELIVERY_CLARIFICATION_MESSAGE,
     HOST_DELIVERY_KINDS,
+    host_delivery_owners,
 )
 from ..schema import AnalysisPlan, ValidationFinding
 from .outcome_requirements import RequestedOutcomeRequirement
@@ -54,7 +55,9 @@ def first_result_delivery_stop(plan: AnalysisPlan) -> ValidationFinding | None:
 def delivery_approval_stop(plan: AnalysisPlan, *, article_allowed: bool = True) -> ValidationFinding | None:
     """Resolve a delivery decision before offering the plan for approval."""
     selection = plan.deliverables
-    existing = {step.host_delivery_kind for step in plan.steps}
+    existing = host_delivery_owners(plan.model_dump(
+        mode="json", include={"steps", "deliverables"}, exclude_none=True,
+    ))
     requested = selection.requested if selection is not None else tuple(
         kind for kind in HOST_DELIVERY_KINDS if kind in existing
     )

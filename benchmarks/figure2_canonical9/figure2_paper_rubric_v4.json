@@ -381,6 +381,7 @@
     "src/easyicu/research_agent/authority/result_envelope_sidecar.py",
     "src/easyicu/research_agent/authority/resume_plan.py",
     "src/easyicu/research_agent/authority/rmst_runtime.py",
+    "src/easyicu/research_agent/authority/robustness_replay_step_spec.py",
     "src/easyicu/research_agent/authority/run_heartbeat.py",
     "src/easyicu/research_agent/authority/run_input.py",
     "src/easyicu/research_agent/authority/run_lock.py",
@@ -1638,7 +1639,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "a8f2e47edcb391983552e03aa6474f197caf3c66e19b2e862b9e0d923e5c62c5",
+  "scorer_tree_sha256": "633cf708a0c37009b0025026699100340a7b545e0e65a39d6cdccf6aff2d363c",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
