@@ -4193,6 +4193,42 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             "selection": self._cohort_eligibility_selection_projection(record),
         }
 
+    def confirm_primary_outcome(
+        self, session_id: str, *, project_id: str, expected_revision: int,
+        option_id: str = "", outcome_text: str = "",
+    ) -> Dict[str, Any]:
+        """Apply a pre-plan outcome choice without a provider turn."""
+        from .study_context_update import save_primary_outcome_confirmation
+
+        with self._lock:
+            record = self._scoped_record(session_id, project_id=project_id)
+            study = self._bound_study_context(record)
+            if (
+                study is None or study.get("active_job_id") or record.session_id in self._busy_sessions
+                or study.get("revision") != expected_revision
+                or record.binding.study_revision != expected_revision
+            ):
+                raise PiCopilotError(
+                    "study_primary_outcome_confirmation_stale",
+                    "Reload the current study setup before confirming the outcome.", status_code=409,
+                )
+            try:
+                updated = save_primary_outcome_confirmation(study, option_id=option_id, outcome_text=outcome_text)
+            except plan_decisions.PlanDecisionError as exc:
+                raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
+            except study_contexts.StudyContextError as exc:
+                raise PiCopilotError(
+                    str(exc.detail["error"]), "Reload the study before saving the primary outcome.",
+                    status_code=409,
+                ) from exc
+            record.binding = self._binding_for_context(updated, run_id=record.binding.run_id)
+            self._save_record(record)
+        return {
+            "ok": True,
+            "code": "study_primary_outcome_confirmed",
+            "study_context_revision": updated["revision"],
+        }
+
     def confirm_plan_decision(
         self,
         session_id: str,

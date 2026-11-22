@@ -212,6 +212,21 @@ class PiPlanDecisionSelectionRequest(BaseModel):
     card_sha256: Sha256Text | None = None
 
 
+class PiOutcomeConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: ShortText
+    expected_revision: int = Field(ge=1)
+    option_id: ShortText | None = None
+    outcome_text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] | None = None
+
+    @model_validator(mode="after")
+    def require_one_answer(self) -> PiOutcomeConfirmationRequest:
+        if (self.option_id is None) == (self.outcome_text is None):
+            raise ValueError("Supply one outcome option or one outcome definition.")
+        return self
+
+
 class PiAgentPlanConfigurationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1413,6 +1428,17 @@ def post_pi_copilot_cohort_eligibility_selection(
             expected_revision=body.expected_revision,
             primary_cohort_contract_sha256=(body.primary_cohort_contract_sha256),
             selection_event_id=body.selection_event_id,
+        )
+    except PiCopilotError as exc:
+        _raise_http(exc)
+
+
+@router.post("/api/copilot/pi/sessions/{session_id}/outcome-confirmation")
+def post_pi_copilot_outcome_confirmation(session_id: ShortText, body: PiOutcomeConfirmationRequest) -> dict:
+    try:
+        return get_pi_copilot_service().confirm_primary_outcome(
+            session_id, project_id=body.project_id, expected_revision=body.expected_revision,
+            option_id=body.option_id or "", outcome_text=body.outcome_text or "",
         )
     except PiCopilotError as exc:
         _raise_http(exc)

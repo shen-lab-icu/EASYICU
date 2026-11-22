@@ -189,6 +189,7 @@ class ResearchWorkflowSnapshot(BaseModel):
     #: The outcome the conversation proposed but did not save; planning waits
     #: until the researcher confirms this exact label or names another.
     unconfirmed_outcome: Optional[str] = None
+    outcome_confirmation: Optional[plan_decisions.PrimaryOutcomeConfirmation] = None
     #: What the bound source offers instead of each patient's first ICU stay,
     #: when it cannot select it (raw_source_authority); None when it can.
     patient_first_stay_substitutes: Optional[List[str]] = None
@@ -640,6 +641,9 @@ def build_research_workflow_snapshot(
         and planning_data_ready
         and not has_plan
         and planning_prerequisites_missing == ["outcome_confirmation"]
+    )
+    outcome_confirmation = (
+        plan_decisions.primary_outcome_confirmation(study_row) if outcome_confirmation_required else None
     )
     review_authority = (
         plan_review_authority if isinstance(plan_review_authority, Mapping) else {}
@@ -1291,8 +1295,8 @@ def build_research_workflow_snapshot(
                 if has_plan
                 else "provider_ready_to_generate_plan"
                 if plan_generation_ready
-                else "study_primary_outcome_confirmation_required"
-                if outcome_confirmation_required
+                else outcome_confirmation.code
+                if outcome_confirmation is not None
                 else "cohort_eligibility_confirmation_required"
                 if eligibility_confirmation_required
                 else "active_export_or_setup_required"
@@ -1517,6 +1521,9 @@ def build_research_workflow_snapshot(
         missing_setup_fields=missing,
         unconfirmed_outcome=(
             str(study_row.get("unconfirmed_outcome") or "").strip()[:160] or None
+        ),
+        outcome_confirmation=(
+            outcome_confirmation if outcome_confirmation and next_action == outcome_confirmation.code else None
         ),
         patient_first_stay_substitutes=_patient_first_stay_substitutes(study_row),
         stages=stages,

@@ -2352,6 +2352,7 @@ def _metadata_only_planning_acquisition(
     llm: Any,
     output_dir: Path,
     target_outcome: Optional[str] = None,
+    confirmed_mortality_scope: Optional[str] = None,
     endpoint: Any = None,
     required_concepts: Sequence[str] = (),
     patient_grouping: Optional[PatientGroupingBinding] = None,
@@ -2396,10 +2397,11 @@ def _metadata_only_planning_acquisition(
     catalog = _metadata_only_planning_catalog(database=database, export_path=export_path,
                                                _native_metadata=native_metadata)
     without_values = _source_concepts_without_values(export_path)
+    stated_outcomes = explicit_outcome_concepts(question, confirmed_mortality_scope=confirmed_mortality_scope)
     required_source_failures = [
         receipt
         for concept in dict.fromkeys((
-            *required_concepts, *explicit_outcome_concepts(question), target_outcome or "",
+            *required_concepts, *stated_outcomes, target_outcome or "",
         ))
         if (receipt := structural_outcome_unavailability(
             concept, normalize_database_name(database),
@@ -2426,7 +2428,7 @@ def _metadata_only_planning_acquisition(
     required_without_values = [
         concept
         for concept in dict.fromkeys((
-            *required_concepts, *explicit_outcome_concepts(question), target_outcome or "",
+            *required_concepts, *stated_outcomes, target_outcome or "",
         ))
         if concept and concept in without_values
     ]
@@ -6886,9 +6888,9 @@ def _load_candidate_plan_materialization_authority(
         or primary_exposure != expected_primary_exposure
         or target_outcome != expected_outcome
         or (bool(target_outcome) and target_outcome not in requested_outcomes)
-        or not set(explicit_outcome_concepts(str(study.get("question") or ""))).issubset(
-            source_outcomes
-        )
+        or not set(explicit_outcome_concepts(
+            str(study.get("question") or ""), confirmed_mortality_scope=_target_outcome(study),
+        )).issubset(source_outcomes)
         or candidate_covariates != tuple(covariates)
         or not all(source_required_concepts)
         or not set(source_required_concepts).issubset(selected_concepts)
@@ -8036,7 +8038,9 @@ def make_research_pipeline_run_runner(
         # A trial's outcome is the event its statement names, which the
         # compile already read from the question.
         candidate_outcome_concepts = (
-            () if trial_run else explicit_outcome_concepts(question)
+            () if trial_run else explicit_outcome_concepts(
+                question, confirmed_mortality_scope=_target_outcome(study),
+            )
         )
         candidate_exposure_aggregation: Optional[str] = None
         candidate_authority: Optional[_CandidatePlanMaterializationAuthority] = None
@@ -8481,6 +8485,7 @@ def make_research_pipeline_run_runner(
                     output_dir=wrapper_dir / "pipeline_input",
                     plan_change_request=bound_change_request,
                     target_outcome=metadata_planning_coordinates.get("target_outcome"),
+                    confirmed_mortality_scope=_target_outcome(study),
                     endpoint=metadata_planning_coordinates.get("endpoint"),
                     required_concepts=(
                         target,
