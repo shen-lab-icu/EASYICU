@@ -192,6 +192,7 @@ _NUMERIC_TABLES = {
 _LITERATURE_EVIDENCE = ("preplan_literature_bundle", "literature_bundle")
 _STEP_LOG_PATH = re.compile(r"log_step_artifact_[0-9a-f]{16}__[\w.-]+\.(?:txt|json)")
 _STEP_REPORT_PATH = re.compile(r"log_step_artifact_[0-9a-f]{16}__[\w.-]+\.md", re.ASCII)
+_STEP_CODE_PATH = re.compile(r"code_analysis_[0-9a-f]{16}__analysis\.py")
 _AUTHORITY_NAME = re.compile(r"[\w.-]+", re.ASCII)
 _AGGREGATE_REPORTS = {"manuscript_provenance.json", "step_attempt_history.jsonl"}
 _FIGURE_SUFFIXES = {".svg", ".png", ".pdf", ".tiff"}
@@ -455,6 +456,9 @@ def _registered_binding_product(record, relative, *, report=False):
     step = record.get("produced_by_step")
     if not isinstance(step, str) or not _AUTHORITY_NAME.fullmatch(step):
         return False
+    if relative.suffix == ".py":
+        # Copy executed scripts as opaque evidence for Reader provenance.
+        return record.get("kind") in {"code", "log"} and bool(_STEP_CODE_PATH.fullmatch(relative.name))
     if record.get("kind") == "log":
         pattern = _STEP_REPORT_PATH if report else _STEP_LOG_PATH
         return bool(pattern.fullmatch(relative.name))

@@ -347,10 +347,20 @@ class StudyCoordinate:
 
 
 @dataclass(frozen=True)
+class CovariateRoster:
+    ids: frozenset[str]
+    ids_by_alias: Mapping[str, str]
+
+    def matches(self, names: frozenset[str]) -> bool:
+        return frozenset(self.ids_by_alias.get(name) for name in names) == self.ids
+
+
+@dataclass(frozen=True)
 class RecordedCoordinate:
     values: frozenset[str | float | tuple[str, float, float] | frozenset[str]]
     template: str | None = None
     subsection: str | None = None
+    covariate_roster: CovariateRoster | None = None
 
 
 @dataclass
@@ -366,6 +376,8 @@ class RegisteredSentenceFacts:
         if fact and fact.values and claimed.value is not None:
             if claimed.value in fact.values:
                 return True
+            if fact.covariate_roster is not None and isinstance(claimed.value, frozenset):
+                return fact.covariate_roster.matches(claimed.value)
             if claimed.kind == "outcome":
                 return False if claimed.value in self.outcome_aliases else None
             if claimed.kind in {"inclusion", "exclusion"} and isinstance(claimed.value, frozenset):
