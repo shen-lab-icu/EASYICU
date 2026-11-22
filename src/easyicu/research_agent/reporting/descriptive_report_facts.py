@@ -452,9 +452,9 @@ def compile_counts_only_report_facts(
                     "level", "n", "denominator", "estimate_pct",
                     *(("ci_low_pct", "ci_high_pct", "confidence_level") if interval is not None else ()),
                 )),
-                cohort_n=None if is_secondary else analysis_n,
+                cohort_n=None if exposure_only else analysis_n,
                 cohort_source_field=cohort_field, analysis_unit=unit,
-                required_result_sections=() if exposure_only else ("Abstract", "Results"),
+                required_result_sections=("Results",) if exposure_only else ("Abstract", "Results"),
                 supporting_evidence_ids=(
                     *used_citations,
                     *((grouping_record.evidence_id,) if exposure in parameters else ()),
@@ -485,6 +485,8 @@ def compile_counts_only_report_facts(
                 f"{measure} recorded{window_phrase}", f"{measure} recorded{recorded_window}", 1,
             )
         combined = _combined_facts(shares, share_text)
+        # Interval claims can own the outcome risks. The verified exposure
+        # distribution still has its own Results sentence.
         facts.extend((combined[0],) if exposure_only else (
             replace(fact, abstract_text=abstract_share_text) for fact in combined
         ))
@@ -976,7 +978,7 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
     """
     from ..audits.envelope_consumers import RegisteredOutputEnvelopeConsumer
     from ..authority.scientific_claim_registry import load_registered_scientific_claims
-    from .prediction_report_facts import prediction_performance_report_facts
+    from .prediction_report_facts import prediction_performance_report_facts, prediction_secondary_report_facts
     from .benchmark_report_facts import compile_benchmark_report_facts
     from .cohort_and_diagnostic_facts import (
         compile_baseline_distribution_report_facts,
@@ -1025,6 +1027,7 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
             evidence, records, plan=plan,
             subsection=primary_result_heading(plan) if plan is not None else "Model performance",
         ),
+        *prediction_secondary_report_facts(evidence, records, plan=plan),
     )
 
 

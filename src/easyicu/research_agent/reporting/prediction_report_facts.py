@@ -1,4 +1,4 @@
-"""Reader facts from the registered static prediction performance products."""
+"""Reader facts from registered aggregate static prediction products."""
 
 from __future__ import annotations
 
@@ -13,9 +13,14 @@ import re
 from ..authority.evidence_store import evidence_artifact_basename_stem
 from ..authority.numeric_claim_identity import NumericClaim
 from ..authority.runtime_artifacts import current_successful_step_records, verified_run_evidence_path
+from ..contracts.manuscript_result_structure import RESULT_HEADINGS_BY_ROLE
 from ..contracts.prediction_execution import (
+    PREDICTION_CALIBRATION_PRODUCT,
+    PREDICTION_CLINICAL_UTILITY_PRODUCT,
+    PREDICTION_INTERNAL_VALIDATION_PRODUCT,
     PREDICTION_MODEL_ANALYSIS_KIND,
     PREDICTION_PERFORMANCE_PRODUCT,
+    STATIC_PREDICTION_ACTION_OUTPUTS,
 )
 from ..methods.auc_interval import CLUSTER_BOOTSTRAP_METHOD, DELONG_METHOD
 from ..schema import EvidenceRecord
@@ -33,17 +38,27 @@ _METRICS = {
 _COUNT_FIELDS = {"validation_n", "validation_event_n", "repeated_split_n"}
 _RATE_FIELDS = {"auroc_ci_low", "auroc_ci_high", "validation_event_rate",
                 "repeated_split_auroc_mean", "repeated_split_auroc_sd", "validation_fraction"}
+_SECONDARY_BOUNDS = {
+    "bootstrap_auroc_corrected": (-math.inf, math.inf),
+    "net_benefit_model": (-math.inf, 1),
+}
 _CI_METHODS = {
     CLUSTER_BOOTSTRAP_METHOD: "outcome-stratified patient bootstrap",
     DELONG_METHOD: "logit-transformed DeLong interval",
 }
 COMPLETE_CASE_HEADING = "Complete-case sensitivity analysis"
+_SECONDARY_PRODUCTS = {
+    products[0]: action for action, products in STATIC_PREDICTION_ACTION_OUTPUTS.items()
+    if products[0] in {PREDICTION_CALIBRATION_PRODUCT, PREDICTION_CLINICAL_UTILITY_PRODUCT,
+                       PREDICTION_INTERNAL_VALIDATION_PRODUCT}
+}
 
 
 def ensure_prediction_result_headings(manuscript, facts):
     headings = tuple(dict.fromkeys(
         fact.subsection for fact in facts
-        if fact.product_id == PREDICTION_PERFORMANCE_PRODUCT and "Results" in fact.required_result_sections
+        if (fact.product_id == PREDICTION_PERFORMANCE_PRODUCT or fact.product_id in _SECONDARY_PRODUCTS)
+        and "Results" in fact.required_result_sections
     ))
     if not headings:
         return manuscript
@@ -67,11 +82,33 @@ class _PredictionOutput:
     table: EvidenceRecord
     summary_record: EvidenceRecord
     summary: dict
-    row: dict
+    rows: tuple[dict, ...]
     active_ids: tuple[str, ...]
 
+    @property
+    def row(self):
+        return self.rows[0]
 
-def _registered_prediction_outputs(evidence, records):
+
+def _verified_aggregate_rows(evidence, table):
+    path = verified_run_evidence_path(evidence.root, table)
+    if path is None:
+        return ()
+    try:
+        payload = path.read_bytes()
+        if sha256(payload).hexdigest() != table.sha256:
+            return ()
+        reader = csv.DictReader(io.StringIO(payload.decode("utf-8"), newline=""))
+        fields = reader.fieldnames or ()
+        if len(fields) != len(set(fields)):
+            return ()
+        rows = tuple(reader)
+        return rows if all(None not in row for row in rows) else ()
+    except (OSError, UnicodeError, csv.Error):
+        return ()
+
+
+def _registered_prediction_outputs(evidence, records, *, products=(PREDICTION_PERFORMANCE_PRODUCT,)):
     for step in current_successful_step_records(records or ()):
         if step.get("step_summary", {}).get("deterministic_standard_analysis") != PREDICTION_MODEL_ANALYSIS_KIND:
             continue
@@ -88,35 +125,36 @@ def _registered_prediction_outputs(evidence, records):
         if summary.get("deterministic_standard_analysis") != PREDICTION_MODEL_ANALYSIS_KIND:
             continue
         outputs = summary.get("output_files")
-        filename = outputs.get(PREDICTION_PERFORMANCE_PRODUCT) if isinstance(outputs, dict) else None
-        if not isinstance(filename, str) or Path(filename).suffix != ".csv":
+        if not isinstance(outputs, dict):
             continue
-        tables = [
-            record for record in evidence.records()
-            if record.kind == "table" and record.produced_by_step == step_id
-            and record.evidence_id in active_ids and record.generation_mode == "deterministic_standard"
-            and evidence_artifact_basename_stem(Path(record.relative_path), record.evidence_id) == Path(filename).stem
-        ]
-        if len(tables) != 1:
-            continue
-        table = tables[0]
-        path = verified_run_evidence_path(evidence.root, table)
-        if path is None:
-            continue
-        try:
-            payload = path.read_bytes()
-            if sha256(payload).hexdigest() != table.sha256:
+        for product in products:
+            action = _SECONDARY_PRODUCTS.get(product)
+            if action is not None and (
+                summary.get("status") != "ok"
+                or summary.get("method") != f"deterministic_{action.replace('.', '_')}"
+            ):
                 continue
-            reader = csv.DictReader(io.StringIO(payload.decode("utf-8"), newline=""))
-            fields = reader.fieldnames or ()
-            if len(fields) != len(set(fields)) or not _METRICS.keys() & set(fields):
+            filename = outputs.get(product)
+            if not isinstance(filename, str) or Path(filename).suffix != ".csv":
                 continue
-            row = next(reader, None)
-            if not row or None in row or next(reader, None) is not None:
+            tables = [
+                record for record in evidence.records()
+                if record.kind == "table" and record.produced_by_step == step_id
+                and record.evidence_id in active_ids and record.generation_mode == "deterministic_standard"
+                and evidence_artifact_basename_stem(Path(record.relative_path), record.evidence_id) == Path(filename).stem
+            ]
+            if len(tables) != 1:
                 continue
-        except (OSError, UnicodeError, csv.Error):
-            continue
-        yield _PredictionOutput(step_id, table, summary_record, summary, row, active_ids)
+            table = tables[0]
+            rows = _verified_aggregate_rows(evidence, table)
+            if rows:
+                yield product, _PredictionOutput(step_id, table, summary_record, summary, rows, active_ids)
+
+
+def _primary_outputs(evidence, records):
+    for _, output in _registered_prediction_outputs(evidence, records):
+        if len(output.rows) == 1 and _METRICS.keys() & output.row.keys():
+            yield output
 
 
 def _primary_output(evidence, records, plan):
@@ -124,14 +162,15 @@ def _primary_output(evidence, records, plan):
         step.step_id for step in getattr(plan, "steps", ()) if step.planned_analysis_role == "primary"
     }
     outputs = [
-        output for output in _registered_prediction_outputs(evidence, records)
+        output for output in _primary_outputs(evidence, records)
         if not primary_steps or output.step_id in primary_steps
     ]
     return outputs[0] if len(outputs) == 1 else None
 
 
 def _value(row, field):
-    _, lower, upper = _METRICS.get(field, ("", 0, math.inf if field in _COUNT_FIELDS else 1))
+    lower, upper = _SECONDARY_BOUNDS.get(field, (0, math.inf if field in _COUNT_FIELDS else 1))
+    _, lower, upper = _METRICS.get(field, ("", lower, upper))
     raw = row.get(field)
     if isinstance(raw, bool):
         return None
@@ -275,7 +314,7 @@ def prediction_performance_report_facts(evidence, records, *, subsection, plan=N
 
 def prediction_performance_numeric_claims(evidence, records):
     claims = []
-    for output in _registered_prediction_outputs(evidence, records):
+    for output in _primary_outputs(evidence, records):
         sources = [(output.table, "", output.row, (*_METRICS, *sorted(_COUNT_FIELDS | _RATE_FIELDS)))]
         sources.extend(
             (output.summary_record, f"{prefix}.", row, ("auroc", "auroc_ci_low", "auroc_ci_high", "validation_n"))
@@ -288,4 +327,90 @@ def prediction_performance_numeric_claims(evidence, records):
                         value=str(row[field]), canonical=value, evidence_id=source.evidence_id,
                         step_id=output.step_id, source_field=f"{prefix}{field}",
                     ))
+    for _, output, _, coordinates in _secondary_results(evidence, records):
+        for index, field in coordinates:
+            value = output.rows[index][field]
+            claims.append(NumericClaim(
+                value=value, canonical=float(value), evidence_id=output.table.evidence_id,
+                step_id=output.step_id, source_field=f"rows[{index}].{field}",
+            ))
     return claims
+
+
+def _calibration_result(rows):
+    summaries = [(index, row) for index, row in enumerate(rows) if row.get("row_role") == "summary"]
+    if len(summaries) != 1:
+        return None
+    index, row = summaries[0]
+    fields = ("brier_score", "calibration_intercept", "calibration_slope")
+    values = {field: value for field in fields if (value := _value(row, field)) is not None}
+    if not values:
+        return None
+    clauses = [f"{_METRICS[field][0]} was {_format_reader_number(value)}" for field, value in values.items()]
+    return "In the held-out calibration assessment, " + ", and ".join(clauses), tuple(
+        (index, field) for field in values
+    )
+
+
+def _validation_result(rows):
+    if len(rows) != 1 or (auc := _value(rows[0], "auroc")) is None:
+        return None
+    text = f"Internal validation yielded a held-out AUROC of {_format_reader_number(auc)}"
+    fields = ((0, "auroc"),)
+    corrected = _value(rows[0], "bootstrap_auroc_corrected")
+    if corrected is not None:
+        text += (f", and the bootstrap optimism-corrected AUROC was {_format_reader_number(corrected)} "
+                 "in the development partition")
+        fields += ((0, "bootstrap_auroc_corrected"),)
+    return text, fields
+
+
+def _decision_curve_result(rows):
+    benefit = [_value(row, "net_benefit_model") for row in rows]
+    thresholds = [_value(row, "threshold") for row in rows]
+    if any(value is None for value in benefit) or any(value is None or not 0 < value < 1 for value in thresholds):
+        return None
+    low = min(range(len(rows)), key=benefit.__getitem__)
+    high = max(range(len(rows)), key=benefit.__getitem__)
+    if low == high:
+        return (f"Model net benefit was {_format_reader_number(benefit[low])} at the evaluated decision thresholds",
+                ((low, "net_benefit_model"),))
+    return (f"Across the evaluated decision thresholds, model net benefit ranged from "
+            f"{_format_reader_number(benefit[low])} to {_format_reader_number(benefit[high])}",
+            ((low, "net_benefit_model"), (high, "net_benefit_model")))
+
+
+_SECONDARY_RESULT_RENDERERS = {
+    PREDICTION_CALIBRATION_PRODUCT: _calibration_result,
+    PREDICTION_INTERNAL_VALIDATION_PRODUCT: _validation_result,
+    PREDICTION_CLINICAL_UTILITY_PRODUCT: _decision_curve_result,
+}
+
+
+def _secondary_results(evidence, records):
+    for product, output in _registered_prediction_outputs(evidence, records, products=_SECONDARY_PRODUCTS):
+        result = _SECONDARY_RESULT_RENDERERS[product](output.rows)
+        if result is not None:
+            text, coordinates = result
+            yield product, output, text, coordinates
+
+
+def prediction_secondary_report_facts(evidence, records, *, plan):
+    """Project only current, registered results of typed secondary or sensitivity steps."""
+    steps = {step.step_id: step for step in getattr(plan, "steps", ())
+             if step.planned_analysis_role in RESULT_HEADINGS_BY_ROLE}
+    if not steps:
+        return ()
+    facts = []
+    for product, output, text, coordinates in _secondary_results(evidence, records):
+        step = steps.get(output.step_id)
+        if (step is None or step.scientific_action_id != _SECONDARY_PRODUCTS[product]
+                or tuple(step.expected_outputs) != (product,)):
+            continue
+        facts.append(DescriptiveReportFact(
+            subsection=RESULT_HEADINGS_BY_ROLE[step.planned_analysis_role], text=text,
+            evidence_id=output.table.evidence_id, source_sha256=output.table.sha256,
+            source_fields=tuple(f"rows[{index}].{field}" for index, field in coordinates),
+            required_result_sections=("Results",), step_id=output.step_id, product_id=product,
+        ))
+    return tuple(facts)
