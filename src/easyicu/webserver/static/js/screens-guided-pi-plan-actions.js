@@ -1133,6 +1133,14 @@
           await startFormalPlanGeneration(
             'plan_configuration_superseded', {automatic: true},
           );
+        } else if (payload && payload.next_action === 'revise_study') {
+          // The researcher edits and sends the revision; nothing is sent here.
+          const draft = payload.revision_draft && typeof payload.revision_draft === 'object' ? payload.revision_draft : {};
+          const text = String(tr(draft.en || '', draft.zh || '') || '');
+          if (text && typeof host.setDraft === 'function') host.setDraft(text);
+          host.render();
+          const composer = document.querySelector('[data-gpi-input]');
+          if (composer && typeof composer.focus === 'function') composer.focus();
         } else if (payload && payload.next_action === 'reextract') {
           host.setError(tr(
             'This option needs a new timestamped extraction. EasyICU has saved the choice and kept analysis paused.',
