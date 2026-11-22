@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from ..authority.evidence_store import EvidenceStore
 from ..authority.manuscript_method_facts import ManuscriptMethodFact
-from ..schema import ValidationFinding
+from ..contracts.executed_method_design import (
+    DataPreparationDesign, LandmarkContinuousSurvivalDesign, LandmarkSurvivalDesign, TargetTrialDesign,
+)
+from ..contracts.model_tokens import SURVIVAL_COX_ESTIMATOR
+from ..planning.analysis_types import canonical_analysis_family
+from ..research_context.export_selection import SourceIdentity
+from ..schema import AnalysisPlan, ValidationFinding
+from .manuscript_labels import paper_language_display_labels
+from .manuscript_finding_classes import (
+    RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
+)
+from .manuscript_source_name import registered_demo_source
+from .registered_plan_sources import _registered_context, _registered_plan
 
 
 class SourceFact(Protocol):
@@ -28,6 +41,14 @@ class SourceFact(Protocol):
 
     @property
     def source_sha256(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class _RegisteredMethodLine:
+    scaffold: str
+    section: str
+    source_field: str = ""
+    source_sha256: str = ""
 
 
 def _limitations_span(scaffold: str) -> tuple[int, int] | None:
@@ -87,6 +108,15 @@ def place_manuscript_method_facts(
         scaffold = scaffold[:position] + block + scaffold[position:].lstrip("\n")
         placed.extend(fact.source_field for fact in missing)
     return scaffold, tuple(placed)
+
+
+def place_registered_method_lines(scaffold: str, lines: Sequence[tuple[str, str]]) -> str:
+    facts = [_RegisteredMethodLine(line, section) for line, section in dict.fromkeys(lines)]
+    return place_manuscript_method_facts(scaffold, facts)[0]
+
+
+def has_method_fact_section(scaffold: str, subsection: str) -> bool:
+    return _SECTION_SPANS[subsection](scaffold) is not None
 
 
 def missing_bound_method_facts(
@@ -161,7 +191,10 @@ def project_source_method_facts(
 ) -> tuple[str, ValidationFinding | None]:
     """Place the run's source facts, then ``extra_facts``, in one ordered block."""
 
-    facts = (*evidence.manuscript_method_facts(per_step_records), *extra_facts)
+    facts = (
+        *(fact for fact in evidence.manuscript_method_facts(per_step_records) if fact.required),
+        *extra_facts,
+    )
     scaffold, fields = place_manuscript_method_facts(scaffold, facts)
     if not fields:
         return scaffold, None
@@ -197,7 +230,7 @@ def audit_bound_source_method_facts(
     # claim labels apply.
     missing = missing_bound_method_facts(
         bound,
-        evidence.manuscript_method_facts(per_step_records),
+        tuple(fact for fact in evidence.manuscript_method_facts(per_step_records) if fact.required),
         lambda text: evidence.bind_manuscript(
             text, per_step_records=per_step_records, reader_labels=None,
         ),
@@ -213,3 +246,194 @@ def audit_bound_source_method_facts(
             "source_fields": list(missing),
         },
     )
+
+
+def _bound_template(prose: str, record) -> str | None:
+    # Numeric method lines have their own exact source binding. Free-text
+    # metadata is eligible here only when it cannot introduce a number or markup.
+    if record is None or not prose or re.search(r"[\d%{}\[\]<>\x60\\\n]", prose):
+        return None
+    return f"{prose.rstrip('.')} {{evidence:{record.evidence_id}}}."
+
+
+def _source_names(context):
+    if context is None:
+        return frozenset(), None
+    database = context.cohort.database
+    identity = SourceIdentity.from_record(context.cohort.provenance.get("source_identity"))
+    demo = registered_demo_source(context)
+    names = {_database_key(database)}
+    if demo:
+        names.update((_database_key(demo.title), _database_key(demo.identifier)))
+    version = identity.version if identity and identity.database == database else None
+    return frozenset(names), version
+
+
+def _cohort_coordinates(add, context_source, labels, method_facts):
+    record, context = context_source
+    if context is None:
+        return
+    for kind in ("inclusion", "exclusion"):
+        criteria = getattr(context.cohort, f"{kind}_criteria")
+        if criteria:
+            add(kind, [frozenset(_words(item) for item in criteria)],
+                f"The recorded {kind} criteria were {', '.join(criteria)}", record)
+    outcome = next((variable for variable in context.variables if variable.name == context.target_outcome), None)
+    if outcome:
+        values = {_words(value) for value in (outcome.name, outcome.description, labels.get(outcome.name)) if value}
+        add("outcome", values, None, record)
+    if context.endpoint:
+        kind = context.endpoint.kind
+        add("outcome_type", [kind], f"The recorded primary endpoint type was {_words(kind)}", record)
+    window_facts = {fact.source_field: fact for fact in method_facts if not fact.required}
+    for index, window in enumerate(context.time_windows):
+        anchor = _words(window.anchor)
+        span = (anchor, window.start_hours, window.end_hours)
+        template = window_facts.get(f"time_windows[{index}]")
+        location = {"template": template.scaffold, "subsection": template.section} if template else {}
+        add("window_" + _words(window.name), [span], None, record, **location)
+        if len(context.time_windows) == 1:
+            add("window", [span], None, record, **location)
+    if context.endpoint and context.endpoint.time_origin:
+        anchor = _words(context.endpoint.time_origin)
+    elif len(anchors := {window.anchor for window in context.time_windows}) == 1:
+        anchor = _words(next(iter(anchors)))
+    else:
+        anchor = None
+    if anchor:
+        add("time_zero", [(anchor, 0.0, 0.0)], f"The recorded time origin was {_reader_anchor(anchor)}", record)
+    specs = getattr(context.user_preferences, "sensitivity_specs", ())
+    if specs:
+        strategies = tuple(dict.fromkeys(_words(spec.strategy) for spec in specs))
+        add("sensitivity", [frozenset(strategies)],
+            f"The registered plan specified the following sensitivity analyses: {', '.join(strategies)}", record)
+    landmarks = {spec.landmark_hours for spec in specs if spec.landmark_hours is not None}
+    if len(landmarks) == 1:
+        (hour,) = landmarks
+        add("landmark", [("icu admission", hour, hour)], None, record)
+
+
+def _reader_anchor(anchor: str) -> str:
+    return re.sub(r"\bicu\b", "ICU", anchor)
+
+
+def _plan_coordinates(add, plan, record, labels):
+    if plan is None:
+        return
+    if family := canonical_analysis_family(plan.analysis_type):
+        add("design", [family], f"The registered study design was {_words(family)}", record)
+    primary = next((step for step in plan.steps if step.planned_analysis_role == "primary"), None)
+    requirements = [item for item in primary.model_requirements if item.analysis_role == "primary"] if primary else []
+    requirement = requirements[0] if len(requirements) == 1 else None
+    family_requirement = primary.family_primary_result_requirement if primary else None
+    model_name = requirement.method_family if requirement else (family_requirement.estimator if family_requirement else "")
+    if not model_name and plan.design_selection:
+        model_name = plan.design_selection.selected.primary_method
+    if model := _model(model_name):
+        add("model", [model], f"The registered plan specified {_MODELS[model]} for the primary model", record)
+    if requirement and requirement.analysis_set == "complete_case":
+        add("missing", ["complete case"],
+            "The registered plan specified complete-case handling for the primary analysis", record)
+    elif family_requirement and (strategy := family_requirement.missing_data_policy):
+        add("missing", [_words(strategy)], f"The registered plan specified {_words(strategy)} handling", record)
+    proposed = plan.adjustment_proposal
+    names = requirement.covariates if requirement else (proposed.covariates if proposed else (
+        family_requirement.covariates if family_requirement else None
+    ))
+    if names is not None:
+        reader_names = [labels.get(name, name.replace("_", " ")) for name in names]
+        aliases = (frozenset(_words(name) for name in names), frozenset(_words(name) for name in reader_names))
+        statement = ("The registered primary model adjusted for " + ", ".join(reader_names)
+                     if names else "The registered primary model was unadjusted")
+        add("covariates", aliases, statement, record)
+
+
+def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceFacts:
+    records = evidence.current_verified_records(per_step_records)
+    context_source = _registered_context(evidence, records)
+    _, context = context_source
+    registered_plan = _registered_plan(evidence, records)
+    plan_record, payload, _ = registered_plan or (None, None, None)
+    plan = AnalysisPlan.model_validate(payload) if payload is not None else None
+    labels = paper_language_display_labels(context, plan.display_labels if plan else {}, include_unlabeled=True)
+    names, version = _source_names(context)
+    outcomes = frozenset(
+        _words(value) for variable in (context.variables if context else ())
+        for value in (variable.name, variable.description, labels.get(variable.name)) if value
+    )
+    facts = RegisteredSentenceFacts({}, names, version, bool(context or plan), outcomes)
+
+    def add(kind, values, prose, record, *, template=None, subsection=None):
+        facts.coordinates[kind] = RecordedCoordinate(
+            frozenset(values), template or _bound_template(prose or "", record), subsection,
+        )
+
+    method_facts = evidence.manuscript_method_facts(per_step_records)
+    _cohort_coordinates(add, context_source, labels, method_facts)
+    _plan_coordinates(add, plan, plan_record, labels)
+    _prediction_coordinates(add, registered_plan, context_source, evidence, per_step_records, plan, labels)
+    _executed_coordinates(add, method_facts, records, facts, plan)
+    return facts
+
+
+def _prediction_coordinates(add, plan_source, context_source, evidence, per_step_records, plan, labels):
+    from .prediction_manuscript_methods import prediction_cohort_methods
+    from .prediction_report_facts import _primary_output
+
+    rules, landmark = prediction_cohort_methods(plan_source, context_source)
+    if rules and landmark is not None and landmark > 0:
+        add("landmark", [("icu admission", landmark, landmark)], None, None,
+            template=rules[0].scaffold, subsection="cohort")
+        add("time_zero", [("icu admission", landmark, landmark)], None, None,
+            template=rules[0].scaffold, subsection="cohort")
+    if not plan or canonical_analysis_family(plan.analysis_type) != "prediction_model":
+        return
+    output = _primary_output(evidence, per_step_records, plan)
+    if output is None:
+        return
+    names = output.summary.get("predictor_roster")
+    if isinstance(names, list) and names and all(isinstance(name, str) and name.strip() for name in names):
+        reader_names = [labels.get(name, name.replace("_", " ")) for name in names]
+        aliases = (frozenset(_words(name) for name in names), frozenset(_words(name) for name in reader_names))
+        add("covariates", aliases, "The executed primary model used these predictors: " + ", ".join(reader_names),
+            output.summary_record)
+
+
+def _executed_coordinates(add, method_facts, records, facts, plan):
+    landmarks = [fact for fact in method_facts if fact.source_field.endswith(".landmark_hours")
+                 and len(fact.typed_values) == 1 and fact.section == "cohort"]
+    landmarks = [fact for fact in landmarks if fact.required] or landmarks
+    if len(landmarks) == 1:
+        (fact,) = landmarks
+        (hour,) = fact.typed_values
+        add("landmark", [("icu admission", hour, hour)], None, None,
+            template=fact.scaffold, subsection="cohort")
+    for fact in method_facts:
+        if fact.text.startswith("Recorded source definition for the primary outcome:"):
+            old = facts.coordinates.get("outcome")
+            add("outcome", old.values if old else (), None, None, template=fact.scaffold, subsection="variables")
+    primary_steps = {step.step_id for step in plan.steps if step.planned_analysis_role == "primary"} if plan else set()
+    source_by_id = {record.evidence_id: record for record in records if record.produced_by_step in primary_steps}
+    for fact in method_facts:
+        source = source_by_id.get(fact.evidence_id)
+        if source is not None:
+            _apply_primary_execution_coordinates(add, fact, source)
+
+
+def _apply_primary_execution_coordinates(add, fact, source):
+    design = fact.executed_design
+    if isinstance(design, DataPreparationDesign) and design.preparation.missing_data:
+        strategy = _words(design.preparation.missing_data.strategy)
+        add("missing", [strategy], f"The executed primary analysis used {strategy} handling", source)
+    if isinstance(design, (LandmarkSurvivalDesign, LandmarkContinuousSurvivalDesign)):
+        anchor = _words(design.time_origin)
+        landmark = design.landmark_hours
+        add("landmark", [(anchor, landmark, landmark)], None, None,
+            template=fact.scaffold, subsection=fact.section)
+        add("time_zero", [(anchor, landmark, landmark)], None, None,
+            template=fact.scaffold, subsection=fact.section)
+        add("model", [SURVIVAL_COX_ESTIMATOR], "The executed primary model was a Cox proportional hazards model", source)
+    if isinstance(design, TargetTrialDesign):
+        hour = float(design.time_zero_hours)
+        add("time_zero", [("icu admission", hour, hour)], None, None,
+            template=fact.scaffold, subsection=fact.section)

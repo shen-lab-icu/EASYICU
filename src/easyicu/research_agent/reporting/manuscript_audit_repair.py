@@ -35,13 +35,18 @@ from .manuscript_baseline import (
     extract_baseline_mentions_from_feedback,
     fill_missing_baseline_methods_statement,
 )
-from .manuscript_finding_classes import REQUIRED_SECTION_INCOMPLETE
+from .manuscript_finding_classes import (
+    METHOD_SENTENCE_REMOVED, REQUIRED_SECTION_INCOMPLETE, classify_finding_code, classify_registered_sentence,
+)
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
     DEFINITION_NOT_FROM_DICTIONARY,
     audit_recorded_definitions,
     format_definition_repair_instruction,
     recorded_definition_section_errors,
+)
+from .manuscript_method_facts import (
+    has_method_fact_section, place_registered_method_lines, registered_sentence_facts,
 )
 from .manuscript_quality import (
     fill_descriptive_baseline_conclusion,
@@ -56,6 +61,7 @@ from .manuscript_sections import (
     manuscript_repair_regressions,
     manuscript_section_key,
 )
+
 
 NUMERIC_REMOVAL = "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE"
 EVIDENCE_REMOVAL = "MANUSCRIPT_UNREGISTERED_EVIDENCE_PLACEHOLDER_REMOVED"
@@ -2444,7 +2450,9 @@ def _heading_owner(heading: str) -> tuple[str, str]:
     return (owner, label) if owner in _SECTION_ORDER else (key, "")
 
 
-def sentence_spans(text: str, *, include_structural: bool = False) -> tuple[SentenceSpan, ...]:
+def sentence_spans(
+    text: str, *, include_structural: bool = False, inline_sections: bool = False,
+) -> tuple[SentenceSpan, ...]:
     """Locate prose and optionally complete Markdown lines in source coordinates."""
     sentences = []
     section = "title"
@@ -2455,12 +2463,15 @@ def sentence_spans(text: str, *, include_structural: bool = False) -> tuple[Sent
         if region.kind == "prose":
             body_start = prose_label_end(raw)
             body = raw[body_start:]
+            owner = section
+            if inline_sections and section == "abstract" and body_start:
+                owner = manuscript_section_key(raw[:body_start].strip(" *\t:："))
             for sentence in prose_sentences(body):
                 fragment = body[sentence.start:sentence.end]
                 if key := sentence_key(fragment):
                     offset = region.start + body_start
                     sentences.append(SentenceSpan(
-                        section, offset + sentence.start, offset + sentence.end, key,
+                        owner, offset + sentence.start, offset + sentence.end, key,
                         _sentence_evidence_names(fragment),
                     ))
             continue
@@ -2523,6 +2534,48 @@ def delete_spans(text: str, spans: Sequence[SentenceSpan]) -> str:
         pieces.extend((text[cursor:edit.start], edit.replacement))
         cursor = edit.end
     return "".join((*pieces, text[cursor:]))
+
+
+def adjudicate_registered_sentences(
+    text: str, *, evidence, per_step_records, run_dir: Path, audit_only: bool = False,
+    unregistered_evidence: Sequence[UnregisteredEvidence] = (),
+) -> tuple[str, tuple[RepairFeedback, ...]]:
+    """Apply the classification against current authority before Writer prose is replaced."""
+    facts = registered_sentence_facts(evidence, per_step_records)
+    integrity = set()
+    edits = []
+    feedback = []
+    drops = []
+    registered_lines = []
+    stale_citations = {item.sentence_key for item in unregistered_evidence}
+    for span in sentence_spans(text, inline_sections=True):
+        raw = text[span.start:span.end]
+        decision = classify_registered_sentence(raw, span.section, facts)
+        if decision is None:
+            continue
+        if classify_finding_code(decision.code) == "integrity":
+            integrity.add(decision.code)
+        elif not audit_only and span.key not in stale_citations:
+            code = decision.code
+            if decision.subsection:
+                drops.append(span)
+                if has_method_fact_section(text, decision.subsection):
+                    registered_lines.append((decision.replacement, decision.subsection))
+                else:
+                    code = METHOD_SENTENCE_REMOVED
+            elif decision.replacement:
+                edits.append((span.start, span.end, decision.replacement))
+            else:
+                drops.append(span)
+            feedback.append(RepairFeedback(code, span.section))
+    if integrity:
+        from .manuscript_draft_delivery import stop_for_integrity_codes
+
+        raise stop_for_integrity_codes(integrity, run_dir=run_dir, evidence=evidence)
+    edits.extend((edit.start, edit.end, edit.replacement) for edit in sentence_deletion_edits(text, drops))
+    for start, end, replacement in sorted(edits, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return place_registered_method_lines(text, registered_lines), tuple(feedback)
 
 
 _PROCEDURE = re.compile(r"\b(?:audit(?:ed)?|assess(?:ed)?|check(?:ed)?|review(?:ed)?|inspect(?:ed)?|examin(?:e|ed))\b", re.I)

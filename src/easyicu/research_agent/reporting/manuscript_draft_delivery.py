@@ -33,12 +33,16 @@ from ..authority.evidence_store import EvidenceEnforcementError
 from .completion import count_missing_evidence_markers
 from .manuscript_finding_classes import (
     CAUSAL_ASSOCIATIONAL_CLAIM,
+    CLINICAL_RECOMMENDATION,
+    COHORT_RECORD_CONTRADICTION,
     CRITIC_REVIEW_UNAVAILABLE,
     EDITORIAL_FINDING_CODES,
+    METHOD_RECORD_CONTRADICTION,
     NUMERIC_PROVENANCE_FAILED,
-    REGISTERED_LABEL_REPLACED,
+    OUTCOME_RECORD_CONTRADICTION,
+    PER_CHANGE_EDITORIAL_CODES,
     REQUIRED_SECTION_INCOMPLETE,
-    UNSUPPORTED_NONNUMERIC_PROSE_REMOVED,
+    SOURCE_RECORD_CONTRADICTION,
     UNVERIFIED_EVIDENCE,
     FindingClassification,
     canonical_section_label,
@@ -128,6 +132,11 @@ def forward_action_for_delivery_stop(
     codes = {str(code or "").strip() for code in blocking_codes if str(code or "").strip()}
     if CAUSAL_ASSOCIATIONAL_CLAIM in codes:
         return "Use associational wording for the linked result and rerun the manuscript audit."
+    if CLINICAL_RECOMMENDATION in codes:
+        return "Remove the clinical recommendation and limit the conclusion to the registered study results."
+    if codes & {METHOD_RECORD_CONTRADICTION, SOURCE_RECORD_CONTRADICTION,
+                COHORT_RECORD_CONTRADICTION, OUTCOME_RECORD_CONTRADICTION}:
+        return "Reconcile the disputed study statement with the registered plan or execution record and rerun the manuscript audit."
     if "MANUSCRIPT_UNREGISTERED_READER_CODE" in codes:
         return "Register an approved reader display label for the exposed code and regenerate the manuscript."
     if NUMERIC_PROVENANCE_FAILED in codes:
@@ -195,7 +204,7 @@ def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditoria
     ordered: list[OpenEditorialItem] = []
     for item in items:
         key = (item.code, item.section)
-        per_change = item.code in {UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, REGISTERED_LABEL_REPLACED}
+        per_change = item.code in PER_CHANGE_EDITORIAL_CODES
         if not per_change and (key in seen or len(seen) >= _MAX_OPEN_EDITORIAL_ITEMS):
             continue
         if not per_change:
