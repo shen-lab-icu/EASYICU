@@ -1629,10 +1629,11 @@
     "src/easyicu/webserver/trajectory_runtime_projection.py",
     "src/easyicu/webserver/unread_stated_variables.py",
     "src/easyicu/webserver/update_check.py",
-    "src/easyicu/webserver/zotero_probe.py"
+    "src/easyicu/webserver/zotero_probe.py",
+    "src/easyicu/research_agent/authority/landmark_manuscript_methods.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "e322c565429f4a3a9feb2c2e388020e91f7a6cff2be8b964d1c413dd9af504f6",
+  "scorer_tree_sha256": "90f0fd387979524d19cfdf1a1789acafaf5de720b5e03fc033367888aaf96314",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
