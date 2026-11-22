@@ -58,6 +58,8 @@ from easyicu.research_agent.schema import (
     ValidationFinding,
 )
 
+from tests.support.manuscript_delivery import draft_outcome, record_synthetic_draft_render
+
 
 def _literature(question: str) -> LiteratureBundle:
     return LiteratureBundle(
@@ -223,13 +225,13 @@ def _base_scaffold(
 
 ## Abstract
 
-**Background:** Transparent concept definitions support reproducible ICU cohort studies.
+**Background:** Transparent concept definitions support reproducible ICU cohort studies [@synth_2025].
 
 **Methods:** {abstract_methods}
 
 **Results:** The cohort comprised 240 ICU stays and 36 outcome events {{evidence:metric_summary}}.
 
-**Conclusions:** This study describes baseline characteristics.
+**Conclusions:** This study describes baseline characteristics. Independent validation is required.
 
 ## Introduction
 
@@ -252,13 +254,13 @@ Analyses ran using versioned host scripts and registered evidence artifacts {{ev
 ## Results
 
 ### Cohort characteristics
-The cohort comprised 240 ICU stays {{evidence:metric_summary}}.
+The analysis cohort comprised 240 ICU stays {{evidence:metric_summary}}.
 
 ### Model performance
-The AUROC was 0.78 {{evidence:metric_summary}}.
+Overall model discrimination was AUROC 0.78 in the analysis cohort {{evidence:metric_summary}}.
 
 ### Secondary analyses
-The outcome count was 36 {{evidence:metric_summary}}.
+The observed outcome event count was 36 in the cohort {{evidence:metric_summary}}.
 
 ## Discussion
 
@@ -266,11 +268,11 @@ The outcome count was 36 {{evidence:metric_summary}}.
 
 ## Limitations
 
-Independent external validation is required in separate cohorts.
+Independent external validation is required in separate cohorts [@synth_2025].
 
 ## Conclusion
 
-The prespecified analysis was performed.
+The prespecified analysis was performed. Independent validation is required.
 """
     return body + "\n" + render_manuscript_administrative_sections(None)
 
@@ -430,7 +432,7 @@ def test_writer_adopting_required_sentence_from_repair_request_passes_without_fa
         abstract_methods="We performed a retrospective evaluation using registered artifacts {evidence:metric_summary}.",
         intro_body=bad_intro,
         variables_body="The outcome was recorded ward transfer {evidence:metric_summary}.",
-        discussion_body="Interpretation is limited to the studied population [@synth_2025].",
+        discussion_body="Interpretation is limited to the studied population and the documented observation setting [@synth_2025].",
     )
     requests: list[dict[str, tuple[str, ...]]] = []
 
@@ -642,7 +644,7 @@ def test_definition_absent_from_dictionary_removes_prose_inserts_placeholder_and
         variables_body=(
             f"{invented_prose} The outcome was recorded ward transfer {{evidence:metric_summary}}."
         ),
-        discussion_body="Interpretation is limited to the studied population [@synth_2025].",
+        discussion_body="Interpretation is limited to the studied population and the documented observation setting [@synth_2025].",
     )
 
     draft_calls: list[object] = []
@@ -680,6 +682,7 @@ def test_definition_absent_from_dictionary_removes_prose_inserts_placeholder_and
     assert any(item["code"] == "MANUSCRIPT_DEFINITION_ABSENT_FROM_DICTIONARY" for item in delivered["items"])
 
     # Readiness artifacts: draft delivered with open items, manuscript_ready stays False.
+    record_synthetic_draft_render(tmp_path)
     gates, _ = write_readiness_artifacts(
         context=context,
         plan=plan,
@@ -694,7 +697,7 @@ def test_definition_absent_from_dictionary_removes_prose_inserts_placeholder_and
     assert gates["publication_ready"] is False
     assert gates["numeric_verified"] is True
     assert gates["manuscript_draft_with_open_items"] is True
-    assert gates["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert gates["manuscript_outcome"] == draft_outcome(delivered["items"])
     assert not (tmp_path / "manuscript_ready.md").exists()
 
 

@@ -43,6 +43,8 @@ from easyicu.research_agent.schema import (
     ValidationFinding,
 )
 
+from tests.support.manuscript_delivery import assert_integrity_stop, draft_outcome, record_synthetic_draft_render
+
 
 def _synthetic_scaffold() -> str:
     body = """# Synthetic widget evaluation in a retrospective study
@@ -435,11 +437,11 @@ def test_editorial_only_exhausted_audit_delivers_watermarked_draft_with_open_ite
     assert gates["analysis_validated"] is True
     assert gates["manuscript_draft_with_open_items"] is True
     assert gates["manuscript_open_editorial_item_count"] == delivered["open_item_count"]
-    assert gates["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert gates["manuscript_outcome"] == draft_outcome(gates["manuscript_open_editorial_items"])
     assert not (tmp_path / "manuscript_ready.md").exists()
 
     run_status = json.loads((tmp_path / "run_status.json").read_text(encoding="utf-8"))
-    assert run_status["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert run_status["manuscript_outcome"] == draft_outcome(delivered["items"], serialized=True)
     assert run_status["gates"]["manuscript_ready"] is False
     provenance = json.loads((tmp_path / "manuscript_provenance.json").read_text(encoding="utf-8"))
     assert provenance["manuscript_sha256"] == hashlib.sha256(bound_text.encode("utf-8")).hexdigest()
@@ -503,20 +505,18 @@ def test_one_integrity_finding_among_editorial_ones_still_fails_closed(tmp_path,
         extra_quality_findings=(integrity_finding,),
         monkeypatch=monkeypatch,
     )
-    _current, binding = run_manuscript_audit_repair(
-        draft=draft,
-        bind=bind,
-        section_errors=section_errors,
-        findings=findings,
-        run_dir=tmp_path,
-        evidence=store,
-        context=context,
-    )
-    assert binding.manuscript_critique.status == "blocked"
-    assert f"## {OPEN_ITEMS_APPENDIX_HEADING}" not in binding.bound
-    receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text(encoding="utf-8"))
-    assert receipt["status"] == "exhausted"
-    assert "delivered_with_open_items" not in receipt
+    with assert_integrity_stop(tmp_path, "MANUSCRIPT_ADJUSTMENT_SET_CONFLICT"):
+        run_manuscript_audit_repair(
+            draft=draft,
+            bind=bind,
+            section_errors=section_errors,
+            findings=findings,
+            run_dir=tmp_path,
+            evidence=store,
+            context=context,
+        )
+    bound = (tmp_path / "manuscript_scaffold_bound.md").read_text(encoding="utf-8")
+    assert f"## {OPEN_ITEMS_APPENDIX_HEADING}" not in bound
 
     gates, _ = write_readiness_artifacts(
         context=context,
@@ -550,20 +550,18 @@ def test_editorial_code_with_unbound_number_in_excerpt_is_blocking_end_to_end(tm
         extra_quality_findings=(finding,),
         monkeypatch=monkeypatch,
     )
-    _current, binding = run_manuscript_audit_repair(
-        draft=draft,
-        bind=bind,
-        section_errors=section_errors,
-        findings=findings,
-        run_dir=tmp_path,
-        evidence=store,
-        context=context,
-    )
-    assert binding.manuscript_critique.status == "blocked"
-    assert f"## {OPEN_ITEMS_APPENDIX_HEADING}" not in binding.bound
-    receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text(encoding="utf-8"))
-    assert receipt["status"] == "exhausted"
-    assert "delivered_with_open_items" not in receipt
+    with assert_integrity_stop(tmp_path, "MANUSCRIPT_FINDING_INTEGRITY_BREACH"):
+        run_manuscript_audit_repair(
+            draft=draft,
+            bind=bind,
+            section_errors=section_errors,
+            findings=findings,
+            run_dir=tmp_path,
+            evidence=store,
+            context=context,
+        )
+    bound = (tmp_path / "manuscript_scaffold_bound.md").read_text(encoding="utf-8")
+    assert f"## {OPEN_ITEMS_APPENDIX_HEADING}" not in bound
 
 
 def test_unknown_audit_code_blocks_draft_delivery_end_to_end(tmp_path, monkeypatch):
@@ -583,20 +581,18 @@ def test_unknown_audit_code_blocks_draft_delivery_end_to_end(tmp_path, monkeypat
         extra_quality_findings=(finding,),
         monkeypatch=monkeypatch,
     )
-    _current, binding = run_manuscript_audit_repair(
-        draft=draft,
-        bind=bind,
-        section_errors=section_errors,
-        findings=findings,
-        run_dir=tmp_path,
-        evidence=store,
-        context=context,
-    )
-    assert binding.manuscript_critique.status == "blocked"
-    assert f"## {OPEN_ITEMS_APPENDIX_HEADING}" not in binding.bound
-    receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text(encoding="utf-8"))
-    assert receipt["status"] == "exhausted"
-    assert "delivered_with_open_items" not in receipt
+    with assert_integrity_stop(tmp_path, "MANUSCRIPT_NOVEL_UNKNOWN_CODE"):
+        run_manuscript_audit_repair(
+            draft=draft,
+            bind=bind,
+            section_errors=section_errors,
+            findings=findings,
+            run_dir=tmp_path,
+            evidence=store,
+            context=context,
+        )
+    bound = (tmp_path / "manuscript_scaffold_bound.md").read_text(encoding="utf-8")
+    assert f"## {OPEN_ITEMS_APPENDIX_HEADING}" not in bound
 
 
 def test_uncovered_question_part_with_host_repair_facts_delivers_draft_without_facts_blocks(tmp_path, monkeypatch):
@@ -661,6 +657,7 @@ def test_uncovered_question_part_with_host_repair_facts_delivers_draft_without_f
             assert receipt["status"] == "delivered_with_open_items"
             assert f"## {OPEN_ITEMS_APPENDIX_HEADING}" in binding.bound
             assert "writer_question_part_uncovered" in binding.bound
+            record_synthetic_draft_render(case_dir)
             gates, _ = write_readiness_artifacts(
                 context=context,
                 plan=plan,
@@ -674,7 +671,7 @@ def test_uncovered_question_part_with_host_repair_facts_delivers_draft_without_f
             assert gates["analysis_validated"] is True
             assert gates["manuscript_ready"] is False
             assert gates["manuscript_draft_with_open_items"] is True
-            assert gates["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+            assert gates["manuscript_outcome"] == draft_outcome(gates["manuscript_open_editorial_items"])
         else:
             assert binding.manuscript_critique.status == "blocked"
             assert receipt["status"] == "non_repairable"

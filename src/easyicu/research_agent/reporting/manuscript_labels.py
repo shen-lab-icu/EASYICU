@@ -1678,19 +1678,18 @@ def audit_recorded_definitions(
 
             # 2B. Dictionary HAS a recorded definition: compare verbatim & constructs.
             defn = matched_concept.definition_text or ""
-            # A sentence quoting an exact registered plan display label or eligibility
-            # criterion for this concept verbatim is already dictionary/plan-authorized.
-            if exact_phrases and any(
-                _verbatim_definition_present(prose, phrase)
-                and _alias_matches(phrase, matched_concept.aliases)
-                for phrase in exact_phrases
-            ):
-                continue
             contradiction = _compare_constructs(
                 matched_concept.constructs,
                 prose_constructs,
                 has_recorded_definition=True,
             )
+            # A registered name can appear in a sentence with a changed threshold.
+            if contradiction is None and any(
+                _verbatim_definition_present(prose, phrase)
+                and _alias_matches(phrase, matched_concept.aliases)
+                for phrase in exact_phrases
+            ):
+                continue
             verbatim_ok = _verbatim_definition_present(prose, defn)
             if verbatim_ok and contradiction is None:
                 continue

@@ -4648,12 +4648,17 @@ def _prepare_manuscript_delivery(
         run_dir=run_dir, numeric_binding_map=binding.numeric_binding_map, evidence_aliases=evidence.aliases(),
     )
     if causal_blockers:
+        reason = "The draft asserts causation for a linked associational result; revise the claim before delivery."
         findings.append(ValidationFinding(
             validator="causal_delivery_gate", severity="error",
-            message="The draft asserts causation for a linked associational result; revise the claim before delivery.",
+            message=reason,
             evidence_ids=sorted({eid for hit in causal_blockers for eid in hit.linked_evidence_ids}),
             detail={"reportability_allowed": False, "hits": [hit.to_json() for hit in causal_blockers]},
         ))
+        _persist_manuscript_critique(
+            critique=_blocked_manuscript_critique(reason),
+            run_dir=run_dir, evidence=evidence, producer="pipeline",
+        )
         raise stop_for_integrity_codes((CAUSAL_ASSOCIATIONAL_CLAIM,), run_dir=run_dir, evidence=evidence)
 
     try:

@@ -3,6 +3,8 @@ from types import SimpleNamespace
 import pytest
 from easyicu.research_agent.reporting.write_phase import _causal_delivery_blockers
 
+from tests.support.manuscript_delivery import assert_integrity_stop
+
 
 def rec(evidence_id, description, kind='table', metadata=None):
     return SimpleNamespace(evidence_id=evidence_id, description=description, kind=kind,
@@ -67,18 +69,25 @@ def test_real_write_boundary_keeps_draft_and_blocks_final_export(tmp_path, monke
     monkeypatch.setattr(write_phase, '_append_deferred_source_flow', lambda *a, **kw: calls.append('late'))
     monkeypatch.setattr(write_phase, '_publish_and_audit_manuscript', lambda *a, **kw: calls.append('publish'))
     pipeline = SimpleNamespace(_user_extension_activation=SimpleNamespace(receipt={'activation_sha256':'a'*64, 'skills':[], 'mcp_servers':[]}))
-    result = write_phase.run_write_phase(pipeline, plan_result=SimpleNamespace(context=None, agent_context=None,
-        evidence=evidence, findings=findings, role_resolver=lambda _: object(), prompt_version='test',
-        resume_state=None, repro_envelope=None), execute_result=SimpleNamespace(plan=plan, runtime_state=object(), per_step_records=[]),
-        run_dir=tmp_path, run_id='synthetic', stop_after_analysis=False, manuscript_title=None,
-        manuscript_authors=None, run_language='en', emit_progress=lambda *a, **kw: None)
+    receipt_path = tmp_path / 'manuscript_pdf_receipt.json'
+    receipt = json.loads(receipt_path.read_text())
+    receipt['bound_manuscript_sha256'] = hashlib.sha256(draft_path.read_bytes()).hexdigest()
+    receipt_path.write_text(json.dumps(receipt))
+    critique_path = tmp_path / 'manuscript_critique.json'
+    critique_path.write_text(CritiqueReport(status='pass', reviewer='test').model_dump_json())
+    assert len(_validated_manuscript_documents(tmp_path)[1]) == 2
+    with assert_integrity_stop(tmp_path, 'MANUSCRIPT_CAUSAL_ASSOCIATIONAL_CLAIM'):
+        write_phase.run_write_phase(pipeline, plan_result=SimpleNamespace(context=None, agent_context=None,
+            evidence=evidence, findings=findings, role_resolver=lambda _: object(), prompt_version='test',
+            resume_state=None, repro_envelope=None), execute_result=SimpleNamespace(plan=plan, runtime_state=object(), per_step_records=[]),
+            run_dir=tmp_path, run_id='synthetic', stop_after_analysis=False, manuscript_title=None,
+            manuscript_authors=None, run_language='en', emit_progress=lambda *a, **kw: None)
     assert effect.evidence_id in findings[-1].evidence_ids
     assert findings[-1].severity == 'error' and findings[-1].detail['reportability_allowed'] is False
-    assert result.manuscript_critique.status == 'blocked'
+    assert CritiqueReport.model_validate_json(critique_path.read_text()).status == 'blocked'
     assert draft_path.read_text() == bound and calls == []
     assert _validated_manuscript_documents(tmp_path) == (None, [])
     assert pdf.read_bytes() == b'%PDF-old' and tex.read_text() == 'old manuscript'
-    critique_path = tmp_path / 'manuscript_critique.json'
     saved_critique = critique_path.read_bytes()
     for broken in (b'{', b'', b'[]', b'{"status": "unknown"}', b'{"status": "pass"}', b' ' * (2 * 1024 * 1024 + 1)):
         critique_path.write_bytes(broken)

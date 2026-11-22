@@ -50,7 +50,7 @@ def test_convergence_refills_newly_exposed_gap_before_delivering_empty_section(t
         ),
         findings=findings, run_dir=tmp_path, evidence=evidence,
     )
-    assert refill_requests == [(), ("results", "conclusion")]
+    assert refill_requests == [(), ("abstract", "results", "conclusion")]
     assert refilled in binding.bound
     assert unsupported not in binding.bound
     assert "[to be completed by the researcher: Discussion]" in binding.bound
