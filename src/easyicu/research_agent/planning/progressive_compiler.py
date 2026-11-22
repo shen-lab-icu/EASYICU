@@ -2210,6 +2210,21 @@ def _compile_model_terms(
     return compiled, covariates, exposure_levels, reference, primary_contrast
 
 
+def bound_roster_after_menu_exclusions(
+    bound: Sequence[str], exclusions: Sequence[Any],
+) -> list[str]:
+    """The exact roster minus the candidates the Planner excluded by type.
+
+    An exclusion naming a variable the bound roster does not hold (for example
+    a candidate the host already kept out for its timing) removes nothing, so
+    it cannot change the model. The planned covariates are still checked
+    against the resulting roster.
+    """
+
+    excluded = {str(getattr(item, "name", "") or "").strip() for item in exclusions}
+    return [name for name in bound if name not in excluded]
+
+
 def _compile_adjusted_association(
     *,
     context: ResearchContext,
@@ -2308,20 +2323,7 @@ def _compile_adjusted_association(
     if adjustment_authority.selection == "exact":
         bound = list(adjustment_authority.operational_covariates)
         if adjustment_authority.rule and confounder_menu_exclusions:
-            excluded_names = {
-                str(getattr(item, "name", "") or "").strip()
-                for item in confounder_menu_exclusions
-            }
-            unknown_exclusions = sorted(excluded_names - set(bound))
-            if unknown_exclusions:
-                raise _fail(
-                    "progressive_confounder_menu_exclusion_invalid",
-                    f"confounder menu exclusions name variables outside the bound menu: {unknown_exclusions!r}",
-                    step=step,
-                    step_index=step_index,
-                    path="model_terms",
-                )
-            bound = [name for name in bound if name not in excluded_names]
+            bound = bound_roster_after_menu_exclusions(bound, confounder_menu_exclusions)
         if covariates != bound:
             missing = [name for name in bound if name not in covariates]
             extra = [name for name in covariates if name not in bound]
