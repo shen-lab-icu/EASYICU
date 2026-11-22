@@ -452,7 +452,7 @@ def compile_counts_only_report_facts(
                     "level", "n", "denominator", "estimate_pct",
                     *(("ci_low_pct", "ci_high_pct", "confidence_level") if interval is not None else ()),
                 )),
-                cohort_n=None if exposure_only else analysis_n,
+                cohort_n=None if is_secondary else analysis_n,
                 cohort_source_field=cohort_field, analysis_unit=unit,
                 required_result_sections=("Results",) if exposure_only else ("Abstract", "Results"),
                 supporting_evidence_ids=(
@@ -1279,10 +1279,10 @@ def _synthesized_cohort_fact(
 def _fill_empty_cohort_characteristics_from_cohort_sources(
     manuscript: str, facts: Sequence[DescriptiveReportFact],
 ) -> str:
-    """Fill callout-only Cohort characteristics from a repair fact's cohort_n when needed."""
+    """Fill callout-only Cohort characteristics from a primary descriptive source."""
     cohort_sources = tuple(
         fact for fact in facts
-        if fact.cohort_n is not None and "Results" not in fact.required_result_sections
+        if fact.cohort_n is not None and "Abstract" not in fact.required_result_sections
     )
     if not cohort_sources:
         return manuscript
@@ -1347,7 +1347,7 @@ def place_descriptive_report_facts(manuscript: str, facts: Sequence[DescriptiveR
         destinations.setdefault(name, []).append(fact)
     cohort_sources = tuple(
         fact for fact in facts
-        if fact.cohort_n is not None and "Results" in fact.required_result_sections
+        if fact.cohort_n is not None and {"Abstract", "Results"}.issubset(fact.required_result_sections)
     )
     if (descriptive_heading is not None or cohort_heading is not None) and cohort_sources:
         cohort_fact = _synthesized_cohort_fact(cohort_sources)
