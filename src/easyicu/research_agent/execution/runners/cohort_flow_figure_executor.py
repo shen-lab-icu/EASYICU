@@ -446,7 +446,7 @@ def _landmark_scope_caption(frame: pd.DataFrame, scope: str) -> str | None:
     hours = _landmark_hours(frame)
     timing = (
         f"Eligibility is assessed at the {hours:g} h landmark. "
-        if hours is not None else ""
+        if hours is not None else "The landmark time is not recorded. "
     )
     eligible = int(frame.loc[
         frame["predicate_kind"].astype(str).str.strip().isin(_LANDMARK_STAGES),
@@ -479,7 +479,7 @@ def _display_labels(frame: pd.DataFrame, *, complete: bool) -> list[str]:
     hours = _landmark_hours(frame)
     landmark = (
         f"the {hours:g} h landmark" if hours is not None
-        else "the landmark"
+        else "landmark (time not recorded)"
     )
     scope = _landmark_flow_scope(frame)
     if not complete:
