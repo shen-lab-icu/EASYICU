@@ -185,7 +185,6 @@ _DEFAULT_FEEDBACK_INSTRUCTIONS = (
 
 _FEEDBACK_MAX_VIOLATIONS = 40
 _FEEDBACK_MAX_CHARS = 4000
-_FEEDBACK_MAX_INPUT_ECHO = 80
 _EARLIER_FAILURE_MAX_CHARS = 1200
 
 # One bounded resend for JSON that ended inside an open value. It uses the
@@ -217,17 +216,7 @@ def _violation_lines(exc: BaseException) -> Optional[List[str]]:
     for record in records:
         location = ".".join(str(part) for part in record.get("loc", ())) or "<root>"
         message = str(record.get("msg", "")).strip()
-        line = f"{location}: {message}" if message else location
-        if "input" in record:
-            # Omitted rather than truncated when long. A clipped container
-            # repr is not the value the location names -- on a missing-field
-            # violation the reported input is the *enclosing* object, so
-            # "you sent: {...}" would attribute the whole payload to the one
-            # field that was absent from it.
-            echo = repr(record["input"])
-            if len(echo) <= _FEEDBACK_MAX_INPUT_ECHO:
-                line = f"{line} (you sent: {echo})"
-        lines.append(line)
+        lines.append(f"{location}: {message}" if message else location)
     return lines
 
 
@@ -327,10 +316,16 @@ def _compact_repair_feedback(attempts: Sequence[StructuredAttempt], error: Excep
     for attempt in attempts:
         if attempt.reason_code == TRUNCATED_RESPONSE_RESEND_REASON:
             continue
+        message = attempt.error_message or ""
+        if attempt.validation_stage == "schema_validation":
+            # The first line is the problem count. The rule itself follows it.
+            message = _clip_failure_for_summary(message, _EARLIER_FAILURE_MAX_CHARS)
+        else:
+            message = message.partition("\n")[0][:160]
         finding = {
             "reason_code": attempt.reason_code or "invalid_repair_response",
             "issues": attempt.validation_issues or [],
-            "message": (attempt.error_message or "").partition("\n")[0][:160],
+            "message": message,
         }
         if attempt is attempts[-1] and isinstance(coordinates := getattr(error, "easyicu_safe_diagnostic", None), Mapping):
             for key in ("cause_code", "step_id", "step_index"):
