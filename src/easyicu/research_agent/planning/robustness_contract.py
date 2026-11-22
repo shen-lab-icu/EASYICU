@@ -236,9 +236,66 @@ def _dict_or_none(value: Any) -> Optional[Dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
+#: Prefix for host-menu-filled robustness variants (``planning.robustness_variant_menu``).
+HOST_VARIANT_SPEC_PREFIX = "host_"
+
+
+def is_host_declared_robustness_spec(spec_id: Any) -> bool:
+    """Whether ``spec_id`` names a host-menu-declared robustness variant."""
+
+    token = str(spec_id or "").strip().lower()
+    return token.startswith(HOST_VARIANT_SPEC_PREFIX)
+
+
+def is_researcher_explicit_robustness_spec(
+    spec: RobustnessSpec,
+    context: Any,
+) -> bool:
+    """Whether ``context.user_preferences.sensitivity_specs`` explicitly requires ``spec``.
+
+    Timing/landmark design declarations (``axis == "timing"``) configure the
+    primary study design and do not turn a host-added cohort exclusion into a
+    researcher-explicit requirement. Matching either the exact ``spec_id`` or
+    the same robustness axis (``cohort``, ``missing``, ``outcome``) marks the
+    spec as explicitly requested by the researcher.
+    """
+
+    if context is None:
+        return False
+    prefs = (
+        context.get("user_preferences")
+        if isinstance(context, Mapping)
+        else getattr(context, "user_preferences", None)
+    )
+    if prefs is None:
+        return False
+    raw_specs = (
+        prefs.get("sensitivity_specs")
+        if isinstance(prefs, Mapping)
+        else getattr(prefs, "sensitivity_specs", None)
+    )
+    if not isinstance(raw_specs, Sequence) or isinstance(raw_specs, (str, bytes)):
+        return False
+    target_id = str(spec.spec_id or "").strip().lower()
+    target_axis = str(spec.axis or "").strip().lower()
+    for item in raw_specs:
+        if isinstance(item, Mapping):
+            item_id = str(item.get("spec_id") or "").strip().lower()
+            item_axis = str(item.get("axis") or "").strip().lower()
+        else:
+            item_id = str(getattr(item, "spec_id", "") or "").strip().lower()
+            item_axis = str(getattr(item, "axis", "") or "").strip().lower()
+        if item_id and item_id == target_id:
+            return True
+        if target_axis in {"cohort", "missing", "outcome"} and item_axis == target_axis:
+            return True
+    return False
+
+
 __all__ = [
     "COMPLETE_CASE_STRATEGY",
     "COMPLETE_CASE_VARIABLES_KEY",
+    "HOST_VARIANT_SPEC_PREFIX",
     "MIN_AXIS_COUNTS",
     "MIN_TOTAL_SPEC_COUNT",
     "PLANNER_MISSING_OVERRIDE_FIELDS",
@@ -248,6 +305,8 @@ __all__ = [
     "RobustnessPlanError",
     "RobustnessSpec",
     "complete_case_variables",
+    "is_host_declared_robustness_spec",
+    "is_researcher_explicit_robustness_spec",
     "validate_planner_robustness_specs",
     "validate_robustness_specs",
 ]

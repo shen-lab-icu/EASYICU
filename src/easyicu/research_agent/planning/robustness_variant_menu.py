@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Optional, Sequence
 
+from ..research_context.minimum_stay import minimum_icu_stay_hours
 from ..research_context.stay_events import ICU_LENGTH_OF_STAY_CONCEPT
 from ..schema import ResearchContext
 from .family_spec.contract import prediction_risk_set_predicates
@@ -65,6 +66,26 @@ def _stay_unit(context: ResearchContext) -> Optional[str]:
     return None
 
 
+def _primary_already_excludes_early_stays(context: ResearchContext) -> bool:
+    """Whether the study's own minimum-stay or landmark rule already excludes <24h ICU stays."""
+
+    min_hours = minimum_icu_stay_hours(context)
+    if min_hours is not None and min_hours >= EARLY_STAY_HOURS:
+        return True
+    prefs = getattr(context, "user_preferences", None)
+    for spec in getattr(prefs, "sensitivity_specs", ()) or ():
+        if (
+            getattr(spec, "axis", None) == "timing"
+            and getattr(spec, "strategy", None) == "landmark"
+            and getattr(spec, "observation_duration_variable", None)
+            == ICU_LENGTH_OF_STAY_CONCEPT
+        ):
+            landmark_h = getattr(spec, "landmark_hours", None)
+            if landmark_h is not None and float(landmark_h) >= EARLY_STAY_HOURS:
+                return True
+    return False
+
+
 def _early_stay_entry(context: ResearchContext) -> VariantMenuEntry:
     label_en = "Exclude stays shorter than 24 hours (includes deaths within 24 hours)"
     label_zh = "排除 ICU 住院不足 24 小时的病例（含 24 小时内死亡）"
@@ -77,6 +98,16 @@ def _early_stay_entry(context: ResearchContext) -> VariantMenuEntry:
                 "so very short stays and early deaths cannot be excluded"
             ),
             unavailable_zh="数据里没有以天或小时记录的 ICU 住院时长（los_icu），无法排除过短住院和早期死亡",
+        )
+    if _primary_already_excludes_early_stays(context):
+        return VariantMenuEntry(
+            "early_stay_exclusion", EARLY_STAY_SPEC_ID, label_en, label_zh,
+            unavailable_en=(
+                "the primary cohort or landmark eligibility already enforces an ICU "
+                "stay of at least 24 hours, so excluding stays under 24 hours would "
+                "duplicate the primary population"
+            ),
+            unavailable_zh="主队列或 24 小时界标条件已要求 ICU 住院不少于 24 小时，排除不足 24 小时住院会与主分析重复",
         )
     # The same stays-still-in-the-ICU predicate a static prediction uses for
     # its risk set; here it only defines a restricted copy of the cohort.
