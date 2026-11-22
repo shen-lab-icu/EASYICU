@@ -2332,7 +2332,9 @@ def _data_foundation_profile(
             for value in (
                 target,
                 *additional_outcomes,
-                *explicit_outcome_concepts(str(study.get("question") or "")),
+                *explicit_outcome_concepts(
+                    str(study.get("question") or ""), confirmed_mortality_scope=_target_outcome(study),
+                ),
             )
             if isinstance(value, str) and value.strip()
         )

@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Option
 
 from easyicu.ai_optin import AIOptInError
 from easyicu.outcome_availability import (
+    FIXED_HORIZON_MORTALITY_ENDPOINTS,
     ICU_DEATH,
     fixed_horizon_mortality_endpoint_stated_by,
     mortality_horizon_spans,
@@ -1220,7 +1221,9 @@ def _match_concept(
     return found
 
 
-def explicit_outcome_concepts(question: str) -> tuple[str, ...]:
+def explicit_outcome_concepts(
+    question: str, *, confirmed_mortality_scope: Optional[str] = None,
+) -> tuple[str, ...]:
     """Read all explicit endpoint phrases without changing the primary slot.
 
     Clinical events can also name a population or exposure, so this roster
@@ -1230,11 +1233,19 @@ def explicit_outcome_concepts(question: str) -> tuple[str, ...]:
     An event a follow-up handling clause lists ends follow-up, and a stay
     length that bounds the population restricts it; neither is read.
     This is intent, not evidence that the source can supply these endpoints.
+    A confirmed scope specializes bare mortality mentions while preserving
+    any separately stated endpoint definitions.
     """
 
     text = str(question or "")
     values: list[str] = []
     covered: list[tuple[int, int]] = []
+    scope = confirmed_mortality_scope or ""
+    typed_scope = scope in (ICU_DEATH, *FIXED_HORIZON_MORTALITY_ENDPOINTS)
+    defined_mortality = (
+        (*stated_mortality_setting_mentions(text), *stated_mortality_horizon_mentions(text))
+        if typed_scope else ()
+    )
     for pattern, entry in _PHRASE_TO_CONCEPT:
         if entry not in _OUTCOME_CONCEPTS_PRIMARY and entry not in (
             _FIXED_HORIZON_MORTALITY, _ICU_DEATH_SETTING,
@@ -1253,6 +1264,10 @@ def explicit_outcome_concepts(question: str) -> tuple[str, ...]:
             ):
                 continue
             covered.append((start, end))
+            if concept == "death" and typed_scope and not any(
+                start < mention.end and mention.start < end for mention in defined_mortality
+            ):
+                concept = scope
             if concept not in values:
                 values.append(concept)
     return tuple(values)

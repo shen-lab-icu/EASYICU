@@ -337,6 +337,28 @@ def _message_explicitly_selects_primary_outcome(
     return False
 
 
+def save_primary_outcome_confirmation(
+    study: Mapping[str, Any], *, option_id: str = "", outcome_text: str = "",
+) -> Dict[str, Any]:
+    """Save one explicit answer and clear its pending label in the same write."""
+    if outcome_text:
+        reject_sensitive_message(outcome_text)
+        outcome_text = re.sub(
+            r"^\s*(?:primary\s+(?:outcome|endpoint)|主要(?:结局|终点))\s*[:：]\s*",
+            "", outcome_text, flags=re.I,
+        ).strip()
+    patch = plan_decisions.compile_primary_outcome_confirmation(
+        study, option_id=option_id, outcome_text=outcome_text,
+    )
+    return study_contexts.upsert_context(
+        {"id": study["id"], **patch},
+        expected_revision=int(study["revision"]),
+        require_revision=True,
+        lifecycle_write=False,
+        _server_question_wording_write=True,
+    )
+
+
 def _message_explicitly_selects_primary_exposure(
     message: str, proposed: Any = ""
 ) -> bool:
@@ -1212,6 +1234,46 @@ def update_study_context(
             owner="easyicu.webserver.study_contexts",
         )
 
+    selected_outcome = _literal_outcome_choice(context.user_message)
+    pending_outcome = str((current or {}).get("unconfirmed_outcome") or "")
+    outcome_card = (
+        plan_decisions.primary_outcome_confirmation(current)
+        if current and pending_outcome and (
+            plan_decisions.is_mortality_scope_answer(selected_outcome)
+            or _message_explicitly_selects_primary_outcome(context.user_message, pending_outcome)
+        ) else None
+    )
+    if current and outcome_card and outcome_card.code == plan_decisions.PRIMARY_OUTCOME_SCOPE:
+        grant_block = _consume_action(context, "configure")
+        if grant_block is not None:
+            return grant_block
+        try:
+            updated = save_primary_outcome_confirmation(current, outcome_text=context.user_message)
+        except plan_decisions.PlanDecisionError as exc:
+            return _result(
+                context, status="blocked", code=exc.code, summary=str(exc),
+                owner="easyicu.webserver.study_contexts", details=exc.details,
+            )
+        except study_contexts.StudyContextError as exc:
+            return _result(
+                context, status="blocked", code=str(exc.detail["error"]),
+                summary="Reload the study before saving the primary outcome.",
+                owner="easyicu.webserver.study_contexts", details={"field": "outcome"},
+            )
+        result = _result(
+            context, status="ok", code="study_context_updated",
+            summary="Saved the researcher's primary outcome definition.",
+            owner="easyicu.webserver.study_contexts",
+            details={
+                "study": project_study_context(updated),
+                "workflow": project_workflow(context, study_override=updated),
+                "rebind_required": True,
+                "host_rebind_after_turn": True,
+            },
+        )
+        context.invalidate_authority("study_context_updated")
+        return result
+
     # The very first turn may contain the complete research question, while the
     # model attempts to save a paraphrase. Preserve that host-captured turn
     # without weakening the normal exact-wording check or accepting any of the
@@ -1286,7 +1348,6 @@ def update_study_context(
             return result
 
     params = dict(params)
-    selected_outcome = _literal_outcome_choice(context.user_message)
     if selected_outcome and params.get("outcome"):
         # Do not allow the model to add a horizon, scope, or interpretation to
         # the researcher's explicitly selected human-readable label.
