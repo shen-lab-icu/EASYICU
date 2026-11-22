@@ -1065,7 +1065,10 @@ def test_write_phase_persists_quality_gate_and_non_authoritative_reader(
         findings=findings,
     )
 
-    assert {item.code for item in errors} == {"MANUSCRIPT_SECTION_EMPTY"}
+    # An empty required section is both an empty section and below the floor.
+    assert {item.code for item in errors} == {
+        "MANUSCRIPT_SECTION_EMPTY", "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE",
+    }
     assert findings[0].validator == "manuscript_quality"
     assert findings[0].severity == "error"
     assert (tmp_path / "manuscript_quality_audit.json").exists()
