@@ -4199,11 +4199,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
 
         clean_code = str(decision_code or "").strip()
+        preplan_card_codes = {
+            DECISION_CODE,
+            plan_decisions.CAPABILITY_GAP_CONFIRMATION_DECISION_CODE,
+        }
         record = self._scoped_record(session_id, project_id=project_id)
         stale = self._stale_details(record)
         if stale.get("stale"):
             raise PiCopilotError(
-                "plan_decision_source_superseded" if clean_code == DECISION_CODE else "pi_session_authority_stale",
+                "plan_decision_source_superseded" if clean_code in preplan_card_codes else "pi_session_authority_stale",
                 "The StudyContext or reviewed plan changed before this option was selected.",
                 status_code=409,
                 details=stale,
@@ -4225,7 +4229,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         current_revision = int(context.get("revision") or 0)
         if int(expected_revision) != current_revision:
             raise PiCopilotError(
-                "plan_decision_source_superseded" if clean_code == DECISION_CODE else "plan_decision_revision_conflict",
+                "plan_decision_source_superseded" if clean_code in preplan_card_codes else "plan_decision_revision_conflict",
                 "The displayed plan choice is stale; reload the current review.",
                 status_code=409,
                 details={
@@ -4261,12 +4265,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
         payloads = review.get("artifact_payloads")
         payloads = payloads if isinstance(payloads, Mapping) else {}
-        pending_decision = pending_survival_decision(context, payloads, wrapper_dir=Path(row["project_dir"]))
+        pending_decision = (
+            pending_survival_decision(context, payloads, wrapper_dir=Path(row["project_dir"]))
+            or plan_decisions.pending_capability_gap_decision(context, payloads)
+        )
         manifest = payloads.get("source_run_manifest.json")
         if pending_decision is None and isinstance(manifest, Mapping) and manifest.get("status") == "plan_decision_pending":
             raise PiCopilotError(
                 "plan_decision_source_superseded",
-                "The landmark decision changed; reload its current card before choosing it.",
+                (
+                    "The capability-gap decision changed; reload its current card before choosing it."
+                    if clean_code == plan_decisions.CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
+                    else "The landmark decision changed; reload its current card before choosing it."
+                ),
                 status_code=409,
             )
         scientific_review = payloads.get("scientific_plan_review.json")

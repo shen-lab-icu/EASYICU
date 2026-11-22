@@ -1678,11 +1678,17 @@ def _enrich_plan_review(
     decision = pending_survival_decision(
         study, payloads, wrapper_dir=Path(review["project_dir"]) if review.get("project_dir") else None,
     )
-    if decision is not None and snapshot.next_action_code == "failed_pipeline_requires_fresh_plan":
+    gap_decision = (
+        plan_decisions.pending_capability_gap_decision(study, payloads)
+        if decision is None
+        else None
+    )
+    pending_card = decision or gap_decision
+    if pending_card is not None and snapshot.next_action_code == "failed_pipeline_requires_fresh_plan":
         return snapshot.model_copy(update={
             "next_action_code": "plan_scientific_changes_required",
             "next_actions": [],
-            "plan_decision": decision,
+            **({"plan_decision": decision} if decision is not None else {}),
             "plan_execution_ready": False,
             "stages": [
                 stage.model_copy(update={
@@ -1691,8 +1697,8 @@ def _enrich_plan_review(
                 for stage in snapshot.stages
             ],
             "plan_review_summary": {"authorization_questions": [{
-                "code": decision.decision_code, "requires_user_authorization": True,
-                "decision_context": decision.model_dump(mode="json"),
+                "code": pending_card.decision_code, "requires_user_authorization": True,
+                "decision_context": pending_card.model_dump(mode="json"),
             }]},
         })
     agent_plan = payloads.get("agent_plan.json")

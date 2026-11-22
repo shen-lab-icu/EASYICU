@@ -536,9 +536,14 @@ class QuestionRequirement(BaseModel):
         def invalid_clauses(shape: str) -> None:
             # A model-level ValueError located only the entire requirement.
             # Keep the scientific rule and locate the field the Planner can fix.
+            err = ValueError(shape)
+            err.easyicu_safe_diagnostic = {
+                "owner": "easyicu.schema_validation_v1",
+                "reason_code": "question_requirement_clauses_invalid",
+            }
             raise ValidationError.from_exception_data(type(self).__name__, [{
                 "type": "value_error", "loc": ("clauses",), "input": self.clauses,
-                "ctx": {"error": ValueError(shape)},
+                "ctx": {"error": err},
             }])
 
         concepts = [str(item).strip() for item in self.concepts]

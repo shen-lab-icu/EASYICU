@@ -944,6 +944,12 @@ _PLANNING_STOP_SENTENCES = {
         "EasyICU method can yet provide, so it stopped before the analysis "
         "steps were drafted. No analysis was run."
     ),
+    "progressive_capability_gap_confirmation_required": (
+        "Planning reported a capability gap that EasyICU cannot verify on its "
+        "own, so it paused for your confirmation before drafting analysis steps. "
+        "No analysis was run. Confirm the gap to continue without that analysis, "
+        "revise the research question, or regenerate the plan."
+    ),
     "progressive_continuous_outcome_invalid": (
         "The grouped summary could not be tied to a categorical grouping and a "
         "numeric measure EasyICU can verify, so planning stopped and no analysis "
@@ -1489,6 +1495,60 @@ def _receipt_typed_failure(exc: BaseException, code: str) -> Dict[str, Any]:
     return typed
 
 
+def _safe_per_attempt_reasons(
+    attempts: Sequence[Mapping[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Project bounded typed per-attempt reasons (codes, field paths, error types, unknown keys).
+
+    Never includes exception prose, raw responses, prompts, or rejected values.
+    """
+
+    rows: List[Dict[str, Any]] = []
+    for item in list(attempts)[:16]:
+        if not isinstance(item, Mapping):
+            continue
+        issues = item.get("validation_issues")
+        issue_list = issues if isinstance(issues, list) else []
+        field_paths: List[str] = []
+        error_types: List[str] = []
+        unknown_keys: List[str] = []
+        issue_reasons: List[str] = []
+        for issue in issue_list[:16]:
+            if not isinstance(issue, Mapping):
+                continue
+            loc = issue.get("location")
+            if isinstance(loc, list) and loc:
+                path = ".".join(str(part) for part in loc[:8])
+                if path and path not in field_paths:
+                    field_paths.append(path)
+            issue_type = issue.get("issue_type")
+            if isinstance(issue_type, str) and issue_type and issue_type not in error_types:
+                error_types.append(issue_type)
+            unknown_key = issue.get("unknown_key")
+            if isinstance(unknown_key, str) and unknown_key and unknown_key not in unknown_keys:
+                unknown_keys.append(unknown_key)
+            issue_reason = issue.get("reason_code")
+            if isinstance(issue_reason, str) and issue_reason and issue_reason not in issue_reasons:
+                issue_reasons.append(issue_reason)
+        reason_code = item.get("reason_code")
+        if not isinstance(reason_code, str) or not reason_code:
+            reason_code = issue_reasons[0] if issue_reasons else None
+        row: Dict[str, Any] = {
+            "attempt": int(item.get("attempt") or (len(rows) + 1)),
+            "error_class": item.get("error_class"),
+            "reason_code": reason_code,
+            "field_paths": field_paths,
+            "error_types": error_types,
+        }
+        if unknown_keys:
+            row["unknown_keys"] = unknown_keys
+        stage = item.get("validation_stage")
+        if isinstance(stage, str) and stage:
+            row["validation_stage"] = stage
+        rows.append(row)
+    return rows
+
+
 def _write_pipeline_failure_diagnostic(
     *,
     wrapper_dir: Path,
@@ -1528,6 +1588,11 @@ def _write_pipeline_failure_diagnostic(
                     "line": int(frame.lineno),
                 }
             )
+    retry_history = next((
+        safe_structured_attempt_metadata(rows)
+        for item in _pipeline_exception_chain(exc)
+        if isinstance(rows := getattr(item, "easyicu_compile_retry_metadata", None), list) and rows
+    ), attempts)
     payload = {
         "schema_version": "easyicu.web-research-pipeline-failure/4",
         "status": "failed",
@@ -1541,12 +1606,9 @@ def _write_pipeline_failure_diagnostic(
         "traceback_frames": traceback_frames[-16:],
         "message": diagnostic_message,
         "message_sha256": message_sha256,
-        "structured_retry_history": next((
-            safe_structured_attempt_metadata(rows)
-            for item in _pipeline_exception_chain(exc)
-            if isinstance(rows := getattr(item, "easyicu_compile_retry_metadata", None), list) and rows
-        ), attempts),
+        "structured_retry_history": retry_history,
         "structured_attempts": attempts,
+        "attempt_reasons": _safe_per_attempt_reasons(retry_history),
         **safe_stop_coordinates({"plan_repair": plan_repair_receipt(exc)}),
         "raw_model_output_recorded": False,
         "prompt_recorded": False,
@@ -1558,7 +1620,10 @@ def _write_pipeline_failure_diagnostic(
     # the public gate still uses only _safe_pipeline_typed_failure's codes.
     from easyicu.research_agent.planning.capability_gap import CapabilityGapDiagnostic
 
-    if payload["typed_failure"].get("reason_code") == "progressive_capability_gap":
+    if payload["typed_failure"].get("reason_code") in {
+        "progressive_capability_gap",
+        "progressive_capability_gap_confirmation_required",
+    }:
         for item in _pipeline_exception_chain(exc):
             gap = getattr(item, "easyicu_planning_capability_gap", None)
             if isinstance(gap, CapabilityGapDiagnostic):
@@ -1594,7 +1659,10 @@ def _repairable_plan_check(exc: Exception) -> Mapping[str, Any]:
         return {}
     if (check.get("metrics") or {}).get("planner_provider_calls") == 0:
         return {}
-    if check.get("reason_code") == "progressive_family_result_contract_unwritable":
+    if check.get("reason_code") in {
+        "progressive_family_result_contract_unwritable",
+        "progressive_capability_gap_confirmation_required",
+    }:
         return {}  # This is owned by the study's explicit design decision.
     for error in _pipeline_exception_chain(exc):
         gap = getattr(error, "easyicu_rejected_planning_capability_gap", None) or getattr(
@@ -1781,9 +1849,12 @@ def _record_pipeline_failure(
     if execution_retry_id is None:
         # The allowlisted owner projection has already validated the code.
         typed = _receipt_typed_failure(exc, code)
+        from easyicu.webserver.pi_copilot.plan_decisions import capability_gap_stop_decision
         from easyicu.webserver.pi_copilot.survival_plan_decision import family_stop_decision
 
-        decision = family_stop_decision(study, code=code, typed_failure=typed, wrapper_dir=wrapper_dir)
+        decision = family_stop_decision(
+            study, code=code, typed_failure=typed, wrapper_dir=wrapper_dir,
+        ) or capability_gap_stop_decision(study, code=code, typed_failure=typed)
         reason_code = typed.get("reason_code")
         cause_code = typed.get("cause_code")
         coordinates = {key: value for key, value in safe_stop_coordinates(typed).items() if not (key == "step_id" and value == "unknown")}
@@ -9066,9 +9137,13 @@ def make_research_pipeline_run_runner(
                     str(job.id) if execution_resume_target is not None else None
                 ),
             )
+            from easyicu.webserver.pi_copilot.plan_decisions import capability_gap_stop_result
             from easyicu.webserver.pi_copilot.survival_plan_decision import family_stop_result
 
-            decision_result = family_stop_result(wrapper_dir)
+            decision_result = (
+                family_stop_result(wrapper_dir)
+                or capability_gap_stop_result(wrapper_dir)
+            )
             if decision_result is not None:
                 return decision_result
             if code == "research_pipeline_provider_timeout":

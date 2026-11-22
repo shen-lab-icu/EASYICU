@@ -311,6 +311,10 @@
           'Which executable sensitivity analyses should be prespecified for this study?',
           '这项研究需要预先设定哪些可执行的敏感性分析？',
         ),
+        CAPABILITY_GAP_CONFIRMATION_REQUIRED: tr(
+          'Planning reported an analysis requirement that EasyICU cannot verify automatically. Confirm how you would like to proceed.',
+          '规划报告了一项 EasyICU 无法自动核实的分析要求。请选择接下来的处理方式。',
+        ),
       };
       const vocab = window.AGENT_READER_VOCAB;
       return known[code] || (vocab ? vocab.question(code) : '') || String((item && (item.question || item.code)) || '');

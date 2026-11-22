@@ -3086,6 +3086,12 @@ def _confirm_plan_decision(
             review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
             payloads = review.get("artifact_payloads")
             payloads = payloads if isinstance(payloads, Mapping) else {}
+            from .survival_plan_decision import pending_survival_decision
+
+            pending_decision = (
+                pending_survival_decision(study, payloads, wrapper_dir=Path(row["project_dir"]))
+                or plan_decisions.pending_capability_gap_decision(study, payloads)
+            )
             scientific_review = payloads.get("scientific_plan_review.json")
             findings = (
                 scientific_review.get("findings")
@@ -3098,6 +3104,8 @@ def _confirm_plan_decision(
                 if isinstance(item, Mapping)
                 and item.get("requires_user_authorization") is True
             }
+            if pending_decision is not None:
+                authorized_codes.add(pending_decision.decision_code)
             if decision_code not in authorized_codes or plan_decisions.decision_is_resolved(
                 study, decision_code
             ):
@@ -3107,7 +3115,7 @@ def _confirm_plan_decision(
                     status_code=409,
                     details={"decision_code": decision_code},
                 )
-            agent_plan = payloads.get("agent_plan.json")
+            agent_plan = {} if pending_decision is not None else payloads.get("agent_plan.json")
             if not isinstance(agent_plan, Mapping):
                 raise PiCopilotError(
                     "plan_decision_plan_missing",
@@ -3120,6 +3128,7 @@ def _confirm_plan_decision(
                 option_id=option_id,
                 study=study,
                 agent_plan=agent_plan,
+                decision_card=(pending_decision.model_dump(mode="json") if pending_decision else None),
                 card_sha256=card_sha256,
                 wrapper_dir=Path(row["project_dir"]),
             )

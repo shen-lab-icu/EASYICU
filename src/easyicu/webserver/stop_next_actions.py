@@ -618,6 +618,30 @@ def _exposure_grouping_stop_actions(
     return None
 
 
+def _capability_gap_confirmation_stop_actions(
+    codes: tuple[str, ...],
+    *,
+    element: str | None,
+    concept: str | None,
+) -> list[StopNextAction] | None:
+    """Forward choices when an unverifiable capability gap needs researcher confirmation."""
+
+    if "progressive_capability_gap_confirmation_required" not in codes:
+        return None
+    target_element = element or "capability_gap"
+    return [
+        _action(
+            "rerun_without_element",
+            PlanEditParams(element=target_element, concept=concept),
+        ),
+        _action(
+            "edit_plan",
+            PlanEditParams(element=target_element, concept=concept, change_question=True),
+        ),
+        _action("edit_plan", PlanEditParams()),
+    ]
+
+
 def next_actions_for_stop(
     reason_code: str,
     detail: Mapping[str, Any] | None = None,
@@ -666,6 +690,11 @@ def next_actions_for_stop(
     grouping_actions = _exposure_grouping_stop_actions(codes, concept)
     if grouping_actions is not None:
         return grouping_actions
+    gap_confirmation_actions = _capability_gap_confirmation_stop_actions(
+        codes, element=element, concept=concept,
+    )
+    if gap_confirmation_actions is not None:
+        return gap_confirmation_actions
     coordinate_absent = "study_coordinate_unavailable" in codes
     data_stop = "data" in policies
     if (data_stop or coordinate_absent) and not concepts and concept is not None:

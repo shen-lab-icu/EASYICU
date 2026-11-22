@@ -19,6 +19,24 @@ from .progressive_contract import (
 )
 
 CapabilityGapVerification = Literal["verified", "unverified", "unverifiable"]
+CAPABILITY_GAP_CONFIRMATION_REQUIRED = "progressive_capability_gap_confirmation_required"
+
+
+def capability_gap_confirmed_in_context(context: ResearchContext) -> bool:
+    """Whether the researcher already recorded typed confirmation of a capability gap."""
+
+    preferences = getattr(context, "user_preferences", None)
+    raw = getattr(preferences, "data_constraints", None) if preferences is not None else None
+    if not raw:
+        return False
+    try:
+        constraints = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(constraints, dict):
+        return False
+    confirmations = constraints.get("confirmations")
+    return isinstance(confirmations, dict) and confirmations.get("plan_capability_gap_confirmed") is True
 
 
 class CapabilityGapCheck(NamedTuple):
@@ -63,13 +81,49 @@ def capability_gap_feedback(
 ) -> RepairFeedback:
     return RepairFeedback(
         "progressive_capability_gap_claim_unverified" if check.verification == "unverified"
-        else "progressive_capability_gap_confirmation_required",
+        else CAPABILITY_GAP_CONFIRMATION_REQUIRED,
         path, {
-            "requirement": gap.requirement, "concept": gap.concept,
+            "requirement": gap.requirement, "concept": gap.concept, "element": gap.element,
             "verification": check.verification, "offered_families": list(offered_families),
             "verified_fact": check.fact,
         },
     )
+
+
+def capability_gap_confirmation_stop(
+    gap: ProgressiveCapabilityGap,
+    check: CapabilityGapCheck,
+    *,
+    path: str = "capability_gap",
+    rationale: str | None = None,
+    findings: Sequence[dict[str, Any]] = (),
+) -> ProgressivePlanCompileError:
+    """Surface an unverifiable capability gap as a user-confirmation stop without retrying."""
+
+    explanation = str(rationale or gap.detail or check.fact or "").strip()
+    if len(explanation) < 8:
+        explanation = f"Capability gap requires confirmation ({gap.requirement})."
+    diagnostic = CapabilityGapDiagnostic(
+        requirement=gap.requirement,
+        concept=gap.concept,
+        verification=check.verification,
+        fact=check.fact,
+        rationale=explanation[:1_200],
+        next_action=capability_gap_next_action(gap, check),
+    )
+    stop = ProgressivePlanCompileError(
+        CAPABILITY_GAP_CONFIRMATION_REQUIRED,
+        f"the planner reported a capability gap that needs researcher confirmation "
+        f"({gap.requirement}, {check.verification}): {diagnostic.next_action.message}",
+        path=path,
+        cause_code=gap.requirement,
+        concepts=(gap.concept,) if gap.concept else (),
+        element=gap.element or gap.requirement,
+        findings=list(findings) or [diagnostic.model_dump(mode="json", exclude={"rationale"})],
+    )
+    stop.easyicu_planning_capability_gap = diagnostic
+    stop.easyicu_capability_gap_confirmation_required = True
+    return stop
 
 
 class CapabilityGapRepair:
@@ -139,13 +193,17 @@ class CapabilityGapRepair:
 
     def check_outline(self, outline: ProgressivePlanOutline, check: CapabilityGapCheck) -> None:
         gap = outline.declared_capability_gap()
-        if gap is not None and check.verification != "verified":
-            try:
-                self.check((capability_gap_feedback(gap, check, offered_families=self.offered_families),))
-            except ProgressivePlanCompileError as error:
-                if check.verification == "unverified":
-                    error.easyicu_rejected_planning_capability_gap = _gap_diagnostic(outline, gap, check)
-                raise
+        if gap is None or check.verification == "verified":
+            return
+        if check.verification == "unverifiable":
+            raise capability_gap_confirmation_stop(
+                gap, check, path="capability_gap", rationale=outline.rationale,
+            )
+        try:
+            self.check((capability_gap_feedback(gap, check, offered_families=self.offered_families),))
+        except ProgressivePlanCompileError as error:
+            error.easyicu_rejected_planning_capability_gap = _gap_diagnostic(outline, gap, check)
+            raise
 
     def check(
         self, feedback: tuple[RepairFeedback, ...], *, regressions: tuple[RepairFeedback, ...] = (),
@@ -157,13 +215,28 @@ class CapabilityGapRepair:
         issues = (*feedback, *regressions)
         if not issues:
             return
+        blocking = (*(item for item in feedback if item.facts.get("verification") == "unverified"), *regressions)
+        if not blocking:
+            first = feedback[0]
+            concept = first.facts.get("concept")
+            element = first.facts.get("element") or first.facts.get("requirement")
+            message = json.dumps([item.as_dict() for item in issues], ensure_ascii=False)
+            stop = ProgressivePlanCompileError(
+                first.code,
+                _capability_gap_repair_message(first.facts.get("requirement")) + "\n" + message,
+                path=first.path,
+                cause_code=first.facts.get("requirement"),
+                concepts=(concept,) if isinstance(concept, str) and concept else (),
+                element=element if isinstance(element, str) else None,
+                findings=[item.as_dict() for item in issues],
+            )
+            if first.code == CAPABILITY_GAP_CONFIRMATION_REQUIRED:
+                stop.easyicu_capability_gap_confirmation_required = True
+            raise stop
         if self.retry_available and self._remaining:
             self.pending = issues
-            first = issues[0]
+            first = blocking[0]
         else:
-            blocking = (*(item for item in feedback if item.facts.get("verification") == "unverified"), *regressions)
-            if not blocking:
-                return
             first = blocking[0]
         message = json.dumps([item.as_dict() for item in issues], ensure_ascii=False)
         raise ProgressivePlanCompileError(
@@ -790,11 +863,15 @@ def check_capability_gap(
 
 
 __all__ = [
+    "CAPABILITY_GAP_CONFIRMATION_REQUIRED",
     "CapabilityGapCheck",
     "CapabilityGapRepair",
     "CapabilityGapDiagnostic",
     "CapabilityGapVerification",
     "capability_gap_confirmation_facts",
+    "capability_gap_confirmation_stop",
+    "capability_gap_confirmed_in_context",
+    "capability_gap_next_action",
     "capability_gap_stop",
     "check_capability_gap",
     "fixed_window_association_facts",

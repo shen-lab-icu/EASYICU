@@ -328,6 +328,15 @@ def _safe_declared_reason_code(exc: BaseException) -> Optional[str]:
     )
 
 
+def _is_user_confirmation_stop(exc: BaseException) -> bool:
+    """User-confirmation stops exit without consuming a Planner retry attempt."""
+
+    return (
+        getattr(exc, "easyicu_capability_gap_confirmation_required", False) is True
+        or safe_declared_reason_code(exc) == "progressive_capability_gap_confirmation_required"
+    )
+
+
 def safe_provider_error_category(value: Any) -> Optional[str]:
     """Map an exception/type label onto a closed, non-secret category set."""
 
@@ -850,7 +859,9 @@ def call_llm_with_structured_retry(
         except ProgressControlSignal:
             raise
         except Exception as exc:  # noqa: BLE001 -- caller may narrow parser failures
-            if retryable_parse_error is not None and not retryable_parse_error(exc):
+            if _is_user_confirmation_stop(exc) or (
+                retryable_parse_error is not None and not retryable_parse_error(exc)
+            ):
                 if attempts:
                     annotate_with_attempt_history(exc, attempts, role=role)
                 raise

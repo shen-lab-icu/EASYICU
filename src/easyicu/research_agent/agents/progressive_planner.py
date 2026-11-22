@@ -185,8 +185,13 @@ from .progressive_payload import (
 )
 from .plan_payload import bind_literature_citation_authority
 from ..planning.capability_gap import (
-    CapabilityGapCheck, CapabilityGapRepair, capability_gap_confirmation_facts,
-    capability_gap_stop, check_capability_gap,
+    CapabilityGapCheck,
+    CapabilityGapRepair,
+    capability_gap_confirmation_facts,
+    capability_gap_confirmation_stop,
+    capability_gap_confirmed_in_context,
+    capability_gap_stop,
+    check_capability_gap,
 )
 from .family_spec_planner import (
     FAMILY_SPEC_STRATEGY,
@@ -4455,7 +4460,9 @@ class ProgressivePlannerAgent:
                     # validation.
                     return parsed
                 if parsed.capability_gap is not None:
-                    gap_repair.check_outline(parsed, capability_gap_check(parsed))
+                    check = capability_gap_check(parsed)
+                    if check.verification == "unverified":
+                        gap_repair.check_outline(parsed, check)
                     return parsed
                 self._validate_outline_authority(
                     parsed,
@@ -4569,7 +4576,16 @@ class ProgressivePlannerAgent:
         # stop instead of compiling steps that answer another question.
         gap = outline.declared_capability_gap()
         if gap is not None:
-            stop = capability_gap_stop(outline, capability_gap_check(outline))
+            check = capability_gap_check(outline)
+            if (
+                check.verification == "unverifiable"
+                and not capability_gap_confirmed_in_context(context)
+            ):
+                stop = capability_gap_confirmation_stop(
+                    gap, check, path="capability_gap", rationale=outline.rationale,
+                )
+            else:
+                stop = capability_gap_stop(outline, check)
             self._attempt.outline = outline
             self._attempt.prompt_metrics.update(
                 outline_sha256=canonical_sha256(outline.model_dump(mode="json")),

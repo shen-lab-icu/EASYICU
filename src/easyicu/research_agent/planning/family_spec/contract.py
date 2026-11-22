@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import json
 import re
 from typing import Any, Literal, Mapping, Optional, Sequence, Union
 
@@ -38,7 +39,11 @@ from ..literature_design_authority import (
     CandidateLiteratureDesignDecision,
     LiteratureDesignEvidenceCard,
 )
-from ..question_quote import QUESTION_QUOTE_RULE, QUOTE_NOT_IN_QUESTION
+from ..question_quote import (
+    QUESTION_QUOTE_RULE,
+    QUOTE_NOT_IN_QUESTION,
+    question_sentence_spans,
+)
 from ..question_requirements import (
     MAX_NAMED_QUESTION_CONCEPTS,
     MAX_QUESTION_REQUIREMENTS,
@@ -1968,9 +1973,16 @@ def _validate_question_requirements(
         first = problems[0]
         message = first.message
         if first.code == QUOTE_NOT_IN_QUESTION:
+            spans = question_sentence_spans(request.research_question)
+            span_hint = (
+                " Question clause/sentence spans you may copy verbatim: "
+                + json.dumps(list(spans), ensure_ascii=False)
+                if spans
+                else ""
+            )
             message = " ".join((
                 *(problem.message for problem in problems if problem.code == first.code),
-                QUESTION_QUOTE_RULE,
+                QUESTION_QUOTE_RULE + span_hint,
             ))
         raise FamilySpecError(first.code, message, path=first.path)
 
