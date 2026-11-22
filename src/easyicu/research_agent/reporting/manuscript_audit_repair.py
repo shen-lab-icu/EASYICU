@@ -996,6 +996,7 @@ _REAUDITED_ERROR_VALIDATORS = frozenset(
         "manuscript_result_sufficiency",
         "manuscript_literature",
         "manuscript_provenance",
+        "manuscript_reader_labels",
         "manuscript_numeric_auditor",
         "evidence_bound_writer",
     }
@@ -1045,10 +1046,15 @@ def _bound_disk_is_stale(run_dir: Path | None, binding: Any) -> bool:
 
 
 def _required_refill_sections(errors: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
-    return tuple(
-        section for section in ("results", "conclusion")
-        if REQUIRED_SECTION_INCOMPLETE in _codes({section: errors.get(section, ())})
-    )
+    eligible = {
+        "abstract": {REQUIRED_SECTION_INCOMPLETE, "MANUSCRIPT_SECTION_MISSING", "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
+                     "MANUSCRIPT_ABSTRACT_CONCLUSION_DUPLICATES_RESULTS", "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION",
+                     "MANUSCRIPT_SECTION_TRUNCATED"},
+        "results": {REQUIRED_SECTION_INCOMPLETE},
+        "conclusion": {REQUIRED_SECTION_INCOMPLETE, "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION"},
+    }
+    return tuple(section for section, codes in eligible.items()
+                 if codes.intersection(_codes({section: errors.get(section, ())})))
 
 
 def _host_post_exhaustion_convergence(

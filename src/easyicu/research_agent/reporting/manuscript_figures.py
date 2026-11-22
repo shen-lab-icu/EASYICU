@@ -306,7 +306,9 @@ def project_figure_reader_labels(
     language: str,
 ) -> ManuscriptFigures:
     """Localize display text after verifying the source figure contract."""
-    project_text = paper_display_text_projector(context, plan.display_labels if plan else {}, language=language)
+    project_text = paper_display_text_projector(
+        context, plan.display_labels if plan else {}, language=language, registered_codes=True,
+    )
     return replace(
         gallery,
         figures=tuple(replace(figure, caption=project_text(figure.caption)) for figure in gallery.figures),

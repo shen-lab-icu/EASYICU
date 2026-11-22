@@ -167,6 +167,8 @@ def paper_display_text_projector(
     labels: Mapping[str, str] | None,
     *,
     language: Any,
+    registered_codes: bool = False,
+    protected_lines: Collection[str] = (),
 ) -> Callable[[str], str]:
     """Project unambiguous registered label aliases in reader captions and notes."""
     lang = normalize_paper_language(language)
@@ -175,8 +177,6 @@ def paper_display_text_projector(
     for var in (getattr(context, "variables", ()) or ()):
         if not _is_row_identity(var) and has_cjk(var.description) and (lang == "en" or var.name not in supplied):
             aliases.append((var.name, var.description))
-    if not aliases:
-        return lambda text: text
     english_labels = paper_language_display_labels(
         context, {key: supplied.get(key) or label for key, label in aliases},
     )
@@ -193,6 +193,9 @@ def paper_display_text_projector(
     for source, targets in candidates.items():
         if len(targets) == 1 and None not in targets:
             replacements[source] = next(iter(targets))
+    if registered_codes:
+        labels = paper_language_display_labels(context, supplied, language=lang, include_unlabeled=True)
+        return _registered_reader_text_projector(labels, replacements, language=lang, protected_lines=protected_lines)
     if not replacements:
         return lambda text: text
     alternatives = sorted(replacements, key=lambda label: (-len(label), label))
@@ -332,9 +335,10 @@ def reader_claim_labels(context, labels: Mapping[str, str]) -> dict[str, str]:
 RAW_READER_LABEL = "MANUSCRIPT_REGISTERED_LABEL_LEAK"
 MISSING_READER_LABEL = "MANUSCRIPT_DISPLAY_LABEL_MISSING"
 CJK_READER_LABEL = "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH"
+UNREGISTERED_READER_CODE = "MANUSCRIPT_UNREGISTERED_READER_CODE"
 ReaderLabelCode = Literal[
     "MANUSCRIPT_REGISTERED_LABEL_LEAK", "MANUSCRIPT_DISPLAY_LABEL_MISSING",
-    "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH",
+    "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH", "MANUSCRIPT_UNREGISTERED_READER_CODE",
 ]
 
 
@@ -348,7 +352,7 @@ class ReaderLabelFinding:
 
     @property
     def blocking(self) -> bool:
-        return self.code in {RAW_READER_LABEL, CJK_READER_LABEL}
+        return self.code != MISSING_READER_LABEL
 
 
 @dataclass(frozen=True)
@@ -375,6 +379,60 @@ def _reader_level_code(value: Any) -> str:
     if re.fullmatch(r"[+-]?\d+(?:\.0+)?", text):
         return str(int(text.partition(".")[0]))
     return text
+
+
+def _registered_reader_text_projector(
+    labels: Mapping[str, str], aliases: Mapping[str, str], *, language: PaperLanguage,
+    protected_lines: Collection[str],
+) -> Callable[[str], str]:
+    """Resolve names in prose while preserving numeric values and audit syntax."""
+    from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
+    from .manuscript_surface import READER_INTERNAL_TERMS
+
+    names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
+    sources: dict[str, set[str]] = {}
+    for key, label in {**names, **aliases}.items():
+        scope, sep, level = key.partition("=")
+        source = level if sep else scope
+        if not source or source.casefold() == label.casefold():
+            continue
+        if sep and (re.search(r"\d", source) or source.casefold() in {"true", "false", "no", "yes", "none", "unknown", "other", "missing"}):
+            continue
+        sources.setdefault(source.casefold(), set()).add(label)
+    replacements = {
+        key: next(iter(values)) for key, values in sources.items() if len(values) == 1
+        and not _UNSAFE_READER_NAME_RE.search(next(iter(values)))
+        and not prose_requires_numeric_provenance(key)
+        and not prose_requires_numeric_provenance(next(iter(values)))
+        and (language != "en" or not has_cjk(next(iter(values))))
+    }
+    safe = {label.casefold() for key, label in names.items() if label and key.casefold() != label.casefold()}
+    for label in safe:
+        replacements.pop(label, None)
+    terms = sorted(safe | replacements.keys(), key=lambda term: (-len(term), term))
+    internal = tuple((re.compile(rf"\b{pattern}\b", re.I), label) for pattern, label in READER_INTERNAL_TERMS)
+    protected = "|".join(sorted({re.escape(line) for line in protected_lines if line}))
+    pattern = re.compile(
+        (rf"(?P<protected>^(?-i:{protected})$)|" if protected else "")
+        + AUDIT_MARKUP_RE.pattern + r"|\{claim:[^}\n]+\}|^\[\^[^\n]+|\[(?:@|\^)[^\]\n]+\]|\[[^\]\n]+\]\([^\n)]*\)"
+        + ("|" + "|".join(map(_reader_token_pattern, terms)) if terms else "")
+        + "|" + "|".join(regex.pattern for regex, _ in internal),
+        AUDIT_MARKUP_RE.flags | re.M | re.I,
+    )
+
+    def replace(match: re.Match[str]) -> str:
+        token = match[0]
+        if match.lastgroup == "protected":
+            return token
+        label = replacements.get(token.casefold()) or next(
+            (label for regex, label in internal if regex.fullmatch(token)), None,
+        )
+        if label is None:
+            return token
+        before = match.string[:match.start()].rstrip(" \t*_`\"“(")
+        return label if not before or before[-1] in ".!?:\n-|" else in_sentence_label(label)
+
+    return lambda text: pattern.sub(replace, text)
 
 
 def audit_reader_display_labels(
@@ -423,7 +481,7 @@ def audit_reader_display_labels(
     for scope, scoped in levels.items():
         for level, (key, label) in scoped.items():
             spelling = key.partition("=")[2]
-            if label and not _READER_NUMBER.fullmatch(level) and spelling.casefold() != label.casefold():
+            if (label or "_" in spelling) and not _READER_NUMBER.fullmatch(level) and spelling.casefold() != label.casefold():
                 bare.setdefault(spelling.casefold(), []).append(scope)
     words = sorted(set(keys) | set(bare) | set(unlabeled_variables), key=lambda word: (-len(word), word))
     raw_tokens = re.compile("|".join(map(_reader_token_pattern, words)), re.I) if words else None
@@ -441,7 +499,7 @@ def audit_reader_display_labels(
             return
         key, label = entry
         if not label:
-            note(surface, key, MISSING_READER_LABEL)
+            note(surface, key, UNREGISTERED_READER_CODE if "_" in token else MISSING_READER_LABEL)
         elif label.casefold() != token.strip().casefold():
             note(surface, key, RAW_READER_LABEL)
 
@@ -474,7 +532,8 @@ def audit_reader_display_labels(
             re.I,
         )
 
-    def visit(surface: str, value: str, scope: str | None = None, *, exact_level: bool = False) -> None:
+    def visit(surface: str, value: str, scope: str | None = None, *, exact_level: bool = False,
+              registered_labels: re.Pattern[str] | None = None) -> None:
         text = _READER_LINK_MARKUP.sub("", str(value or "")).strip()
         if not text:
             return
@@ -482,6 +541,8 @@ def audit_reader_display_labels(
             note(surface, match.group(0).casefold(), RAW_READER_LABEL)
         if english and surface != "prose" and has_cjk(text):
             note(surface, "", CJK_READER_LABEL)
+        if registered_labels:
+            text = registered_labels.sub(" ", text).strip()
         if exact_level and scope:
             exact = _READER_HEADER_COUNT.sub("", text)
             if exact.casefold() not in {label.casefold() for _, label in levels.get(scope, {}).values()}:
@@ -501,7 +562,7 @@ def audit_reader_display_labels(
                 if raw in keys:
                     note(surface, keys[raw], RAW_READER_LABEL)
                 if raw in unlabeled_variables:
-                    note(surface, unlabeled_variables[raw], MISSING_READER_LABEL)
+                    note(surface, unlabeled_variables[raw], UNREGISTERED_READER_CODE)
                 choices = bare.get(raw, [])
                 if scope in choices:
                     check_level(surface, scope, token[0])
@@ -516,15 +577,17 @@ def audit_reader_display_labels(
         visit("prose", line)
     for table in tables:
         scope = getattr(table, "group_variable", None) or default_scope
-        visit("table caption", table.caption, scope)
+        local_labels = sorted(getattr(table, "registered_display_labels", ()), key=lambda label: (-len(label), label))
+        registered = re.compile("|".join(map(_reader_token_pattern, local_labels)), re.I) if local_labels else None
+        visit("table caption", table.caption, scope, registered_labels=registered)
         for header in table.columns:
-            visit("table header", header, scope, exact_level=True)
+            visit("table header", header, scope, exact_level=True, registered_labels=registered)
         for row in table.rows:
             for cell in row:
-                visit("table cell", cell)
+                visit("table cell", cell, registered_labels=registered)
         notes, _ = strip_hash_notes(table.notes)
         for note_text in notes:
-            visit("table note", note_text, scope)
+            visit("table note", note_text, scope, registered_labels=registered)
         for variable, level in getattr(table, "unlabeled_levels", ()):
             entry = levels.get(variable, {}).get(_reader_level_code(level))
             if entry is None or not entry[1]:

@@ -82,6 +82,7 @@ class ManuscriptTable:
     source_sha256: str | None = None
     group_variable: str | None = None
     unlabeled_levels: tuple[tuple[str, str], ...] = ()
+    registered_display_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -620,6 +621,10 @@ def _table_one_tables(
             notes=tuple(notes),
             source_sha256=record.sha256,
             group_variable=spec.group_by,
+            registered_display_labels=tuple(dict.fromkeys(
+                label for key, label in labels.items()
+                if key.startswith(f"{spec.group_by}=") and label != base_labels.get(key)
+            )),
             unlabeled_levels=tuple(dict.fromkeys(
                 (name, level) for name, level in (
                     *((spec.group_by, str(level)) for level in spec.group_levels),
@@ -770,6 +775,7 @@ def project_table_one_with_source_cohort_column(
         source_sha256=primary_table.source_sha256,
         group_variable=primary_table.group_variable,
         unlabeled_levels=primary_table.unlabeled_levels,
+        registered_display_labels=primary_table.registered_display_labels,
     )
 
 
@@ -1075,7 +1081,7 @@ def _declared_tables(
     labels = paper_language_display_labels(
         context, plan.display_labels, language=lang, include_unlabeled=True,
     )
-    project_text = paper_display_text_projector(context, plan.display_labels, language=lang)
+    project_text = paper_display_text_projector(context, plan.display_labels, language=lang, registered_codes=True)
     tables: list[tuple[ManuscriptTable, ManuscriptTableDeclaration, EvidenceRecord, _PrintedCounts]] = []
     for step in plan.steps:
         summaries = [

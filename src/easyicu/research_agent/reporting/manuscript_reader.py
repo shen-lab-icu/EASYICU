@@ -19,7 +19,7 @@ from .manuscript_figures import (
 )
 from .manuscript_finding_classes import editorial_open_item_instruction
 from .manuscript_labels import (
-    CJK_READER_LABEL, ReaderLabelFinding, audit_reader_display_labels, paper_language_display_labels,
+    CJK_READER_LABEL, UNREGISTERED_READER_CODE, ReaderLabelFinding, audit_reader_display_labels, paper_language_display_labels,
 )
 from .manuscript_surface import strip_hash_notes
 
@@ -31,6 +31,8 @@ class ManuscriptRegisteredLabelLeak(ManuscriptProvenanceError):
         self.findings = tuple(findings)
         if any(finding.code == CJK_READER_LABEL for finding in findings):
             super().__init__("English reader displays contain unresolved CJK labels.")
+        elif any(finding.code == UNREGISTERED_READER_CODE for finding in findings):
+            super().__init__("Reader content exposes codes without a registered display label.")
         else:
             super().__init__("Reader content exposes codes with a registered display label.")
 

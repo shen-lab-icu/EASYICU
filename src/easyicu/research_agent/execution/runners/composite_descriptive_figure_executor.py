@@ -34,7 +34,7 @@ from ...figures.publication import (
     wrap_figure_label,
 )
 from ...schema import AnalysisStep
-from ...figures.display_labels import figure_language_labels
+from ...figures.display_labels import figure_language_labels, label_lookup
 from .bound_variable_display import load_bound_variable_descriptions
 from .cohort_flow_figure_executor import render_cohort_flow_axis
 from .figure_input_capability import TypedInputCapability
@@ -476,13 +476,13 @@ def _validated_levels(
     return levels, labels
 
 
-def _cohort_flow_labels(flow: pd.DataFrame) -> list[str]:
+def _cohort_flow_labels(flow: pd.DataFrame, display_labels: Mapping[str, str]) -> list[str]:
     labels = []
     for index, row in flow.iterrows():
         concept = row.get("concept_id")
         predicate = row.get("predicate_kind")
         if concept is not None and not pd.isna(concept):
-            labels.append(_reader_label(concept))
+            labels.append(label_lookup(concept, display_labels) or _reader_label(concept))
         elif predicate is not None and not pd.isna(predicate):
             labels.append(_reader_label(predicate))
         else:
@@ -725,7 +725,7 @@ def _render_cohort_distribution_figure(
     ]
     evidence = {key: str(item.evidence_id or "") for key, item in bound.items()}
 
-    flow_labels = _cohort_flow_labels(flow)
+    flow_labels = _cohort_flow_labels(flow, display_labels)
     n_levels = len(levels)
     max_label_chars = max((len(lbl) for lbl in labels), default=0)
     max_flow_chars = max((len(lbl) for lbl in flow_labels), default=0)
@@ -984,12 +984,8 @@ def run_composite_descriptive_figure(
         step_id=step_id,
         input_keys=input_keys,
     )
-    display_labels = figure_language_labels(
-        display_labels,
-        load_bound_variable_descriptions(
-            run_dir=Path(run_dir), resolved_inputs=resolved_inputs
-        ),
-    )
+    descriptions = load_bound_variable_descriptions(run_dir=Path(run_dir), resolved_inputs=resolved_inputs)
+    display_labels = figure_language_labels({**descriptions, **(display_labels or {})}, descriptions)
     sensitivity_key = _association_sensitivity_input(tuple(input_keys))
     for key, item in bound.items():
         required = (
@@ -1101,7 +1097,7 @@ def run_composite_descriptive_figure(
     remaining = _integer_series(flow, "n_remaining")
     if (remaining < 0).any():
         raise ValueError("cohort-flow counts must be non-negative")
-    flow_labels = _cohort_flow_labels(flow)
+    flow_labels = _cohort_flow_labels(flow, display_labels)
     ax_flow.set_axis_off()
     ax_flow.set_title("Cohort accounting", loc="left", pad=12)
     add_panel_label(ax_flow, "A", x=-0.12, y=1.04)

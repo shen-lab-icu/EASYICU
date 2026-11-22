@@ -112,7 +112,7 @@ from .manuscript_audit_repair import (
     unregistered_evidence_feedback,
 )
 from .manuscript_labels import (
-    CJK_READER_LABEL, MISSING_READER_LABEL, RAW_READER_LABEL, ReaderLabelFinding,
+    CJK_READER_LABEL, MISSING_READER_LABEL, RAW_READER_LABEL, UNREGISTERED_READER_CODE, ReaderLabelFinding,
     normalize_paper_language, paper_display_text_projector, reader_claim_labels,
 )
 from .manuscript_source_name import (
@@ -874,6 +874,7 @@ class _BindingStageResult:
     filter_loss: tuple[RepairFeedback, ...] = ()
     repair_scaffold: str | None = None
     reader_label_findings: tuple[ReaderLabelFinding, ...] = ()
+    review_critique_blocked: bool = False
 
 
 def _record_reader_label_findings(
@@ -882,6 +883,7 @@ def _record_reader_label_findings(
     messages = {
         CJK_READER_LABEL: "English reader displays contain unresolved CJK labels.",
         RAW_READER_LABEL: "Reader content exposes codes with a registered display label.",
+        UNREGISTERED_READER_CODE: "Reader content exposes codes without a registered display label.",
         MISSING_READER_LABEL: "Reader content includes categories that need a registered display label.",
     }
     for code in dict.fromkeys(finding.code for finding in label_findings):
@@ -895,6 +897,7 @@ def _record_reader_label_findings(
                 "reason_code": code,
                 "finding_class": "integrity" if blocking else "editorial",
                 "surfaces": sorted({finding.surface for finding in related}),
+                "keys": sorted({finding.key for finding in related if finding.key}),
             },
         ))
 
@@ -2870,16 +2873,19 @@ def _bind_and_review_manuscript(
             on_sha_change="new_id",
         )
 
+    plan_limitations, _ = writer_plan_review_limitations(evidence)
+    protected_facts = (*evidence.manuscript_method_facts(per_step_records), *plan_limitations)
+    project_text = paper_display_text_projector(
+        context, reader_display_labels, language=manuscript_language, registered_codes=True,
+        protected_lines=tuple(fact.scaffold for fact in protected_facts),
+    )
     evidence_bound_scaffold, primary_result_facts, registered_diagnostic_kinds = _project_registered_report_content(
-        evidence_bound_scaffold, evidence=evidence, records=per_step_records, plan=plan, context=context,
+        project_text(evidence_bound_scaffold), evidence=evidence, records=per_step_records, plan=plan, context=context,
         primary_result_facts=primary_result_facts, selected_question_facts=selected_question_facts,
         reader_display_labels=reader_display_labels, claim_labels=claim_labels,
         host_refill_sections=host_refill_sections, current_evidence_names=current_evidence_names,
         reader_tables=reader_tables, reader_figures=reader_figures,
     )
-    if normalize_paper_language(manuscript_language) == "en":
-        project_text = paper_display_text_projector(context, reader_display_labels, language="en")
-        evidence_bound_scaffold = project_text(evidence_bound_scaffold)
     bound_unfiltered = evidence.bind_manuscript(
         evidence_bound_scaffold,
         per_step_records=per_step_records,
@@ -3190,6 +3196,7 @@ def _bind_and_review_manuscript(
         scaffold=bound,
         available_evidence_ids=current_evidence_names,
     )
+    review_critique_blocked = manuscript_critique.status == "blocked"
     if manuscript_output_blockers:
         manuscript_critique = _blocked_critique(
             manuscript_critique,
@@ -3288,6 +3295,7 @@ def _bind_and_review_manuscript(
         filter_loss=filter_loss,
         repair_scaffold=repair_scaffold,
         reader_label_findings=reader_label_findings,
+        review_critique_blocked=review_critique_blocked,
     )
 
 
@@ -4788,7 +4796,6 @@ def run_write_phase(
         run_id=run_id,
         emit_progress=emit_progress,
     )
-
     draft, binding = _draft_bind_and_repair_manuscript(
         pipeline, context=context, agent_context=agent_context, evidence=evidence,
         findings=findings, literature=literature, per_step_records=per_step_records,
@@ -4805,6 +4812,16 @@ def run_write_phase(
     )
     if blocker is not None:
         return blocked_write_result(delivery.bound_path, blocker)
+    result = WritePhaseResult(
+        literature=literature,
+        bound_path=delivery.bound_path,
+        manuscript_packet=draft.manuscript_packet,
+        manuscript_critique=delivery.manuscript_critique,
+        writer_probe_mode=writer_probe_mode,
+        writer_probe_failed_steps=tuple(writer_probe_failed_steps),
+    )
+    if delivery.manuscript_critique.status == "blocked":
+        return result
     current_verified_evidence_records = (
         evidence.current_verified_records(per_step_records)
         if delivery is not binding else draft.current_verified_evidence_records
@@ -4828,7 +4845,6 @@ def run_write_phase(
         emit_progress=emit_progress,
         run_language=run_language,
     )
-
     _write_reproducibility_artifacts(
         pipeline,
         plan_result=plan_result,
@@ -4837,12 +4853,4 @@ def run_write_phase(
         current_verified_evidence_records=current_verified_evidence_records,
         run_dir=run_dir,
     )
-
-    return WritePhaseResult(
-        literature=literature,
-        bound_path=delivery.bound_path,
-        manuscript_packet=draft.manuscript_packet,
-        manuscript_critique=delivery.manuscript_critique,
-        writer_probe_mode=writer_probe_mode,
-        writer_probe_failed_steps=tuple(writer_probe_failed_steps),
-    )
+    return result

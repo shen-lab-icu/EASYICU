@@ -287,6 +287,8 @@ def evaluate_editorial_draft_eligibility(
     critique = getattr(binding, "manuscript_critique", None)
     if critique is not None and getattr(critique, "unsupported_claims", ()):
         return _reject_delivery("critique_unsupported_claims")
+    if getattr(binding, "review_critique_blocked", False) or getattr(critique, "missing_evidence_refs", ()):
+        return _reject_delivery("critique_blocked")
 
     if context is not None and (
         recorded_definition_section_errors(bound, context)
