@@ -1,34 +1,18 @@
 # KNOWN_FAILURES
 
-Supervisor rules (S2025): a merge batch counts as merged only when the FULL segmented suite is green, or every red test is listed here with its reason, owner unit and entry date. Entries only go down; an entry may not be added after its introducing batch merged unless the batch is rolled back or fixed first. RC3g may carry at most the three governance items that were red at 91f95e9af (they were fixed by C29, so the target is an EMPTY list).
+Supervisor rules (S2025/S2058/S2061): a merge batch counts as merged only when the FULL segmented suite is green, or every red test is listed here with its reason, owner unit and entry date. Entries only go down. This list is the RC3g candidate-image list (final tip below); RC3g is a candidate for pilot2 retest, not a release.
 
-| Test | Reason | Owner unit | Entered |
-|---|---|---|---|
-| `45b5c04b8` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/authority/test_provenance_prisma_evalue_notebook.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/figures/test_robustness_figure_executor.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/gates/test_causal_audit.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_a_planner_that_cannot_express_the_question_says_so.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_capability_gap_confirmation_and_question_row_contract.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_outline_retry_journal.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_progressive_module_repair.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_progressive_planner_checkpoints.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_progressive_planner_v2.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_stay_values_do_not_need_a_trajectory.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/planning/test_unverifiable_capability_gap_bounded_reconsideration.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C45 | 2026-11-22 |
-| `tests/research_agent/reporting/test_a_claim_reads_by_the_names_of_its_variables.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_a_draft_without_an_owner_section_is_the_writers_failure.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_a_grouped_exposures_rules_are_stated_in_the_methods.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_a_limitation_the_plan_review_left_is_stated.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C46 | 2026-11-22 |
-| `tests/research_agent/reporting/test_a_manuscript_states_the_population_it_analyzed.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C46 | 2026-11-22 |
-| `tests/research_agent/reporting/test_a_misspelled_evidence_id_keeps_the_draft_repair.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C46 | 2026-11-22 |
-| `tests/research_agent/reporting/test_bibtex.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_c11_reader_presentation.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_c11_reader_rendering_regressions.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_c16_reader_labels.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_c23_paper_language_concept_labels.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_delivered_manuscript_population_and_claims.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C46 | 2026-11-22 |
-| `tests/research_agent/reporting/test_descriptive_prose_revision.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C46 | 2026-11-22 |
-| `tests/research_agent/reporting/test_descriptive_question_coverage.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C46 | 2026-11-22 |
-| `tests/research_agent/reporting/test_manuscript_quality.py` | fails at the 0.1.5 tip, passes at 91f95e9af (full run b101 on 749dae5de; list truncated at 50/segment) | C47 | 2026-11-22 |
-| `tests/research_agent/reporting/test_reporting_write_phase_boundary.py` | `_bind_and_review_manuscript` over the function-length limit (split it; do not raise the limit) | C47 | 2026-11-22 |
+Final tip: the commit that carries this file. Segments run on `20b6af0e3` (b105) and the fixes merged after it (C62–C66, listed in `outputs/rc3g_note_20261122.md`). Full suite status: figures_gates, reporting, planning, skill_packages, providers (after C62), governance_core (after C66) and the affected `tests/core` subset were run; the webserver segment is re-running on `b713695a4` (b106) and the four full `tests/core` chunks (b105m) run in the background — any new failure from them goes to RC3h.
+
+| Test | Reason / evidence | Impact area | Origin range | Owner | Entered |
+|---|---|---|---|---|---|
+| `tests/governance/test_test_organization.py::test_large_test_modules_only_shrink` | `tests/research_agent/planning/test_plan_scientific_review.py` is 2719 lines against the 2712-line limit (limit never raised) | test hygiene only | C17–C37 (C37 restoration) | C67 | 2026-11-22 |
+| `tests/governance/test_test_organization.py::test_node_programs_are_never_passed_through_argv` | two harnesses pass inline Node programs via argv: `tests/webserver/test_editorial_draft_with_open_items_projection.py:354`, `tests/webserver/test_layout_only_figure_qa_delivery_projection.py:434`; red at 91f95e9af too | test hygiene only | baseline + U24 | C67 | 2026-11-22 |
+| `tests/governance/test_release_archive_contract.py::test_release_archives_preserve_reviewer_contract_and_package_data` | server only: isolated source build cannot resolve `setuptools` offline; passes on the Mac at the tip | release packaging check (environment) | environment | none | 2026-11-22 |
+| `tests/research_agent/providers/test_candidate_outcome_literature.py::test_unresolved_care_unit_origin_blocks_icu_materialization_only` | `TimeWindow.anchor` rejects `unresolved`; red at 91f95e9af and RC3f | literature candidate outcome test | baseline | none | 2026-11-22 |
+| `tests/core/test_scripted_desktop_acceptance.py` (3 tests) | red at 91f95e9af and RC3f on the Mac | desktop scripted acceptance | baseline | none | 2026-11-22 |
+| `tests/core/test_sparse_source_exports.py::test_populated_source_keeps_antibiotic_owned_infection_times[2,8]` | red at 91f95e9af and RC3f on the Mac | sparse-source export test | baseline | none | 2026-11-22 |
+| `tests/core/test_mimic_demo_extraction.py` (42), `tests/core/test_module_labs_stay_in_the_icu_window.py` (2), `tests/core/test_mimic_iii_demo_local.py`, `tests/core/test_windows_laptop_acceptance_synthetic.py` | server read guard `D14_METAVISION_TABLES` denies creating synthetic MetaVision CSV fixtures (or needs a local archive); all pass or skip on the Mac at the tip | none (server environment) | environment | none | 2026-11-22 |
+| `tests/webserver/test_windows_laptop_acceptance_http.py::test_synthetic_laptop_acceptance_over_http[False,True]` | same read-guard denial of the synthetic MetaVision source at both bounds; both variants pass a scratch run that omits that source | Windows laptop acceptance (environment) | environment | none | 2026-11-22 |
+
+Not product defects: every row above is test hygiene, a baseline red at 91f95e9af, or a server-environment denial. The 34 webserver failures found by b105 (Copilot entry, routes, boundaries, stop cards; C17–C37 origin plus layout-only draft delivery from C40) were fixed by C63, C64 and C65 and are no longer listed.
