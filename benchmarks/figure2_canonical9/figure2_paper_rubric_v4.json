@@ -729,6 +729,7 @@
     "src/easyicu/research_agent/gates/typed_schema.py",
     "src/easyicu/research_agent/gates/visual.py",
     "src/easyicu/research_agent/gates/visual_qa.py",
+    "src/easyicu/research_agent/gates/visual_qa_classes.py",
     "src/easyicu/research_agent/graph.py",
     "src/easyicu/research_agent/icu_agent_bench.py",
     "src/easyicu/research_agent/icu_rules.py",
@@ -1615,7 +1616,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "9e8faaf81ee37d3e43780a35312934e258983796b5d8f4a266134c5b18526d7e",
+  "scorer_tree_sha256": "9c872e42d8baeeaa0290f8ca22ae84ac47068b9e2639d240d55869757b40c8f6",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [

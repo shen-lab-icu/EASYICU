@@ -41,9 +41,9 @@ def test_the_disclosed_ceiling_is_bound_into_report_limitations(tmp_path, varian
     store = review_store(tmp_path, review)
     limitations, failure = writer_plan_review_limitations(store)
     assert failure is None
-    assert len(limitations) == 1
-    limitation = limitations[0]
-    assert limitation.code == "DESCRIPTIVE_INTERVALS_WITHHELD_WITHOUT_PATIENT_GROUPING"
+    withheld = [item for item in limitations if item.code == "DESCRIPTIVE_INTERVALS_WITHHELD_WITHOUT_PATIENT_GROUPING"]
+    assert len(withheld) == 1  # publication-authority findings add their own limitation sentences
+    limitation = withheld[0]
     assert variance.replace("_", " ") in limitation.text
     assert "repeated ICU stays without verified patient grouping" in limitation.text
     assert "all stays were retained" in limitation.text

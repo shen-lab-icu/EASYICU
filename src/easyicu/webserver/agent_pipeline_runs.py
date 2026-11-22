@@ -8563,6 +8563,8 @@ def make_research_pipeline_run_runner(
             runtime_analysis_only = bool(
                 runtime_projection is not None and runtime_projection.analysis_only_execution
             )
+            from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
+
             capability_downgraded = (
                 ScientificConfiguration.inspect(study).capability_downgraded_to_analysis_only()
             )

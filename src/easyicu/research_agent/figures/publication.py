@@ -272,7 +272,7 @@ def apply_layout_hint_to_figure(fig: Any, hint: Optional[FigureLayoutHint]) -> N
                 except Exception:
                     pass
     try:
-        setattr(fig, "_easyicu_layout_hint_applied", hint)
+        fig._easyicu_layout_hint_applied = hint
     except Exception:
         pass
 
