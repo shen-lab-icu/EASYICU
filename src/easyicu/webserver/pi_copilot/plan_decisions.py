@@ -314,6 +314,10 @@ def decision_is_resolved(study: Mapping[str, Any], decision_code: str) -> bool:
             return validate_landmark_survival_declaration(study) is not None
         except ValueError:
             return False
+    if decision_code == ROSTER_ARRANGEMENT_DECISION:
+        return _roster_arrangement_decision_is_resolved(study)
+    if decision_code == COVARIATE_OPERATIONALIZATION_DECISION:
+        return _covariate_operationalization_decision_is_resolved(study)
     return ScientificConfiguration.inspect(study).decision_is_resolved(decision_code)
 
 
@@ -1276,6 +1280,84 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
                 "draft_zh": (
                     "请将研究设计改为二分类死亡结局的关联分析（不使用生存模型），并重新生成计划。"
                 ),
+            },
+        ),
+    },
+    "ROSTER_ARRANGEMENT_CHOICE": {
+        "options": (
+            {
+                "option_id": "analyse_both",
+                "kind": "decision",
+                "confirmation_key": "plan_roster_arrangement_analyse_both",
+                "next_action": "replan",
+                "label_en": "Analyse both columns separately",
+                "label_zh": "两列分别分析",
+                "effect_en": (
+                    "Keep both related columns and run parallel analyses rather "
+                    "than omitting one."
+                ),
+                "effect_zh": "保留两列并在计划中分别进行平行分析，不省略其中任何一列。",
+                "display_label_en": "Analyse both columns separately",
+                "display_label_zh": "已选择两列分别分析",
+            },
+            {
+                "option_id": "primary_and_secondary",
+                "kind": "decision",
+                "confirmation_key": "plan_roster_arrangement_primary_and_secondary",
+                "next_action": "replan",
+                "label_en": "Keep the first primary and the second secondary",
+                "label_zh": "保留第一列为主要、第二列为次要",
+                "effect_en": (
+                    "Keep the first column as primary and analyse the second as a "
+                    "separate secondary comparison."
+                ),
+                "effect_zh": "保留第一列为主分析，将第二列作为独立的次要比较分析。",
+                "display_label_en": "Keep first primary and second secondary",
+                "display_label_zh": "已选择一主一次安排",
+            },
+            {
+                "option_id": "use_first_only",
+                "kind": "decision",
+                "confirmation_key": "plan_roster_arrangement_use_first_only",
+                "next_action": "replan",
+                "label_en": "Use the first column only",
+                "label_zh": "仅使用第一列",
+                "effect_en": "Analyse only the first column and omit the second.",
+                "effect_zh": "仅分析第一列，不再纳入第二列。",
+                "display_label_en": "Use the first column only",
+                "display_label_zh": "已选择仅使用第一列",
+            },
+            {
+                "option_id": "use_second_only",
+                "kind": "decision",
+                "confirmation_key": "plan_roster_arrangement_use_second_only",
+                "next_action": "replan",
+                "label_en": "Use the second column only",
+                "label_zh": "仅使用第二列",
+                "effect_en": "Switch the analysis to the second column only.",
+                "effect_zh": "改为仅分析第二列。",
+                "display_label_en": "Use the second column only",
+                "display_label_zh": "已选择仅使用第二列",
+            },
+        ),
+    },
+    "COVARIATE_OPERATIONALIZATION_REQUIRED": {
+        "options": (
+            {
+                "option_id": "regenerate_plan_revise_covariates",
+                "kind": "prefill",
+                "label_en": "Revise covariates and regenerate plan",
+                "label_zh": "调整协变量并重新生成计划",
+                "effect_en": (
+                    "Prefill a request in the message box to update the adjustment "
+                    "covariates to materialized columns and regenerate the plan."
+                ),
+                "effect_zh": "在输入框中预填修改调整协变量并重新生成计划的请求。",
+                "draft_en": (
+                    "Revise the exact covariate bindings to match materialized columns "
+                    "in this export and regenerate the plan: "
+                ),
+                "draft_zh": "请将精确协变量调整为当前导出中已物化的列并重新生成计划：",
             },
         ),
     },
@@ -2559,6 +2641,21 @@ def compile_plan_decision(
 
     code = str(decision_code or "").strip()
     option = str(option_id or "").strip()
+    if code == COVARIATE_OPERATIONALIZATION_DECISION:
+        return _compile_covariate_operationalization_decision(
+            option_id=option,
+            study=study,
+            decision_card=decision_card,
+            card_sha256=card_sha256,
+        )
+    if code == ROSTER_ARRANGEMENT_DECISION:
+        return _compile_roster_arrangement_decision(
+            option_id=option,
+            study=study,
+            agent_plan=agent_plan,
+            decision_card=decision_card,
+            card_sha256=card_sha256,
+        )
     if code == _SURVIVAL_OWNER_FINDING:
         from .survival_plan_decision import compile_survival_landmark_choice
 
@@ -3038,22 +3135,1021 @@ def compile_plan_decision(
     )
 
 
+# ---------------------------------------------------------------------------
+# Covariate operationalization & roster arrangement typed plan decisions
+# ---------------------------------------------------------------------------
+
+COVARIATE_OPERATIONALIZATION_DECISION = "COVARIATE_OPERATIONALIZATION_REQUIRED"
+ROSTER_ARRANGEMENT_DECISION = "ROSTER_ARRANGEMENT_CHOICE"
+COVARIATE_OPERATIONALIZATION_CONFIRMED_KEY = "plan_covariate_operationalization_confirmed"
+COVARIATE_DROPPED_LIMITATION_KEY = "plan_covariate_dropped_limitation_recorded"
+
+_ROSTER_ARRANGEMENT_CONFIRMATION_KEYS: Dict[str, str] = {
+    "analyse_both": "plan_roster_arrangement_analyse_both",
+    "primary_and_secondary": "plan_roster_arrangement_primary_and_secondary",
+    "use_first_only": "plan_roster_arrangement_use_first_only",
+    "use_second_only": "plan_roster_arrangement_use_second_only",
+}
+
+
+def _canonical_card_sha256(payload: Mapping[str, Any]) -> str:
+    import hashlib
+    import json
+
+    body = {k: v for k, v in payload.items() if k != "card_sha256"}
+    encoded = json.dumps(
+        body,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def host_derived_covariate_bindings_for_card(
+    bindings: Sequence[Mapping[str, Any]],
+) -> list[Dict[str, Any]]:
+    """Project host-derived covariate bindings onto the plan card for user review."""
+
+    rows: list[Dict[str, Any]] = []
+    for raw in bindings or ():
+        if not isinstance(raw, Mapping):
+            continue
+        declared = str(raw.get("declared") or "").strip()
+        materialized = str(raw.get("materialized") or "").strip()
+        if not declared or not materialized:
+            continue
+        source = str(raw.get("source") or "host_derived").strip() or "host_derived"
+        basis = str(raw.get("resolution_basis") or "host_derived").strip() or "host_derived"
+        user_reviewed = bool(raw.get("user_reviewed") is True)
+        rows.append(
+            {
+                "declared": declared,
+                "materialized": materialized,
+                "source": source,
+                "resolution_basis": basis,
+                "user_reviewed": user_reviewed,
+                "note_en": (
+                    f"Host-derived binding: {declared} -> {materialized} "
+                    f"({basis}; review before plan approval)."
+                ),
+                "note_zh": (
+                    f"主机自动绑定：{declared} -> {materialized}"
+                    f"（依据：{basis}；批准计划前请核对）。"
+                ),
+            }
+        )
+    return rows
+
+
+def build_covariate_operationalization_decision_card(
+    *,
+    missing_covariates: Sequence[str],
+    candidate_columns: Mapping[str, Sequence[str]],
+    resolution_status: Mapping[str, str] | None = None,
+    declared_covariates: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Build a signed typed decision card when exact covariates lack a 1-to-1 column."""
+
+    missing = [str(item or "").strip() for item in missing_covariates if str(item or "").strip()]
+    target = missing[0] if missing else ""
+    normalized_candidates: Dict[str, list[str]] = {}
+    for cov in missing:
+        raw_cols = candidate_columns.get(cov) if isinstance(candidate_columns, Mapping) else ()
+        cols: list[str] = []
+        for col in raw_cols or ():
+            cleaned = str(col or "").strip()
+            if cleaned and cleaned not in cols:
+                cols.append(cleaned)
+        normalized_candidates[cov] = cols
+
+    normalized_status: Dict[str, str] = {}
+    for cov in missing:
+        status_val = (
+            str(resolution_status.get(cov) or "").strip()
+            if isinstance(resolution_status, Mapping)
+            else ""
+        )
+        if not status_val:
+            status_val = "absent" if not normalized_candidates.get(cov) else "ambiguous"
+        normalized_status[cov] = status_val
+
+    options: list[Dict[str, Any]] = []
+    if target:
+        for col in normalized_candidates.get(target, ()):
+            options.append(
+                {
+                    "option_id": f"bind_column__{target}__{col}",
+                    "kind": "decision",
+                    "action": "bind_column",
+                    "covariate": target,
+                    "column": col,
+                    "label_en": f"Bind {target} to {col}",
+                    "label_zh": f"将 {target} 绑定到列 {col}",
+                    "effect_en": (
+                        f"Record user-reviewed binding {target} -> {col} in "
+                        "covariate_operationalizations and regenerate the plan."
+                    ),
+                    "effect_zh": f"记录研究者核对的列绑定 {target} -> {col} 并重新生成计划。",
+                }
+            )
+        options.append(
+            {
+                "option_id": f"drop_covariate__{target}",
+                "kind": "decision",
+                "action": "drop_covariate",
+                "covariate": target,
+                "label_en": f"Drop {target} from the adjustment set (record limitation)",
+                "label_zh": f"从调整协变量中移除 {target}（记录局限）",
+                "effect_en": (
+                    f"Remove {target} from the exact covariate roster, record the "
+                    "dropped-covariate limitation, and regenerate the plan."
+                ),
+                "effect_zh": f"从精确协变量中移除 {target}，记录该局限并重新生成计划。",
+            }
+        )
+    options.append(
+        {
+            "option_id": "regenerate_plan_revise_covariates",
+            "kind": "prefill",
+            "action": "regenerate",
+            "label_en": "Revise covariates and regenerate plan",
+            "label_zh": "调整协变量并重新生成计划",
+            "effect_en": (
+                "Prefill a request in the message box to revise the adjustment "
+                "covariates to materialized columns and regenerate the plan."
+            ),
+            "effect_zh": "在输入框预填修改协变量并重新生成计划的请求。",
+            "draft_en": (
+                f"Revise exact covariate {target} to an available column or updated "
+                "adjustment set and regenerate the plan: "
+                if target
+                else "Revise the exact covariates to available columns and regenerate the plan: "
+            ),
+            "draft_zh": (
+                f"请调整精确协变量 {target} 为可用列或更新调整集，并重新生成计划："
+                if target
+                else "请调整精确协变量为可用列并重新生成计划："
+            ),
+        }
+    )
+
+    status_label = normalized_status.get(target, "absent") if target else "absent"
+    if target and normalized_candidates.get(target):
+        question_text = (
+            f"Exact covariate '{target}' ({status_label}) matches multiple or unreviewed "
+            f"materialized columns ({', '.join(normalized_candidates[target])}). "
+            "Choose a column binding, drop the covariate with a recorded limitation, or revise and regenerate."
+        )
+    elif target:
+        question_text = (
+            f"Exact covariate '{target}' is absent from the materialized export schema. "
+            "Drop the covariate with a recorded limitation, or revise covariates and regenerate."
+        )
+    else:
+        question_text = (
+            "An exact covariate requires a user-reviewed materialized-column binding."
+        )
+
+    card: Dict[str, Any] = {
+        "schema_version": "easyicu.covariate_operationalization_card/1",
+        "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+        "target_covariate": target,
+        "missing_covariates": missing,
+        "declared_covariates": [
+            str(item or "").strip()
+            for item in declared_covariates
+            if str(item or "").strip()
+        ],
+        "candidate_columns": normalized_candidates,
+        "resolution_status": normalized_status,
+        "question": question_text,
+        "options": options,
+    }
+    card["card_sha256"] = _canonical_card_sha256(card)
+    return card
+
+
+def _covariate_operationalization_decision_is_resolved(study: Mapping[str, Any]) -> bool:
+    confirmations = study.get("confirmations")
+    if not isinstance(confirmations, Mapping):
+        return False
+    return bool(
+        confirmations.get(COVARIATE_OPERATIONALIZATION_CONFIRMED_KEY) is True
+        or confirmations.get(COVARIATE_DROPPED_LIMITATION_KEY) is True
+    )
+
+
+def _compile_covariate_operationalization_decision(
+    *,
+    option_id: str,
+    study: Mapping[str, Any],
+    decision_card: Mapping[str, Any] | None,
+    card_sha256: str | None,
+) -> CompiledPlanDecision:
+    if not isinstance(decision_card, Mapping) or not decision_card:
+        raise PlanDecisionError(
+            "plan_decision_card_missing",
+            "A covariate operationalization choice requires its signed decision card.",
+            details={"decision_code": COVARIATE_OPERATIONALIZATION_DECISION},
+        )
+    expected_sha = str(decision_card.get("card_sha256") or "").strip()
+    if card_sha256 and expected_sha and card_sha256 != expected_sha:
+        raise PlanDecisionError(
+            "plan_decision_card_mismatch",
+            "The covariate operationalization decision card is stale; refresh before applying.",
+            details={
+                "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+                "expected_card_sha256": expected_sha,
+            },
+        )
+    raw_options = decision_card.get("options")
+    options = [row for row in (raw_options or ()) if isinstance(row, Mapping)]
+    chosen = next(
+        (row for row in options if str(row.get("option_id") or "") == option_id),
+        None,
+    )
+    if chosen is None:
+        raise PlanDecisionError(
+            "plan_decision_option_unknown",
+            "The selected covariate operationalization option is not on this decision card.",
+            details={
+                "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+                "option_id": option_id,
+            },
+        )
+    if str(chosen.get("kind") or "") == "prefill":
+        raise PlanDecisionError(
+            "plan_decision_requires_study_revision",
+            "This option prefills a revision request instead of recording a column binding.",
+            details={
+                "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+                "option_id": option_id,
+            },
+        )
+
+    action = str(chosen.get("action") or "").strip()
+    target_cov = str(chosen.get("covariate") or "").strip()
+    configuration = ScientificConfiguration.inspect(study)
+
+    if action == "bind_column":
+        column = str(chosen.get("column") or "").strip()
+        candidate_map = decision_card.get("candidate_columns")
+        allowed_cols = (
+            [str(item or "").strip() for item in (candidate_map.get(target_cov) or ())]
+            if isinstance(candidate_map, Mapping)
+            else []
+        )
+        if not target_cov or not column or column not in allowed_cols:
+            raise PlanDecisionError(
+                "plan_decision_option_unknown",
+                "Cannot bind a covariate to a column outside the verified candidate list.",
+                details={
+                    "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+                    "option_id": option_id,
+                    "covariate": target_cov,
+                    "column": column,
+                },
+            )
+        existing_ops = study.get("covariate_operationalizations")
+        updated_ops = dict(existing_ops) if isinstance(existing_ops, Mapping) else {}
+        updated_ops[target_cov] = column
+        return CompiledPlanDecision(
+            patch={
+                "covariate_operationalizations": updated_ops,
+                "confirmations": configuration.merge_confirmations(
+                    **{COVARIATE_OPERATIONALIZATION_CONFIRMED_KEY: True}
+                ),
+            },
+            display_label_en=f"Bind {target_cov} to {column}",
+            display_label_zh=f"已将 {target_cov} 绑定到 {column}",
+            next_action="replan",
+        )
+
+    if action == "drop_covariate":
+        if not target_cov:
+            raise PlanDecisionError(
+                "plan_decision_option_unknown",
+                "The drop-covariate option does not name a valid covariate.",
+                details={
+                    "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+                    "option_id": option_id,
+                },
+            )
+        current_covs = [
+            str(item or "").strip()
+            for item in (study.get("covariates") or ())
+            if str(item or "").strip() and str(item or "").strip() != target_cov
+        ]
+        execution = (
+            dict(study.get("execution_concepts") or {})
+            if isinstance(study.get("execution_concepts"), Mapping)
+            else {}
+        )
+        if isinstance(execution.get("covariates"), Sequence) and not isinstance(
+            execution.get("covariates"), (str, bytes)
+        ):
+            execution["covariates"] = [
+                str(item or "").strip()
+                for item in execution["covariates"]
+                if str(item or "").strip() and str(item or "").strip() != target_cov
+            ]
+        else:
+            execution["covariates"] = list(current_covs)
+
+        def _without_target(mapping_obj: Any) -> Dict[str, Any]:
+            if not isinstance(mapping_obj, Mapping):
+                return {}
+            return {
+                str(k): v
+                for k, v in mapping_obj.items()
+                if str(k) != target_cov and str(k) in current_covs
+            }
+
+        return CompiledPlanDecision(
+            patch={
+                "covariates": current_covs,
+                "execution_concepts": execution,
+                "covariate_rationales": _without_target(study.get("covariate_rationales")),
+                "covariate_temporal_roles": _without_target(study.get("covariate_temporal_roles")),
+                "covariate_operationalizations": _without_target(
+                    study.get("covariate_operationalizations")
+                ),
+                "confirmations": configuration.merge_confirmations(
+                    **{
+                        COVARIATE_DROPPED_LIMITATION_KEY: True,
+                        COVARIATE_OPERATIONALIZATION_CONFIRMED_KEY: True,
+                    }
+                ),
+            },
+            display_label_en=f"Drop {target_cov} (limitation recorded)",
+            display_label_zh=f"已移除协变量 {target_cov}（已记录局限）",
+            next_action="replan",
+        )
+
+    raise PlanDecisionError(
+        "plan_decision_option_unknown",
+        "The selected covariate operationalization action is not supported.",
+        details={
+            "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+            "option_id": option_id,
+        },
+    )
+
+
+def pending_covariate_operationalization_question(
+    study: Mapping[str, Any],
+    payloads: Mapping[str, Any] | None,
+) -> Dict[str, Any] | None:
+    """Project an unresolved covariate-operationalization stop as a typed card question."""
+
+    if not isinstance(payloads, Mapping):
+        return None
+    detail: Mapping[str, Any] | None = None
+    card_raw: Mapping[str, Any] | None = None
+
+    qg = payloads.get("quality_gate.json")
+    if isinstance(qg, Mapping):
+        gate = qg.get("gate") if isinstance(qg.get("gate"), Mapping) else qg
+        reason = str(gate.get("reason") or gate.get("code") or "").strip()
+        gate_detail = gate.get("detail") if isinstance(gate.get("detail"), Mapping) else (
+            gate.get("details") if isinstance(gate.get("details"), Mapping) else None
+        )
+        if reason == "web_covariate_operationalization_required" or (
+            isinstance(gate_detail, Mapping)
+            and gate_detail.get("decision_code") == COVARIATE_OPERATIONALIZATION_DECISION
+        ):
+            detail = gate_detail or {}
+
+    if detail is None:
+        manifest = payloads.get("source_run_manifest.json")
+        if isinstance(manifest, Mapping):
+            err = manifest.get("error") if isinstance(manifest.get("error"), Mapping) else manifest
+            if str(err.get("code") or "").strip() == "web_covariate_operationalization_required":
+                err_details = err.get("details")
+                detail = err_details if isinstance(err_details, Mapping) else {}
+
+    if detail is None:
+        sci_review = payloads.get("scientific_plan_review.json")
+        findings = (
+            sci_review.get("findings")
+            if isinstance(sci_review, Mapping)
+            else None
+        )
+        if isinstance(findings, Sequence) and not isinstance(findings, (str, bytes)):
+            for item in findings:
+                if (
+                    isinstance(item, Mapping)
+                    and str(item.get("code") or "").strip()
+                    == COVARIATE_OPERATIONALIZATION_DECISION
+                ):
+                    ctx = item.get("decision_context")
+                    detail = ctx if isinstance(ctx, Mapping) else item
+                    break
+
+    if detail is None:
+        return None
+
+    if isinstance(detail.get("decision_card"), Mapping):
+        card_raw = detail["decision_card"]
+    elif detail.get("decision_code") == COVARIATE_OPERATIONALIZATION_DECISION and isinstance(
+        detail.get("options"), Sequence
+    ):
+        card_raw = detail
+
+    missing_source = (
+        card_raw.get("missing_covariates")
+        if isinstance(card_raw, Mapping) and card_raw.get("missing_covariates")
+        else detail.get("missing_operationalizations")
+    )
+    missing = [
+        str(item or "").strip()
+        for item in (missing_source or ())
+        if str(item or "").strip()
+    ]
+    if not missing:
+        return None
+
+    study_covs = {
+        str(item or "").strip()
+        for item in (study.get("covariates") or ())
+        if str(item or "").strip()
+    }
+    study_ops = study.get("covariate_operationalizations")
+    study_ops = study_ops if isinstance(study_ops, Mapping) else {}
+
+    still_missing: list[str] = []
+    for cov in missing:
+        if study_covs and cov not in study_covs:
+            continue
+        bound = str(study_ops.get(cov) or "").strip()
+        if bound and bound != cov:
+            continue
+        still_missing.append(cov)
+
+    if not still_missing:
+        return None
+
+    candidate_columns = (
+        card_raw.get("candidate_columns")
+        if isinstance(card_raw, Mapping) and isinstance(card_raw.get("candidate_columns"), Mapping)
+        else (
+            detail.get("candidate_columns")
+            if isinstance(detail.get("candidate_columns"), Mapping)
+            else {}
+        )
+    )
+    resolution_status = (
+        card_raw.get("resolution_status")
+        if isinstance(card_raw, Mapping) and isinstance(card_raw.get("resolution_status"), Mapping)
+        else (
+            detail.get("resolution_status")
+            if isinstance(detail.get("resolution_status"), Mapping)
+            else {}
+        )
+    )
+    if (
+        isinstance(card_raw, Mapping)
+        and list(card_raw.get("missing_covariates") or ()) == still_missing
+        and card_raw.get("card_sha256")
+    ):
+        card = dict(card_raw)
+    else:
+        card = build_covariate_operationalization_decision_card(
+            missing_covariates=still_missing,
+            candidate_columns=candidate_columns,
+            resolution_status=resolution_status,
+            declared_covariates=list(study.get("covariates") or ()),
+        )
+    return {
+        "code": COVARIATE_OPERATIONALIZATION_DECISION,
+        "question": str(card.get("question") or ""),
+        "evidence": f"Unresolved exact covariates: {', '.join(still_missing)}.",
+        "remediation": (
+            "Choose a verified materialized-column binding, drop the covariate with "
+            "a recorded limitation, or revise the adjustment roster."
+        ),
+        "decision_context": card,
+    }
+
+
+def build_roster_arrangement_options(
+    *,
+    primary_column: str,
+    additional_columns: Sequence[str],
+    role: str = "exposure",
+) -> list[Dict[str, Any]]:
+    """Build typed card options for arranging two or more related columns."""
+
+    first = str(primary_column or "").strip()
+    extras = [str(item or "").strip() for item in additional_columns if str(item or "").strip()]
+    second = extras[0] if extras else ""
+    others_en = ", ".join(extras)
+    others_zh = "、".join(extras)
+    subject_en = "covariates" if role == "covariate" else "exposures"
+    subject_zh = "协变量" if role == "covariate" else "暴露变量"
+    return [
+        {
+            "option_id": "analyse_both",
+            "kind": "decision",
+            "label_en": f"Analyse both ({first} and {others_en})",
+            "label_zh": f"两者都分别分析（{first} 与 {others_zh}）",
+            "effect_en": (
+                f"Keep both related {subject_en} ({first} and {others_en}) and "
+                "analyse them in parallel."
+            ),
+            "effect_zh": f"保留两个相关{subject_zh}（{first} 与 {others_zh}）并分别进行平行分析。",
+        },
+        {
+            "option_id": "primary_and_secondary",
+            "kind": "decision",
+            "label_en": f"Keep {first} primary and {others_en} secondary",
+            "label_zh": f"保留 {first} 为主要、{others_zh} 为次要",
+            "effect_en": (
+                f"Keep {first} as primary and analyse {others_en} separately as secondary."
+            ),
+            "effect_zh": f"保留 {first} 为主分析，将 {others_zh} 作为独立的次要分析。",
+        },
+        {
+            "option_id": "use_first_only",
+            "kind": "decision",
+            "label_en": f"Use {first} only",
+            "label_zh": f"仅使用 {first}",
+            "effect_en": f"Analyse {first} only and omit {others_en}.",
+            "effect_zh": f"仅分析 {first}，不再纳入 {others_zh}。",
+        },
+        {
+            "option_id": "use_second_only",
+            "kind": "decision",
+            "label_en": f"Use {second} only" if second else "Use the second column only",
+            "label_zh": f"仅使用 {second}" if second else "仅使用第二列",
+            "effect_en": (
+                f"Switch to analysing {second} only and omit {first}."
+                if second
+                else "Switch to analysing the second column only."
+            ),
+            "effect_zh": (
+                f"改为仅分析 {second}，不再纳入 {first}。"
+                if second
+                else "改为仅分析第二列。"
+            ),
+        },
+    ]
+
+
+def _roster_arrangement_decision_is_resolved(study: Mapping[str, Any]) -> bool:
+    confirmations = study.get("confirmations")
+    if not isinstance(confirmations, Mapping):
+        return False
+    return any(
+        confirmations.get(key) is True
+        for key in _ROSTER_ARRANGEMENT_CONFIRMATION_KEYS.values()
+    )
+
+
+def pending_roster_arrangement_question(
+    study: Mapping[str, Any],
+    payloads: Mapping[str, Any] | None = None,
+    *,
+    review_summary: Mapping[str, Any] | None = None,
+) -> Dict[str, Any] | None:
+    """Return the unresolved typed roster/exposure arrangement question, or None."""
+
+    if _roster_arrangement_decision_is_resolved(study):
+        return None
+
+    primary = ""
+    additional: list[str] = []
+    question_text = ""
+    evidence_text = ""
+    role = "exposure"
+
+    def _extract_choice(choice: Mapping[str, Any], *, quote: str = "") -> None:
+        nonlocal primary, additional, question_text, evidence_text, role
+        p = str(choice.get("primary_exposure") or choice.get("primary") or choice.get("primary_column") or "").strip()
+        raw_add = (
+            choice.get("additional_exposures")
+            if choice.get("additional_exposures") is not None
+            else (
+                choice.get("additional")
+                if choice.get("additional") is not None
+                else choice.get("additional_columns")
+            )
+        )
+        add = [
+            str(item or "").strip()
+            for item in (raw_add or ())
+            if str(item or "").strip() and str(item or "").strip() != p
+        ]
+        if p and add:
+            primary = p
+            additional = add
+            question_text = str(choice.get("question") or "").strip()
+            evidence_text = str(quote or "").strip()
+            raw_role = str(choice.get("role") or "").strip()
+            if raw_role in {"exposure", "covariate"}:
+                role = raw_role
+
+    if isinstance(payloads, Mapping):
+        for key in ("question_requirements_review.json", "question_requirements.json"):
+            qr = payloads.get(key)
+            if not isinstance(qr, Mapping):
+                continue
+            judged = qr.get("judged")
+            if not isinstance(judged, Sequence) or isinstance(judged, (str, bytes)):
+                continue
+            for item in judged:
+                if not isinstance(item, Mapping):
+                    continue
+                if str(item.get("disposition") or "") != "not_covered":
+                    continue
+                choice = item.get("exposure_choice")
+                if isinstance(choice, Mapping):
+                    _extract_choice(choice, quote=str(item.get("quote") or ""))
+                    if primary and additional:
+                        break
+            if primary and additional:
+                break
+
+        if not (primary and additional):
+            sci = payloads.get("scientific_plan_review.json")
+            findings = sci.get("findings") if isinstance(sci, Mapping) else None
+            if isinstance(findings, Sequence) and not isinstance(findings, (str, bytes)):
+                for item in findings:
+                    if (
+                        isinstance(item, Mapping)
+                        and str(item.get("code") or "").strip() == ROSTER_ARRANGEMENT_DECISION
+                    ):
+                        ctx = item.get("decision_context")
+                        if isinstance(ctx, Mapping):
+                            _extract_choice(ctx, quote=str(item.get("evidence") or ""))
+                            if not question_text:
+                                question_text = str(item.get("question") or "").strip()
+                            break
+
+    if not (primary and additional) and isinstance(review_summary, Mapping):
+        arr = review_summary.get("exposure_arrangement")
+        if isinstance(arr, Mapping):
+            _extract_choice(arr)
+        if not (primary and additional):
+            qr_rows = review_summary.get("question_requirements")
+            if isinstance(qr_rows, Sequence) and not isinstance(qr_rows, (str, bytes)):
+                for row in qr_rows:
+                    if isinstance(row, Mapping) and isinstance(row.get("exposure_choice"), Mapping):
+                        _extract_choice(row["exposure_choice"], quote=str(row.get("quote") or ""))
+                        if primary and additional:
+                            break
+
+    if not primary or not additional:
+        return None
+
+    options = build_roster_arrangement_options(
+        primary_column=primary,
+        additional_columns=additional,
+        role=role,
+    )
+    decision_context: Dict[str, Any] = {
+        "decision_code": ROSTER_ARRANGEMENT_DECISION,
+        "role": role,
+        "primary_column": primary,
+        "additional_columns": additional,
+        "options": options,
+    }
+    decision_context["card_sha256"] = _canonical_card_sha256(decision_context)
+    others = ", ".join(additional)
+    return {
+        "code": ROSTER_ARRANGEMENT_DECISION,
+        "question": question_text
+        or f"How should {primary} and {others} be arranged in the analysis plan?",
+        "evidence": evidence_text
+        or f"The question names related columns {primary} and {others}.",
+        "remediation": (
+            "Choose whether to analyse both, keep the first primary and the second "
+            "secondary, or use one column only."
+        ),
+        "decision_context": decision_context,
+    }
+
+
+_ARRANGEMENT_AMBIGUOUS_PATTERNS = (
+    re.compile(r"\b(?:either|whatever|up\s+to\s+you|you\s+decide|whichever|not\s+sure|maybe)\b", re.IGNORECASE),
+    re.compile(r"\b(?:ok|okay|yes|yeah|yep|sure|fine|sounds\s+good|go\s+ahead)\s*[.!?]*$", re.IGNORECASE),
+    re.compile(r"(?:都可以|都行|随便|你决定|你来定|无所谓|看你|不确定)"),
+    re.compile(r"^(?:好|好的|行|可以|同意|确认|嗯)[。！!？?\s]*$"),
+)
+_EXCLUSIVE_EN = re.compile(r"\b(?:only|just|solely|exclusively)\b", re.IGNORECASE)
+_EXCLUSIVE_ZH = re.compile(r"(?:仅|只|只要|只需|单用|单独)")
+
+
+def match_roster_arrangement_chat_reply(
+    message: str,
+    *,
+    primary: str,
+    additional: Sequence[str] = (),
+) -> str | None:
+    """Strictly match an unambiguous EN/ZH chat reply to one arrangement option_id.
+
+    Returns ``None`` on generic assent, hedging, multi-option replies, or
+    unrecognized prose so an ambiguous answer records nothing.
+    """
+
+    text = re.sub(r"\s+", " ", str(message or "").strip())
+    if not text:
+        return None
+    if any(pattern.search(text) for pattern in _ARRANGEMENT_AMBIGUOUS_PATTERNS):
+        return None
+
+    lowered = text.lower()
+    first = str(primary or "").strip().lower()
+    extras = [str(item or "").strip().lower() for item in additional if str(item or "").strip()]
+    second = extras[0] if extras else ""
+
+    matched: set[str] = set()
+
+    # Option: primary_and_secondary
+    if (
+        re.search(
+            r"\b(?:primary\s+and\s+secondary|first\s+(?:as\s+)?primary\b.*\bsecond(?:ary)?)\b",
+            lowered,
+        )
+        or re.search(r"(?:一主一次|主要.{0,12}次要|前者为主|主分析.{0,12}次要)", text)
+    ):
+        matched.add("primary_and_secondary")
+
+    # Option: analyse_both
+    if (
+        re.search(
+            r"\b(?:analy[sz]e|run|include|keep|use|model|test)\s+both\b|\bboth\s+(?:together|separately|exposures|columns|variables|covariates)\b|^both$",
+            lowered,
+        )
+        or re.search(r"(?:两者都|两个都|两列都|都分析|同时分析|一起分析|分别分析)", text)
+    ):
+        matched.add("analyse_both")
+
+    # Option: use_first_only
+    mentions_first_name = bool(first and re.search(rf"(?<![a-z0-9_]){re.escape(first)}(?![a-z0-9_])", lowered))
+    mentions_second_name = bool(
+        second and re.search(rf"(?<![a-z0-9_]){re.escape(second)}(?![a-z0-9_])", lowered)
+    )
+    has_exclusive = bool(_EXCLUSIVE_EN.search(lowered) or _EXCLUSIVE_ZH.search(text))
+
+    if (
+        re.search(
+            r"\b(?:(?:use|analy[sz]e|keep|run)\s+)?(?:the\s+)?(?:first|primary)(?:\s+(?:one|column|exposure|covariate))?\s+only\b|\bonly\s+(?:use\s+|analy[sz]e\s+)?(?:the\s+)?(?:first|primary)\b",
+            lowered,
+        )
+        or re.search(r"(?:仅|只)(?:使用|分析|保留|用)?(?:第?一列?|前者|主暴露|主要暴露)", text)
+        or (has_exclusive and mentions_first_name and not mentions_second_name)
+    ):
+        matched.add("use_first_only")
+
+    # Option: use_second_only
+    if (
+        re.search(
+            r"\b(?:(?:use|analy[sz]e|keep|run)\s+)?(?:the\s+)?second(?:\s+(?:one|column|exposure|covariate))?\s+only\b|\bonly\s+(?:use\s+|analy[sz]e\s+)?(?:the\s+)?second\b",
+            lowered,
+        )
+        or re.search(r"(?:仅|只)(?:使用|分析|保留|用)?(?:第?二列?|后者)", text)
+        or (has_exclusive and mentions_second_name and not mentions_first_name)
+    ):
+        matched.add("use_second_only")
+
+    # Reject disjunctions like "X or Y" unless cleanly unambiguous (already excluded if >1 matched).
+    if len(matched) == 1 and (
+        re.search(r"\bor\b", lowered) or ("或者" in text) or ("还是" in text)
+    ):
+        return None
+    if len(matched) != 1:
+        return None
+    return next(iter(matched))
+
+
+def _compile_roster_arrangement_decision(
+    *,
+    option_id: str,
+    study: Mapping[str, Any],
+    agent_plan: Mapping[str, Any],
+    decision_card: Mapping[str, Any] | None,
+    card_sha256: str | None,
+) -> CompiledPlanDecision:
+    if isinstance(decision_card, Mapping) and decision_card:
+        expected_sha = str(decision_card.get("card_sha256") or "").strip()
+        if card_sha256 and expected_sha and card_sha256 != expected_sha:
+            raise PlanDecisionError(
+                "plan_decision_card_mismatch",
+                "The arrangement decision card is stale; refresh before applying.",
+                details={
+                    "decision_code": ROSTER_ARRANGEMENT_DECISION,
+                    "expected_card_sha256": expected_sha,
+                },
+            )
+    if option_id not in _ROSTER_ARRANGEMENT_CONFIRMATION_KEYS:
+        raise PlanDecisionError(
+            "plan_decision_option_unknown",
+            "The selected option is not available for this arrangement decision.",
+            details={
+                "decision_code": ROSTER_ARRANGEMENT_DECISION,
+                "option_id": option_id,
+            },
+        )
+
+    configuration = ScientificConfiguration.inspect(study)
+    confirmations_update = {
+        key: (opt == option_id)
+        for opt, key in _ROSTER_ARRANGEMENT_CONFIRMATION_KEYS.items()
+    }
+    patch: Dict[str, Any] = {
+        "confirmations": configuration.merge_confirmations(**confirmations_update),
+    }
+
+    role = str(
+        (decision_card.get("role") if isinstance(decision_card, Mapping) else None)
+        or "exposure"
+    ).strip()
+    primary_col = str(
+        (decision_card.get("primary_column") if isinstance(decision_card, Mapping) else None)
+        or ""
+    ).strip()
+    raw_add = (
+        decision_card.get("additional_columns")
+        if isinstance(decision_card, Mapping)
+        else ()
+    )
+    additional_cols = [
+        str(item or "").strip() for item in (raw_add or ()) if str(item or "").strip()
+    ]
+    second_col = additional_cols[0] if additional_cols else ""
+
+    if option_id == "use_second_only" and second_col:
+        if role == "covariate":
+            existing_covs = [
+                str(item or "").strip()
+                for item in (study.get("covariates") or ())
+                if str(item or "").strip() and str(item or "").strip() != primary_col
+            ]
+            if second_col not in existing_covs:
+                existing_covs.append(second_col)
+            execution = (
+                dict(study.get("execution_concepts") or {})
+                if isinstance(study.get("execution_concepts"), Mapping)
+                else {}
+            )
+            execution["covariates"] = existing_covs
+            patch["covariates"] = existing_covs
+            patch["execution_concepts"] = execution
+        else:
+            execution = (
+                dict(study.get("execution_concepts") or {})
+                if isinstance(study.get("execution_concepts"), Mapping)
+                else {}
+            )
+            execution["primary_exposure"] = second_col
+            execution.pop("primary_exposure_aggregation", None)
+            patch["primary_exposure"] = second_col
+            patch["execution_concepts"] = execution
+    elif option_id == "use_first_only" and role == "covariate" and additional_cols:
+        drop_set = set(additional_cols)
+        existing_covs = [
+            str(item or "").strip()
+            for item in (study.get("covariates") or ())
+            if str(item or "").strip() and str(item or "").strip() not in drop_set
+        ]
+        execution = (
+            dict(study.get("execution_concepts") or {})
+            if isinstance(study.get("execution_concepts"), Mapping)
+            else {}
+        )
+        execution["covariates"] = existing_covs
+        patch["covariates"] = existing_covs
+        patch["execution_concepts"] = execution
+
+    labels = {
+        "analyse_both": (
+            f"Analyse both ({primary_col} and {', '.join(additional_cols)})"
+            if primary_col and additional_cols
+            else "Analyse both columns separately",
+            f"已选择两者都分别分析（{primary_col} 与 {'、'.join(additional_cols)}）"
+            if primary_col and additional_cols
+            else "已选择两列分别分析",
+        ),
+        "primary_and_secondary": (
+            f"Keep {primary_col} primary and {', '.join(additional_cols)} secondary"
+            if primary_col and additional_cols
+            else "Keep first primary and second secondary",
+            f"已选择保留 {primary_col} 为主要、{'、'.join(additional_cols)} 为次要"
+            if primary_col and additional_cols
+            else "已选择一主一次安排",
+        ),
+        "use_first_only": (
+            f"Use {primary_col} only" if primary_col else "Use the first column only",
+            f"已选择仅使用 {primary_col}" if primary_col else "已选择仅使用第一列",
+        ),
+        "use_second_only": (
+            f"Use {second_col} only" if second_col else "Use the second column only",
+            f"已选择仅使用 {second_col}" if second_col else "已选择仅使用第二列",
+        ),
+    }
+    label_en, label_zh = labels[option_id]
+    return CompiledPlanDecision(
+        patch=patch,
+        display_label_en=label_en,
+        display_label_zh=label_zh,
+        next_action="replan",
+    )
+
+
+def recorded_roster_arrangement_decision(
+    study: Mapping[str, Any],
+    *,
+    primary: str,
+    additional: Sequence[str],
+    source_run_id: str,
+) -> Dict[str, Any] | None:
+    """Project a recorded typed roster-arrangement confirmation for plan judgement."""
+
+    confirmations = study.get("confirmations")
+    if not isinstance(confirmations, Mapping):
+        return None
+    active = [
+        opt
+        for opt, key in _ROSTER_ARRANGEMENT_CONFIRMATION_KEYS.items()
+        if confirmations.get(key) is True
+    ]
+    if len(active) != 1:
+        return None
+    chosen = active[0]
+    first = str(primary or "").strip()
+    extras = [str(item or "").strip() for item in additional if str(item or "").strip()]
+    run_id = str(source_run_id or "").strip()
+    if not first or not extras or not run_id:
+        return None
+    if chosen == "analyse_both":
+        return {
+            "schema_version": "easyicu.exposure-arrangement-decision/1",
+            "source": "researcher_choice",
+            "option": "analyse_both",
+            "primary": first,
+            "additional": extras,
+            "source_run_id": run_id,
+        }
+    if chosen == "primary_and_secondary":
+        return {
+            "schema_version": "easyicu.exposure-arrangement-decision/1",
+            "source": "researcher_choice",
+            "option": "primary_and_secondary",
+            "primary": first,
+            "additional": extras,
+            "source_run_id": run_id,
+        }
+    if chosen == "use_first_only":
+        return {
+            "schema_version": "easyicu.exposure-arrangement-decision/1",
+            "source": "researcher_choice",
+            "option": "only_primary",
+            "primary": first,
+            "additional": extras,
+            "source_run_id": run_id,
+        }
+    if chosen == "use_second_only":
+        second = extras[0]
+        return {
+            "schema_version": "easyicu.exposure-arrangement-decision/1",
+            "source": "researcher_choice",
+            "option": "only_primary",
+            "primary": second,
+            "additional": [first, *extras[1:]],
+            "source_run_id": run_id,
+        }
+    return None
+
+
 __all__ = [
     "AGENT_POST_BASELINE_LANDMARK_SPEC_ID",
+    "COVARIATE_DROPPED_LIMITATION_KEY",
+    "COVARIATE_OPERATIONALIZATION_CONFIRMED_KEY",
+    "COVARIATE_OPERATIONALIZATION_DECISION",
     "CompiledAgentPlanConfiguration",
     "CompiledPlanDecision",
     "PlanDecisionError",
     "REPEATED_STAYS_SYSTEM_DEFAULT",
+    "ROSTER_ARRANGEMENT_DECISION",
     "repeated_stays_planning_default",
     "agent_plan_configuration_available",
+    "build_covariate_operationalization_decision_card",
+    "build_roster_arrangement_options",
     "compile_agent_plan_configuration",
     "compile_plan_decision",
     "decision_is_resolved",
     "endpoint_decision_options",
+    "host_derived_covariate_bindings_for_card",
+    "match_roster_arrangement_chat_reply",
     "pending_authorization_questions",
+    "pending_covariate_operationalization_question",
+    "pending_roster_arrangement_question",
     "landmark_unavailable_timing_question",
     "plan_decision_context",
     "proposed_adjustment_set",
+    "recorded_roster_arrangement_decision",
     "landmark_timing_specification",
     "post_baseline_landmark_configuration",
     "question_landmark_configuration",

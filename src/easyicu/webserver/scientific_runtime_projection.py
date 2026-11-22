@@ -67,12 +67,43 @@ class WebScientificRuntimeProjectionError(ValueError):
 
 
 @dataclass(frozen=True)
+class CovariateOperationalizationBinding:
+    """One resolved declared-covariate -> materialized-column binding."""
+
+    declared: str
+    materialized: str
+    source: str
+    resolution_basis: str
+    user_reviewed: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "declared": self.declared,
+            "materialized": self.materialized,
+            "source": self.source,
+            "resolution_basis": self.resolution_basis,
+            "user_reviewed": self.user_reviewed,
+        }
+
+
+@dataclass(frozen=True)
+class CovariateOperationalizationResolution:
+    """Complete covariate operationalization resolution against one universe schema."""
+
+    resolved_columns: tuple[str, ...]
+    bindings: tuple[CovariateOperationalizationBinding, ...]
+    host_derived_bindings: tuple[CovariateOperationalizationBinding, ...]
+
+
+@dataclass(frozen=True)
 class WebScientificRuntimeProjection:
     authority: dict[str, Any]
     projection_sha256: str
     analysis_only_execution: bool = False
     #: The approved target trial the run binds onto its research context.
     bound_target_trial: dict[str, Any] | None = None
+    #: Unambiguous host-derived covariate bindings that must remain visible for review.
+    host_derived_covariate_bindings: tuple[dict[str, Any], ...] = ()
 
 
 #: The concept owner declares which KDIGO stage bindings coalesce an
@@ -335,7 +366,10 @@ def compile_web_scientific_runtime_projection(
 
 
 def signed_projection(
-    authority: Mapping[str, Any], *, scientific_configuration_sha256: str
+    authority: Mapping[str, Any],
+    *,
+    scientific_configuration_sha256: str,
+    host_derived_covariate_bindings: Sequence[Mapping[str, Any]] = (),
 ) -> WebScientificRuntimeProjection:
     """Join one compiled authority to the study configuration it came from."""
 
@@ -347,6 +381,9 @@ def signed_projection(
     return WebScientificRuntimeProjection(
         authority=dict(authority),
         projection_sha256=hashlib.sha256(_canonical_bytes(projection_body)).hexdigest(),
+        host_derived_covariate_bindings=tuple(
+            dict(item) for item in host_derived_covariate_bindings
+        ),
     )
 
 
@@ -715,46 +752,501 @@ def _plan_bound_adjustment_domain(
     return tuple(admissible), tuple(categorical)
 
 
-def operational_covariates(
+_COVARIATE_METADATA_EXCLUDED_SUFFIXES = (
+    "_n",
+    "_measured",
+    "_first_time",
+    "_last_time",
+    "_onset_time",
+    "_available_at",
+    "_time",
+)
+_COVARIATE_WINDOW_SUMMARY_SUFFIXES = (
+    "_first",
+    "_last",
+    "_min",
+    "_max",
+    "_mean",
+    "_median",
+    "_sum",
+    "_any",
+    "_all",
+)
+
+
+def _normalize_covariate_token(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower()).strip("_")
+
+
+def _normalize_dictionary_label(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def _is_admissible_covariate_field(field: Any) -> bool:
+    import pyarrow as pa
+
+    name = str(getattr(field, "name", "") or "")
+    if not name:
+        return False
+    lowered = name.lower()
+    if any(lowered.endswith(suffix) for suffix in _COVARIATE_METADATA_EXCLUDED_SUFFIXES):
+        return False
+    column_type = field.type
+    return bool(
+        pa.types.is_string(column_type)
+        or pa.types.is_large_string(column_type)
+        or pa.types.is_dictionary(column_type)
+        or pa.types.is_boolean(column_type)
+        or pa.types.is_integer(column_type)
+        or pa.types.is_floating(column_type)
+        or pa.types.is_decimal(column_type)
+    )
+
+
+def _has_window_summary_suffix(column: str) -> bool:
+    lowered = str(column or "").strip().lower()
+    return any(
+        lowered.endswith(suffix) and len(lowered) > len(suffix)
+        for suffix in _COVARIATE_WINDOW_SUMMARY_SUFFIXES
+    )
+
+
+def _build_dictionary_label_index(
+    concept_dictionary: Mapping[str, Sequence[Any]],
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    by_label: dict[str, set[str]] = {}
+    by_token: dict[str, set[str]] = {}
+    for concept_id, entry in concept_dictionary.items():
+        cid = str(concept_id or "").strip()
+        if not cid or not isinstance(entry, Sequence) or isinstance(entry, (str, bytes)):
+            continue
+        for idx in (0, 1):
+            if idx >= len(entry):
+                continue
+            raw_label = str(entry[idx] or "").strip()
+            if not raw_label:
+                continue
+            label_key = _normalize_dictionary_label(raw_label)
+            if label_key:
+                by_label.setdefault(label_key, set()).add(cid)
+            token_key = _normalize_covariate_token(raw_label)
+            if token_key:
+                by_token.setdefault(token_key, set()).add(cid)
+    return by_label, by_token
+
+
+def _verified_sidecar_bindings_by_column(universe_path: Path) -> dict[str, Any]:
+    try:
+        verified = load_verified_materialized_cohort_authority(Path(universe_path))
+    except MaterializedMetadataError:
+        return {}
+    if verified is None:
+        return {}
+    bindings: dict[str, Any] = {}
+    for file_binding in verified.sidecar.files:
+        for col_name, binding in file_binding.columns.items():
+            bindings[str(col_name)] = binding
+    return bindings
+
+
+def _resolve_via_verified_sidecar(
+    *,
+    stems: set[str],
+    admissible_columns: Sequence[str],
+    sidecar_by_col: Mapping[str, Any],
+) -> tuple[str, str] | None:
+    if not sidecar_by_col or not stems:
+        return None
+    from easyicu.concept.metadata_projection import ConceptColumnRole
+    from easyicu.research_agent.concept_availability import (
+        concept_records_one_value_per_stay,
+    )
+
+    matching_direct: list[str] = []
+    matching_all: list[tuple[str, Any]] = []
+    for col in admissible_columns:
+        binding = sidecar_by_col.get(col)
+        if binding is None:
+            continue
+        source_concept = str(getattr(binding.metadata, "source_concept", "") or "").strip()
+        if not source_concept:
+            continue
+        source_norm = _normalize_covariate_token(source_concept)
+        if source_concept not in stems and source_norm not in stems:
+            continue
+        role = getattr(binding.metadata, "role", None)
+        if role not in {
+            ConceptColumnRole.VALUE,
+            ConceptColumnRole.NUMERIC_AGGREGATE,
+            ConceptColumnRole.EVENT_STATUS,
+        }:
+            continue
+        matching_all.append((col, binding))
+        if (
+            role in {ConceptColumnRole.VALUE, ConceptColumnRole.EVENT_STATUS}
+            and getattr(binding.metadata, "aggregation", None) is None
+        ):
+            matching_direct.append(col)
+
+    if len(matching_direct) == 1:
+        return matching_direct[0], "verified_sidecar_source_concept"
+
+    if matching_all:
+        first_candidates: list[str] = []
+        for col, binding in matching_all:
+            source_concept = str(binding.metadata.source_concept or "").strip()
+            if not concept_records_one_value_per_stay(source_concept):
+                continue
+            if (
+                binding.representation_transform == "window_numeric_first"
+                and binding.derivation_window is not None
+                and all(
+                    other.metadata.source_concept == source_concept
+                    and other.derivation_window == binding.derivation_window
+                    for _other_col, other in matching_all
+                )
+            ):
+                first_candidates.append(col)
+        if len(first_candidates) == 1:
+            return first_candidates[0], "verified_single_stay_sidecar"
+    return None
+
+
+def resolve_operational_covariates(
     universe_path: Path,
     *,
     declared_covariates: Sequence[str],
     operationalizations: Mapping[str, str],
-) -> tuple[str, ...]:
+    concept_dictionary: Mapping[str, Sequence[Any]] | None = None,
+    concept_aliases: Mapping[str, str] | None = None,
+) -> CovariateOperationalizationResolution:
+    """Resolve declared exact covariates against one materialized universe schema.
+
+    Unambiguous 1-to-1 bindings (case/separator normalized concept id, concept
+    alias, dictionary label alias, or verified single-stay sidecar provenance)
+    are resolved host-side and recorded as ``host_derived`` with
+    ``user_reviewed=False`` so the plan card keeps them visible for review.
+    Unreviewed repeated-measurement summaries, genuinely ambiguous matches, and
+    absent covariates never invent a column; they fail closed with a typed
+    decision card carrying executable forward options.
+    """
+
     try:
         import pyarrow.parquet as pq
 
-        schema_names = set(pq.read_schema(universe_path).names)
+        schema = pq.read_schema(universe_path)
     except Exception as exc:  # noqa: BLE001 - retyped at this owner boundary
         raise WebScientificRuntimeProjectionError(
             "web_scientific_runtime_schema_unavailable",
             "The materialized universe schema could not be read for runtime binding.",
             details={"artifact": universe_path.name, "reason": str(exc)[:500]},
         ) from exc
-    resolved = tuple(
-        str(operationalizations.get(name) or name) for name in declared_covariates
+
+    schema_names = set(schema.names)
+    admissible_columns = tuple(
+        field.name for field in schema if _is_admissible_covariate_field(field)
     )
-    missing = [
-        declared
-        for declared, operational in zip(declared_covariates, resolved)
-        if operational not in schema_names
-    ]
+    admissible_set = set(admissible_columns)
+    normalized_to_columns: dict[str, list[str]] = {}
+    for col in admissible_columns:
+        token = _normalize_covariate_token(col)
+        if token:
+            normalized_to_columns.setdefault(token, []).append(col)
+
+    if concept_dictionary is None:
+        from easyicu.concept.catalog import CONCEPT_DICTIONARY
+
+        active_dictionary: Mapping[str, Sequence[Any]] = CONCEPT_DICTIONARY
+    else:
+        active_dictionary = concept_dictionary
+
+    if concept_aliases is None:
+        from easyicu.research_agent.concept_availability import _CONCEPT_ALIASES
+
+        active_aliases: Mapping[str, str] = _CONCEPT_ALIASES
+    else:
+        active_aliases = concept_aliases
+
+    alias_lookup: dict[str, str] = {}
+    for raw_alias, raw_target in active_aliases.items():
+        target = str(raw_target or "").strip()
+        if not target:
+            continue
+        key_lower = str(raw_alias or "").strip().lower()
+        key_norm = _normalize_covariate_token(str(raw_alias or ""))
+        if key_lower:
+            alias_lookup[key_lower] = target
+        if key_norm:
+            alias_lookup[key_norm] = target
+
+    dict_by_label, dict_by_token = _build_dictionary_label_index(active_dictionary)
+    sidecar_by_col: dict[str, Any] | None = None
+
+    bindings: list[CovariateOperationalizationBinding] = []
+    missing: list[str] = []
+    candidate_columns: dict[str, list[str]] = {}
+    resolution_status: dict[str, str] = {}
+
+    for raw_declared in declared_covariates:
+        declared = str(raw_declared or "").strip()
+        raw_op = str(operationalizations.get(declared) or "").strip()
+
+        # 1. Explicit user-supplied operationalization hitting a real column.
+        if raw_op and raw_op != declared and raw_op in schema_names:
+            bindings.append(
+                CovariateOperationalizationBinding(
+                    declared=declared,
+                    materialized=raw_op,
+                    source="explicit",
+                    resolution_basis="user_operationalization",
+                    user_reviewed=True,
+                )
+            )
+            continue
+
+        # 2. Exact column match (including identity placeholder {declared: declared}).
+        if (not raw_op or raw_op == declared) and declared in schema_names:
+            bindings.append(
+                CovariateOperationalizationBinding(
+                    declared=declared,
+                    materialized=declared,
+                    source="exact_column",
+                    resolution_basis="exact_column",
+                    user_reviewed=True,
+                )
+            )
+            continue
+
+        # 3. Host-side unambiguous 1-to-1 resolution (only when no conflicting explicit binding was supplied).
+        explicit_conflict = bool(raw_op and raw_op != declared)
+        norm = _normalize_covariate_token(declared)
+        label_norm = _normalize_dictionary_label(declared)
+
+        alias_target = alias_lookup.get(declared.lower()) or (
+            alias_lookup.get(norm) if norm else None
+        )
+        dict_concepts: set[str] = set()
+        if label_norm in dict_by_label:
+            dict_concepts.update(dict_by_label[label_norm])
+        if norm and norm in dict_by_token:
+            dict_concepts.update(dict_by_token[norm])
+
+        resolved_host: tuple[str, str] | None = None
+        ambiguous_hits: list[str] = []
+
+        if not explicit_conflict:
+            # 3a. Case / separator normalized concept id.
+            norm_hits = normalized_to_columns.get(norm, []) if norm else []
+            if len(norm_hits) == 1:
+                resolved_host = (norm_hits[0], "normalized_concept_id")
+            elif len(norm_hits) > 1:
+                ambiguous_hits.extend(norm_hits)
+
+            # 3b. Concept alias -> single admissible column.
+            if resolved_host is None and alias_target:
+                alias_hits: list[str] = []
+                if alias_target in admissible_set:
+                    alias_hits.append(alias_target)
+                else:
+                    alias_norm = _normalize_covariate_token(alias_target)
+                    alias_hits.extend(normalized_to_columns.get(alias_norm, []))
+                unique_alias_hits = list(dict.fromkeys(alias_hits))
+                if len(unique_alias_hits) == 1:
+                    resolved_host = (unique_alias_hits[0], "concept_alias")
+                elif len(unique_alias_hits) > 1:
+                    ambiguous_hits.extend(unique_alias_hits)
+
+            # 3c. Dictionary label / alias -> single admissible column.
+            if resolved_host is None and dict_concepts:
+                dict_hits: list[str] = []
+                for cid in sorted(dict_concepts):
+                    if cid in admissible_set:
+                        dict_hits.append(cid)
+                    else:
+                        cid_norm = _normalize_covariate_token(cid)
+                        dict_hits.extend(normalized_to_columns.get(cid_norm, []))
+                unique_dict_hits = list(dict.fromkeys(dict_hits))
+                if len(unique_dict_hits) == 1:
+                    resolved_host = (unique_dict_hits[0], "dictionary_alias")
+                elif len(unique_dict_hits) > 1:
+                    ambiguous_hits.extend(unique_dict_hits)
+
+            # 3d. Verified materialized cohort sidecar 1-to-1 provenance.
+            if resolved_host is None:
+                if sidecar_by_col is None:
+                    sidecar_by_col = _verified_sidecar_bindings_by_column(universe_path)
+                stems = {
+                    token
+                    for token in (
+                        declared,
+                        norm,
+                        alias_target,
+                        _normalize_covariate_token(alias_target or ""),
+                        *dict_concepts,
+                        *(_normalize_covariate_token(cid) for cid in dict_concepts),
+                    )
+                    if token
+                }
+                resolved_host = _resolve_via_verified_sidecar(
+                    stems=stems,
+                    admissible_columns=admissible_columns,
+                    sidecar_by_col=sidecar_by_col,
+                )
+
+        if resolved_host is not None:
+            col_name, basis = resolved_host
+            bindings.append(
+                CovariateOperationalizationBinding(
+                    declared=declared,
+                    materialized=col_name,
+                    source="host_derived",
+                    resolution_basis=basis,
+                    user_reviewed=False,
+                )
+            )
+            continue
+
+        # 4. Unresolved: collect only real admissible candidate columns (never invent).
+        if sidecar_by_col is None:
+            sidecar_by_col = _verified_sidecar_bindings_by_column(universe_path)
+        stems = {
+            token
+            for token in (
+                declared,
+                norm,
+                raw_op if explicit_conflict else "",
+                _normalize_covariate_token(raw_op) if explicit_conflict else "",
+                alias_target,
+                _normalize_covariate_token(alias_target or ""),
+                *dict_concepts,
+                *(_normalize_covariate_token(cid) for cid in dict_concepts),
+            )
+            if token
+        }
+        candidates_set: set[str] = set(col for col in ambiguous_hits if col in admissible_set)
+        for col in admissible_columns:
+            col_lower = col.lower()
+            col_norm = _normalize_covariate_token(col)
+            binding = sidecar_by_col.get(col)
+            if binding is not None:
+                src = str(getattr(binding.metadata, "source_concept", "") or "").strip()
+                if src and (src in stems or _normalize_covariate_token(src) in stems):
+                    candidates_set.add(col)
+                    continue
+            for stem in stems:
+                stem_norm = _normalize_covariate_token(stem)
+                if not stem_norm:
+                    continue
+                if col_norm == stem_norm:
+                    candidates_set.add(col)
+                    break
+                if any(
+                    col_lower == f"{stem_norm}{suffix}" or col_norm == f"{stem_norm}{suffix}"
+                    for suffix in _COVARIATE_WINDOW_SUMMARY_SUFFIXES
+                ):
+                    candidates_set.add(col)
+                    break
+
+        ordered_candidates = [col for col in admissible_columns if col in candidates_set]
+        if not ordered_candidates:
+            status = "absent"
+        elif len(ordered_candidates) == 1 and _has_window_summary_suffix(ordered_candidates[0]):
+            status = "repeated_summary_unreviewed"
+        else:
+            status = "ambiguous"
+        missing.append(declared)
+        candidate_columns[declared] = ordered_candidates
+        resolution_status[declared] = status
+
     if missing:
+        from easyicu.webserver.pi_copilot.plan_decisions import (
+            build_covariate_operationalization_decision_card,
+        )
+
+        card = build_covariate_operationalization_decision_card(
+            missing_covariates=missing,
+            candidate_columns=candidate_columns,
+            resolution_status=resolution_status,
+            declared_covariates=declared_covariates,
+        )
         raise WebScientificRuntimeProjectionError(
             "web_covariate_operationalization_required",
             "An exact covariate requires a user-reviewed materialized-column binding.",
             details={
                 "missing_operationalizations": missing,
                 "field": "covariate_operationalizations",
+                "candidate_columns": candidate_columns,
+                "resolution_status": resolution_status,
+                "decision_code": card["decision_code"],
+                "decision_card": card,
             },
         )
+
+    resolved = tuple(binding.materialized for binding in bindings)
     if len(resolved) != len(set(resolved)):
+        seen: dict[str, list[str]] = {}
+        for binding in bindings:
+            seen.setdefault(binding.materialized, []).append(binding.declared)
+        colliding = [
+            declared
+            for group in seen.values()
+            if len(group) > 1
+            for declared in group
+        ]
+        from easyicu.webserver.pi_copilot.plan_decisions import (
+            build_covariate_operationalization_decision_card,
+        )
+
+        card = build_covariate_operationalization_decision_card(
+            missing_covariates=colliding or list(declared_covariates),
+            candidate_columns={
+                declared: [
+                    col
+                    for col in admissible_columns
+                    if _normalize_covariate_token(col).startswith(
+                        _normalize_covariate_token(declared) or declared.lower()
+                    )
+                ]
+                for declared in (colliding or list(declared_covariates))
+            },
+            resolution_status={
+                declared: "ambiguous"
+                for declared in (colliding or list(declared_covariates))
+            },
+            declared_covariates=declared_covariates,
+        )
         raise WebScientificRuntimeProjectionError(
             "web_covariate_operationalization_ambiguous",
             "Two exact covariates resolve to the same materialized column.",
-            details={"resolved_covariates": list(resolved)},
+            details={
+                "resolved_covariates": list(resolved),
+                "colliding_covariates": colliding,
+                "decision_code": card["decision_code"],
+                "decision_card": card,
+            },
         )
-    return resolved
+
+    host_derived = tuple(
+        binding for binding in bindings if binding.source == "host_derived"
+    )
+    return CovariateOperationalizationResolution(
+        resolved_columns=resolved,
+        bindings=tuple(bindings),
+        host_derived_bindings=host_derived,
+    )
+
+
+def operational_covariates(
+    universe_path: Path,
+    *,
+    declared_covariates: Sequence[str],
+    operationalizations: Mapping[str, str],
+) -> tuple[str, ...]:
+    return resolve_operational_covariates(
+        universe_path,
+        declared_covariates=declared_covariates,
+        operationalizations=operationalizations,
+    ).resolved_columns
 
 
 def _categorical_model_grid(
@@ -1026,11 +1518,16 @@ def compile_landmark_categorical_runtime_projection(
     if plan_bound_roster:
         covariates: tuple[str, ...] = ()
         categorical: tuple[str, ...] = ()
+        host_derived_bindings: tuple[dict[str, Any], ...] = ()
     else:
-        covariates = operational_covariates(
+        cov_resolution = resolve_operational_covariates(
             universe_path,
             declared_covariates=tuple(declared_covariates),
             operationalizations=covariate_operationalizations,
+        )
+        covariates = cov_resolution.resolved_columns
+        host_derived_bindings = tuple(
+            binding.to_dict() for binding in cov_resolution.host_derived_bindings
         )
         categorical = categorical_adjustments(universe_path, covariates=covariates)
     grid = _categorical_model_grid(
@@ -1151,7 +1648,9 @@ def compile_landmark_categorical_runtime_projection(
         authority_body
     ).model_dump(mode="json")
     return signed_projection(
-        authority, scientific_configuration_sha256=scientific_configuration_sha256
+        authority,
+        scientific_configuration_sha256=scientific_configuration_sha256,
+        host_derived_covariate_bindings=host_derived_bindings,
     )
 
 
@@ -1239,11 +1738,16 @@ def compile_landmark_spline_runtime_projection(
     if plan_bound_roster:
         covariates: tuple[str, ...] = ()
         categorical: tuple[str, ...] = ()
+        host_derived_bindings: tuple[dict[str, Any], ...] = ()
     else:
-        covariates = operational_covariates(
+        cov_resolution = resolve_operational_covariates(
             universe_path,
             declared_covariates=tuple(declared_covariates),
             operationalizations=covariate_operationalizations,
+        )
+        covariates = cov_resolution.resolved_columns
+        host_derived_bindings = tuple(
+            binding.to_dict() for binding in cov_resolution.host_derived_bindings
         )
         categorical = categorical_adjustments(
             universe_path, covariates=covariates
@@ -1348,11 +1852,15 @@ def compile_landmark_spline_runtime_projection(
         }
     ).model_dump(mode="json")
     return signed_projection(
-        authority, scientific_configuration_sha256=scientific_configuration_sha256
+        authority,
+        scientific_configuration_sha256=scientific_configuration_sha256,
+        host_derived_covariate_bindings=host_derived_bindings,
     )
 
 
 __all__ = [
+    "CovariateOperationalizationBinding",
+    "CovariateOperationalizationResolution",
     "WebScientificRuntimeProjection",
     "WebScientificRuntimeProjectionError",
     "categorical_adjustments",
@@ -1367,5 +1875,6 @@ __all__ = [
     "one_sensitivity_spec",
     "operational_covariates",
     "primary_exposure_kind",
+    "resolve_operational_covariates",
     "signed_projection",
 ]

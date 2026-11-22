@@ -29,7 +29,8 @@
       );
       const body = `<strong>${esc(label)}</strong>${effect ? `<span>${esc(effect)}</span>` : ''}${requirement ? `<small>${esc(requirement)}</small>` : ''}`;
       if (kind === 'decision') {
-        return `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${disabledAttr}>${body}</button>`;
+        const action = String(option.action || '').trim();
+        return `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${action ? ` data-gpi-plan-decision-action="${esc(action)}"` : ''}${disabledAttr}>${body}</button>`;
       }
       const draft = tr(String(option.draft_en || ''), String(option.draft_zh || option.draft_en || ''));
       if (!draft) return '';
@@ -37,5 +38,145 @@
     }).filter(Boolean).join('');
   }
 
-  window.EasyICU.guidedPi.declare('planDecisions', { optionsHtml });
+  function hostDerivedBindingsHtml(summary, { tr, esc }) {
+    const raw = Array.isArray(summary)
+      ? summary
+      : (summary && Array.isArray(summary.host_derived_covariate_bindings)
+          ? summary.host_derived_covariate_bindings
+          : []);
+    const rows = raw.filter(item => item && typeof item === 'object' && item.declared && item.materialized);
+    if (!rows.length) return '';
+    const heading = tr(
+      'Host-derived covariate bindings (review before approval)',
+      '主机自动解析的协变量列绑定（批准前请核对）',
+    );
+    const items = rows.map(item => {
+      const declared = String(item.declared || '').trim();
+      const materialized = String(item.materialized || '').trim();
+      const basis = String(item.resolution_basis || 'host_derived').trim();
+      const reviewed = item.user_reviewed === true;
+      const badge = reviewed
+        ? tr('Reviewed', '已确认')
+        : tr('Unreviewed — not yet reviewed by user', '尚未确认 — 待研究者核对');
+      return `<li class="gpi-host-derived-binding-row" data-gpi-binding-reviewed="${reviewed ? 'true' : 'false'}"><code>${esc(declared)}</code> → <code>${esc(materialized)}</code> <span class="gpi-binding-basis">(${esc(basis)})</span> <em class="gpi-binding-status">${esc(badge)}</em></li>`;
+    }).join('');
+    return `<section class="gpi-host-derived-bindings" data-gpi-host-derived-bindings="true"><strong>${esc(heading)}</strong><ul>${items}</ul></section>`;
+  }
+
+  function covariateOperationalizationStopHtml(stopDetails, { tr, esc, disabled = false }) {
+    const card = stopDetails && stopDetails.decision_card && typeof stopDetails.decision_card === 'object'
+      ? stopDetails.decision_card
+      : (stopDetails && typeof stopDetails === 'object' ? stopDetails : null);
+    if (!card) return '';
+    const code = String(card.decision_code || 'COVARIATE_OPERATIONALIZATION_REQUIRED').trim();
+    const options = Array.isArray(card.options) ? card.options : [];
+    if (!code || !options.length) return '';
+    const target = String(card.target_covariate || '').trim();
+    const heading = tr(
+      target ? `Covariate binding needed: ${target}` : 'Covariate binding needed',
+      target ? `需要确认协变量列绑定：${target}` : '需要确认协变量列绑定',
+    );
+    const prompt = String(card.question || '').trim();
+    const buttons = optionsHtml(
+      { code, decision_context: card },
+      { tr, esc, disabled },
+    );
+    if (!buttons) return '';
+    return `<section class="gpi-covariate-operationalization-card" data-gpi-covariate-operationalization-card="true" data-gpi-target-covariate="${esc(target)}"><strong>${esc(heading)}</strong>${prompt ? `<p>${esc(prompt)}</p>` : ''}<div class="gpi-decision-options">${buttons}</div></section>`;
+  }
+
+  function arrangementQuestionFromSummary(summary, tr) {
+    if (!summary || typeof summary !== 'object') return null;
+    const translate = typeof tr === 'function' ? tr : (en => en);
+    const existing = Array.isArray(summary.authorization_questions)
+      ? summary.authorization_questions.find(
+          item => item && typeof item === 'object' && item.code === 'ROSTER_ARRANGEMENT_CHOICE',
+        )
+      : null;
+    if (existing) return existing;
+
+    let primary = '';
+    let additional = [];
+    let cardSha = '';
+    let questionText = '';
+    const arrangement = summary.exposure_arrangement;
+    if (arrangement && typeof arrangement === 'object') {
+      primary = String(arrangement.primary || arrangement.primary_exposure || '').trim();
+      additional = (Array.isArray(arrangement.additional) ? arrangement.additional : (Array.isArray(arrangement.additional_exposures) ? arrangement.additional_exposures : []))
+        .map(v => String(v || '').trim())
+        .filter(Boolean);
+      cardSha = String(arrangement.card_sha256 || '').trim();
+      questionText = String(arrangement.question || '').trim();
+    } else if (Array.isArray(summary.question_requirements)) {
+      const match = summary.question_requirements.find(
+        row => row && typeof row === 'object' && row.exposure_choice && typeof row.exposure_choice === 'object',
+      );
+      if (match) {
+        const choice = match.exposure_choice;
+        primary = String(choice.primary_exposure || choice.primary || '').trim();
+        additional = (Array.isArray(choice.additional_exposures) ? choice.additional_exposures : (Array.isArray(choice.additional) ? choice.additional : []))
+          .map(v => String(v || '').trim())
+          .filter(Boolean);
+        questionText = String(choice.question || '').trim();
+      }
+    }
+    if (!primary || !additional.length) return null;
+    const second = additional[0];
+    const othersEn = additional.join(', ');
+    const othersZh = additional.join('、');
+    const options = [
+      {
+        option_id: 'analyse_both',
+        kind: 'decision',
+        label_en: `Analyse both (${primary} and ${othersEn})`,
+        label_zh: `两者都分别分析（${primary} 与 ${othersZh}）`,
+        effect_en: `Run parallel analyses for ${primary} and ${othersEn}.`,
+        effect_zh: `对 ${primary} 与 ${othersZh} 分别进行平行分析。`,
+      },
+      {
+        option_id: 'primary_and_secondary',
+        kind: 'decision',
+        label_en: `Keep ${primary} primary and ${othersEn} secondary`,
+        label_zh: `保留 ${primary} 为主要、${othersZh} 为次要`,
+        effect_en: `Keep ${primary} as primary and analyse ${othersEn} as secondary.`,
+        effect_zh: `保留 ${primary} 为主分析，将 ${othersZh} 作为次要分析。`,
+      },
+      {
+        option_id: 'use_first_only',
+        kind: 'decision',
+        label_en: `Use ${primary} only`,
+        label_zh: `仅分析 ${primary}`,
+        effect_en: `Analyse ${primary} only and omit ${othersEn}.`,
+        effect_zh: `仅分析 ${primary}，不纳入 ${othersZh}。`,
+      },
+      {
+        option_id: 'use_second_only',
+        kind: 'decision',
+        label_en: `Use ${second} only`,
+        label_zh: `仅分析 ${second}`,
+        effect_en: `Switch to analysing ${second} only.`,
+        effect_zh: `改为仅分析 ${second}。`,
+      },
+    ];
+    return {
+      code: 'ROSTER_ARRANGEMENT_CHOICE',
+      question: questionText || translate(
+        `How should ${primary} and ${othersEn} be arranged in the plan?`,
+        `计划中应如何安排 ${primary} 与 ${othersZh}？`,
+      ),
+      decision_context: {
+        primary_column: primary,
+        additional_columns: additional,
+        card_sha256: cardSha,
+        options,
+      },
+    };
+  }
+
+  window.EasyICU.guidedPi.declare('planDecisions', {
+    optionsHtml,
+    hostDerivedBindingsHtml,
+    covariateOperationalizationStopHtml,
+    arrangementQuestionFromSummary,
+  });
 })();
