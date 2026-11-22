@@ -34,7 +34,6 @@ from .manuscript_labels import (
     normalize_paper_language,
     paper_language_display_labels,
     reader_claim_labels,
-    source_bound_manuscript_labels,
 )
 from .writer_evidence import _render_writer_evidence_digest_v2
 from ..research_context.typed import ResearchContextAuthority, parse_research_context_json

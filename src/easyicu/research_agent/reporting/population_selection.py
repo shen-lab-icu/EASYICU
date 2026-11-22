@@ -50,7 +50,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Mapping, Optional, Sequence
 
-from easyicu.databases.profiles import database_display_name, get_database_profile
+from easyicu.databases.profiles import database_display_name
 
 from ..research_context.concept_population import (
     ConceptCohortWindow,

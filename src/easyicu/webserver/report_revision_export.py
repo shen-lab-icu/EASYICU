@@ -14,7 +14,6 @@ from easyicu.research_agent.reporting.manuscript_quality import render_reader_ma
 from easyicu.research_agent.reporting.manuscript_labels import (
     normalize_paper_language,
     paper_language_display_labels,
-    source_bound_manuscript_labels,
 )
 from easyicu.research_agent.reporting.manuscript_source_name import (
     registered_source_database_name,

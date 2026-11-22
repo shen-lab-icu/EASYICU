@@ -14,7 +14,7 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from ..authority.evidence_store import (
     EvidenceStore,
@@ -31,7 +31,7 @@ from ..authority.runtime_artifacts import (
     verified_run_evidence_path,
 )
 from ..research_context.export_selection import export_selection_counts
-from .manuscript_quality import round_reader_numeric_display
+from ..authority.reader_numeric_display import round_reader_numeric_display
 from .manuscript_surface import _strip_audit_markup, render_reader_manuscript
 from .report_fact import DescriptiveReportFact
 
@@ -855,7 +855,9 @@ def _compile_diagnostics_from_summary_dict(
     ffc_pairs.append(("", source))
 
     for prefix, ffc in ffc_pairs:
-        fp = (lambda k: f"{prefix}.{k}" if prefix else k)
+        def fp(k, _prefix=prefix):
+            return f"{_prefix}.{k}" if _prefix else k
+
         if "nonlinearity_wald" not in compiled:
             stat_key, stat_val = None, None
             for k in (
@@ -1350,10 +1352,13 @@ def place_methods_promised_result_facts(
     evidence: EvidenceStore,
     reader_display_labels: Mapping[str, str] | None = None,
     context: Any = None,
+    place: Callable[[str, Sequence[DescriptiveReportFact]], str],
 ) -> tuple[str, tuple[DescriptiveReportFact, ...]]:
-    """Place host-owned evidence-bound sentences for Methods-promised diagnostics omitted from Results."""
+    """Place host-owned evidence-bound sentences for Methods-promised diagnostics omitted from Results.
 
-    from .descriptive_report_facts import place_descriptive_report_facts
+    ``place`` is the descriptive-facts placer, handed in by the writer so this module stays a
+    fact producer that never imports the placement owner.
+    """
 
     promised = extract_methods_promised_items(manuscript)
     if not promised:
@@ -1378,7 +1383,7 @@ def place_methods_promised_result_facts(
             to_place.append(replace(fact, subsection=target) if target != fact.subsection else fact)
     if not to_place:
         return manuscript, ()
-    updated = place_descriptive_report_facts(manuscript, to_place)
+    updated = place(manuscript, to_place)
     return updated, tuple(to_place)
 
 

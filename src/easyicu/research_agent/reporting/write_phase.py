@@ -2653,6 +2653,7 @@ def _bind_and_review_manuscript(
         evidence=evidence,
         reader_display_labels=reader_display_labels,
         context=context,
+        place=place_descriptive_report_facts,
     )
     if placed_diagnostic_facts:
         primary_result_facts = (*primary_result_facts, *placed_diagnostic_facts)

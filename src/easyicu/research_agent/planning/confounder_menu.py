@@ -25,7 +25,6 @@ Rules (zero hardcoded benchmark variable names):
 from __future__ import annotations
 
 from dataclasses import dataclass
-import re
 from typing import Any, Literal, Mapping, Optional, Sequence
 
 from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES
@@ -34,8 +33,21 @@ from ..research_context.materialization_window import (
     column_materialized_window,
     column_window_from_label,
 )
-from ..schema import VariableRole
+from .adjustment_context import (
+    CONFOUNDER_EXCLUSION_REASONS,
+    ConfounderExclusionReason,
+    CONFOUNDER_MENU_EXCLUSIONS_PREFIX,
+    FAMILY_MINIMAL_ADJUSTMENT_RULE,
+    concept_relatives,
+    exposure_adjustment_columns,
+    format_menu_exclusions_clause,
+    host_outer_feature_window_end_hours,
+    parse_recorded_menu_exclusions,
+    primary_landmark_hours,
+    stated_subgroup_columns,
+)
 from .benchmark_comparator import COMPARATOR_READINGS, HIGHER_IS_WORSE
+from ..concept_availability import variable_source_unavailability
 
 ASSOCIATION_CONFOUNDER_MENU_RULE = "association_confounder_menu/1"
 #: Default upper bound on host-offered menu confounders to guard against over-adjustment.
@@ -51,22 +63,7 @@ REQUIRED_CLINICAL_CONFOUNDER_CATEGORIES: tuple[ConfounderCategory, ...] = (
     "comorbidity",
 )
 
-ConfounderExclusionReason = Literal[
-    "collinear_with_included_confounder",
-    "clinical_mediator_or_post_exposure_risk",
-    "excessive_missingness_or_measurement_bias",
-    "irrelevant_to_exposure_outcome_pathway",
-    "redundant_severity_or_comorbidity_measure",
-]
-CONFOUNDER_EXCLUSION_REASONS: tuple[ConfounderExclusionReason, ...] = (
-    "collinear_with_included_confounder",
-    "clinical_mediator_or_post_exposure_risk",
-    "excessive_missingness_or_measurement_bias",
-    "irrelevant_to_exposure_outcome_pathway",
-    "redundant_severity_or_comorbidity_measure",
-)
 
-CONFOUNDER_MENU_EXCLUSIONS_PREFIX = "Confounder menu typed exclusions:"
 
 _COMPANION_SUFFIXES = (
     "_n",
@@ -82,7 +79,6 @@ _STATIC_TEMPORAL_RESOLUTIONS = frozenset(
     {"pre_admission", "preadmission", "admission", "baseline"}
 )
 _INELIGIBLE_ROLES = frozenset({"id", "time", "index", "meta", "outcome"})
-_EXCLUSION_TOKEN_RE = re.compile(r"([a-zA-Z0-9_.-]+)=([a-z0-9_]+)")
 
 
 @dataclass(frozen=True)
@@ -136,40 +132,8 @@ def load_confounder_dictionary() -> Mapping[str, Any]:
     return load_dictionary(include_sofa2=True)
 
 
-def format_menu_exclusions_clause(
-    exclusions: Sequence[Any],
-) -> str:
-    """Format validated typed Planner menu exclusions for plan rationale."""
-
-    tokens: list[str] = []
-    for item in exclusions:
-        name = str(getattr(item, "name", None) or (item.get("name") if isinstance(item, Mapping) else "") or "").strip()
-        code = str(
-            getattr(item, "exclusion_reason_code", None)
-            or (item.get("exclusion_reason_code") if isinstance(item, Mapping) else "")
-            or ""
-        ).strip()
-        if name and code in CONFOUNDER_EXCLUSION_REASONS:
-            tokens.append(f"{name}={code}")
-    if not tokens:
-        return ""
-    return f"{CONFOUNDER_MENU_EXCLUSIONS_PREFIX} " + ", ".join(tokens) + "."
 
 
-def parse_recorded_menu_exclusions(rationale: Optional[str]) -> dict[str, str]:
-    """Parse validated host-recorded menu exclusions from a compiled plan rationale."""
-
-    text = str(rationale or "")
-    index = text.find(CONFOUNDER_MENU_EXCLUSIONS_PREFIX)
-    if index < 0:
-        return {}
-    tail = text[index + len(CONFOUNDER_MENU_EXCLUSIONS_PREFIX) :].strip()
-    segment = tail.split(".", 1)[0]
-    parsed: dict[str, str] = {}
-    for name, code in _EXCLUSION_TOKEN_RE.findall(segment):
-        if code in CONFOUNDER_EXCLUSION_REASONS:
-            parsed[name] = code
-    return parsed
 
 
 def _variable_role(variable: Any) -> str:
@@ -432,15 +396,6 @@ def build_association_confounder_menu(
 ) -> AssociationConfounderMenu:
     """Build the host-owned candidate-confounder menu for an association study."""
 
-    from . import adjustment_authority as _adjustment_authority
-    from .adjustment_authority import (
-        exposure_adjustment_columns,
-        host_outer_feature_window_end_hours,
-        primary_landmark_hours,
-        stated_subgroup_columns,
-    )
-    from .question_requirements import concept_relatives
-
     concept_dict = dictionary if dictionary is not None else load_confounder_dictionary()
     landmark = primary_landmark_hours(context)
     time_zero = float(landmark) if landmark is not None else 0.0
@@ -563,7 +518,7 @@ def build_association_confounder_menu(
                 )
             )
             continue
-        if _adjustment_authority.variable_source_unavailability(variable, database):
+        if variable_source_unavailability(variable, database):
             disqualified.append(
                 ConfounderMenuDisqualification(
                     name=name,
@@ -746,8 +701,6 @@ def build_association_confounder_menu(
         )
 
     has_clinical = any(item.category != "demographic" for item in chosen_raw)
-    from .adjustment_authority import FAMILY_MINIMAL_ADJUSTMENT_RULE
-
     effective_rule = (
         ASSOCIATION_CONFOUNDER_MENU_RULE
         if has_clinical
