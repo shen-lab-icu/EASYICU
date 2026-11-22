@@ -945,16 +945,14 @@ _PLANNING_STOP_SENTENCES = {
         "Declare the study's analysis as a prediction model, then generate a "
         "fresh plan."
     ),
-    # The host may have been unable to check the Planner's claim
-    # (planning.capability_gap), so the sentence says planning found it.
     "progressive_capability_gap": (
         "Planning found that the question needs something no executable "
         "EasyICU method can yet provide, so it stopped before the analysis "
         "steps were drafted. No analysis was run."
     ),
     "progressive_capability_gap_confirmation_required": (
-        "Planning reported a capability gap that EasyICU cannot verify on its "
-        "own, so it paused for your confirmation before drafting analysis steps. "
+        "Planning reported an unverified capability gap for a requirement in your question, "
+        "so it paused for confirmation before drafting analysis steps. "
         "No analysis was run. Confirm the gap to continue without that analysis, "
         "revise the research question, or regenerate the plan."
     ),
@@ -8932,6 +8930,7 @@ def make_research_pipeline_run_runner(
             from easyicu.webserver.scientific_runtime_projection import (
                 WebScientificRuntimeProjectionError,
                 compile_web_scientific_runtime_projection,
+                resolve_operational_covariates,
             )
             from easyicu.research_agent.literature import (
                 LiteratureBundle,
@@ -8976,6 +8975,35 @@ def make_research_pipeline_run_runner(
             )
             host_derived_bindings: tuple[dict[str, Any], ...] = ()
             try:
+                universe_path = Path(acquisition.universe_path)
+                if (
+                    covariate_selection == "exact" and covariates
+                    and candidate_planning_study.get("covariate_authority") == "agent_plan"
+                    and scientific.target_trial_inputs is None
+                    and universe_path.is_file()
+                ):
+                    resolution = resolve_operational_covariates(
+                        universe_path, declared_covariates=covariates,
+                        operationalizations=candidate_planning_study.get("covariate_operationalizations") or {},
+                        study=candidate_planning_study,
+                    )
+                    candidate_planning_study = resolution.study_with_optional_omissions(
+                        candidate_planning_study,
+                        sealed_preferences=(
+                            (execution_resume_inputs.scientific_identity.get("user_preferences") or {})
+                            if execution_resume_inputs is not None else None
+                        ),
+                    )
+                    covariates = _configured_covariates(candidate_planning_study)
+                    if bound_analysis_inputs is not None and resolution.omitted_optional:
+                        omitted = dict(resolution.omitted_optional)
+                        retained_inputs = tuple(
+                            name for name in bound_analysis_inputs.concepts if name not in omitted
+                        )
+                        bound_analysis_inputs = (
+                            bound_analysis_inputs.model_copy(update={"concepts": retained_inputs})
+                            if retained_inputs else None
+                        )
                 runtime_dependence = run_patient_grouping.runtime_patient_dependence(
                     patient_grouping, validated_analysis_design, study=candidate_planning_study,
                 )
@@ -8989,7 +9017,7 @@ def make_research_pipeline_run_runner(
                     target_outcome=pipeline_target,
                     declared_covariates=covariates,
                     covariate_operationalizations=dict(
-                        study.get("covariate_operationalizations") or {}
+                        candidate_planning_study.get("covariate_operationalizations") or {}
                     ),
                     target_is_event_status=(
                         bool(foundation_profile.get("require_outcome"))
@@ -9003,7 +9031,7 @@ def make_research_pipeline_run_runner(
                     ),
                     # The owner states dependence for designs and descriptive intervals.
                     dependence=runtime_dependence,
-                    universe_path=Path(acquisition.universe_path),
+                    universe_path=universe_path,
                     scientific_configuration_sha256=(
                         study_context_owner.scientific_configuration_sha256(study)
                     ),
@@ -9024,10 +9052,6 @@ def make_research_pipeline_run_runner(
                     and execution_resume_inputs is None
                     and Path(acquisition.universe_path).is_file()
                 ):
-                    from easyicu.webserver.scientific_runtime_projection import (
-                        resolve_operational_covariates,
-                    )
-
                     # Display-only: the plan card lists host-derived bindings. A universe or
                     # binding the runtime compile cannot resolve is reported by that compile
                     # at its own owner, never by this projection.
@@ -9036,7 +9060,7 @@ def make_research_pipeline_run_runner(
                             Path(acquisition.universe_path),
                             declared_covariates=covariates,
                             operationalizations=dict(
-                                study.get("covariate_operationalizations") or {}
+                                candidate_planning_study.get("covariate_operationalizations") or {}
                             ),
                         )
                     except WebScientificRuntimeProjectionError:
@@ -9180,7 +9204,9 @@ def make_research_pipeline_run_runner(
                     _planner_cohort_selection_mode(study), study=study, question=question,
                 )
             declarations = research_context_declarations(
-                replace(scientific, patient_grouping=patient_grouping), export_path=export_path, acquisition=acquisition,
+                replace(scientific, patient_grouping=patient_grouping, covariates=covariates,
+                        materialization_study=candidate_planning_study),
+                export_path=export_path, acquisition=acquisition,
                 source_identity=prepared.source_identity.to_dict() if prepared.source_identity is not None else None,
                 exposure_decisions=carried_exposure_decisions,
             )

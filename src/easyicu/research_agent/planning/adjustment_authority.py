@@ -329,6 +329,39 @@ def _matches_declared_covariate(declared: str, observed: str) -> bool:
     )
 
 
+def is_optional_study_adjustment(
+    study: Mapping[str, Any], covariate: str, *, identities: Sequence[str] = (),
+) -> bool:
+    """An Agent-compiled placeholder does not make an adjustment mandatory."""
+    if study.get("covariate_authority") != "agent_plan" or (
+        (study.get("confirmations") or {}).get("plan_adjustment_set_confirmed") is True
+    ):
+        return False
+    operationalization = (study.get("covariate_operationalizations") or {}).get(covariate)
+    if operationalization and operationalization != covariate:
+        return False
+
+    def token(value: Any) -> str:
+        return re.sub(r"[^\w]+", "_", str(value or "").casefold()).strip("_")
+
+    names = {token(name) for name in (covariate, *identities)}
+    names.discard("")
+    execution = study.get("execution_concepts") or {}
+    protected = {
+        *(token(fields.get(role)) for fields in (execution, study)
+          for role in ("primary_exposure", "outcome")),
+        *(token(row.get(key)) for field in STATED_VARIABLE_FIELDS
+          for row in study.get(field) or () for key in ("concept", "variable")),
+        *(token(name) for spec in study.get("sensitivity_specs") or ()
+          for name in spec.get("execution_variables") or ()),
+    }
+    question = f"_{token(study.get('question'))}_"
+    return not any(f"_{name}_" in question for name in names) and not any(
+        _matches_declared_covariate(required, name)
+        for required in protected if required for name in names
+    )
+
+
 
 
 class AdjustmentAuthorityError(ValueError):

@@ -43,7 +43,7 @@ from easyicu.research_agent.contracts.exposure_group_rules import (
     read_grouping_rules,
 )
 from easyicu.research_agent.contracts.model_terms import level_spelling
-from easyicu.research_agent.icu_rules import VariableKind
+from easyicu.research_agent.icu_rules import AggregationRule, VariableKind
 from easyicu.research_agent.orchestration.exposure_grouping_phase import PlanningRunGroupings
 from easyicu.research_agent.research_context.concept_hints import classify_variable
 from easyicu.research_agent.intake.materialized_metadata import (
@@ -93,6 +93,47 @@ class CovariateOperationalizationResolution:
     resolved_columns: tuple[str, ...]
     bindings: tuple[CovariateOperationalizationBinding, ...]
     host_derived_bindings: tuple[CovariateOperationalizationBinding, ...]
+    omitted_optional: tuple[tuple[str, str], ...] = ()
+
+    def study_with_optional_omissions(
+        self, study: Mapping[str, Any], *, sealed_preferences: Mapping[str, Any] | None = None,
+    ) -> Mapping[str, Any]:
+        """Carry one effective roster and its review evidence into planning."""
+        if not self.omitted_optional:
+            return study
+        from easyicu.research_agent.planning.adjustment_authority import (
+            COVARIATE_OPERATIONALIZATION_OMISSIONS,
+        )
+
+        retained = [binding.declared for binding in self.bindings]
+        omissions = {
+            **(study.get(COVARIATE_OPERATIONALIZATION_OMISSIONS) or {}),
+            **dict(self.omitted_optional),
+        }
+        if sealed_preferences is not None:
+            sealed_constraints = json.loads(sealed_preferences.get("data_constraints") or "{}")
+            if (
+                retained != sealed_preferences.get("covariates")
+                or omissions != sealed_constraints.get(COVARIATE_OPERATIONALIZATION_OMISSIONS)
+            ):
+                raise WebScientificRuntimeProjectionError(
+                    "web_covariate_operationalization_resume_drift",
+                    "The effective adjustment roster differs from the approved run.",
+                    details={"field": "covariates"},
+                )
+        return {
+            **study,
+            "covariates": retained,
+            "execution_concepts": {**(study.get("execution_concepts") or {}), "covariates": retained},
+            **{
+                field: {name: value for name, value in (study.get(field) or {}).items()
+                        if name in retained}
+                for field in (
+                    "covariate_rationales", "covariate_temporal_roles", "covariate_operationalizations",
+                )
+            },
+            COVARIATE_OPERATIONALIZATION_OMISSIONS: omissions,
+        }
 
 
 @dataclass(frozen=True)
@@ -1355,6 +1396,7 @@ def resolve_operational_covariates(
     operationalizations: Mapping[str, str],
     concept_dictionary: Mapping[str, Sequence[Any]] | None = None,
     concept_aliases: Mapping[str, str] | None = None,
+    study: Mapping[str, Any] | None = None,
 ) -> CovariateOperationalizationResolution:
     """Resolve declared exact covariates against one materialized universe schema.
 
@@ -1363,8 +1405,8 @@ def resolve_operational_covariates(
     are resolved host-side and recorded as ``host_derived`` with
     ``user_reviewed=False`` so the plan card keeps them visible for review.
     Unreviewed repeated-measurement summaries, genuinely ambiguous matches, and
-    absent covariates never invent a column; they fail closed with a typed
-    decision card carrying executable forward options.
+    absent covariates never invent a column. Required terms fail closed with
+    a typed card; optional Agent terms are recorded as omissions.
     """
 
     try:
@@ -1422,6 +1464,8 @@ def resolve_operational_covariates(
     missing: list[str] = []
     candidate_columns: dict[str, list[str]] = {}
     resolution_status: dict[str, str] = {}
+    default_columns: dict[str, str] = {}
+    omitted_optional: list[tuple[str, str]] = []
 
     for raw_declared in declared_covariates:
         declared = str(raw_declared or "").strip()
@@ -1590,6 +1634,29 @@ def resolve_operational_covariates(
             status = "repeated_summary_unreviewed"
         else:
             status = "ambiguous"
+
+        if study is not None:
+            from easyicu.research_agent.planning.adjustment_authority import is_optional_study_adjustment
+
+            if is_optional_study_adjustment(
+                study, declared, identities=tuple(str(stem) for stem in stems),
+            ):
+                omitted_optional.append((declared, status))
+                continue
+
+        # FIRST_VALUE uniquely specifies an operation. Other registered rules
+        # that allow alternatives cannot choose a default for the researcher.
+        registered_first = [
+            col for col in ordered_candidates
+            if (binding := sidecar_by_col.get(col)) is not None
+            and binding.representation_transform == "window_numeric_first"
+            and binding.derivation_window is not None
+            and binding.metadata.aggregation == "first"
+            and classify_variable(binding.metadata.source_concept, "float64").aggregation_default
+            == AggregationRule.FIRST_VALUE
+        ]
+        if len(registered_first) == 1 and not explicit_conflict:
+            default_columns[declared] = registered_first[0]
         missing.append(declared)
         candidate_columns[declared] = ordered_candidates
         resolution_status[declared] = status
@@ -1605,6 +1672,7 @@ def resolve_operational_covariates(
             resolution_status=resolution_status,
             declared_covariates=declared_covariates,
             operationalizations=operationalizations,
+            default_columns=default_columns,
         )
         raise WebScientificRuntimeProjectionError(
             "web_covariate_operationalization_required",
@@ -1672,6 +1740,7 @@ def resolve_operational_covariates(
         resolved_columns=resolved,
         bindings=tuple(bindings),
         host_derived_bindings=host_derived,
+        omitted_optional=tuple(omitted_optional),
     )
 
 

@@ -294,6 +294,7 @@ def outline_shape_contract(
         "rationale": "<8-1200 characters>",
         "capability_gap": None,
         "capability_gap_concept": None,
+        "capability_gap_quote": None,
     }
     return (
         "Exact ProgressivePlanOutline JSON shape (replace every angle-bracket "
@@ -368,7 +369,9 @@ def outline_shape_contract(
         "for design_element_unsupported to the stated adjustment the source lacks "
         "or measures after time zero (otherwise null); say why in rationale; draft no steps; and do not "
         "change the analysis type, population or exposure to work around it. "
-        "The host checks the claim against the study before planning stops."
+        "Set capability_gap_quote to the verbatim question clause that requires the "
+        "missing capability (null when there is no gap). The host drops claims without "
+        "a matching requirement or a host-verified need."
     )
 
 
