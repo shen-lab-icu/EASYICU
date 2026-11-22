@@ -1287,6 +1287,62 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
             },
         ),
     },
+    "SCIENTIFIC_CAPABILITY_NOT_REPORTABLE": {
+        "options": (
+            {
+                "option_id": "downgrade_to_analysis_results_only",
+                "kind": "decision",
+                "confirmation_key": "plan_capability_analysis_only",
+                "target_execution_tier": "first_result",
+                "label_en": "Downgrade to analysis results only",
+                "label_zh": "降级为只要分析结果",
+                "effect_en": (
+                    "Switch this run to the analysis-only execution tier, record the "
+                    "capability downgrade limitation, and generate an approvable "
+                    "analysis-only plan without manuscript delivery."
+                ),
+                "effect_zh": (
+                    "将本次运行降级为仅输出分析结果的执行层级，记录科学能力降级局限，"
+                    "并生成可批准的仅分析计划（不生成论文）。"
+                ),
+                "requirement_en": (
+                    "Counts toward analysis completion only; manuscript, publication, "
+                    "and paper authority stay withheld and the report states the downgrade."
+                ),
+                "requirement_zh": (
+                    "仅计入分析完成，不会标记为可成稿、可发表或获论文授权，且报告会明确说明此次降级。"
+                ),
+                "display_label_en": "Downgrade to analysis results only (capability downgrade recorded)",
+                "display_label_zh": "降级为只要分析结果（已记录能力降级局限）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "regenerate_with_registered_capability",
+                "kind": "prefill",
+                "label_en": "Regenerate with a registered reportable capability",
+                "label_zh": "改用已注册的可报告分析能力并重新规划",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise the plan to "
+                    "use a registered typed capability with a deterministic scientific "
+                    "validator."
+                ),
+                "effect_zh": (
+                    "在输入框填入改用带确定性科学校验器的已注册分析能力并重新生成计划的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review and edit the request first.",
+                "requirement_zh": "不会自动发送，请先核对并补充所需修改。",
+                "draft_en": (
+                    "Revise the plan to use a registered reportable scientific "
+                    "capability with a deterministic validator while preserving my "
+                    "research question, and regenerate the plan: "
+                ),
+                "draft_zh": (
+                    "请在保留原研究问题的前提下，将计划修订为使用带确定性科学校验器的"
+                    "已注册可报告分析能力，并重新生成计划："
+                ),
+            },
+        ),
+    },
     "SURVIVAL_LANDMARK_OWNER_NOT_SEALED": {
         "options": (
             {
@@ -1813,6 +1869,8 @@ def _projected_authorization_options(decision_code: str) -> list[Dict[str, Any]]
         if raw.get("requirement_en") or raw.get("requirement_zh"):
             row["requirement_en"] = str(raw.get("requirement_en") or "")
             row["requirement_zh"] = str(raw.get("requirement_zh") or "")
+        if raw.get("target_execution_tier"):
+            row["target_execution_tier"] = str(raw["target_execution_tier"])
         if raw.get("kind") == "prefill":
             row["draft_en"] = str(raw.get("draft_en") or "")
             row["draft_zh"] = str(raw.get("draft_zh") or "")

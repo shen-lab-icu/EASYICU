@@ -29,6 +29,25 @@ def reviewed_article_deliverable_defaults(
     return None
 
 
+def capability_downgrade_profile_overrides(
+    study: Mapping[str, Any],
+    profile: SubmissionProfile,
+) -> dict[str, Any]:
+    """Switch launch tier to analysis-only/first-result when capability downgrade is recorded."""
+    from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
+
+    if not ScientificConfiguration.inspect(study).capability_downgraded_to_analysis_only():
+        return {}
+    overrides: dict[str, Any] = {}
+    if profile.execution_tier is None:
+        overrides["execution_tier"] = "first_result"
+    if profile.generate_manuscript is None:
+        overrides["generate_manuscript"] = False
+    if profile.enable_latex is None:
+        overrides["enable_latex"] = False
+    return overrides
+
+
 def _clean_text(value: Any, limit: int = 1_200) -> str:
     return re.sub(r"\\s+", " ", str(value or "")).strip()[:limit]
 
