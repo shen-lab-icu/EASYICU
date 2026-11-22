@@ -24,6 +24,7 @@ from .manuscript_baseline import baseline_naming_instruction, baseline_reporting
 from .manuscript_result_structure import required_result_subsections, result_section_instruction
 from .manuscript_surface import MANUSCRIPT_SECTION_LENGTH_TARGETS
 from .population_selection import analyzed_population, writer_population_block
+from ..planning.analysis_types import canonical_analysis_family
 from ..bounded_repair import (
     BoundedRepair,
     RepairFeedback,
@@ -650,18 +651,26 @@ MANUSCRIPT_SECTION_SPECS = (
 )
 
 
-MANUSCRIPT_WRITER_CONTRACT_VERSION = "40"
+MANUSCRIPT_WRITER_CONTRACT_VERSION = "41"
 
 
 def manuscript_section_specs(analysis_plan: AnalysisPlan | None = None):
     """Share the exact plan-derived Results contract across all Writer paths."""
     if analysis_plan is None:
         return MANUSCRIPT_SECTION_SPECS
+    prediction = canonical_analysis_family(analysis_plan.analysis_type) == "prediction_model"
     return tuple(
         replace(
             spec, instruction=result_section_instruction(analysis_plan),
             required_subsections=required_result_subsections(analysis_plan),
-        ) if spec.key == "results" else spec
+        ) if spec.key == "results" else replace(
+            spec, instruction=spec.instruction + (
+                "\nFor prediction, Abstract Results must carry the held-out discrimination metric and "
+                "its registered confidence interval, plus the frequency of the outcome in the same "
+                "validation set. Give one sentence interpreting the held-out metric in Conclusions "
+                "within the study cohort. Use the registered prediction landmark in Methods."
+            ),
+        ) if spec.key == "abstract" and prediction else spec
         for spec in MANUSCRIPT_SECTION_SPECS
     )
 

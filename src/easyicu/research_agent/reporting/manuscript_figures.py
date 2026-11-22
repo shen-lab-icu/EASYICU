@@ -274,11 +274,18 @@ def build_manuscript_figures(
                 message="A reader figure has no source-bound explanatory legend.",
                 evidence_ids=[figure.evidence_id], detail={"reason_code": reason},
             ))
-            caption = (
-                "来源绑定的图注说明不可用，该图需人工审核。"
-                if lang == "zh"
-                else "Source-bound explanatory legend unavailable; figure requires review."
-            )
+            if contract and contract.panels:
+                titles = [panel.title.strip().rstrip(".。") or panel.role.replace("_", " ")
+                          for panel in contract.panels]
+                if len(titles) > 1:
+                    titles = [f"({panel.panel_id}) {title}" for panel, title in zip(contract.panels, titles)]
+                caption = ("。".join(titles) + "。") if lang == "zh" else ". ".join(titles) + "."
+            else:
+                caption = (
+                    "来源绑定的图注说明不可用，该图需人工审核。"
+                    if lang == "zh"
+                    else "Source-bound explanatory legend unavailable; figure requires review."
+                )
         figures.append(ManuscriptFigure(
             evidence_id=figure.evidence_id, relative_path=canonical_paths[figure.evidence_id],
             caption=caption, placement=_placement(contract) if contract else "supplementary",

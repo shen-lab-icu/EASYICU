@@ -31,6 +31,8 @@ from .bibtex import (
 from .manuscript_figures import ManuscriptFigure
 from .manuscript_labels import has_cjk, normalize_paper_language
 from .manuscript_surface import (
+    EDITORIAL_APPENDIX_TITLE,
+    clean_editorial_markers,
     is_audit_section_title,
     strip_audit_and_provenance_for_reader,
     strip_hash_notes,
@@ -373,6 +375,8 @@ def scaffold_to_latex(
     markdown = _HTML_COMMENT_PATTERN.sub("", markdown)
     if reader_hygiene:
         markdown, _ = strip_audit_and_provenance_for_reader(markdown)
+    else:
+        markdown = clean_editorial_markers(markdown)
     # A strict evidence filter can remove an unsupported generated title while
     # preserving the Markdown H1 marker. Treat a bare leading H1 as absent
     # metadata; the caller-supplied host title remains authoritative.
@@ -532,6 +536,8 @@ def scaffold_to_latex(
                 parts.append("")
             continue
         cmd = section_cmd.get(level, r"\paragraph")
+        if title_text.strip() == EDITORIAL_APPENDIX_TITLE:
+            cmd = r"\section*"
         if title_text.strip().lower() in {"title"}:
             continue  # already in \maketitle
         if is_audit_section_title(title_text):

@@ -277,6 +277,7 @@ def bind_registered_report_numbers(run_dir: Path, manuscript: str) -> tuple[str,
     """Apply the same strict per-value/owner gate as the full report pipeline."""
 
     from .manuscript_post import bind_numeric_values
+    from .prediction_manuscript_methods import place_prediction_methods
     from ..audits.manuscript_claims import audit_manuscript_numeric_claims
 
     evidence = ReadOnlyReportEvidence(run_dir)
@@ -297,6 +298,7 @@ def bind_registered_report_numbers(run_dir: Path, manuscript: str) -> tuple[str,
     )
     manuscript, selected = take_question_fact_tokens(manuscript, facts)
     manuscript = render_descriptive_report_claims(place_descriptive_report_facts(manuscript, selected), facts)
+    manuscript = place_prediction_methods(manuscript, evidence=evidence, records=records, plan=plan)
     claim_labels = reader_claim_labels(context, plan.display_labels)
     expanded = expand_scientific_claim_tokens(
         manuscript,

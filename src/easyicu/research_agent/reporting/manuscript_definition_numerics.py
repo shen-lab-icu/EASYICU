@@ -573,6 +573,35 @@ def _sentence_citations(text, start, end):
     return sentence, tuple(_CITATION.finditer(sentence, prose_start))
 
 
+def _prediction_definition_spans(text, evidence, registered, context_source):
+    from .prediction_manuscript_methods import prediction_cohort_methods
+
+    methods = re.search(r"(?ms)^## Methods[ \t]*\n(?P<body>.*?)(?=^## |\Z)", text)
+    if methods is None:
+        return ()
+    cohort = re.search(
+        r"(?ms)^### Study design and cohort[ \t]*\n(?P<body>.*?)(?=^### |\Z)", methods["body"],
+    )
+    if cohort is None:
+        return ()
+    rules, _ = prediction_cohort_methods(registered, context_source)
+    offset = methods.start("body") + cohort.start("body")
+    spans = []
+    for rule in rules:
+        for match in re.finditer(
+            rf"(?m)^[ \t]*{re.escape(rule.text)}[ \t]+(?P<citation>{_CITATION.pattern})\.[ \t]*$",
+            cohort["body"],
+        ):
+            record = evidence.get(rule.evidence_id)
+            token = _CITATION.fullmatch(match["citation"])
+            if record is not None and token is not None and _cites(record, (token,), evidence):
+                start = offset + match.start() + len(match[0]) - len(match[0].lstrip(" \t"))
+                spans.append(DefinitionSpan(
+                    start, start + len(rule.text), rule.evidence_id, rule.field, rule.sha256, occurrence=True,
+                ))
+    return tuple(spans)
+
+
 def registered_definition_spans(text, evidence, *, sentence_bounds, parse_literal, skip_spans):
     """Return definition authority and unresolved occurrences for numeric tracing."""
     # Lineage-only record views used by citation repair carry no sealed
@@ -587,6 +616,7 @@ def registered_definition_spans(text, evidence, *, sentence_bounds, parse_litera
     )
     plan_record, plan, prefix = registered or (None, {}, "")
     context_record, context = _registered_context(evidence, records)
+    prediction = _prediction_definition_spans(text, evidence, registered, (context_record, context))
     labels = plan.get("display_labels") or {}
     grouped = list(_grouped_quantities(context, labels)) if context else []
     grouped_variables = {quantity.variable.casefold() for _, quantities, _ in grouped for quantity in quantities}
@@ -596,7 +626,7 @@ def registered_definition_spans(text, evidence, *, sentence_bounds, parse_litera
     known_names = {alias for aliases, quantities, _ in grouped if quantities for alias in aliases}
     known_names.update(alias for aliases, quantities in planned if quantities for alias in aliases)
     if not known_names:
-        return exact, ()
+        return (*exact, *prediction), ()
     if context:
         known_names.update(_variable_aliases({var.name for var in context.variables}, context=context, labels=labels))
     # Consume the longest registered name first. A bare alias inside a
@@ -646,4 +676,4 @@ def registered_definition_spans(text, evidence, *, sentence_bounds, parse_litera
             resolved.append(next(iter(matches)))
         else:
             extra_occurrences.add(occurrence)
-    return (*exact, *resolved), tuple(sorted(extra_occurrences))
+    return (*exact, *resolved, *prediction), tuple(sorted(extra_occurrences))

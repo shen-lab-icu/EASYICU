@@ -976,6 +976,7 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
     """
     from ..audits.envelope_consumers import RegisteredOutputEnvelopeConsumer
     from ..authority.scientific_claim_registry import load_registered_scientific_claims
+    from .prediction_report_facts import prediction_performance_report_facts
     from .benchmark_report_facts import compile_benchmark_report_facts
     from .cohort_and_diagnostic_facts import (
         compile_baseline_distribution_report_facts,
@@ -1020,6 +1021,10 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
             projected, evidence=evidence, reader_display_labels=reader_display_labels,
             context=context, manuscript_language=manuscript_language, plan=plan,
         ),
+        *prediction_performance_report_facts(
+            evidence, records, plan=plan,
+            subsection=primary_result_heading(plan) if plan is not None else "Model performance",
+        ),
     )
 
 
@@ -1035,10 +1040,14 @@ def _primary_result_regions(manuscript: str):
             continue
         start, end = match.span("body")
         if section == "Abstract":
-            block = re.search(r"^\*\*Results:\*\*(?P<body>.*?)(?=^\*\*[^*\n]+:\*\*|\Z)", match["body"], re.M | re.S)
-            if block is None:
-                continue
-            start, end = start + block.start("body"), start + block.end("body")
+            for label, region in (("Results", "Abstract"), ("Conclusions", "Abstract Conclusions")):
+                block = re.search(
+                    rf"^\*\*{label}:\*\*(?P<body>.*?)(?=^\*\*[^*\n]+:\*\*|\Z)",
+                    match["body"], re.M | re.S,
+                )
+                if block is not None:
+                    yield region, start + block.start("body"), start + block.end("body")
+            continue
         yield section, start, end
 
 
@@ -1061,8 +1070,11 @@ def missing_primary_result_facts(manuscript: str, facts: Sequence[DescriptiveRep
         section: missing for section in ("Abstract", "Results")
         if (missing := tuple(
             fact for fact in facts
-            if section in fact.required_result_sections
-            and not _fact_present(regions.get(section, ""), (
+            if (section in fact.required_result_sections
+                or (section == "Abstract" and "Abstract Conclusions" in fact.required_result_sections))
+            and not _fact_present(regions.get(
+                "Abstract Conclusions" if "Abstract Conclusions" in fact.required_result_sections else section, "",
+            ), (
                 replace(fact, text=fact.abstract_text)
                 if section == "Abstract" and fact.abstract_text else fact
             ))
@@ -1081,15 +1093,16 @@ def place_primary_result_summaries(manuscript: str, facts: Sequence[DescriptiveR
         return manuscript
     abstract_facts = tuple(
         replace(fact, text=fact.abstract_text) if fact.abstract_text else fact
-        for fact in facts if "Abstract" in fact.required_result_sections
+        for fact in facts if {"Abstract", "Abstract Conclusions"}.intersection(fact.required_result_sections)
     )
     if not abstract_facts:
         return manuscript
-    landmark_facts = tuple(fact for fact in abstract_facts if fact.product_id == "table:cohort_flow")
     owned = {fact.scaffold for fact in abstract_facts}
     for section, start, end in reversed(tuple(_primary_result_regions(manuscript))):
         if section == "Results":  # The existing subsection owner handles Results.
             continue
+        section_facts = tuple(fact for fact in abstract_facts if section in fact.required_result_sections)
+        landmark_facts = tuple(fact for fact in section_facts if fact.product_id == "table:cohort_flow")
         body = manuscript[start:end]
         seen: set[str] = set()
         lines = []
@@ -1106,7 +1119,7 @@ def place_primary_result_summaries(manuscript: str, facts: Sequence[DescriptiveR
         if missing_landmark:
             body = " " + " ".join(missing_landmark) + "\n\n" + body.lstrip()
         missing = list(dict.fromkeys(
-            fact.scaffold for fact in abstract_facts
+            fact.scaffold for fact in section_facts
             if fact.product_id != "table:cohort_flow" and not _fact_present(body, fact)
         ))
         if missing:
@@ -1292,6 +1305,10 @@ def _fill_empty_cohort_characteristics_from_cohort_sources(
 def place_descriptive_report_facts(manuscript: str, facts: Sequence[DescriptiveReportFact]) -> str:
     """Place host-owned Results sentences after filtering, without model prose."""
 
+    from .prediction_report_facts import ensure_prediction_result_headings
+
+    facts = tuple(fact for fact in facts if fact.required_result_sections != ("Abstract Conclusions",))
+    manuscript = ensure_prediction_result_headings(manuscript, facts)
     section = re.search(r"^## Results[ \t]*$", manuscript, re.M)
     if section is None or not facts:
         return manuscript

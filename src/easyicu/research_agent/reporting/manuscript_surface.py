@@ -17,6 +17,24 @@ from ..contracts.manuscript_sentence_context import (
     CLAIM_MARKER_PATTERN,
     EVIDENCE_LINK_PATTERN,
 )
+from .manuscript_finding_classes import RESEARCHER_COMPLETION_PLACEHOLDER_RE
+
+EDITORIAL_APPENDIX_TITLE = "Items for the researcher to complete"
+_EDITORIAL_CODE_PREFIX = re.compile(
+    r"(?m)^- `?[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9_]+`? \(([^\)\n]+)\): "
+)
+
+
+def clean_editorial_markers(text: str) -> str:
+    """Hide host completion markers and legacy diagnostic labels in reader views."""
+    text = RESEARCHER_COMPLETION_PLACEHOLDER_RE.sub("", text)
+    appendix = re.search(
+        rf"(?ms)^## {EDITORIAL_APPENDIX_TITLE}[ \t]*\n(?P<body>.*?)(?=^## |\Z)", text,
+    )
+    if appendix:
+        start, end = appendix.span("body")
+        text = text[:start] + _EDITORIAL_CODE_PREFIX.sub(r"- **\1.** ", text[start:end]) + text[end:]
+    return text
 
 
 _AUDIT_SECTION_HEADING_RE = re.compile(
@@ -134,6 +152,7 @@ def strip_audit_and_provenance_for_reader(
     text = _EVIDENCE_LINK_STRIP_RE.sub("", text)
     text = _EVIDENCE_TOKEN_RE.sub("", text)
     text = _INLINE_FOOTNOTE_MARKER_RE.sub("", text)
+    text = clean_editorial_markers(text)
 
     def _take_hash_line(match: re.Match[str]) -> str:
         relocated_hashes.append(match.group(0).strip())
