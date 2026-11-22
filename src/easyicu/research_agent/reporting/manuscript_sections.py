@@ -318,7 +318,8 @@ MANUSCRIPT_SECTION_SPECS = (
             "Write:\n"
             "1. `# <title>` — 12-20 words, include study design + the analyzed "
             "population by the population name ANALYZED POPULATION gives (without "
-            "one, as it states the population) + "
+            "one, as it states the population, naming the exact registered Source "
+            "database when ANALYZED POPULATION supplies one) + "
             "primary scientific question, but no numeric result, effect direction, "
             "association claim, or verdict.\n"
             "2. On the next line: `**Keywords:** keyword1, keyword2, ...` "
@@ -336,9 +337,10 @@ MANUSCRIPT_SECTION_SPECS = (
             "Write `## Abstract` with four labelled paragraphs:\n"
             "- **Background:** 2-3 sentences (clinical importance, knowledge "
             "gap).\n"
-            "- **Methods:** 3-4 sentences (the analyzed population as ANALYZED "
-            "POPULATION states it, design, primary analysis, ICU-aware "
-            "aggregation).\n"
+            "- **Methods:** 3-4 sentences (design and setting naming the exact "
+            "registered Source database from ANALYZED POPULATION when supplied, "
+            "the analyzed population as ANALYZED POPULATION states it, primary "
+            "analysis, ICU-aware aggregation).\n"
             "- **Results:** Report N, the endpoint summary, and the primary "
             "result appropriate to the approved analysis. Include effect sizes, "
             "confidence intervals, and p-values only when explicitly supplied "
@@ -405,7 +407,9 @@ MANUSCRIPT_SECTION_SPECS = (
         instruction=(
             "Write `## Methods` with sub-sections:\n"
             "### Study design and cohort\n"
-            "  Database, setting, and time period. State the analyzed population "
+            "  Database (using the exact registered Source database display name "
+            "from ANALYZED POPULATION when supplied; never raw database keys), "
+            "setting, and time period. State the analyzed population "
             "exactly as ANALYZED POPULATION does: the criteria the source export "
             "applied and the plan's predicates, or that every input row was "
             "analyzed. State no inclusion or exclusion criterion it does not list.\n"
@@ -643,7 +647,7 @@ MANUSCRIPT_SECTION_SPECS = (
 )
 
 
-MANUSCRIPT_WRITER_CONTRACT_VERSION = "39"
+MANUSCRIPT_WRITER_CONTRACT_VERSION = "40"
 
 
 def manuscript_section_specs(analysis_plan: AnalysisPlan | None = None):

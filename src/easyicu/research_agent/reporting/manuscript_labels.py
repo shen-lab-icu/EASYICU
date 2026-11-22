@@ -14,6 +14,140 @@ from typing import Any, Literal
 from ..authority.evidence_store import prose_requires_numeric_provenance
 from .manuscript_surface import in_sentence_label
 
+PaperLanguage = Literal["en", "zh"]
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def normalize_paper_language(language: Any) -> PaperLanguage:
+    """Canonical owner for manuscript/PDF paper language (never UI locale)."""
+    text = str(language or "en").strip().lower()
+    if text.startswith(("zh", "cn")) or "chinese" in text:
+        return "zh"
+    return "en"
+
+
+def has_cjk(text: Any) -> bool:
+    """Return True when ``text`` contains any CJK Unified Ideograph."""
+    return bool(_CJK_RE.search(str(text or "")))
+
+
+def _dictionary_concept_label(
+    concept_id: str,
+    *,
+    language: PaperLanguage,
+) -> str | None:
+    """Look up an exact concept label in the read-only catalog / concept-dict.json."""
+    key = str(concept_id or "").strip().lower()
+    if not key:
+        return None
+    try:
+        from easyicu.concept.catalog import CONCEPT_DICTIONARY
+
+        entry = CONCEPT_DICTIONARY.get(key)
+        if isinstance(entry, Sequence) and not isinstance(entry, str) and len(entry) >= 2:
+            candidate = " ".join(str(entry[1] if language == "zh" else entry[0] or "").split())
+            if candidate and (language == "zh" or not has_cjk(candidate)):
+                return candidate
+    except Exception:
+        pass
+    if language == "en":
+        try:
+            from easyicu.concept.loader import _load_concept_dict_cached
+
+            raw = _load_concept_dict_cached().get(key)
+            if isinstance(raw, Mapping):
+                desc = " ".join(str(raw.get("description") or "").split())
+                if desc and not has_cjk(desc):
+                    return desc[:1].upper() + desc[1:] if desc[0].islower() else desc
+        except Exception:
+            pass
+    return None
+
+
+def paper_language_display_labels(
+    context: Any,
+    labels: Mapping[str, str] | None,
+    *,
+    language: Any = "en",
+    include_unlabeled: bool = False,
+) -> dict[str, str]:
+    """Resolve reader display labels strictly in the chosen paper language.
+
+    English papers never inherit CJK UI labels: a CJK variable label falls back
+    to (1) English source metadata via :func:`source_bound_manuscript_labels`,
+    (2) the read-only dictionary English label for the variable or its
+    ``source_concept``, or (3) the concept/variable identifier. CJK level labels
+    without an English source-bound form are omitted so callers fall back to the
+    level code. Chinese papers retain supplied Chinese labels and may resolve
+    unlabeled concepts from the read-only Chinese dictionary when requested.
+    """
+    lang = normalize_paper_language(language)
+    raw_labels = {
+        str(k): " ".join(str(v).split())
+        for k, v in (labels or {}).items()
+        if str(k).strip() and str(v or "").strip()
+    }
+    variables = {
+        getattr(var, "name", ""): var
+        for var in (getattr(context, "variables", None) or ())
+        if getattr(var, "name", "")
+    }
+    concept_counts: dict[str, int] = {}
+    for var in variables.values():
+        sc = str(getattr(var, "source_concept", "") or "").strip()
+        if sc:
+            concept_counts[sc] = concept_counts.get(sc, 0) + 1
+
+    if lang == "zh":
+        result = dict(raw_labels)
+        if include_unlabeled:
+            for name, var in variables.items():
+                if _is_row_identity(var):
+                    continue
+                if name in result and result[name] != name:
+                    continue
+                zh_label = _dictionary_concept_label(name, language="zh")
+                if not zh_label:
+                    sc = str(getattr(var, "source_concept", "") or "").strip()
+                    if sc and concept_counts.get(sc, 0) <= 1:
+                        zh_label = _dictionary_concept_label(sc, language="zh")
+                if zh_label:
+                    result[name] = zh_label
+        return result
+
+    # English paper: start from source-bound English projections, then replace or
+    # drop every remaining CJK entry so zero CJK can reach English tables/PDFs.
+    resolved = source_bound_manuscript_labels(
+        context, raw_labels, language="en", include_unlabeled=include_unlabeled,
+    )
+    cleaned: dict[str, str] = {}
+    for key, val in resolved.items():
+        text = " ".join(str(val or "").split())
+        if not text:
+            continue
+        if not has_cjk(text):
+            cleaned[key] = text
+            continue
+        name, sep, _level = key.partition("=")
+        if sep:
+            # No English level label available: omit so table/figure falls back to level code.
+            continue
+        fallback = _dictionary_concept_label(name, language="en")
+        if not fallback:
+            var = variables.get(name)
+            if var is not None and not _is_row_identity(var):
+                sc = str(getattr(var, "source_concept", "") or "").strip()
+                if sc:
+                    sc_label = _dictionary_concept_label(sc, language="en")
+                    if sc_label:
+                        fallback = (
+                            sc_label
+                            if concept_counts.get(sc, 0) <= 1
+                            else f"{sc_label} ({name})"
+                        )
+        cleaned[key] = fallback or name
+    return cleaned
+
 
 def _recorded_term(variable):
     semantics = getattr(variable, "observation_semantics", None)
@@ -46,7 +180,11 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
     result = dict(labels)
     if context is None or not str(language).lower().startswith("en"):
         return result
-    variables = {variable.name: variable for variable in context.variables}
+    variables = {
+        variable.name: variable
+        for variable in (getattr(context, "variables", None) or ())
+        if getattr(variable, "name", None)
+    }
     for name, variable in (variables.items() if include_unlabeled else ()):
         if name in result and result[name] != name:
             continue

@@ -22,6 +22,7 @@ from ..figures.contracts import (
 )
 from ..figures.publication import FigureContract
 from ..schema import ValidationFinding
+from .manuscript_labels import normalize_paper_language
 
 
 class ManuscriptFigureProjectionError(ValueError):
@@ -147,7 +148,7 @@ def _is_primary(record: Any) -> bool:
     return _owner(record) == ("publication_figure_skill", "deterministic_figure_skill", None)
 
 
-def _denominator_note(figure, contract, records, root):
+def _denominator_note(figure, contract, records, root, *, language: str = "en"):
     """A verified single accounting count is prose, not a result figure.
 
     Never infer this from the image, its title, or a study identifier. A mixed
@@ -177,10 +178,17 @@ def _denominator_note(figure, contract, records, root):
             raise ValueError("Invalid denominator")
     except (OSError, UnicodeError, csv.Error, KeyError, ValueError, InvalidOperation) as exc:
         raise ManuscriptFigureProjectionError("Single-denominator source is invalid") from exc
+    lang = normalize_paper_language(language)
+    text = (
+        f"已记录的分析分母为 {int(count):,} 条记录。来源台账仅包含单一阶段，"
+        "无法由此台账重建更早期的纳入与排除过程。"
+        if lang == "zh"
+        else f"The recorded analysis denominator is {int(count):,} records. "
+        "The source ledger contains only one stage; earlier eligibility stages "
+        "and exclusions cannot be reconstructed from this ledger."
+    )
     return {
-        "text": f"The recorded analysis denominator is {int(count):,} records. "
-                "The source ledger contains only one stage; earlier eligibility stages "
-                "and exclusions cannot be reconstructed from this ledger.",
+        "text": text,
         "source_evidence_id": source.evidence_id,
         "source_sha256": source.sha256,
         "figure_evidence_id": figure.evidence_id,
@@ -189,9 +197,14 @@ def _denominator_note(figure, contract, records, root):
 
 
 def build_manuscript_figures(
-    *, evidence_records: Sequence[Any], run_dir: Path, prefer_png: bool = False,
+    *,
+    evidence_records: Sequence[Any],
+    run_dir: Path,
+    prefer_png: bool = False,
+    language: str = "en",
 ) -> ManuscriptFigures:
     """Project captions and placement from current digest-verified contracts."""
+    lang = normalize_paper_language(language)
     versions: dict[tuple[Any, ...], set[tuple[str, Any]]] = {}
     for record in evidence_records:
         if record.kind == "figure" and Path(record.relative_path).suffix.lower() in {".pdf", ".png"}:
@@ -228,7 +241,7 @@ def build_manuscript_figures(
             for parent in promoted
         ):
             continue
-        note = _denominator_note(figure, contract, evidence_records, run_dir)
+        note = _denominator_note(figure, contract, evidence_records, run_dir, language=lang)
         if note is not None:
             context_notes.append(note)
             continue
@@ -241,7 +254,11 @@ def build_manuscript_figures(
                 message="A reader figure has no source-bound explanatory legend.",
                 evidence_ids=[figure.evidence_id], detail={"reason_code": reason},
             ))
-            caption = "Source-bound explanatory legend unavailable; figure requires review."
+            caption = (
+                "来源绑定的图注说明不可用，该图需人工审核。"
+                if lang == "zh"
+                else "Source-bound explanatory legend unavailable; figure requires review."
+            )
         figures.append(ManuscriptFigure(
             evidence_id=figure.evidence_id, relative_path=canonical_paths[figure.evidence_id],
             caption=caption, placement=_placement(contract) if contract else "supplementary",

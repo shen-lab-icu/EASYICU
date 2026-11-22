@@ -211,9 +211,12 @@ def _safe_covariate_label(
     *,
     context: Any = None,
     reader_display_labels: Mapping[str, str] | None = None,
+    language: str = "en",
 ) -> str | None:
     from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
+    from .manuscript_labels import has_cjk, normalize_paper_language
 
+    paper_lang = normalize_paper_language(language)
     candidates: list[str] = []
     if reader_display_labels:
         mapped = reader_display_labels.get(name)
@@ -231,6 +234,8 @@ def _safe_covariate_label(
     for raw in candidates:
         cleaned = " ".join(str(raw).split()).strip(" .;")
         if not cleaned or len(cleaned) > 80 or _UNSAFE_COVARIATE_LABEL_RE.search(cleaned):
+            continue
+        if paper_lang == "en" and has_cjk(cleaned):
             continue
         probe = f"The adjustment set comprised {cleaned}."
         if _looks_qualitative_scientific_assertion(probe):

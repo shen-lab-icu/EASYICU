@@ -48,6 +48,8 @@ def build_manuscript_reader(
     evidence_records: Sequence[EvidenceRecord] | None = None,
     binding_map: Mapping | None = None,
     untraced_numerics: Sequence[str] | None = None,
+    context: Any = None,
+    language: str = "en",
 ) -> dict[str, Any]:
     """Keep source numbers unchanged and order references by first citation."""
 
@@ -67,6 +69,8 @@ def build_manuscript_reader(
             plan=plan,
             evidence_records=evidence.records() if evidence_records is None else evidence_records,
             run_dir=evidence.root,
+            context=context,
+            language=language,
         ) if plan is not None else ()
     except ManuscriptTableProjectionError as exc:
         raise ManuscriptProvenanceError(str(exc)) from exc
@@ -78,6 +82,7 @@ def build_manuscript_reader(
         gallery = build_manuscript_figures(
             evidence_records=evidence.records() if evidence_records is None else evidence_records,
             run_dir=evidence.root,
+            language=language,
         )
     except ManuscriptFigureProjectionError as exc:
         raise ManuscriptProvenanceError(str(exc)) from exc

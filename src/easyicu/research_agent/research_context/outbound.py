@@ -14,6 +14,7 @@ from ..authority.table_one_binding import (
     table_one_private_code_label_map,
 )
 from ..schema import AnalysisStep, ResearchContext
+from easyicu.databases.profiles import database_display_name
 from ..gates.publication_disclosure import is_subject_count_name, small_cell_value
 from ..concept_availability import variable_source_unavailability
 from ..planning.adjustment_authority import AdjustmentSetAuthority
@@ -403,6 +404,9 @@ def outbound_safe_context_payload(
             "cohort": {
                 "cohort_name": context.cohort.cohort_name,
                 "database": context.cohort.database,
+                "database_display_name": database_display_name(
+                    context.cohort.database, include_demo_release=False
+                ),
                 "n_stays": context.cohort.n_stays,
                 "n_patients": context.cohort.n_patients,
                 "inclusion_contract": context.cohort.inclusion_criteria,

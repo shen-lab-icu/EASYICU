@@ -29,6 +29,7 @@ from .bibtex import (
     sanitise_bibtex_key,
 )
 from .manuscript_figures import ManuscriptFigure
+from .manuscript_labels import has_cjk, normalize_paper_language
 from ..literature import (
     CitationRecord,
     LiteratureBundle,
@@ -299,6 +300,8 @@ def scaffold_to_latex(
     figure_context: Sequence[str] = (),
     draft_watermark: bool = False,
     claim_base_url: Optional[str] = None,
+    language: str = "en",
+    source_database: Optional[str] = None,
 ) -> str:
     """Convert the markdown manuscript scaffold into a LaTeX document.
 
@@ -391,13 +394,32 @@ def scaffold_to_latex(
             body_sections = body_sections[1:]
 
     # Rebuild as LaTeX
+    paper_language = normalize_paper_language(language)
+    clean_source_database = " ".join(str(source_database or "").split()) or None
     parts: List[str] = []
     parts.append(latex_template_preamble(venue_template))
-    display_text = " ".join([markdown, title, *authors,
-                             *(str(cell) for table in tables for row in table.rows for cell in row),
-                             *(figure.caption for figure in figures)])
-    if re.search(r"[\u3400-\u9fff]", display_text):
+    display_text = " ".join([
+        markdown,
+        title,
+        *authors,
+        *(table.caption for table in tables),
+        *(str(col) for table in tables for col in table.columns),
+        *(str(cell) for table in tables for row in table.rows for cell in row),
+        *(note for table in tables for note in table.notes),
+        *(figure.caption for figure in figures),
+        *figure_context,
+        str(clean_source_database or ""),
+    ])
+    if paper_language == "zh":
         parts.append(r"\usepackage[fontset=fandol]{ctex}")
+    elif has_cjk(display_text):
+        # English paper with an incidental CJK glyph (e.g. an external author
+        # name): use ctex plain scheme and pin English headings/captions so
+        # References, Table, and Figure never switch to Chinese.
+        parts.append(r"\usepackage[scheme=plain,fontset=fandol]{ctex}")
+        parts.append(r"\renewcommand{\refname}{References}")
+        parts.append(r"\renewcommand{\figurename}{Figure}")
+        parts.append(r"\renewcommand{\tablename}{Table}")
     parts.append("")
     parts.append(r"\title{" + _escape_latex(title) + "}")
     parts.append(r"\author{" + r" \and ".join(_escape_latex(a) for a in authors) + "}")
@@ -408,10 +430,17 @@ def scaffold_to_latex(
     parts.append(r"\maketitle")
     parts.append("")
     if draft_watermark:
+        watermark_text = (
+            r"草稿 --- 请勿直接投稿\\需人工科学审核与作者确认。"
+            if paper_language == "zh"
+            else r"DRAFT -- NOT FOR SUBMISSION\\Human scientific and authorship review required."
+        )
         parts.extend(
             [
                 r"\begin{center}",
-                r"\fcolorbox{red}{red!5}{\parbox{0.92\linewidth}{\centering\bfseries\color{red}DRAFT -- NOT FOR SUBMISSION\\Human scientific and authorship review required.}}",
+                r"\fcolorbox{red}{red!5}{\parbox{0.92\linewidth}{\centering\bfseries\color{red}"
+                + watermark_text
+                + r"}}",
                 r"\end{center}",
                 "",
             ]
@@ -424,14 +453,33 @@ def scaffold_to_latex(
         4: r"\subsubsection",
     }
 
+    if clean_source_database and clean_source_database not in leading_title_body:
+        label_tex = (
+            r"\noindent\textbf{数据来源：}"
+            if paper_language == "zh"
+            else r"\noindent\textbf{Data source:} "
+        )
+        parts.append(label_tex + _escape_latex(clean_source_database) + r"\par")
+        parts.append("")
+
     if leading_title_body:
-        parts.append(_render_body(leading_title_body, claim_base_url=claim_base_url))
+        parts.append(
+            _render_body(
+                leading_title_body,
+                claim_base_url=claim_base_url,
+                language=paper_language,
+            )
+        )
         parts.append("")
 
     for level, title_text, body in body_sections:
         if level == 0 and title_text.strip().casefold() == "body":
             if body:
-                parts.append(_render_body(body, claim_base_url=claim_base_url))
+                parts.append(
+                    _render_body(
+                        body, claim_base_url=claim_base_url, language=paper_language,
+                    )
+                )
                 parts.append("")
             continue
         cmd = section_cmd.get(level, r"\paragraph")
@@ -441,13 +489,21 @@ def scaffold_to_latex(
             parts.append(r"\section{Discussion}")
             parts.append("")
             if body:
-                parts.append(_render_body(body, claim_base_url=claim_base_url))
+                parts.append(
+                    _render_body(
+                        body, claim_base_url=claim_base_url, language=paper_language,
+                    )
+                )
                 parts.append("")
             continue
         parts.append(cmd + "{" + _escape_latex(title_text) + "}")
         parts.append("")
         if body:
-            parts.append(_render_body(body, claim_base_url=claim_base_url))
+            parts.append(
+                _render_body(
+                    body, claim_base_url=claim_base_url, language=paper_language,
+                )
+            )
             parts.append("")
 
     if manuscript_citable_keys(bibliography):
@@ -462,18 +518,23 @@ def scaffold_to_latex(
             parts.append("")
 
     if figure_context:
-        parts.append(r"\section*{Cohort accounting}")
+        parts.append(
+            r"\section*{队列核对说明}"
+            if paper_language == "zh"
+            else r"\section*{Cohort accounting}"
+        )
         parts.extend(_escape_latex(note) + "\n" for note in figure_context)
 
     if tables:
-        parts.extend([r"\clearpage", r"\section*{Tables}", ""])
+        tables_heading = r"\section*{附表}" if paper_language == "zh" else r"\section*{Tables}"
+        parts.extend([r"\clearpage", tables_heading, ""])
         for table in tables:
             if not table.columns or any(len(row) != len(table.columns) for row in table.rows):
                 raise ValueError("reader table rows must match the declared columns")
             count = len(table.columns)
             weights = [1.0] * count
-            if table.columns[0] == "Characteristic":
-                weights = [1.5, *(0.55 if column in {"SMD", "P value"} else 1.1
+            if table.columns[0] in {"Characteristic", "特征"}:
+                weights = [1.5, *(0.55 if column in {"SMD", "P value", "P 值"} else 1.1
                                   for column in table.columns[1:])]
             layout = "@{}" + "".join(
                 r">{\raggedright\arraybackslash}p{\dimexpr"
@@ -504,7 +565,9 @@ def scaffold_to_latex(
     # makes it obvious when a reader contains only one composite main figure.
     if figure_paths:
         parts.append(r"\clearpage")
-        parts.append(r"\section*{Main figures}")
+        parts.append(
+            r"\section*{主图}" if paper_language == "zh" else r"\section*{Main figures}"
+        )
         parts.append("")
         for idx, (fig_id, fig_rel_path) in enumerate(figure_paths, start=1):
             normalized_figure_path = str(fig_rel_path).replace("\\", "/")
@@ -537,7 +600,11 @@ def scaffold_to_latex(
 
     if supplementary_figure_paths:
         parts.append(r"\clearpage")
-        parts.append(r"\section*{Supplementary figures}")
+        parts.append(
+            r"\section*{补充图}"
+            if paper_language == "zh"
+            else r"\section*{Supplementary figures}"
+        )
         parts.append(r"\setcounter{figure}{0}\renewcommand{\thefigure}{S\arabic{figure}}")
         parts.append("")
         for fig_id, fig_rel_path in supplementary_figure_paths:
@@ -607,8 +674,14 @@ def latex_template_preamble(venue_template: str = "article") -> str:
     return (head + "\n" + textwrap.dedent(common).strip()).strip()
 
 
-def _render_body(body: str, *, claim_base_url: Optional[str] = None) -> str:
+def _render_body(
+    body: str,
+    *,
+    claim_base_url: Optional[str] = None,
+    language: str = "en",
+) -> str:
     """Render a section body: bullets become itemize, paragraphs stay as-is."""
+    paper_language = normalize_paper_language(language)
     lines = body.splitlines()
     out: List[str] = []
     bullet_buffer: List[str] = []
@@ -630,7 +703,10 @@ def _render_body(body: str, *, claim_base_url: Optional[str] = None) -> str:
         if definition:
             flush_bullets()
             if not provenance_started:
-                out.extend([r"\section*{Numeric provenance}", ""])
+                out.extend([
+                    r"\section*{数值溯源}" if paper_language == "zh" else r"\section*{Numeric provenance}",
+                    "",
+                ])
                 provenance_started = True
             definition_text = _escape_latex(definition.group("text"))
             definition_text = (

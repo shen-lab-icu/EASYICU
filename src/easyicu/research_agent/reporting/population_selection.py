@@ -50,7 +50,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Mapping, Optional, Sequence
 
-from easyicu.databases.profiles import get_database_profile
+from easyicu.databases.profiles import database_display_name, get_database_profile
 
 from ..research_context.concept_population import (
     ConceptCohortWindow,
@@ -245,14 +245,7 @@ def analyzed_population(
 
 
 def _database_label(database: Any) -> Optional[str]:
-    try:
-        profile = get_database_profile(str(database or ""))
-    except KeyError:
-        return None
-    label = profile.display_name
-    if not profile.is_public and profile.reference_release:
-        label = f"{label} v{profile.reference_release}"
-    return " ".join(str(label or "").split()) or None
+    return database_display_name(database, include_demo_release=True)
 
 
 def host_may_cite_population_statement(population: AnalyzedPopulation | None) -> bool:
@@ -359,6 +352,8 @@ def writer_population_block(population: AnalyzedPopulation | None) -> str:
         )
     else:
         lines.append("- Rows analyzed: " + _SCOPE_TEXT[population.source_scope])
+        if population.source_database_label is not None:
+            lines.append(f"- Source database: {population.source_database_label}.")
         if name is not None:
             lines.append(f"- Population name: {name}.")
         concept = _concept_items(population.concept_population)
@@ -405,6 +400,12 @@ def writer_population_block(population: AnalyzedPopulation | None) -> str:
                 + _listed(list(population.unapplied_population_criteria))
             )
     lines.append(_DESCRIBE_RULE)
+    if population is not None and population.source_database_label is not None:
+        lines.append(
+            f"- Name the data source using its exact registered display name "
+            f"({population.source_database_label}) in Methods, Abstract, and Title; "
+            f"never use raw database keys or abbreviations."
+        )
     if name is not None:
         lines.append(_NAME_RULE)
     if population is not None and population.unapplied_population_criteria:

@@ -20,7 +20,9 @@ from .manuscript_labels import (
     RecordedConceptDefinition,
     audit_recorded_definitions,
     extract_recorded_definitions,
+    has_cjk,
     host_recorded_definition_sentence,
+    normalize_paper_language,
     researcher_definition_placeholder,
     select_definition_evidence_id,
 )
@@ -155,6 +157,8 @@ def _select_safe_baseline_reader_label(
     required: str,
     aliases: Sequence[str],
     preferred_labels: set[str],
+    *,
+    language: str = "en",
 ) -> str | None:
     """Choose one number-free, reader-facing alias that passes STRICT claim policy."""
 
@@ -162,6 +166,7 @@ def _select_safe_baseline_reader_label(
         _looks_qualitative_scientific_assertion,
     )
 
+    paper_lang = normalize_paper_language(language)
     preferred: list[str] = []
     descriptive: list[str] = []
     fallback: list[str] = []
@@ -169,6 +174,8 @@ def _select_safe_baseline_reader_label(
     for raw in aliases:
         alias = " ".join(str(raw or "").split())
         if not alias or alias.casefold() in seen:
+            continue
+        if paper_lang == "en" and has_cjk(alias):
             continue
         seen.add(alias.casefold())
         if alias.casefold() in preferred_labels:
@@ -247,7 +254,9 @@ def render_baseline_methods_statement(
     seen_labels: set[str] = set()
     for name in missing_names:
         aliases = expected_mentions.get(name, ())
-        label = _select_safe_baseline_reader_label(name, aliases, preferred_labels)
+        label = _select_safe_baseline_reader_label(
+            name, aliases, preferred_labels, language=language,
+        )
         if label is None:
             continue
         covered.append(name)

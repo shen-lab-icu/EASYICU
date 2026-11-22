@@ -100,7 +100,11 @@ from .manuscript_audit_repair import (
     sentence_key,
     unregistered_evidence_feedback,
 )
-from .manuscript_labels import reader_claim_labels
+from .manuscript_labels import normalize_paper_language, reader_claim_labels
+from .manuscript_source_name import (
+    ensure_registered_source_database_facts,
+    registered_source_database_name,
+)
 from .manuscript_surface import repair_filtered_section_openers
 from .administrative_authority import load_manuscript_administrative_authority
 from .manuscript_provenance import (
@@ -715,6 +719,8 @@ def _persist_manuscript_provenance_artifact(
     literature: LiteratureBundle | None = None,
     evidence_records: Sequence[Any] | None = None,
     untraced_numerics: Sequence[str] | None = None,
+    context: ResearchContext | None = None,
+    language: str = "en",
 ) -> None:
     """Persist the path-free number -> JSON -> code/data reader contract."""
     if isinstance(plan, AnalysisPlan) and plan.deliverables is not None:
@@ -728,6 +734,7 @@ def _persist_manuscript_provenance_artifact(
             binding_map=numeric_binding_map,
             untraced_numerics=untraced_numerics,
             plan=plan, literature=literature, evidence_records=evidence_records,
+            context=context, language=language,
         )
     except ManuscriptProvenanceError as exc:
         findings.append(
@@ -784,6 +791,7 @@ def _persist_reader_artifacts(
     literature: LiteratureBundle | None,
     evidence_records: Sequence[Any],
     untraced_numerics: Sequence[str] | None = None,
+    language: str = "en",
 ) -> None:
     """Persist what the reader and the signing reviewer read beside the bound text."""
 
@@ -792,11 +800,13 @@ def _persist_reader_artifacts(
         evidence=evidence, findings=findings, plan=plan, literature=literature,
         evidence_records=evidence_records,
         untraced_numerics=untraced_numerics,
+        context=context, language=language,
     )
     persist_publication_disclosure_review(
         context=context, plan=plan, evidence_records=evidence_records,
         numeric_binding_map=numeric_binding_map, run_dir=run_dir,
         evidence=evidence, findings=findings,
+        language=language,
     )
 
 
@@ -1791,6 +1801,7 @@ def _draft_manuscript(
     # The Writer is told them; the host restores any callout the draft lacks.
     reader_tables = declared_table_callouts(
         plan=execute_result.plan, evidence_records=current_verified_evidence_records, run_dir=run_dir,
+        context=context, language=run_language,
     )
     preferred_writer_evidence_names = _preferred_writer_evidence_names(
         evidence,
@@ -2211,6 +2222,12 @@ def _draft_manuscript(
     )
     if method_finding is not None:
         findings.append(method_finding)
+    if scaffold and context is not None and not writer_error_message:
+        scaffold, _source_db_repairs = ensure_registered_source_database_facts(
+            scaffold,
+            database=getattr(getattr(context, "cohort", None), "database", None),
+            language=run_language,
+        )
     scaffold = _place_host_claims_and_restore_structure(
         pipeline,
         scaffold,
@@ -2669,6 +2686,12 @@ def _bind_and_review_manuscript(
         manuscript_language=manuscript_language,
         findings=findings,
     )
+    if bound and context is not None and not writer_error_message:
+        bound, _bound_source_db_repairs = ensure_registered_source_database_facts(
+            bound,
+            database=getattr(getattr(context, "cohort", None), "database", None),
+            language=manuscript_language,
+        )
     from .manuscript_quality import repair_reader_structure_from_existing_prose
 
     bound, post_filter_structural_repairs = repair_reader_structure_from_existing_prose(
@@ -2893,6 +2916,7 @@ def _bind_and_review_manuscript(
             evidence=evidence, findings=findings, context=context, plan=plan, literature=literature,
             evidence_records=evidence.current_verified_records(per_step_records),
             untraced_numerics=untraced_numerics,
+            language=manuscript_language,
         )
 
     manuscript_critique, critic_review_error = _review_manuscript_with_fail_safe(
@@ -3088,7 +3112,7 @@ def _append_deferred_source_flow(
     # Raise on a broken link before replacing any reader-facing manuscript.
     build_manuscript_reader(manuscript=bound, evidence=evidence, binding_map=claims,
         plan=plan, literature=literature, evidence_records=current_records,
-        untraced_numerics=binding.untraced_numerics)
+        untraced_numerics=binding.untraced_numerics, context=context, language=language)
     bound = write_report(binding.bound_path, bound, context.cohort.provenance)
     record = evidence.register_file(kind="log", description="Manuscript with locally verified source-population counts.",
         source_path=binding.bound_path, evidence_id="manuscript_scaffold_bound", producer="pipeline",
@@ -3096,7 +3120,8 @@ def _append_deferred_source_flow(
     record_result_facts(bound, binding.primary_result_facts, run_dir=run_dir, evidence=evidence)
     _persist_reader_artifacts(bound=bound, numeric_binding_map=claims, run_dir=run_dir,
         evidence=evidence, findings=findings, context=context, plan=plan, literature=literature,
-        evidence_records=current_records, untraced_numerics=binding.untraced_numerics)
+        evidence_records=current_records, untraced_numerics=binding.untraced_numerics,
+        language=language)
     _persist_manuscript_quality_artifacts(bound=bound, bound_evidence_id=record.evidence_id,
         run_dir=run_dir, evidence=evidence, findings=findings, analysis_plan=plan,
         expected_primary_result_facts=binding.primary_result_facts,
@@ -3187,6 +3212,7 @@ def _publish_and_audit_manuscript(
     run_dir: Path,
     run_id: str,
     emit_progress: Callable[..., None],
+    run_language: str = "en",
 ) -> None:
     """Render publication artifacts and run post-binding scientific audits."""
     from ..contracts.product_files import EMPTY_BIBTEX, host_delivery_owners
@@ -3239,8 +3265,15 @@ def _publish_and_audit_manuscript(
             # ``evidence/<file>``).  Select exactly one compile-safe export per
             # logical figure; publication TIFF remains registered for release
             # but is not a LaTeX input.
+            paper_language = normalize_paper_language(run_language)
+            source_database = registered_source_database_name(
+                getattr(getattr(context, "cohort", None), "database", None),
+                include_demo_release=False,
+            )
             figure_projection = build_manuscript_figures(
-                evidence_records=current_verified_evidence_records, run_dir=run_dir,
+                evidence_records=current_verified_evidence_records,
+                run_dir=run_dir,
+                language=paper_language,
             )
             findings.extend(figure_projection.findings)
             register_manuscript_figure_projection(evidence, figure_projection)
@@ -3274,9 +3307,15 @@ def _publish_and_audit_manuscript(
                 figures=figure_projection.figures,
                 figure_context=[note["text"] for note in figure_projection.context_notes],
                 tables=build_manuscript_tables(
-                    plan=plan, evidence_records=current_verified_evidence_records, run_dir=run_dir,
+                    plan=plan,
+                    evidence_records=current_verified_evidence_records,
+                    run_dir=run_dir,
+                    context=context,
+                    language=paper_language,
                 ),
                 draft_watermark=draft_watermark,
+                language=paper_language,
+                source_database=source_database,
             )
             tex_path = run_dir / "manuscript_scaffold.tex"
             tex_path.write_text(tex, encoding="utf-8")
@@ -4034,6 +4073,7 @@ def _draft_bind_and_repair_manuscript(
             evidence=evidence, findings=findings, context=context, plan=execute_result.plan,
             literature=literature, evidence_records=evidence.current_verified_records(per_step_records),
             untraced_numerics=binding.untraced_numerics,
+            language=run_language,
         )
     if draft.scaffold != initial_draft.scaffold or (
         getattr(initial_draft, "unregistered_evidence", ()) and draft is not initial_draft
@@ -4323,6 +4363,7 @@ def run_write_phase(
         run_dir=run_dir,
         run_id=run_id,
         emit_progress=emit_progress,
+        run_language=run_language,
     )
 
     _write_reproducibility_artifacts(
