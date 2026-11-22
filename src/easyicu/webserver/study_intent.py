@@ -42,6 +42,10 @@ from easyicu.outcome_availability import (
     stated_mortality_setting_mentions,
 )
 from easyicu.research_agent.planning.analysis_types import COMPETING_EVENT_TERMS
+from easyicu.research_agent.research_context.question_abbreviations import (
+    clinical_abbreviation_patterns,
+    question_abbreviation_readings,
+)
 from easyicu.research_agent.research_context.temporal_semantics import (
     event_anchored_spans,
 )
@@ -145,9 +149,9 @@ _PHRASE_TO_CONCEPT: Tuple[Tuple[str, str], ...] = (
     # A spelled-out catalog name is read by its own name ("lactate
     # dehydrogenase" is ldh, not lactate): see ``_resolved_reading``.  These are
     # the abbreviations and name variants the catalog does not spell.
+    *clinical_abbreviation_patterns(),
     (r"\bldh\b", "ldh"),
     (r"\bhba1c\b|\ba1c\b|glyc(?:ated|osylated)\s+h(?:ae|e)moglobin", "hba1c"),
-    (r"\bplr\b", "plr"),
     (r"\bnlr\b", "nlr"),
     (r"lactate|乳酸", "lact"),
     (r"\bsofa-?2\b|sofa2", "sofa2"),
@@ -163,7 +167,7 @@ _PHRASE_TO_CONCEPT: Tuple[Tuple[str, str], ...] = (
     (r"albumin|白蛋白", "alb"),
     (r"h(ae|e)moglobin|血红蛋白", "hgb"),
     (r"\bwbc\b|white cell|白细胞", "wbc"),
-    (r"\bph\b|酸碱", "ph"),
+    (r"酸碱", "ph"),
     (r"base excess|碱剩余", "be"),
     (r"heart rate|心率", "hr"),
     (r"\bmap\b|mean arterial|平均动脉压", "map"),
@@ -563,6 +567,10 @@ def _catalog_name_readings(text: str) -> Tuple[Tuple[str, int, int], ...]:
         (concept_id, match.start(), match.end())
         for concept_id, pattern in _catalog_name_patterns()
         for match in pattern.finditer(text)
+    ) + tuple(
+        (reading.clinical_concept, reading.start, reading.end)
+        for reading in question_abbreviation_readings(text)
+        if reading.meaning == "clinical"
     )
 
 
@@ -606,6 +614,13 @@ def _resolved_reading(
     of a ratio or a clearance the catalog does not name is not read at all, so
     the slot stays unread rather than naming the analyte it is computed from.
     """
+
+    if any(
+        reading.clinical_concept == concept and (reading.start, reading.end) == (start, end)
+        and reading.meaning != "clinical"
+        for reading in question_abbreviation_readings(text)
+    ):
+        return None
 
     longest: Optional[Tuple[str, int, int]] = None
     if concept == "los_icu":
@@ -1839,10 +1854,10 @@ def stated_comparison_groupings(question: str) -> Tuple[StatedComparisonGrouping
 
 
 def catalog_named_concepts(text: str) -> Tuple[str, ...]:
-    """Each concept ``text`` names by the concept dictionary's own names, in text order.
+    """Each concept ``text`` names by its catalog name or resolved clinical abbreviation.
 
     The study readers name what a sentence studies from their own phrases;
-    this reads only the dictionary's names ("钾" for potassium, as in
+    this reads the dictionary's names ("钾" for potassium, as in
     「血钾」), each as a whole phrase and not negated.  It checks a statement
     against a sentence; it reads no role.  A treatment named by its use or
     by its dose reads that concept (「使用胰岛素」 is insulin's use).
