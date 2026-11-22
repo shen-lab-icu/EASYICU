@@ -223,6 +223,7 @@ def _inset_forest_row_labels(ax: Any) -> None:
     ax.tick_params(axis="y", left=False)
     ax.figure.canvas.draw()
     renderer = ax.figure.canvas.get_renderer()
+    annotations = []
     for position, label in zip(ticks, labels):
         text = ax.annotate(
             label, xy=(0, position), xycoords=("axes fraction", "data"),
@@ -233,6 +234,18 @@ def _inset_forest_row_labels(ax: Any) -> None:
             label, renderer=renderer, font=text.get_fontproperties(),
             width=ax.get_window_extent(renderer).width * 0.58,
         ))
+        annotations.append(text)
+    # Grow the canvas when wrapped row labels need more vertical space than
+    # the forest's current row pitch.  The data coordinates remain unchanged.
+    if len(annotations) > 1:
+        ax.figure.canvas.draw()
+        renderer = ax.figure.canvas.get_renderer()
+        heights = [text.get_window_extent(renderer).height for text in annotations]
+        positions = sorted(ax.transData.transform((0, tick))[1] for tick in ticks)
+        pitch = min(b - a for a, b in zip(positions, positions[1:]))
+        if pitch > 0 and max(heights) > pitch:
+            width, height = ax.figure.get_size_inches()
+            ax.figure.set_size_inches(width, height * max(heights) / pitch * 1.1, forward=False)
 
 
 def _reader_contrast_labels(

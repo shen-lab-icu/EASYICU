@@ -2584,6 +2584,22 @@ def drop_untraceable_numeric_sentences(
     return filtered, removed
 
 
+def _indefinite_article(phrase: str) -> str:
+    """Choose an English article from the opening word's usual pronunciation."""
+    match = re.search(r"[A-Za-z]+", phrase)
+    if not match:
+        return "a"
+    word = match.group()
+    lower = word.casefold()
+    if word.isupper() and len(word) > 1:
+        return "an" if word[0] in "AEFHILMNORSX" else "a"
+    if lower.startswith(("hour", "honest", "honor", "heir")):
+        return "an"
+    if lower.startswith(("unit", "union", "univers", "uniform", "unicorn", "use", "usual", "euro", "one", "once")):
+        return "a"
+    return "an" if lower[0] in "aeiou" else "a"
+
+
 def repair_single_variant_robustness_metric_prose(
     scaffold: str,
     *,
@@ -2625,11 +2641,7 @@ def repair_single_variant_robustness_metric_prose(
     if metric_label is None:
         return scaffold, []
     canonical = (
-        f"The evaluated robustness specification had an {metric_label} of "
-        f"{row.point_estimate:.12g} (95% CI, {row.ci_low:.12g}–"
-        f"{row.ci_high:.12g}) {{evidence:{row.evidence_id}}}."
-        if metric_label == "AUROC"
-        else f"The evaluated robustness specification had a {metric_label} of "
+        f"The evaluated robustness specification had {_indefinite_article(metric_label)} {metric_label} of "
         f"{row.point_estimate:.12g} (95% CI, {row.ci_low:.12g}–"
         f"{row.ci_high:.12g}) {{evidence:{row.evidence_id}}}."
     )

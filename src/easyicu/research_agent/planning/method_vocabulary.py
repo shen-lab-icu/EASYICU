@@ -40,6 +40,16 @@ ORDINAL_EXPOSURE_DERIVATION_AND_QUALITY_CONTROL = (
     "ordinal_exposure_derivation_and_quality_control"
 )
 
+# Reader names for the closed variance-estimator vocabulary.  These are used
+# only in a variance-method field, never to translate arbitrary source text.
+VARIANCE_ESTIMATOR_DISPLAY_NAMES = {
+    "model_based": "Model-based",
+    "heteroskedasticity_robust": "Heteroskedasticity-robust",
+    "cluster_robust": "Cluster-robust",
+    "none_counts_only": "Counts only",
+    "bootstrap": "Bootstrap",
+}
+
 __all__ = [
     "ADJUSTED_ASSOCIATION_MODELS",
     "BINARY_OUTCOME_INCIDENCE_AND_ABSOLUTE_RISK",
@@ -50,4 +60,5 @@ __all__ = [
     "MISSINGNESS_SOURCE_AVAILABILITY_AUDIT",
     "ORDINAL_EXPOSURE_DERIVATION_AND_QUALITY_CONTROL",
     "RIGHT_SKEWED_DISTRIBUTION_AND_MEASUREMENT_AVAILABILITY_AUDIT",
+    "VARIANCE_ESTIMATOR_DISPLAY_NAMES",
 ]

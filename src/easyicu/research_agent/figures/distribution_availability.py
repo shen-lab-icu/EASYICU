@@ -1019,7 +1019,7 @@ def render_distribution_availability_bundle_from_prior_outputs(
     bars = ax_b.barh(positions, percentages, color=palette["blue_soft"], height=0.58)
     ax_b.set_yticks(list(positions))
     ax_b.set_yticklabels(
-        [_wrapped_axis_label(status) for status in prepared.status_schema]
+        [str(status).strip() for status in prepared.status_schema], fontsize=6.0
     )
     ax_b.invert_yaxis()
     ax_b.set_xlim(0, 100)
@@ -1036,7 +1036,7 @@ def render_distribution_availability_bundle_from_prior_outputs(
             fontsize=6.3,
         )
     add_panel_label(ax_b, "B", x=-0.12, y=1.03)
-    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.20, top=0.86, wspace=0.42)
+    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.20, top=0.86, wspace=1.65)
 
     stem = "distribution_availability"
     contract = make_figure_contract(
