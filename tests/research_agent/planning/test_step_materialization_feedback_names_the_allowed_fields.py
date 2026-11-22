@@ -1,7 +1,6 @@
 """Step retries repair existing fields without inventing explanatory keys."""
 
 import copy
-import hashlib
 import json
 
 import pytest
@@ -74,8 +73,7 @@ def _corrected():
 
 
 def _recorded_shapes():
-    # Both forbidden keys and these closed enum values also reconstruct the
-    # recorded violation hashes. No free-form model output is used.
+    # Use the recorded forbidden field with synthetic closed-enum values.
     second, third = _corrected(), _corrected()
     second["step"]["outline_population_scope"] = "analysis_cohort"
     third["step"]["outline_population_scope"] = "primary_model"
@@ -113,18 +111,20 @@ def test_first_rejection_has_the_recorded_mapping_shape():
     }
 
 
-@pytest.mark.parametrize(("index", "digest"), [
-    (1, "c34bb466c56acb11560ab3d0f7bc3e2e2b2b9e1d52a653e4f4aa37f57da54986"),
-    (2, "348d513e85124abb1c8a9bfe4a31b46cc0ca253f198f669e02f933d460284b5f"),
-])
+@pytest.mark.parametrize("index", [1, 2])
 @pytest.mark.parametrize("outputs", [[], [_OUTPUT]])
-def test_forbidden_scope_shapes_keep_their_recorded_diagnostics(index, digest, outputs):
+def test_forbidden_scope_shapes_keep_their_recorded_diagnostics(index, outputs):
     payload = _recorded_shapes()[index]
     payload["step"]["outputs"] = outputs
     with pytest.raises(ValidationError) as caught:
         parse_progressive_step_materialization(json.dumps(payload))
-    assert hashlib.sha256(render_parse_failure(caught.value).encode()).hexdigest() == digest
-    assert caught.value.errors()[0]["loc"] == ("step", "outline_population_scope")
+    assert render_parse_failure(caught.value) == (
+        "1 problem(s), all of which must be fixed together in one corrected response:\n"
+        "    - step.outline_population_scope: Extra inputs are not permitted"
+    )
+    [issue] = caught.value.errors(include_input=False)
+    assert issue["loc"] == ("step", "outline_population_scope")
+    assert issue["type"] == "extra_forbidden"
 
 
 @pytest.mark.parametrize("module", ["measurement_audit", "custom_analysis", "visualization", "report"])

@@ -681,13 +681,19 @@ def test_unsplit_pdf_clause_gets_named_stop(tmp_path, monkeypatch, language, tie
     reasons = {request.payload["reason"] for request in requests}
     assert "question_requirement_not_covered" in reasons
     assert all(request.payload["approval_allowed"] is False for request in requests)
+    pdf_clause, clinical_clause = review["judged"][0]["clauses"]
+    assert pdf_clause["quote"] == delivery
+    assert pdf_clause["disposition"] == ("not_covered" if first else "covered")
+    assert clinical_clause["quote"] == clinical
+    assert clinical_clause["disposition"] == "not_covered"
     with pytest.raises(ValueError, match="scientific-stop request cannot be approved"):
         _run_approved_handoff(
             context, attempt.output, evidence, findings,
             lambda _plan: pytest.fail("a named approval stop reached the Writer"),
         )
     card = _confirmation(tmp_path, monkeypatch, language, _fixture_profile(tier), context.research_question, requests)
-    assert delivery in card
+    assert clinical in card
+    assert (delivery in card) == first
     assert ("批准并开始分析" if zh else "Approve and start analysis") not in card
 
 

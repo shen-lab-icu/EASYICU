@@ -164,17 +164,13 @@ def test_same_18_parts_with_scripted_intake(shadow_events) -> None:
                 unknown_by_language[language] += 1
             disagreements = summary["disagreements"]
             differences.update(disagreements)
-            bucket = next((name for name, count in disagreements.items() if count), None)
-            print("RC1C_ROW", json.dumps({
-                "dataset": 18, "id": facet, "language": language, "facet": facet,
-                "v1": row["v1"], "v2": row["v2"], "reason": row["v1_reason"], "bucket": bucket,
-            }))
     assert sum(group["unknown"] for group in counts.values()) <= 4
     assert unknown_by_language == {"en": 2, "zh": 2}
     assert counts["delivery"] == {"covered": 2}
     assert counts["time_zero"] == {"unknown": 2}
     assert counts["unit"] == {"unknown": 2}
-    assert differences == Counter(prose_proven=2, v2_under_typing=1)
+    # An atomic method quote remains an attestation when its only support is step intent.
+    assert differences == Counter(v2_under_typing=1)
 
 
 def test_legacy_plan_without_a_typed_contract_reports_unknown(monkeypatch, shadow_events) -> None:
