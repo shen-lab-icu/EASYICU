@@ -22,7 +22,6 @@ import os
 import re
 import stat
 import time
-import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
@@ -34,9 +33,15 @@ from easyicu.webserver.descriptive_result_projection import bound_descriptive_va
 from easyicu.webserver.stratified_result_projection import requested_secondary_step_ids, requested_secondary_tables, stratified_summary
 from easyicu.webserver.execution_failure import (
     EXECUTION_FAILURE_CODES,
+    PIPELINE_FAILURE_OWNER,
+    FailureLocation,
     call_with_failure_location,
     execution_failure_diagnostic,
+    pipeline_exception_chain as _pipeline_exception_chain,
+    safe_easyicu_exception_class,
     safe_execution_step_id,
+    safe_qualified_exception_type,
+    safe_traceback_frames,
     track_failure_location,
 )
 
@@ -305,23 +310,13 @@ _MATERIALIZED_FEATURE_SUFFIXES = tuple(
 _RECORDED_EXCEPTION_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9_]{0,79}")
 
 
-def _recorded_exception_type(item: BaseException) -> Optional[str]:
-    """The class name a failure diagnostic records for one chain member.
-
-    A class EasyICU defines is recorded by its name: the name is code, not
-    data, and it says which owner refused. Builtin and third-party classes are
-    not: ``RuntimeError`` names no owner, and the repair for an unattributable
-    failure is a typed EasyICU exception, never persisted exception text. The
-    review-resume diagnostic reads the defining module the same way.
-    """
-
+def _recorded_exception_type(item: BaseException, *, verify_definition: bool = False) -> Optional[str]:
+    """Classify EasyICU exception names and verify their origin for receipts."""
     cls = type(item)
     name = cls.__name__
-    if not str(cls.__module__).startswith("easyicu."):
+    if not str(cls.__module__).startswith("easyicu.") or not _RECORDED_EXCEPTION_NAME_RE.fullmatch(name):
         return None
-    if _RECORDED_EXCEPTION_NAME_RE.fullmatch(name) is None:
-        return None
-    return name
+    return safe_easyicu_exception_class(item) if verify_definition else name
 
 
 @dataclass(frozen=True)
@@ -1081,17 +1076,6 @@ def _progressive_compile_failure_message(exc: BaseException) -> str:
     )
 
 
-def _pipeline_exception_chain(exc: BaseException) -> List[BaseException]:
-    """Return one bounded exception chain without following cycles."""
-
-    chain: List[BaseException] = []
-    current: Optional[BaseException] = exc
-    while current is not None and current not in chain and len(chain) < 8:
-        chain.append(current)
-        current = current.__cause__ or current.__context__
-    return chain
-
-
 def _safe_pipeline_attempt_metadata(exc: BaseException) -> List[Dict[str, Any]]:
     """Extract only the approved, response-free structured-attempt fields."""
 
@@ -1184,7 +1168,9 @@ def _safe_column_identifiers(values: Any, *, limit: int = 16) -> List[str]:
     return safe
 
 
-def _safe_pipeline_typed_failure(exc: BaseException) -> Dict[str, Any]:
+def _safe_pipeline_typed_failure(
+    exc: BaseException, *, execution_fallback: bool | None = None,
+) -> Dict[str, Any]:
     """Project one allowlisted owner diagnostic without exception text."""
 
     from easyicu.databases.research_approval import CapabilityApprovalError
@@ -1499,6 +1485,15 @@ def _safe_pipeline_typed_failure(exc: BaseException) -> Dict[str, Any]:
                 "reason_code": "provider_http_error",
                 "status_code": status_code,
             }
+    if execution_fallback is None:
+        execution_fallback = any(
+            isinstance(getattr(item, "easyicu_failure_location", None), FailureLocation)
+            for item in chain
+        )
+    # Fallback coordinates come from the host boundary and traceback. An
+    # exception's diagnostic mapping cannot assert this owner or its fields.
+    if execution_fallback:
+        return execution_failure_diagnostic(chain)
     return {}
 
 
@@ -1532,8 +1527,11 @@ def _pipeline_failure_category(exc: BaseException) -> str:
 
 
 def _receipt_typed_failure(exc: BaseException, code: str) -> Dict[str, Any]:
-    typed = _safe_pipeline_typed_failure(exc)
-    if code in EXECUTION_FAILURE_CODES or code == "research_pipeline_provider_timeout":
+    execution_fallback = code in EXECUTION_FAILURE_CODES
+    typed = _safe_pipeline_typed_failure(exc, execution_fallback=execution_fallback)
+    if typed.get("owner") == PIPELINE_FAILURE_OWNER:
+        return typed
+    if execution_fallback or code == "research_pipeline_provider_timeout":
         return {**execution_failure_diagnostic(
             _pipeline_exception_chain(exc),
             observed_coordinates_only=code == "research_pipeline_provider_timeout",
@@ -1611,29 +1609,17 @@ def _write_pipeline_failure_diagnostic(
 
     attempts = _safe_pipeline_attempt_metadata(exc)
     typed = _receipt_typed_failure(exc, code)
-    exception_types = [name for item in _pipeline_exception_chain(exc) if (name := _recorded_exception_type(item)) is not None]
+    chain = _pipeline_exception_chain(exc)
+    exception_types = [
+        name for item in chain
+        if (name := _recorded_exception_type(item, verify_definition=True)) is not None
+    ]
     if code in EXECUTION_FAILURE_CODES and not exception_types:
         exception_types.append(typed["exception_type"])
     diagnostic_message = "The governed Research Agent operation failed."
     message_sha256 = hashlib.sha256(
         f"{type(exc).__name__}: {exc}".encode("utf-8")
     ).hexdigest()
-    traceback_frames = []
-    for item in _pipeline_exception_chain(exc):
-        for frame in traceback.extract_tb(item.__traceback__):
-            filename = Path(frame.filename).name
-            function = str(frame.name or "").strip()
-            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", filename):
-                continue
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_<>]{0,159}", function):
-                continue
-            traceback_frames.append(
-                {
-                    "file": filename,
-                    "function": function,
-                    "line": int(frame.lineno),
-                }
-            )
     retry_history = next((
         safe_structured_attempt_metadata(rows)
         for item in _pipeline_exception_chain(exc)
@@ -1655,7 +1641,7 @@ def _write_pipeline_failure_diagnostic(
         # Bounded code coordinates make an otherwise generic RuntimeError
         # attributable without persisting exception messages, prompts, paths,
         # provider output, or patient data.
-        "traceback_frames": traceback_frames[-16:],
+        "traceback_frames": safe_traceback_frames(chain),
         "message": diagnostic_message,
         "message_sha256": message_sha256,
         "structured_retry_history": retry_history,
@@ -1987,14 +1973,9 @@ def _write_review_resume_failure_diagnostic(
 ) -> Optional[str]:
     """Persist a private, bounded diagnostic for one failed review resume."""
 
-    module = type(exc).__module__
-    name = type(exc).__name__
     exception_type = (
-        f"{module}.{name}"
-        if module == "builtins"
-        or module == "pydantic_core"
-        or module.startswith("easyicu.")
-        else "unclassified"
+        "pydantic_core.ValidationError" if type(exc) is ValidationError
+        else safe_qualified_exception_type(exc)
     )
     payload = {
         "schema_version": "easyicu.web-research-review-resume-failure/1",
@@ -7929,6 +7910,10 @@ def make_research_pipeline_run_runner(
         # Validated by the launch preparation; its concepts and window shape
         # the materialization below, and its owner signs the projection.
         trajectory_design = _validate_trajectory_design(study)
+        trajectory_concepts = (
+            (*trajectory_design.required_concepts, *trajectory_design.population_concepts)
+            if trajectory_design is not None else ()
+        )
         selected_credential_source = authority.credential_source
         development_resume_binding = execution.development_resume_binding
         development_resume_acquisition = execution.development_resume_acquisition
@@ -8082,6 +8067,7 @@ def make_research_pipeline_run_runner(
                     sensitivity_specs=sensitivity_specs,
                     additional_outcomes=candidate_outcome_concepts,
                     analysis_inputs=_candidate_analysis_inputs(candidate_authority),
+                    trajectory_concepts=trajectory_concepts,
                     source_study=study,
                 )
                 bound_plan_revision_contract = candidate_authority.contract
@@ -8146,6 +8132,7 @@ def make_research_pipeline_run_runner(
                     covariates=covariates, sensitivity_specs=sensitivity_specs,
                     additional_outcomes=candidate_outcome_concepts,
                     analysis_inputs=bound_exposure_groupings.concepts,
+                    trajectory_concepts=trajectory_concepts,
                     source_study=study,
                 )
         if bound_analysis_inputs is None and prepared_revision is not None:
@@ -8509,14 +8496,7 @@ def make_research_pipeline_run_runner(
                         # A declared trajectory design is admitted on the
                         # catalog's columns, so its concepts, and those its
                         # population reads, must be on it.
-                        *(
-                            (
-                                *trajectory_design.required_concepts,
-                                *trajectory_design.population_concepts,
-                            )
-                            if trajectory_design is not None
-                            else ()
-                        ),
+                        *trajectory_concepts,
                     ),
                     patient_grouping=patient_grouping,
                     patient_grouping_status=planning_grouping_status,
@@ -8611,7 +8591,10 @@ def make_research_pipeline_run_runner(
                     database=database,
                     require_outcome=foundation_profile["require_outcome"],
                     emit_trajectory=(
-                        (patient_grouping is None or any(spec.strategy == "time_varying" for spec in sensitivity_specs))
+                        # Signed trajectories use the same opaque stay keys as
+                        # the grouped cohort. The materializer binds both tiers.
+                        (trajectory_design is not None or patient_grouping is None
+                         or any(spec.strategy == "time_varying" for spec in sensitivity_specs))
                         and _analysis_requires_longitudinal_trajectory(
                             candidate_planning_study,
                             validated_design=validated_analysis_design,
