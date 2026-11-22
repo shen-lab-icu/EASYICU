@@ -14,3 +14,6 @@ Final tip: the commit that carries this file. Segments run on `20b6af0e3` (b105)
 | `tests/webserver/test_windows_laptop_acceptance_http.py::test_synthetic_laptop_acceptance_over_http[False,True]` | same read-guard denial of the synthetic MetaVision source at both bounds; both variants pass a scratch run that omits that source | Windows laptop acceptance (environment) | environment | none | 2026-11-22 |
 
 Not product defects: every row above is a baseline red at 91f95e9af or a server-environment denial. The two test-hygiene reds (test module size, Node argv harnesses) were fixed by C67 after the image was cut (test-only; the image code root is unchanged). The 34 webserver failures found by b105 (Copilot entry, routes, boundaries, stop cards; C17–C37 origin plus layout-only draft delivery from C40) were fixed by C63, C64 and C65 and are no longer listed.
+
+## 运维备忘 / Ops memo
+禁止 pkill/killall，只按记录的 PID 用 kill 结束进程（服务器上一律如此，即使确认只会命中自己的进程；supervisor S2083）。批量测试脚本在拆分文件清单后必须断言每块清单非空，否则 pytest 会无参数跑整仓。
