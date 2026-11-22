@@ -193,6 +193,133 @@ def scientific_steps(plan: Optional[AnalysisPlan]) -> tuple[AnalysisStep, ...]:
     )
 
 
+def _association_confounder_menu_review(
+    *,
+    context: ResearchContext,
+    plan: AnalysisPlan,
+    adjustment_authority: AdjustmentSetAuthority,
+    covariates: Sequence[str],
+) -> tuple[list[PlanScientificFinding], Optional[dict[str, Any]]]:
+    """Emit non-blocking Class-B findings for unavailable or user-omitted confounder categories."""
+
+    if not association_study(plan):
+        return [], None
+    if (
+        not context.primary_exposure
+        or not context.target_outcome
+        or context.variable(context.primary_exposure) is None
+        or context.variable(context.target_outcome) is None
+    ):
+        return [], None
+
+    from .adjustment_authority import context_stated_adjustments
+    from .confounder_menu import (
+        REQUIRED_CLINICAL_CONFOUNDER_CATEGORIES,
+        build_association_confounder_menu,
+        classify_planned_covariate_categories,
+    )
+
+    menu = build_association_confounder_menu(context)
+    planned_map = classify_planned_covariate_categories(context, covariates)
+    planned_categories = set(planned_map.values())
+    unavailable = set(menu.unavailable_categories)
+    explicit_selection = bool(
+        (adjustment_authority.selection == "exact" and not adjustment_authority.rule)
+        or context_stated_adjustments(context)
+    )
+
+    menu_findings: list[PlanScientificFinding] = []
+    if "baseline_severity" in unavailable and "baseline_severity" not in planned_categories:
+        menu_findings.append(
+            PlanScientificFinding(
+                code="BASELINE_SEVERITY_CONFOUNDER_UNAVAILABLE",
+                severity="major",
+                dimension="statistical_design",
+                message=(
+                    "No pre-exposure baseline illness severity concept was available "
+                    "in the bound dataset for default confounding adjustment."
+                ),
+                evidence_refs=[
+                    "research_context.json.variables",
+                    "analysis_plan.json.steps.model_requirements",
+                ],
+                remediation=(
+                    "Retain the automatic Limitations note on unavailable baseline "
+                    "illness severity, or extract a pre-exposure baseline severity "
+                    "concept in a new study version."
+                ),
+                remediation_route="external_evidence",
+                requires_user_authorization=False,
+            )
+        )
+    if "comorbidity" in unavailable and "comorbidity" not in planned_categories:
+        menu_findings.append(
+            PlanScientificFinding(
+                code="COMORBIDITY_CONFOUNDER_UNAVAILABLE",
+                severity="major",
+                dimension="statistical_design",
+                message=(
+                    "No pre-exposure comorbidity index was available in the bound "
+                    "dataset for default confounding adjustment."
+                ),
+                evidence_refs=[
+                    "research_context.json.variables",
+                    "analysis_plan.json.steps.model_requirements",
+                ],
+                remediation=(
+                    "Retain the automatic Limitations note on unavailable "
+                    "comorbidity adjustment, or extract a pre-admission comorbidity "
+                    "index in a new study version."
+                ),
+                remediation_route="external_evidence",
+                requires_user_authorization=False,
+            )
+        )
+    omitted_available = [
+        cat
+        for cat in REQUIRED_CLINICAL_CONFOUNDER_CATEGORIES
+        if cat not in unavailable and cat not in planned_categories
+    ]
+    if explicit_selection and omitted_available:
+        menu_findings.append(
+            PlanScientificFinding(
+                code="EXPLICIT_ADJUSTMENT_OMITS_MENU_CONFOUNDER_CATEGORIES",
+                severity="major",
+                dimension="statistical_design",
+                message=(
+                    "The study's explicit adjustment set was kept unchanged and omits "
+                    "available pre-exposure confounder categories: "
+                    + ", ".join(omitted_available)
+                    + "."
+                ),
+                evidence_refs=[
+                    "research_context.json.user_preferences.covariates",
+                    "analysis_plan.json.steps.model_requirements",
+                ],
+                remediation=(
+                    "Keep the researcher's explicit adjustment set verbatim and state "
+                    "the omitted confounder domains in Limitations."
+                ),
+                remediation_route="study_authority_change",
+                requires_user_authorization=False,
+            )
+        )
+
+    fact = {
+        "rule": menu.rule,
+        "max_covariates": menu.max_covariates,
+        "offered_candidates": [
+            {"name": item.name, "category": item.category, "temporal_role": item.temporal_role}
+            for item in menu.candidates
+        ],
+        "unavailable_categories": list(menu.unavailable_categories),
+        "planned_categories": sorted(planned_categories),
+        "explicit_selection_preserved": explicit_selection,
+        "omitted_available_categories": omitted_available,
+    }
+    return menu_findings, fact
+
+
 def association_study(plan: Optional[AnalysisPlan]) -> bool:
     if plan is None:
         return False
@@ -2050,6 +2177,8 @@ _EXTERNAL_EVIDENCE_FINDINGS = frozenset(
         "RECENT_DIRECT_COMPARATOR_NOT_ESTABLISHED",
         "RECENT_DESIGN_ANALOGUE_NOT_ESTABLISHED",
         "NOVELTY_NOT_ESTABLISHED",
+        "BASELINE_SEVERITY_CONFOUNDER_UNAVAILABLE",
+        "COMORBIDITY_CONFOUNDER_UNAVAILABLE",
     }
 )
 #: Findings that protect publication, novelty, literature, or article-assembly
@@ -2079,6 +2208,9 @@ PUBLICATION_AUTHORITY_ONLY_FINDINGS = frozenset(
         "ARTICLE_CONTENT_ROLES_INCOMPLETE",
         "CLINICAL_DEFINITION_INDEPENDENT_REVIEW_PENDING",
         "CLINICAL_DEFINITION_DATABASE_CONFORMANCE_NOT_ESTABLISHED",
+        "BASELINE_SEVERITY_CONFOUNDER_UNAVAILABLE",
+        "COMORBIDITY_CONFOUNDER_UNAVAILABLE",
+        "EXPLICIT_ADJUSTMENT_OMITS_MENU_CONFOUNDER_CATEGORIES",
     }
 )
 _INDEPENDENT_REVIEW_FINDINGS = frozenset(
@@ -5638,6 +5770,13 @@ def build_plan_scientific_review(
     findings.extend(_missing_category_complete_case_findings(plan))
     findings.extend(_complete_case_repeats_primary_findings(plan))
     findings.extend(no_independent_findings)
+    confounder_menu_findings, confounder_menu_fact = _association_confounder_menu_review(
+        context=context,
+        plan=plan,
+        adjustment_authority=adjustment_authority,
+        covariates=covariates,
+    )
+    findings.extend(confounder_menu_findings)
     from .primary_result_contract import preparation_step_issue
     for preparation_step in plan.steps:
         if preparation_issue := preparation_step_issue(preparation_step, context):
@@ -5783,6 +5922,11 @@ def build_plan_scientific_review(
                 else {}
             ),
             "primary_covariates": list(covariates),
+            **(
+                {"confounder_menu_review": confounder_menu_fact}
+                if confounder_menu_fact is not None
+                else {}
+            ),
             "requested_outcomes": list(expected_outcomes),
             "required_plan_shape": [item.model_dump(mode="json") for item in required_shape],
             "requested_estimate_coverage": {

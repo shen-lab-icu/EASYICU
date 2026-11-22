@@ -485,7 +485,7 @@ def test_a_categorical_landmark_with_no_stated_roster_uses_the_family_default():
     request = _request(context)
     _, result = _run(context, [json.dumps(_spec_payload(request))])
     primary = next(s for s in result.output.steps if s.planned_analysis_role == "primary")
-    assert primary.model_requirements[0].covariates == ["age", "sex"]
+    assert primary.model_requirements[0].covariates == ["age", "sex", "severity_score_24h"]
 
 
 @pytest.mark.parametrize("window,allowed", [
