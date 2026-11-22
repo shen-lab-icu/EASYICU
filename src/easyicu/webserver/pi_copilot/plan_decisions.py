@@ -32,7 +32,10 @@ from easyicu.research_agent.planning.question_requirements import (
 from easyicu.research_agent.research_context.concept_hints import classify_variable
 from easyicu.research_agent.schema import AggregationRule, EndpointSpec, ResearchContext
 from easyicu.webserver import primary_cohort
-from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
+from easyicu.webserver.study_scientific_configuration import (
+    ScientificConfiguration,
+    ScientificConfigurationError,
+)
 
 
 class PlanDecisionError(ValueError):
@@ -52,6 +55,7 @@ class CompiledPlanDecision:
     display_label_en: str
     display_label_zh: str
     next_action: str
+    revision_draft: Dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -4259,6 +4263,8 @@ def compile_plan_decision(
 # ---------------------------------------------------------------------------
 
 COVARIATE_OPERATIONALIZATION_DECISION = "COVARIATE_OPERATIONALIZATION_REQUIRED"
+COVARIATE_OMISSION_OPTION = "remove_unoperationalizable_covariates"
+COVARIATE_REVISION_OPTION = "regenerate_plan_revise_covariates"
 ROSTER_ARRANGEMENT_DECISION = "ROSTER_ARRANGEMENT_CHOICE"
 COVARIATE_OPERATIONALIZATION_CONFIRMED_KEY = "plan_covariate_operationalization_confirmed"
 COVARIATE_DROPPED_LIMITATION_KEY = "plan_covariate_dropped_limitation_recorded"
@@ -4327,11 +4333,21 @@ def build_covariate_operationalization_decision_card(
     candidate_columns: Mapping[str, Sequence[str]],
     resolution_status: Mapping[str, str] | None = None,
     declared_covariates: Sequence[str] = (),
+    operationalizations: Mapping[str, str] | None = None,
+    unoperationalizable_primary_roles: Sequence[str] = (),
+    column_collision: bool = False,
 ) -> Dict[str, Any]:
     """Build a signed typed decision card when exact covariates lack a 1-to-1 column."""
 
-    missing = [str(item or "").strip() for item in missing_covariates if str(item or "").strip()]
+    missing = list(dict.fromkeys(
+        str(item).strip() for item in missing_covariates if str(item or "").strip()
+    ))
     target = missing[0] if missing else ""
+    declared = [str(item).strip() for item in declared_covariates if str(item or "").strip()]
+    blocked_roles = [
+        role for role in ("primary_exposure", "outcome")
+        if role in unoperationalizable_primary_roles
+    ]
     normalized_candidates: Dict[str, list[str]] = {}
     for cov in missing:
         raw_cols = candidate_columns.get(cov) if isinstance(candidate_columns, Mapping) else ()
@@ -4354,7 +4370,7 @@ def build_covariate_operationalization_decision_card(
         normalized_status[cov] = status_val
 
     options: list[Dict[str, Any]] = []
-    if target:
+    if target in declared and not blocked_roles:
         for col in normalized_candidates.get(target, ()):
             options.append(
                 {
@@ -4372,58 +4388,50 @@ def build_covariate_operationalization_decision_card(
                     "effect_zh": f"记录研究者核对的列绑定 {target} -> {col} 并重新生成计划。",
                 }
             )
+    if missing and not blocked_roles and set(missing).issubset(declared):
+        omitted = [target] if column_collision else missing
+        names_en, names_zh = ", ".join(omitted), "、".join(omitted)
         options.append(
             {
-                "option_id": f"drop_covariate__{target}",
+                "option_id": COVARIATE_OMISSION_OPTION,
                 "kind": "decision",
                 "action": "drop_covariate",
-                "covariate": target,
-                "label_en": f"Drop {target} from the adjustment set (record limitation)",
-                "label_zh": f"从调整协变量中移除 {target}（记录局限）",
+                "omitted_covariates": omitted,
+                "label_en": "Remove covariates and record a limitation",
+                "label_zh": "移除协变量并记录局限",
                 "effect_en": (
-                    f"Remove {target} from the exact covariate roster, record the "
-                    "dropped-covariate limitation, and regenerate the plan."
+                    f"Remove {names_en} from the adjustment set and generate a "
+                    "new plan for review. The report will state this limitation."
                 ),
-                "effect_zh": f"从精确协变量中移除 {target}，记录该局限并重新生成计划。",
+                "effect_zh": f"从调整集中移除 {names_zh}，并生成新计划供审核。报告将说明这一局限。",
             }
         )
     options.append(
         {
-            "option_id": "regenerate_plan_revise_covariates",
-            "kind": "prefill",
-            "action": "regenerate",
-            "label_en": "Revise covariates and regenerate plan",
-            "label_zh": "调整协变量并重新生成计划",
-            "effect_en": (
-                "Prefill a request in the message box to revise the adjustment "
-                "covariates to materialized columns and regenerate the plan."
-            ),
-            "effect_zh": "在输入框预填修改协变量并重新生成计划的请求。",
-            "draft_en": (
-                f"Revise exact covariate {target} to an available column or updated "
-                "adjustment set and regenerate the plan: "
-                if target
-                else "Revise the exact covariates to available columns and regenerate the plan: "
-            ),
-            "draft_zh": (
-                f"请调整精确协变量 {target} 为可用列或更新调整集，并重新生成计划："
-                if target
-                else "请调整精确协变量为可用列并重新生成计划："
-            ),
+            "option_id": COVARIATE_REVISION_OPTION,
+            "kind": "decision",
+            "action": "revise_study",
+            "label_en": "Revise the question or covariates",
+            "label_zh": "修改研究问题或协变量",
+            "effect_en": "Open a draft to specify what should change before generating a new plan.",
+            "effect_zh": "打开草稿，填写修改内容后再生成新计划。",
+            "draft_en": "Revise the research question or adjustment covariates as follows: ",
+            "draft_zh": "请按以下内容修改研究问题或调整协变量：",
         }
     )
 
-    status_label = normalized_status.get(target, "absent") if target else "absent"
-    if target and normalized_candidates.get(target):
+    if blocked_roles:
         question_text = (
-            f"Exact covariate '{target}' ({status_label}) matches multiple or unreviewed "
-            f"materialized columns ({', '.join(normalized_candidates[target])}). "
-            "Choose a column binding, drop the covariate with a recorded limitation, or revise and regenerate."
+            "The primary exposure or outcome cannot be operationalized on the "
+            "bound data. Revise the study before generating a new plan."
+        )
+    elif target and normalized_candidates.get(target):
+        question_text = (
+            f"Exact covariate '{target}' needs a reviewed binding to a materialized column."
         )
     elif target:
         question_text = (
-            f"Exact covariate '{target}' is absent from the materialized export schema. "
-            "Drop the covariate with a recorded limitation, or revise covariates and regenerate."
+            f"The bound export has no usable column binding for {', '.join(missing)}."
         )
     else:
         question_text = (
@@ -4435,18 +4443,43 @@ def build_covariate_operationalization_decision_card(
         "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
         "target_covariate": target,
         "missing_covariates": missing,
-        "declared_covariates": [
-            str(item or "").strip()
-            for item in declared_covariates
-            if str(item or "").strip()
-        ],
+        "declared_covariates": declared,
         "candidate_columns": normalized_candidates,
         "resolution_status": normalized_status,
+        "previous_operationalizations": {
+            name: operationalizations[name] for name in missing
+            if operationalizations and operationalizations.get(name)
+        },
+        "unoperationalizable_primary_roles": blocked_roles,
+        "column_collision": column_collision,
         "question": question_text,
         "options": options,
     }
     card["card_sha256"] = _canonical_card_sha256(card)
     return card
+
+
+def _unoperationalizable_primary_roles(
+    study: Mapping[str, Any],
+    missing: Sequence[str],
+    reported_roles: Sequence[str],
+) -> list[str]:
+    configuration = ScientificConfiguration.inspect(study)
+    raw_operations = study.get("covariate_operationalizations")
+    operationalizations = raw_operations if isinstance(raw_operations, Mapping) else {}
+    names = {name.casefold() for name in missing}
+    names.update(str(operationalizations.get(name) or "").casefold() for name in missing)
+    names.discard("")
+    return [
+        role
+        for role, executable in (
+            ("primary_exposure", configuration.executable_primary_exposure()),
+            ("outcome", configuration.executable_target_outcome()),
+        )
+        if role in reported_roles
+        or str(study.get(role) or "").casefold() in names
+        or (executable and executable.casefold() in names)
+    ]
 
 
 def _covariate_operationalization_decision_is_resolved(study: Mapping[str, Any]) -> bool:
@@ -4473,7 +4506,10 @@ def _compile_covariate_operationalization_decision(
             details={"decision_code": COVARIATE_OPERATIONALIZATION_DECISION},
         )
     expected_sha = str(decision_card.get("card_sha256") or "").strip()
-    if card_sha256 and expected_sha and card_sha256 != expected_sha:
+    requires_sha = option_id in {COVARIATE_OMISSION_OPTION, COVARIATE_REVISION_OPTION}
+    if expected_sha != _canonical_card_sha256(decision_card) or (
+        (card_sha256 or requires_sha) and card_sha256 != expected_sha
+    ):
         raise PlanDecisionError(
             "plan_decision_card_mismatch",
             "The covariate operationalization decision card is stale; refresh before applying.",
@@ -4545,55 +4581,54 @@ def _compile_covariate_operationalization_decision(
             next_action="replan",
         )
 
-    if action == "drop_covariate":
-        if not target_cov:
-            raise PlanDecisionError(
-                "plan_decision_option_unknown",
-                "The drop-covariate option does not name a valid covariate.",
-                details={
-                    "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
-                    "option_id": option_id,
-                },
-            )
-        current_covs = [
-            str(item or "").strip()
-            for item in (study.get("covariates") or ())
-            if str(item or "").strip() and str(item or "").strip() != target_cov
-        ]
-        execution = (
-            dict(study.get("execution_concepts") or {})
-            if isinstance(study.get("execution_concepts"), Mapping)
-            else {}
+    if action == "revise_study":
+        return CompiledPlanDecision(
+            patch={},
+            display_label_en=str(chosen["label_en"]),
+            display_label_zh=str(chosen["label_zh"]),
+            next_action="revise_study",
+            revision_draft={"en": str(chosen["draft_en"]), "zh": str(chosen["draft_zh"])},
         )
-        if isinstance(execution.get("covariates"), Sequence) and not isinstance(
-            execution.get("covariates"), (str, bytes)
+
+    if action == "drop_covariate":
+        from easyicu.research_agent.planning.adjustment_authority import (
+            COVARIATE_OPERATIONALIZATION_OMISSIONS,
+        )
+
+        omitted = tuple(chosen.get("omitted_covariates") or ())
+        missing = tuple(decision_card.get("missing_covariates") or ())
+        roles = decision_card.get("unoperationalizable_primary_roles") or ()
+        roster = configuration.covariates()
+        if (
+            configuration.covariate_selection() != "exact"
+            or not omitted
+            or not set(omitted).issubset(set(missing) & set(roster))
+            or _unoperationalizable_primary_roles(study, missing, roles)
         ):
-            execution["covariates"] = [
-                str(item or "").strip()
-                for item in execution["covariates"]
-                if str(item or "").strip() and str(item or "").strip() != target_cov
-            ]
-        else:
-            execution["covariates"] = list(current_covs)
-
-        def _without_target(mapping_obj: Any) -> Dict[str, Any]:
-            if not isinstance(mapping_obj, Mapping):
-                return {}
-            return {
-                str(k): v
-                for k, v in mapping_obj.items()
-                if str(k) != target_cov and str(k) in current_covs
-            }
-
+            raise PlanDecisionError(
+                "plan_decision_option_not_applicable",
+                "Only unresolved adjustment covariates can be omitted from the bound roster.",
+            )
+        execution = dict(study.get("execution_concepts") or {})
+        execution["covariates"] = [name for name in roster if name not in omitted]
+        status = decision_card["resolution_status"]
+        omissions = dict(study.get(COVARIATE_OPERATIONALIZATION_OMISSIONS) or {})
+        omissions.update({name: status[name] for name in omitted})
         return CompiledPlanDecision(
             patch={
-                "covariates": current_covs,
+                "covariates": [name for name in (study.get("covariates") or roster) if name not in omitted],
                 "execution_concepts": execution,
-                "covariate_rationales": _without_target(study.get("covariate_rationales")),
-                "covariate_temporal_roles": _without_target(study.get("covariate_temporal_roles")),
-                "covariate_operationalizations": _without_target(
-                    study.get("covariate_operationalizations")
-                ),
+                **{
+                    field: {
+                        name: value for name, value in (study.get(field) or {}).items()
+                        if name not in omitted
+                    }
+                    for field in (
+                        "covariate_rationales", "covariate_temporal_roles",
+                        "covariate_operationalizations",
+                    )
+                },
+                COVARIATE_OPERATIONALIZATION_OMISSIONS: omissions,
                 "confirmations": configuration.merge_confirmations(
                     **{
                         COVARIATE_DROPPED_LIMITATION_KEY: True,
@@ -4601,8 +4636,8 @@ def _compile_covariate_operationalization_decision(
                     }
                 ),
             },
-            display_label_en=f"Drop {target_cov} (limitation recorded)",
-            display_label_zh=f"已移除协变量 {target_cov}（已记录局限）",
+            display_label_en=str(chosen["label_en"]),
+            display_label_zh=str(chosen["label_zh"]),
             next_action="replan",
         )
 
@@ -4636,7 +4671,10 @@ def pending_covariate_operationalization_question(
         )
         if reason == "web_covariate_operationalization_required" or (
             isinstance(gate_detail, Mapping)
-            and gate_detail.get("decision_code") == COVARIATE_OPERATIONALIZATION_DECISION
+            and (
+                gate_detail.get("reason_code") == "web_covariate_operationalization_required"
+                or gate_detail.get("decision_code") == COVARIATE_OPERATIONALIZATION_DECISION
+            )
         ):
             detail = gate_detail or {}
 
@@ -4679,34 +4717,51 @@ def pending_covariate_operationalization_question(
     missing_source = (
         card_raw.get("missing_covariates")
         if isinstance(card_raw, Mapping) and card_raw.get("missing_covariates")
-        else detail.get("missing_operationalizations")
+        else detail.get("missing_operationalizations") or detail.get("colliding_covariates")
     )
+    if not isinstance(missing_source, Sequence) or isinstance(missing_source, (str, bytes)):
+        missing_source = ()
     missing = [
         str(item or "").strip()
         for item in (missing_source or ())
         if str(item or "").strip()
     ]
-    if not missing:
-        return None
-
-    study_covs = {
-        str(item or "").strip()
-        for item in (study.get("covariates") or ())
-        if str(item or "").strip()
-    }
+    configuration = ScientificConfiguration.inspect(study)
+    try:
+        exact = configuration.covariate_selection() == "exact"
+        study_covs = list(configuration.covariates())
+    except ScientificConfigurationError:
+        exact, study_covs = False, []
     study_ops = study.get("covariate_operationalizations")
     study_ops = study_ops if isinstance(study_ops, Mapping) else {}
+    previous_ops = (card_raw or detail).get("previous_operationalizations")
+    if not isinstance(previous_ops, Mapping):
+        # Older stops did not record the unresolved binding. The original
+        # configuration digest proves an existing binding was part of that stop.
+        run_context = payloads.get("run_context.json")
+        recorded_sha = (
+            run_context.get("scientific_configuration_sha256")
+            if isinstance(run_context, Mapping) else None
+        )
+        if recorded_sha:
+            from easyicu.webserver.study_contexts import scientific_configuration_sha256
 
-    still_missing: list[str] = []
-    for cov in missing:
-        if study_covs and cov not in study_covs:
-            continue
-        bound = str(study_ops.get(cov) or "").strip()
-        if bound and bound != cov:
-            continue
-        still_missing.append(cov)
-
-    if not still_missing:
+            if recorded_sha == scientific_configuration_sha256(study):
+                previous_ops = study_ops
+    reported_roles = detail.get("unoperationalizable_primary_roles") or (
+        card_raw or {}
+    ).get("unoperationalizable_primary_roles") or ()
+    blocked_roles = _unoperationalizable_primary_roles(study, missing, reported_roles)
+    still_missing = [
+        cov for cov in missing
+        if (not exact or cov in study_covs)
+        and (
+            study_ops.get(cov) == previous_ops.get(cov)
+            if isinstance(previous_ops, Mapping)
+            else not study_ops.get(cov) or study_ops[cov] == cov
+        )
+    ]
+    if missing and not still_missing and not blocked_roles:
         return None
 
     candidate_columns = (
@@ -4727,26 +4782,28 @@ def pending_covariate_operationalization_question(
             else {}
         )
     )
-    if (
-        isinstance(card_raw, Mapping)
-        and list(card_raw.get("missing_covariates") or ()) == still_missing
-        and card_raw.get("card_sha256")
-    ):
-        card = dict(card_raw)
-    else:
-        card = build_covariate_operationalization_decision_card(
-            missing_covariates=still_missing,
-            candidate_columns=candidate_columns,
-            resolution_status=resolution_status,
-            declared_covariates=list(study.get("covariates") or ()),
-        )
+    card = build_covariate_operationalization_decision_card(
+        missing_covariates=still_missing,
+        candidate_columns=candidate_columns,
+        resolution_status=resolution_status,
+        declared_covariates=study_covs if exact else (),
+        operationalizations=study_ops,
+        unoperationalizable_primary_roles=blocked_roles,
+        column_collision=(
+            (card_raw or detail).get("column_collision") is True
+            or bool(detail.get("colliding_covariates"))
+        ),
+    )
     return {
         "code": COVARIATE_OPERATIONALIZATION_DECISION,
         "question": str(card.get("question") or ""),
-        "evidence": f"Unresolved exact covariates: {', '.join(still_missing)}.",
+        "evidence": (
+            f"Unresolved exact covariates: {', '.join(still_missing)}."
+            if still_missing else ""
+        ),
         "remediation": (
-            "Choose a verified materialized-column binding, drop the covariate with "
-            "a recorded limitation, or revise the adjustment roster."
+            "Revise the research question or adjustment covariates."
+            if blocked_roles else "Choose how to revise the adjustment configuration."
         ),
         "decision_context": card,
     }
@@ -5367,36 +5424,23 @@ def covariate_operationalization_stop_decision(
                 isinstance(exc_details.get("decision_card"), Mapping)
                 or exc_details.get("missing_operationalizations")
                 or exc_details.get("colliding_covariates")
+                or exc_details.get("unoperationalizable_primary_roles")
             ):
                 raw_details = exc_details
                 break
     if not isinstance(raw_details, Mapping):
         return None
-    raw_card = raw_details.get("decision_card")
-    if (
-        isinstance(raw_card, Mapping)
-        and raw_card.get("decision_code") == COVARIATE_OPERATIONALIZATION_DECISION
-        and isinstance(raw_card.get("options"), Sequence)
-        and raw_card.get("card_sha256")
-    ):
-        return dict(raw_card)
-    missing = raw_details.get("missing_operationalizations") or raw_details.get("colliding_covariates")
-    if not isinstance(missing, Sequence) or isinstance(missing, (str, bytes)) or not missing:
-        return None
-    return build_covariate_operationalization_decision_card(
-        missing_covariates=[str(item) for item in missing if str(item or "").strip()],
-        candidate_columns=(
-            raw_details.get("candidate_columns")
-            if isinstance(raw_details.get("candidate_columns"), Mapping)
-            else {}
-        ),
-        resolution_status=(
-            raw_details.get("resolution_status")
-            if isinstance(raw_details.get("resolution_status"), Mapping)
-            else None
-        ),
-        declared_covariates=list(study.get("covariates") or ()),
+    pending = pending_covariate_operationalization_question(
+        study,
+        {"quality_gate.json": {"gate": {
+            "reason": code,
+            "detail": {
+                **raw_details,
+                "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+            },
+        }}},
     )
+    return pending["decision_context"] if pending is not None else None
 
 
 def covariate_operationalization_stop_result(wrapper_dir: Path) -> dict[str, Any] | None:
@@ -5451,6 +5495,7 @@ def pending_covariate_operationalization_card(
             question = pending_covariate_operationalization_question(
                 study,
                 {
+                    **payloads,
                     "quality_gate.json": {
                         "gate": {
                             "reason": "web_covariate_operationalization_required",

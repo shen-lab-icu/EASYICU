@@ -14,6 +14,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from easyicu.research_agent.planning.adjustment_authority import (
+    COVARIATE_OPERATIONALIZATION_OMISSIONS,
+    COVARIATE_OPERATIONALIZATION_OMISSION_REASONS,
+)
 from easyicu.research_agent.planning.sensitivity_authority import (
     normalize_prespecified_sensitivities,
 )
@@ -109,6 +113,7 @@ _CONTEXT_FIELDS = {
     "covariate_rationales",
     "covariate_temporal_roles",
     "covariate_operationalizations",
+    COVARIATE_OPERATIONALIZATION_OMISSIONS,
     "execution_concepts",
     "analysis_design",
     "trajectory_design",
@@ -343,6 +348,7 @@ _LITERATURE_SCOPE_FIELDS_V2 = (
     "idea_handoff",
 )
 _SCIENTIFIC_CONFIGURATION_FIELDS = (
+    COVARIATE_OPERATIONALIZATION_OMISSIONS,
     "plan_deliverables",
     "quick_answer_handoff",
     "attached_skills",
@@ -1475,6 +1481,7 @@ def _sanitize_patch(
     allow_question_wording: bool = False,
     allow_design_variance_basis: bool = False,
     allow_plan_deliverables: bool = False,
+    allow_covariate_omissions: bool = False,
 ) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         raise StudyContextError({"error": "study_context_body_required"})
@@ -1606,6 +1613,27 @@ def _sanitize_patch(
                 raw.get("covariate_operationalizations")
             )
         )
+    if COVARIATE_OPERATIONALIZATION_OMISSIONS in raw:
+        field = COVARIATE_OPERATIONALIZATION_OMISSIONS
+        if not allow_covariate_omissions:
+            raise StudyContextError({"error": "study_covariate_omissions_server_owned", "field": field})
+        omissions = raw[field]
+        if omissions is None:
+            omissions = {}
+        if (
+            not isinstance(omissions, dict)
+            or len(omissions) > _MAX_COLLECTION_ITEMS
+            or any(
+                not isinstance(reason, str)
+                or reason not in COVARIATE_OPERATIONALIZATION_OMISSION_REASONS
+                for reason in omissions.values()
+            )
+        ):
+            raise StudyContextError({"error": "study_covariate_omissions_invalid", "field": field})
+        patch[field] = {
+            _text(name, field=field, max_length=160): reason
+            for name, reason in omissions.items()
+        }
     if "execution_concepts" in raw:
         patch["execution_concepts"] = normalize_execution_concepts(
             raw.get("execution_concepts")
@@ -2023,6 +2051,7 @@ def _contexts_from_raw(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             allow_question_wording=True,
             allow_design_variance_basis=True,
             allow_plan_deliverables=True,
+            allow_covariate_omissions=True,
         )
         if "analysis_design" in row:
             # Historical contradictions must stay inspectable, not break the
@@ -2430,6 +2459,7 @@ def upsert_context(
     _server_question_wording_write: bool = False,
     _server_design_variance_basis_write: bool = False,
     _server_plan_deliverables_write: bool = False,
+    _server_covariate_omissions_write: bool = False,
     _server_agent_landmark_decision: bool = False,
     _server_skill_attachments_write: bool = False,
 ) -> Dict[str, Any]:
@@ -2456,6 +2486,7 @@ def upsert_context(
         allow_question_wording=_server_question_wording_write,
         allow_design_variance_basis=_server_design_variance_basis_write,
         allow_plan_deliverables=_server_plan_deliverables_write,
+        allow_covariate_omissions=_server_covariate_omissions_write,
     )
     if expected_revision is not None and (
         isinstance(expected_revision, bool)
@@ -2521,6 +2552,21 @@ def upsert_context(
         if current and "question" in patch and patch["question"] != current.get("question") and current.get("plan_deliverables"):
             patch["plan_deliverables"] = None
         proposed_context = {**dict(current or {}), **patch}
+        if (
+            current and current.get(COVARIATE_OPERATIONALIZATION_OMISSIONS)
+            and not _server_covariate_omissions_write
+        ):
+            omissions = current[COVARIATE_OPERATIONALIZATION_OMISSIONS]
+            scope_fields = ("question", "data_source", "primary_exposure", "outcome", "covariate_selection")
+            remaining = {
+                name: reason for name, reason in omissions.items()
+                if name not in (proposed_context.get("covariates") or ())
+            }
+            if any(current.get(field) != proposed_context.get(field) for field in scope_fields):
+                remaining = {}
+            if remaining != omissions:
+                patch[COVARIATE_OPERATIONALIZATION_OMISSIONS] = remaining
+                proposed_context[COVARIATE_OPERATIONALIZATION_OMISSIONS] = remaining
         _apply_attached_setup(
             patch, proposed_context,
             None if _server_skill_attachments_write and "question_family_check" in patch else current,
@@ -3047,6 +3093,7 @@ def _scientific_fields_sha256(
         allow_question_wording=True,
         allow_quick_answer_handoff=True,
         allow_plan_deliverables=True,
+        allow_covariate_omissions=True,
     )
     sanitized.pop("id", None)
     if sanitized.get("plan_deliverables") is None:
@@ -3068,6 +3115,7 @@ def _scientific_fields_sha256(
     if not sanitized.get("target_trial_design"):
         sanitized.pop("target_trial_design", None)
     for field in (
+        COVARIATE_OPERATIONALIZATION_OMISSIONS,
         "stated_adjustments", "stated_subgroups", "stated_variables_unread",
         "primary_exposure_concept",
     ):
@@ -3304,6 +3352,7 @@ def restore_turn_configuration_snapshot(
         "covariate_rationales": {},
         "covariate_temporal_roles": {},
         "covariate_operationalizations": {},
+        COVARIATE_OPERATIONALIZATION_OMISSIONS: {},
         "execution_concepts": {},
         "analysis_design": {},
         "sensitivity_specs": [],
@@ -3328,6 +3377,7 @@ def restore_turn_configuration_snapshot(
         "literature_authority",
         "cohort_eligibility_authority",
         "target_trial_design",
+        COVARIATE_OPERATIONALIZATION_OMISSIONS,
     }
     for field in tuple(defaults):
         if field == "data_source" or field in non_replayable_authorities:
@@ -3347,6 +3397,7 @@ def restore_turn_configuration_snapshot(
         _server_question_wording_write=True,
         _server_skill_attachments_write=True,
         _server_study_family_reading_write=True,
+        _server_covariate_omissions_write=True,
     )
 
 

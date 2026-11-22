@@ -355,6 +355,8 @@ def _prepare_scientific_launch(
         configured_target = _target_outcome(study)
     materialization_study = _neutral_materialization_scope(study, export_path=request.export_path)
     covariates = _configured_covariates(study)
+    from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
+
     planning_coordinates = _metadata_only_planning_coordinates(
         question=question,
         database=database,
@@ -363,7 +365,7 @@ def _prepare_scientific_launch(
         stated_exposure=_clean_text(study.get("primary_exposure"), 300),
         stated_exposure_concept=study.get("primary_exposure_concept"),
         declared_covariates=covariates,
-        stated_adjustments=study.get("stated_adjustments") or (),
+        stated_adjustments=ScientificConfiguration.inspect(study).effective_stated_adjustments(),
         stated_subgroups=study.get("stated_subgroups") or (),
         analysis_family=study_design_family(study),
         study=study,

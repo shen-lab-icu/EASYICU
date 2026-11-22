@@ -3010,6 +3010,16 @@ def _confirm_plan_decision(
     decision_code = str(params.get("decision_code") or "").strip()
     option_id = str(params.get("option_id") or "").strip()
     card_sha256 = str(params.get("card_sha256") or "").strip() or None
+    if decision_code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION and option_id in {
+        plan_decisions.COVARIATE_OMISSION_OPTION, plan_decisions.COVARIATE_REVISION_OPTION,
+    }:
+        return _result(
+            context,
+            status="blocked",
+            code="plan_decision_card_click_required",
+            summary="Select this option on the plan decision card.",
+            owner="easyicu.webserver.pi_copilot.plan_decisions",
+        )
     roster_or_covariate_codes = {
         plan_decisions.ROSTER_ARRANGEMENT_DECISION,
         plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION,

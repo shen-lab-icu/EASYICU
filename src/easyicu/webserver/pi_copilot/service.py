@@ -4367,11 +4367,23 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 card_sha256=card_sha256,
                 wrapper_dir=Path(row["project_dir"]),
             )
+            if compiled.revision_draft is not None:
+                return {
+                    "ok": True,
+                    "status": "revision_requested",
+                    "code": "plan_decision_revision_requested",
+                    "next_action": compiled.next_action,
+                    "revision_draft": compiled.revision_draft,
+                }
             updated = study_contexts.upsert_context(
                 {"id": context_id, **compiled.patch},
                 expected_revision=current_revision,
                 require_revision=True,
                 lifecycle_write=False,
+                _server_covariate_omissions_write=(
+                    plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION == clean_code
+                    and option_id == plan_decisions.COVARIATE_OMISSION_OPTION
+                ),
             )
             plan_review_progress.record_choice(
                 before=context, after=updated, run=row,

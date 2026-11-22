@@ -3357,8 +3357,19 @@ def _research_user_preferences(
         }
     if source_identity is not None:
         constraints["source_identity"] = dict(source_identity)
-    for field in ("stated_adjustments", "stated_subgroups"):
-        if study.get(field):
+    from easyicu.research_agent.planning.adjustment_authority import (
+        COVARIATE_OPERATIONALIZATION_OMISSIONS,
+    )
+    from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
+
+    omissions = study.get(COVARIATE_OPERATIONALIZATION_OMISSIONS)
+    if omissions:
+        constraints[COVARIATE_OPERATIONALIZATION_OMISSIONS] = dict(omissions)
+    for field, statements in (
+        ("stated_adjustments", ScientificConfiguration.inspect(study).effective_stated_adjustments()),
+        ("stated_subgroups", study.get("stated_subgroups")),
+    ):
+        if statements:
             from easyicu.webserver.research_launch_scientific import (
                 _stated_reading,
                 checked_stated_variables,
@@ -3367,7 +3378,7 @@ def _research_user_preferences(
             # Recheck against the bound source, including studies saved before
             # source selection. Both metadata and prepared runs use this compiler.
             constraints[field] = checked_stated_variables(
-                [_stated_reading(item) for item in study[field]],
+                [_stated_reading(item) for item in statements],
                 question=str(study.get("question") or ""),
                 source=study.get("data_source") or {},
                 recheck=True,

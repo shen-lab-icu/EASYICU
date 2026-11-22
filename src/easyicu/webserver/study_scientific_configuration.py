@@ -152,6 +152,25 @@ class ScientificConfiguration:
             )
         return selection
 
+    def effective_stated_adjustments(self) -> tuple[Mapping[str, Any], ...]:
+        """Read the stated requirements still active after an authorized omission."""
+        from easyicu.research_agent.planning.adjustment_authority import (
+            COVARIATE_OPERATIONALIZATION_OMISSIONS,
+        )
+
+        omitted = {
+            name.casefold()
+            for name in _mapping(self.study.get(COVARIATE_OPERATIONALIZATION_OMISSIONS))
+        }
+        statements = self.study.get("stated_adjustments") or ()
+        return tuple(
+            item for item in statements
+            if not omitted.intersection(
+                str(item.get(key) or "").strip().casefold()
+                for key in ("concept", "variable")
+            )
+        )
+
     def covariate_authority(self) -> Optional[str]:
         authority = str(self.study.get("covariate_authority") or "").strip()
         if not authority:

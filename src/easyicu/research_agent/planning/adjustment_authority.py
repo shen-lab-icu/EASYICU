@@ -74,6 +74,11 @@ HostTemporalRole = Literal["baseline_static", "at_or_before_time_zero"]
 
 
 STATED_VARIABLE_FIELDS = ("stated_adjustments", "stated_subgroups")
+COVARIATE_OPERATIONALIZATION_OMISSIONS = "covariate_operationalization_omissions"
+COVARIATE_OPERATIONALIZATION_OMISSION_REASONS = frozenset({
+    "absent", "ambiguous", "repeated_summary_unreviewed",
+})
+COVARIATE_OPERATIONALIZATION_LIMITATION = "COVARIATES_OMITTED_FOR_UNAVAILABLE_OPERATIONALIZATION"
 
 
 

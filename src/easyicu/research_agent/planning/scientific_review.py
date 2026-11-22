@@ -128,6 +128,8 @@ from easyicu.outcome_availability import fixed_horizon_mortality_endpoint
 
 from .adjustment_authority import (
     AdjustmentSetAuthority,
+    COVARIATE_OPERATIONALIZATION_LIMITATION,
+    COVARIATE_OPERATIONALIZATION_OMISSIONS,
     host_outer_feature_window_end_hours,
     primary_landmark_hours,
 )
@@ -5723,6 +5725,23 @@ def build_plan_scientific_review(
             remediation_route="agent_plan_revision" if record.status == "missing" else "runtime_capability",
         ))
 
+    omissions = context_data_constraints(context).get(COVARIATE_OPERATIONALIZATION_OMISSIONS)
+    if isinstance(omissions, Mapping) and omissions:
+        findings.append(PlanScientificFinding(
+            code=COVARIATE_OPERATIONALIZATION_LIMITATION,
+            severity="major",
+            dimension="statistical_design",
+            message=(
+                "The revised adjustment set omits covariates that could not be bound to the "
+                "data: " + ", ".join(f"{name} ({reason})" for name, reason in omissions.items()) + "."
+            ),
+            evidence_refs=[
+                f"research_context.json.user_preferences.data_constraints.{COVARIATE_OPERATIONALIZATION_OMISSIONS}",
+            ],
+            remediation="State this omission and the possibility of residual confounding in Limitations.",
+            remediation_route="study_authority_change",
+            requires_user_authorization=False,
+        ))
     adjustment_coverage = stated_adjustment_coverage(context, plan, runtime_authority=runtime_authority)
     for record in adjustment_coverage.records:
         if record.status == "covered":
@@ -5857,6 +5876,10 @@ def build_plan_scientific_review(
         dimension_scores=dimensions,
         findings=findings,
         facts={
+            **(
+                {COVARIATE_OPERATIONALIZATION_OMISSIONS: dict(omissions)}
+                if isinstance(omissions, Mapping) and omissions else {}
+            ),
             **({"requested_descriptive_uncertainty": uncertainty_fact} if uncertainty_fact else {}),
             "requested_columns_without_data": list(unobserved),
             "stated_adjustment_coverage": adjustment_coverage.model_dump(mode="json"),
