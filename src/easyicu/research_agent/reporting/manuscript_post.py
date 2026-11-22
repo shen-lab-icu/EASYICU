@@ -43,6 +43,7 @@ from ..authority.numeric_claim_identity import (
     quantity_kind_refuses_claim,
     unnamed_fact_identity,
 )
+from ..contracts.exposure_group_rules import EXPOSURE_GROUP_LABELS_KEY
 from ..schema import ResearchContext
 from .manuscript_audit_repair import (
     LOSS_STOP, SentenceSpan, sentence_deletion_edits, sentence_spans,
@@ -2275,12 +2276,13 @@ def bind_numeric_values(
         manuscript, evidence, sentence_bounds=_numeric_sentence_bounds,
         parse_literal=_parsed_numeric_literal, skip_spans=skip_spans,
     )
-    # Cohort rules can name short event-anchored times that the prose scanner
-    # treats as coordinates. Variables rules also print group level identifiers,
-    # which are coordinates and must stay outside the numeric claim registry.
+    # Typed rules can name short event-anchored times that the prose scanner
+    # treats as coordinates. Grouping rules already have a definition scanner
+    # and also print level identifiers that must stay outside numeric binding.
+    grouping_source = f"cohort.provenance.{EXPOSURE_GROUP_LABELS_KEY}["
     extra_occurrences += tuple(
         (start, end) for start, end, fact in released
-        if fact.section == "cohort" and fact.typed_values
+        if fact.typed_values and not fact.source_field.startswith(grouping_source)
     )
     definitions += tuple(
         DefinitionSpan(start, end, fact.evidence_id, fact.source_field, fact.source_sha256)
