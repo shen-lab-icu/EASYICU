@@ -86,7 +86,7 @@ def test_reader_delivery_blocks_registered_keys_and_surfaces_missing_names(tmp_p
     from easyicu.research_agent.authority.evidence_store import EvidenceStore
     from easyicu.research_agent.reporting.manuscript_provenance import ManuscriptProvenanceError
     from easyicu.research_agent.reporting.manuscript_reader import build_manuscript_reader
-    from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep
+    from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep, ConceptDescriptor
 
     plan = AnalysisPlan(
         research_question="How does the synthesized transfer pathway vary?",
@@ -95,7 +95,10 @@ def test_reader_delivery_blocks_registered_keys_and_surfaces_missing_names(tmp_p
         display_labels={"facility_metric": "Facility score", "care_stream": "Referral pathway"},
     )
     context = SimpleNamespace(variables=[
-        SimpleNamespace(name="care_stream", source_concept=None, observed_domain={"levels": ["fastlane"]}),
+        ConceptDescriptor(
+            name="care_stream", dtype="str", description="Referral pathway",
+            observed_domain={"levels": ["fastlane"]},
+        ),
     ])
     evidence = EvidenceStore(tmp_path)
     with pytest.raises(ManuscriptProvenanceError, match="registered display label"):

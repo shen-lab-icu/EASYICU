@@ -89,13 +89,15 @@ def test_the_repair_loop_asks_for_the_section_and_fails_closed_without_it(
         repair_requests.append(section_repair)
         return SimpleNamespace(
             scaffold="draft", current_evidence_names=(), writer_error_message=None,
-            reader_tables=(), absent_owner_claim_targets=next(drafts),
+            reader_tables=(), reader_figures=(), absent_owner_claim_targets=next(drafts),
         )
 
     monkeypatch.setattr(write_phase, "_draft_manuscript", draft_manuscript)
     monkeypatch.setattr(
         write_phase, "_bind_and_review_manuscript",
-        lambda *_args, **_kwargs: SimpleNamespace(bound="bound", primary_result_facts=()),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            bound="bound", primary_result_facts=(), question_coverage_findings=(),
+        ),
     )
     monkeypatch.setattr(manuscript_sections, "quality_repair_section_errors", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(write_phase, "baseline_reporting_mentions", lambda *_args, **_kwargs: {})
@@ -104,7 +106,7 @@ def test_the_repair_loop_asks_for_the_section_and_fails_closed_without_it(
     write_phase._draft_bind_and_repair_manuscript(
         None, context=None, agent_context=None, evidence=None, findings=findings, literature=None,
         per_step_records=(), plan_result=SimpleNamespace(resume_state=None),
-        execute_result=SimpleNamespace(plan=SimpleNamespace(display_labels={})), critic=None,
+        execute_result=SimpleNamespace(plan=SimpleNamespace(display_labels={}, steps=())), critic=None,
         role_resolver=None, prompt_version="test", runtime_state=None, run_dir=None, run_id="run",
         run_language="en", writer_probe_mode=False, writer_probe_failed_steps=(),
         emit_progress=lambda *_args, **_kwargs: None,

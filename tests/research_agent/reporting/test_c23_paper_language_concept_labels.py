@@ -139,8 +139,9 @@ def test_registered_label_in_legacy_caption_note_and_cell_follows_tex_language(t
             tables=tables, language=language,
         )
         assert not any(finding.blocking for finding in findings)
-        assert f"Sensitivity estimates for {expected}." in tex
-        assert f"Units for {expected} are mg/L." in tex
+        sentence_label = "peak synthetic marker" if language == "en" else expected
+        assert f"Sensitivity estimates for {sentence_label}." in tex
+        assert f"Units for {sentence_label} are mg/L." in tex
         assert f"{expected} at baseline" in tex
         assert bool(_CJK.search(tex)) == (language == "zh")
         (tmp_path / f"paper_{language}.tex").write_text(tex, encoding="utf-8")

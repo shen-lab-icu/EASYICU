@@ -8,7 +8,7 @@ from easyicu.research_agent.reporting import manuscript_post, manuscript_tables
 def test_registered_group_codes_do_not_reach_reader_table_notes(monkeypatch, tmp_path):
     labels = {'arm=xcode': 'Alpha category', 'arm=ycode': 'Beta category'}
     spec = NS(group_by='arm', group_levels=['xcode', 'ycode'], variables=[], p_values_required=False)
-    plan = NS(display_labels=labels, steps=[NS(step_id='step', table_one_spec=spec)])
+    plan = NS(display_labels=labels, steps=[NS(step_id='step', table_one_spec=spec, planned_analysis_role=None)])
     record = NS(kind='table', produced_by_step='step', relative_path='table_one.csv', evidence_id='synthetic', sha256='digest')
     source = [dict(group=g, denominator_n='20', group_missing_excluded_n='0') for g in ('Overall', 'xcode', 'ycode')]
     monkeypatch.setattr(manuscript_tables, '_load_verified_table_one_source', lambda **kwargs: source)
