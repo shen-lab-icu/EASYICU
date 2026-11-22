@@ -32,7 +32,9 @@ from easyicu.research_agent.authority.evidence_snapshot import (
 )
 from easyicu.research_agent.authority.evidence_store import EvidenceEnforcementError, EvidenceStore
 from easyicu.research_agent.authority.manuscript_method_facts import MethodFactAuthorityError
-from easyicu.research_agent.authority.runtime_artifacts import current_evidence_records, load_run_artifact_authority
+from easyicu.research_agent.authority.runtime_artifacts import (
+    current_evidence_records, current_successful_step_records, load_run_artifact_authority,
+)
 from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.contracts.product_files import (
     HOST_DELIVERY_RECEIPT,
@@ -93,6 +95,15 @@ from easyicu.research_agent.reporting.write_phase import _causal_delivery_blocke
 from easyicu.research_agent.research_context.typed import parse_research_context_json
 from easyicu.research_agent.schema import AnalysisPlan, ValidationFinding
 from easyicu.runtime.platform_compat import SecureDirectory
+from tools.replay_cohort_authority import (
+    CohortProofError,
+    copy_materialization_receipts,
+    evidence_relative,
+    file_proof,
+    materialization_metadata,
+    protected_cohort_authority,
+    protected_product,
+)
 
 _SCHEMA = "easyicu.manuscript_gate_replay/1"
 _BOUND = "manuscript_scaffold_bound.md"
@@ -168,6 +179,13 @@ _ROW_FIELD = re.compile(
     r"^(?:patient|subject|person|stay|hadm|icustay|patient[a-z]*stayid|uniquepid|mrn)$",
 )
 _ROW_NAME = re.compile(r"(?:^|_)(?:patient|subject|person|row)_(?:level|rows)(?:_|$)")
+_FLOW_NAMES = {"cohort_flow.csv", "cohort_analysis_flow.csv"}
+_FLOW_REQUIRED = {"step_order", "predicate_kind", "n_before", "n_excluded", "n_remaining"}
+_FLOW_OPTIONAL = {
+    "concept_id", "resolved_column", "aggregation", "op", "value", "n_excluded_missing",
+    "event_time_column", "event_time_start_hours", "event_time_end_hours", "event_time_reading",
+    "landmark_hours",
+}
 _MAX_HEADER = 16 * 1024
 _FOOTNOTE = re.compile(r"(?m)^\[\^(?P<id>claim_[\w.-]+)\]:[ \t]*(?P<definition>[^\n]*)\n?|\[\^(?P<ref>claim_[\w.-]+)\]")
 _EVIDENCE_LINK = re.compile(r'\[(?P<alias>[^\]\n]+)\]\((?P<path>evidence/[^\s)]+)(?:\s+"sha256=(?P<sha>[0-9a-fA-F]+)")?\)')
@@ -197,12 +215,19 @@ def _reason(code, module, finding_class=None):
 
 def _archive_file_allowed(
     relative: Path, *, product_name: str = "", figure: bool = False, table_one: bool = False,
+    flow_digest: str = "", materialization: bool = False,
 ) -> bool:
     parts = relative.parts
     if relative.is_absolute() or ".." in parts:
         return False
     if len(parts) == 1:
-        return relative.name in _ROOT_FILES
+        return (
+            relative.name in _ROOT_FILES
+            or bool(flow_digest and relative.name == "cohort_analysis_flow.csv")
+            or bool(materialization and (
+                relative.name == "cohort_analysis_provenance.json" or materialization_metadata(relative)
+            ))
+        )
     if len(parts) == 2 and parts[0] == "evidence":
         if relative.name in _LEDGER_FILES or _protected_digest_sidecar(relative):
             return True
@@ -213,6 +238,9 @@ def _archive_file_allowed(
         return False
     return (
         bool(_AGGREGATE_FILES.fullmatch(basename)) or basename in _AGGREGATE_REPORTS
+        or bool(flow_digest and basename in _FLOW_NAMES and (
+            relative.name == basename or relative.name.endswith(f"__{basename}")
+        ))
         or ((table_one or bool(product_name)) and (
             basename in _AGGREGATE_TABLES or bool(_FUNCTIONAL_FORM_TABLE.fullmatch(basename))
         ))
@@ -238,7 +266,7 @@ def _protected_digest_sidecar(relative: Path) -> bool:
     )
 
 
-def _aggregate_csv_header(stream, *, figure_source: bool) -> bytes:
+def _aggregate_csv_header(stream, *, figure_source: bool, cohort_flow: bool = False) -> bytes:
     # Unbuffered reads ensure a rejected header never pulls in payload bytes.
     header = stream.readline(_MAX_HEADER + 1)
     try:
@@ -249,6 +277,10 @@ def _aggregate_csv_header(stream, *, figure_source: bool) -> bytes:
     if figure_source:
         # Renderers index rows of an already aggregated source table.
         normalized.discard("source_row_index")
+    if cohort_flow and (
+        len(fields) != len(set(fields)) or not _FLOW_REQUIRED <= set(fields) <= _FLOW_REQUIRED | _FLOW_OPTIONAL
+    ):
+        raise ReplayError("replay_unsafe_archive_file")
     if not fields or len(header) > _MAX_HEADER or any(_ROW_FIELD.search(field) for field in normalized):
         raise ReplayError("replay_unsafe_archive_file")
     return header
@@ -256,7 +288,13 @@ def _aggregate_csv_header(stream, *, figure_source: bool) -> bytes:
 
 def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
     digest_only = _protected_digest_sidecar(relative)
-    if (_row_file(relative) and not digest_only) or not _archive_file_allowed(relative, **role):
+    flow_digest = role.get("flow_digest")
+    if flow_digest and not any(
+        relative.name == name or relative.name.endswith(f"__{name}") for name in _FLOW_NAMES
+    ):
+        raise ReplayError("replay_unsafe_archive_file")
+    allowed_metadata = role.get("materialization") and relative == Path("cohort_analysis_provenance.json")
+    if (_row_file(relative) and not (digest_only or flow_digest or allowed_metadata)) or not _archive_file_allowed(relative, **role):
         raise ReplayError("replay_unsafe_archive_file")
     limit = 66 if digest_only else _MAX_BYTES
     try:
@@ -274,12 +312,15 @@ def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
                     raise ReplayError("replay_unsafe_archive_file")
                 header = _aggregate_csv_header(
                     stream, figure_source=relative.name.endswith("_source_data.csv"),
+                    cohort_flow=bool(flow_digest),
                 ) if is_csv else b""
                 data = header + stream.read(limit + 1 - len(header))
             if len(data) > limit:
                 raise ReplayError("replay_archive_file_oversize")
             if digest_only and not re.fullmatch(rb"[0-9a-fA-F]{64}\r?\n?", data):
                 raise ReplayError("replay_unsafe_archive_file")
+            if flow_digest and hashlib.sha256(data).hexdigest() != flow_digest:
+                raise ReplayError("replay_cohort_flow_digest_mismatch")
             return data
     except FileNotFoundError:
         return None
@@ -296,14 +337,18 @@ def _copy_file(source, target, relative, **role):
             os.utime(destination, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
 
 
-def _snapshot(source: Path, target: Path) -> EvidenceStore:
+def _snapshot(source: Path, target: Path, *, authority_only: bool = False) -> EvidenceStore:
     target.mkdir(mode=0o700)
     (target / "evidence").mkdir(mode=0o700)
-    for name in sorted(_ROOT_FILES):
+    root_files = {"manifest.json", "manifest_partial.json"} | {
+        EVIDENCE_AUTHORITY_ROOT_MARKER_FILENAME, EVIDENCE_AUTHORITY_HEAD_FILENAME,
+        EVIDENCE_AUTHORITY_TRANSACTION_FILENAME,
+    } if authority_only else _ROOT_FILES
+    for name in sorted(root_files):
         _copy_file(source, target, Path(name))
     wrapper = source.parent.parent
     if (
-        source.parent.name == "pipeline"
+        not authority_only and source.parent.name == "pipeline"
         and not (target / "manuscript_draft.json").exists()
         and _pipeline_runs(wrapper) == [source]
     ):
@@ -313,13 +358,13 @@ def _snapshot(source: Path, target: Path) -> EvidenceStore:
 
     snapshot = load_current_evidence_snapshot(target)
     for record in snapshot.records:
-        relative = Path(record.get("relative_path") or "")
-        if len(relative.parts) == 1:
-            relative = Path("evidence") / relative
-        if len(relative.parts) != 2 or relative.parts[0] != "evidence":
+        relative = evidence_relative(record)
+        if relative is None:
             continue
         prefix = f"{record.get('evidence_id')}__"
         name = relative.name.removeprefix(prefix)
+        if authority_only and name != "step_attempt_history.jsonl":
+            continue
         figure = record.get("kind") == "figure"
         registered_table = record.get("kind") in {"table", "statistic"} and name != relative.name
         role = {"product_name": name if registered_table else "", "figure": figure}
@@ -334,6 +379,29 @@ def _snapshot(source: Path, target: Path) -> EvidenceStore:
         if _archive_file_allowed(output, **role) and not _row_file(output):
             _copy_file(source, target, output, **role)
     return EvidenceStore(target, enforcement_mode="strict")
+
+
+def _snapshot_host_receipts(source, target, evidence, steps):
+    for record in current_evidence_records(evidence.records(), steps):
+        relative = evidence_relative(record)
+        if record.kind != "table" or relative is None:
+            continue
+        name = relative.name.removeprefix(f"{record.evidence_id}__")
+        if name not in _FLOW_NAMES or name == relative.name:
+            continue
+        role = {"product_name": name, "flow_digest": record.sha256}
+        _copy_file(source, target, relative, **role)
+        step = record.produced_by_step
+        if step and re.fullmatch(r"[\w.-]+", step):
+            _copy_file(source, target, Path("steps", step, "outputs", name), **role)
+
+    for step in current_successful_step_records(steps):
+        if step.get("step_authority_kind") != "host_deterministic_cohort_materializer":
+            continue
+        flow = evidence.get(step.get("cohort_flow_evidence_id") or "")
+        if flow is not None and flow.kind == "table" and flow.produced_by_step == step["step_id"]:
+            _copy_file(source, target, Path("cohort_analysis_flow.csv"), flow_digest=flow.sha256)
+        copy_materialization_receipts(source, target, step.get("step_summary") or {}, _read_archive_file)
 
 
 def _json_object(root, name):
@@ -423,7 +491,7 @@ def _binding_mismatch(saved, rebound, binding):
     return False
 
 
-def _verify_bound_evidence(text, evidence, steps, verified):
+def _verify_bound_evidence(text, evidence, steps, verified, *, proofs=None):
     statuses = set()
     records = {record.relative_path: record for record in verified}
     archived = {record.relative_path: record for record in evidence.records()}
@@ -447,6 +515,14 @@ def _verify_bound_evidence(text, evidence, steps, verified):
                     or not match["sha"] or not prior.sha256.startswith(match["sha"].lower())
                 ):
                     statuses.add("replay_evidence_link_unverified")
+            elif proofs is not None and match["path"] in active and protected_product(relative) and evidence_relative(prior) == relative:
+                try:
+                    file_proof(proofs, relative, prior.sha256)
+                except CohortProofError as exc:
+                    statuses.add(str(exc))
+                else:
+                    if not match["sha"] or not prior.sha256.startswith(match["sha"].lower()):
+                        statuses.add("replay_evidence_link_unverified")
             elif prior is not None and not (evidence.root / relative).exists():
                 statuses.add("replay_evidence_source_unavailable")
             else:
@@ -515,11 +591,11 @@ def _reader_findings(text, *, plan, context, records, root, language):
     return ()
 
 
-def _audit_candidate(root, text, origin, evidence, steps, plan, context, literature, language, reasons):
+def _audit_candidate(root, text, origin, evidence, steps, plan, context, literature, language, reasons, *, proofs):
     labels = dict(plan.display_labels or {}) if plan is not None else {}
     verified = evidence.current_verified_records(steps)
     verified_ids = {record.evidence_id for record in verified}
-    evidence_codes = _verify_bound_evidence(text, evidence, steps, verified)
+    evidence_codes = _verify_bound_evidence(text, evidence, steps, verified, proofs=proofs)
     reasons.update(_reason(code, "evidence_store") for code in evidence_codes)
     text, binding, numeric_codes = _numeric_replay(
         text, origin, evidence=evidence, steps=steps, literature=literature,
@@ -558,10 +634,14 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
     baseline_vars = tuple(item.name for step in plan.steps if step.table_one_spec is not None
                           for item in step.table_one_spec.variables) if plan else ()
     try:
-        primary_facts = compile_primary_counts_only_report_facts(
-            steps, evidence=evidence, reader_display_labels=labels, context=context,
-            manuscript_language=language, plan=plan,
-        )
+        with protected_cohort_authority(root, proofs):
+            primary_facts = compile_primary_counts_only_report_facts(
+                steps, evidence=evidence, reader_display_labels=labels, context=context,
+                manuscript_language=language, plan=plan,
+            )
+    except CohortProofError as exc:
+        reasons.add(_reason(str(exc), "replay_cohort_authority"))
+        primary_facts = ()
     except (RegisteredOutputAuthorityError, DescriptiveReportFactError, MethodFactAuthorityError):
         reasons.add(_reason("replay_primary_result_authority_unavailable", "envelope_consumers"))
         primary_facts = ()
@@ -659,7 +739,7 @@ def _host_failures(root, plan, reasons):
     return failures
 
 
-def _replay_snapshot(root, evidence, reasons, result):
+def _replay_snapshot(source, root, evidence, reasons, result, *, proofs):
     saved_status = _json_object(root, "run_status.json")
     saved_gate = _json_object(root, "quality_gate.json")
     gate = saved_gate.get("gate") or saved_gate
@@ -673,6 +753,7 @@ def _replay_snapshot(root, evidence, reasons, result):
     steps = manifest.get("per_step_records") or []
     if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
         raise ReplayError("replay_malformed_saved_metadata")
+    _snapshot_host_receipts(source, root, evidence, steps)
     plan_data = _json_object(root, "analysis_plan.json")
     plan = AnalysisPlan.model_validate(plan_data) if plan_data else None
     context_path = root / "research_context.json"
@@ -699,7 +780,7 @@ def _replay_snapshot(root, evidence, reasons, result):
         text, origin = _bound_input(root, evidence, steps, labels)
         result["input"] = origin
         ready, numeric, complete, count = _audit_candidate(
-            root, text, origin, evidence, steps, plan, context, literature, language, reasons,
+            root, text, origin, evidence, steps, plan, context, literature, language, reasons, proofs=proofs,
         )
     except EvidenceEnforcementError:
         reasons.add(_reason("strict_evidence_enforcement_failed", "evidence_store"))
@@ -732,6 +813,10 @@ def _run_id(path):
     return hashlib.sha256(os.fsencode(path)).hexdigest()
 
 
+def proof_directory(proof_root, run_dir):
+    return Path(proof_root).expanduser().absolute() / _run_id(run_dir.resolve()) if proof_root else None
+
+
 def _pipeline_runs(path):
     pipeline = path / "pipeline"
     if not (path / _BOUND).is_file() and pipeline.is_dir() and not pipeline.is_symlink():
@@ -752,12 +837,14 @@ def _private_directory(scratch):
     return scratch
 
 
-def replay_run(run_dir: Path, *, scratch: Path) -> dict:
+def replay_run(run_dir: Path, *, scratch: Path, proofs: Path | None = None) -> dict:
     """Replay one resolved pipeline run using a private, short-lived snapshot."""
     source = Path(run_dir).expanduser().absolute()
     scratch = _private_directory(scratch)
     if scratch.is_relative_to(source):
         raise ReplayError("replay_scratch_inside_archive")
+    if proofs is not None and Path(proofs).resolve().is_relative_to(source.resolve()):
+        raise ReplayError("replay_proofs_inside_archive")
     reasons = set()
     result = {
         "run_id": _run_id(source.resolve()),
@@ -770,10 +857,10 @@ def replay_run(run_dir: Path, *, scratch: Path) -> dict:
         with tempfile.TemporaryDirectory(prefix="manuscript-replay-", dir=scratch) as temporary:
             target = Path(temporary) / source.name
             evidence = _snapshot(source, target)
-            _replay_snapshot(target, evidence, reasons, result)
+            _replay_snapshot(source, target, evidence, reasons, result, proofs=proofs)
     except EvidenceAuthorityIntegrityError:
         reasons.add(_reason("replay_evidence_authority_unverified", "evidence_snapshot"))
-    except ReplayError as exc:
+    except (ReplayError, CohortProofError) as exc:
         reasons.add(_reason(str(exc), "replay_manuscript_gates"))
     except (OSError, ValueError):
         reasons.add(_reason("replay_saved_input_unreadable_or_invalid", "replay_manuscript_gates"))
@@ -825,7 +912,7 @@ def _attributed_run(entry, pilot_root):
     return candidates[0]
 
 
-def _read_corpus(path, pilot_root):
+def _corpus_entries(path, pilot_root):
     data = json.loads(path.read_bytes())
     if isinstance(data, dict):
         data = data["runs"]
@@ -834,14 +921,18 @@ def _read_corpus(path, pilot_root):
     paths = {}
     for entry in data:
         if isinstance(entry, str):
-            paths[path.parent / Path(entry).expanduser()] = None
+            paths[path.parent / Path(entry).expanduser()] = (None, None)
         elif "path" in entry:
-            paths[path.parent / Path(entry["path"]).expanduser()] = _STATUS.get(entry.get("original_outcome"))
+            paths[path.parent / Path(entry["path"]).expanduser()] = (_STATUS.get(entry.get("original_outcome")), entry.get("sha"))
         elif entry.get("original_outcome") == "passed" or entry.get("should_have_delivered_draft") is True:
-            paths[_attributed_run(entry, pilot_root)] = _STATUS.get(entry.get("original_outcome"))
+            paths[_attributed_run(entry, pilot_root)] = (_STATUS.get(entry.get("original_outcome")), entry.get("sha"))
     if not paths:
         raise ReplayError("replay_empty_or_invalid_corpus")
     return paths
+
+
+def _read_corpus(path, pilot_root):
+    return {source: outcome for source, (outcome, _) in _corpus_entries(path, pilot_root).items()}
 
 
 def compare_replays(base, current):
@@ -895,6 +986,7 @@ def main():
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--pilot-root", type=Path, default=Path.home() / "easyicu_dev9/users")
     parser.add_argument("--scratch", type=Path, default=os.environ.get("TMPDIR"))
+    parser.add_argument("--proof-root", type=Path, help="Private directory of proof bundles keyed by run path hash.")
     parser.add_argument("--output", type=Path, required=True, help="Write the path-hashed JSON result here.")
     parser.add_argument("--compare", type=Path, help="Base replay JSON to compare with the current replays.")
     args = parser.parse_args()
@@ -911,7 +1003,8 @@ def main():
             raise ReplayError("replay_output_inside_archive")
         _private_directory(output.parent)
         rows = sorted(
-            (replay_run(source, scratch=args.scratch) for source in sources),
+            (replay_run(source, scratch=args.scratch, proofs=proof_directory(args.proof_root, source))
+             for source in sources),
             key=lambda row: row["run_id"],
         )
         original_by_hash = {_run_id(path.resolve()): status for path, status in sources.items() if status}
