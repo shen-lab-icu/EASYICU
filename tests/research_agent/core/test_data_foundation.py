@@ -418,22 +418,22 @@ def test_acquisition_binds_event_endpoint_and_exposure_to_materialized_columns(
     }
 
 
-def test_acquire_limits_agent_catalog_to_configured_modules(monkeypatch):
+def test_acquire_limits_agent_catalog_to_configured_modules(monkeypatch, tmp_path):
     captured = {}
     catalog = AvailableCatalog(
         source="mem",
         concepts=[
             CatalogConcept(
-                concept_id="age",
-                file_name="demographics.parquet",
+                concept_id="synthetic_static",
+                file_name="synthetic_profile.parquet",
             ),
             CatalogConcept(
-                concept_id="death",
-                file_name="outcome.parquet",
+                concept_id="synthetic_event",
+                file_name="synthetic_endpoint.parquet",
             ),
             CatalogConcept(
-                concept_id="lact",
-                file_name="blood_gas.parquet",
+                concept_id="excluded_feature",
+                file_name="other_module.parquet",
             ),
         ],
     )
@@ -441,13 +441,14 @@ def test_acquire_limits_agent_catalog_to_configured_modules(monkeypatch):
     monkeypatch.setattr(df_mod, "build_available_catalog", lambda _d: catalog)
     original_select = DataFoundationAgent.select_concepts
 
-    def capture_catalog(self, *, question, catalog, target_outcome):
+    def capture_catalog(self, *, question, catalog, target_outcome, retry):
         captured["catalog_ids"] = catalog.ids()
         return original_select(
             self,
             question=question,
             catalog=catalog,
             target_outcome=target_outcome,
+            retry=retry,
         )
 
     monkeypatch.setattr(DataFoundationAgent, "select_concepts", capture_catalog)
@@ -462,27 +463,28 @@ def test_acquire_limits_agent_catalog_to_configured_modules(monkeypatch):
     result = acquire_universe_for_question(
         export_dir="/nonexistent",
         question="q",
-        llm=_stub('{"selected_concepts": ["death"]}'),
-        output_dir="/tmp/x",
-        target_outcome="death",
-        outcome_concepts=["death"],
-        static_concepts=["age"],
-        allowed_modules=["demographics", "outcome"],
+        llm=_stub('{"selected_concepts": ["synthetic_event"]}'),
+        output_dir=tmp_path,
+        target_outcome="synthetic_event",
+        outcome_concepts=["synthetic_event"],
+        static_concepts=["synthetic_static"],
+        allowed_modules=["synthetic_profile", "synthetic_endpoint"],
     )
 
     assert result.blocked is False
-    assert captured["catalog_ids"] == ["age", "death"]
+    assert captured["catalog_ids"] == ["synthetic_static", "synthetic_event"]
 
 
 def test_outcome_free_acquisition_materialises_required_trajectory_concept(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ):
     captured = {}
+    llm = _stub('{"selected_concepts": []}')
 
     monkeypatch.setattr(
         df_mod,
         "build_available_catalog",
-        lambda _d: _catalog("sofa2", "age"),
+        lambda _d: _catalog("synthetic_signal", "other_feature"),
     )
     import easyicu.research_agent.cohort.materializer as cm
 
@@ -495,19 +497,21 @@ def test_outcome_free_acquisition_materialises_required_trajectory_concept(
 
     result = acquire_universe_for_question(
         export_dir="/nonexistent",
-        question="Are SOFA-2 trajectories reproducible?",
-        llm=_stub('{"selected_concepts": []}'),
-        output_dir="/tmp/x",
+        question="Are the synthetic signal trajectories reproducible?",
+        llm=llm,
+        output_dir=tmp_path,
         target_outcome=None,
         outcome_concepts=(),
-        required_feature_concepts=("sofa2",),
+        required_feature_concepts=("synthetic_signal",),
+        concept_selection_authority="host_exact",
         require_outcome=False,
     )
 
     assert result.blocked is False
-    assert captured["feature_concepts"] == ["sofa2"]
+    assert not llm.calls
+    assert captured["feature_concepts"] == ["synthetic_signal"]
     assert captured["outcome_concepts"] == []
-    assert captured["trajectory_concepts"] == ["sofa2"]
+    assert captured["trajectory_concepts"] == ["synthetic_signal"]
 
 
 def test_trajectory_window_defaults_to_the_declared_cohort_window(monkeypatch):
@@ -544,13 +548,14 @@ def test_trajectory_window_defaults_to_the_declared_cohort_window(monkeypatch):
 
 
 def test_required_trajectory_concept_missing_blocks_before_materialisation(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ):
     called = {"materialize": False}
+    llm = _stub('{"selected_concepts": []}')
     monkeypatch.setattr(
         df_mod,
         "build_available_catalog",
-        lambda _d: _catalog("age"),
+        lambda _d: _catalog("other_feature"),
     )
     import easyicu.research_agent.cohort.materializer as cm
 
@@ -562,18 +567,21 @@ def test_required_trajectory_concept_missing_blocks_before_materialisation(
 
     result = acquire_universe_for_question(
         export_dir="/nonexistent",
-        question="Are SOFA-2 trajectories reproducible?",
-        llm=_stub('{"selected_concepts": []}'),
-        output_dir="/tmp/x",
+        question="Are the synthetic signal trajectories reproducible?",
+        llm=llm,
+        output_dir=tmp_path,
         target_outcome=None,
         outcome_concepts=(),
-        required_feature_concepts=("sofa2",),
+        required_feature_concepts=("synthetic_signal",),
+        concept_selection_authority="host_exact",
         require_outcome=False,
     )
 
     assert result.blocked is True
+    assert not llm.calls
     assert called["materialize"] is False
-    assert "sofa2" in result.note
+    assert result.blocked_reason_code == "required_concepts_unavailable"
+    assert result.missing_concepts == ("synthetic_signal",)
 
 
 def test_acquire_preserves_legacy_trajectory_without_typed_loader(
