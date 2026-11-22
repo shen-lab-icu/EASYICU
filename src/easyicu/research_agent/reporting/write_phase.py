@@ -80,6 +80,7 @@ from .publication_disclosure_review import persist_publication_disclosure_review
 from .manuscript_literature import (
     audit_manuscript_literature,
     drop_unverified_literature_citations,
+    normalize_literature_citation_wrappers,
     remove_sentences_with_unknown_literature_keys,
     repair_evidence_ids_mistyped_as_literature,
     repair_missing_context_section_citations,
@@ -2598,7 +2599,8 @@ def _apply_binding_literature_hygiene(
     context: ResearchContext | None = None,
     plan: AnalysisPlan | None = None,
 ) -> str:
-    """Sanitize mistyped, unknown, and unverified literature citations before binding."""
+    """Sanitize literature citation syntax and verify cited keys before binding."""
+    scaffold = normalize_literature_citation_wrappers(scaffold)
     scaffold, mistyped_literature_repairs = repair_evidence_ids_mistyped_as_literature(
         scaffold,
         literature,

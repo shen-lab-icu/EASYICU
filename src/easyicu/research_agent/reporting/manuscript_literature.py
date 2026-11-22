@@ -30,10 +30,15 @@ _RETRACTED_OR_UNVERIFIED_NOTICE_RE = re.compile(
 )
 
 
+_CITATION_KEY_TEXT = r"[A-Za-z0-9_.:-]+"
 _CITATION_BLOCK = re.compile(
-    r"\[(?P<body>[^\[\]]*@[A-Za-z0-9_.:-]+[^\[\]]*)\]"
+    rf"\[(?P<body>[^\[\]]*@{_CITATION_KEY_TEXT}[^\[\]]*)\]"
 )
-_CITATION_KEY = re.compile(r"@(?P<key>[A-Za-z0-9_.:-]+)")
+_CITATION_KEY = re.compile(rf"@(?P<key>{_CITATION_KEY_TEXT})")
+_WRAPPED_LITERATURE_CITATION = re.compile(
+    rf"\{{[ \t]*(?P<citation>\[@{_CITATION_KEY_TEXT}"
+    rf"(?:[ \t]*;[ \t]*@{_CITATION_KEY_TEXT})*\])[ \t]*\}}"
+)
 _HEADING = re.compile(
     r"^(?P<marks>#{1,3})\s+(?P<title>.+?)\s*$",
     re.MULTILINE,
@@ -76,6 +81,11 @@ def _canonical_section(title: str) -> Optional[str]:
         if normalized in aliases:
             return canonical
     return None
+
+
+def normalize_literature_citation_wrappers(manuscript: str) -> str:
+    """Remove extra Writer braces around exact single or grouped citations."""
+    return _WRAPPED_LITERATURE_CITATION.sub(r"\g<citation>", manuscript)
 
 
 def _citation_keys(text: str) -> list[str]:
@@ -758,6 +768,7 @@ __all__ = [
     "UnverifiedCitationDropResult",
     "audit_manuscript_literature",
     "drop_unverified_literature_citations",
+    "normalize_literature_citation_wrappers",
     "remove_sentences_with_unknown_literature_keys",
     "repair_missing_context_section_citations",
     "repair_missing_methods_method_citation",

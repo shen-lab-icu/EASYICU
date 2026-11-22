@@ -28,6 +28,7 @@ from ..schema import (
     AnalysisStep,
     ResearchContext,
 )
+from ..reporting.manuscript_literature import normalize_literature_citation_wrappers
 from ..reporting.manuscript_sections import (
     ManuscriptSectionTruncatedError,
     repair_named_manuscript_sections,
@@ -432,7 +433,7 @@ class WriterAgent:
         raw = authorized_complete(
             self.llm, messages, max_tokens=max_tokens, temperature=0.3
         ).strip()
-        cleaned = _strip_code_fence(raw)
+        cleaned = normalize_literature_citation_wrappers(_strip_code_fence(raw))
         receipt = current_provider_call_receipt()
         finish_reason = (
             receipt.finish_reason
