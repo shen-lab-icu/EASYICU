@@ -30,7 +30,12 @@ from ..planning.cohort_contract import (
     sealed_cohort_concept_ids,
 )
 from .manuscript_reader import build_manuscript_reader
-from .manuscript_labels import reader_claim_labels, source_bound_manuscript_labels
+from .manuscript_labels import (
+    normalize_paper_language,
+    paper_language_display_labels,
+    reader_claim_labels,
+    source_bound_manuscript_labels,
+)
 from .writer_evidence import _render_writer_evidence_digest_v2
 from ..research_context.typed import ResearchContextAuthority, parse_research_context_json
 from .descriptive_report_facts import (
@@ -321,9 +326,12 @@ def bind_registered_report_numbers(run_dir: Path, manuscript: str) -> tuple[str,
     return bound, len(bindings)
 
 
-def build_registered_report_reader(run_dir: Path, manuscript: str) -> dict:
+def build_registered_report_reader(
+    run_dir: Path, manuscript: str, *, language: str = "en",
+) -> dict:
     """Build the current report reader from unchanged registered source inputs."""
 
+    paper_lang = normalize_paper_language(language)
     evidence = ReadOnlyReportEvidence(run_dir)
     plan, context = _registered_plan_and_context(evidence)
     literature = LiteratureBundle.model_validate_json(evidence.verify_input(
@@ -331,10 +339,17 @@ def build_registered_report_reader(run_dir: Path, manuscript: str) -> dict:
     ))
     records = json.loads((run_dir / "manifest.json").read_text())["per_step_records"]
     RegisteredOutputEnvelopeConsumer().authoritative_writer_records(records, evidence_store=evidence)
-    plan = plan.model_copy(update={"display_labels": source_bound_manuscript_labels(context, plan.display_labels, include_unlabeled=True)})
+    plan = plan.model_copy(
+        update={
+            "display_labels": paper_language_display_labels(
+                context, plan.display_labels, language=paper_lang, include_unlabeled=True,
+            )
+        }
+    )
     return build_manuscript_reader(
         manuscript=manuscript, evidence=evidence, plan=plan, literature=literature,
         evidence_records=evidence.current_verified_records(records),
+        context=context, language=paper_lang,
     )
 
 

@@ -76,12 +76,20 @@ def study_disclosures(context: ResearchContext) -> tuple[SourceDisclosure, ...]:
 
 
 def _reader_table_cells(
-    plan: Optional[AnalysisPlan], evidence_records: Sequence[EvidenceRecord], run_dir: Path,
+    plan: Optional[AnalysisPlan],
+    evidence_records: Sequence[EvidenceRecord],
+    run_dir: Path,
+    *,
+    context: Optional[ResearchContext] = None,
+    language: str = "en",
 ) -> tuple[list[dict[str, Any]], Optional[str]]:
     if plan is None:
         return [], None
     try:
-        counts = manuscript_table_counts(plan=plan, evidence_records=evidence_records, run_dir=run_dir)
+        counts = manuscript_table_counts(
+            plan=plan, evidence_records=evidence_records, run_dir=run_dir,
+            context=context, language=language,
+        )
     except ManuscriptTableProjectionError as exc:
         # The reader then prints no table; the projection error is reported
         # where the reader's tables are built.
@@ -211,6 +219,7 @@ def review_publication_disclosure(
     evidence_records: Sequence[EvidenceRecord],
     run_dir: Path,
     numeric_binding_map: Mapping[str, Any],
+    language: str = "en",
 ) -> Optional[PublicationDisclosureReview]:
     """Review the run's publication products, or ``None`` when nothing needs review.
 
@@ -223,7 +232,9 @@ def review_publication_disclosure(
     profile = strictest_profile(disclosures)
     if profile is PublicationDisclosureProfile.REPORT:
         return None
-    reader_tables, reader_table_error = _reader_table_cells(plan, evidence_records, run_dir)
+    reader_tables, reader_table_error = _reader_table_cells(
+        plan, evidence_records, run_dir, context=context, language=language,
+    )
     cited = _cited_cells(numeric_binding_map)
     result_tables, unread = _result_table_cells(evidence_records, run_dir)
     payload: dict[str, Any] = {
@@ -293,12 +304,14 @@ def persist_publication_disclosure_review(
     run_dir: Path,
     evidence: Any,
     findings: list[ValidationFinding],
+    language: str = "en",
 ) -> None:
     """Write the run's review beside the bound manuscript and add its findings."""
 
     review = review_publication_disclosure(
         context=context, plan=plan, evidence_records=evidence_records,
         run_dir=run_dir, numeric_binding_map=numeric_binding_map,
+        language=language,
     )
     if review is None:
         return

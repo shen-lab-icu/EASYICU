@@ -11,7 +11,14 @@ from easyicu.research_agent.reporting.manuscript_figures import build_manuscript
 from easyicu.research_agent.reporting.manuscript_tables import build_manuscript_tables
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.research_agent.reporting.manuscript_quality import render_reader_manuscript
-from easyicu.research_agent.reporting.manuscript_labels import source_bound_manuscript_labels
+from easyicu.research_agent.reporting.manuscript_labels import (
+    normalize_paper_language,
+    paper_language_display_labels,
+    source_bound_manuscript_labels,
+)
+from easyicu.research_agent.reporting.manuscript_source_name import (
+    registered_source_database_name,
+)
 from easyicu.research_agent.reporting.registered_report_inputs import ReadOnlyReportEvidence
 from easyicu.research_agent.reporting.writer_only_migration import WriterOnlyMigrationError
 from easyicu.research_agent.reporting.revision_figures import verify_revision_figure_bundle
@@ -61,8 +68,19 @@ def build_revision_figure_gallery(prepared, *, figure_bundle=None) -> dict:
     }
 
 
-def export_revision_pdf(*, prepared, output: Path, reader: str, revision: dict, figure_bundle=None) -> dict:
+def export_revision_pdf(
+    *,
+    prepared,
+    output: Path,
+    reader: str,
+    revision: dict,
+    figure_bundle=None,
+    language: str | None = None,
+) -> dict:
     """Keep the original run/PDF untouched; bind the export to this revision."""
+    paper_lang = normalize_paper_language(
+        language if language is not None else revision.get("language", "en")
+    )
     bound = output / "manuscript_bound.md"
     if bound.is_symlink() or hashlib.sha256(bound.read_bytes()).hexdigest() != revision["output_sha256"]:
         raise WriterOnlyMigrationError(code="REPORT_EXPORT_REVISION_CHANGED", detail="Revision content changed.")
@@ -71,7 +89,9 @@ def export_revision_pdf(*, prepared, output: Path, reader: str, revision: dict, 
     evidence = ReadOnlyReportEvidence(prepared.source_run_dir)
     execution = json.loads((evidence.root / "manifest.json").read_text())["per_step_records"]
     records = evidence.current_verified_records(execution)
-    gallery = build_manuscript_figures(evidence_records=records, run_dir=evidence.root)
+    gallery = build_manuscript_figures(
+        evidence_records=records, run_dir=evidence.root, language=paper_lang,
+    )
     figure_root = evidence.root
     if figure_bundle is not None:
         verify_revision_figure_bundle(figure_bundle, source_root=evidence.root, revision_output=output)
@@ -89,11 +109,18 @@ def export_revision_pdf(*, prepared, output: Path, reader: str, revision: dict, 
         name = f"figure_{index + 1}{source.suffix}"
         (export / name).write_bytes(content)
         figures.append(replace(figure, relative_path=name))
-    display_plan = prepared.plan.model_copy(update={"display_labels": source_bound_manuscript_labels(
-        prepared.context, prepared.plan.display_labels, include_unlabeled=True,
+    display_plan = prepared.plan.model_copy(update={"display_labels": paper_language_display_labels(
+        prepared.context, prepared.plan.display_labels, language=paper_lang, include_unlabeled=True,
     )})
-    tables = build_manuscript_tables(plan=display_plan, evidence_records=records, run_dir=evidence.root)
+    tables = build_manuscript_tables(
+        plan=display_plan, evidence_records=records, run_dir=evidence.root,
+        context=prepared.context, language=paper_lang,
+    )
     title = next((line[2:].strip() for line in reader.splitlines() if line.startswith("# ")), "Research report")
+    source_database = registered_source_database_name(
+        getattr(getattr(prepared.context, "cohort", None), "database", None),
+        include_demo_release=False,
+    )
     tex = scaffold_to_latex(
         markdown=reader, title=title,
         authors=[f"EasyICU development report | Revision {revision['revision_id']}",
@@ -101,6 +128,8 @@ def export_revision_pdf(*, prepared, output: Path, reader: str, revision: dict, 
         bibliography=prepared.literature, inline_bibliography=True,
         figures=figures, tables=tables, draft_watermark=True,
         figure_context=[note["text"] for note in gallery.context_notes],
+        language=paper_lang,
+        source_database=source_database,
     )
     tex_path = export / "manuscript_revision.tex"
     tex_path.write_text(tex, encoding="utf-8")

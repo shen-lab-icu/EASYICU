@@ -54,7 +54,11 @@ from ...figures.presentation import (
     presentation_from_panels,
 )
 
-from ...figures.display_labels import display_label, effect_measure_label
+from ...figures.display_labels import (
+    display_label,
+    effect_measure_label,
+    scoped_label_lookup,
+)
 from ...figures.publication import (
     add_panel_label,
     apply_publication_style,
@@ -639,6 +643,19 @@ def _adjustment_note(covariates: Any) -> str:
     return "Adjusted for " + ", ".join(_reader_label(term) for term in terms) + "."
 
 
+def _exposure_level_tick_label(
+    exposure: str,
+    value: Any,
+    display_labels: Mapping[str, str] | None,
+) -> str:
+    """Resolve an English figure tick label, never leaking non-English UI labels."""
+    spelling = level_spelling(value)
+    label = scoped_label_lookup(exposure, spelling, display_labels)
+    if label is None:
+        label = scoped_label_lookup(exposure, value, display_labels)
+    return label or str(value)
+
+
 def run_association_overview_figure(
     *,
     out_dir: Path,
@@ -779,12 +796,7 @@ def run_association_overview_figure(
         color=palette["orange"],
     )
     group_labels = [
-        str(
-            (display_labels or {}).get(
-                f"{exposure}={level_spelling(value)}"
-            )
-            or value
-        )
+        _exposure_level_tick_label(exposure, value, display_labels)
         for value in groups["exposure_level"]
     ]
     count_suffixes = [

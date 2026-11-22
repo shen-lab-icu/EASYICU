@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import pandas as pd
 
+from easyicu.databases.profiles import database_display_name
 from ..schema import ResearchContext
 from ..gates.publication_disclosure import SMALL_CELL_BELOW
 from ..research_context.outbound import (
@@ -952,6 +953,17 @@ def _render_writer_evidence_digest(
                     "research_question": context.research_question,
                     "cohort_name": context.cohort.cohort_name,
                     "database": context.cohort.database,
+                    **(
+                        {
+                            "database_display_name": database_display_name(
+                                context.cohort.database, include_demo_release=False
+                            )
+                        }
+                        if database_display_name(
+                            context.cohort.database, include_demo_release=False
+                        )
+                        else {}
+                    ),
                     "source_export_n_stays": project_outbound_counts(context.cohort.n_stays, key="n"),
                     "source_export_n_patients": project_outbound_counts(context.cohort.n_patients, key="n"),
                     "source_population_role": "pre_analysis_source_export",

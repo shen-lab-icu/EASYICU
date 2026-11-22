@@ -378,6 +378,26 @@ def _lookup_tokens(value: str) -> tuple[str, ...]:
     return (raw,) if normalized == raw else (raw, normalized)
 
 
+def database_display_name(
+    database: Any,
+    *,
+    include_demo_release: bool = True,
+    registry: DataSourceRegistry | None = None,
+) -> str | None:
+    """Return the registered display name (exact casing/hyphen) for ``database``."""
+    raw = str(database or "").strip()
+    if not raw:
+        return None
+    try:
+        profile = get_database_profile(raw, registry=registry)
+    except KeyError:
+        return None
+    label = str(profile.display_name or "").strip()
+    if include_demo_release and not profile.is_public and profile.reference_release:
+        label = f"{label} v{profile.reference_release}"
+    return " ".join(label.split()) or None
+
+
 __all__ = [
     "DATABASE_ALIASES",
     "DATABASE_ID_CONFIG",
@@ -387,6 +407,7 @@ __all__ = [
     "DatabaseLabelsView",
     "DatabaseProfile",
     "DatabaseProfileMetadata",
+    "database_display_name",
     "get_database_profile",
     "get_packaged_registry",
     "iter_database_profiles",
