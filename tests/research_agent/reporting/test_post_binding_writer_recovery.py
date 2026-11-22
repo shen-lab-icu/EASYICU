@@ -501,12 +501,20 @@ _STRICT_GOOD = GOOD.replace(
 )
 
 
+def _complete_prediction_abstract(scaffold):
+    result = "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}."
+    conclusion = "This study describes baseline characteristics."
+    return scaffold.replace(result, result + " The prespecified analysis was performed.").replace(
+        conclusion, conclusion + " Independent validation is required.",
+    )
+
+
 @pytest.mark.parametrize("reinsert", [False, True])
 def test_strict_numeric_removal_uses_typed_feedback_and_shared_budget(tmp_path, strict_writer_run, reinsert):
     from easyicu.research_agent.reporting.manuscript_audit_repair import NUMERIC_REMOVAL
 
     run, client, findings, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND)
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND)
     response = "## Results\n\n" + _section(initial if reinsert else _STRICT_GOOD, "Results")
     draft, binding = run(initial, [response])
     assert "991" not in draft.scaffold and "991" not in binding.bound
@@ -839,7 +847,9 @@ def test_stale_placeholder_on_a_bound_sentence_records_zero_removed_sentences(tm
     from easyicu.research_agent.reporting.manuscript_audit_repair import EVIDENCE_REMOVAL
 
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _OUTCOME.replace(".", " {evidence:retired_summary}."))
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(
+        _OUTCOME, _OUTCOME.replace(".", " {evidence:retired_summary}."),
+    )
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
     _, binding = run(initial, [response])
     assert len(client.calls) == 1
@@ -1031,8 +1041,10 @@ def _exercise(tmp_path, monkeypatch, bad, responses, *, changed_bindings=False, 
 
 
 def test_final_audit_repairs_only_the_failing_section_and_records_attempt(tmp_path, monkeypatch):
-    bad = GOOD.replace("### Model performance\nThe AUROC was 0.74 {evidence:renal_summary}.",
-                       "### Model performance\nSee Figure 1 {evidence:renal_summary}.")
+    bad = _complete_prediction_abstract(GOOD).replace(
+        "### Model performance\nThe AUROC was 0.74 {evidence:renal_summary}.",
+        "### Model performance\nSee Figure 1 {evidence:renal_summary}.",
+    )
     result, client, drafts, bindings, _ = _exercise(tmp_path, monkeypatch, bad, ["## Results\n\n" + _section(GOOD, "Results")])
     assert result[1].manuscript_critique.status == "pass"
     assert len(drafts) == len(bindings) == 2 and len(client.calls) == 1
@@ -1154,7 +1166,10 @@ def test_final_audit_repair_is_bounded_and_retains_typed_codes(tmp_path, monkeyp
 
 @pytest.mark.parametrize("change", ["number", "display", "evidence", "binding"])
 def test_section_repair_cannot_change_an_existing_bound_fact(tmp_path, monkeypatch, change):
-    bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
+    bad = _complete_prediction_abstract(GOOD).replace(
+        "### Model performance\nThe AUROC was 0.74 {evidence:renal_summary}.",
+        "### Model performance\nSee Figure 1 {evidence:renal_summary}.",
+    )
     replacement = "## Results\n\n" + _section(GOOD, "Results")
     if change == "number":
         replacement = replacement.replace("120", "121")  # Both numbers exist in the evidence.
@@ -1319,7 +1334,7 @@ def test_repair_model_can_keep_opaque_values_without_receiving_or_changing_them(
     ("The evaluation addresses discrimination for renal readmission within the study population.", "Independent validation is required.", "Conclusion", "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION"),
 ])
 def test_structural_repair_remains_available_with_registered_numeric_labels(tmp_path, monkeypatch, before, after, owner, code):
-    bad = GOOD.replace(before, after)
+    bad = _complete_prediction_abstract(GOOD).replace(before, after)
     label = "patients aged 65 years or older"
     bad = bad.replace("### Variables\n", "### Variables\nWe studied " + label + " {evidence:renal_summary}.\n\n")
     response = f"## {owner}\n\n" + _section(GOOD, owner)
