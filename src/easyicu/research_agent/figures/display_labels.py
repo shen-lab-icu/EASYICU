@@ -15,8 +15,9 @@ from decimal import Decimal
 from typing import Any, Mapping, Optional
 
 from ..contracts.exposure_group_rules import ExposureGroupRuleError, read_grouping_rules
+from ..reporting.manuscript_labels import has_cjk, paper_language_display_labels
 
-_FOREIGN_SCRIPT_RE = re.compile(r"[぀-ヿ㐀-鿿가-힯豈-﫿]")
+_KANA_HANGUL_RE = re.compile(r"[぀-ヿ가-힯]")
 _CLINICAL_ACRONYMS = {
     token.casefold(): token
     for token in ("AKI", "APACHE", "BUN", "CI", "CNS", "HR", "ICU", "KDIGO", "MAP",
@@ -190,7 +191,7 @@ def _sentence_case(text: str) -> str:
 
 def _figure_text(label: Any) -> Optional[str]:
     text = str(label or "").strip()
-    if not text or _FOREIGN_SCRIPT_RE.search(text):
+    if not text or has_cjk(text) or _KANA_HANGUL_RE.search(text):
         return None
     text = "In-hospital mortality" if text.casefold() in {
         "in hospital mortality", "in-hospital mortality",
@@ -204,10 +205,10 @@ def figure_language_labels(
 ) -> dict[str, str]:
     """Keep only labels a figure can show in its own (English) text.
 
-    A variable label in another script is replaced by that variable's English
-    source description in sentence case, preserving clinical notation. A sealed
-    grouping's descriptions also carry its English level names (``variable=level``),
-    including ones the Planner did not label.
+    A CJK variable label can use its registered English name or the supplied
+    English source description. A sealed grouping's descriptions also carry
+    its English level names (``variable=level``), including ones the Planner
+    did not label.
     """
 
     english = {
@@ -224,6 +225,10 @@ def figure_language_labels(
             result.setdefault(scope, scope_text)
     for key, label in (display_labels or {}).items():
         text = _figure_text(label)
+        if text is None and has_cjk(label):
+            registered = paper_language_display_labels(None, {str(key): label}).get(str(key))
+            if registered != key:
+                text = _figure_text(registered)
         if text is not None:
             result[str(key)] = text
             continue

@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 from ...utils.death_time_semantics import DEATH_STATUS
 from ..authority.evidence_store import evidence_artifact_basename_stem
@@ -33,6 +33,7 @@ from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext
 from .manuscript_labels import (
     normalize_paper_language,
+    paper_display_text_projector,
     paper_language_display_labels,
 )
 
@@ -983,6 +984,7 @@ def _declared_table(
     run_dir: Path,
     *,
     language: str = "en",
+    project_text: Callable[[str], str],
 ) -> tuple[ManuscriptTable, _PrintedCounts]:
     lang = normalize_paper_language(language)
     rows = _source_rows(run_dir, source)
@@ -1017,12 +1019,14 @@ def _declared_table(
     except KeyError as exc:
         raise ManuscriptTableProjectionError("A declared table source lacks a required field") from exc
     return ManuscriptTable(
-        caption=declaration.caption, columns=columns, rows=tuple(projected),
-        notes=tuple(declaration.notes),
+        caption=project_text(declaration.caption),
+        columns=tuple(project_text(column) for column in columns),
+        rows=tuple(tuple(project_text(cell) for cell in row) for row in projected),
+        notes=tuple(project_text(note) for note in declaration.notes),
         source_sha256=source.sha256,
         group_variable=group_variable,
         unlabeled_levels=unlabeled_levels,
-    ), printed
+    ), [(project_text(row), project_text(column), value) for row, column, value in printed]
 
 
 def _declared_tables(
@@ -1039,6 +1043,7 @@ def _declared_tables(
     labels = paper_language_display_labels(
         context, plan.display_labels, language=lang, include_unlabeled=True,
     )
+    project_text = paper_display_text_projector(context, plan.display_labels, language=lang)
     tables: list[tuple[ManuscriptTable, ManuscriptTableDeclaration, EvidenceRecord, _PrintedCounts]] = []
     for step in plan.steps:
         summaries = [
@@ -1080,7 +1085,7 @@ def _declared_tables(
                     f"Declared table {declaration.product!r} requires one current registered source"
                 )
             table, printed = _declared_table(
-                labels, declaration, sources[0], run_dir, language=lang,
+                labels, declaration, sources[0], run_dir, language=lang, project_text=project_text,
             )
             tables.append((table, declaration, sources[0], printed))
     return tables

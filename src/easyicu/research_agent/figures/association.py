@@ -10,11 +10,12 @@ rows or refits a model.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 import pandas as pd
 
 from ..authority.evidence_store import EvidenceStore
+from ..reporting.manuscript_labels import paper_language_display_labels
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext
 from .base import RenderedFigure, find_table_records, read_table, verified_record_path
 
@@ -67,11 +68,15 @@ def _numeric(frame: pd.DataFrame, column: str) -> pd.Series:
     return pd.to_numeric(frame[column], errors="coerce")
 
 
-def _concept_label(context: ResearchContext, name: Optional[str]) -> str:
+def _concept_label(context: ResearchContext, name: Optional[str], labels: Mapping[str, str]) -> str:
     raw_name = str(name or "").strip()
     variable = context.variable(raw_name) if raw_name else None
     description = str(getattr(variable, "description", "") or "").strip()
-    label = description or raw_name.replace("_", " ") or "Variable"
+    label = labels.get(raw_name) or description or raw_name.replace("_", " ") or "Variable"
+    if raw_name:
+        label = paper_language_display_labels(context, {raw_name: label}).get(raw_name)
+        if not label:
+            raise ValueError("Association figure variable has no English display label")
     unit = str(getattr(variable, "unit", "") or "").strip()
     return f"{label} ({unit})" if unit else label
 
@@ -216,8 +221,8 @@ def render_continuous_association_figure(
         wspace=0.34,
     )
 
-    exposure_label = _concept_label(context, context.primary_exposure)
-    outcome_label = _concept_label(context, context.target_outcome)
+    exposure_label = _concept_label(context, context.primary_exposure, plan.display_labels)
+    outcome_label = _concept_label(context, context.target_outcome, plan.display_labels)
     reference = float(curve["reference_exposure_value"].iloc[0])
     x = curve["exposure_value"].to_numpy(float)
     estimate = curve["ratio_estimate"].to_numpy(float)

@@ -445,16 +445,22 @@ def scaffold_to_latex(
     clean_source_database = " ".join(str(source_database or "").split()) or None
     parts: List[str] = []
     parts.append(latex_template_preamble(venue_template))
-    display_text = " ".join([
-        markdown,
-        title,
-        *authors,
+    exhibit_text = " ".join([
         *(table.caption for table in tables),
         *(str(col) for table in tables for col in table.columns),
         *(str(cell) for table in tables for row in table.rows for cell in row),
         *(note for table in tables for note in table.notes),
-        *(figure.caption for figure in figures),
+        *(captions.get(path, label) for label, path in (figure_paths or ())),
+        *(captions.get(path, label) for label, path in (supplementary_figure_paths or ())),
         *figure_context,
+    ])
+    if paper_language == "en" and has_cjk(exhibit_text):
+        raise ValueError("English manuscript exhibits contain unresolved CJK text")
+    display_text = " ".join([
+        markdown,
+        title,
+        *authors,
+        exhibit_text,
         str(clean_source_database or ""),
     ])
     if paper_language == "zh":

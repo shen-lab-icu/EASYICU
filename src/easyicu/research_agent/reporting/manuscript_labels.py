@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 import hashlib
 import html
@@ -12,10 +12,13 @@ import re
 from typing import Any, Literal
 
 from ..authority.evidence_store import prose_requires_numeric_provenance
+from ..contracts.manuscript_sentence_context import AUDIT_MARKUP_RE
 from .manuscript_surface import in_sentence_label
 
 PaperLanguage = Literal["en", "zh"]
-_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_CJK_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]"
+)
 
 
 def normalize_paper_language(language: Any) -> PaperLanguage:
@@ -73,13 +76,10 @@ def paper_language_display_labels(
 ) -> dict[str, str]:
     """Resolve reader display labels strictly in the chosen paper language.
 
-    English papers never inherit CJK UI labels: a CJK variable label falls back
-    to (1) English source metadata via :func:`source_bound_manuscript_labels`,
-    (2) the read-only dictionary English label for the variable or its
-    ``source_concept``, or (3) the concept/variable identifier. CJK level labels
-    without an English source-bound form are omitted so callers fall back to the
-    level code. Chinese papers retain supplied Chinese labels and may resolve
-    unlabeled concepts from the read-only Chinese dictionary when requested.
+    A CJK concept label resolves to its registered English name, a source-bound
+    name, or a humanized source concept key. Typed event labels keep their
+    recorded-event meaning. CJK level labels require an English source-bound
+    form. Chinese papers retain the supplied labels.
     """
     lang = normalize_paper_language(language)
     raw_labels = {
@@ -115,38 +115,92 @@ def paper_language_display_labels(
                     result[name] = zh_label
         return result
 
-    # English paper: start from source-bound English projections, then replace or
-    # drop every remaining CJK entry so zero CJK can reach English tables/PDFs.
     resolved = source_bound_manuscript_labels(
         context, raw_labels, language="en", include_unlabeled=include_unlabeled,
     )
+    if include_unlabeled:
+        for name, var in variables.items():
+            if name not in resolved and not _is_row_identity(var) and has_cjk(var.description):
+                resolved[name] = var.description
     cleaned: dict[str, str] = {}
     for key, val in resolved.items():
-        text = " ".join(str(val or "").split())
-        if not text:
+        label = " ".join(str(val or "").split())
+        if not (has_cjk(label) or has_cjk(raw_labels.get(key))):
+            if label:
+                cleaned[key] = label
             continue
-        if not has_cjk(text):
-            cleaned[key] = text
-            continue
-        name, sep, _level = key.partition("=")
+        name, sep, _ = key.partition("=")
         if sep:
-            # No English level label available: omit so table/figure falls back to level code.
+            if label and not has_cjk(label):
+                cleaned[key] = label
             continue
-        fallback = _dictionary_concept_label(name, language="en")
-        if not fallback:
-            var = variables.get(name)
-            if var is not None and not _is_row_identity(var):
-                sc = str(getattr(var, "source_concept", "") or "").strip()
-                if sc:
-                    sc_label = _dictionary_concept_label(sc, language="en")
-                    if sc_label:
-                        fallback = (
-                            sc_label
-                            if concept_counts.get(sc, 0) <= 1
-                            else f"{sc_label} ({name})"
-                        )
-        cleaned[key] = fallback or name
+        var = variables.get(name)
+        concept = str(getattr(var, "source_concept", "") or "").strip()
+        if var is not None and _is_row_identity(var):
+            continue
+        english = label if label and not has_cjk(label) else None
+        # An event name carries observation semantics. Aliased source concepts
+        # may also describe multiple distinct derived columns.
+        shared_concept = concept_counts.get(concept, 0) > 1
+        registered = _dictionary_concept_label(name, language="en")
+        if not registered and concept and not shared_concept:
+            registered = _dictionary_concept_label(concept, language="en")
+        fallback_key = name if shared_concept else concept
+        words = re.sub(r"[_-]+", " ", fallback_key).split()
+        humanized = " ".join(words)
+        fallback = humanized[:1].upper() + humanized[1:]
+        replacement = (
+            (english if var is not None and _recorded_term(var) else None)
+            or registered
+            or (english if shared_concept else None)
+            or (fallback if not has_cjk(fallback) else None)
+            or english
+            or (name if not has_cjk(name) else None)
+        )
+        if replacement:
+            cleaned[key] = replacement
     return cleaned
+
+
+def paper_display_text_projector(
+    context: Any,
+    labels: Mapping[str, str] | None,
+    *,
+    language: Any,
+) -> Callable[[str], str]:
+    """Project unambiguous registered label aliases in reader captions and notes."""
+    lang = normalize_paper_language(language)
+    supplied = labels or {}
+    aliases = [(key, label) for key, label in supplied.items() if has_cjk(label)]
+    for var in (getattr(context, "variables", ()) or ()):
+        if not _is_row_identity(var) and has_cjk(var.description) and (lang == "en" or var.name not in supplied):
+            aliases.append((var.name, var.description))
+    if not aliases:
+        return lambda text: text
+    english_labels = paper_language_display_labels(
+        context, {key: supplied.get(key) or label for key, label in aliases},
+    )
+    candidates: dict[str, set[str | None]] = {}
+    for key, label in aliases:
+        label = " ".join(label.split())
+        english = english_labels.get(key)
+        if english == key:
+            english = None
+        source, target = (label, english) if lang == "en" else (english, label)
+        if source and source != target:
+            candidates.setdefault(source, set()).add(target)
+    replacements = {}
+    for source, targets in candidates.items():
+        if len(targets) == 1 and None not in targets:
+            replacements[source] = next(iter(targets))
+    if not replacements:
+        return lambda text: text
+    alternatives = sorted(replacements, key=lambda label: (-len(label), label))
+    pattern = re.compile(
+        AUDIT_MARKUP_RE.pattern + r"|(?<!\w)(?:" + "|".join(map(re.escape, alternatives)) + r")(?!\w)",
+        AUDIT_MARKUP_RE.flags,
+    )
+    return lambda text: pattern.sub(lambda match: replacements.get(match[0], match[0]), text)
 
 
 def _recorded_term(variable):
@@ -158,7 +212,7 @@ def _recorded_term(variable):
             or set(domain.get("levels") or []) != {0, 1}):
         return None
     term = str(definition.definition or "").strip()
-    return term if term and not re.search(r"[\u3400-\u9fff]", term) else None
+    return term if term and not has_cjk(term) else None
 
 
 def _is_row_identity(variable) -> bool:
@@ -200,7 +254,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
                 getattr(other, "source_concept", None) == concept for other in variables.values()
             ) == 1:
                 description = _dictionary_concept_label(concept, language="en") or ""
-        if description and not re.search(r"[\u3400-\u9fff]", description):
+        if description and not has_cjk(description):
             term = _recorded_term(variable)
             result[name] = f"Recorded {term} status" if term else description
     if include_unlabeled:
@@ -213,7 +267,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
             if concept and term and getattr(semantics, "representative_column", None) == name:
                 result.setdefault(concept, f"Recorded {term} status")
     for key, label in labels.items():
-        if not re.search(r"[\u3400-\u9fff]", str(label)):
+        if not has_cjk(label):
             continue
         name, separator, level = key.partition("=")
         variable = variables.get(name)
@@ -221,7 +275,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
             continue
         description = str(variable.description or "").strip()
         if not separator:
-            if description and not re.search(r"[\u3400-\u9fff]", description):
+            if description and not has_cjk(description):
                 term = _recorded_term(variable)
                 result[key] = f"Recorded {term} status" if term else description
             continue
@@ -234,7 +288,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
                 or set(domain.get("levels") or []) != {0, 1}):
             continue
         term = str(definition.definition or "").strip()
-        if term and not re.search(r"[\u3400-\u9fff]", term):
+        if term and not has_cjk(term):
             result[key] = ("No recorded " if level == "0" else "Recorded ") + term
     return result
 
@@ -259,14 +313,14 @@ def reader_claim_labels(context, labels: Mapping[str, str]) -> dict[str, str]:
     capitalizes a name that opens it.
     """
     result: dict[str, str] = {}
-    named = source_bound_manuscript_labels(
+    named = paper_language_display_labels(
         context, labels, language="en", include_unlabeled=True,
     )
     for key, label in named.items():
         name = " ".join(str(label or "").split())
         if (
             not name or name == key or len(name) > 80
-            or re.search(r"[\u3400-\u9fff]", name)
+            or has_cjk(name)
             or _UNSAFE_READER_NAME_RE.search(name)
             or prose_requires_numeric_provenance(name)
         ):
@@ -277,6 +331,11 @@ def reader_claim_labels(context, labels: Mapping[str, str]) -> dict[str, str]:
 
 RAW_READER_LABEL = "MANUSCRIPT_REGISTERED_LABEL_LEAK"
 MISSING_READER_LABEL = "MANUSCRIPT_DISPLAY_LABEL_MISSING"
+CJK_READER_LABEL = "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH"
+ReaderLabelCode = Literal[
+    "MANUSCRIPT_REGISTERED_LABEL_LEAK", "MANUSCRIPT_DISPLAY_LABEL_MISSING",
+    "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH",
+]
 
 
 @dataclass(frozen=True)
@@ -285,11 +344,11 @@ class ReaderLabelFinding:
 
     surface: str
     key: str
-    code: Literal["MANUSCRIPT_REGISTERED_LABEL_LEAK", "MANUSCRIPT_DISPLAY_LABEL_MISSING"]
+    code: ReaderLabelCode
 
     @property
     def blocking(self) -> bool:
-        return self.code == RAW_READER_LABEL
+        return self.code in {RAW_READER_LABEL, CJK_READER_LABEL}
 
 
 @dataclass(frozen=True)
@@ -327,12 +386,14 @@ def audit_reader_display_labels(
     tables: Sequence[Any] = (),
     figure_captions: Sequence[str] = (),
     figure_labels: Sequence[str | ReaderFigureText] = (),
+    language: str | None = None,
 ) -> tuple[ReaderLabelFinding, ...]:
     """Audit reader text and typed display slots without interpreting outcome numbers as levels."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
     from .manuscript_surface import strip_audit_and_provenance_for_reader, strip_hash_notes
 
     findings: dict[ReaderLabelFinding, None] = {}
+    english = language is not None and normalize_paper_language(language) == "en"
     names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
     levels: dict[str, dict[str, tuple[str, str]]] = {}
     keys: dict[str, str] = {}
@@ -369,7 +430,7 @@ def audit_reader_display_labels(
     }, key=lambda label: (-len(label), label))
     safe_names = re.compile("|".join(map(_reader_token_pattern, display_names)), re.I) if display_names else None
 
-    def note(surface: str, key: str, code: Literal["MANUSCRIPT_REGISTERED_LABEL_LEAK", "MANUSCRIPT_DISPLAY_LABEL_MISSING"]) -> None:
+    def note(surface: str, key: str, code: ReaderLabelCode) -> None:
         findings[ReaderLabelFinding(surface, key, code)] = None
 
     def check_level(surface: str, scope: str, token: str) -> None:
@@ -415,6 +476,8 @@ def audit_reader_display_labels(
         text = _READER_LINK_MARKUP.sub("", str(value or "")).strip()
         if not text:
             return
+        if english and surface != "prose" and has_cjk(text):
+            note(surface, "", CJK_READER_LABEL)
         if exact_level and scope:
             exact = _READER_HEADER_COUNT.sub("", text)
             if exact.casefold() not in {label.casefold() for _, label in levels.get(scope, {}).values()}:
