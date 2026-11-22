@@ -1568,6 +1568,13 @@ def run_manuscript_audit_repair(
         from .manuscript_draft_delivery import forward_action_for_delivery_stop
 
         init_detail = initial_bind_exc.detail if isinstance(initial_bind_exc.detail, Mapping) else {}
+        if init_detail.get("reason_codes"):
+            receipt.update(
+                status="non_repairable", remaining_codes=init_detail["reason_codes"],
+                integrity_stop={key: init_detail[key] for key in ("reason_codes", "forward_action")},
+            )
+            _persist(run_dir, evidence, receipt)
+            raise
         if init_detail.get("code") == LOSS_STOP:
             receipt.update(
                 status="non_repairable",
@@ -1953,7 +1960,10 @@ def run_manuscript_audit_repair(
             _persist(run_dir, evidence, receipt)
             raise
     if errors and _binding_invariant_failed(findings[start:], binding):
-        from .manuscript_draft_delivery import forward_action_for_delivery_stop
+        from .manuscript_draft_delivery import forward_action_for_delivery_stop, stop_for_integrity_codes
+
+        if codes := getattr(binding, "integrity_codes", ()):
+            raise stop_for_integrity_codes(codes, run_dir=run_dir, evidence=evidence)
 
         stop_reason = (
             "untraced_numerics_present"
@@ -1973,6 +1983,18 @@ def run_manuscript_audit_repair(
         raise EvidenceEnforcementError("MANUSCRIPT_AUDIT_NON_REPAIRABLE: numeric or evidence checks failed.")
     _accept_binding(findings, binding)
     if not errors and not absent_open_feedback:
+        if getattr(binding, "editorial_feedback", ()) or getattr(
+            getattr(binding, "manuscript_critique", None), "status", None
+        ) == "blocked":
+            from .manuscript_draft_delivery import maybe_deliver_editorial_draft
+
+            delivered, binding = maybe_deliver_editorial_draft(
+                current=current, binding=binding, prior_feedback=prior_feedback,
+                last_rejection=(), findings=findings, start=start, run_dir=run_dir,
+                evidence=evidence, receipt=receipt, context=context,
+            )
+            if delivered:
+                return current, binding
         if _coverage_findings(binding):
             receipt.update(status="non_repairable", remaining_codes=_remaining_codes(errors, binding))
             _record_unresolved_coverage(receipt, binding)
@@ -2259,6 +2281,7 @@ def run_manuscript_audit_repair(
                 not errors
                 and not absent_open_feedback
                 and not placeholder_open_feedback
+                and not getattr(binding, "editorial_feedback", ())
                 and not _coverage_findings(binding)
             ):
                 last_rejection = ()
@@ -2279,6 +2302,7 @@ def run_manuscript_audit_repair(
         or host_fallback_error is not None
         or absent_open_feedback
         or placeholder_open_feedback
+        or getattr(binding, "editorial_feedback", ())
     ) and not filter_unresolved:
         from .manuscript_draft_delivery import maybe_deliver_editorial_draft
 
@@ -2295,6 +2319,10 @@ def run_manuscript_audit_repair(
     if host_fallback_error is not None:
         _persist(run_dir, evidence, receipt)
         raise host_fallback_error
+    if codes := getattr(binding, "integrity_codes", ()):
+        from .manuscript_draft_delivery import stop_for_integrity_codes
+
+        raise stop_for_integrity_codes(codes, run_dir=run_dir, evidence=evidence)
     if not errors and not last_rejection and _coverage_findings(binding):
         receipt["status"] = "non_repairable"
     if delivered_authority_changed:
@@ -2495,6 +2523,68 @@ def delete_spans(text: str, spans: Sequence[SentenceSpan]) -> str:
         pieces.extend((text[cursor:edit.start], edit.replacement))
         cursor = edit.end
     return "".join((*pieces, text[cursor:]))
+
+
+_PROCEDURE = re.compile(r"\b(?:audit(?:ed)?|assess(?:ed)?|check(?:ed)?|review(?:ed)?|inspect(?:ed)?|examin(?:e|ed))\b", re.I)
+_LIMITATION = re.compile(r"\b(?:may|might|could|cannot)\b.*\b(?:limit\w*|generalizab\w*|generalisab\w*|applicab\w*)\b", re.I)
+_IMPUTATION_DISCLOSURE = re.compile(r"\b(?:with no|without) (?:silent|undocumented|unreported) imputation\b", re.I)
+_SCIENTIFIC_ASSERTION = re.compile(
+    r"[\d%\[\]{}<>]|\b(?:significan\w*|associated|correlat\w*|caus\w*|effect|estimate|odds|hazard|"
+    r"increas\w*|decreas\w*|reduc\w*|improv\w*|outperform\w*|guarantee\w*|"
+    r"higher|lower|greater|fewer|similar|differ\w*|remained|showed|found|confirmed|demonstrated|"
+    r"imput\w*|randomi\w*|blinded|complete.case|defined|diagnosed|adjusted for|unadjusted|all|none|never|only|without|"
+    r"percent|half|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|"
+    r"seventy|eighty|ninety|hundred|thousand|million)\b|"
+    r"\b(?:is|are|was|were|proved)\s+(?:\w+\s+){0,2}(?:robust|consistent|positive|negative|predictive|high|low)\b",
+    re.I,
+)
+
+
+def remove_unsupported_editorial_prose(
+    text: str, rejected: Sequence[str],
+) -> tuple[str, tuple[RepairFeedback, ...]]:
+    """Remove exact unsupported procedure/limitation sentences with no authority tokens."""
+    from .manuscript_finding_classes import UNSUPPORTED_NONNUMERIC_PROSE_REMOVED
+
+    wanted = Counter(_normalized_text(sentence) for sentence in rejected)
+    drops = []
+    for span in sentence_spans(text):
+        raw = text[span.start:span.end]
+        key = _normalized_text(raw)
+        owner = _section_owner(span.section)
+        method = owner == "methods" and _PROCEDURE.search(raw)
+        limitation = owner in {"discussion", "limitations"} and _LIMITATION.search(raw)
+        prose = _IMPUTATION_DISCLOSURE.sub("", raw) if method else raw
+        if wanted[key] and (method or limitation) and not _SCIENTIFIC_ASSERTION.search(prose):
+            drops.append(span)
+            wanted[key] -= 1
+    if any(wanted.values()):
+        return text, ()
+    return delete_spans(text, drops), tuple(
+        RepairFeedback(UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, _section_owner(span.section), {"host_removed": True})
+        for span in drops
+    )
+
+
+def clean_strict_editorial_prose(
+    text: str, enforce: Callable[[str], tuple[str, list[str]]],
+) -> tuple[str, str, list[str], tuple[RepairFeedback, ...]]:
+    """Retry the original STRICT gate after an editorial-only rejection."""
+    try:
+        checked, removed = enforce(text)
+    except EvidenceEnforcementError as exc:
+        detail = exc.detail or {}
+        if set(detail) - {"removed_sentences", "unsupported_scientific_claim_sentences"} or detail.get(
+            "unsupported_scientific_claim_sentences"
+        ):
+            raise
+        cleaned, changes = remove_unsupported_editorial_prose(text, detail.get("removed_sentences") or ())
+        if not changes:
+            raise
+        checked, removed = enforce(cleaned)
+        return cleaned, checked, removed, changes
+    return text, checked, removed, ()
 
 
 # Sentence editing handed to the host convergence module, which stays a leaf of this loop.

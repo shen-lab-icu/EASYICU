@@ -29,10 +29,17 @@ from ..gates.visual_qa_classes import (
     is_layout_only_visual_qa_finding,
     visual_qa_layout_open_item_instruction,
 )
+from ..authority.evidence_store import EvidenceEnforcementError
 from .completion import count_missing_evidence_markers
 from .manuscript_finding_classes import (
+    CAUSAL_ASSOCIATIONAL_CLAIM,
+    CRITIC_REVIEW_UNAVAILABLE,
     EDITORIAL_FINDING_CODES,
+    NUMERIC_PROVENANCE_FAILED,
+    REGISTERED_LABEL_REPLACED,
     REQUIRED_SECTION_INCOMPLETE,
+    UNSUPPORTED_NONNUMERIC_PROSE_REMOVED,
+    UNVERIFIED_EVIDENCE,
     FindingClassification,
     canonical_section_label,
     classify_finding,
@@ -44,7 +51,6 @@ from .manuscript_host_convergence import fill_empty_slots_for_delivered_draft
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
     MISSING_READER_LABEL,
-    audit_recorded_definitions,
     recorded_definition_section_errors,
 )
 from .manuscript_state import is_not_generated
@@ -120,6 +126,14 @@ def forward_action_for_delivery_stop(
     """Return a concise, digit-free next action explaining how to clear a delivery stop."""
 
     codes = {str(code or "").strip() for code in blocking_codes if str(code or "").strip()}
+    if CAUSAL_ASSOCIATIONAL_CLAIM in codes:
+        return "Use associational wording for the linked result and rerun the manuscript audit."
+    if "MANUSCRIPT_UNREGISTERED_READER_CODE" in codes:
+        return "Register an approved reader display label for the exposed code and regenerate the manuscript."
+    if NUMERIC_PROVENANCE_FAILED in codes:
+        return "Bind the numeric claim to its exact registered result or remove it and rerun the manuscript audit."
+    if UNVERIFIED_EVIDENCE in codes:
+        return "Restore the verified evidence binding and rerun the manuscript audit."
     if "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED" in codes or reason == "repair_authority_changed":
         return "Restore the original host-bound evidence and numeric authority tokens and retry manuscript generation."
     if "MANUSCRIPT_ADJUSTMENT_SET_CONFLICT" in codes:
@@ -137,6 +151,28 @@ def forward_action_for_delivery_stop(
     if reason == "binding_filter_removals_present":
         return "Re-run host sentence removal and full binding verification so no uncleaned filter removals remain."
     return "Resolve the remaining integrity finding in the manuscript audit receipt and re-run the final manuscript check."
+
+
+def stop_for_integrity_codes(
+    codes, detail=None, *, run_dir: Path | None = None, evidence: Any = None,
+) -> EvidenceEnforcementError:
+    reasons = sorted({code for code in codes if classify_finding(code).blocking})
+    details = {
+        **(detail or {}), "reason_codes": reasons, "stop_reason": "integrity_finding_present",
+        "forward_action": forward_action_for_delivery_stop("integrity_finding_present", reasons),
+    }
+    if run_dir is not None:
+        receipt = _read_regular_json(run_dir / "manuscript_audit_repair.json") or {}
+        receipt.update(
+            status="non_repairable", remaining_codes=reasons,
+            integrity_stop={key: details[key] for key in ("reason_codes", "forward_action")},
+        )
+        receipt.pop("delivered_with_open_items", None)
+        _persist_receipt(run_dir, evidence, receipt)
+    return EvidenceEnforcementError(
+        "Manuscript integrity checks blocked delivery: " + ", ".join(reasons),
+        detail=details,
+    )
 
 
 def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
@@ -159,12 +195,12 @@ def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditoria
     ordered: list[OpenEditorialItem] = []
     for item in items:
         key = (item.code, item.section)
-        if key in seen:
+        per_change = item.code in {UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, REGISTERED_LABEL_REPLACED}
+        if not per_change and (key in seen or len(seen) >= _MAX_OPEN_EDITORIAL_ITEMS):
             continue
-        seen.add(key)
+        if not per_change:
+            seen.add(key)
         ordered.append(item)
-        if len(ordered) >= _MAX_OPEN_EDITORIAL_ITEMS:
-            break
     return tuple(ordered)
 
 
@@ -241,6 +277,7 @@ def evaluate_editorial_draft_eligibility(
     last_rejection: Sequence[Any] = (),
     findings: Sequence[Any] = (),
     run_dir: Path | None = None,
+    evidence: Any = None,
     context: Any = None,
     cleaned_by_host_removal: bool = False,
     delivered_authority_changed: bool = False,
@@ -249,6 +286,10 @@ def evaluate_editorial_draft_eligibility(
 
     if delivered_authority_changed:
         return _reject_delivery("repair_authority_changed")
+    if codes := getattr(binding, "integrity_codes", ()):
+        return _reject_delivery(
+            "integrity_finding_present", blocking_findings=tuple(classify_finding(code) for code in codes),
+        )
     bound = str(getattr(binding, "bound", "") or "")
     if not bound.strip() or is_not_generated(bound):
         return _reject_delivery("manuscript_not_generated")
@@ -290,10 +331,7 @@ def evaluate_editorial_draft_eligibility(
     if getattr(binding, "review_critique_blocked", False) or getattr(critique, "missing_evidence_refs", ()):
         return _reject_delivery("critique_blocked")
 
-    if context is not None and (
-        recorded_definition_section_errors(bound, context)
-        or audit_recorded_definitions(bound, context)
-    ):
+    if context is not None and recorded_definition_section_errors(bound, context, evidence=evidence):
         return _reject_delivery("definition_not_from_dictionary")
 
     for finding in findings:
@@ -311,7 +349,9 @@ def evaluate_editorial_draft_eligibility(
         if severity == "error":
             if validator not in _ALLOWED_EDITORIAL_ERROR_VALIDATORS:
                 return _reject_delivery(f"blocking_validator:{validator}")
-            if validator == "critic_agent" and detail_map.get("exception_type"):
+            if validator == "critic_agent" and detail_map.get("exception_type") and detail_map.get(
+                "reason_code"
+            ) != CRITIC_REVIEW_UNAVAILABLE:
                 return _reject_delivery("critic_agent_exception")
 
     bound_literals = extract_bound_numeric_literals(
@@ -322,7 +362,7 @@ def evaluate_editorial_draft_eligibility(
     blocking: list[FindingClassification] = []
     open_items: list[OpenEditorialItem] = []
 
-    for item in prior_feedback:
+    for item in (*prior_feedback, *getattr(binding, "editorial_feedback", ())):
         code = str(getattr(item, "code", "") or "").strip()
         facts = getattr(item, "facts", None)
         verdict = classify_finding(
@@ -494,6 +534,7 @@ def maybe_deliver_editorial_draft(
         last_rejection=last_rejection,
         findings=findings[start:],
         run_dir=run_dir,
+        evidence=evidence,
         context=context,
         cleaned_by_host_removal=cleaned_by_host_removal,
         delivered_authority_changed=delivered_authority_changed,
@@ -672,6 +713,7 @@ def maybe_deliver_editorial_draft(
         "manuscript_outcome": EDITORIAL_DRAFT_OUTCOME_STATUS,
         "open_item_count": len(open_item_dicts),
         "items": open_item_dicts,
+        "reason_codes": list(dict.fromkeys(item.code for item in verdict.open_items)),
         "delivered_bound_sha256": bound_sha,
     }
     if post_bind_placeholders:
@@ -751,7 +793,7 @@ def _validated_receipt_items(
     if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)) or not raw_items:
         return None
     normalized: list[OpenEditorialItem] = []
-    for entry in raw_items[:_MAX_OPEN_EDITORIAL_ITEMS]:
+    for entry in raw_items:
         if not isinstance(entry, Mapping):
             return None
         code = str(entry.get("code") or "").strip()
@@ -837,7 +879,9 @@ def readiness_editorial_draft_state(
             return empty
         detail = getattr(finding, "detail", None)
         detail_map = detail if isinstance(detail, Mapping) else {}
-        if validator == "critic_agent" and detail_map.get("exception_type"):
+        if validator == "critic_agent" and detail_map.get("exception_type") and detail_map.get(
+            "reason_code"
+        ) != CRITIC_REVIEW_UNAVAILABLE:
             return empty
         if validator == "writer_question_coverage":
             code = str(detail_map.get("reason_code") or "writer_question_part_uncovered")
@@ -867,6 +911,7 @@ def readiness_editorial_draft_state(
                     return empty
 
     prose_items: list[dict[str, str]] = []
+    typed_reasons = False
     receipt = _read_regular_json(Path(run_dir) / "manuscript_audit_repair.json")
     has_valid_editorial_receipt = False
     if receipt and receipt.get("status") == EDITORIAL_DRAFT_RECEIPT_STATUS:
@@ -881,6 +926,7 @@ def readiness_editorial_draft_state(
                 if validated:
                     prose_items = validated
                     has_valid_editorial_receipt = True
+                    typed_reasons = block.get("reason_codes") == list(dict.fromkeys(item["code"] for item in validated))
 
     if not evidence_complete and not has_valid_editorial_receipt:
         return empty
@@ -895,6 +941,8 @@ def readiness_editorial_draft_state(
         "manuscript_draft_with_open_items": True,
         "manuscript_open_editorial_items": items,
         "manuscript_open_editorial_item_count": len(items),
+        **({"manuscript_editorial_reason_codes": list(dict.fromkeys(item["code"] for item in items))}
+           if typed_reasons else {}),
     }
 
 

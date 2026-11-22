@@ -139,6 +139,17 @@ def strip_writer_demo_source_fields(text: str) -> str:
     return text
 
 
+def mask_registered_demo_identifier(text: str, context: Any) -> str:
+    """Keep the public registry identifier out of internal-code terminology scans."""
+    demo = registered_demo_source(context)
+    if demo is not None:
+        for language in ("en", "zh"):
+            description = demo.description(language)
+            masked = description.replace(demo.identifier, demo.title)
+            text = text.replace(description, masked)
+    return text
+
+
 def _project_demo_source(text: str, demo: RegisteredDemoSource, language: str) -> str:
     description = demo.description(language)
     title = (
