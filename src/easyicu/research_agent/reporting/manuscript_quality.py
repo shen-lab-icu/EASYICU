@@ -1746,7 +1746,15 @@ def audit_manuscript_quality(
         estimates_without_values,
         repeated_reader_paragraphs,
         repeated_reader_sentences,
+        repair_indefinite_articles,
     )
+
+    _, article_repairs = repair_indefinite_articles(text)
+    if article_repairs:
+        findings.append(ManuscriptQualityFinding(
+            code="MANUSCRIPT_READER_ARTICLE_REPAIRED", severity="info", section="Manuscript",
+            message="The reader projection corrected indefinite articles using the following word.",
+        ))
 
     reader_sections = _sections(reader)
     for section in missing_demo_source_sections(reader, context):

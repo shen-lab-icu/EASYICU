@@ -303,7 +303,7 @@ def _render(
             rows["survival_probability"],
             where="post",
             **curve_kwargs(palette, colors[group]),
-            label=textwrap.fill(labels[group], width=34),
+            label=textwrap.fill(labels[group], width=34, break_long_words=False, break_on_hyphens=False),
         )
     ax_km.set_ylim(0.0, 1.02)
     ax_km.set_xlim(0.0, horizon)
@@ -409,7 +409,7 @@ def _render(
         highs = np.concatenate([np.asarray(item, dtype=float) for item in bounds[1::2]])
         _ratio_y_axis(ax_hr, low=float(np.min(lows)), high=float(np.max(highs)))
         ax_hr.set_xlim(float(x.min()), float(x.max()))
-        ax_hr.set_xlabel(textwrap.fill(exposure_axis, width=48), fontsize=6.4)
+        ax_hr.set_xlabel(textwrap.fill(exposure_axis, width=48, break_long_words=False, break_on_hyphens=False), fontsize=6.4)
         ax_hr.set_ylabel(f"{ratio_words} vs median (95% CI)")
         ax_hr.set_title(curve_title, loc="left")
     add_panel_label(ax_hr, "b", x=-0.18, y=1.04)
@@ -426,7 +426,8 @@ def _render(
     ax_flow.set_yticks(
         y,
         [
-            textwrap.fill(stage_labels.get(value, str(value).replace("_", " ")), width=24)
+            textwrap.fill(stage_labels.get(value, str(value).replace("_", " ")), width=24,
+                          break_long_words=False, break_on_hyphens=False)
             for value in flow["stage"]
         ],
         fontsize=5.6,
@@ -478,7 +479,7 @@ def _render(
             "Global" if value == "global"
             else textwrap.fill(
                 sealed.exposure_label if value == sealed.exposure_column else display_label(value),
-                width=22,
+                width=22, break_long_words=False, break_on_hyphens=False,
             )
             for value in display["covariate"].astype(str)
         ],

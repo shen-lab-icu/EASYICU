@@ -152,6 +152,7 @@ _MANUSCRIPT_ERROR_VALIDATORS = frozenset(
         "manuscript_literature",
         "manuscript_quality",
         "manuscript_figure_projection",
+        "manuscript_reader_labels",
         "manuscript_result_sufficiency",
         "writer_agent",
         "writer_question_coverage",

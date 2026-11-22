@@ -40,6 +40,7 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_UNVERIFIED_CITATION_DROPPED",
         "MANUSCRIPT_SECTION_TRUNCATED",
         "MANUSCRIPT_INTERNAL_TERM_EXPOSED",
+        "MANUSCRIPT_DISPLAY_LABEL_MISSING",
         "MANUSCRIPT_VARIABLE_DEFINITION_CONTEXT_MISSING",
         "MANUSCRIPT_DEFINITION_ABSENT_FROM_DICTIONARY",
         "MANUSCRIPT_DISPLAY_NOT_CALLED_OUT",
@@ -65,6 +66,7 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
 INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
     {
         "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE",
+        "MANUSCRIPT_REGISTERED_LABEL_LEAK",
         "MANUSCRIPT_UNREGISTERED_EVIDENCE_PLACEHOLDER_REMOVED",
         "MANUSCRIPT_BINDING_DEPENDENT_SENTENCE_REMOVED",
         "MANUSCRIPT_BINDING_FILTER_LOSS_STOP",
@@ -126,6 +128,7 @@ FINDING_CLASS_BY_CODE: Mapping[str, FindingClass] = MappingProxyType(
 # prose excerpts from the manuscript.
 EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
     {
+        "MANUSCRIPT_DISPLAY_LABEL_MISSING": "Add a reader display label for each unnamed category.",
         "MANUSCRIPT_TITLE_MISSING": "Add a concise study title before review.",
         "MANUSCRIPT_KEYWORDS_MISSING": "Add a Keywords line naming the clinical concepts and study design.",
         "MANUSCRIPT_SECTION_MISSING": "Add the missing manuscript section using only registered study evidence.",

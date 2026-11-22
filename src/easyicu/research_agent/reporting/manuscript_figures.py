@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import csv
 import json
+from xml.etree import ElementTree as ET
 from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..authority.evidence_store import evidence_artifact_basename_stem
 from ..authority.runtime_artifacts import verified_run_evidence_path
@@ -26,7 +27,7 @@ from ..figures.contracts import (
 )
 from ..figures.publication import FigureContract
 from ..schema import AnalysisPlan, ValidationFinding
-from .manuscript_labels import normalize_paper_language
+from .manuscript_labels import ReaderFigureText, normalize_paper_language
 
 
 class ManuscriptFigureProjectionError(ValueError):
@@ -295,6 +296,76 @@ def build_manuscript_figures(
             panel_roles=tuple(panel.role for panel in contract.panels) if contract is not None else (),
         ))
     return ManuscriptFigures(tuple(figures), omitted, tuple(findings), tuple(context_notes))
+
+
+def reader_figure_text(
+    figures: Sequence[ManuscriptFigure],
+    records: Sequence[Any],
+    run_dir: Path,
+    labels: Mapping[str, str],
+) -> tuple[ReaderFigureText, ...]:
+    """Read editable labels from the digest-verified companion of a projected image."""
+    scopes = {key.partition("=")[0] for key in labels if "=" in key}
+    name_scopes: dict[str, set[str]] = {}
+    for scope in sorted(scopes):
+        for name in (scope, labels.get(scope, scope), scope.replace("_", " ")):
+            name_scopes.setdefault(name.casefold(), set()).add(scope)
+    scope_by_name = {
+        name: next(iter(candidates)) for name, candidates in name_scopes.items()
+        if len(candidates) == 1
+    }
+    selected = {record.evidence_id: record for record in records}
+    result = []
+
+    def content(node):
+        return " ".join("".join(node.itertext()).split())
+
+    for figure in figures:
+        image = selected.get(figure.evidence_id)
+        if image is None:
+            continue
+        companions = [
+            record for record in records
+            if record.kind == "figure" and Path(record.relative_path).suffix.lower() == ".svg"
+            and _owner(record) == _owner(image) and _stem(record) == _stem(image)
+        ]
+        if len(companions) != 1:
+            continue
+        path = verified_run_evidence_path(run_dir, companions[0])
+        if path is None:
+            continue
+        try:
+            payload = path.read_bytes()
+            if sha256(payload).hexdigest() != companions[0].sha256:
+                continue
+            root = ET.fromstring(payload)
+        except (ET.ParseError, OSError):
+            continue
+
+        def visit(node, scope=None, is_tick=False):
+            identity = node.get("id", "")
+            if identity.startswith("matplotlib.axis_"):
+                # Matplotlib puts the axis title under a separate text group
+                # beside the tick groups. Only those ticks have a typed scope.
+                known = {
+                    scope_by_name[content(text).casefold()]
+                    for child in node
+                    if not child.get("id", "").startswith(("xtick_", "ytick_"))
+                    for text in child.iter()
+                    if text.tag.rsplit("}", 1)[-1] == "text"
+                    and content(text).casefold() in scope_by_name
+                }
+                scope = next(iter(known)) if len(known) == 1 else None
+            elif identity.startswith(("xtick_", "ytick_")):
+                is_tick = True
+            if node.tag.rsplit("}", 1)[-1] == "text":
+                result.append(ReaderFigureText(content(node), scope, is_tick))
+                return
+            for child in node:
+                visit(child, scope, is_tick)
+
+        visit(root)
+    return tuple(result)
 
 
 def _figure_callout_subsection(

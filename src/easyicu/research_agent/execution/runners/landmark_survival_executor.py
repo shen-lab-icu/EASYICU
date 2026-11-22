@@ -377,14 +377,17 @@ def _manuscript_tables(
             ),
             "body": {
                 "layout": "grouped_summary",
+                "group_variable": sealed.derived_exposure_column,
                 "groups": [
                     {
                         "prefix": "unexposed",
+                        "level": "0",
                         "label": _reader_words(sealed.comparator_group_label),
                         **counts(0),
                     },
                     {
                         "prefix": "exposed",
+                        "level": "1",
                         "label": _reader_words(sealed.exposed_group_label),
                         **counts(1),
                     },

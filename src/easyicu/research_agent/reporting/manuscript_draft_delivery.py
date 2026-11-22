@@ -43,6 +43,7 @@ from .manuscript_finding_classes import (
 from .manuscript_host_convergence import fill_empty_slots_for_delivered_draft
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
+    MISSING_READER_LABEL,
     audit_recorded_definitions,
     recorded_definition_section_errors,
 )
@@ -333,6 +334,14 @@ def evaluate_editorial_draft_eligibility(
             blocking.append(verdict)
         elif verdict.reason != "resolved_filter_history":
             open_items.append(_bounded_open_item(code, getattr(item, "path", None)))
+
+    for finding in findings:
+        detail = getattr(finding, "detail", None)
+        if (
+            getattr(finding, "validator", None) == "manuscript_reader_labels"
+            and isinstance(detail, Mapping) and detail.get("reason_code") == MISSING_READER_LABEL
+        ):
+            open_items.append(_bounded_open_item(MISSING_READER_LABEL, None))
 
     for entry in _active_quality_error_entries(findings):
         code = str(entry.get("code") or "").strip()

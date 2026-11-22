@@ -1177,12 +1177,13 @@ def _manuscript_tables(
     grace = sealed.grace_period_hours
     horizon = sealed.endpoint_horizon_days
 
-    def group(prefix: str, label: str, mask: Any) -> dict[str, Any]:
+    def group(prefix: str, label: str, level: str, mask: Any) -> dict[str, Any]:
         n = int(mask.sum())
         deaths = int(analysis_events[mask].sum())
         return {
             "prefix": prefix,
             "label": _reader_words(label),
+            "level": level,
             "n": n,
             "events": deaths,
             "events_percent": 100.0 * deaths / n if n else 0.0,
@@ -1248,9 +1249,10 @@ def _manuscript_tables(
             ),
             "body": {
                 "layout": "grouped_summary",
+                "group_variable": _STARTED_COLUMN,
                 "groups": [
-                    group("not_started", f"No start within {grace} hours", ~started),
-                    group("started", f"Started within {grace} hours", started),
+                    group("not_started", f"No start within {grace} hours", "0", ~started),
+                    group("started", f"Started within {grace} hours", "1", started),
                 ],
                 "events_label": f"Deaths by day {horizon}, n (%)",
             },
