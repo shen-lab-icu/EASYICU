@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from ..authority.evidence_store import _NUMERIC_IN_PROSE_RE
+from ..schema import CritiqueReport, ValidationFinding
 from .writer_stop import WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
 
 FindingClass = Literal["integrity", "editorial"]
@@ -523,3 +524,86 @@ __all__ = [
     "has_unbound_prose_numbers",
     "is_researcher_completion_placeholder",
 ]
+
+
+def _blocked_critique(
+    critique: CritiqueReport,
+    *,
+    unsupported_claims: Sequence[str] | None = None,
+    concerns: Sequence[str] | None = None,
+    suggested_repairs: Sequence[str] | None = None,
+) -> CritiqueReport:
+    """Block a critique and append the deterministic reasons to the named lists."""
+
+    update: dict[str, Any] = {"status": "blocked"}
+    for field, extra in (
+        ("unsupported_claims", unsupported_claims),
+        ("concerns", concerns),
+        ("suggested_repairs", suggested_repairs),
+    ):
+        if extra is not None:
+            update[field] = list(getattr(critique, field)) + list(extra)
+    return critique.model_copy(update=update)
+
+
+def apply_binding_findings_to_critique(
+    critique: CritiqueReport,
+    *,
+    manuscript_output_blockers: Sequence[str],
+    caveat_finding: ValidationFinding | None,
+    manuscript_numeric_findings: Sequence[ValidationFinding],
+    reader_label_blocked: bool,
+    manuscript_quality_repairs: Sequence[str],
+    question_coverage_findings: Sequence[ValidationFinding],
+) -> CritiqueReport:
+    """Keep review blocked when any deterministic binding check failed."""
+    if manuscript_output_blockers:
+        critique = _blocked_critique(
+            critique,
+            unsupported_claims=manuscript_output_blockers,
+            concerns=[
+                "The writer did not produce a usable evidence-bound manuscript; "
+                "the run must remain analysis-only until writer output is regenerated."
+            ],
+        )
+    if caveat_finding is not None:
+        manifest_comment_counts = caveat_finding.detail["manifest_comment_counts"]
+        critique = _blocked_critique(
+            critique,
+            unsupported_claims=[
+                "Bound manuscript contains unresolved manifest caveat comments "
+                f"({manifest_comment_counts['error']} error, "
+                f"{manifest_comment_counts['warning']} warning)."
+            ],
+            concerns=[
+                "Manuscript cites records that are not manuscript-facing clean "
+                "because their evidence records carry active warning/error caveats."
+            ],
+        )
+    if manuscript_numeric_findings:
+        critique = _blocked_critique(
+            critique,
+            unsupported_claims=[finding.message for finding in manuscript_numeric_findings],
+            concerns=["Manuscript numeric claims disagree with registered step_summary values."],
+        )
+    if reader_label_blocked:
+        critique = _blocked_critique(
+            critique,
+            concerns=["Replace internal codes with their registered display labels before delivery."],
+        )
+    if manuscript_quality_repairs:
+        critique = _blocked_critique(
+            critique,
+            concerns=[
+                "The deterministic manuscript quality audit found structural, "
+                "terminology, or cross-section consistency errors."
+            ],
+            suggested_repairs=manuscript_quality_repairs,
+        )
+    if question_coverage_findings:
+        critique = _blocked_critique(
+            critique,
+            concerns=["writer_question_coverage found unanswered planned result parts."],
+            suggested_repairs=[item.message for item in question_coverage_findings[:8]],
+        )
+    return critique

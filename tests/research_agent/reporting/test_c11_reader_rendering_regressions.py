@@ -33,7 +33,7 @@ def test_raw_variable_label_resolves_from_dictionary_for_table():
     variable = SimpleNamespace(name="foo", description="Synthetic measurement", source_concept=None,
                                observation_semantics=None, clinical_definition=None, observed_domain={})
     context = SimpleNamespace(variables=[variable])
-    labels = paper_language_display_labels(context, {"foo": "foo"}, include_unlabeled=False)
+    labels = paper_language_display_labels(context, {}, include_unlabeled=True)
     spec = SimpleNamespace(group_levels=[], group_by="foo", p_values_required=False,
                            variables=[SimpleNamespace(name="foo", levels=[], summary="mean_sd")])
     source = [dict(variable="foo", category="", group="Overall", denominator_n="20",

@@ -8,9 +8,8 @@ Pin three contracts:
    ``\\bibliographystyle{…}`` (or a ``thebibliography`` block when
    ``inline_bibliography=True``) so a single ``pdflatex`` cycle can
    resolve every reference.
-3. The end-to-end pipeline writes both ``manuscript_scaffold.tex``
-   and ``manuscript_scaffold.bib`` whenever a literature bundle is
-   produced — and the ``.tex`` references the ``.bib`` by basename.
+3. Manuscript publication exports a sibling BibTeX file when the reviewed
+   plan requests references and otherwise includes the cited records inline.
 """
 
 from __future__ import annotations
@@ -447,7 +446,7 @@ def test_latex_template_preamble_supports_venues(ra):
 
 
 # ---------------------------------------------------------------------------
-# End-to-end: pipeline writes .tex AND .bib
+# Publication-boundary integration
 # ---------------------------------------------------------------------------
 
 
@@ -467,20 +466,49 @@ def test_unknown_markdown_literature_key_fails_closed(ra):
         )
 
 
-def test_pipeline_writes_bib_alongside_tex(ra, synthetic_cohort, tmp_path: Path):
-    # The .bib is a plan deliverable ("references"): a question that asks for a
-    # bibliography gets one beside the .tex.
-    pipeline = ra.ResearchAgentPipeline(workdir=tmp_path, llm=ra.MockLLMClient())
-    result = pipeline.run(
-        question="Is admission SOFA-2 associated with ICU mortality? Include a bibliography.",
-        cohort=synthetic_cohort,
-        cohort_name="bibtex_test",
-        database="miiv",
-        target_outcome="death",
+def _publish_with_references(run_dir: Path, *, requested: bool) -> None:
+    from types import SimpleNamespace
+
+    from easyicu.research_agent.authority.evidence_store import EvidenceStore
+    from easyicu.research_agent.contracts.product_files import PlanDeliverables
+    from easyicu.research_agent.literature import CitationRecord, LiteratureBundle
+    from easyicu.research_agent.planning.requirement_coverage import bind_confirmed_host_delivery
+    from easyicu.research_agent.reporting.write_phase import _publish_and_audit_manuscript
+    from easyicu.research_agent.schema import AnalysisPlan
+
+    question = "Which observations did the synthetic protocol register?"
+    plan = bind_confirmed_host_delivery(
+        AnalysisPlan(research_question=question, steps=[]),
+        PlanDeliverables(requested=("references",) if requested else (), confirmed=True, source="user_edit"),
     )
-    run_dir = Path(result.workdir)
-    tex = run_dir / "manuscript_scaffold.tex"
-    bib = run_dir / "manuscript_scaffold.bib"
+    reference = CitationRecord(
+        key="synthetic_protocol", title="Synthetic protocol", year="2025", venue="Synthetic journals",
+    )
+    literature = _reviewed_bundle(LiteratureBundle(research_question=question, citations=[reference]))
+    evidence = EvidenceStore(run_dir, enforcement_mode="strict")
+    bound = evidence.bind_manuscript(
+        "# Synthetic observation\n\n## Methods\n\nThe study followed an established protocol [@synthetic_protocol].\n",
+        per_step_records=[],
+    )
+    bound_path = run_dir / "manuscript_scaffold_bound.md"
+    bound_path.write_text(bound, encoding="utf-8")
+    pipeline = SimpleNamespace(
+        _enable_latex=True, _enable_pdf_render=False, _latex_draft_watermark=False,
+        _latex_venue_template="article", _enable_causal_audit=False,
+        _enable_reporting_checklist=False, _enable_reviewer_round=False,
+    )
+    _publish_and_audit_manuscript(
+        pipeline, bound=bound, bound_path=bound_path, context=None, plan=plan,
+        current_verified_evidence_records=(), evidence=evidence, findings=[], literature=literature,
+        manuscript_authors=None, manuscript_title="Synthetic observation", per_step_records=[],
+        repro_envelope=None, run_dir=run_dir, run_id="synthetic", emit_progress=lambda *args, **kwargs: None,
+    )
+
+
+def test_pipeline_writes_bib_alongside_tex(tmp_path: Path):
+    _publish_with_references(tmp_path, requested=True)
+    tex = tmp_path / "manuscript_scaffold.tex"
+    bib = tmp_path / "manuscript_scaffold.bib"
     assert tex.exists(), "manuscript_scaffold.tex must be written"
     assert bib.exists(), (
         "manuscript_scaffold.bib must be written when literature is present"
@@ -492,30 +520,22 @@ def test_pipeline_writes_bib_alongside_tex(ra, synthetic_cohort, tmp_path: Path)
     assert bib_text.startswith("@") and "}\n" in bib_text
     # Every exact manuscript citation must resolve to the run-bound .bib.
     cite_keys = re.findall(r"\\cite\{([^}]+)\}", tex_text)
+    assert cite_keys == ["synthetic_protocol"]
     bib_keys = set(re.findall(r"@\w+\{([^,]+),", bib_text))
     missing = [k for k in cite_keys if k not in bib_keys]
     assert not missing, f"\\cite keys absent from .bib: {missing}"
 
 
 def test_pipeline_without_requested_references_inlines_the_bibliography(
-    ra, synthetic_cohort, tmp_path: Path,
+    tmp_path: Path,
 ):
-    # Unrequested references are not exported as a separate .bib; the .tex
-    # stays self-contained with an inline bibliography.
-    pipeline = ra.ResearchAgentPipeline(workdir=tmp_path, llm=ra.MockLLMClient())
-    result = pipeline.run(
-        question="Is admission SOFA-2 associated with ICU mortality?",
-        cohort=synthetic_cohort,
-        cohort_name="bibtex_test",
-        database="miiv",
-        target_outcome="death",
-    )
-    run_dir = Path(result.workdir)
-    tex = run_dir / "manuscript_scaffold.tex"
+    _publish_with_references(tmp_path, requested=False)
+    tex = tmp_path / "manuscript_scaffold.tex"
     assert tex.exists(), "manuscript_scaffold.tex must be written"
-    assert not (run_dir / "manuscript_scaffold.bib").exists()
+    assert not (tmp_path / "manuscript_scaffold.bib").exists()
     tex_text = tex.read_text(encoding="utf-8")
     assert r"\bibliography{manuscript_scaffold}" not in tex_text
+    assert r"\bibitem{synthetic_protocol}" in tex_text
 
 
 def test_inline_bibliography_only_prints_cited_records_in_first_citation_order():

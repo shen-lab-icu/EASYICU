@@ -347,7 +347,9 @@ def reader_claim_labels(context, labels: Mapping[str, str]) -> dict[str, str]:
     capitalizes a name that opens it.
     """
     result: dict[str, str] = {}
-    named = paper_language_display_labels(
+    # Without the run's variable definitions, claim labels can only come
+    # from the supplied text. A matching catalog key does not bind a claim.
+    named = labels if context is None else paper_language_display_labels(
         context, labels, language="en", include_unlabeled=True,
     )
     for key, label in named.items():

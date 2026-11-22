@@ -1052,9 +1052,19 @@ def test_write_phase_persists_quality_gate_and_non_authoritative_reader(
 
     evidence = EvidenceStub()
     findings = []
-    invalid = _valid_manuscript().replace(
-        "Sepsis status was associated with in-hospital mortality and requires external validation.\n",
-        "",
+    invalid = (
+        _valid_manuscript()
+        .replace(
+            "**Results:** Sepsis status was associated with in-hospital mortality.",
+            "**Results:** Sepsis status was associated with in-hospital mortality in the adjusted analysis.",
+        )
+        .replace(
+            "**Conclusions:** The association requires external validation.",
+            "**Conclusions:** Independent validation is needed before applying these results to other populations.",
+        )
+        .replace(
+            "Sepsis status was associated with in-hospital mortality and requires external validation.\n", "",
+        )
     )
 
     errors = _persist_manuscript_quality_artifacts(

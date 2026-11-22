@@ -16744,6 +16744,10 @@
       "easyicu.research_agent.reporting.writer_stop"
     ],
     [
+      "easyicu.research_agent.reporting.manuscript_finding_classes",
+      "easyicu.research_agent.schema"
+    ],
+    [
       "easyicu.research_agent.reporting.manuscript_gate_state",
       "easyicu.research_agent.authority.manuscript_claim_policy"
     ],
@@ -16886,6 +16890,10 @@
     [
       "easyicu.research_agent.reporting.manuscript_post",
       "easyicu.research_agent.authority.numeric_claim_identity"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_post",
+      "easyicu.research_agent.contracts.exposure_group_rules"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_post",
@@ -19644,7 +19652,7 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4903,
+    "edge_count": 4905,
     "largest_scc_size": 0,
     "module_count": 956,
     "package_count": 43,
