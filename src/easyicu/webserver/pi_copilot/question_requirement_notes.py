@@ -140,28 +140,15 @@ def question_requirement_forward_decision(
     (adopt default with limitation / regenerate).  ``capability_gap`` rows never
     receive adopt-default; instead they receive ``QUESTION_REQUIREMENT_CAPABILITY_GAP``
     (confirm capability gap with limitation / downgrade to analysis-only / revise
-    question).  Exposure-arrangement choices and unknown kinds keep their own paths.
+    question). When both are present, address the capability gap first, so a
+    default-handling choice cannot be mistaken for a remedy for that gap.
+    Exposure choices and unknown kinds that lack a separate offer get only the
+    non-waiving revision action.
     """
     if not judged_on_plan_under_review:
         return None
     from .plan_decisions import plan_decision_context
 
-    actionable_ids = [
-        _text(row.get("id"), 8)
-        for row in judged
-        if row.get("disposition") == "not_covered"
-        and not isinstance(row.get("exposure_choice"), Mapping)
-        and row.get("reason_code") != UNKNOWN_KIND_REASON
-    ]
-    actionable_ids = [item_id for item_id in actionable_ids if item_id]
-    if actionable_ids:
-        context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
-        if context.get("options"):
-            return {
-                "code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
-                "item_ids": actionable_ids[:6],
-                "decision_context": context,
-            }
     gap_ids = [
         _text(row.get("id"), 8)
         for row in judged
@@ -175,6 +162,32 @@ def question_requirement_forward_decision(
                 "code": QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
                 "item_ids": gap_ids[:6],
                 "decision_context": context,
+            }
+    has_gap = any(row.get("disposition") == "capability_gap" for row in judged)
+    actionable_ids = [
+        _text(row.get("id"), 8)
+        for row in judged
+        if row.get("disposition") == "not_covered"
+        and not isinstance(row.get("exposure_choice"), Mapping)
+        and row.get("reason_code") != UNKNOWN_KIND_REASON
+    ]
+    actionable_ids = [item_id for item_id in actionable_ids if item_id]
+    if actionable_ids and not has_gap:
+        context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
+        if context.get("options"):
+            return {
+                "code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
+                "item_ids": actionable_ids[:6],
+                "decision_context": context,
+            }
+    if any(row.get("disposition") in {"not_covered", "capability_gap"} for row in judged):
+        context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
+        options = [option for option in context.get("options", ()) if option.get("kind") == "prefill"]
+        if options:
+            return {
+                "code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
+                "item_ids": [],
+                "decision_context": {**context, "options": options},
             }
     return None
 
