@@ -1415,7 +1415,6 @@ def _judge_clauses(
     ]
     quote_span = matcher.find(item.quote)
     for index, clause in enumerate(clauses):
-<<<<<<< HEAD
         ph_owners = _ph_diagnostics_owners(
             clause, matcher=matcher, plan=plan, denoted=denoted,
             offset=quote_span.start if quote_span else 0,
@@ -1432,8 +1431,6 @@ def _judge_clauses(
                 } if ph_owners else None,
             })
             continue
-        planned = requested_plan_deliverables(clause) if not item.concepts else ()
-=======
         if not item.concepts:
             atom = item.model_copy(update={"quote": clause, "clauses": [], "deliverable_kinds": []})
             judgment = _judge_claim_boundary(atom) or _judge_run_delivery(atom, plan=plan)
@@ -1452,7 +1449,6 @@ def _judge_clauses(
         # Exact, subject-free checks name no clinical inputs. The concepts the
         # Planner attached to their parent do not narrow their stated scope.
         planned = requested_plan_deliverables(clause, checks_only=bool(item.concepts))
->>>>>>> codex/c13
         if planned:
             delivery = planned_delivery_evidence(planned, plan=plan)
             rows.append({
