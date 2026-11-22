@@ -13,6 +13,7 @@ Non-goals:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -1149,6 +1150,44 @@ def row_not_estimable_reason(row: RobustnessPanelRow) -> str:
     return reason if reason in ROBUSTNESS_NOT_ESTIMABLE_REASONS else ""
 
 
+def disclose_unestimated_host_variants(
+    panel: "RobustnessPanel", *, host_variant_ids: Iterable[str],
+) -> "RobustnessPanel":
+    """Mark a host-added variant that no step estimated as a disclosed limitation.
+
+    A variant the host menu added on its own (never a researcher-requested one)
+    that nothing carried out must not fail an otherwise valid run: with an
+    estimated primary row it is recorded as ``host_variant_not_executable`` and
+    disclosed with that reason.  Any other blank row, and every blank row of a
+    run whose primary was not estimated, stays an unexecuted hole.
+    """
+
+    allowed = set(host_variant_ids)
+    if not isinstance(panel, RobustnessPanel):
+        return panel
+    primary = next((row for row in panel.rows if row.spec_id == panel.primary_spec_id), None)
+    if primary is None or not row_was_estimated(primary) or not allowed:
+        return panel
+    changed = False
+    rows = []
+    for row in panel.rows:
+        if (
+            row.spec_id in allowed
+            and row.spec_id != panel.primary_spec_id
+            and not row_was_estimated(row)
+            and not row_not_estimable_reason(row)
+            and not any(value is not None for value in (row.point_estimate, row.ci_low, row.ci_high, row.se))
+        ):
+            row = dataclasses.replace(row, not_estimable_reason="host_variant_not_executable")
+            changed = True
+        rows.append(row)
+    if not changed:
+        return panel
+    return RobustnessPanel.from_rows(
+        rows, primary_spec_id=panel.primary_spec_id, locked_at=panel.locked_at,
+    )
+
+
 def unexecuted_locked_spec_ids(panel: "RobustnessPanel") -> list[str]:
     """Return the locked specifications the run never actually estimated.
 
@@ -1194,6 +1233,7 @@ __all__ = [
     "RobustnessSpec",
     "assert_robustness_specs_locked",
     "build_robustness_panel_from_records",
+    "disclose_unestimated_host_variants",
     "default_robustness_specs",
     "ensure_robustness_specs",
     "load_locked_robustness_specs",

@@ -22,7 +22,7 @@ from collections.abc import Collection, Mapping, Sequence
 import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Protocol
 
 from ..bounded_repair import RepairFeedback
 from .descriptive_report_facts import fill_baseline_cohort_subsection_from_facts
@@ -94,6 +94,16 @@ _READER_NON_ABSTRACT_SECTIONS: frozenset[str] = frozenset(
 )
 
 
+class SentenceEditing(Protocol):
+    """Sentence-span editing owned by the audit repair loop (injected: this module stays a leaf)."""
+
+    def delete_spans(self, text: str, spans: Sequence[Any]) -> str: ...
+
+    def sentence_key(self, text: str) -> str: ...
+
+    def sentence_spans(self, text: str, *, include_structural: bool = False) -> tuple[Any, ...]: ...
+
+
 def researcher_completion_placeholder(label: str) -> str:
     """Return a digit-free, terminal-punctuated editorial completion placeholder."""
 
@@ -141,10 +151,11 @@ def delete_failed_binding_sentences(
     rejected_sentences: Sequence[str],
     *,
     protected_keys: Collection[str] = (),
+    ops: "SentenceEditing",
 ) -> tuple[str, tuple[dict[str, Any], ...]]:
     """Step (a): Delete exact sentences rejected by unchanged STRICT binding checks."""
 
-    from .manuscript_audit_repair import delete_spans, sentence_key, sentence_spans
+    delete_spans, sentence_key, sentence_spans = ops.delete_spans, ops.sentence_key, ops.sentence_spans
 
     if not scaffold or not rejected_sentences:
         return scaffold, ()
@@ -314,6 +325,7 @@ def repair_adjustment_set_conflict(
     evidence: Any = None,
     reader_display_labels: Mapping[str, str] | None = None,
     force: bool = False,
+    ops: "SentenceEditing",
 ) -> tuple[str, tuple[dict[str, Any], ...]]:
     """Step (b): Replace conflicting Methods adjustment-set sentence or delete it.
 
@@ -321,7 +333,7 @@ def repair_adjustment_set_conflict(
     placeholder, preserving strict numeric/definition authority invariants.
     """
 
-    from .manuscript_audit_repair import delete_spans, sentence_spans
+    delete_spans, sentence_spans = ops.delete_spans, ops.sentence_spans
 
     if not scaffold:
         return scaffold, ()
@@ -413,6 +425,8 @@ def repair_adjustment_set_conflict(
 
 def deduplicate_repeated_sentences(
     scaffold: str,
+    *,
+    ops: "SentenceEditing",
 ) -> tuple[str, tuple[dict[str, Any], ...]]:
     """Step (c): Remove later verbatim duplicates of long non-numeric sentences.
 
@@ -421,7 +435,7 @@ def deduplicate_repeated_sentences(
     deletes sentences carrying numeric values or ``{claim:...}`` tokens.
     """
 
-    from .manuscript_audit_repair import delete_spans, sentence_spans
+    delete_spans, sentence_spans = ops.delete_spans, ops.sentence_spans
 
     if not scaffold:
         return scaffold, ()

@@ -14,6 +14,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
 from ..authority.evidence_store import EvidenceEnforcementError
@@ -980,11 +981,12 @@ def _host_post_exhaustion_convergence(
         context=context,
         evidence=evidence,
         force="MANUSCRIPT_ADJUSTMENT_SET_CONFLICT" in active_codes,
+        ops=_SENTENCE_EDITING,
     )
     actions.extend(dict(item) for item in adj_actions)
 
     # Step (c): Deduplicate repeated sentences.
-    working_scaffold, dedup_actions = deduplicate_repeated_sentences(working_scaffold)
+    working_scaffold, dedup_actions = deduplicate_repeated_sentences(working_scaffold, ops=_SENTENCE_EDITING)
     actions.extend(dict(item) for item in dedup_actions)
 
     # Step (d) pre-bind: Evidence-bound fills + unrestricted editorial placeholders.
@@ -1050,6 +1052,7 @@ def _host_post_exhaustion_convergence(
                 pruned, del_actions = delete_failed_binding_sentences(
                     candidate_scaffold,
                     [str(s) for s in rejected_sentences],
+                    ops=_SENTENCE_EDITING,
                 )
                 if del_actions and pruned != candidate_scaffold:
                     actions.extend(dict(item) for item in del_actions)
@@ -1908,6 +1911,12 @@ def delete_spans(text: str, spans: Sequence[SentenceSpan]) -> str:
         pieces.extend((text[cursor:edit.start], edit.replacement))
         cursor = edit.end
     return "".join((*pieces, text[cursor:]))
+
+
+# Sentence editing handed to the host convergence module, which stays a leaf of this loop.
+_SENTENCE_EDITING = SimpleNamespace(
+    delete_spans=delete_spans, sentence_key=sentence_key, sentence_spans=sentence_spans,
+)
 
 
 def _section_at(text: str, position: int) -> str:

@@ -1047,6 +1047,7 @@
     "src/easyicu/research_agent/reporting/manuscript_figures.py",
     "src/easyicu/research_agent/reporting/manuscript_finding_classes.py",
     "src/easyicu/research_agent/reporting/manuscript_gate_state.py",
+    "src/easyicu/research_agent/reporting/manuscript_host_convergence.py",
     "src/easyicu/research_agent/reporting/manuscript_labels.py",
     "src/easyicu/research_agent/reporting/manuscript_literature.py",
     "src/easyicu/research_agent/reporting/manuscript_method_facts.py",
@@ -1616,7 +1617,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "c68c36829218420295a051f7c2d7b83abfc155ffc6a2e665236e3d7b3c4c3a7c",
+  "scorer_tree_sha256": "37b20425cace8ea3bf004e91fa301d720c9ae4034e2c16a18d574730f3730a08",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [

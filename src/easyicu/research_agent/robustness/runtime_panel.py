@@ -12,10 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
 
+from ..planning.robustness_contract import (
+    is_host_declared_robustness_spec,
+    is_researcher_explicit_robustness_spec,
+)
 from ..schema import ValidationFinding
 from .estimators import fit_robustness_rows_from_records
 from .panel import (
     build_robustness_panel_from_records,
+    disclose_unestimated_host_variants,
     not_estimable_locked_specs,
     robustness_specs_for_execution,
     unexecuted_locked_spec_ids,
@@ -107,6 +112,15 @@ def finalize_run_robustness_panel(
             specs=robustness_specs,
             per_step_records=per_step_records,
             adapter_rows=adapter_rows,
+        )
+        panel = disclose_unestimated_host_variants(
+            panel,
+            host_variant_ids=[
+                spec.spec_id
+                for spec in robustness_specs
+                if is_host_declared_robustness_spec(spec.spec_id)
+                and not is_researcher_explicit_robustness_spec(spec, context)
+            ],
         )
         write_robustness_panel(
             run_dir=run_dir,

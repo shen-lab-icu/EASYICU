@@ -32,7 +32,6 @@ from ..gates.visual_qa_classes import (
 from .completion import count_missing_evidence_markers
 from .manuscript_finding_classes import (
     EDITORIAL_FINDING_CODES,
-    FILTER_HISTORY_FINDING_CODES,
     FindingClassification,
     canonical_section_label,
     classify_finding,

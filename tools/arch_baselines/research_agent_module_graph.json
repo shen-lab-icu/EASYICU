@@ -14578,6 +14578,10 @@
     ],
     [
       "easyicu.research_agent.planning.robustness_variant_menu",
+      "easyicu.research_agent.research_context.minimum_stay"
+    ],
+    [
+      "easyicu.research_agent.planning.robustness_variant_menu",
       "easyicu.research_agent.research_context.stay_events"
     ],
     [
@@ -16186,6 +16190,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_audit_repair",
+      "easyicu.research_agent.reporting.manuscript_host_convergence"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_audit_repair",
       "easyicu.research_agent.reporting.manuscript_labels"
     ],
     [
@@ -16262,6 +16270,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_draft_delivery",
+      "easyicu.research_agent.reporting.manuscript_host_convergence"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_draft_delivery",
       "easyicu.research_agent.reporting.manuscript_labels"
     ],
     [
@@ -16315,6 +16327,38 @@
     [
       "easyicu.research_agent.reporting.manuscript_gate_state",
       "easyicu.research_agent.reporting.manuscript_result_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.authority.manuscript_claim_policy"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.bounded_repair"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.planning.adjustment_authority"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.descriptive_report_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.manuscript_baseline"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.manuscript_finding_classes"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.manuscript_quality"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.manuscript_surface"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_labels",
@@ -18781,9 +18825,9 @@
   "metrics": {
     "cyclic_module_count": 2,
     "cyclic_scc_count": 1,
-    "edge_count": 4686,
+    "edge_count": 4697,
     "largest_scc_size": 2,
-    "module_count": 934,
+    "module_count": 935,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -19575,6 +19619,7 @@
     "easyicu.research_agent.reporting.manuscript_figures": "reporting/manuscript_figures.py",
     "easyicu.research_agent.reporting.manuscript_finding_classes": "reporting/manuscript_finding_classes.py",
     "easyicu.research_agent.reporting.manuscript_gate_state": "reporting/manuscript_gate_state.py",
+    "easyicu.research_agent.reporting.manuscript_host_convergence": "reporting/manuscript_host_convergence.py",
     "easyicu.research_agent.reporting.manuscript_labels": "reporting/manuscript_labels.py",
     "easyicu.research_agent.reporting.manuscript_literature": "reporting/manuscript_literature.py",
     "easyicu.research_agent.reporting.manuscript_method_facts": "reporting/manuscript_method_facts.py",
