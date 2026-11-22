@@ -154,11 +154,51 @@ MAX_NAMED_QUESTION_CONCEPTS = 8
 #: The columns one named concept may denote, the dictionary's relatives included.
 MAX_DENOTED_COLUMNS = 8
 
-RequirementKind = Literal["benchmark", "subgroup", "estimand", "analysis", "cohort_accounting", "definition", "delivery"]
+GenericRequirementKind = Literal[
+    "design_rationale",
+    "data_description",
+    "reproducibility",
+    "data_handling_statement",
+    "data_source_statement",
+]
+RequirementKind = Literal[
+    "benchmark",
+    "subgroup",
+    "estimand",
+    "analysis",
+    "cohort_accounting",
+    "definition",
+    "delivery",
+    "design_rationale",
+    "data_description",
+    "reproducibility",
+    "data_handling_statement",
+    "data_source_statement",
+]
+KNOWN_REQUIREMENT_KINDS: frozenset[str] = frozenset(get_args(RequirementKind))
+#: Closed host mapping of non-deliverable study-character requirement kinds to
+#: the default manuscript sections that carry them without blocking approval.
+DEFAULT_SECTION_BY_KIND: Mapping[str, str] = MappingProxyType(
+    {
+        "design_rationale": "Methods — Study Design and Literature Grounding",
+        "data_description": "Methods & Results — Data Source and Population Description",
+        "reproducibility": "Methods — Reproducibility and Statistical Software",
+        "data_handling_statement": "Methods — Missing Data and Repeated-Stay Handling",
+        "data_source_statement": "Methods — Data Source Statement",
+    }
+)
+DEFAULT_SECTION_REQUIREMENT_KINDS: frozenset[str] = frozenset(DEFAULT_SECTION_BY_KIND)
 CoverageClaim = Literal["plan", "capability_gap", "definition_only", "needs_choice"]
 Disposition = Literal[
-    "covered", "not_covered", "capability_gap", "attested", "definition_only",
-    "not_requested", "needs_clarification",
+    "covered",
+    "covered_by_default_section",
+    "adopted_default_with_limitation",
+    "not_covered",
+    "capability_gap",
+    "attested",
+    "definition_only",
+    "not_requested",
+    "needs_clarification",
 ]
 
 #: Actions that compare the study's model with another model or score on the same rows.
@@ -181,6 +221,14 @@ QUESTION_REQUIREMENT_APPROVAL_STOPS: Mapping[str, str] = MappingProxyType(
 #: Visible, non-blocking records.  Stable codes.
 ATTESTED_REASON = "question_requirement_attested"
 DEFINITION_REASON = "question_requirement_definition_stated"
+DEFAULT_SECTION_REASON = "question_requirement_covered_by_default_section"
+DEFAULT_HANDLING_LIMITATION_REASON = (
+    "question_requirement_adopted_default_with_limitation"
+)
+UNKNOWN_KIND_REASON = "question_requirement_kind_unknown"
+QUESTION_REQUIREMENT_NOT_COVERED_DECISION = "QUESTION_REQUIREMENT_NOT_COVERED"
+DEFAULT_HANDLING_OPTION_ID = "adopt_default_record_limitation"
+DEFAULT_HANDLING_CONFIRMATION_KEY = "plan_question_requirement_default_adopted"
 UNSTATED_REASON = "question_named_concept_unstated"
 #: The family spec is refused until each named concept is accounted for.
 UNACCOUNTED_REASON = "question_named_concept_unaccounted"
@@ -220,8 +268,17 @@ QUESTION_REQUIREMENTS_GUIDE = (
     "separate. For PDF, online preview and bibliography, the host binds owners to the "
     "confirmed Deliverables field on the plan review card. "
     "For other requirements use deliverable_kinds=[]. Quote generic requests for study design, "
-    "methods and reporting separately from named scientific methods or data. The host checks "
-    "each generic request against the typed owners actually present in this plan."
+    "methods and reporting separately from named scientific methods or data. Use the closed "
+    "generic kinds when a clause states study character or default manuscript sections rather "
+    "than a separate executable analysis step: design_rationale (literature-grounded study "
+    "design rationale), data_description (data and population description), reproducibility "
+    "(reproducible analysis or code/software reporting), data_handling_statement (missing-value "
+    "or repeated-stay handling policy), or data_source_statement (naming the configured data "
+    "source). Generic kinds must use concepts=[], deliverable_kinds=[], clauses=[], "
+    "analysis_exposures=[], and coverage=plan; the host maps them to default report sections. "
+    "Never classify a named clinical analysis, model, subtype, comparison, table, figure, "
+    "subgroup, benchmark, or clinical concept as a generic kind. The host checks "
+    "each non-generic request against the typed owners actually present in this plan."
     " Split compound analysis requirements into clauses, each quoting a distinct part of "
     "the requirement's quote; use clauses=[] for an atomic requirement. "
     "Only kind=analysis may carry non-empty clauses; all other kinds use clauses=[]. "
@@ -514,6 +571,11 @@ class QuestionRequirement(BaseModel):
             raise ValueError("only a delivery requirement names distinct deliverable kinds")
         if self.kind == "delivery" and (concepts or (self.gap and self.gap.concept)):
             raise ValueError("a delivery requirement names outputs, not scientific concepts")
+        if self.kind in DEFAULT_SECTION_BY_KIND and (concepts or (self.gap and self.gap.concept)):
+            raise ValueError(
+                "a default-section requirement names no clinical concepts; "
+                "use a verifiable scientific requirement kind for clinical concepts"
+            )
         if self.clauses:
             matcher = QuestionQuoteMatcher(self.quote)
             if (
@@ -845,6 +907,8 @@ class JudgedRequirement:
     clauses: tuple[Mapping[str, Any], ...] = ()
     exposure_choice: Optional[Mapping[str, Any]] = None
     quote_span: QuestionQuoteSpan | None = None
+    default_section: Optional[str] = None
+    limitation: Optional[str] = None
 
     @property
     def quoted_text(self) -> str:
@@ -856,7 +920,12 @@ class JudgedRequirement:
 
         if self.disposition == "capability_gap":
             return self.verification == "verified"
-        return self.disposition in {"covered", "not_covered"}
+        return self.disposition in {
+            "covered",
+            "covered_by_default_section",
+            "adopted_default_with_limitation",
+            "not_covered",
+        }
 
     def row(self) -> dict[str, Any]:
         item = self.requirement
@@ -886,6 +955,8 @@ class JudgedRequirement:
             **({"delivery": dict(self.delivery)} if self.delivery is not None else {}),
             **({"clauses": list(self.clauses)} if self.clauses else {}),
             **({"exposure_choice": dict(self.exposure_choice)} if self.exposure_choice else {}),
+            **({"default_section": self.default_section} if self.default_section else {}),
+            **({"limitation": self.limitation} if self.limitation else {}),
         }
 
 
@@ -942,6 +1013,66 @@ def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
     )
 
 
+def default_handling_limitation_adopted(context: ResearchContext | None) -> bool:
+    """Whether the study context carries the researcher's adopt-default decision."""
+    preferences = getattr(context, "user_preferences", None)
+    raw_constraints = getattr(preferences, "data_constraints", None) if preferences else None
+    if isinstance(raw_constraints, str):
+        try:
+            constraints = json.loads(raw_constraints or "{}")
+        except (ValueError, TypeError):
+            constraints = {}
+    elif isinstance(raw_constraints, Mapping):
+        constraints = raw_constraints
+    else:
+        constraints = {}
+    confirmations = constraints.get("confirmations") if isinstance(constraints, Mapping) else None
+    return (
+        isinstance(confirmations, Mapping)
+        and confirmations.get(DEFAULT_HANDLING_CONFIRMATION_KEY) is True
+    )
+
+
+def _has_adopted_default_fact(host_facts: Sequence[Mapping[str, Any]]) -> bool:
+    for fact in host_facts:
+        if (
+            isinstance(fact, Mapping)
+            and fact.get("facet") == DEFAULT_HANDLING_CONFIRMATION_KEY
+            and fact.get("source") == "researcher_decision"
+        ):
+            statement = fact.get("statement")
+            if isinstance(statement, Mapping) and statement.get("adopted") is True:
+                return True
+    return False
+
+
+def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
+    """Clear an eligible not_covered requirement to adopted_default_with_limitation."""
+    item = entry.requirement
+    if (
+        entry.disposition != "not_covered"
+        or entry.exposure_choice is not None
+        or entry.reason_code == UNKNOWN_KIND_REASON
+    ):
+        return entry
+    limitation = (
+        f"Default handling adopted for {item.id} ({entry.quoted_text!r}); "
+        "this requirement was not executed by a dedicated plan step and is recorded as a study limitation."
+    )
+    return JudgedRequirement(
+        item,
+        "adopted_default_with_limitation",
+        DEFAULT_HANDLING_LIMITATION_REASON,
+        owner_step_ids=entry.owner_step_ids,
+        host_judged=True,
+        reading_step_ids=entry.reading_step_ids,
+        clauses=entry.clauses,
+        quote_span=entry.quote_span,
+        fact=limitation,
+        limitation=limitation,
+    )
+
+
 def question_requirement_host_facts(
     *, context: ResearchContext, plan: AnalysisPlan,
     requirements: Sequence[QuestionRequirement],
@@ -952,10 +1083,30 @@ def question_requirement_host_facts(
     A later review needs no mutable context or registry: the source and the
     exact plan on which the default was recorded travel in the planning record.
     """
-    if not any(requirement_clauses(item) for item in requirements):
+    adopted_default = default_handling_limitation_adopted(context)
+    has_clauses = any(requirement_clauses(item) for item in requirements)
+    if not has_clauses and not adopted_default:
         return ()
     facts: list[dict[str, Any]] = []
     digest = analysis_plan_sha256(plan)
+    if adopted_default:
+        facts.append({
+            "facet": DEFAULT_HANDLING_CONFIRMATION_KEY,
+            "concepts": [],
+            "source": "researcher_decision",
+            "source_ref": (
+                "research_context.json.user_preferences.data_constraints."
+                f"confirmations.{DEFAULT_HANDLING_CONFIRMATION_KEY}"
+            ),
+            "statement": {
+                "decision_code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
+                "option_id": DEFAULT_HANDLING_OPTION_ID,
+                "adopted": True,
+            },
+            "plan_sha256": digest,
+        })
+    if not has_clauses:
+        return tuple(facts)
 
     def add(facet: str, concepts: Sequence[str], source_ref: str, statement: Any) -> None:
         facts.append({
@@ -1241,6 +1392,7 @@ def judge_question_requirements(
     sealed: Sequence[str] = (),
     question: str | None = None,
     decisions: Sequence[ExposureArrangementDecision] = (),
+    adopt_default_limitation: bool = False,
 ) -> tuple[JudgedRequirement, ...]:
     """Decide how the compiled plan answers each stated requirement.
 
@@ -1269,6 +1421,8 @@ def judge_question_requirements(
         judged = tuple(
             replace(entry, quote_span=matcher.find(entry.requirement.quote)) for entry in judged
         )
+    if adopt_default_limitation or _has_adopted_default_fact(host_facts):
+        judged = tuple(_adopt_default_limitation(entry) for entry in judged)
     return judged
 
 
@@ -1285,6 +1439,24 @@ def _judge(
     sealed: Sequence[str],
     decisions: Sequence[ExposureArrangementDecision] = (),
 ) -> JudgedRequirement:
+    if item.kind not in KNOWN_REQUIREMENT_KINDS:
+        return JudgedRequirement(
+            item,
+            "not_covered",
+            UNKNOWN_KIND_REASON,
+            host_judged=True,
+            fact=f"Requirement kind {item.kind!r} is not a recognized requirement kind.",
+        )
+    default_section = DEFAULT_SECTION_BY_KIND.get(item.kind)
+    if default_section is not None and not item.concepts and not (item.gap and item.gap.concept):
+        return JudgedRequirement(
+            item,
+            "covered_by_default_section",
+            DEFAULT_SECTION_REASON,
+            host_judged=True,
+            fact=f"Covered by default report section: {default_section}.",
+            default_section=default_section,
+        )
     planned = (
         requested_plan_deliverables(item.quote)
         if item.kind in {"analysis", "delivery"} and not item.concepts and not item.analysis_exposures
@@ -1462,7 +1634,7 @@ def _judge(
             )
     if item.gap is not None:
         return _declared_gap_verdict(item, check_gap=check_gap, reading=reading)
-    if item.kind != "delivery" and actions is None and all(
+    if item.kind in {"analysis", "estimand"} and actions is None and all(
         any(columns & reads(step) for step in analysing) for columns in denoted
     ):
         # Reading its concepts is not doing the analysis the question names.
@@ -1791,7 +1963,9 @@ def _coverage(
                 PlanRequirementCoverageRecord(
                     requirement_id=f"question:{item.id}:{concept}",
                     kind="question",
-                    question_kind=item.kind,
+                    question_kind=(
+                        item.kind if item.kind in KNOWN_REQUIREMENT_KINDS else "unknown"
+                    ),
                     concept_identity=concept,
                     source_ref="research_context.json.research_question",
                     status=status[entry.disposition],
@@ -1904,6 +2078,32 @@ def question_requirement_findings(
                     "human_review_required": True,
                     "approval_allowed": False,
                     "requirements": [entry.row() for entry in unrequested],
+                },
+            )
+        )
+    adopted = [
+        entry for entry in judged if entry.disposition == "adopted_default_with_limitation"
+    ]
+    if adopted:
+        findings.append(
+            ValidationFinding(
+                validator="question_requirements",
+                severity="warning",
+                message=(
+                    "Default handling was adopted for the following question requirements "
+                    "and recorded as study limitations: "
+                    + "; ".join(
+                        entry.limitation
+                        or f"{entry.requirement.id} {entry.quoted_text!r}"
+                        for entry in adopted
+                    )
+                ),
+                evidence_ids=["analysis_plan"],
+                detail={
+                    "reason_code": DEFAULT_HANDLING_LIMITATION_REASON,
+                    "verified_by_host": True,
+                    "limitation_recorded": True,
+                    "requirements": [entry.row() for entry in adopted],
                 },
             )
         )
@@ -2029,6 +2229,9 @@ def _stated(entry: JudgedRequirement) -> str:
         return (f"{item.id} {entry.quoted_text!r}: {choice['question']} "
                 f"Primary: {choice['primary_exposure']}; additional: "
                 + ", ".join(choice["additional_exposures"]) + ".")
+    if entry.reason_code == UNKNOWN_KIND_REASON:
+        why_unknown = entry.fact or f"requirement kind {item.kind!r} is not recognized"
+        return f"{item.id} {entry.quoted_text!r} ({item.kind}): {why_unknown.rstrip(' .。')}."
     why = (
         (entry.fact or "the host did not verify the declared capability gap")
         if entry.gap is not None and entry.verification != "verified"
@@ -2169,7 +2372,11 @@ def recorded_exposure_decisions(
 
 
 def judge_recorded_requirements(
-    record: Mapping[str, Any], *, plan: AnalysisPlan, question: str | None = None,
+    record: Mapping[str, Any],
+    *,
+    plan: AnalysisPlan,
+    question: str | None = None,
+    adopt_default_limitation: bool = False,
 ) -> RecordedJudgment:
     """Judge a planning record's requirements on another plan, from the record alone.
 
@@ -2249,7 +2456,7 @@ def judge_recorded_requirements(
             raise ValueError("its research question is not text")
         checks: dict[str, tuple[GapVerification, str]] = {}
         for item in requirements:
-            if item.gap is None:
+            if item.gap is None or item.kind in DEFAULT_SECTION_BY_KIND:
                 continue
             verification, fact = verdicts.get(item.id, (None, None))
             if verification not in get_args(GapVerification):
@@ -2271,6 +2478,7 @@ def judge_recorded_requirements(
         host_facts=host_facts, sealed=sealed,
         question=recorded_question or question or plan.research_question,
         decisions=decisions,
+        adopt_default_limitation=adopt_default_limitation,
     )
     judged = tuple(
         replace(entry, quote_span=quote_spans.get(entry.requirement.id)) for entry in judged
@@ -2315,6 +2523,7 @@ def question_requirements_on_plan_under_review(
     plan: AnalysisPlan,
     run_dir: Path,
     question: str | None = None,
+    adopt_default_limitation: bool = False,
 ) -> list[ValidationFinding]:
     """The plan phase's findings, with this owner's judged again on the plan offered for review.
 
@@ -2349,7 +2558,12 @@ def question_requirements_on_plan_under_review(
             _unreadable_finding(f"the planning record cannot be read: {exc}"),
         ]
     try:
-        judgment = judge_recorded_requirements(record, plan=plan, question=question)
+        judgment = judge_recorded_requirements(
+            record,
+            plan=plan,
+            question=question,
+            adopt_default_limitation=adopt_default_limitation,
+        )
     except QuestionRequirementsError as exc:
         return [*kept, _unreadable_finding(str(exc))]
     _write_record(run_dir, QUESTION_REQUIREMENTS_REVIEW_FILENAME, judgment.record)
@@ -2484,9 +2698,10 @@ def question_requirements_shape(
         if effect_measures
         else ""
     )
+    kind_union = "|".join(f'"{value}"' for value in get_args(RequirementKind))
     return (
         '- "question_requirements": array of 0-6 objects, each exactly {"id": "r1".."r6", '
-        '"kind": "benchmark"|"subgroup"|"estimand"|"analysis"|"cohort_accounting"|"definition"|"delivery", "quote": "<the '
+        f'"kind": {kind_union}, "quote": "<the '
         f'question\'s own words, 2-240 characters>", "concepts": [0-{MAX_REQUIREMENT_CONCEPTS} distinct names from '
         + json.dumps(list(concepts), ensure_ascii=False)
         + '], "deliverable_kinds": [0-5 distinct kinds from '
@@ -2506,7 +2721,9 @@ def question_requirements_shape(
         "its concept only for levels_from_thresholds_unavailable or a stated adjustment's "
         "design_element_unsupported; kind definition goes with "
         "coverage definition_only and a note saying which element it defines; a benchmark "
-        "or subgroup answered by the plan names its concept. "
+        "or subgroup answered by the plan names its concept; default-section generic kinds "
+        "(design_rationale, data_description, reproducibility, data_handling_statement, "
+        "data_source_statement) use concepts=[] and coverage=plan. "
         "Only kind=analysis may carry non-empty clauses; otherwise clauses=[]. "
         "Clauses tile the complete quote in order, with only whitespace or CJK/ASCII punctuation between or after them."
     )
@@ -2523,7 +2740,14 @@ __all__ = [
     "ANALYSIS_ROLES",
     "ATTESTED_REASON",
     "BENCHMARK_ACTIONS",
+    "DEFAULT_HANDLING_CONFIRMATION_KEY",
+    "DEFAULT_HANDLING_LIMITATION_REASON",
+    "DEFAULT_HANDLING_OPTION_ID",
+    "DEFAULT_SECTION_BY_KIND",
+    "DEFAULT_SECTION_REASON",
+    "DEFAULT_SECTION_REQUIREMENT_KINDS",
     "DEFINITION_REASON",
+    "KNOWN_REQUIREMENT_KINDS",
     "MALFORMED_REASON",
     "MAX_NAMED_QUESTION_CONCEPTS",
     "MAX_QUESTION_REQUIREMENTS",
@@ -2533,6 +2757,7 @@ __all__ = [
     "QUESTION_REQUIREMENTS_REVIEW_SCHEMA_VERSION",
     "QUESTION_REQUIREMENTS_SCHEMA_VERSION",
     "QUESTION_REQUIREMENT_APPROVAL_STOPS",
+    "QUESTION_REQUIREMENT_NOT_COVERED_DECISION",
     "QUESTION_REQUIREMENT_STOP_CODES",
     "EFFECT_MEASURE_NOT_REPORTED_REASON",
     "EXPOSURE_DECISIONS_KEY",
@@ -2541,6 +2766,7 @@ __all__ = [
     "EFFECT_MEASURE_UNREQUESTED_REASON",
     "SUBGROUP_ACTIONS",
     "UNACCOUNTED_REASON",
+    "UNKNOWN_KIND_REASON",
     "UNREADABLE_REASON",
     "UNSTATED_REASON",
     "GapCheck",
@@ -2557,6 +2783,7 @@ __all__ = [
     "analysis_plan_sha256",
     "bind_named_question_concepts",
     "concept_relatives",
+    "default_handling_limitation_adopted",
     "exposure_arrangement_decisions",
     "judge_question_requirements",
     "judge_recorded_requirements",

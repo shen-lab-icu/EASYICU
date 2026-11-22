@@ -44,6 +44,30 @@
       }
       return tr(`Not answered by this plan: “${quote}”`, `这份计划没有回答：「${quote}」`);
     }
+    if (item.disposition === 'covered_by_default_section') {
+      const section = clip(item.default_section, NOTE_LIMIT);
+      return section
+        ? tr(
+          `Covered by default report section (${section}): “${quote}”`,
+          `由默认报告章节覆盖（${section}）：「${quote}」`,
+        )
+        : tr(
+          `Covered by default report section: “${quote}”`,
+          `由默认报告章节覆盖：「${quote}」`,
+        );
+    }
+    if (item.disposition === 'adopted_default_with_limitation') {
+      const limitation = clip(item.limitation, NOTE_LIMIT);
+      return limitation
+        ? tr(
+          `Default handling adopted with recorded limitation: “${quote}” — ${limitation}`,
+          `已采用默认处理并记录局限：「${quote}」——${limitation}`,
+        )
+        : tr(
+          `Default handling adopted with recorded limitation: “${quote}”`,
+          `已采用默认处理并记录局限：「${quote}」`,
+        );
+    }
     if (item.disposition === 'capability_gap') {
       return item.source === 'host_verified'
         ? tr(`This plan cannot carry out: “${quote}”`, `这份计划做不到：「${quote}」`)
@@ -191,8 +215,22 @@
     // nothing to open.
     const linked = notes && notes.status === 'shown' && RECORD_FILES.has(notes.record) ? recordLink(notes.record) : '';
     const link = linked ? `<div class="gpi-question-requirements-link">${linked}</div>` : '';
+    const planDecisions = window.EasyICU && window.EasyICU.guidedPi && typeof window.EasyICU.guidedPi.optional === 'function'
+      ? window.EasyICU.guidedPi.optional('planDecisions')
+      : null;
+    const forwardDecision = notes && notes.status === 'shown' && notes.judged_on_plan_under_review !== false
+      && !(summary && summary.exposure_arrangement)
+      && notes.forward_decision && typeof notes.forward_decision === 'object'
+      ? notes.forward_decision
+      : null;
+    const forwardButtons = forwardDecision && planDecisions && typeof planDecisions.optionsHtml === 'function'
+      ? planDecisions.optionsHtml(forwardDecision, { tr, esc })
+      : '';
+    const forwardBlock = forwardButtons
+      ? `<div class="gpi-decision-options gpi-question-requirements-actions">${forwardButtons}</div>`
+      : '';
     const heading = readings ? tr('Question and plan', '题目与计划') : tr('Question requirements', '题面要求');
-    return `<div class="gpi-question-requirements"><strong>${esc(heading)}</strong><ul>${lines.map(line => `<li>${esc(line)}</li>`).join('')}</ul>${link}</div>`;
+    return `<div class="gpi-question-requirements"><strong>${esc(heading)}</strong><ul>${lines.map(line => `<li>${esc(line)}</li>`).join('')}</ul>${forwardBlock}${link}</div>`;
   }
 
   window.EasyICU.guidedPi.declare('questionRequirements', { exposureArrangement, notesHtml });

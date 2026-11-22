@@ -17,18 +17,27 @@ but cannot be read is reported as unavailable, never dropped.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from easyicu.research_agent.planning.question_requirements import (
     MAX_REQUIREMENT_CONCEPTS,
     QUESTION_REQUIREMENTS_FILENAME,
     QUESTION_REQUIREMENTS_REVIEW_FILENAME,
+    QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
+    UNKNOWN_KIND_REASON,
 )
 
 UNREADABLE_REASON = "question_requirements_record_unreadable"
 _QUOTE_LIMIT = 240
 _NOTE_LIMIT = 300
-_SHOWN_DISPOSITIONS = ("not_covered", "capability_gap", "attested", "definition_only")
+_SHOWN_DISPOSITIONS = (
+    "not_covered",
+    "capability_gap",
+    "attested",
+    "definition_only",
+    "adopted_default_with_limitation",
+    "covered_by_default_section",
+)
 _RECORD_FILES = (QUESTION_REQUIREMENTS_REVIEW_FILENAME, QUESTION_REQUIREMENTS_FILENAME)
 
 
@@ -57,6 +66,14 @@ def _item(row: Mapping[str, Any]) -> Dict[str, Any]:
     note = _text(row.get("note"), _NOTE_LIMIT)
     if note:
         item["note"] = note
+    default_section = _text(row.get("default_section"), _NOTE_LIMIT)
+    if default_section:
+        item["default_section"] = default_section
+    limitation = _text(row.get("limitation"), _NOTE_LIMIT)
+    if limitation:
+        item["limitation"] = limitation
+    if row.get("reason_code") == UNKNOWN_KIND_REASON:
+        item["reason_code"] = UNKNOWN_KIND_REASON
     if row.get("restored_by_host") is True:
         # The revised draft dropped it; the host put it back from the previous draft.
         item["restored_by_host"] = True
@@ -111,6 +128,41 @@ def _record_to_read(
     return None, None, False
 
 
+def question_requirement_forward_decision(
+    judged: Sequence[Mapping[str, Any]],
+    *,
+    judged_on_plan_under_review: bool,
+) -> Optional[Dict[str, Any]]:
+    """Typed forward decision options for actionable uncovered requirements.
+
+    Only actionable ``not_covered`` rows on the plan under review receive the
+    adopt-default / regenerate-plan decision; exposure-arrangement choices,
+    capability gaps, and unknown requirement kinds keep their own paths.
+    """
+    if not judged_on_plan_under_review:
+        return None
+    actionable_ids = [
+        _text(row.get("id"), 8)
+        for row in judged
+        if row.get("disposition") == "not_covered"
+        and not isinstance(row.get("exposure_choice"), Mapping)
+        and row.get("reason_code") != UNKNOWN_KIND_REASON
+    ]
+    actionable_ids = [item_id for item_id in actionable_ids if item_id]
+    if not actionable_ids:
+        return None
+    from .plan_decisions import plan_decision_context
+
+    context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
+    if not context.get("options"):
+        return None
+    return {
+        "code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
+        "item_ids": actionable_ids[:6],
+        "decision_context": context,
+    }
+
+
 def project_question_requirement_notes(
     records: Optional[Mapping[str, Any]], *, recorded: Iterable[str] = ()
 ) -> Optional[Dict[str, Any]]:
@@ -163,7 +215,10 @@ def project_question_requirement_notes(
         for row in record.get("unstated") or ()
         if isinstance(row, Mapping)
     ]
-    return {
+    forward = question_requirement_forward_decision(
+        judged, judged_on_plan_under_review=judged_on_plan_under_review
+    )
+    projected: Dict[str, Any] = {
         "status": "shown",
         "reason_code": None,
         "record": name,
@@ -175,6 +230,9 @@ def project_question_requirement_notes(
         ),
         "unstated": unstated[:8],
     }
+    if forward is not None:
+        projected["forward_decision"] = forward
+    return projected
 
 
 def exposure_arrangement_offer(workflow_code: str, review: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -236,4 +294,9 @@ def exposure_arrangement_offer(workflow_code: str, review: Mapping[str, Any]) ->
     }
 
 
-__all__ = ["UNREADABLE_REASON", "exposure_arrangement_offer", "project_question_requirement_notes"]
+__all__ = [
+    "UNREADABLE_REASON",
+    "exposure_arrangement_offer",
+    "project_question_requirement_notes",
+    "question_requirement_forward_decision",
+]
