@@ -369,6 +369,7 @@ class RunCompletionFacts:
     plan_truncated: bool
     replan_budget_exhausted: bool
     administrative_metadata_verified: bool
+    publication_figure_layout_qa_open: bool = False
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -428,6 +429,7 @@ class RunCompletionDecision:
             and self.facts.evidence_complete
             and self.facts.numeric_verified
             and self.facts.analysis_validated
+            and not self.facts.publication_figure_layout_qa_open
         )
 
     @property

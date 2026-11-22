@@ -21,6 +21,14 @@ import re
 import stat
 from typing import Any
 
+from ..gates.visual_qa_classes import (
+    LAYOUT_VISUAL_QA_CODES,
+    VISUAL_QA_VALIDATORS,
+    classify_visual_qa_code,
+    classify_visual_qa_finding,
+    is_layout_only_visual_qa_finding,
+    visual_qa_layout_open_item_instruction,
+)
 from .completion import count_missing_evidence_markers
 from .manuscript_finding_classes import (
     EDITORIAL_FINDING_CODES,
@@ -82,6 +90,12 @@ class EditorialDraftEligibility:
 
 def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
     normalized = str(code or "").strip()
+    if normalized in LAYOUT_VISUAL_QA_CODES:
+        return OpenEditorialItem(
+            code=normalized,
+            section="Figures",
+            instruction=visual_qa_layout_open_item_instruction(normalized),
+        )
     return OpenEditorialItem(
         code=normalized,
         section=canonical_section_label(section),
@@ -306,6 +320,12 @@ def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditor
     if isinstance(item, OpenEditorialItem):
         return item
     code = str(item.get("code") or "").strip()
+    if code in LAYOUT_VISUAL_QA_CODES:
+        return OpenEditorialItem(
+            code=code,
+            section="Figures",
+            instruction=visual_qa_layout_open_item_instruction(code),
+        )
     section = canonical_section_label(item.get("section"))
     instruction = editorial_open_item_instruction(code)
     return OpenEditorialItem(code=code, section=section, instruction=instruction)
@@ -543,6 +563,11 @@ def _validated_receipt_items(
         if not isinstance(entry, Mapping):
             return None
         code = str(entry.get("code") or "").strip()
+        if code in LAYOUT_VISUAL_QA_CODES:
+            if classify_visual_qa_code(code) != "layout":
+                return None
+            normalized.append(_bounded_open_item(code, "Figures"))
+            continue
         # Use code classification; editorial items only carry code/section/instruction.
         if code not in EDITORIAL_FINDING_CODES:
             return None
@@ -574,8 +599,10 @@ def readiness_editorial_draft_state(
     stop_after_analysis: bool,
     writer_probe_mode: bool,
     force_diagnostic_only: bool,
+    evidence_complete: bool = False,
+    publication_figure_layout_errors: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Compute digest-verified readiness axes for an editorial-only delivered draft."""
+    """Compute digest-verified readiness axes for an editorial-only or figure-layout draft."""
 
     empty = {
         "manuscript_draft_with_open_items": False,
@@ -598,26 +625,22 @@ def readiness_editorial_draft_state(
     ):
         return empty
 
-    receipt = _read_regular_json(Path(run_dir) / "manuscript_audit_repair.json")
-    if not receipt or receipt.get("status") != EDITORIAL_DRAFT_RECEIPT_STATUS:
-        return empty
-    block = receipt.get("delivered_with_open_items")
-    if not isinstance(block, Mapping) or block.get("delivered") is not True:
-        return empty
-    declared_sha = str(block.get("delivered_bound_sha256") or "").strip().lower()
-    actual_sha = hashlib.sha256(manuscript_text.encode("utf-8")).hexdigest()
-    if not re.fullmatch(r"[0-9a-f]{64}", declared_sha) or declared_sha != actual_sha:
-        return empty
-
     critique = _read_regular_json(Path(run_dir) / "manuscript_critique.json")
     if critique is not None:
         if critique.get("status") == "blocked" or critique.get("unsupported_claims"):
             return empty
 
+    figure_layout_items: list[OpenEditorialItem] = []
     for finding in active_findings:
         if getattr(finding, "severity", None) != "error":
             continue
         validator = str(getattr(finding, "validator", "") or "")
+        if validator in VISUAL_QA_VALIDATORS:
+            if not is_layout_only_visual_qa_finding(finding):
+                return empty
+            verdict = classify_visual_qa_finding(finding)
+            figure_layout_items.append(_bounded_open_item(verdict.code, "Figures"))
+            continue
         if validator not in _ALLOWED_EDITORIAL_ERROR_VALIDATORS:
             return empty
         detail = getattr(finding, "detail", None)
@@ -628,6 +651,13 @@ def readiness_editorial_draft_state(
             code = str(detail_map.get("reason_code") or "writer_question_part_uncovered")
             if classify_finding(code, detail_map).blocking:
                 return empty
+
+    for entry in publication_figure_layout_errors or ():
+        if not isinstance(entry, Mapping):
+            continue
+        code = str(entry.get("code") or entry.get("reason") or "").strip()
+        if code in LAYOUT_VISUAL_QA_CODES and classify_visual_qa_code(code) == "layout":
+            figure_layout_items.append(_bounded_open_item(code, "Figures"))
 
     bound_literals = extract_bound_numeric_literals(manuscript_text)
     quality_audit = _read_regular_json(Path(run_dir) / "manuscript_quality_audit.json")
@@ -644,10 +674,31 @@ def readiness_editorial_draft_state(
                 if verdict.blocking:
                     return empty
 
-    items = _validated_receipt_items(block.get("items"), bound_literals=bound_literals)
-    if not items:
+    prose_items: list[dict[str, str]] = []
+    receipt = _read_regular_json(Path(run_dir) / "manuscript_audit_repair.json")
+    has_valid_editorial_receipt = False
+    if receipt and receipt.get("status") == EDITORIAL_DRAFT_RECEIPT_STATUS:
+        block = receipt.get("delivered_with_open_items")
+        if isinstance(block, Mapping) and block.get("delivered") is True:
+            declared_sha = str(block.get("delivered_bound_sha256") or "").strip().lower()
+            actual_sha = hashlib.sha256(manuscript_text.encode("utf-8")).hexdigest()
+            if re.fullmatch(r"[0-9a-f]{64}", declared_sha) and declared_sha == actual_sha:
+                validated = _validated_receipt_items(
+                    block.get("items"), bound_literals=bound_literals
+                )
+                if validated:
+                    prose_items = validated
+                    has_valid_editorial_receipt = True
+
+    if not evidence_complete and not has_valid_editorial_receipt:
         return empty
 
+    combined = _dedupe_open_items(
+        [*(_coerce_open_item(item) for item in prose_items), *figure_layout_items]
+    )
+    if not combined:
+        return empty
+    items = [item.as_dict() for item in combined]
     return {
         "manuscript_draft_with_open_items": True,
         "manuscript_open_editorial_items": items,

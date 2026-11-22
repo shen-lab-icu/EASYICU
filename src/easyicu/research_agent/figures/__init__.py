@@ -73,6 +73,7 @@ def render_family_figure(
     plan: AnalysisPlan,
     evidence: EvidenceStore,
     run_dir: Path,
+    layout_hint: Optional[object] = None,
 ) -> Optional[RenderedFigure]:
     """Render the family-appropriate publication figure, or ``None``.
 
@@ -89,11 +90,21 @@ def render_family_figure(
     if renderer is None:
         return None
     try:
+        extra_kwargs: dict[str, object] = {}
+        if layout_hint is not None:
+            from .publication import supports_layout_hint
+
+            hint_param = supports_layout_hint(renderer)
+            if hint_param == "layout_hint":
+                extra_kwargs["layout_hint"] = layout_hint
+            elif hint_param == "layout_scale":
+                extra_kwargs["layout_scale"] = getattr(layout_hint, "layout_scale", 1.0)
         return renderer(
             context=context,
             plan=plan,
             evidence=evidence,
             run_dir=run_dir,
+            **extra_kwargs,
         )
     except Exception:
         # A renderer that raises must not crash the whole figure stage; the

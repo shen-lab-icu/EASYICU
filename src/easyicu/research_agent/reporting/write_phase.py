@@ -3220,9 +3220,15 @@ def _publish_and_audit_manuscript(
 
     if pipeline._enable_latex or pdf_requested:
         try:
+            from ..gates.visual_qa_classes import has_open_layout_visual_qa_findings
             from .manuscript_draft_delivery import is_delivered_with_open_items
 
-            draft_watermark = pdf_requested or is_delivered_with_open_items(run_dir, bound) or pipeline._latex_draft_watermark
+            draft_watermark = (
+                pdf_requested
+                or is_delivered_with_open_items(run_dir, bound)
+                or has_open_layout_visual_qa_findings(findings)
+                or pipeline._latex_draft_watermark
+            )
             emit_progress(
                 "latex",
                 "Rendering LaTeX and BibTeX scaffold.",

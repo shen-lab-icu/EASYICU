@@ -507,6 +507,10 @@ def _analysis_status(
     # These findings limit publication authority, not the validity of the
     # executed, authorized estimand. Unknown scientific defects stay in analysis.
     paper_codes = {"FORMAL_PREREGISTRATION_NOT_ESTABLISHED", "ROBUSTNESS_AXES_TOO_NARROW"}
+    layout_only_figure_qa = bool(
+        axes.get("publication_figure_visual_qa_layout_only_failure") is True
+        and not axes.get("publication_figure_visual_qa_data_error_count")
+    )
     for item in raw_maturity_findings[:30]:
         if not isinstance(item, Mapping):
             continue
@@ -519,11 +523,20 @@ def _analysis_status(
             for value in list(item.get("evidence_refs") or [])[:20]
             if _text(value, 240)
         ]
+        is_layout_only_fig = (
+            code == "PUBLICATION_FIGURE_VISUAL_QA_NOT_PASSED" and layout_only_figure_qa
+        )
         findings.append(
             ScientificReadinessFinding(
                 code=code or "SCIENTIFIC_MATURITY_FINDING",
-                domain="manuscript" if item.get("dimension") in {"novelty", "manuscript"} or code in paper_codes else "analysis",
-                severity=severity,
+                domain=(
+                    "manuscript"
+                    if item.get("dimension") in {"novelty", "manuscript"}
+                    or code in paper_codes
+                    or is_layout_only_fig
+                    else "analysis"
+                ),
+                severity="major" if is_layout_only_fig and severity == "blocker" else severity,
                 message=_text(item.get("message"), 1_000),
                 evidence_refs=evidence_refs,
                 remediation=_text(item.get("remediation"), 1_000),

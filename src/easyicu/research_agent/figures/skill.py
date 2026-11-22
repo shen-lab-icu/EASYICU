@@ -30,6 +30,7 @@ from ..authority.source_fingerprints import (
 )
 from ..contracts.declared_product import typed_product
 from .publication import (
+    FigureLayoutHint,
     PUBLICATION_FIGURE_SKILL_POLICY_VERSION,
     add_panel_label,
     apply_publication_style,
@@ -37,6 +38,7 @@ from .publication import (
     curve_kwargs,
     draw_interval_rows,
     make_figure_contract,
+    run_figure_with_layout_redraw,
     save_publication_figure,
     style_count_axis,
 )
@@ -189,9 +191,10 @@ class PublicationFigureSkillResult:
     figure_evidence_ids: List[str] = field(default_factory=list)
     summary_evidence_id: Optional[str] = None
     findings: List[ValidationFinding] = field(default_factory=list)
+    visual_qa_receipt: Optional[Dict[str, Any]] = None
 
     def model_dump(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             "generated": self.generated,
             "skipped_reason": self.skipped_reason,
             "contract_evidence_id": self.contract_evidence_id,
@@ -199,6 +202,56 @@ class PublicationFigureSkillResult:
             "summary_evidence_id": self.summary_evidence_id,
             "findings": [f.model_dump(mode="json") for f in self.findings],
         }
+        if self.visual_qa_receipt is not None:
+            payload["visual_qa_receipt"] = dict(self.visual_qa_receipt)
+        return payload
+
+
+def _static_bundle_visual_qa_receipt(
+    figure_id: str,
+    audit_findings: Sequence[ValidationFinding],
+) -> Dict[str, Any]:
+    """Build a 1-attempt figure QA receipt for an already-rendered promoted bundle."""
+
+    from ..gates.visual_qa_classes import (
+        classify_visual_qa_finding,
+        summarize_visual_qa_findings,
+    )
+
+    summary = summarize_visual_qa_findings(audit_findings)
+    layout_codes = [classify_visual_qa_finding(f).code for f in summary.layout_errors]
+    data_codes = [classify_visual_qa_finding(f).code for f in summary.data_errors]
+    redraw_skipped_reason = (
+        "promoted_static_bundle_no_renderer"
+        if summary.outcome == "layout_failed"
+        else ("data_class_failure" if summary.outcome in {"data_failed", "mixed_failed"} else None)
+    )
+    return {
+        "schema_version": "easyicu.figure_visual_qa_receipt/1",
+        "figure_id": str(figure_id),
+        "attempt_count": 1,
+        "redraw_count": 0,
+        "max_redraws": 2,
+        "hint_supported": False,
+        "deterministic": True,
+        "redraw_skipped_reason": redraw_skipped_reason,
+        "final_outcome": summary.outcome,
+        "passed": summary.outcome == "passed",
+        "layout_only_failure": summary.outcome == "layout_failed",
+        "attempts": [
+            {
+                "attempt": 1,
+                "hint": None,
+                "hint_supported": False,
+                "outcome": summary.outcome,
+                "layout_error_codes": layout_codes,
+                "data_error_codes": data_codes,
+                "error_count": len(summary.all_errors),
+                "finding_count": len(audit_findings),
+            }
+        ],
+        "final_findings": [f.model_dump(mode="json") for f in audit_findings],
+    }
 
 
 class PublicationFigureSkill:
@@ -279,6 +332,14 @@ class PublicationFigureSkill:
                     run_dir=run_dir,
                     rendered=family_figure,
                     prompt_pack_version=prompt_pack_version,
+                    rerender_family=lambda hint: render_family_figure(
+                        family,
+                        context=context,
+                        plan=plan,
+                        evidence=source_evidence,
+                        run_dir=run_dir,
+                        layout_hint=hint,
+                    ),
                 )
             except Exception:
                 # A finalisation bug must not crash the figure stage; fall
@@ -351,6 +412,7 @@ class PublicationFigureSkill:
                                     f"rendering: {exc}"
                                 ),
                                 evidence_ids=[robustness_record.evidence_id],
+                                detail={"reason": "skill_robustness_render_failed"},
                             )
                         ],
                     )
@@ -444,6 +506,7 @@ class PublicationFigureSkill:
                     severity="warning",
                     message=f"PublicationFigureSkill skipped rendering: {exc}",
                     evidence_ids=[primary.evidence_id],
+                    detail={"reason": "skill_render_failed"},
                 )
                 skipped = self._write_skip_summary(
                     reason="render_failed",
@@ -496,6 +559,7 @@ class PublicationFigureSkill:
                                 f"rendering: {exc}"
                             ),
                             evidence_ids=[robustness_record.evidence_id],
+                            detail={"reason": "skill_robustness_render_failed"},
                         )
                     ],
                 )
@@ -516,15 +580,17 @@ class PublicationFigureSkill:
         run_dir: Path,
         rendered: RenderedFigure,
         prompt_pack_version: Optional[str],
+        rerender_family: Optional[Any] = None,
     ) -> PublicationFigureSkillResult:
         """Persist a family renderer's figure via the shared save/register path.
 
         Renderers stay free of EvidenceStore mechanics; this method performs
         the source-copy registration, contract build, journal-format export,
-        export/contract audit, and evidence registration in one place — the
-        same registration surface as ``_render_primary_association`` so the
-        readiness gates and manuscript binder see an identical figure record
-        regardless of which family produced it.
+        bounded layout redraw + export/contract audit, and evidence
+        registration in one place — the same registration surface as
+        ``_render_primary_association`` so the readiness gates and manuscript
+        binder see an identical figure record regardless of which family
+        produced it.
         """
 
         import matplotlib.pyplot as plt
@@ -577,15 +643,55 @@ class PublicationFigureSkill:
             source_data=source_copy_names,
             statistics_note=rendered.statistics_note,
         )
-        paths = save_publication_figure(
-            rendered.fig,
-            out_dir / rendered.figure_id,
-            contract=contract,
-            dpi=300,
-        )
-        plt.close(rendered.fig)
+        initial_rendered: Optional[RenderedFigure] = rendered
 
-        audit_findings = list(audit_publication_exports(paths))
+        def _render_family_attempt(*, layout_hint: FigureLayoutHint) -> Dict[str, Path]:
+            nonlocal initial_rendered
+            if initial_rendered is not None:
+                active = initial_rendered
+                initial_rendered = None
+            elif rerender_family is not None:
+                active = rerender_family(layout_hint)
+                if active is None:
+                    raise ValueError("family figure redraw returned None")
+            else:
+                raise ValueError("family figure redraw unavailable")
+            try:
+                return save_publication_figure(
+                    active.fig,
+                    out_dir / rendered.figure_id,
+                    contract=contract,
+                    dpi=300,
+                    layout_hint=layout_hint,
+                )
+            finally:
+                plt.close(active.fig)
+
+        def _audit_family_visual(exported: Dict[str, Path]) -> List[ValidationFinding]:
+            return list(audit_publication_exports(exported))
+
+        if rerender_family is not None:
+            redraw_outcome = run_figure_with_layout_redraw(
+                _render_family_attempt,
+                audit_fn=_audit_family_visual,
+                figure_id=rendered.figure_id,
+            )
+            paths = redraw_outcome.output
+            audit_findings = list(redraw_outcome.findings)
+            visual_qa_receipt = redraw_outcome.receipt
+        else:
+            paths = save_publication_figure(
+                rendered.fig,
+                out_dir / rendered.figure_id,
+                contract=contract,
+                dpi=300,
+            )
+            plt.close(rendered.fig)
+            visual_findings = _audit_family_visual(paths)
+            audit_findings = list(visual_findings)
+            visual_qa_receipt = _static_bundle_visual_qa_receipt(
+                rendered.figure_id, visual_findings
+            )
         audit_findings.extend(
             FigureContractQualityValidator().audit_contract_file(
                 paths["contract"],
@@ -614,6 +720,7 @@ class PublicationFigureSkill:
             "figure_evidence_ids": figure_ids,
             "contract_evidence_id": contract_evidence_id,
             "audit_findings": [f.model_dump(mode="json") for f in audit_findings],
+            "visual_qa_receipt": visual_qa_receipt,
         }
         summary_record = evidence.register_json(
             kind="log",
@@ -633,6 +740,7 @@ class PublicationFigureSkill:
             figure_evidence_ids=figure_ids,
             summary_evidence_id=summary_record.evidence_id,
             findings=audit_findings,
+            visual_qa_receipt=visual_qa_receipt,
         )
 
     def _render_primary_association(
@@ -757,165 +865,11 @@ class PublicationFigureSkill:
                 raise ValueError(f"Missingness panel source failed: {missingness_record.evidence_id}") from exc
 
         n_side_panels = int(not strata_df.empty) + int(not missingness_df.empty)
-        if n_side_panels:
-            fig = plt.figure(figsize=(183 / 25.4, 112 / 25.4), constrained_layout=False)
-            compact_primary = len(plot_df) <= 2 and n_side_panels >= 2
-            if compact_primary:
-                grid = fig.add_gridspec(
-                    2,
-                    2,
-                    width_ratios=[1.16, 1.0],
-                    height_ratios=[0.86, 1.0],
-                    left=0.16,
-                    right=0.98,
-                    top=0.94,
-                    bottom=0.14,
-                    wspace=0.42,
-                    hspace=0.72,
-                )
-                ax = fig.add_subplot(grid[0, 0])
-                side_axes = []
-                if not strata_df.empty:
-                    side_axes.append(("strata", fig.add_subplot(grid[0, 1])))
-                if not missingness_df.empty:
-                    side_axes.append(("missingness", fig.add_subplot(grid[1, :])))
-            else:
-                grid = fig.add_gridspec(
-                    2,
-                    2,
-                    width_ratios=[1.45, 0.92],
-                    height_ratios=[1.0, 0.78],
-                    left=0.08,
-                    right=0.98,
-                    top=0.96,
-                    bottom=0.13,
-                    wspace=0.4,
-                    hspace=0.46,
-                )
-                ax = fig.add_subplot(grid[:, 0])
-                side_axes = []
-                if not strata_df.empty:
-                    side_axes.append(("strata", fig.add_subplot(grid[0, 1])))
-                if not missingness_df.empty:
-                    side_axes.append(("missingness", fig.add_subplot(grid[1, 1])))
-        else:
-            height = max(2.3, 0.42 * len(plot_df) + 1.05)
-            fig, ax = plt.subplots(
-                figsize=(126 / 25.4, height), constrained_layout=False
-            )
-            fig.subplots_adjust(left=0.2, right=0.96, top=0.93, bottom=0.18)
-            side_axes = []
-        y = np.arange(len(plot_df))
-        estimate = plot_df["estimate"].astype(float).to_numpy()
-        lower = plot_df["lower"].astype(float).to_numpy()
-        upper = plot_df["upper"].astype(float).to_numpy()
-        for idx, row in plot_df.iterrows():
-            center = float(row["estimate"])
-            lo = float(row["lower"])
-            hi = float(row["upper"])
-            color = (
-                palette.get("blue", "#0F4D92")
-                if bool(row.get("is_primary"))
-                else palette.get("baseline", "#272727")
-            )
-            draw_interval_rows(
-                ax, [center], [lo], [hi], [idx], palette=palette, color=color,
-                clip_rounding=True,
-            )
-        null_value = axis_meta.get("null_value")
-        if null_value is not None:
-            ax.axvline(
-                float(null_value), color=palette["ink_3"], linestyle=(0, (3, 2)), linewidth=0.6,
-            )
-        y_labels = plot_df["label"].astype(str).tolist()
-        if typed_distribution:
-            # This typed row combines an exposure label with both contrast
-            # levels.  Preserve every word, but wrap the presentation label so
-            # multilingual Planner labels do not consume or leave the canvas.
-            y_labels = [
-                textwrap.fill(
-                    label,
-                    width=32,
-                    break_long_words=False,
-                    break_on_hyphens=False,
-                )
-                for label in y_labels
-            ]
-        ax.set_yticks(y, y_labels)
-        ax.invert_yaxis()
-        ax.set_xlabel(str(axis_meta["xlabel"]))
-        ax.set_ylabel("")
-        use_log_scale = (
-            bool(axis_meta.get("ratio_scale"))
-            and float(lower.min()) > 0
-            and float(upper.max()) / max(float(lower.min()), 1e-9) > 1.8
-        )
-        if use_log_scale:
-            ax.set_xscale("log")
-        anchors = [float(upper.max()), float(estimate.max())]
-        left_anchors = [float(lower.min()), float(estimate.min())]
-        if null_value is not None:
-            anchors.append(float(null_value))
-            left_anchors.append(float(null_value))
-        right_anchor = max(anchors)
-        if use_log_scale:
-            right_pad = right_anchor * 0.6
-            ax.set_xlim(max(float(lower.min()) * 0.8, 1e-3), right_anchor + right_pad)
-        else:
-            left_anchor = min(left_anchors)
-            span = max(right_anchor - left_anchor, 1e-6)
-            right_pad = max(span * 0.38, 0.1)
-            left_pad = max(span * 0.12, 0.05)
-            ax.set_xlim(left_anchor - left_pad, right_anchor + right_pad)
-        text_x = right_anchor + right_pad * 0.12
-        for idx, (center, lo, hi) in enumerate(zip(estimate, lower, upper)):
-            ax.text(
-                text_x,
-                idx,
-                f"{center:.2f} ({lo:.2f}-{hi:.2f})",
-                ha="left",
-                va="center",
-                fontsize=6.5,
-                color=palette.get("baseline", "#272727"),
-            )
-        # Do not add a second, right-aligned interval header to this compact
-        # title band.  The x-axis already names the measure and unit, while the
-        # point labels show estimate (lower-upper) and the FigureContract names
-        # the interval.  Repeating all of that as a second title is redundant
-        # and can overlap the scientific title in a legitimate narrow panel.
         primary_panel_title = (
             f"{estimate_label} risk difference"
             if typed_distribution
             else f"{estimate_label} association"
         )
-        ax.set_title(primary_panel_title, loc="left", pad=4)
-        add_panel_label(ax, "A", x=-0.08)
-        ax.margins(x=0.08)
-        ax.grid(
-            axis="x",
-            color=palette.get("neutral_light", "#D8D8D8"),
-            linewidth=0.55,
-            alpha=0.8,
-            zorder=0,
-        )
-
-        next_panel = ord("B")
-        for kind, side_ax in side_axes:
-            label = chr(next_panel)
-            next_panel += 1
-            if kind == "strata":
-                _draw_strata_panel(
-                    side_ax,
-                    strata_df,
-                    palette=palette,
-                    outcome_label=_display_label(
-                        context.target_outcome or "outcome", plan.display_labels
-                    ),
-                )
-            elif kind == "missingness":
-                _draw_missingness_panel(side_ax, missingness_df, palette=palette)
-            add_panel_label(side_ax, label, x=-0.12, y=1.04)
-
         predictor = source_exposure or _display_label(
             context.primary_exposure or "the declared exposure", plan.display_labels,
         )
@@ -1066,21 +1020,189 @@ class PublicationFigureSkill:
                 )
             ),
         )
-        paths = save_publication_figure(
-            fig,
-            out_dir / "easyicu_publication_figure",
-            contract=contract,
-            dpi=300,
-        )
-        plt.close(fig)
 
-        audit_findings = list(audit_publication_exports(paths))
+        def _render_primary_attempt(*, layout_hint: FigureLayoutHint) -> Dict[str, Path]:
+            active_palette = apply_publication_style(layout_hint=layout_hint)
+            if n_side_panels:
+                fig = plt.figure(
+                    figsize=layout_hint.scaled_figsize(183 / 25.4, 112 / 25.4),
+                    constrained_layout=False,
+                )
+                compact_primary = len(plot_df) <= 2 and n_side_panels >= 2
+                if compact_primary:
+                    grid = fig.add_gridspec(
+                        2,
+                        2,
+                        width_ratios=[1.16, 1.0],
+                        height_ratios=[0.86, 1.0],
+                        left=0.16,
+                        right=0.98,
+                        top=0.94,
+                        bottom=0.14,
+                        wspace=layout_hint.scaled_wspace(0.42),
+                        hspace=layout_hint.scaled_hspace(0.72),
+                    )
+                    ax = fig.add_subplot(grid[0, 0])
+                    side_axes = []
+                    if not strata_df.empty:
+                        side_axes.append(("strata", fig.add_subplot(grid[0, 1])))
+                    if not missingness_df.empty:
+                        side_axes.append(("missingness", fig.add_subplot(grid[1, :])))
+                else:
+                    grid = fig.add_gridspec(
+                        2,
+                        2,
+                        width_ratios=[1.45, 0.92],
+                        height_ratios=[1.0, 0.78],
+                        left=0.08,
+                        right=0.98,
+                        top=0.96,
+                        bottom=0.13,
+                        wspace=layout_hint.scaled_wspace(0.4),
+                        hspace=layout_hint.scaled_hspace(0.46),
+                    )
+                    ax = fig.add_subplot(grid[:, 0])
+                    side_axes = []
+                    if not strata_df.empty:
+                        side_axes.append(("strata", fig.add_subplot(grid[0, 1])))
+                    if not missingness_df.empty:
+                        side_axes.append(("missingness", fig.add_subplot(grid[1, 1])))
+            else:
+                height = max(2.3, 0.42 * len(plot_df) + 1.05)
+                fig, ax = plt.subplots(
+                    figsize=layout_hint.scaled_figsize(126 / 25.4, height),
+                    constrained_layout=False,
+                )
+                fig.subplots_adjust(left=0.2, right=0.96, top=0.93, bottom=0.18)
+                side_axes = []
+            y = np.arange(len(plot_df))
+            estimate = plot_df["estimate"].astype(float).to_numpy()
+            lower = plot_df["lower"].astype(float).to_numpy()
+            upper = plot_df["upper"].astype(float).to_numpy()
+            for idx, row in plot_df.iterrows():
+                center = float(row["estimate"])
+                lo = float(row["lower"])
+                hi = float(row["upper"])
+                color = (
+                    active_palette.get("blue", "#0F4D92")
+                    if bool(row.get("is_primary"))
+                    else active_palette.get("baseline", "#272727")
+                )
+                draw_interval_rows(
+                    ax, [center], [lo], [hi], [idx], palette=active_palette, color=color,
+                    clip_rounding=True,
+                )
+            null_value = axis_meta.get("null_value")
+            if null_value is not None:
+                ax.axvline(
+                    float(null_value), color=active_palette["ink_3"], linestyle=(0, (3, 2)), linewidth=0.6,
+                )
+            y_labels = plot_df["label"].astype(str).tolist()
+            if typed_distribution:
+                y_labels = [
+                    textwrap.fill(
+                        label,
+                        width=32,
+                        break_long_words=False,
+                        break_on_hyphens=False,
+                    )
+                    for label in y_labels
+                ]
+            ax.set_yticks(y, y_labels)
+            ax.invert_yaxis()
+            ax.set_xlabel(str(axis_meta["xlabel"]))
+            ax.set_ylabel("")
+            use_log_scale = (
+                bool(axis_meta.get("ratio_scale"))
+                and float(lower.min()) > 0
+                and float(upper.max()) / max(float(lower.min()), 1e-9) > 1.8
+            )
+            if use_log_scale:
+                ax.set_xscale("log")
+            anchors = [float(upper.max()), float(estimate.max())]
+            left_anchors = [float(lower.min()), float(estimate.min())]
+            if null_value is not None:
+                anchors.append(float(null_value))
+                left_anchors.append(float(null_value))
+            right_anchor = max(anchors)
+            if use_log_scale:
+                right_pad = right_anchor * 0.6
+                ax.set_xlim(max(float(lower.min()) * 0.8, 1e-3), right_anchor + right_pad)
+            else:
+                left_anchor = min(left_anchors)
+                span = max(right_anchor - left_anchor, 1e-6)
+                right_pad = max(span * 0.38, 0.1)
+                left_pad = max(span * 0.12, 0.05)
+                ax.set_xlim(left_anchor - left_pad, right_anchor + right_pad)
+            text_x = right_anchor + right_pad * 0.12
+            ann_fontsize = layout_hint.scaled_font(6.5)
+            for idx, (center, lo, hi) in enumerate(zip(estimate, lower, upper)):
+                ax.text(
+                    text_x,
+                    idx,
+                    f"{center:.2f} ({lo:.2f}-{hi:.2f})",
+                    ha="left",
+                    va="center",
+                    fontsize=ann_fontsize,
+                    color=active_palette.get("baseline", "#272727"),
+                )
+            ax.set_title(primary_panel_title, loc="left", pad=4)
+            add_panel_label(ax, "A", x=-0.08)
+            ax.margins(x=0.08)
+            ax.grid(
+                axis="x",
+                color=active_palette.get("neutral_light", "#D8D8D8"),
+                linewidth=0.55,
+                alpha=0.8,
+                zorder=0,
+            )
+
+            next_panel = ord("B")
+            for kind, side_ax in side_axes:
+                label = chr(next_panel)
+                next_panel += 1
+                if kind == "strata":
+                    _draw_strata_panel(
+                        side_ax,
+                        strata_df,
+                        palette=active_palette,
+                        outcome_label=_display_label(
+                            context.target_outcome or "outcome", plan.display_labels
+                        ),
+                    )
+                elif kind == "missingness":
+                    _draw_missingness_panel(side_ax, missingness_df, palette=active_palette)
+                add_panel_label(side_ax, label, x=-0.12, y=1.04)
+
+            fig._easyicu_layout_hint_applied = layout_hint  # type: ignore[attr-defined]
+            try:
+                return save_publication_figure(
+                    fig,
+                    out_dir / "easyicu_publication_figure",
+                    contract=contract,
+                    dpi=300,
+                    layout_hint=layout_hint,
+                )
+            finally:
+                plt.close(fig)
+
+        def _audit_primary_visual(exported: Dict[str, Path]) -> List[ValidationFinding]:
+            return list(audit_publication_exports(exported))
+
+        redraw_outcome = run_figure_with_layout_redraw(
+            _render_primary_attempt,
+            audit_fn=_audit_primary_visual,
+            figure_id="easyicu_publication_figure",
+        )
+        paths = redraw_outcome.output
+        audit_findings = list(redraw_outcome.findings)
         audit_findings.extend(
             FigureContractQualityValidator().audit_contract_file(
                 paths["contract"],
                 manuscript_facing=True,
             )
         )
+        visual_qa_receipt = redraw_outcome.receipt
         contract_record, figure_records = _register_publication_figure_bundle(
             evidence=evidence,
             paths=paths,
@@ -1109,6 +1231,7 @@ class PublicationFigureSkill:
             "figure_evidence_ids": figure_ids,
             "contract_evidence_id": contract_evidence_id,
             "audit_findings": [f.model_dump(mode="json") for f in audit_findings],
+            "visual_qa_receipt": visual_qa_receipt,
         }
         summary_record = evidence.register_json(
             kind="log",
@@ -1128,6 +1251,7 @@ class PublicationFigureSkill:
             figure_evidence_ids=figure_ids,
             summary_evidence_id=summary_record.evidence_id,
             findings=audit_findings,
+            visual_qa_receipt=visual_qa_receipt,
         )
 
     def _render_robustness_panel(
@@ -1242,184 +1366,7 @@ class PublicationFigureSkill:
             index=False,
         )
 
-        height = max(4.35, 0.38 * len(plot_rows) + 1.85)
-        fig = plt.figure(figsize=(183 / 25.4, height), constrained_layout=False)
-        grid = fig.add_gridspec(
-            2,
-            2,
-            width_ratios=[1.55, 0.95],
-            height_ratios=[1.0, 1.0],
-            left=0.27,
-            right=0.98,
-            top=0.93,
-            bottom=0.14,
-            wspace=0.42,
-            hspace=0.55,
-        )
-        ax = fig.add_subplot(grid[:, 0])
-        ax_counts = fig.add_subplot(grid[0, 1])
-        ax_n = fig.add_subplot(grid[1, 1])
-        y = np.arange(len(source_df))
-        estimate = source_df["point_estimate"].astype(float).to_numpy()
-        lower = source_df["ci_low"].astype(float).to_numpy()
-        upper = source_df["ci_high"].astype(float).to_numpy()
-        labels = [
-            (
-                "Primary"
-                if str(row["spec_id"]) == panel.primary_spec_id
-                else str(row["display_label"])
-            )
-            + ("*" if str(row["ci_source"]) == "reconstructed_wald" else "")
-            for _, row in source_df.iterrows()
-        ]
         has_reconstructed_ci = source_df["ci_source"].eq("reconstructed_wald").any()
-        for idx, row in source_df.iterrows():
-            center = float(row["point_estimate"])
-            lo = float(row["ci_low"])
-            hi = float(row["ci_high"])
-            is_primary = str(row["spec_id"]) == panel.primary_spec_id
-            color = (
-                palette.get("blue", "#0F4D92")
-                if is_primary
-                else palette.get("baseline", "#272727")
-            )
-            draw_interval_rows(
-                ax, [center], [lo], [hi], [idx], palette=palette, color=color,
-                clip_rounding=True,
-            )
-        ax.axvline(1.0, color=palette["ink_3"], linestyle=(0, (3, 2)), linewidth=0.6)
-        ax.set_yticks(y, labels)
-        header_y = -0.75
-        ax.set_ylim(len(source_df) - 0.5, header_y - 0.15)
-        ax.set_xlabel(
-            "Primary effect estimate (95% CI"
-            + ("; * reconstructed from SE" if has_reconstructed_ci else "")
-            + ")"
-        )
-        ax.set_title("Pre-specified robustness panel", loc="left", pad=8)
-        ax.grid(
-            axis="x",
-            color=palette.get("neutral_light", "#D8D8D8"),
-            linewidth=0.55,
-            alpha=0.8,
-        )
-        right_anchor = float(max(upper.max(), estimate.max(), 1.0))
-        right_pad = right_anchor * 0.46
-        ax.set_xlim(
-            max(0.0, min(float(lower.min()), 1.0) - 0.08 * right_anchor),
-            right_anchor + right_pad,
-        )
-        text_x = right_anchor + right_pad * 0.08
-        ax.text(
-            text_x,
-            header_y,
-            "Estimate (95% CI)",
-            ha="left",
-            va="center",
-            fontsize=6.8,
-        )
-        for idx, (center, lo, hi) in enumerate(zip(estimate, lower, upper)):
-            ax.text(
-                text_x,
-                idx,
-                f"{center:.2f} ({lo:.2f}-{hi:.2f})",
-                ha="left",
-                va="center",
-                fontsize=6.5,
-            )
-        add_panel_label(ax, "A", x=-0.36)
-
-        axis_y = np.arange(len(axis_summary))
-        axis_labels = axis_summary["axis_label"].astype(str).tolist()
-        converged = axis_summary["converged_specs"].astype(float).to_numpy()
-        not_converged = axis_summary["not_converged_specs"].astype(float).to_numpy()
-        ax_counts.barh(
-            axis_y,
-            converged,
-            color=palette.get("green", "#008B5E"),
-            height=0.58,
-            label="Converged",
-        )
-        if float(not_converged.max()) > 0:
-            ax_counts.barh(
-                axis_y,
-                not_converged,
-                left=converged,
-                color=palette.get("neutral_light", "#D8D8D8"),
-                height=0.58,
-                label="Not converged",
-            )
-        for idx, row in axis_summary.iterrows():
-            total = int(row["total_specs"])
-            conv = int(row["converged_specs"])
-            ax_counts.text(
-                float(total) + 0.08,
-                idx,
-                f"{conv}/{total}",
-                va="center",
-                ha="left",
-                fontsize=6.5,
-                color=palette.get("baseline", "#272727"),
-            )
-        ax_counts.set_yticks(axis_y, axis_labels)
-        ax_counts.invert_yaxis()
-        ax_counts.set_xlabel("Specifications, n")
-        ax_counts.set_title("Convergence", loc="left", pad=7)
-        ax_counts.set_xlim(0, max(1.0, float(axis_summary["total_specs"].max()) + 1.0))
-        ax_counts.grid(
-            axis="x",
-            color=palette.get("neutral_light", "#D8D8D8"),
-            linewidth=0.5,
-            alpha=0.75,
-        )
-        if float(not_converged.max()) > 0:
-            ax_counts.legend(
-                frameon=False,
-                fontsize=5.6,
-                loc="upper right",
-                bbox_to_anchor=(1.0, 1.02),
-                ncol=1,
-                handlelength=1.2,
-                borderaxespad=0.0,
-            )
-        add_panel_label(ax_counts, "B", x=-0.18, y=1.06)
-
-        n_summary = axis_summary.dropna(subset=["median_n", "min_n", "max_n"]).copy()
-        if n_summary.empty:
-            ax_n.text(
-                0.5,
-                0.5,
-                "Analytic n not reported",
-                ha="center",
-                va="center",
-                fontsize=7.0,
-                transform=ax_n.transAxes,
-            )
-            ax_n.set_axis_off()
-        else:
-            n_y = np.arange(len(n_summary))
-            median_n = n_summary["median_n"].astype(float).to_numpy()
-            min_n = n_summary["min_n"].astype(float).to_numpy()
-            max_n = n_summary["max_n"].astype(float).to_numpy()
-            draw_interval_rows(
-                ax_n, median_n, min_n, max_n, n_y, palette=palette, color="blue",
-                clip_rounding=True,
-            )
-            style_count_axis(ax_n)
-            ax_n.set_yticks(n_y, n_summary["axis_label"].astype(str).tolist())
-            ax_n.invert_yaxis()
-            ax_n.set_xlabel("Analytic sample size (n)")
-            ax_n.set_title("Sample-size range", loc="left", pad=4)
-            ax_n.grid(
-                axis="x",
-                color=palette.get("neutral_light", "#D8D8D8"),
-                linewidth=0.5,
-                alpha=0.75,
-            )
-            if float(max_n.max()) > 0:
-                ax_n.set_xlim(0, float(max_n.max()) * 1.12)
-        add_panel_label(ax_n, "C", x=-0.18, y=1.06)
-
         contract = make_figure_contract(
             figure_id="easyicu_publication_figure",
             core_claim=(
@@ -1482,21 +1429,218 @@ class PublicationFigureSkill:
                 )
             ),
         )
-        paths = save_publication_figure(
-            fig,
-            out_dir / "easyicu_publication_figure",
-            contract=contract,
-            dpi=300,
-        )
-        plt.close(fig)
 
-        audit_findings = list(audit_publication_exports(paths))
+        def _render_robustness_attempt(*, layout_hint: FigureLayoutHint) -> Dict[str, Path]:
+            active_palette = apply_publication_style(layout_hint=layout_hint)
+            height = max(4.35, 0.38 * len(plot_rows) + 1.85)
+            fig = plt.figure(
+                figsize=layout_hint.scaled_figsize(183 / 25.4, height),
+                constrained_layout=False,
+            )
+            grid = fig.add_gridspec(
+                2,
+                2,
+                width_ratios=[1.55, 0.95],
+                height_ratios=[1.0, 1.0],
+                left=0.27,
+                right=0.98,
+                top=0.93,
+                bottom=0.14,
+                wspace=layout_hint.scaled_wspace(0.42),
+                hspace=layout_hint.scaled_hspace(0.55),
+            )
+            ax = fig.add_subplot(grid[:, 0])
+            ax_counts = fig.add_subplot(grid[0, 1])
+            ax_n = fig.add_subplot(grid[1, 1])
+            y = np.arange(len(source_df))
+            estimate = source_df["point_estimate"].astype(float).to_numpy()
+            lower = source_df["ci_low"].astype(float).to_numpy()
+            upper = source_df["ci_high"].astype(float).to_numpy()
+            labels = [
+                (
+                    "Primary"
+                    if str(row["spec_id"]) == panel.primary_spec_id
+                    else str(row["display_label"])
+                )
+                + ("*" if str(row["ci_source"]) == "reconstructed_wald" else "")
+                for _, row in source_df.iterrows()
+            ]
+            for idx, row in source_df.iterrows():
+                center = float(row["point_estimate"])
+                lo = float(row["ci_low"])
+                hi = float(row["ci_high"])
+                is_primary = str(row["spec_id"]) == panel.primary_spec_id
+                color = (
+                    active_palette.get("blue", "#0F4D92")
+                    if is_primary
+                    else active_palette.get("baseline", "#272727")
+                )
+                draw_interval_rows(
+                    ax, [center], [lo], [hi], [idx], palette=active_palette, color=color,
+                    clip_rounding=True,
+                )
+            ax.axvline(1.0, color=active_palette["ink_3"], linestyle=(0, (3, 2)), linewidth=0.6)
+            ax.set_yticks(y, labels)
+            header_y = -0.75
+            ax.set_ylim(len(source_df) - 0.5, header_y - 0.15)
+            ax.set_xlabel(
+                "Primary effect estimate (95% CI"
+                + ("; * reconstructed from SE" if has_reconstructed_ci else "")
+                + ")"
+            )
+            ax.set_title("Pre-specified robustness panel", loc="left", pad=8)
+            ax.grid(
+                axis="x",
+                color=active_palette.get("neutral_light", "#D8D8D8"),
+                linewidth=0.55,
+                alpha=0.8,
+            )
+            right_anchor = float(max(upper.max(), estimate.max(), 1.0))
+            right_pad = right_anchor * 0.46
+            ax.set_xlim(
+                max(0.0, min(float(lower.min()), 1.0) - 0.08 * right_anchor),
+                right_anchor + right_pad,
+            )
+            text_x = right_anchor + right_pad * 0.08
+            ax.text(
+                text_x,
+                header_y,
+                "Estimate (95% CI)",
+                ha="left",
+                va="center",
+                fontsize=layout_hint.scaled_font(6.8),
+            )
+            ann_fontsize = layout_hint.scaled_font(6.5)
+            for idx, (center, lo, hi) in enumerate(zip(estimate, lower, upper)):
+                ax.text(
+                    text_x,
+                    idx,
+                    f"{center:.2f} ({lo:.2f}-{hi:.2f})",
+                    ha="left",
+                    va="center",
+                    fontsize=ann_fontsize,
+                )
+            add_panel_label(ax, "A", x=-0.36)
+
+            axis_y = np.arange(len(axis_summary))
+            axis_labels = axis_summary["axis_label"].astype(str).tolist()
+            converged = axis_summary["converged_specs"].astype(float).to_numpy()
+            not_converged = axis_summary["not_converged_specs"].astype(float).to_numpy()
+            ax_counts.barh(
+                axis_y,
+                converged,
+                color=active_palette.get("green", "#008B5E"),
+                height=0.58,
+                label="Converged",
+            )
+            if float(not_converged.max()) > 0:
+                ax_counts.barh(
+                    axis_y,
+                    not_converged,
+                    left=converged,
+                    color=active_palette.get("neutral_light", "#D8D8D8"),
+                    height=0.58,
+                    label="Not converged",
+                )
+            for idx, row in axis_summary.iterrows():
+                total = int(row["total_specs"])
+                conv = int(row["converged_specs"])
+                ax_counts.text(
+                    float(total) + 0.08,
+                    idx,
+                    f"{conv}/{total}",
+                    va="center",
+                    ha="left",
+                    fontsize=ann_fontsize,
+                    color=active_palette.get("baseline", "#272727"),
+                )
+            ax_counts.set_yticks(axis_y, axis_labels)
+            ax_counts.invert_yaxis()
+            ax_counts.set_xlabel("Specifications, n")
+            ax_counts.set_title("Convergence", loc="left", pad=7)
+            ax_counts.set_xlim(0, max(1.0, float(axis_summary["total_specs"].max()) + 1.0))
+            ax_counts.grid(
+                axis="x",
+                color=active_palette.get("neutral_light", "#D8D8D8"),
+                linewidth=0.5,
+                alpha=0.75,
+            )
+            if float(not_converged.max()) > 0:
+                ax_counts.legend(
+                    frameon=False,
+                    fontsize=layout_hint.scaled_font(5.6),
+                    loc="upper right",
+                    bbox_to_anchor=(1.0, 1.02),
+                    ncol=1,
+                    handlelength=1.2,
+                    borderaxespad=0.0,
+                )
+            add_panel_label(ax_counts, "B", x=-0.18, y=1.06)
+
+            n_summary = axis_summary.dropna(subset=["median_n", "min_n", "max_n"]).copy()
+            if n_summary.empty:
+                ax_n.text(
+                    0.5,
+                    0.5,
+                    "Analytic n not reported",
+                    ha="center",
+                    va="center",
+                    fontsize=layout_hint.scaled_font(7.0),
+                    transform=ax_n.transAxes,
+                )
+                ax_n.set_axis_off()
+            else:
+                n_y = np.arange(len(n_summary))
+                median_n = n_summary["median_n"].astype(float).to_numpy()
+                min_n = n_summary["min_n"].astype(float).to_numpy()
+                max_n = n_summary["max_n"].astype(float).to_numpy()
+                draw_interval_rows(
+                    ax_n, median_n, min_n, max_n, n_y, palette=active_palette, color="blue",
+                    clip_rounding=True,
+                )
+                style_count_axis(ax_n)
+                ax_n.set_yticks(n_y, n_summary["axis_label"].astype(str).tolist())
+                ax_n.invert_yaxis()
+                ax_n.set_xlabel("Analytic sample size (n)")
+                ax_n.set_title("Sample-size range", loc="left", pad=4)
+                ax_n.grid(
+                    axis="x",
+                    color=active_palette.get("neutral_light", "#D8D8D8"),
+                    linewidth=0.5,
+                    alpha=0.75,
+                )
+                if float(max_n.max()) > 0:
+                    ax_n.set_xlim(0, float(max_n.max()) * 1.12)
+            add_panel_label(ax_n, "C", x=-0.18, y=1.06)
+            fig._easyicu_layout_hint_applied = layout_hint  # type: ignore[attr-defined]
+            try:
+                return save_publication_figure(
+                    fig,
+                    out_dir / "easyicu_publication_figure",
+                    contract=contract,
+                    dpi=300,
+                    layout_hint=layout_hint,
+                )
+            finally:
+                plt.close(fig)
+
+        def _audit_robustness_visual(exported: Dict[str, Path]) -> List[ValidationFinding]:
+            return list(audit_publication_exports(exported))
+
+        redraw_outcome = run_figure_with_layout_redraw(
+            _render_robustness_attempt,
+            audit_fn=_audit_robustness_visual,
+            figure_id="easyicu_publication_figure",
+        )
+        paths = redraw_outcome.output
+        audit_findings = list(redraw_outcome.findings)
         audit_findings.extend(
             FigureContractQualityValidator().audit_contract_file(
                 paths["contract"],
                 manuscript_facing=True,
             )
         )
+        visual_qa_receipt = redraw_outcome.receipt
         contract_record, figure_records = _register_publication_figure_bundle(
             evidence=evidence,
             paths=paths,
@@ -1556,6 +1700,7 @@ class PublicationFigureSkill:
             "figure_evidence_ids": figure_ids,
             "contract_evidence_id": contract_evidence_id,
             "audit_findings": [f.model_dump(mode="json") for f in audit_findings],
+            "visual_qa_receipt": visual_qa_receipt,
         }
         summary_record = evidence.register_json(
             kind="log",
@@ -1575,6 +1720,7 @@ class PublicationFigureSkill:
             figure_evidence_ids=figure_ids,
             summary_evidence_id=summary_record.evidence_id,
             findings=audit_findings,
+            visual_qa_receipt=visual_qa_receipt,
         )
 
     def _promote_registered_publication_figure(
@@ -1691,6 +1837,9 @@ class PublicationFigureSkill:
                 manuscript_facing=True,
             )
         )
+        visual_qa_receipt = _static_bundle_visual_qa_receipt(
+            contract.figure_id, audit_findings
+        )
 
         provenance_metadata = {
             "promoted_from_step_id": bundle.get("step_id"),
@@ -1720,6 +1869,7 @@ class PublicationFigureSkill:
             "promoted_from_step_id": bundle.get("step_id"),
             "promoted_from_stem": bundle.get("stem"),
             "audit_findings": [f.model_dump(mode="json") for f in audit_findings],
+            "visual_qa_receipt": visual_qa_receipt,
         }
         summary_record = evidence.register_json(
             kind="log",
@@ -1739,6 +1889,7 @@ class PublicationFigureSkill:
             figure_evidence_ids=figure_ids,
             summary_evidence_id=summary_record.evidence_id,
             findings=audit_findings,
+            visual_qa_receipt=visual_qa_receipt,
         )
 
     def _promote_prediction_validation_figure(
@@ -1830,6 +1981,9 @@ class PublicationFigureSkill:
                 manuscript_facing=True,
             )
         )
+        visual_qa_receipt = _static_bundle_visual_qa_receipt(
+            contract.figure_id, audit_findings
+        )
 
         contract_record, registered_figures = _register_publication_figure_bundle(
             evidence=evidence,
@@ -1849,6 +2003,7 @@ class PublicationFigureSkill:
             "figure_evidence_ids": figure_ids,
             "contract_evidence_id": contract_record.evidence_id,
             "audit_findings": [f.model_dump(mode="json") for f in audit_findings],
+            "visual_qa_receipt": visual_qa_receipt,
         }
         summary_record = evidence.register_json(
             kind="log",
@@ -1868,6 +2023,7 @@ class PublicationFigureSkill:
             figure_evidence_ids=figure_ids,
             summary_evidence_id=summary_record.evidence_id,
             findings=audit_findings,
+            visual_qa_receipt=visual_qa_receipt,
         )
 
     def _write_skip_summary(
