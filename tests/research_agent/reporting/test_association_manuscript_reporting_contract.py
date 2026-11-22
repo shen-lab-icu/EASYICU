@@ -122,9 +122,10 @@ def test_model_flow_labels_only_stages_carried_by_the_ledger(tmp_path):
     flow = _verified_flow(path, {"product_contract": {"columns": list(source.columns), "row_count": len(source)}})
     assert _landmark_flow_scope(flow) == "analysis_selection"
     assert _display_labels(flow, complete=True) == [
-        "Source cohort", "Alive and under observation at the landmark", "Valid exposure", "Analyzed (complete cases)",
+        "Source cohort", "Alive and under observation at landmark (time not recorded)", "Valid exposure",
+        "Analyzed (complete cases)",
     ]
-    assert _display_labels(flow.iloc[:2], complete=True) == ["Source cohort", "Eligible at the landmark"]
+    assert _display_labels(flow.iloc[:2], complete=True) == ["Source cohort", "Eligible at landmark (time not recorded)"]
 
 
 def test_reader_rewrites_and_flags_engineering_terms():
