@@ -106,9 +106,9 @@ def test_a_grouped_exposures_columns_go_by_its_level_names_whatever_type_its_cod
     table = build_manuscript_tables(plan=plan, evidence_records=[record], run_dir=tmp_path)[0]
 
     assert table.columns == ("Characteristic", "Overall", *names, "SMD")
-    assert [note for note in table.notes if note.startswith("Group ")] == [
-        f"Group {code}: {name}." for code, name in zip((1, 2, 3), names)
-    ]
+    # The columns carry the level names; raw integer group codes are not
+    # printed in reader notes (C11b).
+    assert [note for note in table.notes if note.startswith("Group ")] == []
 
 
 @pytest.mark.parametrize("mutation", ["wrong_owner", "drift", "missing", "schema", "contract"])
