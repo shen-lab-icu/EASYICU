@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from easyicu.synthetic_source_provenance import active_provenance
 
 from ..contracts.executor_stop import executor_stop_codes
@@ -17,6 +17,12 @@ from ..contracts.execution_result import runtime_failure_codes, standard_executo
 from ..planning.figure_step_contract import _output_declares_figure
 from ..schema import AnalysisPlan
 from .writer_stop import writer_stop
+
+
+MANUSCRIPT_TABLE_PROJECTION_BLOCKED = "manuscript_table_projection_blocked"
+TABLE_PROJECTION_FORWARD_ACTION = (
+    "Recompile and approve the plan with the registered event labels, then rerun the analysis and regenerate the manuscript."
+)
 
 
 class AnalysisOutcome(BaseModel):
@@ -40,10 +46,13 @@ class ManuscriptOutcome(BaseModel):
         "numeric_verified_not_satisfied", "writer_provider_transport_unavailable",
         "execution_complete_not_satisfied", "analysis_validated_not_satisfied",
         "planned_products_missing",
+        "manuscript_table_projection_blocked",
         "research_pipeline_article_preview_delivery_unverified",
         "research_pipeline_manuscript_pdf_delivery_unverified",
         "research_pipeline_references_delivery_unverified",
     ] | None = None
+    concern: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    forward_action: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def invalid_plan_execution_status(plan: AnalysisPlan | None) -> dict[str, Any] | None:
@@ -72,12 +81,13 @@ def invalid_plan_execution_status(plan: AnalysisPlan | None) -> dict[str, Any] |
 
 
 def host_delivery_checks_apply(axes: Mapping[str, Any]) -> bool:
-    """Reach delivery only after validated analysis, including on legacy gates."""
+    """Reach delivery after validated analysis and an unblocked table projection."""
     return (
         axes.get("execution_complete") is True
         and axes.get("analysis_validated") is True
         and axes.get("plan_truncated") is not True
         and axes.get("manuscript_requested") is not False
+        and not axes.get("manuscript_table_projection_concern")
     )
 
 
@@ -103,10 +113,16 @@ def completion_outcomes(
         status="pending" if pending else "blocked" if analysis_reason else "completed",
         reason_code="human_plan_review_required" if pending else analysis_reason,
     )
+    concern = axes.get("manuscript_table_projection_concern")
     if pending:
         manuscript = ManuscriptOutcome(status="pending")
     elif axes.get("manuscript_requested") is False:
         manuscript = ManuscriptOutcome(status="not_requested")
+    elif analysis.status == "completed" and isinstance(concern, str) and concern:
+        manuscript = ManuscriptOutcome(
+            status="not_passed", reason_code=MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
+            concern=concern, forward_action=TABLE_PROJECTION_FORWARD_ACTION,
+        )
     elif host_delivery_checks_apply(axes) and (reason := axes.get("host_delivery_failure")):
         manuscript = ManuscriptOutcome(status="not_passed", reason_code=reason)
     elif (

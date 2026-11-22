@@ -82,6 +82,7 @@ from .display_suite import (
     summarize_display_suite_status,
 )
 from .completion import (
+    MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
     apply_host_delivery_completion,
     count_missing_evidence_markers as _count_missing_evidence_markers,
     count_writer_attempts,
@@ -1126,6 +1127,11 @@ def _is_gate_state_superseded(
     validator = finding.validator or ""
     message = (finding.message or "").lower()
     if (
+        validator == "manuscript_gate"
+        and (finding.detail or {}).get("reason_code") == MANUSCRIPT_TABLE_PROJECTION_BLOCKED
+    ):
+        return gate_state.get("manuscript_table_projection_block_superseded", False)
+    if (
         validator == "manuscript_numeric_auditor"
         and gate_state.get("manuscript_numeric_audit_clean")
     ):
@@ -1843,8 +1849,13 @@ def current_validation_findings(
     # Compute current gate state once so the gate-state supersession
     # rule sees the final values, not the transient mid-run snapshot
     # the finding was emitted under.
+    manuscript_state = read_manuscript_state(manuscript_text)
     current_gate_state: Dict[str, bool] = {
         "execution_complete": bool(execution.get("execution_complete")),
+        "manuscript_table_projection_block_superseded": bool(
+            manuscript_text.strip()
+            and (manuscript_state is None or manuscript_state.reason_code != MANUSCRIPT_TABLE_PROJECTION_BLOCKED)
+        ),
         "manuscript_bound_clean": bool(
             manuscript_text
             and not is_not_generated(manuscript_text)
@@ -2044,6 +2055,11 @@ def _compute_readiness_gates(
         stop_after_analysis=stop_after_analysis, writer_probe_mode=writer_probe_mode,
         execution=execution,
     )
+    table_projection_concern = next((
+        finding.message for finding in reversed(active_findings)
+        if finding.validator == "manuscript_gate" and finding.severity == "error"
+        and (finding.detail or {}).get("reason_code") == MANUSCRIPT_TABLE_PROJECTION_BLOCKED
+    ), None)
     numeric_errors = [
         f.message
         for f in active_findings
@@ -2392,6 +2408,7 @@ def _compute_readiness_gates(
             if f.severity == "error"
         ],
         "writer_stop": current_writer_stop(active_findings),
+        **({"manuscript_table_projection_concern": table_projection_concern} if table_projection_concern else {}),
         "manuscript_result_fact_carriage": manuscript_result_fact_trace(
             run_dir=run_dir,
             manuscript_text=manuscript_text,

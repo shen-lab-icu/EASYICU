@@ -28,6 +28,12 @@ from ..contracts.manuscript_tables import (
     StageFlowLayout,
     validate_manuscript_table_declarations,
 )
+from ..contracts.registered_event_labels import (
+    RegisteredEventGroupLabels,
+    display_level_code as _level_code,
+    event_grouping_columns,
+    is_positive_only_event_representative,
+)
 from ..methods.table_one import table_one_spec_sha256
 from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext
@@ -571,14 +577,7 @@ def _table_one_tables(
 def validate_manuscript_exposure_labels(plan: AnalysisPlan, context: ResearchContext | None) -> None:
     """Check signed source definitions before publication of planned displays."""
 
-    names = set()
-    for step in plan.steps:
-        if step.table_one_spec is not None:
-            names.add(step.table_one_spec.group_by)
-        distribution = getattr(step, "exposure_outcome_distribution_spec", None)
-        if distribution is not None:
-            names.add(distribution.exposure)
-    for name in sorted(names):
+    for name in sorted(event_grouping_columns(plan.steps)):
         _registered_event_group_labels(context, plan.display_labels, name)
 
 
@@ -600,11 +599,7 @@ def _registered_event_group_labels(
     """Check clinical level labels against the source-bound event definition."""
 
     variable = next((v for v in getattr(context, "variables", ()) if v.name == group_by), None)
-    semantics = getattr(variable, "observation_semantics", None)
-    if (
-        semantics is None or semantics.kind != "positive_only_event"
-        or semantics.representative_column != group_by
-    ):
+    if variable is None or not is_positive_only_event_representative(variable):
         if variable is not None and DEATH_STATUS in {variable.name, variable.source_concept}:
             names = ("无死亡记录", "有死亡记录") if language == "zh" else ("No recorded death", "Recorded death")
             result = dict(labels)
@@ -615,16 +610,11 @@ def _registered_event_group_labels(
             result.update({f"{group_by}={code}": label for code, label in enumerate(names)})
             return result
         return labels
-    clinical = variable.clinical_definition
-    definition = (variable.description or "").strip()
-    term = (clinical.definition if clinical else "").strip()
-    if not definition or not term:
+    source = RegisteredEventGroupLabels.from_variable(variable)
+    if source is None:
         raise ManuscriptTableProjectionError("Grouping has no registered exposure definition")
 
-    registered = {
-        "0": f"No recorded {term} event",
-        "1": f"Recorded {term} event",
-    }
+    registered = source.levels
     # Names already used by an executed caption must agree with the exact
     # source. Keep opaque level codes legal and render them with the source term.
     def normalized(text: str) -> str:
@@ -638,12 +628,12 @@ def _registered_event_group_labels(
             code = _level_code(level)
             allowed = (code, registered.get(code, ""), f"Group {code}")
         else:
-            allowed = (definition, term, f"Recorded {term} status")
+            allowed = (source.description, source.term, f"Recorded {source.term} status")
         if not label or normalized(label) not in {normalized(value) for value in allowed if value}:
             raise ManuscriptTableProjectionError(
                 "Grouping label does not match the registered exposure definition"
             )
-    result = {**labels, group_by: definition}
+    result = {**labels, group_by: source.description}
     for code, label in registered.items():
         result[f"{group_by}={code}"] = label
     return result
@@ -776,21 +766,6 @@ def _group_variable_label(labels: Mapping[str, str], name: str) -> str:
     if raw:
         return raw
     return str(name or "").replace("_", " ").strip() or "group"
-
-
-def _level_code(level: str) -> str:
-    """A recorded level as its code: an integral number (``2.0``) reads as ``2``."""
-
-    bool_idx = _boolean_binary_index(level)
-    if bool_idx is not None:
-        return bool_idx
-    try:
-        number = Decimal(level)
-        if number.is_finite() and number == number.to_integral_value():
-            return str(int(number))
-    except InvalidOperation:
-        pass
-    return level
 
 
 def _level_label(
