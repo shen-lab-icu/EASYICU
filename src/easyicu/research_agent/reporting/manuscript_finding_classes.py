@@ -304,6 +304,11 @@ _CANONICAL_SECTIONS: Mapping[str, str] = MappingProxyType(
         "conclusion": "Conclusion",
         "conclusions": "Conclusion",
         "结论": "Conclusion",
+        "data and code availability": "Data and code availability",
+        "funding": "Funding",
+        "ethics approval": "Ethics approval",
+        "conflicts of interest": "Conflicts of interest",
+        "supplementary artifact release": "Supplementary artifact release",
         "methods/results": "Methods/Results",
         "manuscript": "Manuscript",
     }
@@ -327,6 +332,15 @@ def classify_finding_code(code: str) -> FindingClass:
     """Return ``editorial`` only for explicitly listed editorial codes."""
 
     return FINDING_CLASS_BY_CODE.get(str(code or "").strip(), "integrity")
+
+
+def is_writer_fallback_literature_pending(detail: Any) -> bool:
+    """Recognize the host fallback's missing citation coverage with verified keys."""
+    return (
+        isinstance(detail, Mapping)
+        and detail.get("reason_code") == WRITER_FALLBACK_LITERATURE_PENDING
+        and detail.get("unknown_keys") == []
+    )
 
 
 @dataclass(frozen=True)

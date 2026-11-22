@@ -125,7 +125,7 @@ from .manuscript_finding_classes import (
     CRITIQUE_UNCLASSIFIED, FINDING_INTEGRITY_BREACH, NUMERIC_PROVENANCE_FAILED, REGISTERED_LABEL_REPLACED,
     UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE, apply_binding_findings_to_critique,
     classify_finding, classify_finding_code,
-    extract_bound_numeric_literals,
+    extract_bound_numeric_literals, is_writer_fallback_literature_pending,
 )
 from .manuscript_source_name import (
     ensure_registered_source_database_facts,
@@ -2861,7 +2861,7 @@ def _binding_integrity_codes(quality_errors, findings, *, bound, numeric_binding
             codes.add(NUMERIC_PROVENANCE_FAILED)
         if finding.validator in {"manuscript_provenance", "evidence_bound_writer"}:
             codes.add(UNVERIFIED_EVIDENCE)
-        if finding.validator == "manuscript_literature":
+        if finding.validator == "manuscript_literature" and not is_writer_fallback_literature_pending(finding.detail):
             codes.add("MANUSCRIPT_EXACT_LITERATURE_BINDING_INCOMPLETE")
         if finding.validator == "manuscript_reader_labels":
             codes.add(finding.detail["reason_code"])
