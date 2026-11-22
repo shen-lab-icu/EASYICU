@@ -507,7 +507,34 @@ def _write_cohort(df, tmp_path):
     return path
 
 
-def test_pipeline_writes_reviewer_report_by_default(ra, synthetic_cohort, tmp_path):
+def test_pipeline_writes_reviewer_report_by_default(
+    ra, synthetic_cohort, tmp_path, monkeypatch,
+):
+    from easyicu.research_agent.reporting import write_phase
+    from easyicu.research_agent.schema import CritiqueReport
+
+    # Exercise delivery and finalisation from an already-bound, claim-free
+    # manuscript. The generic mock Writer no longer meets the draft contract.
+    def bound_manuscript(_pipeline, *, run_dir, evidence, per_step_records, **_kwargs):
+        bound = "# Synthetic observations\n\nThis fixture makes no scientific claims.\n"
+        path = run_dir / "manuscript_scaffold_bound.md"
+        path.write_text(bound, encoding="utf-8")
+        evidence.register_file(
+            kind="log", description="Bound synthetic manuscript", source_path=path,
+            evidence_id="manuscript_scaffold_bound", producer="pipeline", generation_mode="system",
+        )
+        return (
+            write_phase._DraftStageResult(
+                current_verified_evidence_records=evidence.current_verified_records(per_step_records),
+                current_evidence_names=("manuscript_scaffold_bound",),
+                manuscript_packet=None, writer_error_message=None, scaffold=bound,
+            ),
+            write_phase._BindingStageResult(
+                bound=bound, bound_path=path, manuscript_critique=CritiqueReport(reviewer="fixture"),
+            ),
+        )
+
+    monkeypatch.setattr(write_phase, "_draft_bind_and_repair_manuscript", bound_manuscript)
     cohort_path = _write_cohort(synthetic_cohort, tmp_path)
     pipeline = ra.ResearchAgentPipeline(
         workdir=tmp_path / "out",
@@ -531,6 +558,9 @@ def test_pipeline_writes_reviewer_report_by_default(ra, synthetic_cohort, tmp_pa
     assert len(findings) == 1
     # Read the structured report and make sure three reviewers appear.
     payload = json.loads((run_dir / "reviewer_report.json").read_text())
+    assert payload["source_manuscript_sha256"] == hashlib.sha256(
+        (run_dir / "manuscript_scaffold_bound.md").read_bytes()
+    ).hexdigest()
     assert len(payload["critiques"]) == 3
     assert {c["reviewer"] for c in payload["critiques"]} == {
         "statistician",

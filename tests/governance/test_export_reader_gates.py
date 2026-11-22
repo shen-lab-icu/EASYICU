@@ -38,6 +38,8 @@ READER_CONTRACTS: dict[str, tuple[str, str]] = {
         "raw-source", "source item dictionaries under --db-root"),
     "tools/build_demo_walkthrough_trace.py": (
         "not-export", "research run directory JSON receipts"),
+    "tools/build_replay_cohort_proofs.py": (
+        "not-export", "archived run cohort fingerprints and Parquet footer metadata"),
     "tools/build_source_item_catalog.py": (
         "raw-source", "d_labitems / d_items source catalogs under --db"),
     "tools/duckdb_raw_parity_census.py": (

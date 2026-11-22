@@ -297,13 +297,13 @@ def test_structured_retry_handles_value_error_from_parser():
 
 
 def test_structured_retry_feedback_includes_validation_error_detail():
-    """Schema errors fed to retry should include field and bad value details."""
+    """Retry feedback names the field and constraint without echoing the input."""
 
     class Payload(BaseModel):
-        concept_id: Literal["sofa"]
+        category: Literal["accepted_category"]
 
     client = ScriptedMockLLMClient(
-        ['{"concept_id": "sofa2_admission"}', '{"concept_id": "sofa"}']
+        ['{"category": "rejected_category"}', '{"category": "accepted_category"}']
     )
     out = call_llm_with_structured_retry(
         client,
@@ -312,12 +312,12 @@ def test_structured_retry_feedback_includes_validation_error_detail():
         role="planner",
         max_retries=1,
     )
-    assert out.concept_id == "sofa"
+    assert out.category == "accepted_category"
     assert len(client.calls) == 2
     feedback = client.calls[1][0][-1].content
     assert "ValidationError" in feedback
-    assert "concept_id" in feedback
-    assert "sofa2_admission" in feedback
+    assert "category: Input should be 'accepted_category'" in feedback
+    assert "rejected_category" not in feedback
 
 
 def test_structured_retry_does_not_mutate_original_messages():

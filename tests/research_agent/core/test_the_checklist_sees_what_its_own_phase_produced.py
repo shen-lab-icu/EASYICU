@@ -41,14 +41,17 @@ import ast
 import inspect
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.reporting import write_phase
 from easyicu.research_agent.reporting.reporting_checklist import (
     _alias_satisfied,
     _available_aliases,
     build_strobe_checklist,
+    persist_reporting_checklists,
 )
 
 
@@ -122,92 +125,58 @@ def _phase_function_tree(name: str) -> ast.FunctionDef:
     raise AssertionError(f"{name} is gone")
 
 
-def _publication_stage_tree() -> ast.FunctionDef:
-    return _phase_function_tree("_publish_and_audit_manuscript")
+def _call_line(owner: ast.FunctionDef, name: str) -> int:
+    calls = [
+        node for node in ast.walk(owner)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == name
+    ]
+    assert len(calls) == 1, (owner.name, name)
+    return calls[0].lineno
 
 
-def _checklist_evidence_argument() -> str:
-    fn = _publication_stage_tree()
-    for node in ast.walk(fn):
-        if not isinstance(node, ast.Call):
-            continue
-        name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-        if name != "build_strobe_checklist":
-            continue
-        for kw in node.keywords:
-            if kw.arg == "evidence_records":
-                return ast.unparse(kw.value)
-    raise AssertionError("the STROBE checklist no longer takes evidence records")
-
-
-def _assignment_line(target_name: str) -> int:
-    fn = _publication_stage_tree()
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == target_name for t in node.targets
-        ):
-            return node.lineno
-    raise AssertionError(f"nothing assigns {target_name!r} in run_write_phase")
-
-
-def _registration_line(evidence_id: str) -> int:
-    fn = _publication_stage_tree()
-    for node in ast.walk(fn):
-        if not isinstance(node, ast.Call):
-            continue
-        for kw in node.keywords:
-            if (
-                kw.arg == "evidence_id"
-                and isinstance(kw.value, ast.Constant)
-                and kw.value.value == evidence_id
-            ):
-                return node.lineno
-    raise AssertionError(f"{evidence_id!r} is no longer registered in this phase")
-
-
-def test_the_checklist_snapshot_is_taken_after_the_phase_registers_its_own() -> None:
-    """The wiring, not just the resolver.
-
-    Ordering IS the defect: the same call with the same arguments is right or
-    wrong depending only on when the view it reads was taken. Anchored on the
-    causal-audit registration because that is the artefact inside this phase
-    that item 12e depends on.
-    """
-
-    argument = _checklist_evidence_argument()
-    assert argument.isidentifier(), (
-        "the checklist is handed an expression rather than a named snapshot, so "
-        f"when it was taken cannot be read: {argument!r}"
+@pytest.mark.parametrize("phase", [
+    "_publish_and_audit_manuscript",
+    "_persist_analysis_audits_for_blocked_manuscript",
+])
+def test_the_checklist_snapshot_is_taken_after_the_phase_registers_its_own(phase: str) -> None:
+    audit = _phase_function_tree("_run_post_binding_causal_audit")
+    assert any(
+        isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "register_file"
+        and any(
+            kw.arg == "evidence_id" and isinstance(kw.value, ast.Constant)
+            and kw.value.value == "causal_audit_report" for kw in node.keywords
+        )
+        for node in ast.walk(audit)
     )
-    snapshot_line = _assignment_line(argument)
-    registration_line = _registration_line("causal_audit_report")
-    assert snapshot_line > registration_line, (
-        "the checklist reads a view frozen before this phase registered the "
-        f"artefacts it asks about (snapshot line {snapshot_line}, causal-audit "
-        f"registration line {registration_line})"
+    owner = _phase_function_tree(phase)
+    assert _call_line(owner, "_run_post_binding_causal_audit") < _call_line(
+        owner, "_write_reporting_checklists"
     )
+    _call_line(_phase_function_tree("_write_reporting_checklists"), "persist_reporting_checklists")
 
 
-def test_the_snapshot_is_the_same_digest_verified_kind() -> None:
-    """Not a looser read.
+def test_the_snapshot_is_the_same_digest_verified_kind(tmp_path: Path) -> None:
+    evidence = EvidenceStore(tmp_path)
+    audit = evidence.register_json(
+        kind="statistic", description="Synthetic causal audit", payload={},
+        filename="causal_audit_report.json", evidence_id="causal_audit_report",
+        producer="pipeline", generation_mode="system",
+    )
+    options = dict(
+        enabled=True, causal_audit_enabled=True, requested_names=("strobe",),
+        task_kind=None, bound_manuscript="", plan=SimpleNamespace(), context=None,
+        evidence=evidence, findings=[], per_step_records=[], run_dir=tmp_path,
+    )
+    def sensitivity_item_status() -> str:
+        persist_reporting_checklists(**options)
+        report_path = tmp_path / "reporting_checklist_strobe.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        return next(item["status"] for item in report["items"] if item["item_id"] == "12e")
 
-    The freeze exists to keep old, failed or superseded evidence out of the
-    manuscript. A fresher view must still be the current/digest-verified one,
-    or this would trade a stale report for an unverified one.
-    """
-
-    fn = _publication_stage_tree()
-    argument = _checklist_evidence_argument()
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == argument for t in node.targets
-        ):
-            assert "current_verified_records" in ast.unparse(node.value), (
-                "the checklist snapshot is not the digest-verified view: "
-                + ast.unparse(node.value)
-            )
-            return
-    raise AssertionError(f"nothing assigns {argument!r}")
+    assert sensitivity_item_status() == "addressed"
+    (tmp_path / audit.relative_path).write_text("changed after registration", encoding="utf-8")
+    assert sensitivity_item_status() == "open"
 
 
 def test_the_analysis_facing_consumers_keep_the_frozen_view() -> None:
