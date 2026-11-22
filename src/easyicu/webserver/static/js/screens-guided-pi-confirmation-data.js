@@ -330,7 +330,8 @@
         ),
       };
       const vocab = window.AGENT_READER_VOCAB;
-      return known[code] || (vocab ? vocab.question(code) : '') || String((item && (item.question || item.code)) || '');
+      const zhQuestion = item && typeof item.question_zh === 'string' ? item.question_zh.trim() : '';
+      return known[code] || (vocab ? vocab.question(code) : '') || (zhQuestion ? tr(String((item && item.question) || ''), zhQuestion) : '') || String((item && (item.question || item.code)) || '');
     }
 
     // The review's evidence for a decision reads in the reader vocabulary's

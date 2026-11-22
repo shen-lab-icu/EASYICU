@@ -1733,6 +1733,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "due to missingness or insufficient evaluable rows. Choose how to "
             "revise the study."
         ),
+        "question_zh": "所选主模型在已封存的队列上无法有效评估（缺失过多或可评估行不足）。请选择如何修订研究。",
         "options": (
             {
                 "option_id": "simplify_covariate_roster",
@@ -1787,6 +1788,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "Cohort eligibility or its recorded window is not proven decided by "
             "the plan's time zero. Choose how to align eligibility and time zero."
         ),
+        "question_zh": "人群入选条件或其记录窗口不能证明在计划的时间零点之前就已确定。请选择如何对齐入选条件与时间零点。",
         "options": (
             {
                 "option_id": "align_eligibility_to_time_zero",
@@ -1844,6 +1846,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "variable is unavailable or unverified in the bound data source. Choose "
             "how to revise the study."
         ),
+        "question_zh": "所需的概念、ICD 来源、基线项目、亚组或调整变量在已绑定的数据源中不可用或未核实。请选择如何修订研究。",
         "options": (
             {
                 "option_id": "substitute_available_concept_or_source",
@@ -1899,6 +1902,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "route, patient grouping, or data preparation has no executable owner "
             "for this study. Choose a supported alternative."
         ),
+        "question_zh": "所请求的纵向轨迹、时变运行、亚组路径、患者分组或数据准备在本研究中没有可执行的负责步骤。请选择受支持的替代方案。",
         "options": (
             {
                 "option_id": "switch_to_supported_design",
@@ -1954,6 +1958,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "this cohort without violating unit-independence authority. Choose how to "
             "proceed."
         ),
+        "question_zh": "所请求的描述性置信区间方法在这个队列上无法绑定，否则会违反单位独立性。请选择如何继续。",
         "options": (
             {
                 "option_id": "accept_supported_interval_or_counts_only",
@@ -2009,6 +2014,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "The plan could not automatically add a requested occurrence or coverage "
             "step under the revision guard. Choose how to revise the plan."
         ),
+        "question_zh": "在修订保护下，计划无法自动加入所请求的发生率或覆盖步骤。请选择如何修订计划。",
         "options": (
             {
                 "option_id": "request_explicit_occurrence_step",
@@ -2061,6 +2067,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "The landmark survival analysis owner is not yet sealed for this study. "
             "Supply the fixed-horizon survival coordinates or switch to a supported binary design."
         ),
+        "question_zh": "地标生存分析的负责步骤尚未封存。请提供固定时间范围的生存分析坐标，或改用受支持的二分类设计。",
         "options": (
             {
                 "option_id": "supply_survival_landmark_coordinates",
@@ -2113,6 +2120,7 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             "The longitudinal trajectory owner is not yet sealed for this study. "
             "Declare fixed-window longitudinal trajectory coordinates or switch to a supported design."
         ),
+        "question_zh": "纵向轨迹的负责步骤尚未封存。请声明固定窗口的纵向轨迹坐标，或改用受支持的设计。",
         "options": (
             {
                 "option_id": "seal_fixed_window_trajectory_design",
@@ -2204,6 +2212,8 @@ _AUTHORIZATION_DECISION_SPECS = {
         code: {
             "action_pattern": pattern,
             "question_en": _CLASS_A_FORWARD_ACTION_PATTERNS[pattern]["question_en"],
+            **({"question_zh": _CLASS_A_FORWARD_ACTION_PATTERNS[pattern]["question_zh"]}
+               if _CLASS_A_FORWARD_ACTION_PATTERNS[pattern].get("question_zh") else {}),
             "options": _CLASS_A_FORWARD_ACTION_PATTERNS[pattern]["options"],
         }
         for code, pattern in _CLASS_A_BLOCKER_PATTERN_BY_CODE.items()
@@ -3904,6 +3914,8 @@ def blocker_forward_action_item(
         "forward_action_pattern": pattern,
         "decision_context": context,
     }
+    if spec.get("question_zh") and not str(finding.get("authorization_question") or "").strip():
+        row["question_zh"] = str(spec["question_zh"])[:1_200]
     evidence = str(finding.get("message") or "").strip()
     if evidence:
         row["evidence"] = evidence[:1_600]

@@ -2175,6 +2175,7 @@ def _enrich_plan_review(
                 "How should the plan apply the population criteria when values are missing or "
                 "indeterminate, and what units should any measurement thresholds use?"
             ),
+            "question_zh": "人群条件中的数值缺失或无法判定时，计划应如何处理？需要阈值的测量应使用什么单位？",
             "requires_user_authorization": True,
             "decision_context": {"options": [{
                 "option_id": "specify_population_criteria",

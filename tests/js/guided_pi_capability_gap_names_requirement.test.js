@@ -33,3 +33,10 @@ for (const lang of ['en', 'zh']) {
 }
 assert.ok(!questionText({ code: 'CAPABILITY_GAP_CONFIRMATION_REQUIRED' }, 'en').includes('「'), 'no requirement, no list');
 console.log('ok');
+
+// A card question the host also sends in Chinese reads in the UI language (C24 follow-up).
+{
+  const item = { code: 'COHORT_TIME_ZERO_ORDERING_UNPROVEN', question: 'English question', question_zh: '中文问题' };
+  assert.equal(questionText(item, 'en'), 'English question');
+  assert.equal(questionText(item, 'zh'), '中文问题');
+}
