@@ -1,36 +1,17 @@
-STATUS: STOP archived same-tip calibration and corpus deltas require the lead's server run
+STATUS: STOP governance failures at base; archived-corpus comparison unavailable under synthetic-only constraint
 
-## Changes and authority
-
-- `tools/build_replay_cohort_proofs.py` selects protected products from the current evidence and checkpoint ledgers. It streams bytes for SHA-256 and size and reads only parquet footer metadata. CSV dimensions are `unavailable`. It publishes a private proof bundle atomically without copying a protected file.
-- `tools/replay_cohort_authority.py` and `tools/replay_manuscript_gates.py` use those proofs at the existing verifier boundaries. The ordinary Writer envelope requires a unique current registered artifact with matching SHA-256 and byte size. The `.sha256` sidecar supplies those observations. Missing, malformed, or mismatched proofs block with typed reasons.
-- The historical host verifier requires the sealed cohort digest, a separate matching digest on the canonical cohort, and canonical parquet rows equal to its inline checkpoint count. The `.sha256` and `.footer.json` sidecars supply these observations. The host still checks flow reconciliation against the registered aggregate `cohort_analysis_flow.csv` when declared.
-- The host's typed lane additionally requires a matching inline and registered materialization reference, the locked cohort definition, and the canonical provenance selector, typed authority receipt and column metadata. The snapshot supplies those aggregate files. The proofs supply digest, size, dimensions and footer schema hash for comparison with the sealed receipt. Replay relies on the registered receipt for ordered-subset and row-identity provenance. The live verifier and STRICT evidence rules are unchanged.
-- Methods can read registered `cohort_flow.csv` when its header matches the aggregate flow schema and its bytes match the registered digest. Proofs never serve as table or numeric input. Replay reuses each selected tip's gate source and fails closed if the adapted host read boundary changes.
-- `tools/calibrate_manuscript_replay.py` uses private detached checkouts and removes them after replay. It writes a path-hashed baseline only after the recorded passes pass at their producing tips. It can save path-hashed findings when calibration stops.
-
-## Lead-only offline commands
-
-Run from this worktree on the server, with a fresh private proof root. The single-run helper accepts a resolved pipeline directory and a new or empty snapshot destination. The bulk preparation command places each bundle under the canonical run-path hash expected by replay.
-
-```sh
-export PYTHONPATH="$PWD/src:$PWD:$RUN_WW3_GUARD"
-~/easyicu_dev9/venv311/bin/python tools/build_replay_cohort_proofs.py --run-dir "$run_dir" --snapshot-dir "$snapshot_dir"
-~/easyicu_dev9/venv311/bin/python tools/calibrate_manuscript_replay.py --prepare-proofs --corpus artifacts/corpus/corpus.json --proof-root "$TMPDIR/c50_corpus_proofs"
-~/easyicu_dev9/venv311/bin/python tools/calibrate_manuscript_replay.py --corpus artifacts/corpus/corpus.json --proof-root "$TMPDIR/c50_corpus_proofs" --scratch "$TMPDIR" --compare replay_baseline.json --output replay_baseline.json --diagnostics "$TMPDIR/c50_same_tip_findings.json"
-```
-
-The worker used only synthetic archives. Newly blocked and newly delivered corpus manuscripts, their causes, and delivery preservation are unverified. The checked-in baseline remains C48's. It includes a same-tip `untraced_numerics_present` finding whose resolution still needs the server replay. Gates touched are replay admission of immutable protected envelope artifacts, host cohort receipts and count reconciliation, and registered aggregate Methods flow tables. The current-tip comparison runs only after same-tip calibration succeeds.
-
-## Tests and mutation evidence
-
-Used the requested interpreter and `PYTHONPATH` above. Each invocation was `-m pytest <file> --basetemp="$TMPDIR/bt_<n>" --tb=short --no-header -q`, with `--tb=no` for failing-first. All contracts in `tests/research_agent/reporting/test_replay_protected_cohort_proofs.py` failed on the base checkout and passed with this change. The synthetic calibration exercised both historical tips and current-tip replay.
-
-- `test_proof_builder_decodes_no_rows` failed at the forbidden reader assertion after adding `ParquetFile.read()`.
-- `test_envelope_requires_proof_digest_and_size` failed at the missing-proof reason assertion after removing its typed handling. It also failed at the expected digest and size errors when each comparison was removed independently.
-- `test_host_uses_canonical_footer_and_registered_flow` failed at the expected row-count error when the host footer comparison was removed.
-- `test_flow_role_rejects_unrecognized_headers` failed at the expected unsafe-file error when the flow header check was removed. It also failed at the expected digest error when the flow digest check was removed.
-- `test_calibration_uses_both_tips_before_replacing_baseline` failed at the expected same-tip error when the continuation guard was removed.
-- `test_materialization_receipt_binds_the_observed_schema` failed at the expected schema error when the footer-to-receipt schema comparison was removed.
-
-Each mutation ran only its named test in a private scratch copy. The adjacent `tests/research_agent/reporting/test_replay_archive_authority.py` and `test_replay_manuscript_gates.py` passed separately. The selected `tests/governance/` files passed their enabled checks: `test_static_architecture_policy.py`, `test_research_agent_module_graph.py`, `test_shared_owners_carry_no_benchmark_answers.py`, `test_repository_hygiene.py`, and `test_current_foundation_lock.py`. Ruff and `git diff --check` passed. The full segmented suite was outside the unit's per-file test scope.
+- Changed `tools/replay_manuscript_gates.py`: admit the exact legacy aggregate header while retaining duplicate, row-marker, size and digest checks, and the existing predicate schema.
+- Added `tests/research_agent/reporting/test_replay_legacy_cohort_flow.py`: synthetic admission, Methods CSV parsing, extra-column, duplicate-column, row-marker and digest contracts.
+- Failing first: every parametrized case failed at `replay_unsafe_archive_file` on the base guard; all passed after the change.
+- Mutation proof, each in a scratch copy: admission fails when legacy acceptance is removed; extra-column case fails at `pytest.raises` when exact-set matching is weakened; duplicate-column case fails at `pytest.raises` when duplicate rejection is removed; row-marker case fails at `pytest.raises` when exact-set matching and marker rejection are both weakened; digest case fails at `pytest.raises` when digest comparison is removed.
+- Methods reader finding: its generic registered CSV parser reads the synthetic legacy table and rechecks its digest (verified-path lookup mocked). The signed-landmark verifier requires predicate stages and count fields, so legacy flow attached to that receipt fails authority validation. Current generic attrition fact extraction also requires an exclusion count, absent from this schema, so it yields no table-derived attrition entries; this could affect later gates. Historical gate code is selected by the replay environment; archive-specific outcomes remain unverified.
+- Environment for pytest: `PYTHONPATH="$PWD/src:$PWD:$RUN_WW3_GUARD"`; executable `~/easyicu_dev9/venv311/bin/python`.
+- New contracts: `python -m pytest tests/research_agent/reporting/test_replay_legacy_cohort_flow.py -q --basetemp="$TMPDIR/bt_after"` PASS. Failing-first used the same command with `bt_before`.
+- Adjacent files, each separately with `python -m pytest <file> -q --basetemp="$TMPDIR/bt_<name>_rerun"`: `test_replay_protected_cohort_proofs.py`, `test_replay_archive_authority.py`, `test_replay_manuscript_gates.py` PASS.
+- Mutation checks: `python "$TMPDIR/mutation_runner.py"` PASS for all named cases; each invocation ran only the corresponding case in its scratch copy.
+- `~/easyicu_dev9/venv311/bin/ruff check tools/replay_manuscript_gates.py tests/research_agent/reporting/test_replay_legacy_cohort_flow.py` PASS; `git diff --check` PASS.
+- Governance: individual `python -m pytest tests/governance/<file> -q --basetemp="$TMPDIR/bt_<name>"` runs passed except the failures below; packaging, release archive, full release sealer, reseal, figure versioning and packaged checkout tests were not fully run because of scratch dictionary edits, packaging/network or scope concerns.
+- `tests/governance/test_test_organization.py` FAIL: `test_large_test_modules_only_shrink` and `test_node_programs_are_never_passed_through_argv` also fail with the new test absent. `tests/governance/test_export_reader_gates.py` FAIL: `test_every_data_reader_gates_exports_or_states_its_contract`; the changed replay module has the same non-reader AST classification as at base. These governance failures are not listed in `KNOWN_FAILURES.md`.
+- The reseal recovery governance file ran before its scratch dictionary mutation was noticed; it passed and its private scratch copies were removed. The tracked dictionary was not modified. Remaining reseal tests were not run.
+- Archived corpus replay and base comparison were not run: the task limits inspection to synthetic fixtures. The harness exists; the changed check relaxes the flow-header gate. Newly blocked manuscripts and delivery changes are unknown and require lead replay.
+- Full segmented suite not run: the unit restricts pytest to named, adjacent and governance files. No network, push, ratchet change, or protected archive data access.
