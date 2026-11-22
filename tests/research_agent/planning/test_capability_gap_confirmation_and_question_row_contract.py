@@ -279,12 +279,15 @@ def _run_family(context: ResearchContext, responses: list[str]):
     return llm, result
 
 
-def test_capability_gap_confirmation_stops_without_consuming_an_attempt_on_family_route() -> None:
-    """Reproduce E3 shape: attempt 1 schema error, attempt 2 unverifiable gap,
-    attempt 3 would fail quote/clauses. Must stop cleanly on attempt 2 as
-    progressive_capability_gap_confirmation_required — never calling attempt 3
-    and never exhausting as StructuredResponseFailure.
+def test_capability_gap_confirmation_stops_without_consuming_an_attempt_on_family_route(tmp_path) -> None:
+    """After-budget contract on the family route: attempt 1 schema error,
+    attempt 2 unverifiable gap gets bounded reconsideration feedback, and
+    attempt 3 keeping the unverifiable gap hands off cleanly to
+    question_requirement_outcome without exhausting as StructuredResponseFailure.
     """
+    from easyicu.research_agent.orchestration.progressive_planning import (
+        question_requirement_outcome,
+    )
 
     context = _synthetic_context()
     request = _family_request(context)
@@ -307,73 +310,56 @@ def test_capability_gap_confirmation_stops_without_consuming_an_attempt_on_famil
         request,
         question_requirements=[_unverifiable_gap_row()],
     )
-    attempt_3_bad_quote = _descriptive_spec_payload(
-        request,
-        question_requirements=[
-            {
-                **_unverifiable_gap_row(),
-                "quote": "completely invented clause not in the question",
-            }
-        ],
-    )
 
     llm = ScriptedMockLLMClient(
         [
             json.dumps(attempt_1_bad_gap),
             json.dumps(attempt_2_valid_gap),
-            json.dumps(attempt_3_bad_quote),
+            json.dumps(attempt_2_valid_gap),
         ]
     )
     agent = ProgressivePlannerAgent(llm)
 
-    with pytest.raises(ProgressivePlanCompileError) as caught:
-        agent.run_attempt(
-            context,
-            planner_strategy=FAMILY_SPEC_STRATEGY,
-            allowed_literature_citation_keys=_CITATIONS,
-            direct_comparator_literature_keys=_DIRECT,
-            comparison_literature_keys=_DIRECT,
-            required_primary_cohort_selection_mode=None,
-            enforce_article_contract=True,
-            article_contract_context=context,
-            planning_contract_context="",
-        )
+    result = agent.run_attempt(
+        context,
+        planner_strategy=FAMILY_SPEC_STRATEGY,
+        allowed_literature_citation_keys=_CITATIONS,
+        direct_comparator_literature_keys=_DIRECT,
+        comparison_literature_keys=_DIRECT,
+        required_primary_cohort_selection_mode=None,
+        enforce_article_contract=True,
+        article_contract_context=context,
+        planning_contract_context="",
+    )
 
-    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
-    assert caught.value.easyicu_safe_diagnostic["cause_code"] == "design_element_unsupported"
-    assert getattr(caught.value, "easyicu_planning_capability_gap", None) is not None
-    # Attempt 2 did NOT consume a retry attempt; attempt 3 was never called.
-    assert len(llm.calls) == 2
-    # Earlier attempt 1 failure history is still attached for diagnostics.
-    history = getattr(caught.value, "easyicu_structured_attempt_metadata", [])
-    assert len(history) == 1
-    assert history[0]["validation_issues"][0]["location"] == ["question_requirements", 0, "gap"]
+    assert len(llm.calls) == 3
+    assert "progressive_capability_gap_confirmation_required" in llm.calls[2][0][-1].content
+    assert "question_requirements[0].gap" in llm.calls[2][0][-1].content
+    assert result.output.steps
+    findings = question_requirement_outcome(
+        context=context, plan=result.output, facts=result.facts, run_dir=tmp_path
+    )
+    stops = [item for item in findings if item.severity == "error"]
+    assert [item.detail["reason"] for item in stops] == ["question_requirement_not_covered"]
+    assert stops[0].detail["requirements"][0]["gap_verification"] == "unverifiable"
 
 
 def test_capability_gap_confirmation_on_attempt_one_consumes_zero_retries_and_replan_succeeds_after_user_confirmation() -> None:
+    """After-budget contract on family route: unconfirmed unverifiable gap gets
+    bounded reconsideration across the 3-attempt budget without exhausting; once
+    plan_capability_gap_confirmed=True is set, replanning proceeds in 1 call.
+    """
     context = _synthetic_context()
     request = _family_request(context)
     valid_gap = json.dumps(
         _descriptive_spec_payload(request, question_requirements=[_unverifiable_gap_row()])
     )
 
-    llm = ScriptedMockLLMClient([valid_gap])
-    agent = ProgressivePlannerAgent(llm)
-    with pytest.raises(ProgressivePlanCompileError) as caught:
-        agent.run_attempt(
-            context,
-            planner_strategy=FAMILY_SPEC_STRATEGY,
-            allowed_literature_citation_keys=_CITATIONS,
-            direct_comparator_literature_keys=_DIRECT,
-            comparison_literature_keys=_DIRECT,
-            required_primary_cohort_selection_mode=None,
-            enforce_article_contract=True,
-            article_contract_context=context,
-            planning_contract_context="",
-        )
-
-    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
-    assert len(llm.calls) == 1
+    llm, unconfirmed = _run_family(context, [valid_gap] * 3)
+    assert len(llm.calls) == 3
+    for messages, _options in llm.calls[1:]:
+        assert "progressive_capability_gap_confirmation_required" in messages[-1].content
+    assert unconfirmed.output.steps
 
     # After user records plan_capability_gap_confirmed=True, replanning proceeds in 1 call.
     confirmed_context = _synthetic_context(confirmations={"plan_capability_gap_confirmed": True})
@@ -389,6 +375,10 @@ def test_capability_gap_confirmation_on_attempt_one_consumes_zero_retries_and_re
 
 
 def test_capability_gap_confirmation_consumes_no_attempt_on_outline_route() -> None:
+    """After-budget contract on outline route: unverifiable gap receives bounded
+    reconsideration across the retry budget, then stops with the U26
+    confirmation stop and signed-card diagnostic on the final allowed attempt.
+    """
     context = _synthetic_context()
     gap_outline = {
         "schema_version": "easyicu.progressive_plan_outline/1",
@@ -399,7 +389,7 @@ def test_capability_gap_confirmation_consumes_no_attempt_on_outline_route() -> N
         "capability_gap": "design_element_unsupported",
         "capability_gap_concept": None,
     }
-    llm = ScriptedMockLLMClient([json.dumps(gap_outline)])
+    llm = ScriptedMockLLMClient([json.dumps(gap_outline)] * 4)
     llm.supports_strict_json_schema = True
     agent = ProgressivePlannerAgent(llm)
 
@@ -415,8 +405,11 @@ def test_capability_gap_confirmation_consumes_no_attempt_on_outline_route() -> N
         )
 
     assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 4
+    for messages, _options in llm.calls[1:]:
+        assert "progressive_capability_gap_confirmation_required" in messages[-1].content
     assert getattr(caught.value, "easyicu_planning_capability_gap", None) is not None
+    assert getattr(caught.value, "easyicu_capability_gap_confirmation_required", False) is True
 
 
 def test_gap_concept_rule_emits_typed_reason_real_path_and_fix_so_attempt_two_succeeds() -> None:

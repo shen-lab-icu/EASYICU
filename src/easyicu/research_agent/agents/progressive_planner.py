@@ -4438,7 +4438,16 @@ class ProgressivePlannerAgent:
                 bound_outline=bind_outline(resume_checkpoint.outline),
             )
             outline = resume_checkpoint.outline
-            saved_gap_feedback = gap_repair.seed_saved_outline(resume_checkpoint, capability_gap_check(outline)) if outline.capability_gap else None
+            saved_gap_feedback = None
+            if outline.capability_gap:
+                saved_check = capability_gap_check(outline)
+                if not (
+                    saved_check.verification == "unverifiable"
+                    and capability_gap_confirmed_in_context(context)
+                ):
+                    saved_gap_feedback = gap_repair.seed_saved_outline(
+                        resume_checkpoint, saved_check,
+                    )
             if saved_gap_feedback:
                 current_prompt_metrics["superseded_gap_checkpoint_sha256"] = resume_checkpoint.checkpoint_sha256
                 checkpoint_emitter = ProgressivePlannerCheckpointEmitter(callback=checkpoint_callback, request_authority_sha256=resume_checkpoint.request_authority_sha256)
@@ -4461,7 +4470,10 @@ class ProgressivePlannerAgent:
                     return parsed
                 if parsed.capability_gap is not None:
                     check = capability_gap_check(parsed)
-                    if check.verification == "unverified":
+                    if not (
+                        check.verification == "unverifiable"
+                        and capability_gap_confirmed_in_context(context)
+                    ):
                         gap_repair.check_outline(parsed, check)
                     return parsed
                 self._validate_outline_authority(

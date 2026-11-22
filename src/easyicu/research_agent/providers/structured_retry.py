@@ -329,12 +329,9 @@ def _safe_declared_reason_code(exc: BaseException) -> Optional[str]:
 
 
 def _is_user_confirmation_stop(exc: BaseException) -> bool:
-    """User-confirmation stops exit without consuming a Planner retry attempt."""
+    """Terminal user-confirmation stops exit without being wrapped as generic exhaustion."""
 
-    return (
-        getattr(exc, "easyicu_capability_gap_confirmation_required", False) is True
-        or safe_declared_reason_code(exc) == "progressive_capability_gap_confirmation_required"
-    )
+    return getattr(exc, "easyicu_capability_gap_confirmation_required", False) is True
 
 
 def safe_provider_error_category(value: Any) -> Optional[str]:

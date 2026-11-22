@@ -176,7 +176,7 @@ def test_an_unexpressible_design_kept_after_confirmation_still_stops(needed):
         ProgressivePlannerAgent(llm).run(context)
 
     assert len(llm.calls) == 4
-    assert caught.value.reason_code == "progressive_capability_gap"
+    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
     assert caught.value.path == "capability_gap"
     assert caught.value.easyicu_safe_diagnostic["cause_code"] == "design_element_unsupported"
     assert caught.value.details["findings"][0]["verification"] == "unverifiable"
@@ -194,7 +194,7 @@ def test_confirmation_uses_only_the_remaining_outline_retry_budget(earlier_rejec
             _typed_association(), progress_callback=progress.append, checkpoint_callback=checkpoints.append,
         )
 
-    assert caught.value.reason_code == "progressive_capability_gap"
+    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
     assert len(llm.calls) == 4
     confirmations = [event for event in progress if event.reason_code == "progressive_capability_gap_confirmation_required"]
     assert len(confirmations) == 3 - earlier_rejections
