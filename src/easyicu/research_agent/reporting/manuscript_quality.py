@@ -1640,6 +1640,7 @@ def audit_manuscript_quality(
     expected_primary_result_facts: Sequence = (),
     require_administrative_sections: bool = True,
     analysis_plan: AnalysisPlan | None = None,
+    registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
 ) -> ManuscriptQualityAudit:
     """Audit structure, terminology, and one high-confidence consistency rule."""
 
@@ -1717,6 +1718,22 @@ def audit_manuscript_quality(
             ),
             excerpts=tuple(fact.scaffold for fact in missing),
         ))
+
+    if registered_diagnostic_kinds is not None:
+        from .cohort_and_diagnostic_facts import audit_methods_to_results_coverage
+
+        for code, section, message, excerpts in audit_methods_to_results_coverage(
+            text, registered_diagnostic_kinds=registered_diagnostic_kinds
+        ):
+            findings.append(
+                ManuscriptQualityFinding(
+                    code=code,
+                    severity="error",
+                    section=section,
+                    message=message,
+                    excerpts=excerpts,
+                )
+            )
 
     if not re.search(r"^#\s+\S+", text, flags=re.M):
         findings.append(

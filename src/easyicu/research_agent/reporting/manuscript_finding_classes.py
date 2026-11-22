@@ -43,6 +43,7 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_METRIC_UNNAMED",
         "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE",
         "MANUSCRIPT_NUMERIC_OVERPRECISION",
+        "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED",
         "writer_question_part_uncovered",
     }
 )
@@ -133,6 +134,7 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         "MANUSCRIPT_METRIC_UNNAMED": "Name the statistical metric explicitly alongside the reported value.",
         "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE": "Verify and include the registered numeric estimate or remove the unsupported mention.",
         "MANUSCRIPT_NUMERIC_OVERPRECISION": "Round the reported decimal precision to match standard clinical reporting conventions.",
+        "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED": "Either register statistics for the diagnostic or sensitivity analysis promised in Methods, remove the unexecuted promise from Methods, or note its absence in Limitations.",
         "writer_question_part_uncovered": "Place the host-verified result statement for this planned question part in Results.",
     }
 )

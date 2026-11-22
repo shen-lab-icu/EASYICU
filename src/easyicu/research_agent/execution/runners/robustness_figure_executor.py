@@ -980,16 +980,21 @@ def _draw_specification_table(ax, rows, effect_scale, anchor_bound, anchor_value
     # Printing the same label on every row reads as a duplicated line, so a
     # repeated label names the contrast it reports.
     repeated = {label for label in labels if labels.count(label) > 1}
+    restatement_flags = primary_restatement_rows(rows).tolist()
     for position, (_, row) in enumerate(rows.iterrows()):
-        estimate = (_interval_text(row["__estimate"], row["__low"], row["__high"])
-                    if row["__drawable"] else "Not estimable")
+        is_restatement = bool(restatement_flags[position])
+        if is_restatement:
+            estimate = "Restates the primary analysis"
+        else:
+            estimate = (_interval_text(row["__estimate"], row["__low"], row["__high"])
+                        if row["__drawable"] else "Not estimable")
         identity = [
             _declared_label(row, "contrast_label", _declared_label(row, "contrast_id", "")),
             _declared_label(row, "effect_unit", ""),
         ]
         identity = [value for value in identity if value and value.lower() != "nan"]
         basis = "; ".join(identity) if len(identity) == 2 else "Contrast / unit not declared"
-        if str(row.get("independent_variant", "")).lower() == "false":
+        if is_restatement or str(row.get("independent_variant", "")).lower() == "false":
             basis += "; not an independent variant"
         label = labels[position]
         contrast = _declared_label(row, "contrast_label", "")
@@ -1144,13 +1149,15 @@ def run_robustness_figure(
         _draw_specification_table(ax, rows, effect_scale, anchor_bound, anchor_value)
     else:
         positions = list(range(len(rows)))
+        restatement_flags = primary_restatement_rows(rows).tolist()
         drawn = [index for index, ok in enumerate(rows["__drawable"]) if ok]
-        estimates = [rows["__estimate"].iloc[i] for i in drawn]
-        lows = [rows["__low"].iloc[i] for i in drawn]
-        highs = [rows["__high"].iloc[i] for i in drawn]
+        drawn_independent = [index for index in drawn if not restatement_flags[index]]
+        estimates = [rows["__estimate"].iloc[i] for i in drawn_independent]
+        lows = [rows["__low"].iloc[i] for i in drawn_independent]
+        highs = [rows["__high"].iloc[i] for i in drawn_independent]
         null_value = scale_contract.null_value
         draw_interval_rows(
-            ax, estimates, lows, highs, drawn, palette=palette, color="blue", null=null_value,
+            ax, estimates, lows, highs, drawn_independent, palette=palette, color="blue", null=null_value,
         )
         if scale_contract.multiplicative:
             ax.set_xscale("log")
@@ -1179,6 +1186,18 @@ def run_robustness_figure(
         style_category_axis(ax)
         style_value_axis(ax, grid=True, palette=palette)
         for index, ok in enumerate(rows["__drawable"]):
+            if restatement_flags[index]:
+                ax.text(
+                    0.5,
+                    index,
+                    "Restates the primary analysis",
+                    transform=ax.get_yaxis_transform(),
+                    va="center",
+                    ha="center",
+                    fontsize=6.1,
+                    color=palette["neutral"],
+                )
+                continue
             if ok:
                 continue
             # Named, not dropped.

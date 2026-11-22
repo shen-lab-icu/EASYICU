@@ -977,10 +977,17 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
     from ..audits.envelope_consumers import RegisteredOutputEnvelopeConsumer
     from ..authority.scientific_claim_registry import load_registered_scientific_claims
     from .benchmark_report_facts import compile_benchmark_report_facts
+    from .cohort_and_diagnostic_facts import (
+        compile_baseline_distribution_report_facts,
+        compile_cohort_attrition_report_facts,
+    )
     from .manuscript_labels import source_bound_manuscript_labels
 
     projected = RegisteredOutputEnvelopeConsumer().authoritative_writer_records(
         records, evidence_store=evidence,
+    )
+    resolved_labels = source_bound_manuscript_labels(
+        context, reader_display_labels, language=manuscript_language,
     )
     descriptive_facts = compile_counts_only_report_facts(
         verified_descriptive_source_records(projected, evidence, include_repair_facts=include_repair_facts),
@@ -992,6 +999,12 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
     )
     return (
         *_compile_grouped_table_one_cohort_report_facts(projected, evidence, context=context),
+        *compile_cohort_attrition_report_facts(
+            projected, evidence, resolved_labels, context=context,
+        ),
+        *compile_baseline_distribution_report_facts(
+            projected, evidence, resolved_labels, context=context,
+        ),
         *_compile_survival_cohort_report_facts(projected, evidence),
         *descriptive_facts,
         *compile_continuous_outcome_report_facts(
@@ -1000,9 +1013,7 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
         ),
         *_compile_study_population_occurrence_report_facts(
             projected, evidence,
-            source_bound_manuscript_labels(
-                context, reader_display_labels, language=manuscript_language,
-            ),
+            resolved_labels,
             context=context,
         ),
         *compile_benchmark_report_facts(
@@ -1636,6 +1647,15 @@ def descriptive_table_numeric_claims(evidence, records):
                 value=str(value), canonical=value, evidence_id=record.evidence_id,
                 step_id=record.evidence_id, source_field=f"compiled.{group['variable']}.derivation",
             ))
+    from .cohort_and_diagnostic_facts import (
+        cohort_flow_table_numeric_claims,
+        diagnostic_table_numeric_claims,
+        table_one_baseline_numeric_claims,
+    )
+
+    claims.extend(cohort_flow_table_numeric_claims(evidence, records))
+    claims.extend(table_one_baseline_numeric_claims(evidence, records))
+    claims.extend(diagnostic_table_numeric_claims(evidence, records))
     return claims
 
 
