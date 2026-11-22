@@ -141,6 +141,7 @@ from .requirement_coverage import (
     RequirementCoverageStatus,
     cohort_accounting_owner_steps,
     concept_relatives,
+    landmark_survival_design_evidence,
     measurement_audit_owner_steps,
     phenotyping_owner_steps,
     planned_delivery_evidence,
@@ -148,6 +149,7 @@ from .requirement_coverage import (
     prediction_model_owner_steps,
     requested_plan_deliverables,
     sensitivity_analysis_owner_steps,
+    source_population_owner_steps,
     survival_ph_diagnostics_owner_steps,
 )
 from .requirement_typing.source import has_source_alternatives
@@ -1040,6 +1042,45 @@ _PREDICTION_CLAUSE_RE = re.compile(
     r"\bprediction\s+model\b|\bpredict(?:ive|ion)\b|预测模型|风险预测", re.IGNORECASE
 )
 _PH_DIAGNOSTIC_EVIDENCE = "Sealed survival suite declares PH diagnostics, RMST, and time-varying summaries."
+_FOLLOWUP_START = r"随访(?:起点|起始|开始)(?:时间)?|(?:follow[- ]?up (?:start|entry)|start of follow[- ]?up)"
+_SURVIVAL_DESIGN_CLAUSES = {
+    "alignment": (
+        r"(?:预先)?(?:对齐|统一|明确|规定)时间零(?:点)?[,、]暴露(?:定义|界定|判定)"
+        rf"(?:[,、]|和|与|及)(?:{_FOLLOWUP_START})"
+        r"|(?:pre[- ]?)?align time (?:zero|origin),? (?:the )?exposure definition,? and "
+        rf"(?:the )?(?:{_FOLLOWUP_START})"
+    ),
+    "no_backfill": (
+        r"(?:不|不要|不得|禁止)(?:按|用|使用|依据|根据)(?:未来|后续)事件(?:回填|反推)基线(?:组别|分组)"
+        r"|(?:do not|never) back[- ]?fill baseline (?:groups|assignments) (?:using|from|with) (?:future|later) events"
+        r"|(?:do not assign|never assign|avoid assigning) baseline (?:groups|group membership)"
+        r" (?:based on|using|from) (?:future|later) events"
+    ),
+    "prevalence": (
+        rf"(?:区分并)?排除(?:(?:在)?(?:{_FOLLOWUP_START})前已(?:发生|出现)暴露的)?(?:现患暴露|现患病例|既往暴露)"
+        rf"|(?:(?:distinguish|separate) and )?exclude prevalent (?:exposure|cases)"
+        rf"(?: (?:with )?exposure (?:already )?(?:present|occurring) before (?:{_FOLLOWUP_START})s?"
+        rf"| before (?:{_FOLLOWUP_START})s?)?"
+    ),
+    "risk_set": (
+        r"排除(?:在)?(?:地标|界标)(?:时点|时间)?(?:及以前|时或之前|前)(?:发生的)?(?:事件|结局)(?:或|及|和|与)删失"
+        r"|exclude (?:events|outcomes) (?:or|and) censoring (?:at or )?before (?:the )?landmark"
+    ),
+    "endpoint": (
+        r"(?:明确|说明|定义|处理)(?:如何处理)?(?:死亡[,、](?:出院(?:[,、]|和|与|及))?删失|事件(?:[,、]|和|与|及)删失)"
+        r"|(?:(?:specify|state|document) how )?(?:death, (?:discharge,? )?and censoring|events? and censoring) are handled"
+        r"|(?:define|prespecify|handle) (?:death, (?:discharge,? )?and censoring|events? and censoring)"
+    ),
+}
+_SURVIVAL_DESIGN_FACT = "landmark_survival_runtime"
+_SURVIVAL_DESIGN_REASON = "typed_survival_design_present"
+_SOURCE_ICU_POPULATION_FACT = "source_icu_population"
+_SOURCE_ICU_POPULATION = re.compile(
+    r"(?:(?:study )?population\s*:?\s*|研究人群[:：]?)?"
+    r"(?:(?P<before>.+?)\s+icu(?:\s+(?:stays|admissions))?"
+    r"|icu (?:stays|admissions) (?:from|in) (?P<after>.+)"
+    r"|(?P<zh>.+?)的?\s*icu(?:住院|入住)(?:记录|病例)?)"
+)
 _MEASUREMENT_AUDIT_CLAUSE_RE = re.compile(
     r"\b(?:missing(?:ness)?|measurement)\s+audit\b|\baudit\s+missing(?:ness)?\b|缺失审计|审计缺失|测量审计",
     re.IGNORECASE,
@@ -1194,6 +1235,7 @@ def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
 def question_requirement_host_facts(
     *, context: ResearchContext, plan: AnalysisPlan,
     requirements: Sequence[QuestionRequirement],
+    runtime_authority: Any = None,
 ) -> tuple[dict[str, Any], ...]:
     """Snapshot declared methods and registered defaults with their provenance.
 
@@ -1203,7 +1245,16 @@ def question_requirement_host_facts(
     """
     adopted_default = default_handling_limitation_adopted(context)
     has_clauses = any(requirement_clauses(item) for item in requirements)
-    if not has_clauses and not adopted_default:
+    has_survival_design = any(
+        item.kind == "analysis" and not item.gap
+        and any(_survival_design_facet(clause) for clause in (requirement_clauses(item) or (item.quote,)))
+        for item in requirements
+    )
+    has_source_population = any(
+        item.kind == "definition" and _source_icu_population_database(item.quote)
+        for item in requirements
+    )
+    if not (has_clauses or adopted_default or has_survival_design or has_source_population):
         return ()
     facts: list[dict[str, Any]] = []
     digest = analysis_plan_sha256(plan)
@@ -1223,14 +1274,35 @@ def question_requirement_host_facts(
             },
             "plan_sha256": digest,
         })
-    if not has_clauses:
-        return tuple(facts)
-
-    def add(facet: str, concepts: Sequence[str], source_ref: str, statement: Any) -> None:
+    def add(
+        facet: str, concepts: Sequence[str], source_ref: str, statement: Any, *,
+        source: str = "host_default",
+    ) -> None:
         facts.append({
-            "facet": facet, "concepts": list(concepts), "source": "host_default",
+            "facet": facet, "concepts": list(concepts), "source": source,
             "source_ref": source_ref, "statement": statement, "plan_sha256": digest,
         })
+
+    if has_survival_design:
+        from ..authority.current_case_scientific_runtime import LandmarkSurvivalRuntimeAuthority
+        from ..authority.landmark_continuous_survival_runtime import LandmarkContinuousSurvivalRuntimeAuthority
+
+        if isinstance(runtime_authority, (LandmarkSurvivalRuntimeAuthority, LandmarkContinuousSurvivalRuntimeAuthority)):
+            add(_SURVIVAL_DESIGN_FACT, [], "scientific_runtime_authority",
+                runtime_authority.model_dump(mode="json"), source="host_verified")
+    if has_source_population:
+        from easyicu.databases.profiles import get_database_profile
+
+        try:
+            profile = get_database_profile(context.cohort.database)
+        except KeyError:
+            profile = None
+        if profile is not None and profile.stay_id_col in context.cohort.id_columns:
+            add(_SOURCE_ICU_POPULATION_FACT, [], "research_context.json.cohort", {
+                "database": profile.key, "stay_id_column": profile.stay_id_col,
+            }, source="host_verified")
+    if not has_clauses:
+        return tuple(facts)
 
     for variable in context.variables:
         source = f"research_context.json.variables[{variable.name}]"
@@ -1302,6 +1374,62 @@ def question_requirement_host_facts(
                     "depends_on_contracts": list(contract.depends_on_contracts),
                 })
     return tuple(facts)
+
+
+def _survival_design_facet(clause: str) -> str | None:
+    text = normalize_question_quote(clause).rstrip(".。?!？！")
+    return next((facet for facet, pattern in _SURVIVAL_DESIGN_CLAUSES.items() if re.fullmatch(pattern, text)), None)
+
+
+def _source_icu_population_database(quote: str) -> str | None:
+    from easyicu.databases.profiles import normalize_database_key
+
+    match = _SOURCE_ICU_POPULATION.fullmatch(normalize_question_quote(quote).rstrip(".。"))
+    if match is None:
+        return None
+    try:
+        return normalize_database_key(next(value for value in match.groups() if value is not None))
+    except KeyError:
+        return None
+
+
+def _recorded_host_statement(
+    facet: str, facts: Sequence[Mapping[str, Any]], valid_digests: set[str],
+) -> Mapping[str, Any] | None:
+    return next((fact["statement"] for fact in facts if (
+        fact.get("facet") == facet and fact.get("source") == "host_verified"
+        and isinstance(fact.get("plan_sha256"), str)
+        and fact.get("plan_sha256") in valid_digests
+        and isinstance(fact.get("statement"), Mapping)
+    )), None)
+
+
+def _survival_clause_evidence(
+    facet: str, clause: str, *, design: Mapping[str, Any] | None,
+) -> Mapping[str, Any] | None:
+    if design is None:
+        return None
+    statement = design["statement"]
+    if facet in {"no_backfill", "prevalence"} and not statement.get("exposure_onset_column"):
+        return None
+    if facet == "prevalence" and re.search(_FOLLOWUP_START, clause, re.IGNORECASE):
+        # A cutoff preceding the landmark leaves incident exposures in the
+        # window. It does not exclude exposure throughout that window.
+        if statement["prevalent_exposure_cutoff_hours"] < statement["followup_start_hours"]:
+            return None
+    if facet == "endpoint":
+        rule = statement["censoring_rule"]
+        if re.search(r"\bdeath\b|死亡", clause, re.IGNORECASE) and not re.search(r"\bdeath\b|死亡", rule, re.IGNORECASE):
+            return None
+        if re.search(r"\bdischarge\b|出院", clause, re.IGNORECASE) and not (
+            statement.get("discharge_policy")
+            or re.search(
+                r"(?:^|[.!?。]\s*)(?:discharge does not end follow[- ]?up|出院不(?:终止|结束)随访)[.!?。]?$",
+                rule, re.IGNORECASE,
+            )
+        ):
+            return None
+    return design
 
 
 def _fact_matches_clause(fact: Mapping[str, Any], clause: str, facet: str) -> bool:
@@ -1407,6 +1535,7 @@ def _judge_clauses(
     relatives: Callable[[str], frozenset[str]] | None = None,
     sealed_owner_concepts: Mapping[str, Collection[str]] | None = None,
     compiled_plan_sha256: str | None = None,
+    survival_design: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     clauses = requirement_clauses(item)
     if not clauses:
@@ -1423,6 +1552,15 @@ def _judge_clauses(
     ]
     quote_span = matcher.find(item.quote)
     for index, clause in enumerate(clauses):
+        if item.kind == "analysis" and (survival_facet := _survival_design_facet(clause)):
+            evidence = _survival_clause_evidence(survival_facet, clause, design=survival_design)
+            rows.append({
+                "quote": clause,
+                "disposition": "covered" if evidence else "not_covered",
+                "evidence": evidence,
+                **({"reason_code": _SURVIVAL_DESIGN_REASON} if evidence else {}),
+            })
+            continue
         ph_owners = _ph_diagnostics_owners(
             clause, matcher=matcher, plan=plan, denoted=denoted,
             offset=quote_span.start if quote_span else 0,
@@ -1855,6 +1993,10 @@ def judge_question_requirements(
 
     requirements = tuple(requirements)
     matcher = QuestionQuoteMatcher(question if question is not None else plan.research_question)
+    valid_digests = {value for value in (analysis_plan_sha256(plan) if host_facts else None, compiled_plan_sha256) if value}
+    contract = _recorded_host_statement(_SURVIVAL_DESIGN_FACT, host_facts, valid_digests)
+    survival_design = landmark_survival_design_evidence(plan, contract) if contract is not None else None
+    source_population = _recorded_host_statement(_SOURCE_ICU_POPULATION_FACT, host_facts, valid_digests)
     judged = tuple(
         _judge(
             item,
@@ -1868,6 +2010,8 @@ def judge_question_requirements(
             compiled_plan_sha256=compiled_plan_sha256,
             named=named,
             matcher=matcher,
+            survival_design=survival_design,
+            source_population=source_population,
         )
         for item in requirements
     )
@@ -1963,6 +2107,8 @@ def _judge(
     decisions: Sequence[ExposureArrangementDecision] = (),
     compiled_plan_sha256: str | None = None,
     named: Sequence[NamedQuestionConcept] = (),
+    survival_design: Mapping[str, Any] | None = None,
+    source_population: Mapping[str, Any] | None = None,
 ) -> JudgedRequirement:
     if item.kind not in KNOWN_REQUIREMENT_KINDS:
         return JudgedRequirement(
@@ -2008,6 +2154,13 @@ def _judge(
         return _judge_exposures(
             item, exposures, plan=plan, sealed=sealed, relatives=relatives, decision=decision,
         )
+    denoted = [relatives(concept) for concept in item.concepts]
+    if survival_design is not None and not any(
+        step.step_id in survival_design["owner_step_ids"]
+        and all(columns.intersection(step.inputs) for columns in denoted)
+        for step in plan.steps
+    ):
+        survival_design = None
     clauses = _judge_clauses(
         item,
         requirements=requirements,
@@ -2017,6 +2170,7 @@ def _judge(
         relatives=relatives,
         sealed_owner_concepts=sealed_owner_concepts,
         compiled_plan_sha256=compiled_plan_sha256,
+        survival_design=survival_design,
     )
     if clauses:
         pending = next((row for row in clauses if row["disposition"] == "needs_clarification"), None)
@@ -2032,14 +2186,31 @@ def _judge(
             )
         return JudgedRequirement(
             item, "covered", "question_methods_clauses_covered",
-            host_judged=True, clauses=clauses,
+            owner_step_ids=tuple(dict.fromkeys(
+                owner for row in clauses if row.get("reason_code") == _SURVIVAL_DESIGN_REASON
+                for owner in row["evidence"]["owner_step_ids"]
+            )), host_judged=True, clauses=clauses,
         )
     if planned and item.gap is None:
         return JudgedRequirement(
             item, "not_covered", QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], host_judged=True,
         )
-    denoted = [relatives(concept) for concept in item.concepts]
     if item.kind == "analysis" and item.gap is None:
+        if survival_facet := _survival_design_facet(item.quote):
+            evidence = _survival_clause_evidence(survival_facet, item.quote, design=survival_design)
+            return JudgedRequirement(
+                item, "covered" if evidence else "not_covered",
+                _SURVIVAL_DESIGN_REASON if evidence else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+                host_judged=True,
+                owner_step_ids=tuple(evidence["owner_step_ids"]) if evidence else (),
+                fact="Signed landmark survival authority declares this design." if evidence else None,
+                clauses=({
+                    "quote": item.quote,
+                    "disposition": "covered" if evidence else "not_covered",
+                    "evidence": evidence,
+                    **({"reason_code": _SURVIVAL_DESIGN_REASON} if evidence else {}),
+                },),
+            )
         ph_owners = _ph_diagnostics_owners(item.quote, matcher=matcher, plan=plan, denoted=denoted)
         if ph_owners is not None:
             return JudgedRequirement(
@@ -2062,6 +2233,24 @@ def _judge(
         if any(columns & reads(step) for columns in denoted)
     )
     if item.kind == "definition":
+        if database := _source_icu_population_database(item.quote):
+            owners = ()
+            if source_population is not None and source_population.get("database") == database:
+                from easyicu.databases.profiles import get_database_profile
+
+                profile = get_database_profile(database)
+                terms = {profile.stay_id_col, database, profile.display_name, *profile.aliases}
+                normalized = {normalize_question_quote(term) for term in terms}
+                if source_population.get("stay_id_column") == profile.stay_id_col and all(
+                    {normalize_question_quote(column) for column in columns} & normalized for columns in denoted
+                ):
+                    owners = source_population_owner_steps(plan, profile.stay_id_col)
+            return JudgedRequirement(
+                item, "covered" if owners else "not_covered",
+                "typed_plan_owner_present" if owners else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+                owner_step_ids=owners, host_judged=True,
+                fact="Typed cohort owner binds the selected database's ICU stays." if owners else None,
+            )
         if not reading and not _defines_the_population(plan, denoted, relatives):
             # A question word that defines nothing the plan reads or selects
             # (a target population such as "septic patients" over an
@@ -2521,7 +2710,8 @@ def _coverage(
                     concept_identity=identity,
                     source_ref="research_context.json.research_question",
                     status=status[disposition],
-                    statement_ref=str(evidence["source_ref"]) if evidence else None,
+                    owner_step_ids=tuple(evidence["owner_step_ids"]) if reason == _SURVIVAL_DESIGN_REASON and evidence else (),
+                    statement_ref=str(evidence["source_ref"]) if evidence and reason != _SURVIVAL_DESIGN_REASON else None,
                     reason_code=reason or (
                         "question_method_clause_stated" if evidence else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"]
                     ),

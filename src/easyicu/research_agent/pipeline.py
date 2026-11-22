@@ -2489,6 +2489,7 @@ class ResearchAgentPipeline:
                         know_how_binding=know_how_binding,
                         planning_contract_context=planning_contract_context,
                         finding_sink=findings.append,
+                        runtime_authority=self._scientific_runtime_authorities.current_case,
                     )
                     if isinstance(progressive_result, _progressive_planning.ProgressiveDesignCanaryDraft):
                         return progressive_result

@@ -173,6 +173,7 @@ def run_pipeline_progressive_planner(
     planning_contract_context: str,
     finding_sink: Callable[[ValidationFinding], None],
     metadata_outline_journal_services: Any = None,
+    runtime_authority: Any = None,
 ) -> ProgressivePlannerRunResult | ProgressiveDesignCanaryDraft:
     """Bind pipeline-owned inputs to the narrow Progressive Planner contract."""
 
@@ -200,6 +201,7 @@ def run_pipeline_progressive_planner(
             know_how_binding=know_how_binding,
             planning_contract_context=planning_contract_context,
             finding_sink=finding_sink,
+            runtime_authority=runtime_authority,
             stop_after_outline=stop_after_outline,
             metadata_outline_journal_task=metadata_outline_journal_task,
             metadata_outline_guard_verifier=metadata_outline_guard_verifier,
@@ -539,6 +541,7 @@ def question_requirement_outcome(
     run_dir: Path,
     planning_contract_context: str = "",
     prompt_metrics: dict[str, Any] | None = None,
+    runtime_authority: Any = None,
 ) -> list[ValidationFinding]:
     """Judge the question's requirements on the compiled plan and record them.
 
@@ -590,7 +593,9 @@ def question_requirement_outcome(
         if suite is not None and suite.candidate_owner
         else {}
     )
-    host_facts = question_requirement_host_facts(context=context, plan=plan, requirements=requirements)
+    host_facts = question_requirement_host_facts(
+        context=context, plan=plan, requirements=requirements, runtime_authority=runtime_authority,
+    )
     judged = judge_question_requirements(
         requirements,
         plan=plan,
@@ -659,6 +664,7 @@ def run_progressive_planner(
     metadata_outline_journal_task: Any = None,
     metadata_outline_guard_verifier: Any = None,
     metadata_outline_literature_sha256: str | None = None,
+    runtime_authority: Any = None,
 ) -> ProgressivePlannerRunResult | ProgressiveDesignCanaryDraft:
     """Run Progressive v2 while importing only a host-validated Dev chain."""
 
@@ -836,6 +842,7 @@ def run_progressive_planner(
         run_dir=run_dir,
         planning_contract_context=planning_contract_context,
         prompt_metrics=prompt_metrics,
+        runtime_authority=runtime_authority,
     ):
         finding_sink(registered_stop(finding))
     return ProgressivePlannerRunResult(
