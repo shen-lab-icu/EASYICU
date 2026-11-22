@@ -28,14 +28,32 @@ from .test_manuscript_definition_numerics import _grouping, _register_context
 from .test_manuscript_quality import _valid_manuscript
 
 
+def _complete_association_manuscript():
+    return _valid_manuscript().replace(
+        "**Results:** Sepsis status was associated with in-hospital mortality.",
+        "**Results:** Sepsis status was associated with in-hospital mortality in the studied cohort.",
+    ).replace(
+        "**Conclusions:** The association requires external validation.",
+        "**Conclusions:** The observed association requires validation in a separate cohort.",
+    )
+
+
 @pytest.mark.parametrize("still_broken", [False, True])
 def test_final_quality_failure_revalidates_within_the_bound_without_analysis(
     tmp_path, monkeypatch, still_broken,
 ):
-    good = _valid_manuscript()
-    bad = good.replace("### Primary association", "### Missing association", 1)
     drafts, bindings, publications = [], [], []
     evidence = EvidenceStore(tmp_path)
+    evidence.register_json(
+        kind="statistic", filename="cohort_summary.json", evidence_id="cohort_summary",
+        description="Synthetic cohort summary", payload={"study_design": "retrospective cohort"},
+    )
+    good = _complete_association_manuscript().replace(
+        "The cohort included eligible ICU stays.",
+        "The cohort included eligible ICU stays {evidence:cohort_summary}.",
+    )
+    good_bound = evidence.bind_manuscript(good, per_step_records=[])
+    bad_bound = good_bound.replace("### Primary association", "### Missing association", 1)
     plan = AnalysisPlan(research_question="ICU cohort description", analysis_type="association_study", steps=[])
     for name in ("_activate_publication_figure", "_activate_publication_inputs", "_write_reproducibility_artifacts"):
         monkeypatch.setattr(write_phase, name, lambda *args, **kwargs: None)
@@ -47,10 +65,12 @@ def test_final_quality_failure_revalidates_within_the_bound_without_analysis(
 
     def bind(*args, **kwargs):
         bindings.append(kwargs["scaffold"])
-        text = bad if len(bindings) == 1 or still_broken else good
+        text = bad_bound if len(bindings) == 1 or still_broken else good_bound
+        path = tmp_path / "manuscript_scaffold_bound.md"
+        path.write_text(text, encoding="utf-8")
         return write_phase._BindingStageResult(
-            text, tmp_path / "bound.md",
-            CritiqueReport(status="blocked" if text == bad else "pass", reviewer="test"),
+            text, path,
+            CritiqueReport(status="blocked" if text == bad_bound else "pass", reviewer="test"),
         )
 
     monkeypatch.setattr(write_phase, "_draft_manuscript", draft)
@@ -72,13 +92,18 @@ def test_final_quality_failure_revalidates_within_the_bound_without_analysis(
     assert drafts[0] is None
     assert drafts[1][0] == good  # Repair source remains raw, never rendered citations.
     assert "results" in drafts[1][1]
-    assert publications == [bad if still_broken else good]
-    assert result.manuscript_critique.status == ("blocked" if still_broken else "pass")
+    if still_broken:
+        assert len(publications) == 1 and bad_bound.strip() in publications[0]
+        assert result.manuscript_critique.status == "needs_revision"
+    else:
+        assert publications == [good_bound]
+        assert result.manuscript_critique.status == "pass"
 
 
 def test_repaired_quality_artifacts_preserve_old_versions_and_bind_new_source(tmp_path):
     store = EvidenceStore(tmp_path)
-    first = _valid_manuscript().replace("## Results", "## Missing results", 1)
+    complete = _complete_association_manuscript()
+    first = complete.replace("## Results", "## Missing results", 1)
     findings = []
     write_phase._persist_manuscript_quality_artifacts(
         bound=first, bound_evidence_id="bound_old", run_dir=tmp_path,
@@ -86,7 +111,7 @@ def test_repaired_quality_artifacts_preserve_old_versions_and_bind_new_source(tm
     )
     old = {r.evidence_id: (r.relative_path, r.sha256) for r in store.records()}
     errors = write_phase._persist_manuscript_quality_artifacts(
-        bound=_valid_manuscript(), bound_evidence_id="bound_new", run_dir=tmp_path,
+        bound=complete, bound_evidence_id="bound_new", run_dir=tmp_path,
         evidence=store, findings=findings,
     )
     assert not errors

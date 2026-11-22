@@ -184,7 +184,12 @@ from .writer_evidence import (
 from .manuscript_state import (
     MANIFEST_COMMENT_RE as _MANIFEST_COMMENT_RE,
 )
-from .manuscript_state import ManuscriptState, render_not_generated
+from .manuscript_state import (
+    ManuscriptState,
+    finalize_manuscript_critique,
+    persist_manuscript_critique as _persist_manuscript_critique,
+    render_not_generated,
+)
 from .manuscript_repair_pass import ManuscriptRepairPass
 from .manuscript_method_facts import (
     audit_bound_source_method_facts,
@@ -584,26 +589,6 @@ def _blocked_manuscript_critique(
     )
 
 
-def _blocked_critique(
-    critique: CritiqueReport,
-    *,
-    unsupported_claims: Sequence[str] | None = None,
-    concerns: Sequence[str] | None = None,
-    suggested_repairs: Sequence[str] | None = None,
-) -> CritiqueReport:
-    """Block a critique and append the deterministic reasons to the named lists."""
-
-    update: dict[str, Any] = {"status": "blocked"}
-    for field, extra in (
-        ("unsupported_claims", unsupported_claims),
-        ("concerns", concerns),
-        ("suggested_repairs", suggested_repairs),
-    ):
-        if extra is not None:
-            update[field] = list(getattr(critique, field)) + list(extra)
-    return critique.model_copy(update=update)
-
-
 def _review_manuscript_with_fail_safe(
     critic: CriticAgent,
     *,
@@ -633,33 +618,6 @@ def _review_manuscript_with_fail_safe(
             ),
             exception_type,
         )
-
-
-def _persist_manuscript_critique(
-    *,
-    critique: CritiqueReport,
-    run_dir: Path,
-    evidence: Any,
-    producer: str,
-) -> Path:
-    """Persist the critique contract on success, failure, and skipped writes."""
-
-    critique_path = run_dir / "manuscript_critique.json"
-    from ..authority.evidence_store import _atomic_write_text
-
-    _atomic_write_text(critique_path, critique.model_dump_json(indent=2), expected_root=run_dir)
-    evidence.register_file(
-        kind="log",
-        description=(
-            "Structured manuscript critique or explicit blocked fail-safe decision."
-        ),
-        source_path=critique_path,
-        evidence_id="manuscript_critique",
-        producer=producer,
-        generation_mode="system",
-        on_sha_change="new_id",
-    )
-    return critique_path
 
 
 def _classify_critic_review(critic, bound, evidence_names):
@@ -3314,92 +3272,17 @@ def _bind_and_review_manuscript(
 
     if demoted_missing_ids or caveat_finding:
         critique_integrity_codes += (UNVERIFIED_EVIDENCE,)
-    if manuscript_output_blockers:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            unsupported_claims=manuscript_output_blockers,
-            concerns=[
-                "The writer did not produce a usable evidence-bound manuscript; "
-                "the run must remain analysis-only until writer output is regenerated."
-            ],
-        )
-    if caveat_finding is not None:
-        manifest_comment_counts = caveat_finding.detail["manifest_comment_counts"]
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            unsupported_claims=[
-                "Bound manuscript contains unresolved manifest caveat comments "
-                f"({manifest_comment_counts['error']} error, "
-                f"{manifest_comment_counts['warning']} warning)."
-            ],
-            concerns=[
-                "Manuscript cites records that are not manuscript-facing clean "
-                "because their evidence records carry active warning/error caveats."
-            ],
-        )
-    if manuscript_numeric_findings:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            unsupported_claims=[finding.message for finding in manuscript_numeric_findings],
-            concerns=["Manuscript numeric claims disagree with registered step_summary values."],
-        )
-    if reader_label_blocked:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            concerns=["Replace internal codes with their registered display labels before delivery."],
-        )
-    if manuscript_quality_errors:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            concerns=[
-                "The deterministic manuscript quality audit found structural, "
-                "terminology, or cross-section consistency errors."
-            ],
-            suggested_repairs=[
-                item.message for item in manuscript_quality_errors[:8]
-            ],
-        )
-    if question_coverage_findings:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            concerns=["writer_question_coverage found unanswered planned result parts."],
-            suggested_repairs=[item.message for item in question_coverage_findings[:8]],
-        )
-    _persist_manuscript_critique(
-        critique=manuscript_critique,
-        run_dir=run_dir,
-        evidence=evidence,
-        producer="pipeline" if critic_review_error else "critic",
+    manuscript_critique = finalize_manuscript_critique(
+        manuscript_critique,
+        critic_review_error=critic_review_error,
+        manuscript_output_blockers=manuscript_output_blockers,
+        caveat_finding=caveat_finding,
+        manuscript_numeric_findings=manuscript_numeric_findings,
+        reader_label_blocked=reader_label_blocked,
+        manuscript_quality_errors=manuscript_quality_errors,
+        question_coverage_findings=question_coverage_findings,
+        run_dir=run_dir, evidence=evidence, findings=findings,
     )
-    if critic_review_error is not None:
-        findings.append(
-            ValidationFinding(
-                validator="critic_agent",
-                severity="error",
-                message=(
-                    "CriticAgent failed during manuscript review; a blocked "
-                    "fail-safe critique was persisted instead of a passing result."
-                ),
-                evidence_ids=["manuscript_critique"],
-                detail={"exception_type": critic_review_error, "reason_code": CRITIC_REVIEW_UNAVAILABLE},
-            )
-        )
-    elif manuscript_critique.status in {"needs_revision", "blocked"}:
-        findings.append(
-            ValidationFinding(
-                validator="critic_agent",
-                severity="error",
-                message=(
-                    f"CriticAgent marked manuscript as {manuscript_critique.status}: "
-                    + "; ".join(
-                        manuscript_critique.concerns
-                        or manuscript_critique.suggested_repairs
-                        or ["review required"]
-                    )
-                ),
-                evidence_ids=["manuscript_critique"],
-            )
-        )
     return _BindingStageResult(
         bound=bound,
         bound_path=bound_path,

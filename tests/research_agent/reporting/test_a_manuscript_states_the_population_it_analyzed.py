@@ -1087,10 +1087,16 @@ def test_the_draft_stage_hands_one_population_to_the_digest_and_the_citation_rep
     }
     for name in (
         "_repair_common_writer_citation_omissions",
+        "_build_and_register_writer_evidence_digest",
+    ):
+        (call,) = _calls(draft, name)
+        keywords = {item.arg: ast.unparse(item.value) for item in call.keywords}
+        assert keywords["population"] == "population"
+    for name in (
         "_render_writer_evidence_digest",
         "_render_writer_evidence_digest_v2",
     ):
-        (call,) = _calls(draft, name)
+        (call,) = _calls(write_phase._build_and_register_writer_evidence_digest, name)
         keywords = {item.arg: ast.unparse(item.value) for item in call.keywords}
         assert keywords["population"] == "population"
     (reported,) = _calls(draft, "_citation_repair_findings")

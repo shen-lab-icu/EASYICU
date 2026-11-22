@@ -35,7 +35,7 @@ from .manuscript_baseline import (
     extract_baseline_mentions_from_feedback,
     fill_missing_baseline_methods_statement,
 )
-from .manuscript_finding_classes import REQUIRED_SECTION_INCOMPLETE
+from .manuscript_finding_classes import REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
     DEFINITION_NOT_FROM_DICTIONARY,
@@ -1473,21 +1473,6 @@ def _host_post_exhaustion_convergence(
         )
 
 
-def _exc_matches_definition_findings(
-    exc: EvidenceEnforcementError,
-    def_findings: Sequence[Any],
-) -> bool:
-    detail = exc.detail if isinstance(exc.detail, Mapping) else {}
-    raw_rejected = (
-        *(detail.get("removed_sentences") or ()),
-        *(detail.get("unsupported_scientific_claim_sentences") or ()),
-    )
-    if not raw_rejected or not def_findings:
-        return False
-    finding_keys = {sentence_key(f.offending_sentence) for f in def_findings}
-    return any(sentence_key(str(sentence)) in finding_keys for sentence in raw_rejected)
-
-
 def _merge_definition_errors(
     errors: dict[str, tuple[str, ...]],
     prior_feedback: tuple[RepairFeedback, ...],
@@ -1568,7 +1553,24 @@ def run_manuscript_audit_repair(
         from .manuscript_draft_delivery import forward_action_for_delivery_stop
 
         init_detail = initial_bind_exc.detail if isinstance(initial_bind_exc.detail, Mapping) else {}
-        if init_detail.get("reason_codes"):
+        repairable_initial = tuple(f for f in initial_dict_findings if f.required_sentence)
+        initial_rejected_claims = tuple(
+            str(sentence).strip()
+            for sentence in (
+                *(init_detail.get("removed_sentences") or ()),
+                *(init_detail.get("unsupported_scientific_claim_sentences") or ()),
+            )
+            if str(sentence).strip()
+        )
+        definition_keys = {sentence_key(f.offending_sentence) for f in repairable_initial}
+        matches_def_only = bool(initial_rejected_claims) and all(
+            sentence_key(sentence) in definition_keys for sentence in initial_rejected_claims
+        )
+        reason_codes = set(init_detail.get("reason_codes") or ())
+        # A verified definition can replace the rejected prose before a fresh
+        # STRICT bind. Any other typed integrity error keeps its original stop.
+        definition_retry = matches_def_only and reason_codes <= {NUMERIC_REMOVAL, UNSUPPORTED_RESULT_CLAIM}
+        if reason_codes and not definition_retry:
             receipt.update(
                 status="non_repairable", remaining_codes=init_detail["reason_codes"],
                 integrity_stop={key: init_detail[key] for key in ("reason_codes", "forward_action")},
@@ -1587,18 +1589,6 @@ def run_manuscript_audit_repair(
             )
             _persist(run_dir, evidence, receipt)
             raise
-        repairable_initial = tuple(f for f in initial_dict_findings if f.required_sentence)
-        initial_rejected_claims = tuple(
-            str(sentence).strip()
-            for sentence in (
-                *(init_detail.get("removed_sentences") or ()),
-                *(init_detail.get("unsupported_scientific_claim_sentences") or ()),
-            )
-            if str(sentence).strip()
-        )
-        matches_def_only = bool(
-            repairable_initial and _exc_matches_definition_findings(initial_bind_exc, repairable_initial)
-        )
         if (
             skip_repair
             or init_detail.get("tbd_sentences")
@@ -1742,12 +1732,7 @@ def run_manuscript_audit_repair(
         if binding is None:
             # First try U22 recorded-definition fallback alone when initial failure was
             # strictly a dictionary paraphrase/contradiction (keeps U22 pass-path exact).
-            def_keys = {sentence_key(f.offending_sentence) for f in repairable_initial}
-            only_def_rejected = bool(
-                repairable_initial
-                and initial_rejected_claims
-                and all(sentence_key(s) in def_keys for s in initial_rejected_claims)
-            )
+            only_def_rejected = matches_def_only
             if only_def_rejected:
                 fallback = _host_recorded_definition_fallback(
                     current.scaffold, current, None, bind, section_errors, findings,
@@ -2347,18 +2332,15 @@ def run_manuscript_audit_repair(
                 "forward_action": receipt["forward_action"],
             },
         )
-    if section_tokens_exc is not None and not conv_stop_reason:
+    if section_tokens_exc is not None:
         from .manuscript_draft_delivery import forward_action_for_delivery_stop
 
-        receipt.setdefault("stop_reason", "repair_authority_changed")
-        receipt.setdefault(
-            "forward_action",
-            forward_action_for_delivery_stop(
-                str(receipt["stop_reason"]),
-                receipt.get("remaining_codes") or ("MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",),
-            ),
+        code = "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED"
+        receipt.update(
+            status="rejected",
+            stop_reason="repair_authority_changed",
+            forward_action=forward_action_for_delivery_stop("repair_authority_changed", (code,)),
         )
-        receipt["status"] = "rejected"
         _persist(run_dir, evidence, receipt)
         raise section_tokens_exc
     if last_rejection or REQUIRED_SECTION_INCOMPLETE in _codes(errors):

@@ -211,7 +211,7 @@ def test_full_report_compiler_and_final_binding_keep_all_question_parts(tmp_path
 
 def test_uncovered_question_blocks_a_passing_writer_critique(tmp_path, monkeypatch):
     from easyicu.research_agent.reporting import write_phase
-    from easyicu.research_agent.schema import CritiqueReport
+    from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep, CritiqueReport
 
     store, records = _store(tmp_path)
     facts = compile_counts_only_report_facts(
@@ -222,6 +222,11 @@ def test_uncovered_question_blocks_a_passing_writer_critique(tmp_path, monkeypat
     monkeypatch.setattr(write_phase, "_persist_reader_artifacts", lambda **k: None)
     monkeypatch.setattr(write_phase, "_persist_manuscript_quality_artifacts", lambda **k: [])
     findings = []
+    fixture_plan = _plan()
+    plan = AnalysisPlan.model_construct(
+        analysis_type=fixture_plan.analysis_type,
+        steps=[AnalysisStep.model_construct(**vars(step)) for step in fixture_plan.steps],
+    )
     result = write_phase._bind_and_review_manuscript(
         SimpleNamespace(_evidence_enforcement_mode=EvidenceEnforcementMode.STRICT),
         critic=SimpleNamespace(review_manuscript=lambda **k: CritiqueReport(reviewer="synthetic", status="pass")),
@@ -229,7 +234,7 @@ def test_uncovered_question_blocks_a_passing_writer_critique(tmp_path, monkeypat
         current_evidence_names=[r.evidence_id for r in store.records()],
         scaffold=DRAFT, writer_error_message=None, writer_probe_mode=False,
         writer_probe_failed_steps=(), run_dir=store.root, reader_display_labels=LABELS,
-        manuscript_language="en", plan=_plan(),
+        manuscript_language="en", plan=plan,
     )
     missing = [f for f in findings if f.validator == "writer_question_coverage"]
     assert {f.detail["outcome"] for f in missing} == {"recovery", "support"}

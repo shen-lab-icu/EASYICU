@@ -19,7 +19,7 @@ from easyicu.research_agent.reporting.manuscript_tables import (
     ManuscriptTableProjectionError,
     build_manuscript_tables,
 )
-from easyicu.research_agent.schema import ResearchContext
+from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep, ResearchContext
 
 
 def _register(store, name, payload, *, kind="statistic", step="synthetic"):
@@ -68,9 +68,11 @@ def _flag_context():
 
 def test_conflicting_clinical_level_label_stops_manuscript_projection(tmp_path):
     context = _flag_context()
-    plan = SimpleNamespace(
+    plan = AnalysisPlan.model_construct(
         display_labels={"status_flag=1": "Score reached 4 points"},
-        steps=[SimpleNamespace(table_one_spec=SimpleNamespace(group_by="status_flag"))],
+        steps=[AnalysisStep.model_construct(
+            step_id="baseline", table_one_spec=SimpleNamespace(group_by="status_flag"),
+        )],
     )
     with pytest.raises(ManuscriptTableProjectionError, match="registered exposure definition"):
         build_manuscript_tables(plan=plan, evidence_records=(), run_dir=tmp_path, context=context)

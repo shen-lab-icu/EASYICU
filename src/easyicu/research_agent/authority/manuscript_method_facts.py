@@ -108,6 +108,8 @@ class ManuscriptMethodFact:
     #: Numeric values reproduced from typed source fields, never parsed from text.
     #: The binder may use them only on this exact fact line in its section.
     typed_values: tuple[float, ...] = ()
+    #: Event-anchored times may be too short for the ordinary prose scanner.
+    scan_exact_timing: bool = False
 
     @property
     def scaffold(self) -> str:
@@ -702,6 +704,7 @@ def _executed_design_facts(
                         evidence_id=flow.table.evidence_id,
                         executed_hour_spans=((0.0, flow.hours),),
                         typed_values=(flow.hours,),
+                        scan_exact_timing=True,
                     ))
                 if (
                     exposure_outcome_distribution_result_receipt_valid(summary)
@@ -815,7 +818,7 @@ def _context_facts(
         facts.extend(
             ManuscriptMethodFact(
                 source_field=rule.field, text=rule.text, source_sha256=source.sha256,
-                typed_values=rule.typed_values, section="cohort",
+                typed_values=rule.typed_values, section="cohort", scan_exact_timing=True,
             )
             for rule in landmark_methods(context.user_preferences.sensitivity_specs, hours)
         )
