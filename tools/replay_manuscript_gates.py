@@ -118,9 +118,10 @@ from tools.replay_cohort_authority import (
 
 _SCHEMA = "easyicu.manuscript_gate_replay/1"
 _BOUND = "manuscript_scaffold_bound.md"
-_SCAFFOLDS = ("manuscript_scaffold.md", "manuscript_scaffold_numeric_filtered.md")
+_SCAFFOLD = "manuscript_scaffold.md"
+_SCAFFOLD_ID = "manuscript_scaffold_raw"
 _ROOT_FILES = {
-    _BOUND, *_SCAFFOLDS, "manuscript_draft.json", "manuscript_critique.json",
+    _BOUND, "manuscript_draft.json", "manuscript_critique.json",
     "analysis_plan.json", "research_context.json",
     "manifest.json", "manifest_partial.json", "run_status.json", "quality_gate.json",
     "manuscript_audit_repair.json",
@@ -362,20 +363,25 @@ def _screen_aggregate_log(data: bytes, suffix: str):
         raise ReplayError("replay_unsafe_archive_file")
 
 
-def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
+def _read_archive_file(source: Path, relative: Path, *, scaffold_digests=None, **role) -> bytes | None:
     digest_only = _protected_digest_sidecar(relative)
     flow_digest = role.get("flow_digest")
     registered_record = role.get("registered_record")
-    registered_digest = str(registered_record.get("sha256") or "").lower() if registered_record is not None else None
+    expected_digests = (
+        {str(registered_record.get("sha256") or "").lower()} if registered_record is not None else scaffold_digests
+    )
     registered_report_size = role.get("registered_report_size")
     if flow_digest and not any(
         relative.name == name or relative.name.endswith(f"__{name}") for name in _FLOW_NAMES
     ):
         raise ReplayError("replay_unsafe_archive_file")
     allowed_metadata = role.get("materialization") and relative == Path("cohort_analysis_provenance.json")
-    if (_row_file(relative) and not (digest_only or flow_digest or allowed_metadata)) or not _archive_file_allowed(relative, **role):
+    writer_checkpoint = scaffold_digests is not None and relative == Path(_SCAFFOLD)
+    if (_row_file(relative) and not (digest_only or flow_digest or allowed_metadata)) or not (
+        writer_checkpoint or _archive_file_allowed(relative, **role)
+    ):
         raise ReplayError("replay_unsafe_archive_file")
-    if registered_digest is not None and not re.fullmatch(r"[0-9a-f]{64}", registered_digest):
+    if expected_digests is not None and not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in expected_digests):
         raise ReplayError("replay_registered_aggregate_digest_missing")
     limit = 66 if digest_only else _MAX_BYTES
     try:
@@ -389,7 +395,7 @@ def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
                 raise ReplayError("replay_registered_aggregate_size_mismatch")
             fd = directory.open(relative.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
             is_csv = relative.suffix.lower() == ".csv"
-            is_text_log = registered_digest is not None and relative.suffix in {".txt", ".md"}
+            is_text_log = expected_digests is not None and relative.suffix in {".txt", ".md"}
             with os.fdopen(fd, "rb", buffering=0 if is_csv or digest_only or is_text_log else -1) as stream:
                 opened = os.fstat(stream.fileno())
                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
@@ -410,10 +416,10 @@ def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
                 raise ReplayError("replay_unsafe_archive_file")
             if flow_digest and hashlib.sha256(data).hexdigest() != flow_digest:
                 raise ReplayError("replay_cohort_flow_digest_mismatch")
-            if registered_digest is not None:
+            if expected_digests is not None:
                 if len(data) != info.st_size or len(data) != opened.st_size:
                     raise ReplayError("replay_registered_aggregate_size_mismatch")
-                if hashlib.sha256(data).hexdigest() != registered_digest:
+                if hashlib.sha256(data).hexdigest() not in expected_digests:
                     raise ReplayError("replay_registered_aggregate_digest_mismatch")
                 if is_text_log or relative.suffix == ".json":
                     _screen_aggregate_log(data, relative.suffix)
@@ -438,6 +444,8 @@ def _registered_binding_product(record, relative, *, report=False):
     name = relative.name.removeprefix(f"{evidence_id}__")
     if name == relative.name:
         return False
+    if name == _SCAFFOLD:
+        return _is_writer_scaffold_record(record)
     if evidence_id in _LITERATURE_EVIDENCE:
         return record.get("kind") == "log" and name == f"{evidence_id}.json" and not record.get("produced_by_step")
     step = record.get("produced_by_step")
@@ -447,6 +455,46 @@ def _registered_binding_product(record, relative, *, report=False):
         pattern = _STEP_REPORT_PATH if report else _STEP_LOG_PATH
         return bool(pattern.fullmatch(relative.name))
     return record.get("kind") == "table" and name in _NUMERIC_TABLES
+
+
+def _is_writer_scaffold_record(record):
+    evidence_id = record.get("evidence_id")
+    return (
+        isinstance(evidence_id, str)
+        and (evidence_id == _SCAFFOLD_ID or (
+            re.fullmatch(rf"{_SCAFFOLD_ID}_v[0-9]+", evidence_id)
+            and (record.get("metadata") or {}).get("resume_supersedes") == _SCAFFOLD_ID
+        ))
+        and tuple(record.get(key) for key in ("kind", "producer", "generation_mode", "produced_by_step"))
+        == ("log", "writer", "llm", None)
+        and evidence_relative(record) == Path("evidence", f"{evidence_id}__{_SCAFFOLD}")
+    )
+
+
+def _snapshot_writer_scaffold(source, target, records):
+    # register_file appends changed checkpoints and reuses the original ID when
+    # its bytes recur. Let the pipeline-root file select among registered digests.
+    writer_records = [record for record in records if _is_writer_scaffold_record(record)]
+    if not writer_records:
+        return
+    checkpoints = {record["sha256"]: record for record in writer_records}
+    try:
+        scaffold = _read_archive_file(source, Path(_SCAFFOLD), scaffold_digests=checkpoints.keys())
+    except ReplayError as exc:
+        if str(exc) in {"replay_registered_aggregate_digest_mismatch", "replay_registered_aggregate_digest_missing"}:
+            return
+        raise
+    record = (checkpoints.get(hashlib.sha256(scaffold).hexdigest()) if scaffold is not None
+              else writer_records[-1])
+    if record is not None:
+        relative = evidence_relative(record)
+        registered = _read_archive_file(source, relative, registered_record=record)
+        if registered is not None:
+            (target / relative).write_bytes(registered)
+        if scaffold is None:
+            scaffold = registered
+    if scaffold is not None:
+        (target / _SCAFFOLD).write_bytes(scaffold)
 
 
 def _snapshot(source: Path, target: Path, *, authority_only: bool = False) -> EvidenceStore:
@@ -469,12 +517,16 @@ def _snapshot(source: Path, target: Path, *, authority_only: bool = False) -> Ev
         _copy_file(source, target, Path("evidence", name))
 
     snapshot = load_current_evidence_snapshot(target)
+    if not authority_only:
+        _snapshot_writer_scaffold(source, target, snapshot.records)
     for record in snapshot.records:
         relative = evidence_relative(record)
         if relative is None:
             continue
         prefix = f"{record.get('evidence_id')}__"
         name = relative.name.removeprefix(prefix)
+        if name == _SCAFFOLD:
+            continue
         if authority_only and name != "step_attempt_history.jsonl":
             continue
         if _registered_binding_product(record, relative):
@@ -591,12 +643,8 @@ def _bound_input(root, evidence, steps, labels):
         text = (root / _BOUND).read_text(encoding="utf-8")
         if text.strip() and not is_not_generated(text):
             return text, "bound"
-    for name in _SCAFFOLDS:
-        if (root / name).is_file():
-            text = (root / name).read_text(encoding="utf-8")
-            if text.strip() and not is_not_generated(text):
-                break
-    else:
+    text = _saved_writer_scaffold(root)
+    if text is None:
         draft = _json_object(root, "manuscript_draft.json")
         text = draft.get("markdown") or draft.get("markdown_preview") or ""
         if (
@@ -986,9 +1034,7 @@ def _host_failures(root, plan, reasons):
     return failures
 
 
-def _writer_input(text, origin, verified):
-    if origin == "scaffold":
-        return text
+def _writer_input(text, verified):
     records = {record.relative_path: record for record in verified}
 
     def restore_token(match):
@@ -1000,40 +1046,58 @@ def _writer_input(text, origin, verified):
     )
 
 
-def _registered_writer_input(root, evidence):
-    record = evidence.get("manuscript_scaffold_raw")
-    path = root / _SCAFFOLDS[0]
-    if (
-        record is None or record.kind != "log"
-        or (record.producer, record.generation_mode, record.produced_by_step) != ("writer", "llm", None)
-        or not path.is_file()
-    ):
+def _saved_writer_scaffold(root):
+    path = root / _SCAFFOLD
+    if not path.is_file():
         return None
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != record.sha256:
-        return None
-    scaffold = raw.decode("utf-8")
+    scaffold = path.read_text(encoding="utf-8")
     return scaffold if scaffold.strip() and not is_not_generated(scaffold) else None
 
 
-def _try_host_repair(root, text, origin, evidence, steps, plan, context, literature, language, saved_reasons,
+def _explain_unverified_evidence(detail, evidence, steps):
+    ambiguous = set(detail.get("ambiguous_evidence_aliases", ()))
+    current = {record.evidence_id for record in current_evidence_records(evidence.records(), steps)}
+    failures = []
+    for ref in sorted(set(detail.get("missing_evidence_ids", ()))):
+        if not _AUTHORITY_NAME.fullmatch(ref):
+            continue
+        record = evidence.get(ref)
+        relative = evidence_relative(record) if record is not None else None
+        if ref in ambiguous:
+            reason = "conflicted"
+        elif record is not None and record.evidence_id not in current:
+            reason = "not_current"
+        elif relative is None or not (evidence.root / relative).is_file():
+            reason = "not_in_snapshot"
+        else:
+            reason = "digest_mismatch"
+        failures.append({"evidence_id": ref, "reason_class": reason})
+    return failures
+
+
+def _try_host_repair(root, text, evidence, steps, plan, context, literature, language, saved_reasons,
                      result, *, proofs, explanation):
-    from tools.replay_manuscript_repair import LLM_REQUIRED, OfflineRoles, run_host_repair
+    from easyicu.research_agent.reporting.manuscript_finding_classes import (
+        UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE,
+    )
+    from tools.replay_manuscript_repair import LEGACY_INCOMPATIBLE, LLM_REQUIRED, OfflineRoles, run_host_repair
 
     roles = OfflineRoles()
     repaired_reasons = set()
     records = evidence.current_verified_records(steps)
-    scaffold = _registered_writer_input(root, evidence)
+    scaffold = _saved_writer_scaffold(root)
+    bound_fallback = scaffold is None
+    result["writer_input"] = "bound_fallback" if bound_fallback else "registered_scaffold"
     if explanation is not None:
-        explanation["writer_input"] = "registered_scaffold" if scaffold else origin
-    if scaffold is None:
-        scaffold = _writer_input(text, origin, records)
+        explanation["writer_input"] = result["writer_input"]
+    if bound_fallback:
+        scaffold = _writer_input(text, records)
     ready, numeric, complete, count = False, False, False, 0
     try:
         with protected_cohort_authority(root, proofs):
             binding = run_host_repair(
                 root, scaffold, evidence=evidence, steps=steps, plan=plan, context=context,
-                literature=literature, language=language, roles=roles,
+                literature=literature, language=language, roles=roles, explanation=explanation,
             )
         ready, numeric, complete, count = _audit_candidate(
             root, binding.bound, "host_repair", evidence, steps, plan, context, literature, language,
@@ -1049,6 +1113,16 @@ def _try_host_repair(root, text, origin, evidence, steps, plan, context, literat
                 re.fullmatch(r"MANUSCRIPT_[A-Z0-9_]+", code) or code == "replay_primary_result_authority_unavailable"
             ) and classify_finding_code(code) != "editorial"
         )
+        if explanation is not None and UNVERIFIED_EVIDENCE in codes:
+            explanation["unverified_evidence"] = _explain_unverified_evidence(detail, evidence, steps)
+        if bound_fallback and detail.get("unsupported_scientific_claim_sentences"):
+            # The saved prose audit has already checked numeric provenance. Only
+            # reclassify findings from this specific scaffold enforcement error.
+            repaired_reasons.discard(_reason(UNSUPPORTED_RESULT_CLAIM, "write_phase"))
+            repaired_reasons.add(_reason("replay_writer_scaffold_unavailable", "write_phase", "replay_limit"))
+            repaired_reasons.update(reason for reason in saved_reasons if reason.finding_class == "integrity")
+            if all(reason.finding_class == "replay_limit" for reason in repaired_reasons):
+                result["outcome"] = LEGACY_INCOMPATIBLE
         if not repaired_reasons and (not roles.requested or not any(
             classify_finding_code(code) == "editorial" for code in codes if isinstance(code, str)
         )):
@@ -1137,7 +1211,7 @@ def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explana
             return
         if repair and plan is not None and not reasons and not (ready or count) and numeric and complete and not causal_block:
             ready, numeric, complete, count, candidate_reasons = _try_host_repair(
-                root, text, origin, evidence, steps, plan, context, literature, language, candidate_reasons,
+                root, text, evidence, steps, plan, context, literature, language, candidate_reasons,
                 result, proofs=proofs, explanation=explanation,
             )
         reasons.update(candidate_reasons)
@@ -1162,7 +1236,7 @@ def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explana
         host_delivery_failure=host_failures[0] if host_failures else None,
     )
     verdict = ManuscriptOutcome.model_validate(completion_outcomes(axes)["manuscript_outcome"])
-    if result.get("outcome") == "replay_llm_call_required" and not reasons:
+    if result.get("outcome") in _REPLAY_LIMITS and all(reason.finding_class == "replay_limit" for reason in reasons):
         return
     if verdict.reason_code and not reasons:
         reasons.add(_reason(verdict.reason_code, "completion"))
@@ -1183,7 +1257,7 @@ def _pipeline_runs(path):
     if not (path / _BOUND).is_file() and pipeline.is_dir() and not pipeline.is_symlink():
         runs = sorted(
             child for child in pipeline.iterdir() if child.is_dir() and not child.is_symlink()
-            and any((child / name).is_file() for name in (_BOUND, *_SCAFFOLDS, "run_status.json"))
+            and any((child / name).is_file() for name in (_BOUND, _SCAFFOLD, "run_status.json"))
         )
         if runs:
             return runs
