@@ -15,6 +15,8 @@
     const rawOptions = context && Array.isArray(context.options) ? context.options : [];
     if (!code || !rawOptions.length) return '';
     const cardSha = String(context.card_sha256 || '').trim();
+    const pattern = String(context.action_pattern || item.forward_action_pattern || '').trim();
+    const patternAttr = pattern ? ` data-gpi-forward-pattern="${esc(pattern)}"` : '';
     const disabledAttr = disabled ? ' disabled' : '';
     return rawOptions.map(option => {
       if (!option || typeof option !== 'object') return '';
@@ -29,13 +31,29 @@
       );
       const body = `<strong>${esc(label)}</strong>${effect ? `<span>${esc(effect)}</span>` : ''}${requirement ? `<small>${esc(requirement)}</small>` : ''}`;
       if (kind === 'decision') {
-        return `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${disabledAttr}>${body}</button>`;
+        return `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${patternAttr}${disabledAttr}>${body}</button>`;
       }
       const draft = tr(String(option.draft_en || ''), String(option.draft_zh || option.draft_en || ''));
       if (!draft) return '';
-      return `<button class="gpi-decision-option" type="button" data-gpi-composer-prefill="${esc(draft)}" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-prefill="${esc(optionId)}"${disabledAttr}>${body}</button>`;
+      return `<button class="gpi-decision-option" type="button" data-gpi-composer-prefill="${esc(draft)}" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-prefill="${esc(optionId)}"${patternAttr}${disabledAttr}>${body}</button>`;
     }).filter(Boolean).join('');
   }
 
-  window.EasyICU.guidedPi.declare('planDecisions', { optionsHtml });
+  function forwardActionsHtml(review, helpers) {
+    if (!review || typeof review !== 'object') return '';
+    const seen = new Set();
+    const sources = [
+      ...(Array.isArray(review.authorization_questions) ? review.authorization_questions : []),
+      ...(Array.isArray(review.forward_actions) ? review.forward_actions : []),
+    ];
+    return sources.map(item => {
+      const code = String((item && item.code) || '').trim();
+      if (!code || seen.has(code)) return '';
+      const html = optionsHtml(item, helpers);
+      if (html) seen.add(code);
+      return html;
+    }).filter(Boolean).join('');
+  }
+
+  window.EasyICU.guidedPi.declare('planDecisions', { optionsHtml, forwardActionsHtml });
 })();

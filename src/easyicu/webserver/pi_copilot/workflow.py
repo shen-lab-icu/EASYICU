@@ -750,9 +750,16 @@ def build_research_workflow_snapshot(
         return rows
 
     def projected_authorization_question(item: Mapping[str, Any]) -> Dict[str, Any]:
+        code = str(item.get("code") or "")[:120]
+        question_text = str(item.get("authorization_question") or "").strip()
+        if not question_text and code in plan_decisions._AUTHORIZATION_DECISION_SPECS:
+            question_text = (
+                str(item.get("remediation") or "").strip()
+                or str(item.get("message") or "").strip()
+            )
         row: Dict[str, Any] = {
-            "code": str(item.get("code") or "")[:120],
-            "question": str(item.get("authorization_question") or "")[:1_200],
+            "code": code,
+            "question": question_text[:1_200],
         }
         evidence = str(item.get("message") or "").strip()
         if evidence:
@@ -834,7 +841,10 @@ def build_research_workflow_snapshot(
                 and str(item.get("code") or "") not in legacy_proposal_codes
                 and str(item.get("code") or "")
                 not in resolved_study_authority_codes
-                and str(item.get("authorization_question") or "").strip()
+                and (
+                    str(item.get("authorization_question") or "").strip()
+                    or str(item.get("code") or "") in plan_decisions._AUTHORIZATION_DECISION_SPECS
+                )
             ],
             "remediation_buckets": {
                 route: projected_remediation_codes(route)
@@ -1835,6 +1845,91 @@ def _enrich_plan_review(
             snapshot = snapshot.model_copy(
                 update={"next_action_code": "agent_plan_configuration_required"}
             )
+    if (
+        isinstance(snapshot.plan_review_summary, Mapping)
+        and isinstance(agent_plan, Mapping)
+        and snapshot.next_action_code
+        in {"plan_scientific_changes_required", "agent_plan_revision_nonconvergent"}
+    ):
+        scientific_review_payload = payloads.get("scientific_plan_review.json")
+        raw_findings = (
+            scientific_review_payload.get("findings")
+            if isinstance(scientific_review_payload, Mapping)
+            and isinstance(scientific_review_payload.get("findings"), list)
+            else []
+        )
+        summary_dict = dict(snapshot.plan_review_summary)
+        current_questions = list(summary_dict.get("authorization_questions") or ())
+        existing_codes = {
+            str(q.get("code") or "").strip()
+            for q in current_questions
+            if isinstance(q, Mapping)
+        }
+        blocker_codes = set(
+            str(code).strip()
+            for code in (summary_dict.get("automatic_revision_blockers") or ())
+            if str(code).strip()
+        )
+        projected_forward_actions: list[Dict[str, Any]] = [
+            dict(q) for q in current_questions if isinstance(q, Mapping)
+        ]
+        for finding in raw_findings[:40]:
+            if not isinstance(finding, Mapping):
+                continue
+            code = str(finding.get("code") or "").strip()
+            if not code or code in existing_codes:
+                continue
+            is_non_planner_blocker = (
+                code in blocker_codes
+                or (
+                    finding.get("severity") == "blocker"
+                    and str(finding.get("remediation_route") or "") != "agent_plan_revision"
+                )
+            )
+            include_for_nonconvergent = (
+                snapshot.next_action_code == "agent_plan_revision_nonconvergent"
+                and finding.get("severity") == "blocker"
+            )
+            if not (is_non_planner_blocker or include_for_nonconvergent):
+                continue
+            forward_item = plan_decisions.blocker_forward_action_item(
+                finding, plan=agent_plan, study=study
+            )
+            if forward_item is None:
+                continue
+            existing_codes.add(code)
+            projected_forward_actions.append(forward_item)
+            if snapshot.next_action_code == "plan_scientific_changes_required":
+                current_questions.append(forward_item)
+        if (
+            not projected_forward_actions
+            and snapshot.next_action_code == "plan_scientific_changes_required"
+            and list(
+                (summary_dict.get("remediation_buckets") or {}).get("agent_plan_revision")
+                or ()
+            )
+        ):
+            projected_forward_actions.append(
+                {
+                    "kind": "regenerate_plan",
+                    "codes": list(
+                        (summary_dict.get("remediation_buckets") or {}).get(
+                            "agent_plan_revision"
+                        )
+                        or ()
+                    ),
+                }
+            )
+        updated_summary = {
+            **summary_dict,
+            "authorization_questions": current_questions,
+            **(
+                {"forward_actions": projected_forward_actions}
+                if projected_forward_actions
+                else {}
+            ),
+        }
+        snapshot = snapshot.model_copy(update={"plan_review_summary": updated_summary})
     plan_preview = project_plan_conversation_preview(
         agent_plan, study=study, review_summary=snapshot.plan_review_summary,
         exposure_groups=(snapshot.plan_review_summary or {}).get("exposure_groups"),

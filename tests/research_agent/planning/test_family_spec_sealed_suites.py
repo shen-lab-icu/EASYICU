@@ -263,9 +263,11 @@ def test_sealed_survival_suite_is_planned_in_one_call_and_bound_to_the_signed_ow
         context=context, plan=bound, literature=None,
         figure_strategy=build_article_figure_strategy(context), runtime_authority=authority,
     )
-    assert not unbound_review.approval_allowed
+    assert unbound_review.approval_allowed
+    assert unbound_review.status == "analysis_only"
+    assert not unbound_review.top_journal_candidate
     assert any(finding.code == "LITERATURE_SOURCE_INTEGRITY_INVALID"
-               and finding.severity == "blocker" for finding in unbound_review.findings)
+               and finding.severity == "major" for finding in unbound_review.findings)
     review = build_plan_scientific_review(
         context=context, plan=bound, literature=curated_method_bundle(context.research_question),
         figure_strategy=build_article_figure_strategy(context), runtime_authority=authority,

@@ -312,9 +312,11 @@ def test_a_trajectory_question_with_an_outcome_by_class_plans_whole(language, tm
     assert review.approval_allowed, sorted(codes)
     assert "REPEATED_STAY_IDENTITY_UNAVAILABLE" in codes
     without_sources = build_plan_scientific_review(context=context, plan=planned.bound)
-    assert not without_sources.approval_allowed
+    assert without_sources.approval_allowed
+    assert without_sources.status == "analysis_only"
+    assert not without_sources.top_journal_candidate
     assert "LITERATURE_SOURCE_INTEGRITY_INVALID" in {
-        finding.code for finding in without_sources.findings if finding.severity == "blocker"
+        finding.code for finding in without_sources.findings if finding.severity == "major"
     }
     assert not codes & {
         "PHENOTYPING_OUTCOME_COMPARISON_INCOMPLETE",

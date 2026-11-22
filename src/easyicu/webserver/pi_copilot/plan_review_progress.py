@@ -260,6 +260,10 @@ def has_pending_choices(
     findings = scientific.get("findings") if isinstance(scientific, Mapping) else None
     if not isinstance(findings, list):
         return False
+    from easyicu.research_agent.planning.scientific_review import (
+        PUBLICATION_AUTHORITY_ONLY_FINDINGS,
+    )
+
     return bool(
         pending_authorization_questions(
             study,
@@ -268,6 +272,8 @@ def has_pending_choices(
                 for row in findings
                 if isinstance(row, Mapping)
                 and row.get("requires_user_authorization") is True
+                and str(row.get("code") or "").strip()
+                not in PUBLICATION_AUTHORITY_ONLY_FINDINGS
             ],
         )
     )
