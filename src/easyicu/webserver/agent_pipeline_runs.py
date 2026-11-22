@@ -4794,7 +4794,12 @@ def _validated_manuscript_documents(
                 "research_pipeline_pdf_document_unsafe",
                 f"The manuscript document {name} failed the file boundary.",
             )
-        raw = source.read_bytes()
+        try:
+            raw = source.read_bytes()
+        except OSError:
+            if optional_audit:
+                continue
+            raise
         if hashlib.sha256(raw).hexdigest() != receipt_row.get("sha256"):
             if optional_audit:
                 continue
@@ -5198,7 +5203,7 @@ def _check_host_manuscript_delivery(
     from easyicu.research_agent.contracts.product_files import (
         EMPTY_BIBTEX, confirmed_host_delivery_kinds, host_delivery_failure_code, verified_host_deliveries,
     )
-    from easyicu.research_agent.reporting.completion import completion_outcomes
+    from easyicu.research_agent.reporting.completion import blocked_article_preview_detail, completion_outcomes
 
     requested = confirmed_host_delivery_kinds(plan) if "deliverables" in plan else tuple(owners)
     if not requested:
@@ -5209,7 +5214,10 @@ def _check_host_manuscript_delivery(
     # Treat the public products as part of delivery too. Reuse the existing
     # PDF and article-provenance readers, with the same verified bytes.
     preview = verified.get("article_preview")
-    if preview and (
+    preview_stop = blocked_article_preview_detail(run_dir, axes) if "article_preview" in requested else {}
+    if preview_stop:
+        verified.pop("article_preview", None)
+    elif preview and (
         not manuscript_text.strip() or not provenance
         or not preview["manuscript_scaffold_bound.md"].startswith(manuscript_text.encode("utf-8"))
         or provenance != json.loads(preview["manuscript_provenance.json"])
@@ -5231,17 +5239,20 @@ def _check_host_manuscript_delivery(
                 "kind": "references", "reason_code": "no_citable_references",
             })
 
-    failures = {kind: host_delivery_failure_code(kind) for kind in requested if kind not in verified}
+    failures = {kind: {"reason_code": host_delivery_failure_code(kind)} for kind in requested if kind not in verified}
+    if preview_stop:
+        failures["article_preview"] = preview_stop
     gate["host_delivery_steps"] = [
         {"kind": kind, "step_id": step_id, "status": "verified" if kind in verified else "unverified",
-         "reason_code": failures.get(kind)}
+         **failures.get(kind, {"reason_code": None})}
         for kind, step_id in owners.items()
     ]
     if failures:
-        reason = next(iter(failures.values()))
+        detail = next(iter(failures.values()))
+        reason = detail["reason_code"]
         gate.update(completion_outcomes({**axes, "host_delivery_failure": reason}))
         gate.update(status="blocked", reason=reason, reportable=False, draft_unlocked=False)
-        gate["manuscript_detail"] = {"reason_code": reason}
+        gate["manuscript_detail"] = detail
         for check in gate["checks"]:
             if check["id"] in {"manuscript_ready", "publication_ready", "paper_authorized"}:
                 check.update(passed=False, reason=reason)

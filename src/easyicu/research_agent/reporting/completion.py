@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -47,6 +48,7 @@ class ManuscriptOutcome(BaseModel):
         "execution_complete_not_satisfied", "analysis_validated_not_satisfied",
         "planned_products_missing",
         "manuscript_table_projection_blocked",
+        "strict_evidence_enforcement_failed",
         "research_pipeline_article_preview_delivery_unverified",
         "research_pipeline_manuscript_pdf_delivery_unverified",
         "research_pipeline_references_delivery_unverified",
@@ -160,11 +162,51 @@ def completion_outcomes(
     }
 
 
+def blocked_article_preview_detail(run_dir: Path, axes: Mapping[str, Any]) -> dict[str, Any]:
+    """Diagnose a strict Writer stop from the final, machine-readable manuscript state."""
+    from ..contracts.product_files import HOST_DELIVERY_SOURCES, read_host_delivery_source
+    from .manuscript_state import read_manuscript_state
+
+    if axes.get("manuscript_generated") is not False:
+        return {}
+    bound_name, provenance_name = HOST_DELIVERY_SOURCES["article_preview"]
+    try:
+        bound = read_host_delivery_source(run_dir, bound_name)
+        state = read_manuscript_state(bound.decode("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if state is None or state.kind != "blocked" or state.reason_code != "strict_evidence_enforcement_failed":
+        return {}
+
+    detail: dict[str, Any] = {
+        "reason_code": state.reason_code,
+        "document": bound_name,
+        "field": "manuscript_state.reason_code",
+    }
+    try:
+        provenance = json.loads(read_host_delivery_source(run_dir, provenance_name))
+    except (OSError, ValueError):
+        return detail
+    if isinstance(provenance, dict) and provenance.get("schema_version") == "easyicu.manuscript-provenance/1":
+        digest = provenance.get("manuscript_sha256")
+        if (
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and digest != hashlib.sha256(bound).hexdigest()
+        ):
+            detail["binding_failure"] = {
+                "reason_code": "manuscript_provenance_digest_mismatch",
+                "document": provenance_name,
+                "field": "manuscript_sha256",
+            }
+    return detail
+
+
 def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan | None, run_dir: Path) -> None:
     """Recheck promised document products before making the run final."""
     from ..canonical_json import canonical_sha256
     from ..contracts.product_files import (
-        confirmed_host_delivery_kinds, host_delivery_failure_code, host_delivery_owners, verified_host_deliveries,
+        HOST_DELIVERY_RECEIPT, confirmed_host_delivery_kinds, host_delivery_failure_code,
+        host_delivery_owners, verified_host_deliveries, write_host_delivery_receipt,
     )
 
     if not host_delivery_checks_apply(gates) or plan is None:
@@ -174,18 +216,29 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
     requested = confirmed_host_delivery_kinds(payload) if "deliverables" in payload else tuple(owners)
     if not requested:
         return
-    verified = verified_host_deliveries(
-        run_dir, run_id=run_dir.name, plan_sha256=canonical_sha256(payload), owners=owners,
-    )
-    failures = {kind: host_delivery_failure_code(kind) for kind in requested if kind not in verified}
+    plan_sha256 = canonical_sha256(payload)
+    verified = verified_host_deliveries(run_dir, run_id=run_dir.name, plan_sha256=plan_sha256, owners=owners)
+    preview_stop = blocked_article_preview_detail(run_dir, gates) if "article_preview" in requested else {}
+    if preview_stop:
+        verified.pop("article_preview", None)
+        # Strict Writer rejection returns before the document producer runs.
+        # Record the stop without granting any delivery authority.
+        if "article_preview" in owners and not (run_dir / HOST_DELIVERY_RECEIPT).exists():
+            write_host_delivery_receipt(
+                run_dir, plan_sha256=plan_sha256, owners=owners, deliveries={},
+                failures={"article_preview": preview_stop},
+            )
+    failures = {kind: {"reason_code": host_delivery_failure_code(kind)} for kind in requested if kind not in verified}
+    if preview_stop:
+        failures["article_preview"] = preview_stop
     gates["host_delivery_steps"] = [
         {"step_id": step_id, "kind": kind, "status": "verified" if kind in verified else "unverified",
-         "reason_code": failures.get(kind)}
+         **failures.get(kind, {"reason_code": None})}
         for kind, step_id in owners.items()
     ]
     if failures:
         gates.update(
-            host_delivery_failure=next(iter(failures.values())), completion_status="diagnostic_only",
+            host_delivery_failure=next(iter(failures.values()))["reason_code"], completion_status="diagnostic_only",
             forced_diagnostic_only=True, manuscript_ready=False, manuscript_draft_with_open_items=False,
             publication_ready=False, submission_ready=False, publication_artifacts_ready=False,
             paper_authorized=False,
