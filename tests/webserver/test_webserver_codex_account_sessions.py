@@ -155,6 +155,7 @@ def _isolated_sessions(
     )
     # Unknown conversation registry: every listed account model stays usable.
     monkeypatch.setattr(codex_account_sessions, "_conversation_models", lambda: None)
+    monkeypatch.setattr(codex_account_sessions, "_probe_account_model", lambda _runtime, _cwd, _model: True)
     yield
     codex_account_sessions.shutdown_all()
 
@@ -369,52 +370,32 @@ def test_model_catalog_and_immutable_binding_use_the_same_account_home() -> None
     assert [row["id"] for row in catalog["models"]] == [
         "gpt-5.6-luna",
         "gpt-5.6-sol",
-        "gpt-5.6-terra",
     ]
     assert catalog["catalog_authority"] == (
         "easyicu.codex-subscription-model-catalog/1"
     )
     assert catalog["models"][0]["catalog_source"] == "codex_app_server"
-    assert catalog["models"][2]["catalog_source"] == ("openai_documented_subscription")
+    assert catalog["model_selection"] == {"model": "gpt-5.6-luna", "source": "recommended"}
     assert environment["EASYICU_CODEX_MODEL"] == "gpt-5.6-luna"
     assert environment["EASYICU_CODEX_SESSION_SHA256"] == binding
     assert "OPENAI_API_KEY" not in environment
 
 
-def test_documented_models_fill_an_older_app_server_catalog() -> None:
-    _FakeRuntime.model_rows = [
-        {
-            "model": "gpt-5.5",
-            "displayName": "GPT-5.5",
-            "hidden": False,
-            "isDefault": True,
-        }
-    ]
+def test_older_catalog_has_no_invented_recommendation() -> None:
+    _FakeRuntime.model_rows = [{"model": "gpt-5.5", "hidden": False}]
     response = Response()
     codex_account_sessions.start_login(_request(), response)
     request = _request(_cookie_from_response(response))
     _FakeRuntime.logged_in = True
 
     catalog = codex_account_sessions.models(request)
-
-    assert [row["id"] for row in catalog["models"]] == [
-        "gpt-5.5",
-        "gpt-5.6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-    ]
-    assert catalog["models"][0]["is_default"] is True
-    assert catalog["models"][1]["catalog_source"] == ("openai_documented_subscription")
-    assert (
-        codex_account_sessions.validated_model_for_request(
-            request,
-            "gpt-5.6-luna",
-        )
-        == "gpt-5.6-luna"
-    )
+    assert [row["id"] for row in catalog["models"]] == ["gpt-5.5"]
+    assert catalog["model_selection"] == {"model": None, "source": "unset"}
+    assert catalog["recommended"] is None
+    assert codex_account_sessions.validated_model_for_request(request, "gpt-5.5") == "gpt-5.5"
 
 
-def test_documented_models_survive_app_server_catalog_failure() -> None:
+def test_catalog_failure_has_no_documented_fallback() -> None:
     _FakeRuntime.model_list_error = "codex_auth_app_server_request_failed"
     response = Response()
     codex_account_sessions.start_login(_request(), response)
@@ -422,27 +403,13 @@ def test_documented_models_survive_app_server_catalog_failure() -> None:
     _FakeRuntime.logged_in = True
 
     catalog = codex_account_sessions.models(request)
-
-    assert catalog["catalog_status"] == "documented_fallback"
-    assert catalog["catalog_failure_reason_code"] == (
-        "codex_auth_app_server_request_failed"
-    )
-    assert [row["id"] for row in catalog["models"]] == [
-        "gpt-5.6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-    ]
-    assert all(
-        row["catalog_source"] == "openai_documented_subscription"
-        for row in catalog["models"]
-    )
-    assert (
-        codex_account_sessions.validated_model_for_request(
-            request,
-            "gpt-5.6-luna",
-        )
-        == "gpt-5.6-luna"
-    )
+    assert catalog["catalog_status"] == "app_server_unavailable"
+    assert catalog["catalog_failure_reason_code"] == "codex_auth_app_server_request_failed"
+    assert catalog["models"] == []
+    assert catalog["model_selection"] == {"model": None, "source": "unset"}
+    with pytest.raises(codex_account_sessions.CodexAccountSessionError) as caught:
+        codex_account_sessions.validated_model_for_request(request, "gpt-5.6-luna")
+    assert caught.value.code == "codex_auth_app_server_request_failed"
 
 
 def test_http_routes_keep_auth_bound_to_the_browser_cookie(
@@ -546,11 +513,14 @@ def test_catalog_marks_account_models_the_conversation_cannot_load(
 
     rows = {row["id"]: row for row in codex_account_sessions.models(request)["models"]}
 
-    assert rows["gpt-9-synthetic"]["is_default"] is True
+    assert rows["gpt-9-synthetic"]["is_default"] is False
     assert rows["gpt-9-synthetic"]["conversation_supported"] is False
     assert rows["gpt-5.6-sol"]["conversation_supported"] is True
-    # With no explicit choice the conversation starts on a model it can load.
-    assert codex_account_sessions.validated_model_for_request(request, "") == "gpt-5.6-sol"
+    # An explicit supported choice remains usable when no recommended tier is present.
+    with pytest.raises(codex_account_sessions.CodexAccountSessionError) as caught:
+        codex_account_sessions.validated_model_for_request(request, "")
+    assert caught.value.code == "model_recommendation_no_callable_candidate"
+    assert codex_account_sessions.validated_model_for_request(request, "gpt-5.6-sol") == "gpt-5.6-sol"
 
 
 def test_starting_a_conversation_on_an_unloadable_model_names_the_reason(
