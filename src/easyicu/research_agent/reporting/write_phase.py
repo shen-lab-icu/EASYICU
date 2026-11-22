@@ -3015,12 +3015,6 @@ def _bind_and_review_manuscript(
         literature=literature,
         **method_fact_binding(evidence, per_step_records),
     )
-    # Release identifiers and versions are registry metadata. Project them
-    # after STRICT has bound every number in the Writer's scientific prose.
-    if demo_source is not None and not manuscript_output_blockers:
-        bound, _ = ensure_registered_source_database_facts(
-            bound, database=context.cohort.database, language=manuscript_language, context=context,
-        )
     filter_counts = [
         finding.detail["removed_sentence_count"] for finding in findings
         if (finding.detail or {}).get("reason_code") in FILTER_FINDING_CODES
@@ -3056,6 +3050,14 @@ def _bind_and_review_manuscript(
     from .manuscript_sections import disclose_executed_models
 
     bound = disclose_executed_models(bound, executed_models, language=manuscript_language)
+    # The typed demo source is projected after numeric binding. Give the Critic
+    # the scientific draft from before this host-only metadata projection.
+    critic_scaffold = None
+    if demo_source is not None and not manuscript_output_blockers:
+        critic_scaffold = bound
+        bound, _ = ensure_registered_source_database_facts(
+            bound, database=context.cohort.database, language=manuscript_language, context=context,
+        )
     bound = write_report(bound_path, bound, context.cohort.provenance if context is not None else None)
     bound_record = evidence.register_file(
         kind="log",
@@ -3193,7 +3195,7 @@ def _bind_and_review_manuscript(
 
     manuscript_critique, critic_review_error = _review_manuscript_with_fail_safe(
         critic,
-        scaffold=bound,
+        scaffold=bound if critic_scaffold is None else critic_scaffold,
         available_evidence_ids=current_evidence_names,
     )
     review_critique_blocked = manuscript_critique.status == "blocked"
