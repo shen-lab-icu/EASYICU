@@ -6,6 +6,8 @@ section instructions so reporting layers can share them without importing one
 another.
 """
 
+from dataclasses import dataclass
+from pathlib import Path
 import re
 from easyicu.synthetic_source_provenance import mark_report
 from typing import Any, Mapping, Sequence
@@ -17,6 +19,297 @@ from ..contracts.manuscript_sentence_context import (
 )
 
 
+_AUDIT_SECTION_HEADING_RE = re.compile(
+    r"^(?P<hashes>#{1,6})[ \t]+(?P<title>Audit|Numeric provenance|Provenance|审计|数值溯源)[ \t]*$",
+    re.I | re.M,
+)
+_ANY_HEADING_RE = re.compile(r"^(?P<hashes>#{1,6})[ \t]+\S", re.M)
+_FOOTNOTE_DEFINITION_RE = re.compile(
+    r"(?m)^[ \t]*\[\^(?P<id>[A-Za-z0-9_-]+)\]:[ \t]*(?P<text>.*)$"
+)
+_INLINE_FOOTNOTE_MARKER_RE = re.compile(r"[ \t]*\[\^[A-Za-z0-9_-]+\](?!:)")
+_EVIDENCE_TOKEN_RE = re.compile(r"\{(?:evidence|claim):[^}\n]+\}")
+_EVIDENCE_LINK_STRIP_RE = re.compile(r'\[[^\]]+\]\(evidence/[^\n)]*(?:"[^"]*")?\)')
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+_SHA256_LINE_RE = re.compile(
+    r"(?mi)^[ \t]*(?:source\s+sha-?256|来源\s*sha-?256|sha-?256)\s*[:：]\s*[0-9a-fA-F]{40,}[ \t]*\.?[ \t]*$"
+)
+_INLINE_SHA256_TOKEN_RE = re.compile(
+    r"(?i)\bsha-?256\s*[:=]\s*[0-9a-fA-F]{40,}\b|\b[0-9a-fA-F]{40,}\b"
+)
+_SHA256_KEYWORD_RE = re.compile(r"\bsha-?256\b", re.I)
+_HEX40_RE = re.compile(r"\b[0-9a-fA-F]{40,}\b")
+_TEX_AUDIT_HEADING_RE = re.compile(
+    r"\\(?:sub)*section\*?\{(?:Audit|Numeric provenance|Provenance|审计|数值溯源)\}",
+    re.I,
+)
+_PDF_AUDIT_HEADING_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:\d+(?:\.\d+)*[ \t]+)?(?:Audit|Numeric provenance|审计|数值溯源)[ \t]*$",
+    re.I,
+)
+_CLAIM_OR_EVIDENCE_HIT_RE = re.compile(
+    r"\[\^[^\]]+\]|\{evidence:[^}\n]+\}|\{claim:[^}\n]+\}"
+)
+
+
+@dataclass(frozen=True)
+class ReaderHygieneSplit:
+    """Clean reader markdown paired with the relocated audit/provenance appendix."""
+
+    reader_markdown: str
+    audit_appendix_markdown: str
+    relocated_audit_sections: tuple[str, ...] = ()
+    relocated_footnote_definitions: tuple[str, ...] = ()
+    relocated_hash_notes: tuple[str, ...] = ()
+
+
+def is_audit_section_title(title: str) -> bool:
+    """Return True if a heading names an internal audit/provenance section."""
+
+    normalized = " ".join(str(title or "").strip().casefold().split())
+    return normalized in {
+        "audit",
+        "numeric provenance",
+        "provenance",
+        "审计",
+        "数值溯源",
+    }
+
+
+def strip_hash_notes(
+    notes: Sequence[str],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Separate reader-safe table notes from SHA-256 / >=40-hex hash notes."""
+
+    clean: list[str] = []
+    relocated: list[str] = []
+    for raw in notes:
+        note = str(raw or "").strip()
+        if not note:
+            continue
+        if _SHA256_KEYWORD_RE.search(note) or _HEX40_RE.search(note):
+            relocated.append(note)
+        else:
+            clean.append(note)
+    return tuple(clean), tuple(relocated)
+
+
+def strip_audit_and_provenance_for_reader(
+    bound_text: str,
+) -> tuple[str, dict[str, Any]]:
+    """Strip audit sections, provenance footnotes, evidence tokens, and hashes.
+
+    Numbers, clinical prose, and literature citations are preserved untouched.
+    Every removed audit/provenance construct is returned in ``relocated`` so the
+    caller can write it to ``manuscript_audit_appendix.md`` without losing data.
+    """
+
+    text = str(bound_text or "")
+    relocated_sections: list[str] = []
+    relocated_footnotes: list[str] = []
+    relocated_hashes: list[str] = []
+
+    def _take_footnote(match: re.Match[str]) -> str:
+        relocated_footnotes.append(match.group(0).strip())
+        return ""
+
+    text = _FOOTNOTE_DEFINITION_RE.sub(_take_footnote, text)
+
+    while True:
+        audit_match = _AUDIT_SECTION_HEADING_RE.search(text)
+        if audit_match is None:
+            break
+        level = len(audit_match.group("hashes"))
+        end = len(text)
+        for next_heading in _ANY_HEADING_RE.finditer(text, audit_match.end()):
+            if len(next_heading.group("hashes")) <= level:
+                end = next_heading.start()
+                break
+        section_block = text[audit_match.start() : end].strip()
+        if section_block:
+            relocated_sections.append(section_block)
+        text = text[: audit_match.start()] + "\n" + text[end:]
+
+    text = _HTML_COMMENT_RE.sub("", text)
+    text = _EVIDENCE_LINK_STRIP_RE.sub("", text)
+    text = _EVIDENCE_TOKEN_RE.sub("", text)
+    text = _INLINE_FOOTNOTE_MARKER_RE.sub("", text)
+
+    def _take_hash_line(match: re.Match[str]) -> str:
+        relocated_hashes.append(match.group(0).strip())
+        return ""
+
+    text = _SHA256_LINE_RE.sub(_take_hash_line, text)
+
+    def _take_inline_hash(match: re.Match[str]) -> str:
+        relocated_hashes.append(match.group(0).strip())
+        return ""
+
+    text = _INLINE_SHA256_TOKEN_RE.sub(_take_inline_hash, text)
+
+    text = re.sub(r"[ \t]+([,.;:!?])", r"\1", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n[ \t]+", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+
+    return text, {
+        "audit_sections": tuple(relocated_sections),
+        "footnote_definitions": tuple(relocated_footnotes),
+        "hashes": tuple(relocated_hashes),
+    }
+
+
+def split_reader_and_audit_content(
+    bound_text: str,
+    *,
+    tables: Sequence[Any] = (),
+    figures: Sequence[Any] = (),
+    title: str | None = None,
+) -> ReaderHygieneSplit:
+    """Produce both clean reader markdown and a full audit/provenance appendix."""
+
+    reader_md, relocated = strip_audit_and_provenance_for_reader(bound_text)
+    table_digests: list[str] = []
+    relocated_table_notes: list[str] = []
+    for idx, table in enumerate(tables, start=1):
+        caption = getattr(table, "caption", None) or f"Table {idx}"
+        source_sha = getattr(table, "source_sha256", None)
+        if source_sha:
+            table_digests.append(
+                f"- Table {idx} ({caption}): Source SHA-256: {source_sha}"
+            )
+        _, hash_notes = strip_hash_notes(getattr(table, "notes", ()) or ())
+        for note in hash_notes:
+            relocated_table_notes.append(f"- Table {idx} ({caption}): {note}")
+
+    figure_digests: list[str] = []
+    main_idx = 0
+    supp_idx = 0
+    for figure in figures:
+        placement = getattr(figure, "placement", "main")
+        if placement == "supplementary":
+            supp_idx += 1
+            label = f"Figure S{supp_idx}"
+        else:
+            main_idx += 1
+            label = f"Figure {main_idx}"
+        ev_id = getattr(figure, "evidence_id", "")
+        fig_sha = getattr(figure, "figure_sha256", None)
+        contract_sha = getattr(figure, "contract_sha256", None)
+        pieces = [f"{label} ({ev_id})"]
+        if fig_sha:
+            pieces.append(f"figure_sha256={fig_sha}")
+        if contract_sha:
+            pieces.append(f"contract_sha256={contract_sha}")
+        figure_digests.append("- " + "; ".join(pieces))
+
+    appendix_parts: list[str] = [
+        "# Manuscript Audit and Provenance Appendix",
+        "",
+    ]
+    if title:
+        appendix_parts.extend([f"**Manuscript:** {title}", ""])
+    appendix_parts.extend(
+        [
+            "This file stores audit notes, cryptographic digests, and numeric "
+            "provenance records relocated from the reader-facing PDF.",
+            "",
+        ]
+    )
+
+    if relocated["audit_sections"]:
+        appendix_parts.extend(["## Relocated Audit Notes", ""])
+        for section in relocated["audit_sections"]:
+            appendix_parts.extend([section, ""])
+
+    if relocated["footnote_definitions"]:
+        appendix_parts.extend(["## Numeric and Claim Provenance", ""])
+        appendix_parts.extend(relocated["footnote_definitions"])
+        appendix_parts.append("")
+
+    if table_digests or relocated_table_notes:
+        appendix_parts.extend(["## Table Source Digests", ""])
+        appendix_parts.extend(table_digests)
+        for item in relocated_table_notes:
+            if item not in table_digests:
+                appendix_parts.append(item)
+        appendix_parts.append("")
+
+    if figure_digests:
+        appendix_parts.extend(["## Figure Source Digests", ""])
+        appendix_parts.extend(figure_digests)
+        appendix_parts.append("")
+
+    if relocated["hashes"]:
+        appendix_parts.extend(["## Relocated Inline Digests", ""])
+        appendix_parts.extend(f"- {item}" for item in relocated["hashes"])
+        appendix_parts.append("")
+
+    appendix_md = "\n".join(appendix_parts).rstrip() + "\n"
+    return ReaderHygieneSplit(
+        reader_markdown=reader_md.strip() + "\n" if reader_md.strip() else "",
+        audit_appendix_markdown=appendix_md,
+        relocated_audit_sections=relocated["audit_sections"],
+        relocated_footnote_definitions=relocated["footnote_definitions"],
+        relocated_hash_notes=tuple([*relocated["hashes"], *relocated_table_notes]),
+    )
+
+
+def write_manuscript_audit_appendix(
+    run_dir: Path,
+    *,
+    bound_text: str,
+    tables: Sequence[Any] = (),
+    figures: Sequence[Any] = (),
+    title: str | None = None,
+    evidence: Any = None,
+    filename: str = "manuscript_audit_appendix.md",
+) -> Path:
+    """Write ``manuscript_audit_appendix.md`` next to the PDF and ``.bib``."""
+
+    split = split_reader_and_audit_content(
+        bound_text, tables=tables, figures=figures, title=title
+    )
+    target = Path(run_dir) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(split.audit_appendix_markdown, encoding="utf-8")
+    if evidence is not None and callable(getattr(evidence, "register_file", None)):
+        evidence.register_file(
+            kind="log",
+            description=(
+                "Audit, hash, and numeric provenance appendix relocated from the "
+                "reader-facing PDF."
+            ),
+            source_path=target,
+            evidence_id="manuscript_audit_appendix",
+            producer="pipeline",
+            generation_mode="system",
+            on_sha_change="new_id",
+        )
+    return target
+
+
+def audit_reader_pdf_hygiene(text: str) -> tuple[dict[str, str], ...]:
+    """Return any leaked audit, hash, or provenance hits in reader text/LaTeX/PDF."""
+
+    content = str(text or "")
+    hits: list[dict[str, str]] = []
+    for match in _SHA256_KEYWORD_RE.finditer(content):
+        hits.append({"kind": "sha256_token", "match": match.group(0)})
+    for match in _HEX40_RE.finditer(content):
+        hits.append({"kind": "hex_digest_40plus", "match": match.group(0)})
+    for pattern in (
+        _AUDIT_SECTION_HEADING_RE,
+        _TEX_AUDIT_HEADING_RE,
+        _PDF_AUDIT_HEADING_LINE_RE,
+    ):
+        for match in pattern.finditer(content):
+            hits.append({"kind": "audit_heading", "match": match.group(0).strip()})
+    for match in _CLAIM_OR_EVIDENCE_HIT_RE.finditer(content):
+        hits.append({"kind": "claim_or_evidence_token", "match": match.group(0)})
+    return tuple(hits)
+
+
 _REGION = re.compile(r"(?=^#{1,6} |^\*\*(?:Background|Methods|Results|Conclusions):\*\*)", re.M)
 _CLAIM = re.compile(r"\{claim:[^{}\s]+\}[.!?]?")
 _EVIDENCE_LINK_RE = re.compile(EVIDENCE_LINK_PATTERN)
@@ -24,7 +317,8 @@ _CLAIM_MARKER_RE = re.compile(CLAIM_MARKER_PATTERN)
 _CLAIM_PLACEHOLDER_RE = re.compile(
     r"\{claim:[A-Za-z0-9_-]+\.[a-z][a-z0-9_]*\}"
 )
-_CLAIM_DEFINITION_RE = re.compile(r"^\[\^claim_\d+\]:.*$", flags=re.M)
+_CLAIM_DEFINITION_RE = re.compile(r"^\[\^[A-Za-z0-9_-]+\]:.*$", flags=re.M)
+_ANY_FOOTNOTE_MARKER_RE = re.compile(r"[ \t]*\[\^[A-Za-z0-9_-]+\](?!:)")
 
 
 # Each value is ``(word_target, paragraph_target)``.  ``None`` means the
@@ -59,13 +353,15 @@ def _strip_audit_markup(text: str) -> str:
     # contextual deletion reads past (``contracts.manuscript_sentence_context``).
     cleaned = _CLAIM_DEFINITION_RE.sub("", text)
     cleaned = AUDIT_MARKUP_RE.sub("", cleaned)
+    cleaned = _ANY_FOOTNOTE_MARKER_RE.sub("", cleaned)
     return _CLAIM_PLACEHOLDER_RE.sub("", cleaned)
 
 
 def render_reader_manuscript(bound_text: str) -> str:
-    """Remove audit-only markup without changing claims, numbers, or citations."""
+    """Remove audit-only markup, audit sections, hashes, and provenance footnotes."""
 
-    cleaned = _strip_audit_markup(str(bound_text or ""))
+    cleaned, _relocated = strip_audit_and_provenance_for_reader(str(bound_text or ""))
+    cleaned = _strip_audit_markup(cleaned)
     cleaned = re.sub(r"[ \t]+([,.;:])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n[ \t]+", "\n", cleaned)
@@ -271,12 +567,121 @@ def claim_token_stands_in_block(
     return False
 
 
-def repair_filtered_section_openers(text: str, *, before_filter: str) -> str:
-    """Remove a dangling connective only when filtering removed its antecedent.
+_DANGLING_REFERENT_OPENER_RE = re.compile(
+    r"^(?:"
+    r"Those\b"
+    r"|These\s+(?:studies|analyses|findings|results|reports|data|observations|cohorts|models|"
+    r"values|estimates|measures|representations|comparisons|patterns|trends|associations|"
+    r"outcomes|patients|stays|differences|intervals|effects)\b"
+    r"|Such\s+(?:studies|analyses|findings|results|reports|data|observations|cohorts|models|"
+    r"associations|patterns|comparisons|approaches|estimates|methods|differences|discrepancies)\b"
+    r"|It\b|Its\b|They\b|Their\b"
+    r"|This\s+(?:value|estimate|measure|representation|finding|result|comparison|pattern|association)\b"
+    r"|The\s+(?:former|latter)\b"
+    r")",
+    re.I,
+)
+_DANGLING_SPLIT_RE = re.compile(r"(?<=[.!?])(?=[ \t]+(?:\S))")
 
-    The surviving first sentence must have existed later in that same section;
-    authored first sentences and all numerical/citation content are untouched.
+
+def _norm_dangling_sentence(sentence: str) -> str:
+    visible = _strip_audit_markup(sentence)
+    visible = re.sub(r"\[@[^\]\n]+\]", "", visible)
+    visible = re.sub(r"\s+([.!?])", r"\1", visible)
+    return " ".join(visible.split()).casefold()
+
+
+def _is_dangling_referent_sentence(sentence: str) -> bool:
+    visible = _strip_audit_markup(sentence).lstrip()
+    visible = re.sub(r"^\*\*[^*\n]+:\*\*\s*", "", visible).lstrip()
+    return bool(_DANGLING_REFERENT_OPENER_RE.match(visible))
+
+
+def _prose_sentence_list(text: str) -> list[str]:
+    out: list[str] = []
+    for block in re.split(r"\n\s*\n", str(text or "")):
+        stripped = block.strip()
+        if not stripped or stripped.startswith(("#", "|", "![", "[^", "- ", "* ")):
+            continue
+        for sentence in _DANGLING_SPLIT_RE.split(stripped):
+            piece = sentence.strip()
+            if piece:
+                out.append(piece)
+    return out
+
+
+def remove_dangling_referent_sentences(
+    text: str, *, before_filter: str
+) -> tuple[str, tuple[str, ...]]:
+    """Remove sentences whose immediate antecedent was deleted by filtering.
+
+    Only removes sentences opening with an anaphoric referent (``Those ...``,
+    ``These findings/studies/...``, ``Such ...``, ``It/They/...``) when their
+    immediate preceding sentence in ``before_filter`` is no longer present in
+    ``text``. Never invents numbers or alters self-contained sentences.
     """
+
+    current = str(text or "")
+    prior = str(before_filter or "")
+    if not current or not prior or current == prior:
+        return current, ()
+
+    prior_sentences = _prose_sentence_list(prior)
+    if len(prior_sentences) < 2:
+        return current, ()
+
+    surviving_norms = {_norm_dangling_sentence(s) for s in _prose_sentence_list(current)}
+    orphaned_norms: set[str] = set()
+    prev_removed = False
+    for sentence in prior_sentences:
+        norm = _norm_dangling_sentence(sentence)
+        if not norm:
+            prev_removed = False
+            continue
+        if norm not in surviving_norms:
+            prev_removed = True
+            continue
+        if prev_removed and _is_dangling_referent_sentence(sentence):
+            orphaned_norms.add(norm)
+            # Cascade if another dependent sentence immediately follows.
+            prev_removed = True
+        else:
+            prev_removed = False
+
+    if not orphaned_norms:
+        return current, ()
+
+    removed: list[str] = []
+    parts = re.split(r"(\n{2,})", current)
+    rebuilt: list[str] = []
+    for part in parts:
+        if not part or part.startswith("\n") or part.lstrip().startswith(("#", "|", "![", "[^")):
+            rebuilt.append(part)
+            continue
+        sentences = _DANGLING_SPLIT_RE.split(part)
+        kept: list[str] = []
+        for sentence in sentences:
+            if _norm_dangling_sentence(sentence) in orphaned_norms:
+                removed.append(sentence.strip())
+            else:
+                kept.append(sentence)
+        joined = "".join(kept).lstrip(" \t")
+        rebuilt.append(joined)
+
+    cleaned = "".join(rebuilt)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned, tuple(removed)
+
+
+def repair_filtered_section_openers(text: str, *, before_filter: str) -> str:
+    """Remove dangling referents and connectives only when filtering removed their antecedent.
+
+    The surviving sentence must have lost its immediate antecedent from
+    ``before_filter``; authored self-contained sentences and all numerical or
+    citation content are untouched.
+    """
+    text, _removed = remove_dangling_referent_sentences(text, before_filter=before_filter)
     headings = list(re.finditer(r"^## ([^\n]+)\n", text, re.M))
     for i, heading in reversed(list(enumerate(headings))):
         end = headings[i + 1].start() if i + 1 < len(headings) else len(text)

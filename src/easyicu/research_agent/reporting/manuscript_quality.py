@@ -18,7 +18,11 @@ from ..authority.reader_numeric_display import (
     round_reader_numeric_display,
 )
 from .manuscript_sentence_context import has_dependent_opener
-from .manuscript_baseline import missing_baseline_method_mentions
+from .manuscript_baseline import (
+    methods_baseline_variables_absent_from_table_one,
+    missing_baseline_method_mentions,
+)
+from .manuscript_figures import ReaderFigureCallout
 from .manuscript_result_structure import (
     PRIMARY_RESULT_HEADINGS,
     primary_result_heading,
@@ -285,11 +289,13 @@ def repair_registered_display_callouts(
     expected_display_labels: Sequence[str],
     analysis_plan: AnalysisPlan | None = None,
     reader_tables: Sequence[ReaderTableCallout] = (),
+    reader_figures: Sequence[ReaderFigureCallout] = (),
 ) -> tuple[str, tuple[Mapping[str, str], ...]]:
     """Add neutral Results callouts only for host-registered displays.
 
-    A declared reader table is called by the reader's number for it, in its
-    Results subsection, citing the registered product it formats.
+    Every declared reader table and registered figure (main and supplementary)
+    is called by the reader's number for it, in its Results subsection, citing
+    the registered product it formats.
     """
 
     repaired = str(manuscript or "")
@@ -315,6 +321,10 @@ def repair_registered_display_callouts(
         (table.label, (table.subsection, f"See {table.label} {{evidence:{table.evidence_id}}}."))
         for table in reader_tables
     )
+    templates.update(
+        (fig.label, (fig.subsection, f"See {fig.label} {{evidence:{fig.evidence_id}}}."))
+        for fig in reader_figures
+    )
     repairs: list[Mapping[str, str]] = []
     for raw_label in expected_display_labels:
         label = str(raw_label).strip()
@@ -325,7 +335,14 @@ def repair_registered_display_callouts(
         if re.search(rf"\b{re.escape(label)}\b", results, flags=re.I):
             continue
         subsection, sentence = target
-        subsection_body = _subsections(results).get(subsection)
+        sub_map = _subsections(results)
+        subsection_body = sub_map.get(subsection)
+        if subsection_body is None and label.startswith("Figure ") and sub_map:
+            # Fall back to primary heading or last available Results subsection
+            # so registered main/supplementary figures are never silently omitted.
+            fallback_sub = primary_heading if primary_heading in sub_map else list(sub_map)[-1]
+            subsection = fallback_sub
+            subsection_body = sub_map[fallback_sub]
         if subsection_body is None:
             continue
         repaired = _replace_subsection_body(
@@ -1594,11 +1611,14 @@ def _section_has_truncated_ending(section_text: str) -> bool:
 def expected_manuscript_display_labels(
     evidence_ids: Sequence[str],
     reader_tables: Sequence[ReaderTableCallout] = (),
+    *,
+    reader_figures: Sequence[ReaderFigureCallout] = (),
 ) -> tuple[str, ...]:
     """Map verified evidence identities to reader-facing display labels.
 
-    A declared reader table is expected under the reader's number for it
-    while the product it formats is current.
+    Every declared reader table and registered reader figure (main and
+    supplementary) is expected under the reader's number for it while the
+    product it formats is current.
     """
 
     names = {str(item).strip() for item in evidence_ids if str(item).strip()}
@@ -1606,7 +1626,13 @@ def expected_manuscript_display_labels(
     if "table_one" in names:
         labels.append("Table 1")
     labels.extend(table.label for table in reader_tables if table.evidence_id in names)
-    if "publication_figure_contract" in names:
+    if reader_figures:
+        for fig in reader_figures:
+            if fig.evidence_id in names or (
+                fig.contract_evidence_id and fig.contract_evidence_id in names
+            ):
+                labels.append(fig.label)
+    elif "publication_figure_contract" in names:
         labels.append("Figure 1")
     return tuple(dict.fromkeys(labels))
 
@@ -1649,6 +1675,7 @@ def audit_manuscript_quality(
     require_administrative_sections: bool = True,
     analysis_plan: AnalysisPlan | None = None,
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
+    table_one_variables: Sequence[str] | None = None,
 ) -> ManuscriptQualityAudit:
     """Audit structure, terminology, and one high-confidence consistency rule."""
 
@@ -1907,6 +1934,35 @@ def audit_manuscript_quality(
             ),
             excerpts=missing_baselines,
         ))
+    resolved_table_one_vars = table_one_variables
+    if resolved_table_one_vars is None and analysis_plan is not None:
+        plan_t1_vars = [
+            item.name
+            for step in analysis_plan.steps
+            if step.table_one_spec is not None
+            for item in step.table_one_spec.variables
+        ]
+        if plan_t1_vars:
+            resolved_table_one_vars = tuple(dict.fromkeys(plan_t1_vars))
+    if resolved_table_one_vars:
+        absent_from_t1 = methods_baseline_variables_absent_from_table_one(
+            variable_prose,
+            table_one_variables=resolved_table_one_vars,
+            expected_baseline_mentions=expected_baseline_mentions,
+            reader_display_labels=reader_display_labels,
+        )
+        if absent_from_t1:
+            findings.append(ManuscriptQualityFinding(
+                code="MANUSCRIPT_BASELINE_VARIABLE_ABSENT_FROM_TABLE_ONE",
+                severity="error",
+                section="Methods",
+                message=(
+                    "Methods/Variables names baseline variable(s) absent from Table 1: "
+                    + ", ".join(absent_from_t1)
+                    + ". Align Methods with the executed Table 1 variable list."
+                ),
+                excerpts=absent_from_t1,
+            ))
     dependent_paragraphs = [
         paragraph.strip() for paragraph in re.split(r"\n\s*\n", variables)
         if has_dependent_opener(_strip_audit_markup(paragraph))

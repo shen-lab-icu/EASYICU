@@ -17,11 +17,15 @@ from typing import Any, Sequence
 
 from ..authority.evidence_store import evidence_artifact_basename_stem
 from ..authority.runtime_artifacts import verified_run_evidence_path
+from ..contracts.manuscript_result_structure import (
+    COHORT_RESULT_HEADING,
+    RESULT_HEADINGS_BY_ROLE,
+)
 from ..figures.contracts import (
     ArticleDisplayPolicyError, ArticleDisplayPolicyRequest, decide_article_display,
 )
 from ..figures.publication import FigureContract
-from ..schema import ValidationFinding
+from ..schema import AnalysisPlan, ValidationFinding
 from .manuscript_labels import normalize_paper_language
 
 
@@ -38,6 +42,19 @@ class ManuscriptFigure:
     figure_sha256: str
     contract_evidence_id: str | None = None
     contract_sha256: str | None = None
+    panel_roles: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReaderFigureCallout:
+    """The reader's number for a registered figure, its source and Results subsection."""
+
+    label: str
+    caption: str
+    evidence_id: str
+    placement: str
+    subsection: str
+    contract_evidence_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,7 +67,10 @@ class ManuscriptFigures:
     def as_receipt(self) -> dict[str, Any]:
         return {
             "schema_version": "easyicu.manuscript_figure_projection/1",
-            "figures": [asdict(figure) for figure in self.figures],
+            "figures": [
+                {k: v for k, v in asdict(figure).items() if k != "panel_roles"}
+                for figure in self.figures
+            ],
             "omitted_evidence_ids": list(self.omitted_evidence_ids),
             "findings": [finding.model_dump(mode="json") for finding in self.findings],
             "context_notes": list(self.context_notes),
@@ -265,8 +285,103 @@ def build_manuscript_figures(
             figure_sha256=figure.sha256,
             contract_evidence_id=record.evidence_id if record else None,
             contract_sha256=record.sha256 if record else None,
+            panel_roles=tuple(panel.role for panel in contract.panels) if contract is not None else (),
         ))
     return ManuscriptFigures(tuple(figures), omitted, tuple(findings), tuple(context_notes))
+
+
+def _figure_callout_subsection(
+    figure: ManuscriptFigure,
+    *,
+    analysis_plan: AnalysisPlan | None = None,
+) -> str:
+    roles = {str(role or "").strip().lower() for role in figure.panel_roles}
+    if analysis_plan is None:
+        primary = "Primary association"
+    else:
+        from .manuscript_result_structure import primary_result_heading
+
+        primary = primary_result_heading(analysis_plan)
+    sensitivity_heading = RESULT_HEADINGS_BY_ROLE["sensitivity"]
+    if roles & {"cohort_accounting", "cohort_flow"}:
+        return COHORT_RESULT_HEADING
+    if roles & {"primary_result", "primary_estimand", "primary_association"}:
+        return primary
+    if figure.placement == "supplementary" or roles & {
+        "robustness",
+        "sensitivity",
+        "subgroup",
+        "audit",
+        "data_quality",
+        "missingness",
+        "diagnostic",
+    }:
+        return sensitivity_heading
+    return primary
+
+
+def declared_figure_callouts(
+    *,
+    evidence_records: Sequence[Any],
+    run_dir: Path,
+    analysis_plan: AnalysisPlan | None = None,
+    language: str = "en",
+) -> tuple[ReaderFigureCallout, ...]:
+    """Number every registered main and supplementary figure exactly as LaTeX does."""
+
+    try:
+        projection = build_manuscript_figures(
+            evidence_records=evidence_records,
+            run_dir=run_dir,
+            language=language,
+        )
+    except ManuscriptFigureProjectionError:
+        return ()
+    callouts: list[ReaderFigureCallout] = []
+    main_figures = [f for f in projection.figures if f.placement == "main"]
+    supp_figures = [f for f in projection.figures if f.placement == "supplementary"]
+    for idx, fig in enumerate(main_figures, start=1):
+        callouts.append(
+            ReaderFigureCallout(
+                label=f"Figure {idx}",
+                caption=fig.caption,
+                evidence_id=fig.evidence_id,
+                placement="main",
+                subsection=_figure_callout_subsection(fig, analysis_plan=analysis_plan),
+                contract_evidence_id=fig.contract_evidence_id,
+            )
+        )
+    for idx, fig in enumerate(supp_figures, start=1):
+        callouts.append(
+            ReaderFigureCallout(
+                label=f"Figure S{idx}",
+                caption=fig.caption,
+                evidence_id=fig.evidence_id,
+                placement="supplementary",
+                subsection=_figure_callout_subsection(fig, analysis_plan=analysis_plan),
+                contract_evidence_id=fig.contract_evidence_id,
+            )
+        )
+    return tuple(callouts)
+
+
+def reader_figure_digest(callouts: Sequence[ReaderFigureCallout]) -> str:
+    """The Writer's list of registered figures printed in the reader PDF."""
+
+    if not callouts:
+        return ""
+    return "\n".join(
+        (
+            "## reader figures",
+            "Writer instruction: call out each registered figure once by its exact label "
+            "in its Results subsection and cite its evidence ID.",
+            *(
+                f"- {callout.label} ({callout.placement}): {callout.caption}; "
+                f"subsection={callout.subsection}; cite={{evidence:{callout.evidence_id}}}"
+                for callout in callouts
+            ),
+        )
+    )
 
 
 def manuscript_figure_receipt_is_current(*, run_dir: Path, evidence_records: Sequence[Any]) -> bool:

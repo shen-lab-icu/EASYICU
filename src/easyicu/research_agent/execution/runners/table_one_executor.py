@@ -9,6 +9,7 @@ chooses a cohort, variable, level, summary, or statistical test.
 from __future__ import annotations
 
 import textwrap
+from typing import Any
 
 from ...authority.plausibility import FlagOnlyPlausibilityScope
 from ...authority.table_one_binding import table_one_execution_spec
@@ -17,7 +18,77 @@ from ...schema import AnalysisStep, TABLE_ONE_CLOSED_OUTPUTS
 from .plausibility_receipt import render_standard_plausibility_receipt_code
 from .typed_input_binding import sole_typed_cohort_input as _typed_cohort_input
 
-__all__ = ["table_one_executor_code", "table_one_executor_owns_step"]
+TABLE_ONE_PRIMARY_SAMPLE_MISMATCH = "TABLE_ONE_PRIMARY_SAMPLE_MISMATCH"
+
+
+class TableOnePopulationMismatchError(ValueError):
+    """Typed host blocker when Table 1 n disagrees with the primary analysis n."""
+
+    def __init__(
+        self,
+        *,
+        table_one_n: int,
+        primary_analysis_n: int,
+        step_id: str | None = None,
+        cohort_input_key: str | None = None,
+    ) -> None:
+        self.code = TABLE_ONE_PRIMARY_SAMPLE_MISMATCH
+        self.table_one_n = int(table_one_n)
+        self.primary_analysis_n = int(primary_analysis_n)
+        self.step_id = step_id
+        self.cohort_input_key = cohort_input_key
+        step_note = f" (step={step_id!r})" if step_id else ""
+        super().__init__(
+            f"{self.code}{step_note}: Table 1 analyzed n={self.table_one_n} "
+            f"does not equal primary analysis n={self.primary_analysis_n}."
+        )
+
+
+def verify_table_one_primary_sample_alignment(
+    *,
+    table_one_n: int,
+    primary_analysis_n: int | None,
+    cohort_input_key: str | None = None,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Assert that Table 1 describes the primary analysis sample denominator.
+
+    When ``primary_analysis_n`` is known, any mismatch raises a typed
+    :class:`TableOnePopulationMismatchError` blocker rather than silently
+    passing a whole-cohort Table 1 as the analysis sample.
+    """
+
+    analyzed = int(table_one_n)
+    if primary_analysis_n is None:
+        return {
+            "status": "primary_analysis_n_unavailable",
+            "table_one_n": analyzed,
+            "primary_analysis_n": None,
+            "cohort_input_key": cohort_input_key,
+        }
+    expected = int(primary_analysis_n)
+    if analyzed != expected:
+        raise TableOnePopulationMismatchError(
+            table_one_n=analyzed,
+            primary_analysis_n=expected,
+            step_id=step_id,
+            cohort_input_key=cohort_input_key,
+        )
+    return {
+        "status": "aligned",
+        "table_one_n": analyzed,
+        "primary_analysis_n": expected,
+        "cohort_input_key": cohort_input_key,
+    }
+
+
+__all__ = [
+    "TABLE_ONE_PRIMARY_SAMPLE_MISMATCH",
+    "TableOnePopulationMismatchError",
+    "table_one_executor_code",
+    "table_one_executor_owns_step",
+    "verify_table_one_primary_sample_alignment",
+]
 
 
 def table_one_executor_owns_step(step: AnalysisStep) -> bool:
@@ -43,6 +114,7 @@ def table_one_executor_code(
     step: AnalysisStep,
     *,
     plausibility_scope: FlagOnlyPlausibilityScope | None = None,
+    primary_analysis_n: int | None = None,
 ) -> str:
     """Return sandbox code for the exact Planner-owned Table 1 declaration."""
 
@@ -120,6 +192,9 @@ def table_one_executor_code(
         import pandas as pd
         import pyarrow.parquet as pq
 
+        from easyicu.research_agent.execution.runners.table_one_executor import (
+            verify_table_one_primary_sample_alignment,
+        )
         from easyicu.research_agent.execution.runners.typed_input_binding import (
             load_step_cohort_frame,
         )
@@ -132,6 +207,7 @@ def table_one_executor_code(
         table_one_spec = {specification!r}
         measurement_pairs = {measurement_pairs!r}
         typed_cohort_input = {typed_cohort_input!r}
+        declared_primary_analysis_n = {primary_analysis_n!r}
         emit_cohort_flow = {emit_cohort_flow!r}
         emit_source_reconciliation = {emit_source_reconciliation!r}
         out_dir = Path(os.environ["STEP_OUT_DIR"])
@@ -139,6 +215,16 @@ def table_one_executor_code(
 
         frame, cohort_path = load_step_cohort_frame(
             typed_cohort_input=typed_cohort_input
+        )
+        if declared_primary_analysis_n is None:
+            env_primary_n = os.environ.get("EASYICU_PRIMARY_ANALYSIS_N", "").strip()
+            if env_primary_n:
+                declared_primary_analysis_n = int(env_primary_n)
+        primary_sample_alignment = verify_table_one_primary_sample_alignment(
+            table_one_n=int(len(frame)),
+            primary_analysis_n=declared_primary_analysis_n,
+            cohort_input_key=typed_cohort_input or "COHORT_PARQUET",
+            step_id={step.step_id!r},
         )
 
         __EASYICU_STANDARD_PLAUSIBILITY_RECEIPT__
@@ -245,6 +331,7 @@ def table_one_executor_code(
                 "analyzed_rows": analyzed_row_count,
                 "table_one_filtering_performed": False,
             }},
+            "primary_analysis_population_alignment": primary_sample_alignment,
             "output_files": output_files,
             "measurement_provenance_audit": {{
                 "source": "COHORT_PARQUET",

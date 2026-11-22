@@ -52,7 +52,8 @@ def test_reader_table_uses_planned_summary_and_preserves_missingness(tmp_path):
     assert tables[0].rows[0] == ("N", "4", "2", "2", "")
     assert tables[0].rows[1][2] == "2.00 [1.50, 2.50]"
     assert tables[0].rows[2][3] == "1 (50.0%)"
-    assert record.sha256 in " ".join(tables[0].notes)
+    assert tables[0].source_sha256 == record.sha256
+    assert record.sha256 not in " ".join(tables[0].notes)
     assert (tmp_path / record.relative_path).read_bytes() == before
 
 

@@ -35,8 +35,32 @@ from .manuscript_labels import (
 )
 
 
+TABLE_ONE_PRIMARY_SAMPLE_MISMATCH = "TABLE_ONE_PRIMARY_SAMPLE_MISMATCH"
+
+
 class ManuscriptTableProjectionError(ValueError):
     """A planned reader table has no exact, supported source."""
+
+
+class ManuscriptTablePopulationMismatchError(ManuscriptTableProjectionError):
+    """Typed host blocker when Table 1 n disagrees with the primary analysis n."""
+
+    def __init__(
+        self,
+        *,
+        table_one_n: int,
+        primary_analysis_n: int,
+        step_id: str | None = None,
+    ) -> None:
+        self.code = TABLE_ONE_PRIMARY_SAMPLE_MISMATCH
+        self.table_one_n = int(table_one_n)
+        self.primary_analysis_n = int(primary_analysis_n)
+        self.step_id = step_id
+        step_note = f" (step={step_id!r})" if step_id else ""
+        super().__init__(
+            f"{self.code}{step_note}: Table 1 Overall denominator N={self.table_one_n} "
+            f"does not equal primary analysis N={self.primary_analysis_n}."
+        )
 
 
 @dataclass(frozen=True)
@@ -45,6 +69,7 @@ class ManuscriptTable:
     columns: tuple[str, ...]
     rows: tuple[tuple[str, ...], ...]
     notes: tuple[str, ...] = ()
+    source_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -163,10 +188,19 @@ def _group_columns(
         recorded_denominators.append(_same([r for r in source if r["group"] == group], "denominator_n"))
         denominators.append(_count(recorded_denominators[-1]))
     # A level code read back as a number (2.0) is named as the level "2".
+    # Binary Python booleans ("False"/"True") never appear raw in reader headers:
+    # resolve registered level labels first, otherwise label "Group 0/1 (<label>)".
+    group_var_label = _group_variable_label(labels, spec.group_by)
     group_labels = [
         ("总体" if lang == "zh" else "Overall")
         if group == "Overall"
-        else _level_text(labels, spec.group_by, group)
+        else _group_header_text(
+            labels,
+            spec.group_by,
+            group,
+            group_var_label=group_var_label,
+            language=lang,
+        )
         for group in groups
     ]
     printed.extend(("N", column, value) for column, value in zip(group_labels, recorded_denominators))
@@ -225,6 +259,54 @@ def _group_columns(
     return columns, rows
 
 
+def extract_primary_analysis_n(
+    per_step_records: Sequence[Mapping[str, object]],
+    *,
+    plan: AnalysisPlan | None = None,
+) -> int | None:
+    """Return the executed primary analysis sample size ``n`` when uniquely bound."""
+
+    primary_step_ids: set[str] = set()
+    if plan is not None:
+        for step in plan.steps:
+            if (
+                step.table_one_spec is None
+                and str(getattr(step, "planned_analysis_role", "") or "").strip().lower()
+                == "primary"
+            ):
+                primary_step_ids.add(step.step_id)
+
+    candidates: list[int] = []
+    for rec in per_step_records or ():
+        if not isinstance(rec, Mapping):
+            continue
+        if str(rec.get("status") or "").strip().lower() not in {"ok", "completed", "success", "succeeded"}:
+            continue
+        step_id = str(rec.get("step_id") or "").strip()
+        summary = rec.get("step_summary")
+        if not isinstance(summary, Mapping):
+            continue
+        if str(summary.get("analysis_family") or "").strip().lower() == "grouped_table_one":
+            continue
+        if primary_step_ids and step_id not in primary_step_ids:
+            continue
+        if not primary_step_ids and str(rec.get("planned_analysis_role") or "").strip().lower() != "primary":
+            continue
+        for key in ("primary_analysis_n", "n_fit", "modeled_n", "n", "analyzed_rows", "cohort_n"):
+            raw = summary.get(key)
+            if isinstance(raw, bool) or raw is None:
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val > 0:
+                candidates.append(val)
+                break
+    unique = set(candidates)
+    return next(iter(unique)) if len(unique) == 1 else None
+
+
 def build_manuscript_tables(
     *,
     plan: AnalysisPlan,
@@ -232,12 +314,13 @@ def build_manuscript_tables(
     run_dir: Path,
     context: ResearchContext | None = None,
     language: str = "en",
+    primary_analysis_n: int | None = None,
 ) -> tuple[ManuscriptTable, ...]:
     """Project the plan's Table 1 steps, then each owner's declared tables."""
 
     return tuple(table for table, _printed, _source in _projected_tables(
         plan=plan, evidence_records=evidence_records, run_dir=run_dir,
-        context=context, language=language,
+        context=context, language=language, primary_analysis_n=primary_analysis_n,
     ))
 
 
@@ -248,6 +331,7 @@ def manuscript_table_counts(
     run_dir: Path,
     context: ResearchContext | None = None,
     language: str = "en",
+    primary_analysis_n: int | None = None,
 ) -> tuple[ReaderTableCount, ...]:
     """Every count the reader tables print, numbered as the reader numbers them.
 
@@ -262,7 +346,7 @@ def manuscript_table_counts(
         )
         for number, (table, printed, source) in enumerate(_projected_tables(
             plan=plan, evidence_records=evidence_records, run_dir=run_dir,
-            context=context, language=language,
+            context=context, language=language, primary_analysis_n=primary_analysis_n,
         ), 1)
         for row, column, value in printed
         if value != ""
@@ -276,10 +360,11 @@ def _projected_tables(
     run_dir: Path,
     context: ResearchContext | None = None,
     language: str = "en",
+    primary_analysis_n: int | None = None,
 ) -> list[tuple[ManuscriptTable, _PrintedCounts, EvidenceRecord]]:
     tables = _table_one_tables(
         plan=plan, evidence_records=evidence_records, run_dir=run_dir,
-        context=context, language=language,
+        context=context, language=language, primary_analysis_n=primary_analysis_n,
     )
     tables.extend(
         (table, printed, source) for table, _declaration, source, printed in _declared_tables(
@@ -343,6 +428,34 @@ def reader_table_digest(callouts: Sequence[ReaderTableCallout]) -> str:
     ))
 
 
+def _load_verified_table_one_source(
+    *,
+    spec,
+    record: EvidenceRecord,
+    run_dir: Path,
+) -> list[dict[str, str]]:
+    path = verified_run_evidence_path(run_dir, record)
+    if path is None or path.suffix.lower() != ".csv":
+        raise ManuscriptTableProjectionError("Table 1 source is missing or has drifted")
+    try:
+        with path.open(newline="", encoding="utf-8") as stream:
+            source = list(csv.DictReader(stream))
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise ManuscriptTableProjectionError("Table 1 source could not be read") from exc
+    if any(not isinstance(value, str) for row in source for value in row.values()):
+        raise ManuscriptTableProjectionError("Table 1 CSV row width is invalid")
+    expected_digest = table_one_spec_sha256(spec)
+    if not source or any(
+        row.get("schema_version") != "easyicu.table_one_result/3"
+        or row.get("contract_sha256") != expected_digest for row in source
+    ):
+        raise ManuscriptTableProjectionError("Table 1 result/plan contract mismatch")
+    variables = {item.name: item for item in spec.variables}
+    if {row.get("variable") for row in source} != set(variables):
+        raise ManuscriptTableProjectionError("Table 1 variable roster mismatch")
+    return source
+
+
 def _table_one_tables(
     *,
     plan: AnalysisPlan,
@@ -350,6 +463,7 @@ def _table_one_tables(
     run_dir: Path,
     context: ResearchContext | None = None,
     language: str = "en",
+    primary_analysis_n: int | None = None,
 ) -> list[tuple[ManuscriptTable, _PrintedCounts, EvidenceRecord]]:
     """Project the exact Table 1 owner from the current verified record set."""
 
@@ -374,48 +488,46 @@ def _table_one_tables(
                 f"Table 1 step {step.step_id!r} requires one current registered source"
             )
         record = records[0]
-        path = verified_run_evidence_path(run_dir, record)
-        if path is None or path.suffix.lower() != ".csv":
-            raise ManuscriptTableProjectionError("Table 1 source is missing or has drifted")
-        try:
-            with path.open(newline="", encoding="utf-8") as stream:
-                source = list(csv.DictReader(stream))
-        except (OSError, UnicodeError, csv.Error) as exc:
-            raise ManuscriptTableProjectionError("Table 1 source could not be read") from exc
-        if any(not isinstance(value, str) for row in source for value in row.values()):
-            raise ManuscriptTableProjectionError("Table 1 CSV row width is invalid")
-        expected_digest = table_one_spec_sha256(spec)
-        if not source or any(
-            row.get("schema_version") != "easyicu.table_one_result/3"
-            or row.get("contract_sha256") != expected_digest for row in source
-        ):
-            raise ManuscriptTableProjectionError("Table 1 result/plan contract mismatch")
-        variables = {item.name: item for item in spec.variables}
-        if {row.get("variable") for row in source} != set(variables):
-            raise ManuscriptTableProjectionError("Table 1 variable roster mismatch")
+        source = _load_verified_table_one_source(spec=spec, record=record, run_dir=run_dir)
         printed: _PrintedCounts = []
         try:
             columns, rows = _group_columns(labels, spec, source, printed, language=lang)
         except KeyError as exc:
             raise ManuscriptTableProjectionError("Table 1 required source field is missing") from exc
+        overall_n = int(Decimal(_same([r for r in source if r["group"] == "Overall"], "denominator_n")))
+        if primary_analysis_n is not None and overall_n != int(primary_analysis_n):
+            raise ManuscriptTablePopulationMismatchError(
+                table_one_n=overall_n,
+                primary_analysis_n=int(primary_analysis_n),
+                step_id=step.step_id,
+            )
         exclusions = {row.get("group_missing_excluded_n", "") for row in source}
         if len(exclusions) != 1 or "" in exclusions:
             raise ManuscriptTableProjectionError("Table 1 grouping exclusions are not explicit")
         excluded_raw = next(iter(exclusions))
         printed.append(("Rows excluded for missing grouping value", "", excluded_raw))
+        group_var_label = _group_variable_label(labels, spec.group_by)
+        display_levels = [
+            _group_header_text(
+                labels,
+                spec.group_by,
+                str(level),
+                group_var_label=group_var_label,
+                language=lang,
+            )
+            for level in spec.group_levels
+        ]
         if lang == "zh":
-            group_var_label = labels.get(spec.group_by, spec.group_by)
             notes = [
-                f"分组变量：{group_var_label}。各列基于已执行的表格分析人群。",
+                f"分组变量：{group_var_label}。各列基于已执行的主分析样本人群。",
                 "分类变量百分比以非缺失观测为分母；缺失百分比以 N 为分母。",
                 "连续变量汇总遵循批准方案：均数 (标准差)、中位数 [Q1, Q3] 或两者。",
                 "带符号 SMD 为比较组减参照组，非显著性检验；N/A 表示不可用。",
                 f"因分组变量缺失排除的行数：{_count(excluded_raw)}。",
-                f"来源 SHA-256：{record.sha256}",
             ]
             if len(spec.group_levels) == 2:
                 notes.append(
-                    f"SMD 参照组：{spec.group_levels[0]}；比较组：{spec.group_levels[1]}。"
+                    f"SMD 参照组：{display_levels[0]}；比较组：{display_levels[1]}。"
                 )
             for level in spec.group_levels:
                 label = _level_label(labels, spec.group_by, str(level))
@@ -426,15 +538,14 @@ def _table_one_tables(
             caption = "基线特征"
         else:
             notes = [
-                f"Grouping variable: {spec.group_by}. Columns use the executed table population.",
+                f"Grouping variable: {group_var_label}. Columns use the primary analysis sample.",
                 "Categorical percentages use non-missing observations; missing percentages use N.",
                 "Numeric summaries follow the approved plan: mean (SD), median [Q1, Q3], or both.",
                 "Signed SMD is comparison minus reference; it is not a significance test. N/A means unavailable.",
                 f"Rows excluded for missing grouping value: {_count(excluded_raw)}.",
-                f"Source SHA-256: {record.sha256}",
             ]
             if len(spec.group_levels) == 2:
-                notes.append(f"SMD reference: {spec.group_levels[0]}; comparison: {spec.group_levels[1]}.")
+                notes.append(f"SMD reference: {display_levels[0]}; comparison: {display_levels[1]}.")
             for level in spec.group_levels:
                 label = _level_label(labels, spec.group_by, str(level))
                 if label:
@@ -443,9 +554,89 @@ def _table_one_tables(
                 notes.append("No inferential P values were planned or added by this reader.")
             caption = "Baseline characteristics"
         tables.append((ManuscriptTable(
-            caption=caption, columns=columns, rows=tuple(rows), notes=tuple(notes),
+            caption=caption,
+            columns=columns,
+            rows=tuple(rows),
+            notes=tuple(notes),
+            source_sha256=record.sha256,
         ), printed, record))
     return tables
+
+
+def project_table_one_with_source_cohort_column(
+    *,
+    plan: AnalysisPlan,
+    analysis_record: EvidenceRecord,
+    source_record: EvidenceRecord,
+    run_dir: Path,
+    primary_analysis_n: int | None = None,
+    context: ResearchContext | None = None,
+    language: str = "en",
+) -> ManuscriptTable:
+    """Project primary-analysis Table 1 alongside a separate labelled Source cohort column.
+
+    The source cohort column carries its own denominator and never mixes with
+    the primary analysis sample (``Overall`` and group columns).
+    """
+
+    lang = normalize_paper_language(language)
+    labels = paper_language_display_labels(
+        context, plan.display_labels, language=lang, include_unlabeled=False,
+    )
+    table_one_steps = [step for step in plan.steps if step.table_one_spec is not None]
+    if len(table_one_steps) != 1:
+        raise ManuscriptTableProjectionError("Source-cohort comparison requires one Table 1 step")
+    step = table_one_steps[0]
+    spec = step.table_one_spec
+    assert spec is not None
+
+    primary_tables = _table_one_tables(
+        plan=plan,
+        evidence_records=[analysis_record],
+        run_dir=run_dir,
+        context=context,
+        language=lang,
+        primary_analysis_n=primary_analysis_n,
+    )
+    primary_table = primary_tables[0][0]
+    source_rows = _load_verified_table_one_source(
+        spec=spec, record=source_record, run_dir=run_dir,
+    )
+    source_printed: _PrintedCounts = []
+    source_columns, source_projected = _group_columns(
+        labels, spec, source_rows, source_printed, language=lang,
+    )
+    if len(source_projected) != len(primary_table.rows):
+        raise ManuscriptTableProjectionError(
+            "Source cohort Table 1 row structure differs from primary analysis Table 1"
+        )
+    source_col_label = "源队列" if lang == "zh" else "Source cohort"
+    # Insert Source cohort right after Characteristic (index 1) so Overall and
+    # group columns remain explicitly the primary analysis sample with their own N.
+    merged_columns = (
+        primary_table.columns[0],
+        source_col_label,
+        *primary_table.columns[1:],
+    )
+    merged_rows: list[tuple[str, ...]] = []
+    for primary_row, source_row in zip(primary_table.rows, source_projected):
+        if primary_row[0] != source_row[0]:
+            raise ManuscriptTableProjectionError(
+                "Source cohort Table 1 row labels do not align with primary analysis Table 1"
+            )
+        merged_rows.append((primary_row[0], source_row[1], *primary_row[1:]))
+    extra_note = (
+        "“源队列”列单独展示完整源队列分布与分母；“总体”及各分组列仅包含主分析样本。"
+        if lang == "zh"
+        else "The 'Source cohort' column reports the full source cohort separately with its own denominator; 'Overall' and group columns report only the primary analysis sample."
+    )
+    return ManuscriptTable(
+        caption=primary_table.caption,
+        columns=merged_columns,
+        rows=tuple(merged_rows),
+        notes=(*primary_table.notes, extra_note),
+        source_sha256=primary_table.source_sha256,
+    )
 
 
 def _verified_bytes(run_dir: Path, record: EvidenceRecord) -> bytes:
@@ -482,9 +673,30 @@ def _source_rows(run_dir: Path, record: EvidenceRecord) -> list[dict[str, str]]:
     return rows
 
 
+def _boolean_binary_index(level: str) -> str | None:
+    """Map Python boolean literals ('False'/'True') to binary codes ('0'/'1')."""
+
+    token = str(level or "").strip().casefold()
+    if token == "false":
+        return "0"
+    if token == "true":
+        return "1"
+    return None
+
+
+def _group_variable_label(labels: Mapping[str, str], name: str) -> str:
+    raw = str(labels.get(name) or "").strip()
+    if raw:
+        return raw
+    return str(name or "").replace("_", " ").strip() or "group"
+
+
 def _level_code(level: str) -> str:
     """A recorded level as its code: an integral number (``2.0``) reads as ``2``."""
 
+    bool_idx = _boolean_binary_index(level)
+    if bool_idx is not None:
+        return bool_idx
     try:
         number = Decimal(level)
         if number.is_finite() and number == number.to_integral_value():
@@ -498,14 +710,34 @@ def _level_label(
     labels_or_plan: AnalysisPlan | Mapping[str, str], name: str, level: str,
 ) -> str | None:
     """The authorized name for a recorded level of ``name``, as recorded or as
-    its code, if it names one."""
+    its code (including boolean-to-0/1 equivalence), if it names one."""
 
     labels = (
         labels_or_plan.display_labels
         if isinstance(labels_or_plan, AnalysisPlan)
         else labels_or_plan
     )
-    return labels.get(f"{name}={level}") or labels.get(f"{name}={_level_code(level)}")
+    code = _level_code(level)
+    candidates = [f"{name}={level}", f"{name}={code}"]
+    bool_idx = _boolean_binary_index(level)
+    if bool_idx is not None:
+        candidates.extend(
+            [
+                f"{name}={'false' if bool_idx == '0' else 'true'}",
+                f"{name}={'False' if bool_idx == '0' else 'True'}",
+                f"{name}={bool_idx}",
+            ]
+        )
+    for key in candidates:
+        value = labels.get(key)
+        if value:
+            return value
+    lowered = {str(k).casefold(): v for k, v in labels.items() if v}
+    for key in candidates:
+        value = lowered.get(key.casefold())
+        if value:
+            return value
+    return None
 
 
 def _level_text(
@@ -513,7 +745,35 @@ def _level_text(
 ) -> str:
     """A recorded level by its authorized name; an integral number reads as one."""
 
-    return _level_label(labels_or_plan, name, level) or _level_code(level)
+    labeled = _level_label(labels_or_plan, name, level)
+    if labeled:
+        return labeled
+    bool_idx = _boolean_binary_index(level)
+    if bool_idx is not None:
+        return f"Group {bool_idx}"
+    return _level_code(level)
+
+
+def _group_header_text(
+    labels_or_plan: AnalysisPlan | Mapping[str, str],
+    name: str,
+    level: str,
+    *,
+    group_var_label: str,
+    language: str = "en",
+) -> str:
+    """Reader-facing group column header; never emits Python booleans 'False'/'True'."""
+
+    labeled = _level_label(labels_or_plan, name, level)
+    if labeled:
+        return labeled
+    bool_idx = _boolean_binary_index(level)
+    if bool_idx is not None:
+        lang = normalize_paper_language(language)
+        if lang == "zh":
+            return f"分组 {bool_idx}（{group_var_label}）"
+        return f"Group {bool_idx} ({group_var_label})"
+    return _level_code(level)
 
 
 def _grouped_summary(
@@ -643,10 +903,10 @@ def _declared_table(
             columns, projected = _stage_flow(declaration.body, rows, printed, language=lang)
     except KeyError as exc:
         raise ManuscriptTableProjectionError("A declared table source lacks a required field") from exc
-    sha_note = f"来源 SHA-256：{source.sha256}" if lang == "zh" else f"Source SHA-256: {source.sha256}"
     return ManuscriptTable(
         caption=declaration.caption, columns=columns, rows=tuple(projected),
-        notes=(*declaration.notes, sha_note),
+        notes=tuple(declaration.notes),
+        source_sha256=source.sha256,
     ), printed
 
 
