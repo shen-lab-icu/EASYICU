@@ -4631,9 +4631,7 @@ def run_write_phase(
         per_step_records=per_step_records,
         context=context,
     )
-    writer_probe_mode = (
-        bool(force_writer_probe) and not execution_gate["execution_complete"]
-    )
+    writer_probe_mode = bool(force_writer_probe) and not execution_gate["execution_complete"]
     writer_probe_failed_steps = _failed_step_labels_from_execution_gate(execution_gate)
     if not execution_gate["execution_complete"]:
         if writer_probe_mode:

@@ -851,6 +851,7 @@ def _heading_requires_evidence(content: str) -> bool:
 
 #: The (section, subsection) headings a host method fact is admitted under.
 _METHOD_FACT_PLACES = {
+    "cohort": ("## Methods", "### Study design and cohort"),
     "variables": ("## Methods", "### Variables"),
     "limitations": ("## Limitations", ""),
 }

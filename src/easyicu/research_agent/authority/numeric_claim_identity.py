@@ -258,6 +258,9 @@ _PROSE_STATISTIC_RE = re.compile(
 )
 #: ``n = 42`` / ``N=42`` / ``n: 42`` in any spacing or case.
 _PROSE_N_EQUALS_BEFORE_RE = re.compile(r"(?:^|(?<![A-Za-z_]))[nN]\s*[=:]\s*$")
+_PROSE_TEST_VALUE_BEFORE_RE = re.compile(
+    r"\b(?:df|degrees of freedom|(?:test )?statistic|p)\s*=\s*$", re.I,
+)
 #: Words that make the next integer a label, ordinal or identifier rather
 #: than a quantity ("day 28", "Section 2", "stage 4", "第28天").
 _PROSE_LABEL_BEFORE_RE = re.compile(
@@ -342,7 +345,7 @@ def short_integer_reports_quantity(text: str, start: int, end: int) -> bool:
     before = _clause_before(text, start)
     if _PROSE_LABEL_BEFORE_RE.search(before):
         return False
-    if _PROSE_N_EQUALS_BEFORE_RE.search(before):
+    if _PROSE_N_EQUALS_BEFORE_RE.search(before) or _PROSE_TEST_VALUE_BEFORE_RE.search(before):
         return True
     if _PROSE_TIME_COORDINATE_BEFORE_RE.search(before):
         return False

@@ -18,6 +18,7 @@ from typing import Callable, Mapping, Sequence
 
 from ...utils.death_time_semantics import DEATH_STATUS
 from ..authority.evidence_store import evidence_artifact_basename_stem
+from ..authority.landmark_manuscript_methods import read_landmark_spline_receipt
 from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..contracts.manuscript_result_structure import COHORT_RESULT_HEADING
 from ..contracts.manuscript_tables import (
@@ -36,7 +37,7 @@ from ..contracts.registered_event_labels import (
 )
 from ..methods.table_one import table_one_spec_sha256
 from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
-from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext
+from ..schema import AnalysisPlan, AnalysisStep, EvidenceRecord, ResearchContext
 from .manuscript_labels import (
     normalize_paper_language,
     paper_display_text_projector,
@@ -318,6 +319,36 @@ def extract_primary_analysis_n(
     return next(iter(unique)) if len(unique) == 1 else None
 
 
+def _table_one_landmark_population(
+    plan: AnalysisPlan, step: AnalysisStep, evidence_records: Sequence[EvidenceRecord], run_dir: Path,
+) -> tuple[int, int] | None:
+    """Identify the Table 1 input as the signed landmark model's source cohort."""
+
+    primary = [item for item in plan.steps if item.planned_analysis_role == "primary"]
+    if len(primary) != 1 or primary[0].method != "signed_landmark_restricted_cubic_spline":
+        return None
+    model = primary[0]
+    model_inputs = {key for key in model.inputs if key.startswith(("artifact:", "cohort:"))}
+    table_inputs = {key for key in step.inputs if key.startswith(("artifact:", "cohort:"))}
+    if len(model_inputs) != 1 or model_inputs != table_inputs:
+        return None
+    summaries = [
+        record for record in evidence_records
+        if record.kind == "statistic" and record.produced_by_step == model.step_id
+        and record.generation_mode == "deterministic_standard"
+        and Path(record.relative_path).name.endswith("__step_summary.json")
+    ]
+    if len(summaries) != 1:
+        return None
+    try:
+        receipt = read_landmark_spline_receipt(_step_summary(run_dir, summaries[0]))
+    except (OSError, ValueError) as exc:
+        raise ManuscriptTableProjectionError("Invalid landmark model population evidence") from exc
+    if receipt and receipt.population_flow and receipt.population_flow[0].stage == "source_cohort":
+        return receipt.population_flow[0].n, receipt.complete_case_n
+    return None
+
+
 def build_manuscript_tables(
     *,
     plan: AnalysisPlan,
@@ -506,10 +537,19 @@ def _table_one_tables(
         except KeyError as exc:
             raise ManuscriptTableProjectionError("Table 1 required source field is missing") from exc
         overall_n = int(Decimal(_same([r for r in source if r["group"] == "Overall"], "denominator_n")))
-        if primary_analysis_n is not None and overall_n != int(primary_analysis_n):
+        landmark_population = _table_one_landmark_population(plan, step, evidence_records, run_dir)
+        analysis_n = primary_analysis_n
+        source_n = None
+        if landmark_population is not None:
+            source_n, model_n = landmark_population
+            if analysis_n is not None and analysis_n != model_n:
+                raise ManuscriptTableProjectionError("Primary analysis denominator disagrees with the model receipt")
+            analysis_n = model_n
+        source_cohort = overall_n == source_n and overall_n != analysis_n
+        if analysis_n is not None and overall_n != analysis_n and not source_cohort:
             raise ManuscriptTablePopulationMismatchError(
                 table_one_n=overall_n,
-                primary_analysis_n=int(primary_analysis_n),
+                primary_analysis_n=analysis_n,
                 step_id=step.step_id,
             )
         exclusions = {row.get("group_missing_excluded_n", "") for row in source}
@@ -530,7 +570,7 @@ def _table_one_tables(
         ]
         if lang == "zh":
             notes = [
-                f"分组变量：{group_var_label}。各列基于已执行的主分析样本人群。",
+                f"分组变量：{group_var_label}。",
                 "分类变量百分比以非缺失观测为分母；缺失百分比以 N 为分母。",
                 "连续变量汇总遵循批准方案：均数 (标准差)、中位数 [Q1, Q3] 或两者。",
                 "标准化均数差（SMD）的符号按比较组减参照组确定。N/A 表示不可用。",
@@ -545,7 +585,7 @@ def _table_one_tables(
             caption = "基线特征"
         else:
             notes = [
-                f"Grouping variable: {group_var_label}. Columns use the primary analysis sample.",
+                f"Grouping variable: {group_var_label}.",
                 "Categorical percentages use non-missing observations; missing percentages use N.",
                 "Numeric summaries follow the approved plan: mean (SD), median [Q1, Q3], or both.",
                 "The standardized mean difference (SMD) is signed as comparison minus reference. N/A means unavailable.",
@@ -556,6 +596,23 @@ def _table_one_tables(
             if not spec.p_values_required:
                 notes.append("No inferential P values were planned or added by this reader.")
             caption = "Baseline characteristics"
+        if source_cohort:
+            overall_label = columns[1]
+            columns = (columns[0], "源队列" if lang == "zh" else "Source cohort", *columns[2:])
+            printed[:] = [
+                (row, columns[1] if column == overall_label else column, value)
+                for row, column, value in printed
+            ]
+            if lang == "zh":
+                caption = "源队列的基线特征"
+                notes.insert(1, f"本表汇总源队列（n={overall_n:,}）。主模型的完整病例分析样本为 n={analysis_n:,}。")
+            else:
+                caption = "Baseline characteristics of the source cohort"
+                notes.insert(1, f"Columns summarize the source cohort (n={overall_n:,}). "
+                                f"The primary model uses the complete-case analysis sample (n={analysis_n:,}).")
+        elif analysis_n is not None:
+            notes.insert(1, f"各列基于主分析样本（n={overall_n:,}）。" if lang == "zh"
+                         else f"Columns summarize the primary analysis sample (n={overall_n:,}).")
         tables.append((ManuscriptTable(
             caption=caption,
             columns=columns,

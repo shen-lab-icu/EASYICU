@@ -2275,6 +2275,10 @@ def bind_numeric_values(
         manuscript, evidence, sentence_bounds=_numeric_sentence_bounds,
         parse_literal=_parsed_numeric_literal, skip_spans=skip_spans,
     )
+    # Exact typed Methods lines can name short event-anchored times that the
+    # general prose scanner treats as coordinates. Their values still pass
+    # through the typed fact check before binding.
+    extra_occurrences += tuple((start, end) for start, end, fact in released if fact.typed_values)
     definitions += tuple(
         DefinitionSpan(start, end, fact.evidence_id, fact.source_field, fact.source_sha256)
         for start, end, fact in released if fact.source_field.endswith(".description")

@@ -34,6 +34,8 @@ from .manuscript_result_structure import (
     required_result_subsections,
 )
 from .manuscript_surface import (
+    READER_INTERNAL_TERMS,
+    READER_INTERNAL_TERMS_RE,
     _CLAIM_MARKER_RE,
     _CLAIM_PLACEHOLDER_RE,
     _EVIDENCE_LINK_RE,
@@ -1399,6 +1401,10 @@ def _internal_excerpts(section_text: str) -> tuple[str, ...]:
     for phrase in _INTERNAL_PHRASES:
         if phrase in lowered:
             excerpts.append(phrase)
+    excerpts.extend(
+        re.sub(r"[\s-]+", " ", match.group(0).lower()).removesuffix(" grid").removesuffix("s")
+        for match in READER_INTERNAL_TERMS_RE.finditer(visible_text)
+    )
     return tuple(dict.fromkeys(excerpts))
 
 
@@ -1418,16 +1424,20 @@ def repair_reader_internal_phrases(
 
     repaired = str(manuscript or "")
     repairs: list[dict[str, str]] = []
-    for internal, reader_facing in _INTERNAL_PHRASE_REPLACEMENTS:
-        pattern = re.compile(re.escape(internal), flags=re.I)
-        count = len(pattern.findall(repaired))
+    patterns = (
+        *((re.escape(source), label) for source, label in _INTERNAL_PHRASE_REPLACEMENTS),
+        *((rf"\b{source}\b", label) for source, label in READER_INTERNAL_TERMS),
+    )
+    for pattern, reader_facing in patterns:
+        matches = list(re.finditer(pattern, repaired, flags=re.I))
+        count = len(matches)
         if not count:
             continue
-        repaired = pattern.sub(reader_facing, repaired)
+        repaired = re.sub(pattern, reader_facing, repaired, flags=re.I)
         repairs.append(
             {
                 "code": "MANUSCRIPT_INTERNAL_PHRASE_REPLACED",
-                "source": internal,
+                "source": matches[0][0],
                 "replacement": reader_facing,
                 "count": str(count),
             }
@@ -1706,7 +1716,7 @@ def audit_manuscript_quality(
     """Audit structure, terminology, and one high-confidence consistency rule."""
 
     text = str(bound_text or "")
-    reader = render_reader_manuscript(text)
+    reader = render_reader_manuscript(text, deduplicate_contrasts=False)
     section_map = _sections(text)
     findings: list[ManuscriptQualityFinding] = []
     from .descriptive_report_facts import missing_primary_result_facts

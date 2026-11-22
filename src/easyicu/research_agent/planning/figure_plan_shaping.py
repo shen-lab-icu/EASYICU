@@ -985,28 +985,31 @@ def ensure_cohort_accounting_figure_step(
     if getattr(plan.design_selection, "execution_tier", "article") == "first_result":
         return plan, []
     steps = list(plan.steps or [])
-    if any(
-        step.step_id == "family_cohort_flow_figure"
-        and step.inputs == [COHORT_FLOW_INPUT]
-        and step.expected_outputs == ["figure:cohort_flow"]
-        for step in steps
-    ):
-        return plan, []
     primary_population_sources = [
-        (str(output), str(step.step_id))
+        (str(output), step)
         for step in steps
         if step.planned_analysis_role == "primary"
         for output in step.expected_outputs or []
         if str(output).startswith("table:")
         and str(output).partition(":")[2].endswith("population_flow")
     ]
+    if any(
+        step.step_id == "family_cohort_flow_figure"
+        and step.inputs == [COHORT_FLOW_INPUT]
+        and step.expected_outputs == ["figure:cohort_flow"]
+        for step in steps
+    ) and not (
+        len(primary_population_sources) == 1
+        and primary_population_sources[0][1].method == "signed_landmark_restricted_cubic_spline"
+    ):
+        return plan, []
     generic_sources = [
         (COHORT_FLOW_INPUT, str(step.step_id))
         for step in steps
         if COHORT_FLOW_INPUT in {str(value) for value in step.expected_outputs or []}
     ]
     candidates = (
-        primary_population_sources
+        [(product, str(step.step_id)) for product, step in primary_population_sources]
         if len(primary_population_sources) == 1
         else generic_sources
     )

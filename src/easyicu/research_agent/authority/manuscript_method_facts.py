@@ -6,9 +6,9 @@ the design it executed (``executed_method_design``): its time grid and
 eligibility minimum, its model and selection rule.  These facts quote a
 recorded or executed design; they do not validate a clinical definition,
 infer a result. Grouping facts carry their typed thresholds and window hours
-for numeric source binding; free-text metadata carries no typed values. A fact sits in
-Methods' Variables, except the assumptions an executed target trial emulation
-rests on, which open the Limitations.
+for numeric source binding; free-text metadata carries no typed values. Methods
+holds the variable definitions and study eligibility rules. Assumptions used
+by an executed target trial emulation open the Limitations.
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ from ..research_context.typed import (
     parse_research_context,
 )
 from ..schema import EvidenceRecord, RESEARCH_CONTEXT_SCHEMA_VERSION
+from .landmark_manuscript_methods import landmark_methods, read_landmark_spline_receipt
 from .runtime_artifacts import verified_run_evidence_path
 from .target_trial_claim_terms import TARGET_TRIAL_ASSUMPTION_PHRASE, ordinal
 
@@ -89,6 +90,7 @@ def is_method_fact_candidate(text: str) -> bool:
         )
         or re.search(r"\bRecorded (?:event coding|baseline availability) for .+?\s*:", text, re.I)
         or re.search(r"\bTarget trial emulation assumptions\s*:", text, re.I)
+        or re.search(r"^At the landmark, [\d.]+ hours after ICU admission, eligibility required\b", text, re.I)
     )
 
 
@@ -102,7 +104,7 @@ class ManuscriptMethodFact:
     #: from its time origin; reader prose may state a window only as one of them.
     executed_hour_spans: tuple[tuple[float, float], ...] = ()
     #: The manuscript section the fact is placed in.
-    section: Literal["variables", "limitations"] = "variables"
+    section: Literal["cohort", "variables", "limitations"] = "variables"
     #: Numeric values reproduced from typed source fields, never parsed from text.
     #: The binder may use them only on this exact fact line in its section.
     typed_values: tuple[float, ...] = ()
@@ -657,6 +659,7 @@ def _target_trial_assumptions_text(design: TargetTrialDesign) -> str:
 
 def _executed_design_facts(
     root: Path, records: Sequence[EvidenceRecord], grouped_exposures: set[str],
+    spline_landmarks: set[float],
 ) -> list[ManuscriptMethodFact]:
     facts: list[ManuscriptMethodFact] = []
     for record in records:
@@ -676,6 +679,8 @@ def _executed_design_facts(
                 raise MethodFactAuthorityError("executed design changed while being read")
             summary = json.loads(payload)
             if isinstance(summary, dict):
+                if receipt := read_landmark_spline_receipt(summary):
+                    spline_landmarks.add(receipt.landmark_hours)
                 if (
                     summary.get("status") == "ok"
                     and summary.get("analysis_family") == "grouped_table_one"
@@ -751,9 +756,10 @@ def load_manuscript_method_facts(
     records: Sequence[EvidenceRecord],
 ) -> tuple[ManuscriptMethodFact, ...]:
     grouped: set[str] = set()
-    executed = _executed_design_facts(root, records, grouped)
+    spline_landmarks: set[float] = set()
+    executed = _executed_design_facts(root, records, grouped, spline_landmarks)
     return (
-        *_context_facts(root, records, grouped),
+        *_context_facts(root, records, grouped, spline_landmarks),
         *executed,
         *_baseline_availability_facts(root, records),
     )
@@ -761,6 +767,7 @@ def load_manuscript_method_facts(
 
 def _context_facts(
     root: Path, records: Sequence[EvidenceRecord], grouped_exposures: set[str],
+    spline_landmarks: set[float],
 ) -> tuple[ManuscriptMethodFact, ...]:
     sources = [record for record in records if record.evidence_id == "research_context"]
     if not sources:
@@ -803,6 +810,15 @@ def _context_facts(
         raise MethodFactAuthorityError("method context cannot be reproduced") from exc
 
     facts: list[ManuscriptMethodFact] = []
+    if len(spline_landmarks) == 1 and context.user_preferences is not None:
+        (hours,) = spline_landmarks
+        facts.extend(
+            ManuscriptMethodFact(
+                source_field=rule.field, text=rule.text, source_sha256=source.sha256,
+                typed_values=rule.typed_values, section="cohort",
+            )
+            for rule in landmark_methods(context.user_preferences.sensitivity_specs, hours)
+        )
     selected = [
         (context.primary_exposure, "selected exposure"),
         (context.target_outcome, "primary outcome"),

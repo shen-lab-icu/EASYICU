@@ -390,7 +390,9 @@ def audit_reader_display_labels(
 ) -> tuple[ReaderLabelFinding, ...]:
     """Audit reader text and typed display slots without interpreting outcome numbers as levels."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
-    from .manuscript_surface import strip_audit_and_provenance_for_reader, strip_hash_notes
+    from .manuscript_surface import (
+        READER_INTERNAL_TERMS_RE, strip_audit_and_provenance_for_reader, strip_hash_notes,
+    )
 
     findings: dict[ReaderLabelFinding, None] = {}
     english = language is not None and normalize_paper_language(language) == "en"
@@ -476,6 +478,8 @@ def audit_reader_display_labels(
         text = _READER_LINK_MARKUP.sub("", str(value or "")).strip()
         if not text:
             return
+        for match in READER_INTERNAL_TERMS_RE.finditer(text):
+            note(surface, match.group(0).casefold(), RAW_READER_LABEL)
         if english and surface != "prose" and has_cjk(text):
             note(surface, "", CJK_READER_LABEL)
         if exact_level and scope:

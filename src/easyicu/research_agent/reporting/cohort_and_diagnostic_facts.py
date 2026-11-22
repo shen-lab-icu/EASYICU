@@ -810,10 +810,15 @@ _DIAGNOSTIC_RULES: tuple[_DiagnosticRule, ...] = (
             re.compile(r"\bnon-?linearity\s+(?:wald|likelihood[- ]ratio|lrt)?\s*test\b", re.I),
             re.compile(r"\btest(?:ed|ing)?\s+(?:of|for)\s+non-?linearity\b", re.I),
             re.compile(r"\bspline\s+terms?\b.{0,50}\bwald\s+test\b", re.I),
+            re.compile(
+                r"\bspline\b.{0,100}\blinear\b.{0,75}\b(?:wald|likelihood[- ]ratio)\s+test\b",
+                re.I,
+            ),
         ),
         results_patterns=(
             re.compile(r"\bnon-?linearity\b", re.I),
             re.compile(r"\bwald\s+(?:test|statistic|chi)", re.I),
+            re.compile(r"\blikelihood[- ]ratio\s+(?:test|statistic)", re.I),
             re.compile(r"\bspline\s+vs\.?\s+linear\b", re.I),
         ),
     ),
@@ -976,6 +981,60 @@ def _effect_scale_label(mapping: Mapping[str, Any]) -> tuple[str, str, float] | 
     return None
 
 
+_NESTED_STATISTIC_KEYS = (
+    "wald_statistic", "nonlinearity_wald_statistic", "likelihood_ratio_statistic",
+    "lrt_statistic", "nonlinearity_statistic", "statistic",
+)
+_NESTED_DF_KEYS = ("degrees_of_freedom", "df", "nonlinearity_df", "additional_spline_parameters")
+_NESTED_P_KEYS = ("nonlinearity_p_value", "wald_p_value", "lrt_p_value", "p_value")
+
+
+def _nested_model_test(comparison, *, explicit_comparison: bool, target: str = ""):
+    """Render the recorded test separately from the model fit criteria."""
+    method = str(comparison.get("method") or comparison.get("nonlinearity_test")
+                 or comparison.get("test_type") or "").casefold()
+    stat_keys = _NESTED_STATISTIC_KEYS if explicit_comparison else _NESTED_STATISTIC_KEYS[:-1]
+    p_keys = _NESTED_P_KEYS if explicit_comparison else _NESTED_P_KEYS[:-1]
+    stat_field = _first_test_value(comparison, stat_keys, _finite_float, lambda value: value >= 0)
+    df_field = _first_test_value(comparison, _NESTED_DF_KEYS, _nonneg_int, lambda value: value > 0)
+    p_field = _first_test_value(comparison, p_keys, _finite_float, lambda value: 0 <= value <= 1)
+    fields = (stat_field, df_field, p_field)
+    (stat_key, stat), (_, df), (_, p) = fields
+    if stat is None and p is None and not explicit_comparison:
+        return None
+    test_name = "nested-model nonlinearity test"
+    if "wald" in method or "wald" in (stat_key or ""):
+        test_name = "cluster-robust nested Wald test" if method.startswith("cluster_robust") else "nested Wald test"
+    elif "likelihood_ratio" in method or stat_key in {"likelihood_ratio_statistic", "lrt_statistic"}:
+        test_name = "nested likelihood-ratio test"
+    comparison_text = f"the spline and linear forms{target}"
+    if all(value is None for _, value in fields):
+        return f"Test statistics for {comparison_text} were not computed", ()
+    parts = []
+    if stat is not None:
+        parts.append(f"statistic = {_format_reader_number(stat)}")
+    if df is not None:
+        parts.append(f"df = {df}")
+    if p is not None:
+        parts.append(f"p = {_format_p_value(p)}")
+    missing = [label for (_, value), label in zip(fields, ("statistic", "degrees of freedom", "p value"))
+               if value is None]
+    if missing:
+        parts.append(f"{', '.join(missing)} not computed")
+    return (
+        f"The {test_name} comparing {comparison_text} yielded " + ", ".join(parts),
+        tuple(key for key, _ in fields if key is not None),
+    )
+
+
+def _first_test_value(comparison, keys, parser, valid):
+    for key in keys:
+        value = parser(comparison.get(key))
+        if value is not None and valid(value):
+            return key, value
+    return None, None
+
+
 def _compile_diagnostics_from_summary_dict(
     *,
     source: Mapping[str, Any],
@@ -1002,83 +1061,19 @@ def _compile_diagnostics_from_summary_dict(
             return f"{_prefix}.{k}" if _prefix else k
 
         if "nonlinearity_wald" not in compiled:
-            stat_key, stat_val = None, None
-            for k in (
-                "wald_statistic",
-                "nonlinearity_wald_statistic",
-                "likelihood_ratio_statistic",
-                "lrt_statistic",
-                "statistic",
-            ):
-                v = _finite_float(ffc.get(k))
-                if v is not None:
-                    stat_key, stat_val = k, v
-                    break
-            df_key, df_val = None, None
-            for k in ("df", "nonlinearity_df", "additional_spline_parameters"):
-                v = _nonneg_int(ffc.get(k))
-                if v is not None and v > 0:
-                    df_key, df_val = k, v
-                    break
-            p_key, p_val = None, None
-            for k in ("nonlinearity_p_value", "wald_p_value", "lrt_p_value", "p_value"):
-                if k == "p_value" and not prefix:
-                    continue
-                v = _finite_float(ffc.get(k))
-                if v is not None and 0.0 <= v <= 1.0:
-                    p_key, p_val = k, v
-                    break
-            if p_val is not None or (stat_val is not None and prefix):
-                is_wald = (
-                    str(ffc.get("test_type") or "").lower() == "wald"
-                    or (stat_key is not None and "wald" in stat_key)
-                )
-                test_name = "nonlinearity Wald test" if is_wald else "nonlinearity test"
-                fields: list[str] = []
-                if stat_val is not None and df_val is not None and p_val is not None:
-                    text = (
-                        f"The {test_name} comparing spline and linear specifications yielded "
-                        f"a test statistic of {_format_reader_number(stat_val)} "
-                        f"(df = {df_val}, p = {_format_p_value(p_val)})"
-                    )
-                    fields = [fp(stat_key), fp(df_key), fp(p_key)]
-                elif stat_val is not None and p_val is not None:
-                    text = (
-                        f"The {test_name} comparing spline and linear specifications yielded "
-                        f"a test statistic of {_format_reader_number(stat_val)} "
-                        f"(p = {_format_p_value(p_val)})"
-                    )
-                    fields = [fp(stat_key), fp(p_key)]
-                elif p_val is not None and df_val is not None:
-                    text = (
-                        f"The {test_name} comparing spline and linear specifications yielded "
-                        f"p = {_format_p_value(p_val)} across {df_val} additional spline degrees of freedom"
-                    )
-                    fields = [fp(p_key), fp(df_key)]
-                elif p_val is not None:
-                    text = (
-                        f"The {test_name} comparing spline and linear specifications yielded "
-                        f"p = {_format_p_value(p_val)}"
-                    )
-                    fields = [fp(p_key)]
-                else:
-                    text = (
-                        f"The {test_name} comparing spline and linear specifications yielded "
-                        f"a test statistic of {_format_reader_number(stat_val)}"
-                    )
-                    fields = [fp(stat_key)]
-                compiled.setdefault("nonlinearity_wald", []).append(
-                    DescriptiveReportFact(
-                        subsection="Primary association",
-                        text=text,
-                        evidence_id=evidence_id,
-                        source_sha256=sha256,
-                        source_fields=tuple(fields),
-                        step_id=step_id,
-                        product_id="diagnostic:nonlinearity_wald",
-                        required_result_sections=("Results",),
-                    )
-                )
+            test = _nested_model_test(ffc, explicit_comparison=bool(prefix))
+            if test is not None:
+                text, keys = test
+                compiled["nonlinearity_wald"] = [DescriptiveReportFact(
+                    subsection="Primary association",
+                    text=text,
+                    evidence_id=evidence_id,
+                    source_sha256=sha256,
+                    source_fields=tuple(fp(key) for key in keys),
+                    step_id=step_id,
+                    product_id="diagnostic:nonlinearity_wald",
+                    required_result_sections=("Results",),
+                )]
 
         if "aic_bic_comparison" not in compiled:
             s_aic = _finite_float(ffc.get("spline_aic"))
@@ -1250,12 +1245,9 @@ def _compile_diagnostics_from_summary_dict(
 
 
 _DIAGNOSTIC_CSV_NUMERIC_COLUMNS = (
-    "nonlinearity_wald_statistic",
-    "nonlinearity_df",
-    "nonlinearity_p_value",
-    "wald_statistic",
-    "df",
-    "additional_spline_parameters",
+    *_NESTED_STATISTIC_KEYS,
+    *_NESTED_DF_KEYS,
+    *_NESTED_P_KEYS,
     "linear_aic",
     "spline_aic",
     "linear_bic",
@@ -1406,8 +1398,9 @@ def compile_registered_diagnostic_report_facts(
 ) -> dict[str, tuple[DescriptiveReportFact, ...]]:
     """Compile verified diagnostic and sensitivity facts keyed by canonical kind."""
 
-    del reader_display_labels, context
+    del context
     by_kind: dict[str, list[DescriptiveReportFact]] = {}
+    summaries: dict[str, Mapping[str, Any]] = {}
 
     for row in projected:
         if row.get("status") != "ok":
@@ -1418,6 +1411,7 @@ def compile_registered_diagnostic_report_facts(
         source = _verified_json(evidence, summary_id) if summary_id else None
         if summary_rec is None or source is None:
             continue
+        summaries[step_id] = source
         for kind, facts in _compile_diagnostics_from_summary_dict(
             source=source,
             evidence_id=summary_rec.evidence_id,
@@ -1429,6 +1423,24 @@ def compile_registered_diagnostic_report_facts(
 
     for step_id, rec, csv_rows in _iter_verified_diagnostic_csvs(projected, evidence):
         first = csv_rows[0]
+        if first.get("execution_mode") == "covariate_refit_same_primary_population":
+            summary = summaries.get(step_id, {})
+            output_files = summary.get("output_files") or {}
+            product = next((name for name, path in output_files.items()
+                            if name.startswith("table:") and Path(rec.relative_path).name == f"{rec.evidence_id}__{path}"), None)
+            target = first.get("target_column")
+            if product and target and target == summary.get("target_column"):
+                label = _humanize_label(target, reader_display_labels)
+                text, keys = _nested_model_test(first, explicit_comparison=True, target=f" for {label}")
+                by_kind.setdefault("nested_functional_form_sensitivity", []).append(
+                    DescriptiveReportFact(
+                        subsection="Sensitivity and subgroup analyses", text=text,
+                        evidence_id=rec.evidence_id, source_sha256=rec.sha256,
+                        source_fields=tuple(f"diagnostic_table.rows[0].{key}" for key in keys),
+                        step_id=step_id, product_id=product, required_result_sections=("Results",),
+                    )
+                )
+            continue
         pseudo: dict[str, Any] = {}
         if any(k in first for k in ("nonlinearity_wald_statistic", "nonlinearity_p_value", "linear_aic", "spline_aic")):
             pseudo["functional_form_comparison"] = first
@@ -1440,7 +1452,10 @@ def compile_registered_diagnostic_report_facts(
             sha256=rec.sha256,
             step_id=step_id,
         ).items():
-            if kind not in by_kind:
+            if kind not in by_kind or (
+                kind == "nonlinearity_wald"
+                and not by_kind[kind][0].source_fields and facts[0].source_fields
+            ):
                 by_kind[kind] = list(facts)
 
     return {kind: tuple(items) for kind, items in by_kind.items()}
@@ -1465,6 +1480,8 @@ def _results_covers_item(
 ) -> bool:
     if any(fact_sentence_visible(results_body, fact.text) for fact in facts):
         return True
+    if item.kind == "nonlinearity_wald":
+        return False
     rule = _RULES_BY_KIND.get(item.kind)
     if rule is None:
         return False
@@ -1504,9 +1521,16 @@ def place_methods_promised_result_facts(
     """
 
     promised = extract_methods_promised_items(manuscript)
-    if not promised:
-        return manuscript, ()
     current = current_successful_step_records(records or ())
+    owned_spline = any(
+        row.get("deterministic_standard_analysis") == "signed_landmark_spline_association"
+        for row in current
+    )
+    if not promised and not owned_spline and not any(
+        (row.get("step_summary") or {}).get("execution_mode") == "covariate_refit_same_primary_population"
+        for row in current
+    ):
+        return manuscript, ()
     registered_by_kind = compile_registered_diagnostic_report_facts(
         current,
         evidence=evidence,
@@ -1514,8 +1538,17 @@ def place_methods_promised_result_facts(
         context=context,
     )
     results_body = _extract_section_body(manuscript, "Results")
-    to_place: list[DescriptiveReportFact] = []
+    host_comparisons = ("nested_functional_form_sensitivity",)
+    if owned_spline:
+        host_comparisons += ("nonlinearity_wald",)
+    to_place = [
+        replace(fact, subsection=_target_results_subsection(manuscript, fact.subsection))
+        for kind in host_comparisons for fact in registered_by_kind.get(kind, ())
+        if not fact_sentence_visible(results_body, fact.text)
+    ]
     for item in promised:
+        if item.kind in host_comparisons:
+            continue
         facts = registered_by_kind.get(item.kind, ())
         if not facts:
             continue
