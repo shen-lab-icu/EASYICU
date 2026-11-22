@@ -175,8 +175,7 @@ class ResearchWorkflowSnapshot(BaseModel):
     #: never a success, and the card says so instead of returning unchanged.
     preparation_read_no_data: bool = False
     analysis_validation_retry_available: bool = False
-    #: The Writer never reached the model service; the sealed analysis may be
-    #: written up again without rerunning it.
+    #: A writing stop allows another report from the same sealed analysis.
     report_rewrite_available: bool = False
     latest_attempt_failure: Optional[PreservedPlanFailure] = None
     #: Path-free retry assessment for a failed approved execution: whether a
@@ -1100,7 +1099,9 @@ def build_research_workflow_snapshot(
     )
     report_rewrite_available = bool(
         analysis_outputs_available
-        and agent_pipeline_runs.writer_never_reached(run_row)
+        and job_status != "running"
+        and not has_manuscript
+        and agent_pipeline_runs.completed_run_needs_report_rewrite(run_row)
         and len(planned_scientific_digest) == 64
         and planned_scientific_digest == current_scientific_digest
     )
@@ -1515,6 +1516,7 @@ def build_research_workflow_snapshot(
         next_actions=project_stop_next_actions(
             stop_gate,
             execution_retry_available=next_action == "failed_pipeline_execution_retry_available",
+            report_rewrite_available=report_rewrite_available,
             pending_reason_codes=run_row.get("pending_review_reason_codes") or (),
             database=(study_row.get("data_source") or {}).get("database")
             if isinstance(study_row.get("data_source"), Mapping) else None,
@@ -2416,7 +2418,12 @@ def build_project_workflow_projection(
         project_root=research_pipeline_project_root(clean_study_id or None),
         source_run_id=str((latest_run or {}).get("run_id") or ""),
     ):
-        snapshot = snapshot.model_copy(update={"report_rewrite_available": False})
+        snapshot = snapshot.model_copy(update={
+            "report_rewrite_available": False,
+            "next_actions": [
+                action for action in snapshot.next_actions if action.kind != "regenerate_manuscript"
+            ],
+        })
     if projected_study is not study:
         snapshot = snapshot.model_copy(
             update={

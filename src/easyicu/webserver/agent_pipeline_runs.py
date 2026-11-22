@@ -5551,7 +5551,7 @@ def _write_projection(
     from easyicu.research_agent.contracts.product_files import (
         host_delivery_omissions, host_delivery_owners, recorded_host_delivery_owners,
     )
-    from easyicu.research_agent.reporting.completion import host_delivery_checks_apply
+    from easyicu.research_agent.reporting.completion import MANUSCRIPT_CRITIQUE_BLOCKED, host_delivery_checks_apply
 
     delivery_active = (
         run_dir is not None and pending is None and not blocked_reason and host_delivery_checks_apply(axes)
@@ -5661,6 +5661,10 @@ def _write_projection(
     gate["next_actions"] = project_stop_next_actions(
         gate, pending_reason_codes=[item["reason_code"] for item in pending_requests],
         database=source.get("database") if isinstance(source, Mapping) else None,
+        report_rewrite_available=(
+            run_dir is not None and gate["reason"] == MANUSCRIPT_CRITIQUE_BLOCKED
+            and _report_rewrite_inputs_ready(wrapper_dir, run_dir)
+        ),
     )
     system_validation_applicable = bool(
         run_dir is not None
@@ -7379,6 +7383,23 @@ def writer_never_reached(row: Mapping[str, Any]) -> bool:
     )
 
 
+def _critique_needs_report_rewrite(row: Mapping[str, Any]) -> bool:
+    from easyicu.research_agent.reporting.completion import MANUSCRIPT_CRITIQUE_BLOCKED
+
+    analysis, manuscript = row.get("analysis_outcome"), row.get("manuscript_outcome")
+    return (
+        isinstance(analysis, Mapping) and analysis.get("status") == "completed"
+        and isinstance(manuscript, Mapping) and manuscript.get("status") == "not_passed"
+        and manuscript.get("reason_code") == MANUSCRIPT_CRITIQUE_BLOCKED
+    )
+
+
+def completed_run_needs_report_rewrite(row: Mapping[str, Any]) -> bool:
+    return writer_never_reached(row) or (
+        row.get("run_status") == "completed" and _critique_needs_report_rewrite(row)
+    )
+
+
 def _resolve_execution_resume_wrapper(
     *,
     study: Mapping[str, Any],
@@ -7388,8 +7409,7 @@ def _resolve_execution_resume_wrapper(
 ) -> _ExecutionResumeTarget:
     """Resolve one failed, approved execution checkpoint for exact-plan retry.
 
-    A report-only rewrite may also resume a completed run whose Writer never
-    reached the model service; no analysis step runs again on that path.
+    Report-only rewrites can use a completed run with a recognized writing stop.
     """
 
     root = Path(str(project_root or "")).expanduser().resolve()
@@ -7424,7 +7444,7 @@ def _resolve_execution_resume_wrapper(
     ) in EXECUTION_RETRY_REPLAYABLE_GATE_REASONS and _clean_text(
         source_row.get("run_status"), 80
     ) in {"blocked", "failed"}
-    if not failed_execution and not (report_only and writer_never_reached(source_row)):
+    if not failed_execution and not (report_only and completed_run_needs_report_rewrite(source_row)):
         raise ResearchPipelineRunError(
             "research_pipeline_execution_retry_source_not_failed_execution",
             "Only a failed-closed approved execution can resume without replanning.",
@@ -7529,18 +7549,23 @@ def report_rewrite_ready(
     none, so no rewrite is offered for them; nor for a run whose sealed
     report inputs changed, which the rewrite would refuse at once.
     """
-    from easyicu.research_agent.reporting.registered_report_inputs import (
-        registered_report_inputs_intact,
-    )
-
     try:
         target = _resolve_execution_resume_wrapper(
             study=study, project_root=project_root, source_run_id=source_run_id, report_only=True,
         )
-        return load_recovery_seed(target.wrapper_dir) is not None and registered_report_inputs_intact(
-            target.wrapper_dir / "pipeline" / target.pipeline_run_id,
+        return _report_rewrite_inputs_ready(
+            target.wrapper_dir, target.wrapper_dir / "pipeline" / target.pipeline_run_id,
         )
     except (ResearchPipelineRunError, WebReviewRecoveryError):
+        return False
+
+
+def _report_rewrite_inputs_ready(wrapper_dir: Path, run_dir: Path) -> bool:
+    from easyicu.research_agent.reporting.registered_report_inputs import registered_report_inputs_intact
+
+    try:
+        return load_recovery_seed(wrapper_dir) is not None and registered_report_inputs_intact(run_dir)
+    except WebReviewRecoveryError:
         return False
 
 
@@ -7686,8 +7711,7 @@ def _cleanup_recovery_after_projection(
 ) -> None:
     """Keep retry authority for failed execution; prune it after a true finish.
 
-    A finish whose Writer never reached the model service keeps it too: a
-    report-only rewrite resumes from it.
+    A recognized writing stop retains the source for a report-only rewrite.
     """
 
     gate = projection.get("gate")
@@ -7697,9 +7721,11 @@ def _cleanup_recovery_after_projection(
 
         sealed = retain_completed_append_source(wrapper_dir=wrapper_dir, projection=projection)
         manuscript = gate.get("manuscript_outcome")
+        keep_report_source = _critique_needs_report_rewrite(gate) or (
+            isinstance(manuscript, Mapping) and manuscript.get("reason_code") == WRITER_TRANSPORT_UNAVAILABLE
+        )
         # A seal that failed keeps the seed, so the source can be sealed again (B34).
-        if sealed != "failed" and not (isinstance(manuscript, Mapping)
-                                       and manuscript.get("reason_code") == WRITER_TRANSPORT_UNAVAILABLE):
+        if sealed != "failed" and not keep_report_source:
             _remove_local_recovery(wrapper_dir)
 
 

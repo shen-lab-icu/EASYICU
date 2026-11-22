@@ -23,11 +23,16 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from easyicu.research_agent.planning.capability_gap import CapabilityGapDiagnostic
+from easyicu.research_agent.planning.capability_gap import (
+    CapabilityGapCheck,
+    capability_gap_confirmation_stop,
+    ground_outline_gap,
+)
 from easyicu.research_agent.planning.family_spec.contract import FamilySpecError
 from easyicu.research_agent.planning.progressive_contract import (
     ProgressiveCapabilityGap,
     ProgressivePlanCompileError,
+    ProgressivePlanOutline,
 )
 from easyicu.research_agent.planning.question_requirements import QuestionRequirement
 from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
@@ -85,32 +90,31 @@ def _synthetic_study() -> dict[str, Any]:
     }
 
 
-def _capability_gap_confirmation_error() -> ProgressivePlanCompileError:
-    diagnostic = CapabilityGapDiagnostic(
-        requirement="design_element_unsupported",
-        concept=None,
-        verification="unverifiable",
-        fact="the host has no typed evidence about design_element_unsupported",
+def _capability_gap_confirmation_error(question: str) -> ProgressivePlanCompileError:
+    outline = ProgressivePlanOutline(
+        analysis_type="association_study",
+        cohort_objective="Evaluate derived severity grade association.",
+        steps=[],
+        capability_gap="design_element_unsupported",
+        capability_gap_quote="multi-site causal mediation analysis",
         rationale="Multi-site causal mediation is not offered by any executable family.",
     )
-    stop = ProgressivePlanCompileError(
-        "progressive_capability_gap_confirmation_required",
-        "Multi-site causal mediation needs researcher confirmation before planning proceeds.",
+    grounded, source = ground_outline_gap(outline, SimpleNamespace(research_question=question))
+    assert grounded and source is not None
+    return capability_gap_confirmation_stop(
+        ProgressiveCapabilityGap(requirement="design_element_unsupported", element="analysis"),
+        CapabilityGapCheck("unverifiable", "the host has no typed evidence about design_element_unsupported"),
         path="question_requirements[0].gap",
-        cause_code="design_element_unsupported",
-        element="analysis",
-        findings=[diagnostic.model_dump(mode="json", exclude={"rationale"})],
+        rationale=outline.rationale,
+        question_source=source,
     )
-    stop.easyicu_planning_capability_gap = diagnostic
-    stop.easyicu_capability_gap_confirmation_required = True
-    return stop
 
 
 def test_capability_gap_confirmation_projects_user_card_with_forward_actions_and_never_exhausts(
     tmp_path: Path,
 ) -> None:
     study = _synthetic_study()
-    stop = _capability_gap_confirmation_error()
+    stop = _capability_gap_confirmation_error(study["question"])
 
     code = agent_pipeline_runs._pipeline_failure_code(stop)
     assert code == "research_pipeline_progressive_compile_failed"
@@ -205,7 +209,7 @@ def test_capability_gap_decision_compiles_and_records_via_service_and_chat_tool(
     study.pop("revision")
     saved = study_contexts.upsert_context(study)
 
-    stop = _capability_gap_confirmation_error()
+    stop = _capability_gap_confirmation_error(saved["question"])
     run_dir = tmp_path / "run_gap"
     run_dir.mkdir()
     agent_pipeline_runs._record_pipeline_failure(

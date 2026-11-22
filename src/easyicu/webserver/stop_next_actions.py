@@ -20,6 +20,7 @@ from easyicu.databases.research_requirements import MissingCapability
 from easyicu.research_agent.authority.baseline_association_runtime import BaselineAssociationAuthorityError
 from easyicu.research_agent.concept_availability import explain_concept_availability
 from easyicu.research_agent.planning.approval_stops import PLAN_APPROVAL_STOPS
+from easyicu.research_agent.reporting.completion import MANUSCRIPT_CRITIQUE_BLOCKED
 from easyicu.webserver.research_pipeline_run_errors import WINDOWED_SUMMARY_STOP_MESSAGES
 from easyicu.webserver.study_family_scope import v1_scope_description
 
@@ -33,6 +34,7 @@ ActionKind = Literal[
     "reexport_data",
     "edit_study",
     "check_connection",
+    "regenerate_manuscript",
 ]
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,79}")
 Code = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,79}$")]
@@ -67,6 +69,13 @@ class RetryParams(BaseModel):
         if self.operation == "prepare_data" and self.stage != "planning":
             raise ValueError("data preparation requires a fresh planning launch")
         return self
+
+
+class ReportRewriteParams(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    route: Literal["report_only"] = "report_only"
+    requires_explicit_choice: Literal[True] = True
 
 
 class DataExtractionParams(BaseModel):
@@ -104,19 +113,26 @@ class ScopeParams(BaseModel):
     missing_capabilities: tuple[MissingCapability, ...] = ()
 
 
+ActionParams = (
+    PlanEditParams | RetryParams | ScopeParams | DataExtractionParams | StudyEditParams
+    | ConnectionParams | ReportRewriteParams
+)
+
+
 class StopNextAction(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     action_id: str = Field(pattern=r"^[a-z_]+_[a-f0-9]{16}$")
     kind: ActionKind
     label_key: str
-    params: PlanEditParams | RetryParams | ScopeParams | DataExtractionParams | StudyEditParams | ConnectionParams
+    params: ActionParams
 
     @model_validator(mode="after")
     def _matching_params(self) -> StopNextAction:
         expected = {
             "reexport_data": DataExtractionParams,
             "retry": RetryParams,
+            "regenerate_manuscript": ReportRewriteParams,
             "edit_study": StudyEditParams,
             "check_connection": ConnectionParams,
             "rephrase_in_scope": ScopeParams,
@@ -420,8 +436,7 @@ STOP_POLICIES = {
     # plan edit nor retry establishes that its capacity is available.
     "research_pipeline_metadata_provider_capacity_unavailable": "none",
     "research_pipeline_metadata_shared_scope_unavailable": "none",
-    # The manuscript outcome carries its own writing-only forward action.
-    "manuscript_critique_blocked": "none",
+    MANUSCRIPT_CRITIQUE_BLOCKED: "report_rewrite",
     # Source and first-observed input identities must be re-established by
     # their owners; retrying or editing away the population would bypass them.
     "research_pipeline_first_observed_input_binding_unavailable": "none",
@@ -557,7 +572,7 @@ def source_stop_coordinates(payload: Any) -> dict[str, Any]:
 
 def _action(
     kind: ActionKind,
-    params: PlanEditParams | RetryParams | ScopeParams | DataExtractionParams | StudyEditParams | ConnectionParams,
+    params: ActionParams,
 ) -> StopNextAction:
     content = json.dumps(
         [kind, params.model_dump(mode="json", exclude_none=True)], sort_keys=True
@@ -659,6 +674,7 @@ def next_actions_for_stop(
     detail: Mapping[str, Any] | None = None,
     *,
     database: str | None = None,
+    report_rewrite_available: bool = False,
 ) -> list[StopNextAction]:
     """Derive choices from typed coordinates, never from a stop's message.
 
@@ -674,8 +690,10 @@ def next_actions_for_stop(
     if reason is None:
         return []
     codes = stop_reason_codes(reason, detail)
+    if reason == MANUSCRIPT_CRITIQUE_BLOCKED:
+        return [_action("regenerate_manuscript", ReportRewriteParams())] if report_rewrite_available else []
     policies = {STOP_POLICIES.get(code) for code in codes}
-    if "none" in policies:
+    if "none" in policies or "report_rewrite" in policies:
         return []
     if reason == "data_foundation_blocked" and detail.get("reason_code") == "concept_selection_failed":
         return [
@@ -766,6 +784,7 @@ def project_stop_next_actions(
     pending_reason_codes: Sequence[str] = (),
     database: str | None = None,
     execution_retry_available: bool = False,
+    report_rewrite_available: bool | None = None,
 ) -> list[dict[str, Any]]:
     """The same additive field for status, jobs and conversation run history."""
 
@@ -787,6 +806,8 @@ def project_stop_next_actions(
             }
             if database is None and len(databases) == 1:
                 database = next(iter(databases))
+            if report_rewrite_available is None:
+                report_rewrite_available = _action("regenerate_manuscript", ReportRewriteParams()) in actions
         except (ValidationError, TypeError, ValueError):
             pass
     reason = str(gate.get("reason") or "")
@@ -801,7 +822,10 @@ def project_stop_next_actions(
             ),
             "",
         )
-    actions = next_actions_for_stop(reason, gate.get("detail"), database=database)
+    actions = next_actions_for_stop(
+        reason, gate.get("detail"), database=database,
+        report_rewrite_available=report_rewrite_available is True,
+    )
     # Only the workflow's existing retry assessment can add this offer; a
     # persisted stop record or model suggestion cannot authorize a retry.
     if execution_retry_available and actions and all(

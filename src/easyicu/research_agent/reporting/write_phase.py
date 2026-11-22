@@ -3050,6 +3050,10 @@ def _bind_and_review_manuscript(
     from .manuscript_sections import disclose_executed_models
 
     bound = disclose_executed_models(bound, executed_models, language=manuscript_language)
+    # Source lines keep their exact spelling through numeric binding. Apply
+    # reader names to the bound lines and to host prose inserted after the
+    # first projection. The projector preserves numbers and authority markup.
+    bound = project_text(bound)
     # The typed demo source is projected after numeric binding. Give the Critic
     # the scientific draft from before this host-only metadata projection.
     critic_scaffold = None
