@@ -28,6 +28,8 @@ from ..bounded_repair import RepairFeedback
 from .descriptive_report_facts import fill_baseline_cohort_subsection_from_facts
 from .manuscript_baseline import (
     _format_english_list,
+    _replace_sentence_in_section,
+    apply_host_recorded_definition_repairs,
     baseline_reporting_mentions,
     extract_baseline_mentions_from_feedback,
     fill_missing_baseline_methods_statement,
@@ -35,6 +37,12 @@ from .manuscript_baseline import (
 from .manuscript_finding_classes import (
     RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX,
     RESEARCHER_COMPLETION_PLACEHOLDER_RE,
+)
+from .manuscript_labels import (
+    DEFINITION_ABSENT_FROM_DICTIONARY,
+    DEFINITION_NOT_FROM_DICTIONARY,
+    audit_recorded_definitions,
+    researcher_definition_placeholder,
 )
 from .manuscript_quality import (
     _ABSTRACT_LABELS,
@@ -146,6 +154,10 @@ def _carries_numeric_or_claim(sentence: str) -> bool:
     return bool(_carries_numeric_value(text))
 
 
+_LEADING_BOLD_LABEL_RE = re.compile(r"^\s*\*\*[^*\n]+:\*\*\s*")
+_STANDALONE_CLAIM_SPAN_RE = re.compile(r"^\s*\{claim:([^{}\s]+)\}[.!?。！？]?\s*$")
+
+
 def delete_failed_binding_sentences(
     scaffold: str,
     rejected_sentences: Sequence[str],
@@ -165,8 +177,9 @@ def delete_failed_binding_sentences(
         text = str(raw or "").strip()
         if not text:
             continue
-        key = sentence_key(text)
-        norm = " ".join(text.split()).casefold()
+        stripped = _LEADING_BOLD_LABEL_RE.sub("", text).strip() or text
+        key = sentence_key(stripped)
+        norm = " ".join(stripped.split()).casefold()
         if key:
             wanted_keys[key] = wanted_keys.get(key, 0) + 1
         if norm:
@@ -180,9 +193,12 @@ def delete_failed_binding_sentences(
     for span in sentence_spans(scaffold, include_structural=True):
         if span.section_heading is not None:
             continue
+        raw_fragment = scaffold[span.start : span.end]
+        if raw_fragment.lstrip().startswith("# "):
+            continue
         if any(pkey and pkey in span.key for pkey in protected):
             continue
-        raw_norm = " ".join(scaffold[span.start : span.end].split()).casefold()
+        raw_norm = " ".join(raw_fragment.split()).casefold()
         matched = False
         if raw_norm and wanted_norm.get(raw_norm, 0) > 0:
             wanted_norm[raw_norm] -= 1
@@ -203,7 +219,114 @@ def delete_failed_binding_sentences(
             )
     if not selected:
         return scaffold, ()
-    return delete_spans(scaffold, selected), tuple(actions)
+    updated = delete_spans(scaffold, selected)
+    updated = re.sub(r"(?m)^[ \t]*(?:[-*+]|\d+[.)])[ \t]*\n", "", updated)
+    return updated, tuple(actions)
+
+
+def repair_non_dictionary_definitions(
+    scaffold: str,
+    *,
+    context: Any,
+    evidence: Any = None,
+    allowed_evidence_ids: Sequence[str] = (),
+    allow_placeholder_fallback: bool = True,
+) -> tuple[str, tuple[dict[str, Any], ...], tuple[RepairFeedback, ...]]:
+    """Step (b-def): Replace/remove non-dictionary definitions with host U22 prose or placeholder.
+
+    Uses the existing U22 recorded-definition tools:
+    - Dictionary has a recorded definition and a host sentence can be rendered ->
+      replaces offending prose with the verbatim host recorded-definition sentence.
+    - Dictionary lacks a definition -> removes unsupported prose and inserts the
+      visible researcher-to-complete placeholder.
+    - Dictionary definition exists but cannot be rendered cleanly in that section
+      (while verified evidence exists) -> replaces offending prose with the
+      researcher-to-complete placeholder rather than retaining a bad definition.
+    """
+
+    if context is None or not scaffold:
+        return scaffold, (), ()
+    def_findings = audit_recorded_definitions(
+        scaffold,
+        context,
+        evidence=evidence,
+        allowed_evidence_ids=allowed_evidence_ids,
+    )
+    if not def_findings:
+        return scaffold, (), ()
+
+    updated, receipts, _changed_sections = apply_host_recorded_definition_repairs(
+        scaffold,
+        context=context,
+        findings=def_findings,
+        allowed_evidence_ids=allowed_evidence_ids,
+        evidence=evidence,
+    )
+    actions: list[dict[str, Any]] = []
+    open_feedback: list[RepairFeedback] = []
+    for row in receipts:
+        code = str(row.get("code") or "")
+        sec = str(row.get("section") or "methods").strip().casefold()
+        concept = str(row.get("concept") or "")
+        actions.append({"step": "b_recorded_definition", **dict(row)})
+        if code == DEFINITION_ABSENT_FROM_DICTIONARY:
+            open_feedback.append(
+                RepairFeedback(
+                    DEFINITION_ABSENT_FROM_DICTIONARY,
+                    sec,
+                    {"concept": concept, "placeholder_inserted": True},
+                )
+            )
+        elif code == "MANUSCRIPT_DEFINITION_HOST_REPLACED":
+            open_feedback.append(
+                RepairFeedback(
+                    "MANUSCRIPT_HOST_REPLACED_RECORDED_DEFINITION",
+                    sec,
+                    {"concept": concept, "host_replaced": True},
+                )
+            )
+
+    if allow_placeholder_fallback and allowed_evidence_ids:
+        remaining = tuple(
+            item
+            for item in audit_recorded_definitions(
+                updated,
+                context,
+                evidence=evidence,
+                allowed_evidence_ids=allowed_evidence_ids,
+            )
+            if item.code == DEFINITION_NOT_FROM_DICTIONARY
+        )
+        for finding in remaining:
+            placeholder = researcher_definition_placeholder(
+                finding.reader_label or finding.concept_name
+            )
+            next_text, changed = _replace_sentence_in_section(
+                updated,
+                section_key=finding.section,
+                offending_sentence=finding.offending_sentence,
+                replacement=placeholder,
+                standalone_paragraph=False,
+            )
+            if changed:
+                updated = next_text
+                actions.append(
+                    {
+                        "step": "b_recorded_definition",
+                        "section": finding.section,
+                        "concept": finding.concept_name,
+                        "action": "replaced_with_researcher_placeholder",
+                    }
+                )
+                open_feedback.append(
+                    RepairFeedback(
+                        DEFINITION_ABSENT_FROM_DICTIONARY,
+                        finding.section,
+                        {"concept": finding.concept_name, "placeholder_inserted": True},
+                    )
+                )
+
+    return updated, tuple(actions), tuple(open_feedback)
 
 
 def _safe_covariate_label(
@@ -650,6 +773,7 @@ def deduplicate_repeated_sentences(
     kept: list[
         tuple[str, int, str, frozenset[str], tuple[tuple[float, bool], ...], tuple[str, ...]]
     ] = []
+    seen_standalone_claims: set[str] = set()
     section_counters: dict[str, int] = {}
     to_delete = []
     actions: list[dict[str, Any]] = []
@@ -658,6 +782,21 @@ def deduplicate_repeated_sentences(
         if span.section not in _READER_NON_ABSTRACT_SECTIONS:
             continue
         raw = scaffold[span.start : span.end]
+        claim_match = _STANDALONE_CLAIM_SPAN_RE.fullmatch(raw)
+        if claim_match is not None:
+            claim_ref = claim_match.group(1).strip()
+            if claim_ref in seen_standalone_claims:
+                to_delete.append(span)
+                actions.append(
+                    {
+                        "step": "c_deduplicate_repeated_sentence",
+                        "section": span.section,
+                        "action": "deleted_duplicate_claim_token",
+                    }
+                )
+            else:
+                seen_standalone_claims.add(claim_ref)
+            continue
         # Skip bullet/numbered list lines inside Limitations here; they are
         # handled atomically as complete list items below so no orphan marker
         # ("- ") is ever left behind.
@@ -1023,6 +1162,7 @@ __all__ = [
     "fill_empty_slots_for_delivered_draft",
     "fill_removed_required_slots_for_bind",
     "repair_adjustment_set_conflict",
+    "repair_non_dictionary_definitions",
     "researcher_completion_placeholder",
     "resolve_registered_adjustment_set",
 ]
