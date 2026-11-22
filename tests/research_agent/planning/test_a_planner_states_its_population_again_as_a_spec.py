@@ -116,6 +116,7 @@ def _reply(spec: Any) -> dict:
             "display_labels": [],
             "robustness_intents": [],
             "know_how_decisions": [],
+            "confounder_menu_exclusions": [],
         },
     }
 

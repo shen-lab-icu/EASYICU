@@ -1434,7 +1434,9 @@ class ProgressivePlanSkeleton(BaseModel):
     display_labels: list[ProgressiveDisplayLabel] = Field(default_factory=list)
     robustness_intents: list[ProgressiveRobustnessIntent] = Field(default_factory=list)
     know_how_decisions: list[ProgressiveKnowHowDecision] = Field(default_factory=list)
-    confounder_menu_exclusions: list[ProgressiveConfounderMenuExclusion] = Field(
+    # Assembled from the plan-wide foundation, where the Planner states it;
+    # the skeleton transport schema stays within its size budget without it.
+    confounder_menu_exclusions: SkipJsonSchema[list[ProgressiveConfounderMenuExclusion]] = Field(
         default_factory=list,
         exclude_if=lambda value: not value,
     )

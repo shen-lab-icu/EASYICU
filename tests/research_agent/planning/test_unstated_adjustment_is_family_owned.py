@@ -146,9 +146,10 @@ def test_the_ordinal_association_family_declares_the_same_minimal_defaults():
 
 
 def test_source_unavailability_is_not_treated_as_a_prespecified_value(monkeypatch):
-    from easyicu.research_agent.planning import adjustment_authority
+    from easyicu.research_agent.planning import confounder_menu
 
-    monkeypatch.setattr(adjustment_authority, "variable_source_unavailability", lambda v, database: v.name == "age")
+    # The association confounder menu owns candidate availability.
+    monkeypatch.setattr(confounder_menu, "variable_source_unavailability", lambda v, database: v.name == "age")
     assert _request(_study()).exact_roster == ["sex"]
 
 

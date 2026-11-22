@@ -300,7 +300,7 @@ def _association_confounder_menu_review(
                     "Keep the researcher's explicit adjustment set verbatim and state "
                     "the omitted confounder domains in Limitations."
                 ),
-                remediation_route="study_authority_change",
+                remediation_route="external_evidence",
                 requires_user_authorization=False,
             )
         )

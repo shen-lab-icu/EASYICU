@@ -59,6 +59,8 @@ _SAFE_VALIDATION_FIELDS = frozenset(
         "robustness_specs",
         "robustness_intents",
         "know_how_decisions",
+        "confounder_menu_exclusions",
+        "exclusion_reason_code",
         "covariate_balance_spec",
         "cluster_size_spec",
         "prediction_subgroup_spec",

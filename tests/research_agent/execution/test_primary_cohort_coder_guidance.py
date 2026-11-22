@@ -334,8 +334,13 @@ def test_generic_cohort_flow_contract_prevents_nonfinite_threshold_admission() -
     combined = "\n".join(
         (direct_contract, repair_guidance, llm.calls[0][0][-1].content)
     )
+    # The outbound context carries the bound database's registered display
+    # name as host data; the guidance text itself stays case-neutral.
+    guidance = combined.lower().replace(
+        '"database_display_name":"mimic-iv"', '"database_display_name":""'
+    )
     for case_term in ("lactate", "kdigo", "mimic", "e2_lactate"):
-        assert case_term not in combined.lower()
+        assert case_term not in guidance
 
 
 @pytest.mark.parametrize(

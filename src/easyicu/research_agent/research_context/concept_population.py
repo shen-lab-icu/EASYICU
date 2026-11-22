@@ -31,7 +31,7 @@ class ConceptCohortWindow:
 def context_data_constraints(context: ResearchContext) -> Mapping[str, Any]:
     """The host's JSON ``data_constraints`` object; empty when it states none."""
 
-    raw = getattr(context.user_preferences, "data_constraints", None)
+    raw = getattr(getattr(context, "user_preferences", None), "data_constraints", None)
     if not isinstance(raw, str) or not raw.strip():
         return {}
     try:
