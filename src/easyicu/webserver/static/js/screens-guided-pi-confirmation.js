@@ -1111,6 +1111,13 @@
         ? firstDecisionCopy.options.map(option => `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(String(firstDecisionItem && firstDecisionItem.code || ''))}" data-gpi-plan-decision-option="${esc(option.optionId)}"${firstDecisionCopy.cardSha256 ? ` data-gpi-plan-decision-card="${esc(firstDecisionCopy.cardSha256)}"` : ''}><strong>${esc(option.label)}</strong><span>${esc(option.effect)}</span>${option.requirement ? `<small>${esc(option.requirement)}</small>` : ''}</button>`).join('')
         : '';
       const timingAlternatives = timingAlternativesHtml(firstDecisionCopy);
+      // Forward actions of the review (typed options for further findings, and the
+      // blockers a revision cannot close) so a stopped plan card never ends without a way on.
+      const planDecisionsOwner = window.EasyICU.guidedPi.optional('planDecisions');
+      const forwardActions = planDecisionsOwner && typeof planDecisionsOwner.forwardActionsHtml === 'function'
+        && ['plan_scientific_changes_required', 'agent_plan_revision_nonconvergent'].includes(confirmation.code)
+        ? planDecisionsOwner.forwardActionsHtml(review, { tr, esc, disabled: host.busy() })
+        : '';
       const { readiness, retryPlanRevision } = confirmation;
       const stopEdits = (confirmation.stopEdits || []).map(action => {
         const copy = stopActionCopy(action, tr);
@@ -1130,14 +1137,15 @@
       const conversationOnlyNote = conversationOnly ? `<p class="gpi-confirmation-reason">${esc(confirmation.code === 'agent_plan_revision_nonconvergent'
         ? tr('Automatic revision has stopped and cannot run again from here; describe the change you want in the conversation.', '自动修订已停止，这里无法再次发起；请在对话中说明你要做的修改。')
         : tr('No automatic plan revision can resolve these review findings; describe the change you want in the conversation.', '这些审阅问题无法通过自动修订计划解决，请在对话中说明你要做的修改。'))}</p>` : '';
-      const hasRecovery = showEdit || stopEdits || decisionActions || readiness?.connect || (showPrimaryAction && !primaryDisabled);
+      const hasRecovery = showEdit || stopEdits || decisionActions || forwardActions || readiness?.connect || (showPrimaryAction && !primaryDisabled);
       return `${planConversation}<section class="gpi-confirmation${confirmation.code === 'plan_scientific_changes_required' ? ' is-science-review' : ''}${confirmation.compactApproval ? ' is-plan-approval' : ''}"${hasRecovery ? ' data-gpi-review-recovery' : ''}${confirmation.clarification ? ' data-gpi-clarification' : ''} aria-label="${tr('Workflow confirmation required', '需要确认科研流程')}">
         <span class="gpi-confirmation-icon" aria-hidden="true">${iconHtml('shield', 17)}</span>
         <div class="gpi-confirmation-body">${failureNotice}<strong>${esc(displayedTitle)}</strong>${confirmation.reason && !firstDecisionCopy ? `<p class="gpi-confirmation-reason">${esc(confirmation.reason)}</p>` : ''}${displayedNote ? `<small>${esc(displayedNote)}</small>` : ''}${conversationOnlyNote}${desktopProfile}${reviewedPopulation}${deferredInputScope}${populationPreparation}${populationAcceptance}${sourceAdjustments}${deliverables}${flowSteps}${dataStatus}${pendingPreparation}${repeatedStaysDefault}${icdSourceNotice}${reviewStatus}${studyReadings}${trialBody}${groupNotes}${questionNotes}${reviewMaterials}${compactOtherAction}</div>
         <div class="gpi-confirmation-actions${decisionActions ? ' has-decision-options' : ''}">
           ${confirmation.dataStatus && !confirmation.compactApproval ? `<button class="btn sm" type="button" data-gpi-confirm-preview-data>${esc(tr('Preview analysis data', '先预览分析数据'))}</button>` : ''}
-          ${decisionActions || timingAlternatives || stopEdits || (confirmation.newProject ? `<button class="btn primary sm" type="button" data-project-new>${esc(confirmation.editLabel)}</button>` : showEdit ? `<button class="btn ${editPrimary ? 'primary ' : ''}sm" type="button" data-gpi-confirm-edit>${conversationOnly ? esc(tr('Request changes (back to the conversation)', '提出修改（回到对话）')) : confirmation.editLabel ? esc(confirmation.editLabel) : icdSourceFinding && !decisionCount ? tr('Change cohort', '修改人群') : confirmation.code === 'plan_scientific_changes_required' ? tr('Answer this question', '回答这个问题') : confirmation.code === 'provider_ready_to_generate_plan' ? tr('Add research requirements', '我想先补充研究要求') : confirmation.code === 'failed_pipeline_execution_retry_available' ? tr('Generate a fresh research plan', '重新生成研究计划') : confirmation.compactApproval ? tr('Change plan', '修改计划') : tr('Request changes', '提出修改')}</button>` : '')}
+          ${decisionActions || timingAlternatives || forwardActions || stopEdits || (confirmation.newProject ? `<button class="btn primary sm" type="button" data-project-new>${esc(confirmation.editLabel)}</button>` : showEdit ? `<button class="btn ${editPrimary ? 'primary ' : ''}sm" type="button" data-gpi-confirm-edit>${conversationOnly ? esc(tr('Request changes (back to the conversation)', '提出修改（回到对话）')) : confirmation.editLabel ? esc(confirmation.editLabel) : icdSourceFinding && !decisionCount ? tr('Change cohort', '修改人群') : confirmation.code === 'plan_scientific_changes_required' ? tr('Answer this question', '回答这个问题') : confirmation.code === 'provider_ready_to_generate_plan' ? tr('Add research requirements', '我想先补充研究要求') : confirmation.code === 'failed_pipeline_execution_retry_available' ? tr('Generate a fresh research plan', '重新生成研究计划') : confirmation.compactApproval ? tr('Change plan', '修改计划') : tr('Request changes', '提出修改')}</button>` : '')}
           ${decisionActions ? timingAlternatives : ''}
+          ${!decisionActions && forwardActions ? `<button class="btn sm" type="button" data-gpi-confirm-edit>${esc(tr('Request changes (back to the conversation)', '提出修改（回到对话）'))}</button>` : ''}
           ${decisionActions && icdSourceFinding ? `<button class="btn sm" type="button" data-gpi-confirm-edit>${esc(tr('Change cohort', '修改人群'))}</button>` : ''}
           ${decisionActions && !icdSourceFinding && firstDecisionCopy && firstDecisionCopy.allowEdit ? `<button class="btn sm" type="button" data-gpi-confirm-edit>${esc(String(firstDecisionItem && firstDecisionItem.code || '') === 'ADJUSTMENT_SET_NOT_USER_CONFIRMED' ? tr('Request plan changes', '提出计划修改') : tr('Choose another approach', '选择其他方案'))}</button>` : ''}
           ${confirmation.exposureArrangement ? confirmation.exposureArrangement.alternatives.map(option => `<button class="btn sm" type="button" data-gpi-exposure-arrangement="${esc(option.id)}"${primaryDisabled}>${esc(option.label)}</button>`).join('') : ''}
@@ -1426,13 +1434,23 @@
           requirement: '',
         })),
       };
+      const itemOptions = item && item.decision_context && Array.isArray(item.decision_context.options)
+        ? item.decision_context.options : [];
+      // Every option only starts a revised study version: nothing here is answered yet.
+      const revisionOnly = itemOptions.length > 0 && itemOptions.every(option => option && option.kind === 'prefill');
       return {
-        cardTitle: tr('The plan needs one answer before it can be revised', '计划还需回答 1 个问题才能修订'),
+        cardTitle: revisionOnly
+          ? tr('This plan needs a change to the study before it can run', '这份计划需要先调整研究设置才能运行')
+          : tr('The plan needs one answer before it can be revised', '计划还需回答 1 个问题才能修订'),
         context: localizedAuthorizationQuestion(item),
         evidenceLabel: tr('Current review evidence', '当前审阅证据'),
-        evidenceStatus: tr('One user decision remains', '还需 1 项用户决定'),
+        evidenceStatus: revisionOnly
+          ? tr('Choose how to proceed', '请选择处理方式')
+          : tr('One user decision remains', '还需 1 项用户决定'),
         evidenceDetail: localizedDecisionEvidence(item),
-        guidance: tr('Your answer will be saved in a revised plan; analysis remains paused.', '你的回答会写入修订后的计划；分析仍保持暂停。'),
+        guidance: revisionOnly
+          ? tr('Pick a way forward; analysis stays paused until the plan is revised.', '请选择一种处理方式；计划修订前分析保持暂停。')
+          : tr('Your answer will be saved in a revised plan; analysis remains paused.', '你的回答会写入修订后的计划；分析仍保持暂停。'),
         technicalRemediation: String((item && item.remediation) || ''),
       };
     }

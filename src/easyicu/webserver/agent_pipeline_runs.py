@@ -6093,6 +6093,27 @@ def _mark_nonconvergent_plan_revision(
     current = frozenset(_agent_plan_revision_codes(current_review))
     if not source or current < source:
         return pending
+    if current_review.get("approval_allowed") is True:
+        # No blocker remains: the codes that did not shrink are non-blocking
+        # review items. They do not stop approval; the plan's revision log
+        # records that the automatic revision did not converge on them.
+        return pending.model_copy(update={"requests": tuple(
+            request.model_copy(update={"payload": {
+                **(dict(request.payload) if isinstance(request.payload, Mapping) else {}),
+                "revision_log": [
+                    *list(
+                        (request.payload or {}).get("revision_log") or ()
+                        if isinstance(request.payload, Mapping) else ()
+                    ),
+                    {
+                        "event": "agent_plan_revision_not_converged_non_blocking",
+                        "source_agent_plan_revision_codes": sorted(source),
+                        "current_agent_plan_revision_codes": sorted(current),
+                    },
+                ],
+            }})
+            for request in pending.requests
+        )})
     requests = tuple(
         request.model_copy(
             update={
