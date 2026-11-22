@@ -1955,7 +1955,12 @@ def save_publication_figure(
 
     resolved_hint = coerce_layout_hint(layout_hint=layout_hint, layout_scale=layout_scale)
     apply_layout_hint_to_figure(fig, resolved_hint)
-    effective_pad_inches = max(float(pad_inches), float(resolved_hint.pad_inches))
+    # Only an active redraw hint (an explicit hint or a scale above 1) widens the export gutter;
+    # a caller that asked for a tighter gutter (e.g. a fixed journal-width canvas) keeps it.
+    redraw_active = layout_hint is not None or float(layout_scale) > 1.0
+    effective_pad_inches = (
+        max(float(pad_inches), float(resolved_hint.pad_inches)) if redraw_active else float(pad_inches)
+    )
     layout_artists = finish_publication_layout(fig)
     if layout_artists:
         layout_artists = [*fig.get_default_bbox_extra_artists(), *layout_artists]
