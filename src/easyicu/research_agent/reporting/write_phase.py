@@ -4620,6 +4620,8 @@ def _draft_bind_and_repair_manuscript(
             language=run_language,
         )
     elif getattr(draft, "writer_failure", None) and draft.host_refill_sections:
+        from .manuscript_finding_classes import _blocked_critique
+
         critique = _blocked_critique(
             binding.manuscript_critique,
             concerns=["The registered scaffold did not pass editorial draft delivery checks."],
