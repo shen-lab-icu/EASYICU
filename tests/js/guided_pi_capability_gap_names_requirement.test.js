@@ -40,3 +40,13 @@ console.log('ok');
   assert.equal(questionText(item, 'en'), 'English question');
   assert.equal(questionText(item, 'zh'), '中文问题');
 }
+
+// A data-preparation retry stop reads as "prepare the data again" (C39).
+{
+  const data = modules.require('confirmationData');
+  const tr = (en, zh) => zh;
+  const copy = data.stopActionCopy({ kind: 'retry', params: { operation: 'prepare_data', stage: 'planning' } }, tr);
+  assert.ok(copy.label.includes('重新准备数据'), copy.label);
+  const generic = data.stopActionCopy({ kind: 'retry', params: {} }, tr);
+  assert.ok(generic.label.includes('讨论如何重试'), generic.label);
+}

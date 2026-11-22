@@ -33,7 +33,10 @@
         ) : tr('I want to change the data source or research question as follows: ', '我想按以下内容修改数据源或研究问题：'),
       ],
     }[field];
-    if (action.kind === 'retry') pair = [
+    if (action.kind === 'retry') pair = action.params && action.params.operation === 'prepare_data' ? [
+      tr('Prepare the data again', '重新准备数据'),
+      tr('Please prepare the data for this study again, then generate the candidate plan for my review. ', '请为这项研究重新准备数据，然后生成候选计划供我审阅。'),
+    ] : [
       tr('Discuss retrying the stopped task', '讨论如何重试已停止的任务'),
       tr('I want to retry the stopped task. Help me review what is needed to run it again. ', '我想重试已停止的任务。请帮我检查需要满足哪些条件。'),
     ];
