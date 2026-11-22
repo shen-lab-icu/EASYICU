@@ -808,6 +808,18 @@
   },
   {
     "method": "POST",
+    "route": "/api/copilot/pi/research-provider/codex/model",
+    "fields": [
+      "body:model"
+    ],
+    "reaches": "Codex account session owner validates the model against the signed-in account's discovered conversation models and saves its selection.",
+    "protection": "hosted.guard_request plus the existing browser account cookie, verified account authentication, and account-scoped model catalog. The cookie is hashed into an instance-owned directory and the model is a catalog key.",
+    "guarded_fields": [],
+    "writes": "instance home",
+    "write_owner": "Codex account session owner writes model-selection.json in the authenticated account's state directory."
+  },
+  {
+    "method": "POST",
     "route": "/api/copilot/pi/research-provider/codex/logout",
     "fields": [],
     "reaches": "provider connection network requests / fixed Codex auth process",
@@ -1098,6 +1110,22 @@
     "guarded_errors": {},
     "writes": "instance home",
     "write_owner": "Catalog lookup is read-only except provider declaration reconciliation and lazy PiCopilotService initialization, which may reconcile interrupted follow-ups. Provider journal, account cache and session/follow-up stores use server-owned state_paths roots; request identifiers never form paths."
+  },
+  {
+    "method": "POST",
+    "route": "/api/copilot/pi/sessions/{session_id}/outcome-confirmation",
+    "fields": [
+      "path:session_id",
+      "body:project_id",
+      "body:expected_revision",
+      "body:option_id",
+      "body:outcome_text"
+    ],
+    "reaches": "PiCopilotService.confirm_primary_outcome -> scoped session and bound study -> save_primary_outcome_confirmation.",
+    "protection": "hosted.guard_request plus project/session and current study revision checks. Active work prevents changes. Accepts exactly one outcome option or screened outcome text and does not run a provider turn.",
+    "guarded_fields": [],
+    "writes": "instance home",
+    "write_owner": "Study context owner updates the bound study with a revision check and PiCopilotService updates the session binding."
   },
   {
     "method": "POST",

@@ -217,6 +217,7 @@ def test_budgeted_metadata_client_uses_durable_slots(tmp_path, monkeypatch, firs
         wrapped = HardStopClient(supervised, role="acquisition", task=task)
         selection = DataFoundationAgent(wrapped).select_concepts(
             question="synthetic metadata", catalog=AvailableCatalog(source="fake", concepts=[CatalogConcept("age")]),
+            retry=True,
         )
         assert selection.selected_concepts == ["age"]
         rows = book.snapshot()["tasks"][0]["calls"]

@@ -188,6 +188,11 @@ EXPECTED_PI_COPILOT_ROUTES = [
         "get_pi_copilot_codex_models",
     ),
     (
+        "POST",
+        "/api/copilot/pi/research-provider/codex/model",
+        "post_pi_copilot_codex_model",
+    ),
+    (
         "GET",
         "/api/copilot/pi/research-provider/api/models",
         "get_pi_copilot_api_models",
@@ -322,6 +327,11 @@ EXPECTED_PI_COPILOT_ROUTES = [
         "POST",
         "/api/copilot/pi/sessions/{session_id}/cohort-eligibility-selection",
         "post_pi_copilot_cohort_eligibility_selection",
+    ),
+    (
+        "POST",
+        "/api/copilot/pi/sessions/{session_id}/outcome-confirmation",
+        "post_pi_copilot_outcome_confirmation",
     ),
     (
         "POST",
