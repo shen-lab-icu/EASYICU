@@ -1191,6 +1191,14 @@ def _normalise_adjustment_set(
             cleaned,
             flags=re.I,
         )
+    # A stated exclusion ("..., without X adjustment", "..., excluding X") names what the model
+    # did NOT adjust for; it never belongs to the adjustment set.
+    cleaned = re.split(
+        r",?\s+(?:without|excluding|but\s+not|with\s+no)\s+(?!additional\b)",
+        cleaned,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
     cleaned = re.split(
         r",?\s+with no additional (?:covariates|variables|adjustment terms)\b",
         cleaned,
