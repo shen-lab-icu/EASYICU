@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
+from easyicu.research_agent.reporting.completion import apply_host_delivery_completion
 from easyicu.research_agent.reporting.readiness import write_readiness_artifacts
 from easyicu.research_agent.schema import (
     AnalysisPlan,
@@ -21,6 +21,7 @@ from easyicu.webserver.pi_copilot.workflow import build_research_workflow_snapsh
 from easyicu.webserver.scientific_readiness_projection import (
     build_scientific_readiness_projection,
 )
+from tests.support.manuscript_delivery import record_synthetic_draft_render
 
 
 def _setup_synthetic_run_dir(
@@ -135,47 +136,12 @@ def _setup_synthetic_run_dir(
     )
     bound_path = run_dir / "manuscript_scaffold_bound.md"
     bound_path.write_text(bound_text, encoding="utf-8")
-    bound_sha = hashlib.sha256(bound_text.encode("utf-8")).hexdigest()
-
-    tex_bytes = b"\\documentclass{article}\\begin{document}Synthetic Draft\\end{document}\n"
-    bib_bytes = b"@article{synth2026, title={Synthetic Ref}, author={Doe, J.}, year={2026}}\n"
-    pdf_bytes = b"%PDF-1.4\n% DRAFT WATERMARK\n%%EOF\n"
-    (run_dir / "manuscript_scaffold.tex").write_bytes(tex_bytes)
-    (run_dir / "manuscript_scaffold.bib").write_bytes(bib_bytes)
-    (run_dir / "manuscript_scaffold.pdf").write_bytes(pdf_bytes)
+    record_synthetic_draft_render(
+        run_dir,
+        bibliography="@article{synth2026, title={Synthetic Ref}, author={Doe, J.}, year={2026}}\n",
+    )
     (run_dir / "manuscript_critique.json").write_text(
         json.dumps({"reviewer": "synthetic", "status": "pass"}),
-        encoding="utf-8",
-    )
-    (run_dir / "manuscript_pdf_receipt.json").write_text(
-        json.dumps(
-            {
-                "schema_version": "easyicu.manuscript_pdf_receipt.v1",
-                "status": "rendered",
-                "draft_watermark": True,
-                "bound_manuscript_sha256": bound_sha,
-                "security": {
-                    "network_allowed": False,
-                    "shell_escape_allowed": False,
-                    "untrusted_input_mode": True,
-                },
-                "pdf": {
-                    "name": "manuscript_scaffold.pdf",
-                    "sha256": hashlib.sha256(pdf_bytes).hexdigest(),
-                    "bytes": len(pdf_bytes),
-                },
-                "source": {
-                    "name": "manuscript_scaffold.tex",
-                    "sha256": hashlib.sha256(tex_bytes).hexdigest(),
-                    "bytes": len(tex_bytes),
-                },
-                "bibliography": {
-                    "name": "manuscript_scaffold.bib",
-                    "sha256": hashlib.sha256(bib_bytes).hexdigest(),
-                    "bytes": len(bib_bytes),
-                },
-            }
-        ),
         encoding="utf-8",
     )
 
@@ -422,6 +388,12 @@ console.log(JSON.stringify({{
     assert "manuscript_scaffold.bib" in rendered["col"]
     assert 'data-manuscript-outcome="draft_with_open_items"' in rendered["html"]
     assert gates["manuscript_ready"] is False
+
+    appendix = run_dir / "manuscript_audit_appendix.md"
+    appendix.write_text("Changed after rendering.", encoding="utf-8")
+    apply_host_delivery_completion(gates, plan=None, run_dir=run_dir)
+    assert gates["manuscript_draft_with_open_items"] is False
+    assert gates["host_delivery_failure"] == "research_pipeline_manuscript_pdf_delivery_unverified"
 
 
 def test_data_class_and_mixed_figure_qa_failures_still_fail_closed_in_webserver_gate(

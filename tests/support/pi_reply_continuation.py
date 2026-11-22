@@ -36,6 +36,7 @@ class ContinuationGateway(FakeGateway):
 
 def setup_service(tmp_path, gateway_cls=ContinuationGateway):
     gateway = gateway_cls()
+    gateway.environ["EASYICU_PI_MODEL"] = "synthetic-recovery-model"
     service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
     created = service.create_session(project_id="recovery-project", external_llm_opt_in=True, agent_mode="workspace")
     session_id = created["session"]["session_id"]

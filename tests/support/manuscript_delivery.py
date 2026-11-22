@@ -49,19 +49,32 @@ def synthetic_context_literature(question):
     )
 
 
-def record_synthetic_draft_render(run_dir):
+def record_synthetic_draft_render(run_dir, *, bibliography: str = EMPTY_BIBTEX):
     """Supply the completed renderer artifacts for tests that stop at binding."""
     bound = (run_dir / "manuscript_scaffold_bound.md").read_bytes()
-    pdf = b"%PDF-1.4\n% Synthetic draft render\n%%EOF\n"
-    appendix = b"# Synthetic draft audit\n"
-    (run_dir / "manuscript_scaffold.bib").write_text(EMPTY_BIBTEX, encoding="utf-8")
-    (run_dir / "manuscript_scaffold.pdf").write_bytes(pdf)
-    (run_dir / "manuscript_audit_appendix.md").write_bytes(appendix)
+    artifacts = {
+        "pdf": ("manuscript_scaffold.pdf", b"%PDF-1.4\n% DRAFT WATERMARK\n%%EOF\n"),
+        "source": (
+            "manuscript_scaffold.tex",
+            b"\\documentclass{article}\\begin{document}Synthetic Draft\\end{document}\n",
+        ),
+        "bibliography": ("manuscript_scaffold.bib", bibliography.encode("utf-8")),
+        "audit_appendix": ("manuscript_audit_appendix.md", b"# Synthetic draft audit\n"),
+    }
+    for name, content in artifacts.values():
+        (run_dir / name).write_bytes(content)
     (run_dir / "manuscript_pdf_receipt.json").write_text(json.dumps({
         "schema_version": "easyicu.manuscript_pdf_receipt.v1",
         "status": "rendered",
         "draft_watermark": True,
         "bound_manuscript_sha256": sha256(bound).hexdigest(),
-        "pdf": {"sha256": sha256(pdf).hexdigest()},
-        "audit_appendix": {"sha256": sha256(appendix).hexdigest()},
+        "security": {
+            "network_allowed": False,
+            "shell_escape_allowed": False,
+            "untrusted_input_mode": True,
+        },
+        **{
+            role: {"name": name, "sha256": sha256(content).hexdigest(), "bytes": len(content)}
+            for role, (name, content) in artifacts.items()
+        },
     }), encoding="utf-8")

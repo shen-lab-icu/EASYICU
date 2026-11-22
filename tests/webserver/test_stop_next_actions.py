@@ -17,6 +17,8 @@ from pydantic import ValidationError
 from easyicu.research_agent.planning.progressive_contract import (
     ProgressivePlanCompileError,
 )
+from easyicu.research_agent.reporting.completion import MANUSCRIPT_CRITIQUE_BLOCKED
+from easyicu.research_agent.reporting.writer_stop import WRITER_FAILURE_CODES
 from easyicu.webserver import agent_pipeline_runs
 from easyicu.webserver import agent_runs, stop_next_actions as owner
 from easyicu.webserver.pi_copilot.projections import (
@@ -328,12 +330,13 @@ _DESIGN_STOPS = frozenset({
     "research_pipeline_metadata_shared_scope_unavailable",
     "research_pipeline_planning_native_metadata_invalid",
 })
+_REPORT_REWRITE_STOPS = frozenset({MANUSCRIPT_CRITIQUE_BLOCKED, *WRITER_FAILURE_CODES})
 
 
 def _wrapped_stop_routes(reason, cause):
     codes = {reason} if owner.STOP_POLICIES.get(reason) == "retry" else {reason, cause}
     policies = {owner.STOP_POLICIES.get(code) for code in codes}
-    if codes & _DESIGN_STOPS:
+    if codes & (_DESIGN_STOPS | _REPORT_REWRITE_STOPS):
         return []
     if "data_extraction" in policies or "export_time_window_unbounded" in codes:
         return ["data"]
@@ -344,6 +347,7 @@ def _wrapped_stop_routes(reason, cause):
         return ["new-project"]
     if policies & {"scope", "study_edit", "data"} or codes & {
         *WINDOWED_SUMMARY_STOP_MESSAGES,
+        "planning_repair_prompt_over_budget",
         "question_named_level_undistinguished",
         "question_treatment_use_unrecorded",
         "question_mean_survival_unplanned",
@@ -393,12 +397,19 @@ def _stop_card_cases():
         actions = project_run_row(run)["next_actions"]
         job = project_job({"id": "synthetic_job", "status": "failed", "error": code})
         assert actions == job["next_actions"], code
-        assert bool(actions) == (code not in _DESIGN_STOPS), code
+        requires_rewrite_authority = code in _REPORT_REWRITE_STOPS
+        design = code in _DESIGN_STOPS or requires_rewrite_authority
+        assert bool(actions) == (not design), code
+        if requires_rewrite_authority:
+            authorized = owner.next_actions_for_stop(code, report_rewrite_available=True)
+            assert [(action.kind, action.params.route) for action in authorized] == [
+                ("regenerate_manuscript", "report_only"),
+            ], code
         workflow_code = "failed_pipeline_requires_fresh_plan" if policy == "retry" else code
         cases.append({
             "code": code, "surface": "job",
             "job": {**job, "kind": "extract" if code == "no_export_files" else "agent-run"},
-            "design": code in _DESIGN_STOPS,
+            "design": design,
             "workflow": job_workflow,
         })
         if code in PLAN_APPROVAL_STOPS or code == "operator_plan_approval_required":
@@ -406,7 +417,7 @@ def _stop_card_cases():
             cases.append({"code": code, "surface": "review", "workflow": {"next_action_code": code}})
         else:
             cases.append({
-                "code": code, "surface": "run", "design": code in _DESIGN_STOPS,
+                "code": code, "surface": "run", "design": design,
                 "run": {**run, "next_actions": actions}, "workflow": {"next_action_code": workflow_code},
             })
     for kind in ("agent-run", "extract"):
@@ -458,8 +469,8 @@ def _stop_card_cases():
                 "manuscript_outcome": {"status": "not_passed", "reason_code": code},
             },
             "workflow": {
-                "report_rewrite_available": code == WRITER_PROVIDER_TRANSPORT_UNAVAILABLE,
-                "analysis_validation_retry_available": code != WRITER_PROVIDER_TRANSPORT_UNAVAILABLE,
+                "report_rewrite_available": code in _REPORT_REWRITE_STOPS,
+                "analysis_validation_retry_available": code not in _REPORT_REWRITE_STOPS,
             },
         })
     for code, detail, workflow in (
