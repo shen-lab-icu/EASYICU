@@ -78,7 +78,7 @@ from .manuscript_result_structure import (
 )
 from .prediction_report_facts import prediction_conclusion, prediction_performance_report_facts
 from .manuscript_text_primitives import _replace_section_body_safe, _section_bounds  # noqa: F401
-from .manuscript_method_facts import project_source_method_facts
+from .manuscript_method_facts import project_source_method_facts, safe_covariate_label
 from .registered_plan_sources import _registered_plan
 from ..planning.analysis_types import canonical_analysis_family
 
@@ -98,7 +98,6 @@ _RESULTS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
 _EVIDENCE_TOKEN_RE = re.compile(r"\{evidence:[^{}\s]+\}")
 _LITERATURE_CITE_RE = re.compile(r"\[@[A-Za-z0-9_.:-]+(?:\s*;\s*@[A-Za-z0-9_.:-]+)*\]")
 _UNSAFE_PLACEHOLDER_LABEL_RE = re.compile(r"[\d\[\]{}<>*`#;\n\r]+")
-_UNSAFE_COVARIATE_LABEL_RE = re.compile(r"[\d%_{}\[\]<>`*#\n\r;.]")
 
 # Unrestricted sections where STRICT claim policy permits a number-free
 # researcher-completion placeholder before binding.
@@ -468,44 +467,6 @@ def repair_non_dictionary_definitions(
     return updated, tuple(actions), tuple(open_feedback)
 
 
-def _safe_covariate_label(
-    name: str,
-    *,
-    context: Any = None,
-    reader_display_labels: Mapping[str, str] | None = None,
-    language: str = "en",
-) -> str | None:
-    from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
-    from .manuscript_labels import has_cjk, normalize_paper_language
-
-    paper_lang = normalize_paper_language(language)
-    candidates: list[str] = []
-    if reader_display_labels:
-        mapped = reader_display_labels.get(name)
-        if mapped:
-            candidates.append(str(mapped))
-    if context is not None:
-        for var in getattr(context, "variables", ()) or ():
-            if getattr(var, "name", None) == name:
-                desc = " ".join(str(getattr(var, "description", "") or "").split())
-                if desc and len(desc) <= 80 and not re.search(r"[.;\n]", desc):
-                    candidates.append(re.sub(r"^patient\s+", "", desc, flags=re.I))
-                break
-    candidates.append(str(name or "").replace("_", " "))
-
-    for raw in candidates:
-        cleaned = " ".join(str(raw).split()).strip(" .;")
-        if not cleaned or len(cleaned) > 80 or _UNSAFE_COVARIATE_LABEL_RE.search(cleaned):
-            continue
-        if paper_lang == "en" and has_cjk(cleaned):
-            continue
-        probe = f"The adjustment set comprised {cleaned}."
-        if _looks_qualitative_scientific_assertion(probe):
-            continue
-        return cleaned
-    return None
-
-
 def resolve_registered_adjustment_set(
     context: Any,
     *,
@@ -570,7 +531,7 @@ def _render_registered_adjustment_sentence(
 ) -> str | None:
     labels: list[str] = []
     for cov in covariates:
-        label = _safe_covariate_label(
+        label = safe_covariate_label(
             cov, context=context, reader_display_labels=reader_display_labels
         )
         if label is None:

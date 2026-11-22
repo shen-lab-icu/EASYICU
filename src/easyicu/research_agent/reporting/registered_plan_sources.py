@@ -11,13 +11,15 @@ from ..authority.plan_scope import verified_plan_evidence_rank
 from ..authority.runtime_artifacts import verified_run_evidence_path
 
 
-def _registered_plan(evidence, records):
+def _registered_plan(evidence, records, *, include_approved=True):
     candidates = []
     for record in records:
         approved = re.fullmatch(r"approved_executable_plan_revision_(\d+)", record.evidence_id)
         rank = verified_plan_evidence_rank(record.model_dump(mode="json"))
         if approved:
-            if (record.producer, record.generation_mode) != ("plan_lifecycle_authority", "human_confirmed"):
+            if not include_approved or (
+                record.producer, record.generation_mode
+            ) != ("plan_lifecycle_authority", "human_confirmed"):
                 continue
             key = (1, int(approved[1]))
         elif rank is not None and record.kind == "log":

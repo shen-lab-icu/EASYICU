@@ -120,11 +120,12 @@ _SCHEMA = "easyicu.manuscript_gate_replay/1"
 _BOUND = "manuscript_scaffold_bound.md"
 _SCAFFOLD = "manuscript_scaffold.md"
 _SCAFFOLD_ID = "manuscript_scaffold_raw"
+_AUDIT_REPAIR = "manuscript_audit_repair.json"
 _ROOT_FILES = {
     _BOUND, "manuscript_draft.json", "manuscript_critique.json",
     "analysis_plan.json", "research_context.json",
     "manifest.json", "manifest_partial.json", "run_status.json", "quality_gate.json",
-    "manuscript_audit_repair.json",
+    _AUDIT_REPAIR,
     "cohort_locked.json", "execution_replay.json",
     HOST_DELIVERY_RECEIPT, *(name for sources in HOST_DELIVERY_SOURCES.values() for name in sources),
     EVIDENCE_AUTHORITY_ROOT_MARKER_FILENAME, EVIDENCE_AUTHORITY_HEAD_FILENAME,
@@ -448,6 +449,9 @@ def _registered_binding_product(record, relative, *, report=False):
         return _is_writer_scaffold_record(record)
     if evidence_id in _LITERATURE_EVIDENCE:
         return record.get("kind") == "log" and name == f"{evidence_id}.json" and not record.get("produced_by_step")
+    revision = re.fullmatch(r"(analysis_plan_revision_\d+)(?:_[0-9a-f]{8})?", evidence_id or "")
+    if revision is not None:
+        return record.get("kind") == "log" and not record.get("produced_by_step") and name == f"{revision[1]}.json"
     step = record.get("produced_by_step")
     if not isinstance(step, str) or not _AUTHORITY_NAME.fullmatch(step):
         return False
@@ -1075,6 +1079,82 @@ def _explain_unverified_evidence(detail, evidence, steps):
     return failures
 
 
+_REPAIR_CODE = re.compile(r"MANUSCRIPT_[A-Z0-9_]+|OWNER_CLAIM_TARGET_ABSENT|writer_question_part_uncovered")
+_STOP_REASON = re.compile(r"[a-z][a-z_]{0,79}")
+_FAILED_CHECKS = ("filtered", "fail", "failed", "error")
+_CHECK_STATUSES = ("pending", "pass", *_FAILED_CHECKS)
+
+
+def _receipt_attempts(root):
+    try:
+        receipt = _json_object(root, _AUDIT_REPAIR) if root is not None else {}
+    except (OSError, ValueError):
+        return {}, []
+    attempts = receipt.get("attempts")
+    return receipt, [row for row in attempts if isinstance(row, dict)] if isinstance(attempts, list) else []
+
+
+def _attempt_codes(row):
+    values = row.get("audit_codes")
+    if not isinstance(values, list):
+        return []
+    return sorted({code for code in values if isinstance(code, str) and _REPAIR_CODE.fullmatch(code)})
+
+
+def _audit_repair_summary(receipt, attempts, *, roles=(), detail=None):
+    stop = (detail or {}).get("stop_reason") or receipt.get("stop_reason")
+    if stop is None and receipt.get("integrity_stop"):
+        stop = "integrity_finding_present"
+    return {
+        "attempt_count": len(attempts),
+        "audit_codes": [_attempt_codes(row) for row in attempts],
+        "requested_writer_roles": sorted(role for role in roles if role in {"writer", "writer_repair"}),
+        "stop_reason": stop if isinstance(stop, str) and _STOP_REASON.fullmatch(stop) else None,
+    }
+
+
+def _model_repair_codes(attempts, roles, detail, repaired_reasons, saved_reasons):
+    from easyicu.research_agent.reporting.manuscript_audit_repair import REPAIRABLE_MANUSCRIPT_CODES
+    from easyicu.research_agent.reporting.manuscript_finding_classes import UNVERIFIED_EVIDENCE
+
+    if "writer_repair" not in roles.requested or detail.get("stop_reason") not in (None, "integrity_finding_present"):
+        return []
+    targets = set()
+    for row in attempts:
+        if (
+            row.get("invariant_stop") or row.get("authority_failure")
+            or any(row.get(key) in _FAILED_CHECKS for key in ("evidence_checks", "numeric_checks"))
+        ):
+            return []
+        sections = row.get("section_keys")
+        if (row.get("status") == "rejected" and isinstance(sections, list)
+                and all(isinstance(key, str) for key in sections)
+                and frozenset(sections) in roles.writer_repair_sections):
+            targets.update(_attempt_codes(row))
+    if not targets or any(
+        code not in REPAIRABLE_MANUSCRIPT_CODES or (
+            code != "MANUSCRIPT_PRIMARY_RESULT_COVERAGE_INCOMPLETE" and classify_finding_code(code) != "editorial"
+        ) for code in targets
+    ):
+        return []
+    # The generic evidence code carries no Writer target. Treat it as a
+    # consequence of the offline stop only when binding surfaced no evidence
+    # defect and the receipt identifies the section repair the Writer missed.
+    evidence_failure = any(detail.get(key) for key in (
+        "missing_evidence_ids", "ambiguous_evidence_aliases", "malformed_authority_placeholder_sentences",
+        "removed_sentences", "unsupported_scientific_claim_sentences",
+    ))
+    if evidence_failure or any(roles.evidence_sources.values()) or "reader_provenance_failure" in roles.evidence_sources:
+        return []
+    targets_for_stop = targets | {UNVERIFIED_EVIDENCE}
+    if any(reason.finding_class == "replay_limit" for reason in repaired_reasons) or any(
+        reason.finding_class == "integrity" and reason.code not in targets_for_stop
+        for reason in (*repaired_reasons, *saved_reasons)
+    ):
+        return []
+    return sorted(targets)
+
+
 def _try_host_repair(root, text, evidence, steps, plan, context, literature, language, saved_reasons,
                      result, *, proofs, explanation):
     from easyicu.research_agent.reporting.manuscript_finding_classes import (
@@ -1093,6 +1173,7 @@ def _try_host_repair(root, text, evidence, steps, plan, context, literature, lan
     if bound_fallback:
         scaffold = _writer_input(text, records)
     ready, numeric, complete, count = False, False, False, 0
+    detail = {}
     try:
         with protected_cohort_authority(root, proofs):
             binding = run_host_repair(
@@ -1113,8 +1194,6 @@ def _try_host_repair(root, text, evidence, steps, plan, context, literature, lan
                 re.fullmatch(r"MANUSCRIPT_[A-Z0-9_]+", code) or code == "replay_primary_result_authority_unavailable"
             ) and classify_finding_code(code) != "editorial"
         )
-        if explanation is not None and UNVERIFIED_EVIDENCE in codes:
-            explanation["unverified_evidence"] = _explain_unverified_evidence(detail, evidence, steps)
         if bound_fallback and detail.get("unsupported_scientific_claim_sentences"):
             # The saved prose audit has already checked numeric provenance. Only
             # reclassify findings from this specific scaffold enforcement error.
@@ -1130,12 +1209,32 @@ def _try_host_repair(root, text, evidence, steps, plan, context, literature, lan
     finally:
         if roles.requested:
             result["replay_limitations"] = [{"code": LLM_REQUIRED, "role": role} for role in sorted(roles.requested)]
+    receipt, attempts = _receipt_attempts(root)
+    if explanation is not None and not (ready or count):
+        explanation["audit_repair"] = _audit_repair_summary(receipt, attempts, roles=roles.requested, detail=detail)
+        if any(reason.code == UNVERIFIED_EVIDENCE for reason in repaired_reasons):
+            explanation["unverified_evidence"] = _explain_unverified_evidence(detail, evidence, steps)
+            explanation["unverified_evidence_sources"] = {
+                **roles.evidence_sources,
+                "evidence_checks": [
+                    status if isinstance(status, str) and status in _CHECK_STATUSES else None
+                    for status in (row.get("evidence_checks") for row in attempts)
+                ],
+            }
     if ready or count:
         result["input"] = "host_repair"
-    elif roles.requested and not repaired_reasons:
+    elif model_codes := _model_repair_codes(attempts, roles, detail, repaired_reasons, saved_reasons):
+        result["outcome"] = LLM_REQUIRED
+        result["requires_model_repair"] = model_codes
+        if explanation is not None:
+            explanation["requires_model_repair"] = model_codes
+        repaired_reasons.clear()
+    elif roles.requested == {"critic"} and not repaired_reasons:
         result["outcome"] = LLM_REQUIRED
     elif not repaired_reasons:
         repaired_reasons.update(saved_reasons)
+        if not repaired_reasons:
+            repaired_reasons.add(_reason("strict_evidence_enforcement_failed", "evidence_store"))
     return ready, numeric, complete, count, repaired_reasons
 
 
@@ -1297,6 +1396,9 @@ def replay_run(run_dir: Path, *, scratch: Path, proofs: Path | None = None, expl
             _replay_snapshot(
                 source, target, evidence, reasons, result, proofs=proofs, explanation=explanation, repair=repair,
             )
+            if explain and (result["outcome"] == "blocked" or result["outcome"] in _REPLAY_LIMITS):
+                if "audit_repair" not in explanation:
+                    explanation["audit_repair"] = _audit_repair_summary(*_receipt_attempts(target))
     except EvidenceAuthorityIntegrityError:
         reasons.add(_reason("replay_evidence_authority_unverified", "evidence_snapshot"))
     except EvidenceEnforcementError:
@@ -1307,6 +1409,8 @@ def replay_run(run_dir: Path, *, scratch: Path, proofs: Path | None = None, expl
         reasons.add(_reason("replay_saved_input_unreadable_or_invalid", "replay_manuscript_gates"))
     result["blocking_reasons"] = [reason.public() for reason in sorted(reasons)]
     if explain and (explanation or result["outcome"] == "blocked" or result["outcome"] in _REPLAY_LIMITS):
+        if result["outcome"] == "blocked" or result["outcome"] in _REPLAY_LIMITS:
+            explanation.setdefault("audit_repair", _audit_repair_summary({}, []))
         if "missing_fields" in result:
             explanation["missing_fields"] = result["missing_fields"]
         result["explanation"] = explanation

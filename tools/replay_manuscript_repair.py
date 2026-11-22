@@ -3,6 +3,7 @@
 from dataclasses import replace
 import hashlib
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,7 +21,7 @@ from easyicu.research_agent.contracts.exposure_group_rules import (
     read_planned_group_columns,
 )
 from easyicu.research_agent.orchestration.exposure_group_labels import exposure_group_label_rows
-from easyicu.research_agent.reporting import write_phase
+from easyicu.research_agent.reporting import manuscript_provenance, write_phase
 from easyicu.research_agent.reporting.descriptive_report_facts import DescriptiveReportFactError
 from easyicu.research_agent.reporting.manuscript_audit_repair import sentence_spans
 from easyicu.research_agent.reporting.manuscript_finding_classes import (
@@ -30,6 +31,7 @@ from easyicu.research_agent.reporting.manuscript_finding_classes import (
     sentence_coordinates,
 )
 from easyicu.research_agent.reporting.manuscript_method_facts import project_source_method_facts, registered_sentence_facts
+from easyicu.research_agent.reporting.manuscript_state import MANIFEST_COMMENT_RE
 from easyicu.research_agent.reporting.prediction_manuscript_methods import prediction_cohort_methods
 from easyicu.research_agent.reporting.registered_plan_sources import _registered_context, _registered_plan
 from easyicu.research_agent.research_context.builder import _exposure_group_projections
@@ -110,7 +112,7 @@ def _explain_method_contradictions(text, evidence, steps):
                 coordinate.kind, facts.coordinates[coordinate.kind].template, method_facts,
                 plan_source, context_source, prediction_rules,
             ),
-            "sentence": raw.strip()[:400],
+            "sentence": raw.strip()[:200],
         })
     return explanations
 
@@ -198,6 +200,8 @@ class ReplayLLMUnavailable(RuntimeError):
 class OfflineRoles:
     def __init__(self):
         self.requested = set()
+        self.writer_repair_sections = set()
+        self.evidence_sources = {}
 
     def unavailable(self, role):
         self.requested.add(role)
@@ -206,12 +210,59 @@ class OfflineRoles:
     def review_manuscript(self, **kwargs):
         self.unavailable("critic")
 
-    def repair_draft(self, initial):
+    def repair_draft(self, initial, sections):
+        self.writer_repair_sections.add(frozenset(sections))
         try:
             self.unavailable("writer_repair")
         except ReplayLLMUnavailable:
             # _draft_manuscript returns this failure state on a section-call error.
             return replace(initial, writer_error_message="WriterAgent failed before producing a manuscript scaffold.")
+
+
+_CAVEATED_LINK = re.compile(
+    r'\[[^\]\n]+\]\((?P<path>evidence/[^\s)]+) "sha256=(?P<stamp>[a-f0-9]{8})"\)'
+    r'\s*<!--\s*(?P<severity>warning|error)\s*:\s*see manifest\s*-->', re.I,
+)
+_EVIDENCE_ID = re.compile(r"[\w.-]+", re.ASCII)
+
+
+def _binding_evidence_sources(root, findings, records, reader_ids):
+    ids = set()
+    caveat = False
+    reader = False
+    other_binding_failure = False
+    for finding in findings:
+        if finding.validator == "manuscript_provenance" and finding.severity == "error":
+            reader = True
+        if finding.validator != "evidence_bound_writer":
+            continue
+        detail = finding.detail or {}
+        ids.update(ref for ref in detail.get("missing_evidence_ids", ()) if _EVIDENCE_ID.fullmatch(ref))
+        caveat |= bool(detail.get("manifest_comment_counts"))
+        other_binding_failure |= finding.severity == "error" and not detail.get("manifest_comment_counts")
+    sources = {"demoted_missing_ids": sorted(ids), "caveat_finding": []}
+    if caveat:
+        by_path = {record.relative_path: record for record in records}
+        path = root / "manuscript_scaffold_bound.md"
+        bound = path.read_text(encoding="utf-8") if path.is_file() else ""
+        matched = set()
+        located = set()
+        for link in _CAVEATED_LINK.finditer(bound):
+            record = by_path.get(link["path"])
+            severity = link["severity"].lower()
+            if (record is not None and record.sha256.startswith(link["stamp"].lower())
+                    and record.finding_severity == severity and _EVIDENCE_ID.fullmatch(record.evidence_id)):
+                matched.add((record.evidence_id, severity))
+                located.add(link.end())
+        sources["caveat_finding"] = [{"evidence_id": eid, "severity": severity}
+                                    for eid, severity in sorted(matched)]
+        if not located or any(comment.end() not in located for comment in MANIFEST_COMMENT_RE.finditer(bound)):
+            sources["unattributed_manifest_caveat"] = True
+    if reader:
+        sources["reader_provenance_failure"] = sorted(reader_ids)
+    if other_binding_failure:
+        sources["other_binding_failure"] = True
+    return sources
 
 
 def run_host_repair(root, scaffold, *, evidence, steps, plan, context, literature, language, roles, explanation=None):
@@ -239,9 +290,19 @@ def run_host_repair(root, scaffold, *, evidence, steps, plan, context, literatur
     )
 
     def saved_writer_output(*args, section_repair, **kwargs):
-        return draft if section_repair is None else roles.repair_draft(draft)
+        return draft if section_repair is None else roles.repair_draft(draft, section_repair[1])
 
     adjudicate = write_phase.adjudicate_registered_sentences
+    verify_reader_record = manuscript_provenance._verify_record
+    reader_ids = set()
+
+    def observe_reader_verification(store, record):
+        try:
+            return verify_reader_record(store, record)
+        except manuscript_provenance.ManuscriptProvenanceError:
+            if _EVIDENCE_ID.fullmatch(record.evidence_id):
+                reader_ids.add(record.evidence_id)
+            raise
 
     def explain_adjudication(text, **kwargs):
         try:
@@ -256,6 +317,7 @@ def run_host_repair(root, scaffold, *, evidence, steps, plan, context, literatur
             patch.object(write_phase, "_draft_manuscript", saved_writer_output),
             patch.object(write_phase, "adjudicate_registered_sentences",
                          explain_adjudication if explanation is not None else adjudicate),
+            patch.object(manuscript_provenance, "_verify_record", observe_reader_verification),
         ):
             _, binding = write_phase._draft_bind_and_repair_manuscript(
                 pipeline, context=context, agent_context=None, evidence=evidence,
@@ -270,4 +332,6 @@ def run_host_repair(root, scaffold, *, evidence, steps, plan, context, literatur
             "Registered primary result authority is unavailable.",
             detail={"code": "replay_primary_result_authority_unavailable"},
         ) from exc
+    finally:
+        roles.evidence_sources = _binding_evidence_sources(root, findings, records, reader_ids)
     return binding

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 import re
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from ..authority.evidence_store import EvidenceStore
+from ..authority.evidence_store import EvidenceEnforcementError, EvidenceStore
+from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from ..authority.manuscript_method_facts import ManuscriptMethodFact
 from ..contracts.executed_method_design import (
     DataPreparationDesign, LandmarkContinuousSurvivalDesign, LandmarkSurvivalDesign, TargetTrialDesign,
@@ -14,8 +15,8 @@ from ..contracts.executed_method_design import (
 from ..contracts.model_tokens import SURVIVAL_COX_ESTIMATOR
 from ..planning.analysis_types import canonical_analysis_family
 from ..research_context.export_selection import SourceIdentity
-from ..schema import AnalysisPlan, ValidationFinding
-from .manuscript_labels import paper_language_display_labels
+from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
+from .manuscript_labels import has_cjk, paper_language_display_labels
 from .manuscript_finding_classes import (
     RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
 )
@@ -317,7 +318,71 @@ def _reader_anchor(anchor: str) -> str:
     return re.sub(r"\bicu\b", "ICU", anchor)
 
 
-def _plan_coordinates(add, plan, record, labels):
+_UNSAFE_COVARIATE_LABEL_RE = re.compile(r"[\d%_{}\[\]<>`*#\n\r;.]")
+
+
+def safe_covariate_label(
+    name: str, *, context: Any = None, reader_display_labels: Mapping[str, str] | None = None,
+) -> str | None:
+    """Choose the registered reader name used by the host's adjustment sentence."""
+    candidates = [str((reader_display_labels or {}).get(name) or "")]
+    for variable in getattr(context, "variables", ()) or ():
+        if getattr(variable, "name", None) == name:
+            description = " ".join(str(getattr(variable, "description", None) or "").split())
+            if description and len(description) <= 80 and not re.search(r"[.;\n]", description):
+                candidates.append(re.sub(r"^patient\s+", "", description, flags=re.I))
+            break
+    candidates.append(name.replace("_", " "))
+    for raw in candidates:
+        label = " ".join(raw.split()).strip(" .;")
+        if label and len(label) <= 80 and not (_UNSAFE_COVARIATE_LABEL_RE.search(label) or has_cjk(label)):
+            if not _looks_qualitative_scientific_assertion(f"The adjustment set comprised {label}."):
+                return label
+    return None
+
+
+def _working_plan_labels(
+    evidence: EvidenceStore, records: Sequence[EvidenceRecord], approved: AnalysisPlan,
+) -> Mapping[str, str]:
+    """Use presentation names only from a verified copy of the same plan."""
+    try:
+        source = _registered_plan(evidence, records, include_approved=False)
+        working = AnalysisPlan.model_validate(source[1]) if source else None
+    except (EvidenceEnforcementError, ValueError):
+        return {}
+    if working is None or working.model_dump(exclude={"display_labels"}) != approved.model_dump(
+        exclude={"display_labels"},
+    ):
+        return {}
+    return working.display_labels
+
+
+def _covariate_coordinates(
+    add: Callable[..., None],
+    names: Sequence[str],
+    record: EvidenceRecord,
+    labels: Mapping[str, str],
+    context: ResearchContext | None,
+    plan_labels: Mapping[str, str],
+    working_labels: Mapping[str, str],
+) -> None:
+    approved_names = [labels.get(name, name.replace("_", " ")) for name in names]
+    preferred = {**plan_labels, **working_labels}
+    display = paper_language_display_labels(context, preferred, include_unlabeled=True) if working_labels else labels
+    reader_names = [display.get(name, name.replace("_", " ")) for name in names]
+    aliases = [frozenset(_words(name) for name in roster) for roster in (names, approved_names)]
+    host_names = [safe_covariate_label(name, context=context, reader_display_labels=preferred) for name in names]
+    for roster in (reader_names, host_names):
+        # A display roster must name every registered member distinctly.
+        projected = frozenset(_words(name) for name in roster if name)
+        if len(projected) == len(names):
+            aliases.append(projected)
+    statement = ("The registered primary model adjusted for " + ", ".join(approved_names)
+                 if names else "The registered primary model was unadjusted")
+    add("covariates", aliases, statement, record)
+
+
+def _plan_coordinates(add, plan, record, labels, context, working_labels):
     if plan is None:
         return
     if family := canonical_analysis_family(plan.analysis_type):
@@ -341,11 +406,7 @@ def _plan_coordinates(add, plan, record, labels):
         family_requirement.covariates if family_requirement else None
     ))
     if names is not None:
-        reader_names = [labels.get(name, name.replace("_", " ")) for name in names]
-        aliases = (frozenset(_words(name) for name in names), frozenset(_words(name) for name in reader_names))
-        statement = ("The registered primary model adjusted for " + ", ".join(reader_names)
-                     if names else "The registered primary model was unadjusted")
-        add("covariates", aliases, statement, record)
+        _covariate_coordinates(add, names, record, labels, context, plan.display_labels, working_labels)
 
 
 def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceFacts:
@@ -353,7 +414,7 @@ def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceF
     context_source = _registered_context(evidence, records)
     _, context = context_source
     registered_plan = _registered_plan(evidence, records)
-    plan_record, payload, _ = registered_plan or (None, None, None)
+    plan_record, payload, prefix = registered_plan or (None, None, None)
     plan = AnalysisPlan.model_validate(payload) if payload is not None else None
     labels = paper_language_display_labels(context, plan.display_labels if plan else {}, include_unlabeled=True)
     names, version = _source_names(context)
@@ -370,7 +431,8 @@ def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceF
 
     method_facts = evidence.manuscript_method_facts(per_step_records)
     _cohort_coordinates(add, context_source, labels, method_facts)
-    _plan_coordinates(add, plan, plan_record, labels)
+    working_labels = _working_plan_labels(evidence, records, plan) if plan and prefix else {}
+    _plan_coordinates(add, plan, plan_record, labels, context, working_labels)
     _prediction_coordinates(add, registered_plan, context_source, evidence, per_step_records, plan, labels)
     _executed_coordinates(add, method_facts, records, facts, plan)
     return facts
