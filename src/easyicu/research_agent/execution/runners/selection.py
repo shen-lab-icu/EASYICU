@@ -984,7 +984,7 @@ def _build_registry() -> StepExecutorRegistry:
             owns=lambda c: cohort_flow_figure_executor_owns_step(
                 c.step, resolved_bindings=c.resolved_bindings
             ),
-            render=lambda c: cohort_flow_figure_executor_code(c.step),
+            render=lambda c: cohort_flow_figure_executor_code(c.step, display_labels=c.plan.display_labels),
             analysis_kind="cohort_flow_figure",
             selection_reason="cohort_flow_figure_contract_preflight",
             progress_message="Using digest-bound cohort-flow renderer",

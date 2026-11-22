@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 
 import pandas as pd
 
+from ...figures.display_labels import figure_language_labels, label_lookup
 from ...contracts.figure_plan import (
     COHORT_FLOW_FIGURE_PANELS,
     COHORT_FLOW_INPUT,
@@ -35,6 +36,7 @@ from ...figures.publication import (
 from ...numeric_scalars import coerce_optional_finite_float as _finite
 from ...schema import AnalysisStep
 from ._shared import figure_product as _figure_product
+from .bound_variable_display import load_bound_variable_descriptions
 
 __all__ = [
     "cohort_flow_figure_executor_declares_step",
@@ -144,7 +146,9 @@ def cohort_flow_figure_executor_owns_step(
     )
 
 
-def cohort_flow_figure_executor_code(step: AnalysisStep) -> str:
+def cohort_flow_figure_executor_code(
+    step: AnalysisStep, *, display_labels: Mapping[str, str] | None = None,
+) -> str:
     source_input = _population_flow_input(step)
     if source_input is None or len(step.expected_outputs) != 1:
         raise ValueError("cohort-flow figure requires its one exact input and output")
@@ -167,6 +171,7 @@ def cohort_flow_figure_executor_code(step: AnalysisStep) -> str:
             step_id={step.step_id!r},
             figure_product={product!r},
             source_input={source_input!r},
+            display_labels={dict(display_labels or {})!r},
         )
         """
     ).strip()
@@ -469,7 +474,9 @@ def _landmark_scope_caption(frame: pd.DataFrame, scope: str) -> str | None:
     )
 
 
-def _display_labels(frame: pd.DataFrame, *, complete: bool) -> list[str]:
+def _display_labels(
+    frame: pd.DataFrame, *, complete: bool, reader_labels: Mapping[str, str] | None = None,
+) -> list[str]:
     """Reader names for each stage, from the ledger's own predicates.
 
     The first stage is the ledger's source cohort whatever its predicate is
@@ -494,7 +501,8 @@ def _display_labels(frame: pd.DataFrame, *, complete: bool) -> list[str]:
         if index == 0:
             labels.append("Source cohort")
             continue
-        concept = _humanize_token(row.get("concept_id"))
+        code = row.get("concept_id")
+        concept = label_lookup(code, reader_labels) or _humanize_token(code)
         label = (
             f"{_humanize_token(kind)} · {concept}{_predicate_text(row)}"
             if concept and kind.casefold() in {"inclusion", "exclusion"}
@@ -1038,6 +1046,7 @@ def run_cohort_flow_figure(
     step_id: str,
     figure_product: str,
     source_input: str = COHORT_FLOW_INPUT,
+    display_labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Verify and render every row in the canonical cohort-flow artifact."""
 
@@ -1063,7 +1072,11 @@ def run_cohort_flow_figure(
         and _EXCLUDED_MISSING in frame
         and bool(frame[_EXCLUDED_MISSING].iloc[1:].gt(0).any())
     )
-    display_labels = _display_labels(frame, complete=complete)
+    descriptions = load_bound_variable_descriptions(run_dir=run_dir, resolved_inputs=resolved_inputs)
+    labels = _display_labels(
+        frame, complete=complete,
+        reader_labels=figure_language_labels({**descriptions, **(display_labels or {})}, descriptions),
+    )
     # The normalized columns above are plotting coordinates, not new emitted
     # results. Preserve the upstream value columns exactly so every exported
     # number remains independently verifiable against its bound source.
@@ -1071,7 +1084,7 @@ def run_cohort_flow_figure(
     if "row_role" not in source:
         source["row_role"] = "cohort_stage"
     source.insert(0, "accounting_completeness", completeness)
-    source.insert(0, "display_label", display_labels)
+    source.insert(0, "display_label", labels)
     source.insert(0, "source_step_id", binding.get("produced_by_step"))
     source.insert(0, "source_table", path.name)
     source.insert(0, "source_row_index", frame.index.tolist())
@@ -1094,7 +1107,7 @@ def run_cohort_flow_figure(
     # The caption names the figure, so the canvas holds only the flow.
     height = max(1.7, 0.62 * len(frame) + 0.55)
     fig, ax = plt.subplots(figsize=(7.2, height))
-    render_cohort_flow_axis(ax, frame, display_labels, complete=complete)
+    render_cohort_flow_axis(ax, frame, labels, complete=complete)
     fig.tight_layout(pad=0.4)
     contract = make_figure_contract(
         figure_id=f"figure:{figure_product}",

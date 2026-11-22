@@ -56,6 +56,7 @@ from ...figures.display_labels import (
 )
 from ...figures.presentation import wrap_figure_label as _wrap_category_label
 from ...numeric_scalars import coerce_optional_finite_float as _finite
+from ...planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
 from .bound_variable_display import load_bound_variable_descriptions
 from .exposure_outcome_distribution_executor import (
     COUNTS_ONLY_COVARIANCE,
@@ -1129,7 +1130,12 @@ def run_exposure_outcome_distribution_figure(
         transform=ax_a.transAxes, ha="left", va="top", ma="right",
         fontproperties=header_font, color=ink_2,
     )
+    contrast_note = ""
     if contrast is not None:
+        covariance = contrast["risk_difference_covariance"]
+        covariance_label = (
+            "HC1" if covariance == "hc1" else VARIANCE_ESTIMATOR_DISPLAY_NAMES[covariance].lower()
+        )
         coverage = 100.0 * float(contrast["confidence_level"])
         contrast_annotation = (
             f"Risk difference (comparison − reference): "
@@ -1137,7 +1143,7 @@ def run_exposure_outcome_distribution_figure(
             f"({coverage:.0f}% CI "
             f"{float(contrast['risk_difference_ci_low_pct']):.1f} to "
             f"{float(contrast['risk_difference_ci_high_pct']):.1f}); "
-            f"{contrast['risk_difference_covariance']}"
+            f"{covariance_label}"
         )
         ax_b.annotate(
             textwrap.fill(
@@ -1150,21 +1156,17 @@ def run_exposure_outcome_distribution_figure(
             textcoords="offset points", ha="left", va="top",
             fontsize=6.0, linespacing=1.25, color=ink_2,
         )
-    source_data = [full_source.name, prevalence_source.name, outcome_source.name]
-    if contrast is not None:
-        source_data.append(contrast_source.name)
-    outcome_evidence = [outcome_source.name]
-    if contrast is not None:
-        outcome_evidence.append(contrast_source.name)
-    contrast_note = ""
-    if contrast is not None:
         contrast_note = (
             " The prespecified unadjusted risk difference is comparison minus "
             "reference with a Wald-normal interval using "
-            f"{contrast['risk_difference_covariance']} covariance. It is a "
+            f"{covariance_label} covariance. It is a "
             "descriptive contrast and does not authorize association or causal "
             "interpretation."
         )
+    outcome_evidence = [outcome_source.name]
+    if contrast is not None:
+        outcome_evidence.append(contrast_source.name)
+    source_data = [full_source.name, prevalence_source.name, *outcome_evidence]
 
     contract = make_figure_contract(
         figure_id=f"figure:{figure_product}",
