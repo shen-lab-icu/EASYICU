@@ -14,6 +14,7 @@ import pytest
 from easyicu.research_agent.authority.evidence_store import (
     EvidenceEnforcementError, EvidenceEnforcementMode, EvidenceStore,
 )
+from easyicu.research_agent.literature import CitationRecord, LiteratureBundle, LiteratureScreeningDecision
 from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
 from easyicu.research_agent.reporting import write_phase
 from easyicu.research_agent.reporting.administrative_authority import render_manuscript_administrative_sections
@@ -124,12 +125,12 @@ def strict_run(tmp_path, monkeypatch):
         _writer_digest_widened=False, _writer_digest_secondary_cap_per_step=0,
     )
 
-    def run(scaffold, responses):
+    def run(scaffold, responses, *, literature=None):
         client.responses.extend(responses)
         write_phase._store_raw_scaffold(tmp_path, scaffold, evidence=store, prompt_version="test")
         return write_phase._draft_bind_and_repair_manuscript(
             pipeline, context=context, agent_context=context, evidence=store,
-            findings=findings, literature=None, per_step_records=records,
+            findings=findings, literature=literature, per_step_records=records,
             plan_result=SimpleNamespace(resume_state={"per_step_records": records}),
             execute_result=SimpleNamespace(plan=plan), critic=SimpleNamespace(
                 review_manuscript=lambda **_: CritiqueReport(reviewer="scripted", status="pass"),
@@ -143,19 +144,57 @@ def strict_run(tmp_path, monkeypatch):
 
 def test_a_misspelled_id_does_not_skip_the_repair_of_other_rejected_prose(tmp_path, strict_run):
     run, findings = strict_run
-    draft = DRAFT.replace("The outcome count was 15 {evidence:renal_summary}.", MISSPELLED).replace(
+    literature = LiteratureBundle(
+        research_question="Assess potassium-based renal readmission prediction.",
+        citations=[CitationRecord(
+            key="cohort_protocol", title="Synthetic follow-up protocol", authors=["Synthetic, A."],
+            year="2025", venue="Synthetic Methods", doi="10.1000/synthetic",
+        )],
+        screening_decisions=[LiteratureScreeningDecision(
+            citation_key="cohort_protocol", source="synthetic_search", disposition="include",
+            evidence_role="related_context", rationale="Synthetic methodological context.",
+        )],
+    )
+    complete = DRAFT.replace(
+        "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}.",
+        "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}. "
+        "The AUROC was 0.74 {evidence:renal_summary}.",
+    ).replace(
+        "This study describes baseline characteristics.",
+        "This study describes baseline characteristics. Independent validation is required.",
+    ).replace(
+        "Potassium measurements can inform the design of prognostic research.",
+        "Potassium measurements can inform the design of prognostic research [@cohort_protocol].",
+    ).replace(
+        "## Methods\n\n",
+        "## Methods\n\nThe protocol describes the approach to cohort selection [@cohort_protocol].\n\n",
+    ).replace(
+        "## Results\n\n",
+        "## Results\n\nThis section explains the prespecified study design.\n\nContext for the analysis is described here.\n\n",
+    ).replace(
         "Interpretation is limited to the studied population.",
-        f"{UNCITED} Interpretation is limited to the studied population.",
+        "Interpretation is limited to the observed study population [@cohort_protocol].",
+    ).replace(
+        "The prespecified analysis was performed.",
+        "The prespecified analysis was performed.\n\nIndependent validation is required.",
+    )
+    draft = complete.replace("The outcome count was 15 {evidence:renal_summary}.", MISSPELLED).replace(
+        "## Discussion\n\n",
+        f"## Discussion\n\n{UNCITED} ",
     )
 
-    _, binding = run(draft, ["## Results\n\n" + _section(DRAFT, "Results")])
+    _, binding = run(draft, ["## Results\n\n" + _section(complete, "Results")], literature=literature)
 
-    assert binding.manuscript_critique.status == "pass"
+    assert binding.manuscript_critique.status == "needs_revision"
     assert UNCITED not in binding.bound and "renal_summaryy" not in binding.bound
     repair, = [f for f in findings if f.validator == "evidence_bound_writer"
                and "deterministic drop fallback" in f.message]
     assert [item["sentence"] for item in repair.detail["evidence_repairs"]] == [UNCITED]
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
+    assert receipt["status"] == "delivered_with_open_items"
+    assert {item["code"] for item in receipt["delivered_with_open_items"]["items"]} == {
+        "MANUSCRIPT_REGISTERED_LABEL_REPLACED",
+    }
     assert {"code": EVIDENCE_REMOVAL, "path": "results",
             "facts": {"evidence_id": "renal_summaryy", "sentence_removed": False}} in receipt["attempts"][0]["feedback"]
 

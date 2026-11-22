@@ -266,6 +266,13 @@ def test_full_pass_is_unchanged_and_required_section_floors_remain_editorial_err
         f"\n\n## Conclusion\n\n{CONCLUSION}\n\n"
         + render_manuscript_administrative_sections(None)
     )
+    complete = complete.replace(
+        f"**Results:** The cohort comprised 300 stays {SOURCE_TOKEN}.",
+        f"**Results:** The cohort comprised 300 stays {SOURCE_TOKEN}. " + COMPLETE_RESULTS.split("\n\n", 1)[0],
+    ).replace(
+        "**Conclusions:** This study describes baseline characteristics.",
+        "**Conclusions:** This study describes baseline characteristics. Independent validation is required.",
+    )
     draft, binding, plan, store, *_ = _run_scaffold(
         tmp_path, monkeypatch, complete, metrics_in_summary=True,
     )

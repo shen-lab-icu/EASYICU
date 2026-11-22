@@ -23,7 +23,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
+
+from ..schema import CritiqueReport
+
+if TYPE_CHECKING:
+    pass
 
 #: The heading every "no manuscript" document starts with. Author-facing.
 NOT_GENERATED_HEADING = "# Manuscript scaffold not generated"
@@ -149,3 +155,53 @@ def read_manuscript_state(manuscript_text: str) -> Optional[ManuscriptState]:
 def is_not_generated(manuscript_text: str) -> bool:
     """True when this document says no manuscript was produced."""
     return read_manuscript_state(manuscript_text) is not None
+
+
+
+def _blocked_critique(
+    critique: CritiqueReport,
+    *,
+    unsupported_claims: Sequence[str] | None = None,
+    concerns: Sequence[str] | None = None,
+    suggested_repairs: Sequence[str] | None = None,
+) -> CritiqueReport:
+    """Block a critique and append the deterministic reasons to the named lists."""
+
+    update: dict[str, Any] = {"status": "blocked"}
+    for field, extra in (
+        ("unsupported_claims", unsupported_claims),
+        ("concerns", concerns),
+        ("suggested_repairs", suggested_repairs),
+    ):
+        if extra is not None:
+            update[field] = list(getattr(critique, field)) + list(extra)
+    return critique.model_copy(update=update)
+
+
+def persist_manuscript_critique(
+    *,
+    critique: CritiqueReport,
+    run_dir: Path,
+    evidence: Any,
+    producer: str,
+) -> Path:
+    """Persist the critique contract on success, failure, and skipped writes."""
+
+    critique_path = run_dir / "manuscript_critique.json"
+    from ..authority.evidence_store import _atomic_write_text
+
+    _atomic_write_text(critique_path, critique.model_dump_json(indent=2), expected_root=run_dir)
+    evidence.register_file(
+        kind="log",
+        description=(
+            "Structured manuscript critique or explicit blocked fail-safe decision."
+        ),
+        source_path=critique_path,
+        evidence_id="manuscript_critique",
+        producer=producer,
+        generation_mode="system",
+        on_sha_change="new_id",
+    )
+    return critique_path
+
+

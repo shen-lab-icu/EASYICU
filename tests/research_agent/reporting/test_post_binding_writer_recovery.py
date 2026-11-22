@@ -28,14 +28,32 @@ from .test_manuscript_definition_numerics import _grouping, _register_context
 from .test_manuscript_quality import _valid_manuscript
 
 
+def _complete_association_manuscript():
+    return _valid_manuscript().replace(
+        "**Results:** Sepsis status was associated with in-hospital mortality.",
+        "**Results:** Sepsis status was associated with in-hospital mortality in the studied cohort.",
+    ).replace(
+        "**Conclusions:** The association requires external validation.",
+        "**Conclusions:** The observed association requires validation in a separate cohort.",
+    )
+
+
 @pytest.mark.parametrize("still_broken", [False, True])
 def test_final_quality_failure_revalidates_within_the_bound_without_analysis(
     tmp_path, monkeypatch, still_broken,
 ):
-    good = _valid_manuscript()
-    bad = good.replace("### Primary association", "### Missing association", 1)
     drafts, bindings, publications = [], [], []
     evidence = EvidenceStore(tmp_path)
+    evidence.register_json(
+        kind="statistic", filename="cohort_summary.json", evidence_id="cohort_summary",
+        description="Synthetic cohort summary", payload={"study_design": "retrospective cohort"},
+    )
+    good = _complete_association_manuscript().replace(
+        "The cohort included eligible ICU stays.",
+        "The cohort included eligible ICU stays {evidence:cohort_summary}.",
+    )
+    good_bound = evidence.bind_manuscript(good, per_step_records=[])
+    bad_bound = good_bound.replace("### Primary association", "### Missing association", 1)
     plan = AnalysisPlan(research_question="ICU cohort description", analysis_type="association_study", steps=[])
     for name in ("_activate_publication_figure", "_activate_publication_inputs", "_write_reproducibility_artifacts"):
         monkeypatch.setattr(write_phase, name, lambda *args, **kwargs: None)
@@ -47,10 +65,12 @@ def test_final_quality_failure_revalidates_within_the_bound_without_analysis(
 
     def bind(*args, **kwargs):
         bindings.append(kwargs["scaffold"])
-        text = bad if len(bindings) == 1 or still_broken else good
+        text = bad_bound if len(bindings) == 1 or still_broken else good_bound
+        path = tmp_path / "manuscript_scaffold_bound.md"
+        path.write_text(text, encoding="utf-8")
         return write_phase._BindingStageResult(
-            text, tmp_path / "bound.md",
-            CritiqueReport(status="blocked" if text == bad else "pass", reviewer="test"),
+            text, path,
+            CritiqueReport(status="blocked" if text == bad_bound else "pass", reviewer="test"),
         )
 
     monkeypatch.setattr(write_phase, "_draft_manuscript", draft)
@@ -72,13 +92,18 @@ def test_final_quality_failure_revalidates_within_the_bound_without_analysis(
     assert drafts[0] is None
     assert drafts[1][0] == good  # Repair source remains raw, never rendered citations.
     assert "results" in drafts[1][1]
-    assert publications == [bad if still_broken else good]
-    assert result.manuscript_critique.status == ("blocked" if still_broken else "pass")
+    if still_broken:
+        assert len(publications) == 1 and bad_bound.strip() in publications[0]
+        assert result.manuscript_critique.status == "needs_revision"
+    else:
+        assert publications == [good_bound]
+        assert result.manuscript_critique.status == "pass"
 
 
 def test_repaired_quality_artifacts_preserve_old_versions_and_bind_new_source(tmp_path):
     store = EvidenceStore(tmp_path)
-    first = _valid_manuscript().replace("## Results", "## Missing results", 1)
+    complete = _complete_association_manuscript()
+    first = complete.replace("## Results", "## Missing results", 1)
     findings = []
     write_phase._persist_manuscript_quality_artifacts(
         bound=first, bound_evidence_id="bound_old", run_dir=tmp_path,
@@ -86,7 +111,7 @@ def test_repaired_quality_artifacts_preserve_old_versions_and_bind_new_source(tm
     )
     old = {r.evidence_id: (r.relative_path, r.sha256) for r in store.records()}
     errors = write_phase._persist_manuscript_quality_artifacts(
-        bound=_valid_manuscript(), bound_evidence_id="bound_new", run_dir=tmp_path,
+        bound=complete, bound_evidence_id="bound_new", run_dir=tmp_path,
         evidence=store, findings=findings,
     )
     assert not errors
@@ -476,12 +501,20 @@ _STRICT_GOOD = GOOD.replace(
 )
 
 
+def _complete_prediction_abstract(scaffold):
+    result = "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}."
+    conclusion = "This study describes baseline characteristics."
+    return scaffold.replace(result, result + " The prespecified analysis was performed.").replace(
+        conclusion, conclusion + " Independent validation is required.",
+    )
+
+
 @pytest.mark.parametrize("reinsert", [False, True])
 def test_strict_numeric_removal_uses_typed_feedback_and_shared_budget(tmp_path, strict_writer_run, reinsert):
     from easyicu.research_agent.reporting.manuscript_audit_repair import NUMERIC_REMOVAL
 
     run, client, findings, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND)
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND)
     response = "## Results\n\n" + _section(initial if reinsert else _STRICT_GOOD, "Results")
     draft, binding = run(initial, [response])
     assert "991" not in draft.scaffold and "991" not in binding.bound
@@ -523,7 +556,7 @@ def test_structural_and_filter_failures_spend_the_same_three_attempts(tmp_path, 
     from easyicu.research_agent.reporting.manuscript_audit_repair import NUMERIC_REMOVAL
 
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, "")
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, "")
     incomplete = "## Results\n\n" + _section(initial, "Results")
     reinsert = "## Results\n\n" + _section(_STRICT_GOOD.replace(_OUTCOME, _UNBOUND), "Results")
     _, binding = run(initial, [incomplete, reinsert])
@@ -540,7 +573,7 @@ def test_structural_and_filter_failures_spend_the_same_three_attempts(tmp_path, 
 
 def test_binding_filter_removes_prose_citing_a_registered_alias(strict_writer_run):
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND.replace("renal_summary", "renal_result"))
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND.replace("renal_summary", "renal_result"))
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
     _, binding = run(initial, [response])
     assert binding.manuscript_critique.status == "pass"
@@ -555,7 +588,7 @@ def test_comparison_counts_as_one_binding_filter_removal(tmp_path, strict_writer
     opener = "Serum potassium measurements can inform the design of prognostic research."
     prefix = "{evidence:renal_summary} " if citation == "renal_summary" else ""
     comparison = f"Enrollment was 812 {prefix}vs. 913 across wards {{evidence:{citation}}}."
-    initial = _STRICT_GOOD.replace(opener, f"{comparison} {opener}")
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(opener, f"{comparison} {opener}")
     response = f"## Introduction\n\n{_section(_STRICT_GOOD, 'Introduction')} Enrollment records informed the sampling protocol."
     _, binding = run(initial, [response])
     assert len(client.calls) == 1
@@ -597,7 +630,7 @@ def test_numeric_filter_removes_rejected_markdown_from_the_repair_source(
 ):
     run, client, _, _ = strict_writer_run
     opener = "Serum potassium measurements can inform the design of prognostic research."
-    initial = _STRICT_GOOD.replace(opener, f"{opener}\n\n{before}{rejected}\n{after}")
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(opener, f"{opener}\n\n{before}{rejected}\n{after}")
     response = f"## Introduction\n\n{_section(_STRICT_GOOD, 'Introduction')}\n\n{before}{after}"
     _, binding = run(initial, [response])
     assert binding.manuscript_critique.status == "pass"
@@ -738,7 +771,7 @@ def test_rejected_second_level_heading_without_a_section_owner_stops(strict_writ
 def test_numeric_filter_maps_rewritten_opener_back_to_the_repair_source(strict_writer_run):
     run, client, _, _ = strict_writer_run
     opener = _section(_STRICT_GOOD, "Discussion")
-    initial = _STRICT_GOOD.replace(opener, (
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(opener, (
         "The validation sample comprised 711 admissions {evidence:retired_enrollment}.\n\n"
         "The screening total was therefore 867 {evidence:renal_result}.\n\n"
         "Sampling was prespecified. "
@@ -756,7 +789,7 @@ def test_numeric_filter_maps_rewritten_opener_back_to_the_repair_source(strict_w
 @pytest.mark.parametrize("heading", ["结果", "Findings"])
 def test_binding_filter_routes_recognized_results_headings_to_the_writer(strict_writer_run, heading):
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace("## Results\n", f"## {heading}\n").replace(
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace("## Results\n", f"## {heading}\n").replace(
         _OUTCOME, "The event count was 867 {evidence:renal_summary}."
     )
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
@@ -785,7 +818,7 @@ def test_binding_repair_revalidates_sections_outside_the_rewrite(tmp_path, stric
     from dataclasses import replace
 
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND)
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND)
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
     real_bind = write_phase._bind_and_review_manuscript
     calls = []
@@ -814,7 +847,9 @@ def test_stale_placeholder_on_a_bound_sentence_records_zero_removed_sentences(tm
     from easyicu.research_agent.reporting.manuscript_audit_repair import EVIDENCE_REMOVAL
 
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _OUTCOME.replace(".", " {evidence:retired_summary}."))
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(
+        _OUTCOME, _OUTCOME.replace(".", " {evidence:retired_summary}."),
+    )
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
     _, binding = run(initial, [response])
     assert len(client.calls) == 1
@@ -853,7 +888,7 @@ def test_dh4_shape_repairs_numeric_and_stale_evidence_removals_with_repeated_sen
     run, client, findings, _ = strict_writer_run
     repeated = "Serum potassium measurements can inform the design of prognostic research."
     stale = "The outcome count was 777 {evidence:retired_summary}."
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND).replace(
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND).replace(
         "## Discussion\n\n", f"## Discussion\n\n{repeated}\n\n",
     ).replace(
         "The AUROC was 0.74 {evidence:renal_summary}.",
@@ -1006,8 +1041,10 @@ def _exercise(tmp_path, monkeypatch, bad, responses, *, changed_bindings=False, 
 
 
 def test_final_audit_repairs_only_the_failing_section_and_records_attempt(tmp_path, monkeypatch):
-    bad = GOOD.replace("### Model performance\nThe AUROC was 0.74 {evidence:renal_summary}.",
-                       "### Model performance\nSee Figure 1 {evidence:renal_summary}.")
+    bad = _complete_prediction_abstract(GOOD).replace(
+        "### Model performance\nThe AUROC was 0.74 {evidence:renal_summary}.",
+        "### Model performance\nSee Figure 1 {evidence:renal_summary}.",
+    )
     result, client, drafts, bindings, _ = _exercise(tmp_path, monkeypatch, bad, ["## Results\n\n" + _section(GOOD, "Results")])
     assert result[1].manuscript_critique.status == "pass"
     assert len(drafts) == len(bindings) == 2 and len(client.calls) == 1
@@ -1129,7 +1166,10 @@ def test_final_audit_repair_is_bounded_and_retains_typed_codes(tmp_path, monkeyp
 
 @pytest.mark.parametrize("change", ["number", "display", "evidence", "binding"])
 def test_section_repair_cannot_change_an_existing_bound_fact(tmp_path, monkeypatch, change):
-    bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
+    bad = _complete_prediction_abstract(GOOD).replace(
+        "### Model performance\nThe AUROC was 0.74 {evidence:renal_summary}.",
+        "### Model performance\nSee Figure 1 {evidence:renal_summary}.",
+    )
     replacement = "## Results\n\n" + _section(GOOD, "Results")
     if change == "number":
         replacement = replacement.replace("120", "121")  # Both numbers exist in the evidence.
@@ -1294,7 +1334,7 @@ def test_repair_model_can_keep_opaque_values_without_receiving_or_changing_them(
     ("The evaluation addresses discrimination for renal readmission within the study population.", "Independent validation is required.", "Conclusion", "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION"),
 ])
 def test_structural_repair_remains_available_with_registered_numeric_labels(tmp_path, monkeypatch, before, after, owner, code):
-    bad = GOOD.replace(before, after)
+    bad = _complete_prediction_abstract(GOOD).replace(before, after)
     label = "patients aged 65 years or older"
     bad = bad.replace("### Variables\n", "### Variables\nWe studied " + label + " {evidence:renal_summary}.\n\n")
     response = f"## {owner}\n\n" + _section(GOOD, owner)

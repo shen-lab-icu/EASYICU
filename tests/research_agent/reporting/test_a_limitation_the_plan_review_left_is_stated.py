@@ -33,6 +33,7 @@ from easyicu.research_agent.reporting.manuscript_method_facts import (
     place_manuscript_method_facts,
 )
 from easyicu.research_agent.reporting.manuscript_post import bind_numeric_values
+from easyicu.research_agent.planning.adjustment_authority import COVARIATE_OPERATIONALIZATION_LIMITATION
 from easyicu.research_agent.reporting.plan_review_limitations import (
     PLAN_REVIEW_LIMITATION_SENTENCES,
     PLAN_REVIEW_LIMITATIONS_MISSING,
@@ -161,13 +162,9 @@ def test_a_finding_without_a_sentence_stops_the_manuscript(tmp_path) -> None:
     assert failure.validator == "evidence_bound_writer"
     assert failure.detail["reason_code"] == PLAN_REVIEW_LIMITATION_UNMAPPED
     assert failure.detail["finding_codes"] == ["A_LIMITATION_NO_SENTENCE_STATES"]
-    # Reported once, where the limitations are placed.
-    assert (
-        audit_bound_plan_review_limitations(
-            LIMITATIONS, evidence=store, per_step_records=[]
-        )
-        is None
-    )
+    assert audit_bound_plan_review_limitations(
+        LIMITATIONS, evidence=store, per_step_records=[]
+    ) == failure
 
 
 def test_a_review_changed_after_the_approval_is_not_read(tmp_path) -> None:
@@ -329,7 +326,12 @@ def _codes_left_to_the_study() -> tuple[set[str], list[str]]:
                     continue
                 if route not in ("study_authority_change", ...) and authorized is False:
                     continue
-                code = _literal(branch.get("code"))
+                code_node = branch.get("code")
+                code = (
+                    COVARIATE_OPERATIONALIZATION_LIMITATION
+                    if isinstance(code_node, ast.Name) and code_node.id == "COVARIATE_OPERATIONALIZATION_LIMITATION"
+                    else _literal(code_node)
+                )
                 if isinstance(code, str):
                     codes.add(code)
                 else:

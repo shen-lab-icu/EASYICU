@@ -187,7 +187,11 @@ from .writer_evidence import (
 from .manuscript_state import (
     MANIFEST_COMMENT_RE as _MANIFEST_COMMENT_RE,
 )
-from .manuscript_state import ManuscriptState, render_not_generated
+from .manuscript_state import (
+    ManuscriptState,
+    persist_manuscript_critique as _persist_manuscript_critique,
+    render_not_generated,
+)
 from .manuscript_repair_pass import ManuscriptRepairPass
 from .manuscript_method_facts import (
     audit_bound_source_method_facts,
@@ -617,33 +621,6 @@ def _review_manuscript_with_fail_safe(
             ),
             exception_type,
         )
-
-
-def _persist_manuscript_critique(
-    *,
-    critique: CritiqueReport,
-    run_dir: Path,
-    evidence: Any,
-    producer: str,
-) -> Path:
-    """Persist the critique contract on success, failure, and skipped writes."""
-
-    critique_path = run_dir / "manuscript_critique.json"
-    from ..authority.evidence_store import _atomic_write_text
-
-    _atomic_write_text(critique_path, critique.model_dump_json(indent=2), expected_root=run_dir)
-    evidence.register_file(
-        kind="log",
-        description=(
-            "Structured manuscript critique or explicit blocked fail-safe decision."
-        ),
-        source_path=critique_path,
-        evidence_id="manuscript_critique",
-        producer=producer,
-        generation_mode="system",
-        on_sha_change="new_id",
-    )
-    return critique_path
 
 
 def _classify_critic_review(critic, bound, evidence_names):
