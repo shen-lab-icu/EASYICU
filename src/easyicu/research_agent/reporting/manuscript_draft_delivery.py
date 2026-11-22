@@ -991,12 +991,14 @@ def readiness_editorial_draft_state(
     if not combined:
         return empty
     items = [item.as_dict() for item in combined]
+    reason_codes = list(dict.fromkeys(
+        item.code for item in combined if typed_reasons or item.code in LAYOUT_VISUAL_QA_CODES
+    ))
     return {
         "manuscript_draft_with_open_items": True,
         "manuscript_open_editorial_items": items,
         "manuscript_open_editorial_item_count": len(items),
-        **({"manuscript_editorial_reason_codes": list(dict.fromkeys(item["code"] for item in items))}
-           if typed_reasons else {}),
+        **({"manuscript_editorial_reason_codes": reason_codes} if reason_codes else {}),
     }
 
 
