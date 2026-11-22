@@ -271,9 +271,9 @@ def place_prediction_methods(scaffold, *, evidence, records, plan):
     output = _primary_output(evidence, records, plan)
     if output is None:
         return scaffold
-    from .manuscript_definition_numerics import _registered_context, _registered_plan
-    from .manuscript_host_convergence import _replace_section_body_safe
-    from .manuscript_quality import _sections
+    from .registered_plan_sources import _registered_context, _registered_plan
+    from .manuscript_text_primitives import _replace_section_body_safe
+    from .manuscript_text_primitives import _sections
 
     evidence_records = evidence.records()
     context_source = _registered_context(evidence, evidence_records)

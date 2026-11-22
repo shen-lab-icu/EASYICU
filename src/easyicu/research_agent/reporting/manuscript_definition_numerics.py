@@ -8,14 +8,10 @@ stay outside the result claim registry.
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
-import hashlib
-import json
 import math
 import re
 
-from ..authority.evidence_store import EvidenceEnforcementError, NumericClaim, _NUMERIC_IN_PROSE_RE
-from ..authority.plan_scope import verified_plan_evidence_rank
-from ..authority.runtime_artifacts import verified_run_evidence_path
+from ..authority.evidence_store import NumericClaim, _NUMERIC_IN_PROSE_RE
 from ..contracts.exposure_group_rules import (
     EXPOSURE_GROUP_LABELS_KEY,
     ExposureGroupRuleError,
@@ -24,8 +20,8 @@ from ..contracts.exposure_group_rules import (
     read_grouping_rules,
     read_level_labels,
 )
-from ..research_context.typed import parse_research_context_json
 from ..schema import EvidenceRecord
+from .registered_plan_sources import _registered_context, _registered_plan  # noqa: F401
 
 
 @dataclass(frozen=True)
@@ -48,41 +44,6 @@ _NUMBER = re.compile(
 )
 
 
-def _registered_plan(evidence, records):
-    candidates = []
-    for record in records:
-        approved = re.fullmatch(r"approved_executable_plan_revision_(\d+)", record.evidence_id)
-        rank = verified_plan_evidence_rank(record.model_dump(mode="json"))
-        if approved:
-            if (record.producer, record.generation_mode) != ("plan_lifecycle_authority", "human_confirmed"):
-                continue
-            key = (1, int(approved[1]))
-        elif rank is not None and record.kind == "log":
-            key = (0, rank)
-        else:
-            continue
-        candidates.append((key, record))
-    if not candidates:
-        return None
-    latest = max(key for key, _ in candidates)
-    selected = [record for key, record in candidates if key == latest]
-    if len(selected) != 1:
-        raise EvidenceEnforcementError("Study definition plan authority is ambiguous.")
-    record = selected[0]
-    path = verified_run_evidence_path(evidence.root, record)
-    if path is None:
-        raise EvidenceEnforcementError("Study definition plan authority failed digest verification.")
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != record.sha256:
-        raise EvidenceEnforcementError("Study definition plan authority changed while being read.")
-    payload = json.loads(raw)
-    prefix = ""
-    if latest[0]:
-        from ..authority.plan_lifecycle import ApprovedExecutablePlan
-
-        payload = ApprovedExecutablePlan.model_validate(payload).plan_payload
-        prefix = "plan_payload."
-    return record, payload, prefix
 
 
 def _plan_definitions(plan):
@@ -540,23 +501,6 @@ def _cites(record, tokens, evidence):
                for token in tokens)
 
 
-def _registered_context(evidence, records):
-    record = next((row for row in records if row.evidence_id == "research_context"), None)
-    if record is None:
-        return None, None
-    if (record.kind, record.producer, record.generation_mode,
-        record.produced_by_step) != ("log", "pipeline", "system", None):
-        return record, None
-    path = verified_run_evidence_path(evidence.root, record)
-    if path is None:
-        return record, None
-    try:
-        payload = path.read_bytes()
-        if hashlib.sha256(payload).hexdigest() == record.sha256:
-            return record, parse_research_context_json(payload)
-    except (OSError, ValueError):
-        pass
-    return record, None
 
 
 def _sentence_citations(text, start, end):

@@ -1,10 +1,5 @@
 {
-  "cyclic_sccs": [
-    [
-      "easyicu.research_agent.reporting.descriptive_report_facts",
-      "easyicu.research_agent.reporting.manuscript_quality"
-    ]
-  ],
+  "cyclic_sccs": [],
   "dynamic_literal_imports": [
     {
       "kind": "importlib.import_module",
@@ -1647,6 +1642,10 @@
     [
       "easyicu.research_agent.agents.reporting",
       "easyicu.research_agent.reporting.manuscript_sections"
+    ],
+    [
+      "easyicu.research_agent.agents.reporting",
+      "easyicu.research_agent.reporting.manuscript_surface"
     ],
     [
       "easyicu.research_agent.agents.reporting",
@@ -4015,6 +4014,10 @@
     [
       "easyicu.research_agent.contracts.product_identity",
       "easyicu.research_agent.contracts.product_files"
+    ],
+    [
+      "easyicu.research_agent.contracts.registered_event_labels",
+      "easyicu.research_agent.schema"
     ],
     [
       "easyicu.research_agent.contracts.result_envelope",
@@ -6538,6 +6541,10 @@
     ],
     [
       "easyicu.research_agent.execution.runners.bound_variable_display",
+      "easyicu.research_agent.reporting.manuscript_labels"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.bound_variable_display",
       "easyicu.research_agent.research_context.typed"
     ],
     [
@@ -9050,6 +9057,10 @@
     ],
     [
       "easyicu.research_agent.figures.association",
+      "easyicu.research_agent.reporting.manuscript_labels"
+    ],
+    [
+      "easyicu.research_agent.figures.association",
       "easyicu.research_agent.schema"
     ],
     [
@@ -9127,6 +9138,10 @@
     [
       "easyicu.research_agent.figures.display_labels",
       "easyicu.research_agent.figures.presentation"
+    ],
+    [
+      "easyicu.research_agent.figures.display_labels",
+      "easyicu.research_agent.reporting.manuscript_labels"
     ],
     [
       "easyicu.research_agent.figures.distribution_availability",
@@ -13978,6 +13993,10 @@
     ],
     [
       "easyicu.research_agent.planning.progressive_compiler",
+      "easyicu.research_agent.contracts.registered_event_labels"
+    ],
+    [
+      "easyicu.research_agent.planning.progressive_compiler",
       "easyicu.research_agent.contracts.table_one_semantics"
     ],
     [
@@ -14382,6 +14401,14 @@
     ],
     [
       "easyicu.research_agent.planning.question_requirements",
+      "easyicu.research_agent.authority.current_case_scientific_runtime"
+    ],
+    [
+      "easyicu.research_agent.planning.question_requirements",
+      "easyicu.research_agent.authority.landmark_continuous_survival_runtime"
+    ],
+    [
+      "easyicu.research_agent.planning.question_requirements",
       "easyicu.research_agent.canonical_json"
     ],
     [
@@ -14463,6 +14490,10 @@
     [
       "easyicu.research_agent.planning.requirement_coverage",
       "easyicu.research_agent.authority.current_case_scientific_runtime"
+    ],
+    [
+      "easyicu.research_agent.planning.requirement_coverage",
+      "easyicu.research_agent.authority.landmark_continuous_survival_runtime"
     ],
     [
       "easyicu.research_agent.planning.requirement_coverage",
@@ -16230,6 +16261,14 @@
     ],
     [
       "easyicu.research_agent.reporting.completion",
+      "easyicu.research_agent.reporting.host_delivery_receipt"
+    ],
+    [
+      "easyicu.research_agent.reporting.completion",
+      "easyicu.research_agent.reporting.manuscript_state"
+    ],
+    [
+      "easyicu.research_agent.reporting.completion",
       "easyicu.research_agent.reporting.writer_stop"
     ],
     [
@@ -16322,15 +16361,15 @@
     ],
     [
       "easyicu.research_agent.reporting.descriptive_report_facts",
-      "easyicu.research_agent.reporting.manuscript_quality"
-    ],
-    [
-      "easyicu.research_agent.reporting.descriptive_report_facts",
       "easyicu.research_agent.reporting.manuscript_result_structure"
     ],
     [
       "easyicu.research_agent.reporting.descriptive_report_facts",
       "easyicu.research_agent.reporting.manuscript_surface"
+    ],
+    [
+      "easyicu.research_agent.reporting.descriptive_report_facts",
+      "easyicu.research_agent.reporting.manuscript_text_primitives"
     ],
     [
       "easyicu.research_agent.reporting.descriptive_report_facts",
@@ -16379,6 +16418,14 @@
     [
       "easyicu.research_agent.reporting.figure_claim_boundaries",
       "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.reporting.host_delivery_receipt",
+      "easyicu.research_agent.authority.evidence_store"
+    ],
+    [
+      "easyicu.research_agent.reporting.host_delivery_receipt",
+      "easyicu.research_agent.contracts.product_files"
     ],
     [
       "easyicu.research_agent.reporting.latex",
@@ -16478,23 +16525,15 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_definition_numerics",
-      "easyicu.research_agent.authority.plan_lifecycle"
-    ],
-    [
-      "easyicu.research_agent.reporting.manuscript_definition_numerics",
-      "easyicu.research_agent.authority.plan_scope"
-    ],
-    [
-      "easyicu.research_agent.reporting.manuscript_definition_numerics",
-      "easyicu.research_agent.authority.runtime_artifacts"
-    ],
-    [
-      "easyicu.research_agent.reporting.manuscript_definition_numerics",
       "easyicu.research_agent.contracts.exposure_group_rules"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_definition_numerics",
-      "easyicu.research_agent.research_context.typed"
+      "easyicu.research_agent.reporting.prediction_manuscript_methods"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_definition_numerics",
+      "easyicu.research_agent.reporting.registered_plan_sources"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_definition_numerics",
@@ -16630,11 +16669,23 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.manuscript_text_primitives"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
       "easyicu.research_agent.reporting.prediction_report_facts"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_labels",
       "easyicu.research_agent.authority.evidence_store"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_labels",
+      "easyicu.research_agent.contracts.manuscript_sentence_context"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_labels",
+      "easyicu.research_agent.planning.method_vocabulary"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_labels",
@@ -16782,6 +16833,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_quality",
+      "easyicu.research_agent.contracts.manuscript_sentence_context"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_quality",
       "easyicu.research_agent.reporting.cohort_and_diagnostic_facts"
     ],
     [
@@ -16810,11 +16865,27 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_quality",
+      "easyicu.research_agent.reporting.manuscript_source_name"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_quality",
       "easyicu.research_agent.reporting.manuscript_surface"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_quality",
       "easyicu.research_agent.reporting.manuscript_tables"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_quality",
+      "easyicu.research_agent.reporting.manuscript_text_primitives"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_quality",
+      "easyicu.research_agent.reporting.prediction_manuscript_methods"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_quality",
+      "easyicu.research_agent.reporting.prediction_report_facts"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_quality",
@@ -16834,7 +16905,19 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_reader",
+      "easyicu.research_agent.reporting.manuscript_finding_classes"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_reader",
+      "easyicu.research_agent.reporting.manuscript_labels"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_reader",
       "easyicu.research_agent.reporting.manuscript_provenance"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_reader",
+      "easyicu.research_agent.reporting.manuscript_surface"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_reader",
@@ -16902,6 +16985,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_sections",
+      "easyicu.research_agent.planning.analysis_types"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_sections",
       "easyicu.research_agent.reporting.administrative_authority"
     ],
     [
@@ -16937,8 +17024,16 @@
       "easyicu.research_agent.reporting.manuscript_labels"
     ],
     [
+      "easyicu.research_agent.reporting.manuscript_source_name",
+      "easyicu.research_agent.research_context.export_selection"
+    ],
+    [
       "easyicu.research_agent.reporting.manuscript_surface",
       "easyicu.research_agent.contracts.manuscript_sentence_context"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_surface",
+      "easyicu.research_agent.reporting.manuscript_finding_classes"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_tables",
@@ -16958,6 +17053,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_tables",
+      "easyicu.research_agent.contracts.registered_event_labels"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_tables",
       "easyicu.research_agent.methods.table_one"
     ],
     [
@@ -16971,6 +17070,10 @@
     [
       "easyicu.research_agent.reporting.manuscript_tables",
       "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_text_primitives",
+      "easyicu.research_agent.reporting.manuscript_surface"
     ],
     [
       "easyicu.research_agent.reporting.novelty_positioning",
@@ -17026,6 +17129,10 @@
     ],
     [
       "easyicu.research_agent.reporting.population_selection",
+      "easyicu.research_agent.reporting.manuscript_source_name"
+    ],
+    [
+      "easyicu.research_agent.reporting.population_selection",
       "easyicu.research_agent.research_context.concept_population"
     ],
     [
@@ -17039,6 +17146,66 @@
     [
       "easyicu.research_agent.reporting.population_selection",
       "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.authority.evidence_store"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.authority.runtime_artifacts"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.contracts.manuscript_sentence_context"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.contracts.prediction_validation"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.planning.adjustment_authority"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.planning.analysis_types"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.planning.cohort_contract"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.planning.cohort_eligibility"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.reporting.cohort_and_diagnostic_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.reporting.manuscript_labels"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.reporting.manuscript_text_primitives"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.reporting.prediction_report_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.reporting.registered_plan_sources"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.research_context.concept_population"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_manuscript_methods",
+      "easyicu.research_agent.research_context.materialization_window"
     ],
     [
       "easyicu.research_agent.reporting.prediction_report_facts",
@@ -17058,6 +17225,10 @@
     ],
     [
       "easyicu.research_agent.reporting.prediction_report_facts",
+      "easyicu.research_agent.methods.auc_interval"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_report_facts",
       "easyicu.research_agent.reporting.cohort_and_diagnostic_facts"
     ],
     [
@@ -17067,6 +17238,10 @@
     [
       "easyicu.research_agent.reporting.prediction_report_facts",
       "easyicu.research_agent.reporting.report_fact"
+    ],
+    [
+      "easyicu.research_agent.reporting.prediction_report_facts",
+      "easyicu.research_agent.schema"
     ],
     [
       "easyicu.research_agent.reporting.publication_bundles",
@@ -17317,6 +17492,26 @@
       "easyicu.research_agent.trajectory.runtime_validation"
     ],
     [
+      "easyicu.research_agent.reporting.registered_plan_sources",
+      "easyicu.research_agent.authority.evidence_store"
+    ],
+    [
+      "easyicu.research_agent.reporting.registered_plan_sources",
+      "easyicu.research_agent.authority.plan_lifecycle"
+    ],
+    [
+      "easyicu.research_agent.reporting.registered_plan_sources",
+      "easyicu.research_agent.authority.plan_scope"
+    ],
+    [
+      "easyicu.research_agent.reporting.registered_plan_sources",
+      "easyicu.research_agent.authority.runtime_artifacts"
+    ],
+    [
+      "easyicu.research_agent.reporting.registered_plan_sources",
+      "easyicu.research_agent.research_context.typed"
+    ],
+    [
       "easyicu.research_agent.reporting.registered_report_inputs",
       "easyicu.research_agent.audits.envelope_consumers"
     ],
@@ -17383,6 +17578,10 @@
     [
       "easyicu.research_agent.reporting.registered_report_inputs",
       "easyicu.research_agent.reporting.manuscript_tables"
+    ],
+    [
+      "easyicu.research_agent.reporting.registered_report_inputs",
+      "easyicu.research_agent.reporting.prediction_manuscript_methods"
     ],
     [
       "easyicu.research_agent.reporting.registered_report_inputs",
@@ -17678,7 +17877,15 @@
     ],
     [
       "easyicu.research_agent.reporting.write_phase",
+      "easyicu.research_agent.reporting.completion"
+    ],
+    [
+      "easyicu.research_agent.reporting.write_phase",
       "easyicu.research_agent.reporting.descriptive_report_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.write_phase",
+      "easyicu.research_agent.reporting.host_delivery_receipt"
     ],
     [
       "easyicu.research_agent.reporting.write_phase",
@@ -17783,6 +17990,10 @@
     [
       "easyicu.research_agent.reporting.write_phase",
       "easyicu.research_agent.reporting.population_selection"
+    ],
+    [
+      "easyicu.research_agent.reporting.write_phase",
+      "easyicu.research_agent.reporting.prediction_manuscript_methods"
     ],
     [
       "easyicu.research_agent.reporting.write_phase",
@@ -19223,11 +19434,11 @@
   ],
   "legacy_surfaces": {},
   "metrics": {
-    "cyclic_module_count": 2,
-    "cyclic_scc_count": 1,
-    "edge_count": 4797,
-    "largest_scc_size": 2,
-    "module_count": 944,
+    "cyclic_module_count": 0,
+    "cyclic_scc_count": 0,
+    "edge_count": 4851,
+    "largest_scc_size": 0,
+    "module_count": 949,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -19458,6 +19669,7 @@
     "easyicu.research_agent.contracts.primary_cohort_integrity": "contracts/primary_cohort_integrity.py",
     "easyicu.research_agent.contracts.product_files": "contracts/product_files.py",
     "easyicu.research_agent.contracts.product_identity": "contracts/product_identity.py",
+    "easyicu.research_agent.contracts.registered_event_labels": "contracts/registered_event_labels.py",
     "easyicu.research_agent.contracts.research_display": "contracts/research_display.py",
     "easyicu.research_agent.contracts.result_envelope": "contracts/result_envelope.py",
     "easyicu.research_agent.contracts.retry_policy": "contracts/retry_policy.py",
@@ -20015,6 +20227,7 @@
     "easyicu.research_agent.reporting.display_suite": "reporting/display_suite.py",
     "easyicu.research_agent.reporting.figure_bundle_registry": "reporting/figure_bundle_registry.py",
     "easyicu.research_agent.reporting.figure_claim_boundaries": "reporting/figure_claim_boundaries.py",
+    "easyicu.research_agent.reporting.host_delivery_receipt": "reporting/host_delivery_receipt.py",
     "easyicu.research_agent.reporting.latex": "reporting/latex.py",
     "easyicu.research_agent.reporting.manuscript_audit_repair": "reporting/manuscript_audit_repair.py",
     "easyicu.research_agent.reporting.manuscript_baseline": "reporting/manuscript_baseline.py",
@@ -20042,16 +20255,19 @@
     "easyicu.research_agent.reporting.manuscript_state": "reporting/manuscript_state.py",
     "easyicu.research_agent.reporting.manuscript_surface": "reporting/manuscript_surface.py",
     "easyicu.research_agent.reporting.manuscript_tables": "reporting/manuscript_tables.py",
+    "easyicu.research_agent.reporting.manuscript_text_primitives": "reporting/manuscript_text_primitives.py",
     "easyicu.research_agent.reporting.novelty_positioning": "reporting/novelty_positioning.py",
     "easyicu.research_agent.reporting.p_values": "reporting/p_values.py",
     "easyicu.research_agent.reporting.pdf_render": "reporting/pdf_render.py",
     "easyicu.research_agent.reporting.plan_review_limitations": "reporting/plan_review_limitations.py",
     "easyicu.research_agent.reporting.population_selection": "reporting/population_selection.py",
+    "easyicu.research_agent.reporting.prediction_manuscript_methods": "reporting/prediction_manuscript_methods.py",
     "easyicu.research_agent.reporting.prediction_report_facts": "reporting/prediction_report_facts.py",
     "easyicu.research_agent.reporting.publication_bundles": "reporting/publication_bundles.py",
     "easyicu.research_agent.reporting.publication_disclosure_review": "reporting/publication_disclosure_review.py",
     "easyicu.research_agent.reporting.publication_filesystem": "reporting/publication_filesystem.py",
     "easyicu.research_agent.reporting.readiness": "reporting/readiness.py",
+    "easyicu.research_agent.reporting.registered_plan_sources": "reporting/registered_plan_sources.py",
     "easyicu.research_agent.reporting.registered_report_inputs": "reporting/registered_report_inputs.py",
     "easyicu.research_agent.reporting.report_fact": "reporting/report_fact.py",
     "easyicu.research_agent.reporting.reporting_checklist": "reporting/reporting_checklist.py",

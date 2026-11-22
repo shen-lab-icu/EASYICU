@@ -206,8 +206,9 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
     from ..canonical_json import canonical_sha256
     from ..contracts.product_files import (
         HOST_DELIVERY_RECEIPT, confirmed_host_delivery_kinds, host_delivery_failure_code,
-        host_delivery_owners, verified_host_deliveries, write_host_delivery_receipt,
+        host_delivery_owners, verified_host_deliveries,
     )
+    from .host_delivery_receipt import write_host_delivery_receipt
 
     if not host_delivery_checks_apply(gates) or plan is None:
         return

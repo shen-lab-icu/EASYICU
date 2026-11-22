@@ -74,6 +74,7 @@ from .manuscript_result_structure import (
     required_result_subsections,
 )
 from .prediction_report_facts import prediction_performance_report_facts
+from .manuscript_text_primitives import _replace_section_body_safe, _section_bounds  # noqa: F401
 
 _METHODS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\bno\s)(?<!\bwithout\s)\badjustment covariates were\s+([^.;\n]+)", re.I),
@@ -137,26 +138,8 @@ def researcher_completion_placeholder(label: str) -> str:
     return f"{RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX} {cleaned}]"
 
 
-def _section_bounds(text: str, heading: str) -> tuple[int, int] | None:
-    """Locate the body span of an H2 section, stopping before footnotes or next H2."""
-
-    match = re.search(
-        rf"(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(?P<body>.*?)(?=^##[ \t]+|^\[\^[A-Za-z0-9_-]+\]:|\Z)",
-        text,
-    )
-    if match is None:
-        return None
-    return match.start("body"), match.end("body")
 
 
-def _replace_section_body_safe(text: str, heading: str, new_body: str) -> str:
-    bounds = _section_bounds(text, heading)
-    if bounds is None:
-        return text
-    start, end = bounds
-    normalized = new_body.strip("\n")
-    replacement = f"\n{normalized}\n\n" if normalized else "\n"
-    return text[:start] + replacement + text[end:]
 
 
 def _ensure_result_section(text: str, heading: str) -> str:

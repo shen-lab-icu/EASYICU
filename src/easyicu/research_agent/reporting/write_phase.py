@@ -3482,8 +3482,8 @@ def _record_host_deliveries(
     from ..contracts.product_files import (
         HOST_DELIVERY_SOURCES,
         host_delivery_owners, host_delivery_source_digests, read_host_delivery_source,
-        write_host_delivery_receipt,
     )
+    from .host_delivery_receipt import write_host_delivery_receipt
 
     plan_payload = plan.model_dump(mode="json")
     owners = host_delivery_owners(plan_payload)

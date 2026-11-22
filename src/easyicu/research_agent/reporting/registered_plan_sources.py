@@ -1,0 +1,67 @@
+"""Registered plan and research-context sources read from verified run evidence (leaf)."""
+
+from __future__ import annotations
+
+from ..authority.evidence_store import EvidenceEnforcementError
+import hashlib
+import json
+from ..research_context.typed import parse_research_context_json
+import re
+from ..authority.plan_scope import verified_plan_evidence_rank
+from ..authority.runtime_artifacts import verified_run_evidence_path
+
+
+def _registered_plan(evidence, records):
+    candidates = []
+    for record in records:
+        approved = re.fullmatch(r"approved_executable_plan_revision_(\d+)", record.evidence_id)
+        rank = verified_plan_evidence_rank(record.model_dump(mode="json"))
+        if approved:
+            if (record.producer, record.generation_mode) != ("plan_lifecycle_authority", "human_confirmed"):
+                continue
+            key = (1, int(approved[1]))
+        elif rank is not None and record.kind == "log":
+            key = (0, rank)
+        else:
+            continue
+        candidates.append((key, record))
+    if not candidates:
+        return None
+    latest = max(key for key, _ in candidates)
+    selected = [record for key, record in candidates if key == latest]
+    if len(selected) != 1:
+        raise EvidenceEnforcementError("Study definition plan authority is ambiguous.")
+    record = selected[0]
+    path = verified_run_evidence_path(evidence.root, record)
+    if path is None:
+        raise EvidenceEnforcementError("Study definition plan authority failed digest verification.")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record.sha256:
+        raise EvidenceEnforcementError("Study definition plan authority changed while being read.")
+    payload = json.loads(raw)
+    prefix = ""
+    if latest[0]:
+        from ..authority.plan_lifecycle import ApprovedExecutablePlan
+
+        payload = ApprovedExecutablePlan.model_validate(payload).plan_payload
+        prefix = "plan_payload."
+    return record, payload, prefix
+
+
+def _registered_context(evidence, records):
+    record = next((row for row in records if row.evidence_id == "research_context"), None)
+    if record is None:
+        return None, None
+    if (record.kind, record.producer, record.generation_mode,
+        record.produced_by_step) != ("log", "pipeline", "system", None):
+        return record, None
+    path = verified_run_evidence_path(evidence.root, record)
+    if path is None:
+        return record, None
+    try:
+        payload = path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() == record.sha256:
+            return record, parse_research_context_json(payload)
+    except (OSError, ValueError):
+        pass
+    return record, None

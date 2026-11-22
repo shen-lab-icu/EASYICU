@@ -1243,7 +1243,7 @@ def _subsection_body_span(body: str, heading: re.Match[str]) -> tuple[int, int]:
 
 def _subsection_has_substantive_prose(subsection_body: str) -> bool:
     """Whether a Results subsection already has prose beyond display callouts."""
-    from .manuscript_quality import _has_prose
+    from .manuscript_text_primitives import _has_prose
     from .manuscript_surface import _CLAIM_PLACEHOLDER_RE, _strip_audit_markup
 
     if _CLAIM_PLACEHOLDER_RE.search(subsection_body):
@@ -1992,7 +1992,8 @@ def fill_baseline_cohort_subsection_from_facts(
     and fails closed (no-op) when no verified cohort fact exists.
     """
 
-    from .manuscript_quality import _CLAIM_PLACEHOLDER_RE, _has_prose, _strip_audit_markup
+    from .manuscript_surface import _CLAIM_PLACEHOLDER_RE, _strip_audit_markup
+    from .manuscript_text_primitives import _has_prose
 
     results_match = re.search(
         r"(?ms)(^##\s+Results\s*$)(?P<body>.*?)(?=^##\s+|\Z)",

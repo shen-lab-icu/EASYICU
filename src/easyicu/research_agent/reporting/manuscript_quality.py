@@ -41,6 +41,7 @@ from .manuscript_surface import (
     render_reader_manuscript,
 )
 from ..schema import AnalysisPlan, ResearchContext
+from .manuscript_text_primitives import _LITERATURE_CITATION_RE, _has_prose, _sections  # noqa: F401
 
 if TYPE_CHECKING:
     from ..authority.scientific_claims import ScientificClaim
@@ -85,9 +86,6 @@ _READER_FACING_SECTIONS = frozenset(
         "Limitations",
         "Conclusion",
     }
-)
-_LITERATURE_CITATION_RE = re.compile(
-    r"\[@[A-Za-z0-9_.:-]+(?:\s*;\s*@[A-Za-z0-9_.:-]+)*\]"
 )
 _INTERNAL_PHRASES = (
     "analysis role:",
@@ -173,16 +171,6 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _sections(text: str) -> dict[str, str]:
-    matches = list(re.finditer(r"^##\s+([^\n]+?)\s*$", text, flags=re.M))
-    return {
-        match.group(1).strip(): text[
-            match.end() : matches[index + 1].start()
-            if index + 1 < len(matches)
-            else len(text)
-        ].strip()
-        for index, match in enumerate(matches)
-    }
 
 
 def _subsections(text: str) -> dict[str, str]:
@@ -197,25 +185,6 @@ def _subsections(text: str) -> dict[str, str]:
     }
 
 
-def _has_prose(text: str) -> bool:
-    visible = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    cleaned = _strip_audit_markup(visible)
-    cleaned = _LITERATURE_CITATION_RE.sub("", cleaned)
-    cleaned = re.sub(r"^#{1,6}\s+.*$", "", cleaned, flags=re.M)
-    # Chinese writer mode is a supported production mode; CJK prose is prose.
-    # Without this, every zh section looks empty and the bounded repair loop
-    # can never satisfy the reader-quality contract.
-    #
-    # A complete claim token will become prose at binding; a citation or an
-    # evidence identifier alone never will. The authority owner validates the
-    # claim separately, so this structural check does not grant permission.
-    return bool(
-        re.search(r"[A-Za-z]{2,}", cleaned)
-        or re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", cleaned)
-        or re.search(
-            rf"^\s*{_CLAIM_PLACEHOLDER_RE.pattern}[.!?]?\s*$", visible, re.M,
-        )
-    )
 
 
 def _abstract_label_has_prose(abstract: str, label: str) -> bool:
