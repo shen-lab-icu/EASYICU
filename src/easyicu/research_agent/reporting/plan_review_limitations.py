@@ -20,12 +20,13 @@ the manuscript with a typed reason; it is never skipped.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Literal, Mapping, Optional, Sequence
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ..authority.evidence_store import EvidenceStore
 from ..authority.runtime_artifacts import verified_run_evidence_path
@@ -33,6 +34,9 @@ from ..orchestration.scientific_plan_review_gate import (
     SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID,
 )
 from ..planning.adjustment_authority import COVARIATE_OPERATIONALIZATION_LIMITATION
+from ..planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT, RequestedOutcomeRequirement
+from ..planning.question_quote import QuestionQuoteMatcher
+from ..planning.question_requirements import UNANSWERED_REQUIREMENTS_FACT
 from ..planning.scientific_review import (
     PUBLICATION_AUTHORITY_ONLY_FINDINGS,
     PlanScientificFinding,
@@ -176,6 +180,23 @@ PUBLICATION_AUTHORITY_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType
 PLAN_REVIEW_LIMITATION_UNMAPPED = "writer_plan_review_limitation_unmapped"
 PLAN_REVIEW_UNVERIFIED = "writer_plan_review_unverified"
 PLAN_REVIEW_LIMITATIONS_MISSING = "writer_plan_review_limitations_missing"
+PLAN_REVIEW_ABSTRACT_SCOPE = "writer_plan_review_abstract_scope"
+PLAN_REVIEW_OUTCOME_RESULT_MISSING = "writer_requested_outcome_result_missing"
+
+
+class _UnansweredRequirement(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    quote: str
+    disposition: Literal["not_covered", "capability_gap", "adopted_default_with_limitation"]
+
+
+def _reviewed_outcomes(review: PlanScientificReview) -> tuple[RequestedOutcomeRequirement, ...]:
+    return tuple(
+        RequestedOutcomeRequirement.model_validate(row)
+        for row in review.facts.get(OUTCOME_REQUIREMENTS_FACT, ())
+    )
 
 
 class PlanReviewLimitationError(ValueError):
@@ -198,9 +219,13 @@ class PlanReviewLimitation:
     #: The digest of the review the sentence was read from.
     source_sha256: str
     section: str = "limitations"
+    fact_field: str | None = None
+    omitted_outcome_aliases: tuple[str, ...] = ()
 
     @property
     def source_field(self) -> str:
+        if self.fact_field:
+            return f"{SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID}.facts.{self.fact_field}"
         return f"{SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID}.findings.{self.code}"
 
     @property
@@ -222,11 +247,9 @@ def states_a_manuscript_limitation(finding: PlanScientificFinding) -> bool:
     )
 
 
-def load_plan_review_limitations(
+def _load_plan_review(
     *, root: Path, records: Sequence[Any]
-) -> tuple[PlanReviewLimitation, ...]:
-    """The limitations of the run's bound plan review; none without a review."""
-
+) -> tuple[PlanScientificReview, str] | None:
     record = next(
         (
             item
@@ -236,7 +259,7 @@ def load_plan_review_limitations(
         None,
     )
     if record is None:
-        return ()
+        return None
     path = verified_run_evidence_path(root, record)
     if path is None:
         raise PlanReviewLimitationError(
@@ -252,6 +275,17 @@ def load_plan_review_limitations(
         raise PlanReviewLimitationError(
             PLAN_REVIEW_UNVERIFIED, "The plan review could not be read."
         ) from exc
+    return review, str(record.sha256)
+
+
+def load_plan_review_limitations(
+    *, root: Path, records: Sequence[Any]
+) -> tuple[PlanReviewLimitation, ...]:
+    """The limitations of the run's bound plan review; none without a review."""
+    loaded = _load_plan_review(root=root, records=records)
+    if loaded is None:
+        return ()
+    review, source_sha256 = loaded
     codes = tuple(
         dict.fromkeys(
             finding.code
@@ -286,9 +320,37 @@ def load_plan_review_limitations(
             PlanReviewLimitation(
                 code=code,
                 text=text,
-                source_sha256=str(record.sha256),
+                source_sha256=source_sha256,
             )
         )
+    try:
+        outcomes = _reviewed_outcomes(review)
+        omissions = tuple(
+            _UnansweredRequirement.model_validate(row)
+            for row in review.facts.get(UNANSWERED_REQUIREMENTS_FACT, ())
+        )
+    except (TypeError, ValidationError) as exc:
+        raise PlanReviewLimitationError(
+            PLAN_REVIEW_UNVERIFIED, "The approved question scope could not be read."
+        ) from exc
+
+    for index, outcome in enumerate(outcomes):
+        if not outcome.owner_step_ids:
+            limitations.append(PlanReviewLimitation(
+                code="question_requirement_capability_gap",
+                text=outcome.limitation,
+                source_sha256=source_sha256,
+                fact_field=f"{OUTCOME_REQUIREMENTS_FACT}.{index}",
+                omitted_outcome_aliases=(*outcome.aliases, outcome.label),
+            ))
+    for index, omission in enumerate(omissions):
+        quote = " ".join(omission.quote.split()).rstrip(".?!。？！")
+        limitations.append(PlanReviewLimitation(
+            code=f"question_requirement_{omission.disposition}",
+            text=f"This study partially answers the research question because the requested item (“{quote}”) was not carried out as specified",
+            source_sha256=source_sha256,
+            fact_field=f"{UNANSWERED_REQUIREMENTS_FACT}.{index}",
+        ))
     return tuple(limitations)
 
 
@@ -323,24 +385,27 @@ def audit_bound_plan_review_limitations(
     evidence: EvidenceStore,
     per_step_records: Sequence[Mapping[str, Any]],
 ) -> Optional[ValidationFinding]:
-    """Fail closed when a stated limitation did not survive provenance validation.
-
-    A review that cannot be read, or a limitation without a sentence, was
-    already reported where the limitations are placed, as an error.
-    """
+    """Fail closed when a stated limitation did not survive provenance validation."""
 
     limitations, failure = writer_plan_review_limitations(evidence)
     if failure is not None:
-        return None
-    missing = missing_bound_method_facts(
+        return failure
+    return audit_plan_review_scope(
         bound,
         limitations,
         lambda text: evidence.bind_manuscript(
             text, per_step_records=per_step_records, reader_labels=None
         ),
     )
+
+
+def audit_plan_review_scope(
+    manuscript: str, limitations: Sequence[PlanReviewLimitation], bind: Callable[[str], str],
+) -> Optional[ValidationFinding]:
+    """Verify the scope of a release candidate against its review-bound sentences."""
+    missing = missing_bound_method_facts(manuscript, limitations, bind)
     if not missing:
-        return None
+        return _abstract_scope_finding(manuscript, limitations)
     return ValidationFinding(
         validator="evidence_bound_writer",
         severity="error",
@@ -355,6 +420,95 @@ def audit_bound_plan_review_limitations(
     )
 
 
+def _abstract_scope_finding(
+    bound: str, limitations: Sequence[PlanReviewLimitation],
+) -> Optional[ValidationFinding]:
+    omitted = [item for item in limitations if item.omitted_outcome_aliases]
+    abstract = re.search(r"^##[ \t]+(?:Abstract|摘要)[ \t]*\n(.*?)(?=^##[ \t]+|\Z)", bound, re.M | re.S | re.I)
+    if not omitted or abstract is None:
+        return None
+    abstract_text = re.sub(r"<!--.*?(?:-->|\Z)", "", abstract.group(1), flags=re.S)
+    abstract_text = re.sub(r"[_\-‐‑–—]+", " ", abstract_text)
+    matcher = QuestionQuoteMatcher(abstract_text)
+    affected = [
+        item.source_field for item in omitted
+        if _unqualified_outcome_mention(matcher, item.omitted_outcome_aliases)
+    ]
+    if re.search(
+        r"\b(?:both|all)\s+(?:(?:requested|study|clinical)\s+)?(?:outcomes|endpoints)\b"
+        r"|(?:两个|两项|全部|所有)(?:研究)?(?:结局|终点)",
+        abstract_text, re.I,
+    ):
+        affected = [item.source_field for item in omitted]
+    if not affected:
+        return None
+    return ValidationFinding(
+        validator="evidence_bound_writer",
+        severity="error",
+        message="The Abstract must describe the outcomes analysed under the approved partial scope.",
+        detail={"reason_code": PLAN_REVIEW_ABSTRACT_SCOPE, "source_fields": affected},
+    )
+
+
+def _unqualified_outcome_mention(matcher: QuestionQuoteMatcher, aliases: Sequence[str]) -> bool:
+    for alias in aliases:
+        term = re.sub(r"[_\-‐‑–—]+", " ", alias)
+        span = matcher.find(term)
+        while span is not None:
+            suffix = matcher.question[span.end:]
+            if not re.match(r"\)?(?:\s+(?:was|were)\s+not\s+analy[sz]ed\b|\s*未(?:被)?分析)", suffix, re.I):
+                return True
+            span = matcher.find(term, offset=span.end)
+    return False
+
+
+def audit_reported_review_outcomes(
+    manuscript: str, *, root: Path, review_records: Sequence[Any],
+    verified_result_records: Callable[[], Sequence[Any]],
+) -> Optional[ValidationFinding]:
+    """Require a visible Results paragraph citing an executing owner for each covered outcome."""
+    try:
+        loaded = _load_plan_review(root=root, records=review_records)
+        outcomes = [outcome for outcome in _reviewed_outcomes(loaded[0]) if outcome.owner_step_ids] if loaded else []
+    except (PlanReviewLimitationError, TypeError, ValidationError):
+        # The limitation audit reports the underlying review integrity error.
+        return None
+    if not outcomes:
+        return None
+    results = re.search(r"^##[ \t]+(?:Results|结果)[ \t]*\n(.*?)(?=^##[ \t]+|\Z)", manuscript, re.M | re.S | re.I)
+    visible = re.sub(r"<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)", "", results.group(1), flags=re.S) if results else ""
+    citations_by_owner: dict[str, list[str]] = {}
+    for record in verified_result_records():
+        if record.kind in {"statistic", "table", "figure"} and record.produced_by_step:
+            citations_by_owner.setdefault(record.produced_by_step, []).append(
+                f'({record.relative_path} "sha256={record.sha256[:8]}")'
+            )
+    paragraphs = re.split(r"\n\s*\n", visible)
+    missing = [
+        outcome.label for outcome in outcomes
+        if not any(
+            any(citation in paragraph for owner in outcome.owner_step_ids
+                for citation in citations_by_owner.get(owner, ()))
+            and _result_names_outcome(paragraph, outcome)
+            for paragraph in paragraphs
+        )
+    ]
+    if not missing:
+        return None
+    return ValidationFinding(
+        validator="writer_question_coverage",
+        severity="error",
+        message="The Results lack an evidence-bound result for the requested outcomes: " + ", ".join(missing) + ".",
+        detail={"reason_code": PLAN_REVIEW_OUTCOME_RESULT_MISSING, "outcomes": missing, "repair_facts": []},
+    )
+
+
+def _result_names_outcome(paragraph: str, outcome: RequestedOutcomeRequirement) -> bool:
+    prose = re.sub(r"\[[^\]]*\]\([^\n]*?\)", "", paragraph)
+    matcher = QuestionQuoteMatcher(re.sub(r"[_\-‐‑–—]+", " ", prose))
+    return _unqualified_outcome_mention(matcher, (*outcome.aliases, outcome.label))
+
+
 __all__ = [
     "PLAN_REVIEW_LIMITATIONS_MISSING",
     "PLAN_REVIEW_LIMITATION_SENTENCES",
@@ -364,6 +518,8 @@ __all__ = [
     "PlanReviewLimitation",
     "PlanReviewLimitationError",
     "audit_bound_plan_review_limitations",
+    "audit_plan_review_scope",
+    "audit_reported_review_outcomes",
     "load_plan_review_limitations",
     "states_a_manuscript_limitation",
     "writer_plan_review_limitations",

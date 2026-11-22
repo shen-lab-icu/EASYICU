@@ -55,7 +55,9 @@ from ..authority.plan_lifecycle import load_approved_executable_plan
 from ..authority.plan_review import (
     HumanReviewDecision, HumanReviewRequest, PlanReviewAuthority, ReviewExecutionAuthority,
 )
+from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..canonical_json import canonical_sha256
+from ..contracts.analysis_design import PlanScientificReview
 from ..contracts.product_files import neutral_delivery_kinds
 from ..contracts.runtime import (
     ExecutePhaseResult,
@@ -63,9 +65,10 @@ from ..contracts.runtime import (
     WritePhaseResult,
 )
 from ..planning.approval_stops import DELIVERY_APPROVAL_STOPS, delivery_approval_stop, judged_on_plan_under_review
+from ..planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT, RequestedOutcomeRequirement
 from ..planning.question_quote import normalize_question_quote
 from ..providers.structured_retry import automatic_retry_limit
-from ..schema import AnalysisPlan, PipelineResult
+from ..schema import AnalysisPlan, PipelineResult, ValidationFinding
 
 
 __all__ = [
@@ -375,9 +378,20 @@ def human_review_requests_for_plan(
     if isinstance(plan, AnalysisPlan) and root is not None:
         # The requests offer this plan, which the pipeline shaped after the
         # plan phase judged its stops: they are judged again on it.
-        findings = judged_on_plan_under_review(
-            findings or (), plan=plan, run_dir=Path(root), question=question,
-        )
+        try:
+            outcomes, context_sha256 = _bound_outcome_requirements(plan, evidence)
+        except ValueError:
+            findings = [*(findings or ()), ValidationFinding(
+                validator="plan_scientific_review",
+                severity="error",
+                message="The question outcomes could not be verified against the exact plan review.",
+                detail={"reason": "plan_scientific_changes_required", "approval_allowed": False},
+            )]
+        else:
+            findings = judged_on_plan_under_review(
+                findings or (), plan=plan, run_dir=Path(root), question=question,
+                outcomes=outcomes, context_sha256=context_sha256,
+            )
     delivery_stop = (
         delivery_approval_stop(plan, article_allowed=article_allowed)
         if isinstance(plan, AnalysisPlan) else None
@@ -500,6 +514,55 @@ def human_review_requests_for_plan(
             ):
                 requests.append(restored_request)
     return tuple(requests)
+
+
+def _bound_outcome_requirements(
+    plan: AnalysisPlan, evidence: Any,
+) -> tuple[tuple[RequestedOutcomeRequirement, ...], str | None]:
+    """Read the outcome judgments bound to the final plan."""
+    from .scientific_plan_review_gate import SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID
+
+    get_record = getattr(evidence, "get", None)
+    record = get_record(SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID) if callable(get_record) else None
+    if record is None:
+        return _unreviewed_outcome_requirements(plan, Path(evidence.root))
+    path = verified_run_evidence_path(Path(evidence.root), record)
+    if path is None:
+        raise ValueError("The scientific plan review no longer matches its evidence.")
+    try:
+        review = PlanScientificReview.model_validate_json(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError("The scientific plan review cannot be read.") from exc
+    rows = review.facts.get(OUTCOME_REQUIREMENTS_FACT)
+    if rows is None:
+        return _unreviewed_outcome_requirements(plan, Path(evidence.root))
+    if review.plan_sha256 != canonical_sha256(plan.model_dump(mode="json")) or not isinstance(rows, list):
+        raise ValueError("The outcome judgments do not bind the plan under review.")
+    return tuple(RequestedOutcomeRequirement.model_validate(row) for row in rows), review.context_sha256
+
+
+def _unreviewed_outcome_requirements(
+    plan: AnalysisPlan, root: Path,
+) -> tuple[tuple[RequestedOutcomeRequirement, ...], str | None]:
+    """Recheck legacy and non-interactive plans without granting an omission."""
+    from ..planning.publication_readiness import requested_outcomes
+    from ..planning.scientific_review import build_plan_scientific_review
+    from ..research_context.typed import parse_research_context_json
+
+    source = root / "research_context.json"
+    if not source.is_file():
+        return (), None
+    try:
+        context = parse_research_context_json(source.read_bytes())
+    except OSError as exc:
+        raise ValueError("The research context cannot be read.") from exc
+    if len(requested_outcomes(context)) < 2:
+        return (), None
+    review = build_plan_scientific_review(context=context, plan=plan)
+    rows = tuple(RequestedOutcomeRequirement.model_validate(row).model_copy(
+        update={"omission_accepted": False},
+    ) for row in review.facts[OUTCOME_REQUIREMENTS_FACT])
+    return rows, review.context_sha256
 
 
 def restored_requirements_request(
@@ -1948,6 +2011,9 @@ def _row_to_observed(
     planning_record: Mapping[str, Any],
     planning_context: Mapping[str, Any] | None,
 ) -> tuple[_RequirementKey, _ObservedRequirement, bool] | None:
+    if row.get("kind") == "outcome":
+        # Host endpoint rows are recomputed on the new plan.
+        return None
     disposition = str(row.get("disposition") or "")
     if disposition in {
         "covered_by_default_section",

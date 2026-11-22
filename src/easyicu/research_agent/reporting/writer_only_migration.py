@@ -78,6 +78,8 @@ from .manuscript_surface import deduplicate_claim_paragraphs, repair_filtered_se
 from .manuscript_method_facts import place_manuscript_method_facts
 from .plan_review_limitations import (
     PlanReviewLimitationError,
+    audit_plan_review_scope,
+    audit_reported_review_outcomes,
     load_plan_review_limitations,
 )
 from .descriptive_report_facts import (
@@ -1096,6 +1098,33 @@ def _bind_and_copy_evidence(
         return f'[{ref}]({relative} "sha256={record.sha256[:8]}")'
 
     bound = _EVIDENCE_TOKEN.sub(replace, expanded.scaffold)
+    try:
+        limitations = load_plan_review_limitations(
+            root=prepared.source_run_dir, records=authority.records,
+        )
+    except PlanReviewLimitationError as exc:
+        raise WriterOnlyMigrationError(
+            code="WRITER_ONLY_PLAN_REVIEW_LIMITATIONS_UNSTATED", detail=exc.reason_code,
+        ) from exc
+    scope_finding = audit_plan_review_scope(
+        bound, limitations, lambda text: _EVIDENCE_TOKEN.sub(replace, text),
+    )
+    if scope_finding is not None:
+        raise WriterOnlyMigrationError(
+            code="WRITER_ONLY_PLAN_REVIEW_LIMITATIONS_UNSTATED",
+            detail=scope_finding.detail["reason_code"],
+        )
+    outcome_finding = audit_reported_review_outcomes(
+        bound, root=prepared.source_run_dir, review_records=authority.records,
+        verified_result_records=lambda: tuple(
+            record.model_copy(update={"relative_path": f"evidence/{Path(record.relative_path).name}"})
+            for record in authority.records
+        ),
+    )
+    if outcome_finding is not None:
+        raise WriterOnlyMigrationError(
+            code="WRITER_ONLY_REQUESTED_OUTCOME_RESULT_MISSING", detail=outcome_finding.message,
+        )
     return bound, tuple(dict.fromkeys(copied))
 
 
