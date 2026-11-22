@@ -2165,6 +2165,42 @@ def _enrich_plan_review(
                         }
                     }
                 )
+    summary = snapshot.plan_review_summary
+    if snapshot.next_action_code == "population_criterion_decision_unconfirmed" and summary is not None:
+        # Use the decision renderer for the conversation draft. The Plan stage
+        # retains the precise stop, and the question prevents automatic revision.
+        population_question = {
+            "code": snapshot.next_action_code,
+            "question": (
+                "How should the plan apply the population criteria when values are missing or "
+                "indeterminate, and what units should any measurement thresholds use?"
+            ),
+            "requires_user_authorization": True,
+            "decision_context": {"options": [{
+                "option_id": "specify_population_criteria",
+                "kind": "prefill",
+                "label_en": "Specify how to apply the population criteria",
+                "label_zh": "明确人群条件的判定方式",
+                "draft_en": (
+                    "Please revise the population criteria in the candidate plan for a new review. "
+                    "For each unresolved criterion, specify how to handle missing or indeterminate "
+                    "values and give the units for any applicable measurement thresholds. "
+                    "My instructions are as follows. "
+                ),
+                "draft_zh": (
+                    "请根据以下说明修订候选计划中的人群条件，修订后重新提交审核。"
+                    "请按以下方式处理各项条件中缺失或无法判定的数值，并注明适用的测量阈值单位。 "
+                ),
+            }]},
+        }
+        snapshot = snapshot.model_copy(update={
+            "next_action_code": "plan_scientific_changes_required",
+            "plan_execution_ready": False,
+            "plan_review_summary": {
+                **summary,
+                "authorization_questions": [population_question, *(summary.get("authorization_questions") or ())],
+            },
+        })
     return snapshot
 
 
