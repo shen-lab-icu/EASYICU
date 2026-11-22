@@ -4520,6 +4520,7 @@ def _readiness_axes(run_dir: Path) -> Dict[str, Any]:
             "analysis_errors",
             "writer_stop",
             "manuscript_table_projection_concern",
+            "manuscript_critique_concern",
             "manuscript_requested",
             "host_delivery_steps",
             "host_delivery_failure",
@@ -4604,14 +4605,14 @@ def _failed_closed_detail(axes: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
 def _gate_from_axes(axes: Mapping[str, Any], *, pending: bool) -> Dict[str, Any]:
     from easyicu.research_agent.reporting.completion import (
-        MANUSCRIPT_TABLE_PROJECTION_BLOCKED, completion_outcomes, host_delivery_checks_apply,
+        MANUSCRIPT_CRITIQUE_BLOCKED, MANUSCRIPT_TABLE_PROJECTION_BLOCKED, completion_outcomes, host_delivery_checks_apply,
     )
 
     outcomes = completion_outcomes(axes, pending=pending)
     delivery_failure = axes.get("host_delivery_failure") if not pending and host_delivery_checks_apply(axes) else None
     manuscript = outcomes["manuscript_outcome"]
-    projection_blocked = manuscript["reason_code"] == MANUSCRIPT_TABLE_PROJECTION_BLOCKED
-    blocked_reason = MANUSCRIPT_TABLE_PROJECTION_BLOCKED if projection_blocked else delivery_failure
+    projection_blocked = manuscript["reason_code"] in {MANUSCRIPT_CRITIQUE_BLOCKED, MANUSCRIPT_TABLE_PROJECTION_BLOCKED}
+    blocked_reason = manuscript["reason_code"] if projection_blocked else delivery_failure
     analysis_complete = outcomes["analysis_outcome"]["status"] == "completed"
     status = "analysis_only" if analysis_complete and not blocked_reason else "blocked"
     reason = blocked_reason or (
@@ -5201,7 +5202,9 @@ def _check_host_manuscript_delivery(
     from easyicu.research_agent.contracts.product_files import (
         EMPTY_BIBTEX, confirmed_host_delivery_kinds, host_delivery_failure_code, verified_host_deliveries,
     )
-    from easyicu.research_agent.reporting.completion import blocked_article_preview_detail, completion_outcomes
+    from easyicu.research_agent.reporting.completion import (
+        MANUSCRIPT_CRITIQUE_BLOCKED, blocked_article_preview_detail, blocked_manuscript_critique_detail, completion_outcomes,
+    )
 
     requested = confirmed_host_delivery_kinds(plan) if "deliverables" in plan else tuple(owners)
     if not requested:
@@ -5222,12 +5225,13 @@ def _check_host_manuscript_delivery(
     ):
         verified.pop("article_preview")
     pdf = verified.get("manuscript_pdf")
-    if pdf and (
+    critique_stop = blocked_manuscript_critique_detail(run_dir) if "manuscript_pdf" in requested else {}
+    if critique_stop or (pdf and (
         pdf_receipt != json.loads(pdf["manuscript_pdf_receipt.json"])
         or not any(row["name"] == "manuscript_scaffold.pdf" and row["content"] == pdf["manuscript_scaffold.pdf"]
                    for row in documents)
-    ):
-        verified.pop("manuscript_pdf")
+    )):
+        verified.pop("manuscript_pdf", None)
     if bibliography := verified.get("references"):
         name = "manuscript_scaffold.bib"
         documents[:] = [row for row in documents if row["name"] != name]
@@ -5240,15 +5244,18 @@ def _check_host_manuscript_delivery(
     failures = {kind: {"reason_code": host_delivery_failure_code(kind)} for kind in requested if kind not in verified}
     if preview_stop:
         failures["article_preview"] = preview_stop
+    if critique_stop:
+        failures["manuscript_pdf"] = critique_stop
     gate["host_delivery_steps"] = [
         {"kind": kind, "step_id": step_id, "status": "verified" if kind in verified else "unverified",
          **failures.get(kind, {"reason_code": None})}
         for kind, step_id in owners.items()
     ]
     if failures:
-        detail = next(iter(failures.values()))
+        detail = preview_stop or critique_stop or next(iter(failures.values()))
         reason = detail["reason_code"]
-        gate.update(completion_outcomes({**axes, "host_delivery_failure": reason}))
+        concern = {"manuscript_critique_concern": detail["concern"]} if reason == MANUSCRIPT_CRITIQUE_BLOCKED else {}
+        gate.update(completion_outcomes({**axes, **concern, "host_delivery_failure": reason}))
         gate.update(status="blocked", reason=reason, reportable=False, draft_unlocked=False)
         gate["manuscript_detail"] = detail
         for check in gate["checks"]:

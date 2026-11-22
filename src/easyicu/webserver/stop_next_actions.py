@@ -413,6 +413,8 @@ STOP_POLICIES = {
     # plan edit nor retry establishes that its capacity is available.
     "research_pipeline_metadata_provider_capacity_unavailable": "none",
     "research_pipeline_metadata_shared_scope_unavailable": "none",
+    # The manuscript outcome carries its own writing-only forward action.
+    "manuscript_critique_blocked": "none",
     # Source and first-observed input identities must be re-established by
     # their owners; retrying or editing away the population would bypass them.
     "research_pipeline_first_observed_input_binding_unavailable": "none",

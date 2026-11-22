@@ -877,6 +877,7 @@ def _upsert_abstract_label(
     *,
     multiline: bool = False,
     replace_caveat: bool = False,
+    replace_body: bool = False,
 ) -> str:
     """Populate an existing empty Abstract label or insert it in canonical order."""
 
@@ -888,7 +889,7 @@ def _upsert_abstract_label(
     match = pattern.search(abstract)
     if match is not None:
         existing = match.group("existing").strip()
-        if existing and not replace_caveat:
+        if existing and not (replace_caveat or replace_body):
             return abstract
         replacement_tail = f"{sep}{body.strip()}" + (
             f"\n\n{existing}" if replace_caveat and existing else ""
@@ -1948,18 +1949,25 @@ def audit_manuscript_quality(
 
     abstract = section_map.get("Abstract")
     if abstract is not None:
+        abstract_blocks = _abstract_blocks(abstract)
         for label in _ABSTRACT_LABELS:
-            if not _abstract_label_has_prose(abstract, label):
+            body = abstract_blocks.get(label.casefold(), "")
+            short_findings = (
+                require_section_completeness and label in {"Results", "Conclusions"}
+                and not _CLAIM_PLACEHOLDER_RE.search(body)
+                and _words(_strip_audit_markup(body)) < _REQUIRED_PROSE_FLOORS["Conclusion"]
+                and not re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", body)
+            )
+            if not _abstract_label_has_prose(abstract, label) or short_findings:
                 findings.append(
                     ManuscriptQualityFinding(
                         code="MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
                         severity="error",
                         section="Abstract",
-                        message=f"Abstract label {label!r} is missing or empty.",
+                        message=f"Abstract label {label!r} is missing or lacks substantive prose.",
                         excerpts=(label,),
                     )
                 )
-        abstract_blocks = _abstract_blocks(abstract)
         abstract_results = abstract_blocks.get("results", "")
         abstract_conclusions = abstract_blocks.get("conclusions", "")
         normalized_results = re.sub(

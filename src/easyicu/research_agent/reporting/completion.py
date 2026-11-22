@@ -21,6 +21,8 @@ from .writer_stop import writer_stop
 
 
 MANUSCRIPT_TABLE_PROJECTION_BLOCKED = "manuscript_table_projection_blocked"
+MANUSCRIPT_CRITIQUE_BLOCKED = "manuscript_critique_blocked"
+CRITIQUE_FORWARD_ACTION = "Resolve the critique concern and regenerate the manuscript from the verified analysis."
 TABLE_PROJECTION_FORWARD_ACTION = (
     "Recompile and approve the plan with the registered event labels, then rerun the analysis and regenerate the manuscript."
 )
@@ -48,6 +50,7 @@ class ManuscriptOutcome(BaseModel):
         "execution_complete_not_satisfied", "analysis_validated_not_satisfied",
         "planned_products_missing",
         "manuscript_table_projection_blocked",
+        "manuscript_critique_blocked",
         "strict_evidence_enforcement_failed",
         "research_pipeline_article_preview_delivery_unverified",
         "research_pipeline_manuscript_pdf_delivery_unverified",
@@ -125,6 +128,12 @@ def completion_outcomes(
             status="not_passed", reason_code=MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
             concern=concern, forward_action=TABLE_PROJECTION_FORWARD_ACTION,
         )
+    elif (analysis.status == "completed" and isinstance(concern := axes.get("manuscript_critique_concern"), str)
+          and concern):
+        manuscript = ManuscriptOutcome(
+            status="not_passed", reason_code=MANUSCRIPT_CRITIQUE_BLOCKED,
+            concern=concern, forward_action=CRITIQUE_FORWARD_ACTION,
+        )
     elif host_delivery_checks_apply(axes) and (reason := axes.get("host_delivery_failure")):
         manuscript = ManuscriptOutcome(status="not_passed", reason_code=reason)
     elif (
@@ -162,7 +171,7 @@ def completion_outcomes(
     }
 
 
-def blocked_article_preview_detail(run_dir: Path, axes: Mapping[str, Any]) -> dict[str, Any]:
+def _strict_article_preview_stop(run_dir: Path, axes: Mapping[str, Any]) -> dict[str, Any]:
     """Diagnose a strict Writer stop from the final, machine-readable manuscript state."""
     from ..contracts.product_files import HOST_DELIVERY_SOURCES, read_host_delivery_source
     from .manuscript_state import read_manuscript_state
@@ -201,6 +210,38 @@ def blocked_article_preview_detail(run_dir: Path, axes: Mapping[str, Any]) -> di
     return detail
 
 
+def blocked_manuscript_critique_detail(run_dir: Path) -> dict[str, Any]:
+    """Read the Writer's persisted critique verdict, including from older runs."""
+    from ..contracts.product_files import read_host_delivery_source
+    from ..schema import CritiqueReport
+    from .manuscript_state import read_manuscript_state
+
+    name = "manuscript_critique.json"
+    try:
+        critique = CritiqueReport.model_validate_json(read_host_delivery_source(run_dir, name))
+    except (OSError, ValueError):
+        return {}
+    if critique.status != "blocked":
+        return {}
+    try:
+        bound = read_host_delivery_source(run_dir, "manuscript_scaffold_bound.md")
+        state = read_manuscript_state(bound.decode("utf-8"))
+    except (OSError, ValueError):
+        state = None
+    if state is not None and (state.kind == "paused" or state.reason_code == "strict_evidence_enforcement_failed"):
+        return {}
+    concerns = critique.concerns or critique.unsupported_claims or critique.suggested_repairs
+    return {
+        "reason_code": MANUSCRIPT_CRITIQUE_BLOCKED, "document": name, "field": "status",
+        "concern": "\n".join(concerns) or "The manuscript critique blocked delivery.",
+        "forward_action": CRITIQUE_FORWARD_ACTION,
+    }
+
+
+def blocked_article_preview_detail(run_dir: Path, axes: Mapping[str, Any]) -> dict[str, Any]:
+    return _strict_article_preview_stop(run_dir, axes) or blocked_manuscript_critique_detail(run_dir)
+
+
 def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan | None, run_dir: Path) -> None:
     """Recheck promised document products before making the run final."""
     from ..canonical_json import canonical_sha256
@@ -210,7 +251,20 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
     )
     from .host_delivery_receipt import write_host_delivery_receipt
 
-    if not host_delivery_checks_apply(gates) or plan is None:
+    if not host_delivery_checks_apply(gates):
+        return
+    critique_stop = blocked_manuscript_critique_detail(run_dir)
+    if critique_stop:
+        gates.update(
+            manuscript_critique_concern=critique_stop["concern"], manuscript_ready=False,
+            manuscript_draft_with_open_items=False, publication_ready=False, submission_ready=False,
+            publication_artifacts_ready=False, paper_authorized=False,
+            completion_status=_content_status(
+                diagnostic=bool(gates.get("forced_diagnostic_only") or gates.get("replan_budget_exhausted")),
+                publication=False, manuscript=False, execution=True,
+            ),
+        )
+    if plan is None:
         return
     payload = plan.model_dump(mode="json")
     owners = host_delivery_owners(payload)
@@ -219,19 +273,17 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
         return
     plan_sha256 = canonical_sha256(payload)
     verified = verified_host_deliveries(run_dir, run_id=run_dir.name, plan_sha256=plan_sha256, owners=owners)
-    preview_stop = blocked_article_preview_detail(run_dir, gates) if "article_preview" in requested else {}
+    preview_stop = (_strict_article_preview_stop(run_dir, gates) or critique_stop) if "article_preview" in requested else {}
     if preview_stop:
         verified.pop("article_preview", None)
-        # Strict Writer rejection returns before the document producer runs.
-        # Record the stop without granting any delivery authority.
-        if "article_preview" in owners and not (run_dir / HOST_DELIVERY_RECEIPT).exists():
-            write_host_delivery_receipt(
-                run_dir, plan_sha256=plan_sha256, owners=owners, deliveries={},
-                failures={"article_preview": preview_stop},
-            )
     failures = {kind: {"reason_code": host_delivery_failure_code(kind)} for kind in requested if kind not in verified}
     if preview_stop:
         failures["article_preview"] = preview_stop
+    if critique_stop and "manuscript_pdf" in requested:
+        verified.pop("manuscript_pdf", None)
+        failures["manuscript_pdf"] = critique_stop
+    if (preview_stop or critique_stop) and not (run_dir / HOST_DELIVERY_RECEIPT).exists():
+        write_host_delivery_receipt(run_dir, plan_sha256=plan_sha256, owners=owners, deliveries={}, failures=failures)
     gates["host_delivery_steps"] = [
         {"step_id": step_id, "kind": kind, "status": "verified" if kind in verified else "unverified",
          **failures.get(kind, {"reason_code": None})}
@@ -239,7 +291,7 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
     ]
     if failures:
         gates.update(
-            host_delivery_failure=next(iter(failures.values()))["reason_code"], completion_status="diagnostic_only",
+            host_delivery_failure=(preview_stop or critique_stop or next(iter(failures.values())))["reason_code"], completion_status="diagnostic_only",
             forced_diagnostic_only=True, manuscript_ready=False, manuscript_draft_with_open_items=False,
             publication_ready=False, submission_ready=False, publication_artifacts_ready=False,
             paper_authorized=False,

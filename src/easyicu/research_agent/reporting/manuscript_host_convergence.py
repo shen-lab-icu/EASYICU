@@ -53,12 +53,15 @@ from .manuscript_labels import (
 )
 from .manuscript_quality import (
     _ABSTRACT_LABELS,
+    _REQUIRED_PROSE_FLOORS,
+    _abstract_blocks,
     _abstract_label_has_prose,
     _adjustment_sets,
     _has_prose,
     _sections,
     _subsections,
     _upsert_abstract_label,
+    _words,
     fill_descriptive_baseline_conclusion,
     fill_missing_abstract_labels_from_bound_sections,
 )
@@ -138,14 +141,11 @@ def researcher_completion_placeholder(label: str) -> str:
     return f"{RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX} {cleaned}]"
 
 
-
-
-
-
-def _ensure_result_section(text: str, heading: str) -> str:
+def _ensure_report_section(text: str, heading: str) -> str:
     if heading in _sections(text):
         return text
     following = {
+        "Abstract": r"Introduction|Methods|Results|Discussion|Limitations|Conclusion",
         "Results": r"Discussion|Limitations|Conclusion",
         "Conclusion": r"Data and code availability|Funding|Ethics approval|Conflicts of interest",
     }[heading]
@@ -171,7 +171,7 @@ def refill_registered_result_sections(
     )
     facts = tuple(dict.fromkeys((*registered_results, *performance))) if "results" in sections else performance
     if facts or ("results" in sections and claims):
-        scaffold = _ensure_result_section(scaffold, "Results")
+        scaffold = _ensure_report_section(scaffold, "Results")
         body = _sections(scaffold)["Results"]
         headings = tuple(dict.fromkeys((
             *(required_result_subsections(plan) if plan is not None else ()),
@@ -190,18 +190,21 @@ def refill_registered_result_sections(
             planned_step_roles=planned_result_roles(plan),
         ).scaffold
 
-    if "conclusion" not in sections:
+    if not {"abstract", "conclusion"}.intersection(sections):
         return scaffold
-    result_body = _sections(scaffold).get("Results", "")
     conclusion = _sections(scaffold).get("Conclusion", "")
-    # Preserve existing numbers and claim authority even when the prose is short.
-    if _carries_numeric_or_claim(conclusion):
-        return scaffold
-    statements = [
-        claim.placeholder for claim in claims
+    reported_claims = [
+        claim for claim in claims
         if claim.analysis_role == "primary"
-        and (claim.placeholder in result_body or claim.claim_ref in carried_claims)
-        and not re.search(r"\d", claim.render_reader_text(include_estimate=False, labels=claim_labels))
+        and (fact_sentence_in_results(scaffold, claim.placeholder) or claim.claim_ref in carried_claims
+             or fact_sentence_in_results(scaffold, claim.render_reader_text(labels=claim_labels)))
+    ]
+    statements = [
+        # Interpretation can retain a registered window or contrast coordinate.
+        # Every number it carries must already occur in the same result claim.
+        claim.placeholder for claim in reported_claims
+        if set(_DEDUP_NUMBER_RE.findall(claim.render_reader_text(include_estimate=False, labels=claim_labels)))
+        <= set(_DEDUP_NUMBER_RE.findall(claim.render_reader_text(labels=claim_labels)))
     ]
     if not statements and performance:
         reported = [fact for fact in performance if fact_sentence_in_results(scaffold, fact.text)]
@@ -219,10 +222,33 @@ def refill_registered_result_sections(
                 f"The held-out evaluation characterizes model {_format_english_list(topics)} "
                 f"within the study cohort {citations}."
             )
-    if not statements:
+    if "conclusion" in sections and statements and not _carries_numeric_or_claim(conclusion):
+        scaffold = _ensure_report_section(scaffold, "Conclusion")
+        scaffold = _replace_section_body_safe(scaffold, "Conclusion", "\n\n".join(dict.fromkeys(statements)))
+    return _refill_abstract_findings(scaffold, reported_claims, statements)
+
+
+def _refill_abstract_findings(scaffold: str, claims: Sequence[Any], interpretations: Sequence[str]) -> str:
+    if not (claims or interpretations):
         return scaffold
-    scaffold = _ensure_result_section(scaffold, "Conclusion")
-    return _replace_section_body_safe(scaffold, "Conclusion", "\n\n".join(dict.fromkeys(statements)))
+    scaffold = _ensure_report_section(scaffold, "Abstract")
+    abstract = _sections(scaffold)["Abstract"]
+    blocks = _abstract_blocks(abstract)
+    candidates = {
+        "Results": [claim.placeholder for claim in claims],
+        "Conclusions": interpretations,
+    }
+    # Keep existing evidence tokens and numbers. A stub remains an open item if
+    # a verified replacement cannot be expressed in the restricted slot.
+    for label, statements in candidates.items():
+        existing = blocks.get(label.casefold(), "")
+        if (statements and not _carries_numeric_or_claim(existing) and "{evidence:" not in existing
+                and _words(_strip_audit_markup(existing)) < _REQUIRED_PROSE_FLOORS["Conclusion"]):
+            abstract = _upsert_abstract_label(
+                abstract, label, "\n\n".join(dict.fromkeys(statements)), multiline=True, replace_body=True,
+                replace_caveat=existing.rstrip(".").casefold() == "independent validation is required",
+            )
+    return _replace_section_body_safe(scaffold, "Abstract", abstract)
 
 
 def _carries_numeric_or_claim(sentence: str) -> bool:
@@ -853,19 +879,26 @@ def deduplicate_repeated_sentences(
     kept: list[
         tuple[str, int, str, frozenset[str], tuple[tuple[float, bool], ...], tuple[str, ...]]
     ] = []
-    seen_standalone_claims: set[str] = set()
+    spans = sentence_spans(scaffold)
+    conclusion_claims = {
+        match[1] for span in spans if span.section == "conclusion"
+        and (match := _STANDALONE_CLAIM_SPAN_RE.fullmatch(scaffold[span.start:span.end]))
+    }
+    seen_standalone_claims: set[tuple[str, str]] = set()
     section_counters: dict[str, int] = {}
     to_delete = []
     actions: list[dict[str, Any]] = []
 
-    for span in sentence_spans(scaffold):
+    for span in spans:
         if span.section not in _READER_NON_ABSTRACT_SECTIONS:
             continue
         raw = scaffold[span.start : span.end]
         claim_match = _STANDALONE_CLAIM_SPAN_RE.fullmatch(raw)
         if claim_match is not None:
-            claim_ref = claim_match.group(1).strip()
-            if claim_ref in seen_standalone_claims:
+            # Results renders the estimate. When Discussion and Conclusion
+            # share an interpretation, keep it in Conclusion.
+            claim_ref = (span.section, claim_match.group(1))
+            if claim_ref in seen_standalone_claims or (span.section == "discussion" and claim_ref[1] in conclusion_claims):
                 to_delete.append(span)
                 actions.append(
                     {
