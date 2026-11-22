@@ -2803,6 +2803,173 @@ def _state_target_trial(
     return _result(context, **target_trial_setup.submitted_tool_result(study, job))
 
 
+def _confirm_roster_or_covariate_plan_decision(
+    *,
+    context: ToolExecutionContext,
+    study: Mapping[str, Any],
+    bound_run_id: str,
+    decision_code: str,
+    option_id: str,
+    card_sha256: str | None,
+) -> Dict[str, Any]:
+    """Validate and record a typed roster-arrangement or covariate-binding choice.
+
+    Uses the shared ``plan_decisions`` compiler, requires an unambiguous chat
+    reply when invoked from a free-text turn for roster arrangement, and never
+    invents a column or approves execution.
+    """
+
+    from . import plan_decisions, plan_review_progress
+
+    context_id = str(study["id"])
+    current_revision = int(study.get("revision") or 0)
+    rows = list_bound_run_history(
+        study_context_id=context_id,
+        project_root=research_pipeline_project_root(context_id),
+        limit=50,
+    )
+    row = next(
+        (item for item in rows if str(item.get("run_id") or "") == bound_run_id),
+        None,
+    )
+    if row is None:
+        raise PiCopilotError(
+            "plan_decision_run_not_found",
+            "The reviewed plan is no longer available for this project.",
+            status_code=409,
+        )
+    review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
+    payloads = review.get("artifact_payloads")
+    payloads = payloads if isinstance(payloads, Mapping) else {}
+
+    pending: Mapping[str, Any] | None = None
+    if decision_code == plan_decisions.ROSTER_ARRANGEMENT_DECISION:
+        pending = plan_decisions.pending_roster_arrangement_question(study, payloads)
+    elif decision_code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION:
+        pending = plan_decisions.pending_covariate_operationalization_question(study, payloads)
+    if pending is None:
+        raise PiCopilotError(
+            "plan_decision_not_required_by_review",
+            "The selected decision is not an unresolved human choice in this review.",
+            status_code=409,
+            details={"decision_code": decision_code},
+        )
+    decision_card = pending.get("decision_context")
+    decision_card = decision_card if isinstance(decision_card, Mapping) else {}
+
+    if decision_code == plan_decisions.ROSTER_ARRANGEMENT_DECISION:
+        user_msg = str(context.user_message or "").strip()
+        if user_msg:
+            primary_col = str(decision_card.get("primary_column") or "").strip()
+            additional_cols = tuple(
+                str(item).strip()
+                for item in (decision_card.get("additional_columns") or ())
+                if str(item).strip()
+            )
+            matched = plan_decisions.match_roster_arrangement_chat_reply(
+                user_msg,
+                primary=primary_col,
+                additional=additional_cols,
+            )
+            if matched is None:
+                raise PiCopilotError(
+                    "plan_decision_reply_ambiguous",
+                    "The reply did not unambiguously specify one arrangement option. "
+                    "Select a typed option on the card or state explicitly whether to "
+                    "analyse both, keep one primary and one secondary, or use one column only.",
+                    status_code=409,
+                    details={"decision_code": decision_code, "option_id": option_id},
+                )
+            if matched != option_id:
+                raise PiCopilotError(
+                    "plan_decision_reply_mismatch",
+                    "The requested option does not match the researcher's explicit reply.",
+                    status_code=409,
+                    details={
+                        "decision_code": decision_code,
+                        "option_id": option_id,
+                        "matched_option_id": matched,
+                    },
+                )
+
+    agent_plan_raw = payloads.get("agent_plan.json")
+    agent_plan: Mapping[str, Any] = (
+        agent_plan_raw if isinstance(agent_plan_raw, Mapping) else {}
+    )
+    if decision_code == plan_decisions.ROSTER_ARRANGEMENT_DECISION and not agent_plan:
+        raise PiCopilotError(
+            "plan_decision_plan_missing",
+            "The reviewed plan payload is unavailable.",
+            status_code=409,
+        )
+    plan_review_progress.validate_choice_source(study, row)
+    compiled = plan_decisions.compile_plan_decision(
+        decision_code=decision_code,
+        option_id=option_id,
+        study=study,
+        agent_plan=agent_plan,
+        decision_card=decision_card,
+        card_sha256=card_sha256,
+        wrapper_dir=Path(row["project_dir"]),
+    )
+    updated_row = study_contexts.upsert_context(
+        {"id": context_id, **compiled.patch},
+        expected_revision=current_revision,
+        require_revision=True,
+        lifecycle_write=False,
+    )
+    plan_review_progress.record_choice(
+        before=study,
+        after=updated_row,
+        run=row,
+        decision_code=decision_code,
+        option_id=option_id,
+    )
+    scientific_review = payloads.get("scientific_plan_review.json")
+    findings = (
+        scientific_review.get("findings")
+        if isinstance(scientific_review, Mapping)
+        else None
+    )
+    authorized_codes = {
+        str(item.get("code") or "")
+        for item in findings or []
+        if isinstance(item, Mapping)
+        and item.get("requires_user_authorization") is True
+    }
+    remaining = [
+        code
+        for code in authorized_codes
+        if code and not plan_decisions.decision_is_resolved(updated_row, code)
+    ]
+    if (
+        plan_decisions.pending_roster_arrangement_question(updated_row, payloads) is not None
+        and plan_decisions.ROSTER_ARRANGEMENT_DECISION not in remaining
+    ):
+        remaining.append(plan_decisions.ROSTER_ARRANGEMENT_DECISION)
+    if (
+        plan_decisions.pending_covariate_operationalization_question(updated_row, payloads)
+        is not None
+        and plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION not in remaining
+    ):
+        remaining.append(plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION)
+    return {
+        "ok": True,
+        "status": "confirmed",
+        "code": "plan_decision_confirmed",
+        "decision_code": decision_code,
+        "option_id": option_id,
+        "study_context_id": context_id,
+        "study_context_revision": int(updated_row.get("revision") or 0),
+        "display_label": {
+            "en": compiled.display_label_en,
+            "zh": compiled.display_label_zh,
+        },
+        "next_action": "continue_review" if remaining else compiled.next_action,
+        "remaining_decision_codes": sorted(remaining),
+    }
+
+
 def _confirm_plan_decision(
     context: ToolExecutionContext, params: Mapping[str, Any]
 ) -> Dict[str, Any]:
@@ -2841,8 +3008,57 @@ def _confirm_plan_decision(
     decision_code = str(params.get("decision_code") or "").strip()
     option_id = str(params.get("option_id") or "").strip()
     card_sha256 = str(params.get("card_sha256") or "").strip() or None
+    roster_or_covariate_codes = {
+        plan_decisions.ROSTER_ARRANGEMENT_DECISION,
+        plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION,
+    }
     try:
-        if context.confirm_plan_decision is not None:
+        if decision_code in roster_or_covariate_codes:
+            if context.confirm_plan_decision is not None:
+                try:
+                    # Still enforce unambiguous chat reply matching before delegating.
+                    if (
+                        decision_code == plan_decisions.ROSTER_ARRANGEMENT_DECISION
+                        and str(context.user_message or "").strip()
+                    ):
+                        receipt = _confirm_roster_or_covariate_plan_decision(
+                            context=context,
+                            study=study,
+                            bound_run_id=bound_run_id,
+                            decision_code=decision_code,
+                            option_id=option_id,
+                            card_sha256=card_sha256,
+                        )
+                    else:
+                        receipt = context.confirm_plan_decision(
+                            decision_code=decision_code,
+                            option_id=option_id,
+                            card_sha256=card_sha256,
+                        )
+                except PiCopilotError as exc:
+                    if exc.code not in {
+                        "plan_decision_not_required_by_review",
+                        "plan_decision_plan_missing",
+                    }:
+                        raise
+                    receipt = _confirm_roster_or_covariate_plan_decision(
+                        context=context,
+                        study=study,
+                        bound_run_id=bound_run_id,
+                        decision_code=decision_code,
+                        option_id=option_id,
+                        card_sha256=card_sha256,
+                    )
+            else:
+                receipt = _confirm_roster_or_covariate_plan_decision(
+                    context=context,
+                    study=study,
+                    bound_run_id=bound_run_id,
+                    decision_code=decision_code,
+                    option_id=option_id,
+                    card_sha256=card_sha256,
+                )
+        elif context.confirm_plan_decision is not None:
             receipt = context.confirm_plan_decision(
                 decision_code=decision_code,
                 option_id=option_id,
