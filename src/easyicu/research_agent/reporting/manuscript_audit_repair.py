@@ -350,8 +350,25 @@ def _discard_candidate_findings(findings, start):
     ]
 
 
-def _filter_stop(binding):
+def _blocking_filter_losses(binding: Any) -> tuple[RepairFeedback, ...]:
+    """Hard-stop filter losses: headline results or >50% of Results prose.
+
+    Non-Results sections (e.g. Abstract or Discussion) whose sentences were all
+    unbindable can still enter bounded repair and deterministic host
+    convergence with explicit researcher completion placeholders.
+    """
+
     losses = getattr(binding, "filter_loss", ())
+    return tuple(
+        item
+        for item in losses
+        if item.facts.get("headline_result_removed")
+        or (item.facts.get("more_than_half_removed") and item.path == "results")
+    )
+
+
+def _filter_stop(binding):
+    losses = _blocking_filter_losses(binding)
     feedback = getattr(binding, "filter_feedback", ())
     unknown_owner = any(item.path not in _SECTION_ORDER for item in feedback)
     if losses or unknown_owner:
@@ -853,6 +870,282 @@ def _host_recorded_definition_fallback(
     return candidate, checked, next_errors, next_feedback
 
 
+_REAUDITED_ERROR_VALIDATORS = frozenset(
+    {
+        "manuscript_quality",
+        "critic_agent",
+        "writer_question_coverage",
+        "manuscript_result_sufficiency",
+        "manuscript_literature",
+        "manuscript_provenance",
+        "manuscript_numeric_auditor",
+        "evidence_bound_writer",
+    }
+)
+_HARD_AUTHORITY_STOP_CODES = frozenset(
+    {
+        "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",
+        LOSS_STOP,
+        DEFINITION_NOT_FROM_DICTIONARY,
+    }
+)
+
+
+def _prune_superseded_findings(findings: list[Any], start: int, boundary: int) -> None:
+    """Drop stale pre-convergence error findings replaced by a fresh full re-audit.
+
+    Always preserves ``FILTER_FINDING_CODES`` audit history and all warning/info
+    findings.
+    """
+
+    if boundary <= start:
+        return
+    kept_prefix = [
+        finding
+        for finding in findings[start:boundary]
+        if (finding.detail or {}).get("reason_code") in FILTER_FINDING_CODES
+        or getattr(finding, "severity", None) != "error"
+        or getattr(finding, "validator", None) not in _REAUDITED_ERROR_VALIDATORS
+    ]
+    findings[start:boundary] = kept_prefix
+
+
+def _has_hard_authority_rejection(last_rejection: Sequence[RepairFeedback]) -> bool:
+    return any(item.code in _HARD_AUTHORITY_STOP_CODES for item in last_rejection)
+
+
+def _bound_disk_is_stale(run_dir: Path | None, binding: Any) -> bool:
+    if run_dir is None:
+        return False
+    bound_path = getattr(binding, "bound_path", None)
+    if bound_path is None or not Path(bound_path).is_file():
+        return False
+    try:
+        return Path(bound_path).read_text(encoding="utf-8") != str(getattr(binding, "bound", "") or "")
+    except OSError:
+        return False
+
+
+def _host_post_exhaustion_convergence(
+    *,
+    current: Any,
+    binding: Any,
+    bind: Callable[[Any], Any],
+    section_errors: Callable[[Any, Any], Mapping[str, tuple[str, ...]]],
+    findings: list[Any],
+    start: int,
+    run_dir: Path | None,
+    context: Any,
+    evidence: Any,
+    errors: Mapping[str, Sequence[str]],
+    prior_feedback: Sequence[RepairFeedback],
+    receipt: dict[str, Any],
+) -> tuple[Any, Any, dict[str, tuple[str, ...]], tuple[RepairFeedback, ...], tuple[RepairFeedback, ...]] | None:
+    """Deterministic post-exhaustion convergence steps (a)-(e).
+
+    (a) Delete sentences that failed unchanged evidence/numeric binding.
+    (b) Replace an adjustment-set conflict sentence with the host's registered
+        adjustment-set sentence (or delete it if unadjusted / unregistered).
+    (c) Deduplicate verbatim repeated sentences across reader sections.
+    (d) Fill removed required Abstract labels / subsections / sections with
+        evidence-bound host prose or explicit researcher placeholders.
+    (e) Re-run the FULL unchanged binding, numeric, definition, and quality
+        audit on the converged scaffold.
+    """
+
+    from .manuscript_draft_delivery import forward_action_for_delivery_stop
+    from .manuscript_host_convergence import (
+        deduplicate_repeated_sentences,
+        delete_failed_binding_sentences,
+        fill_removed_required_slots_for_bind,
+        repair_adjustment_set_conflict,
+    )
+
+    working_scaffold = str(getattr(binding, "repair_scaffold", None) or current.scaffold or "")
+    verified_ids = _verified_evidence_ids(current, evidence)
+    primary_facts = tuple(getattr(binding, "primary_result_facts", ()) or ())
+    had_filter_removals = bool(
+        getattr(binding, "filter_feedback", ()) or getattr(binding, "filter_loss", ())
+    )
+    disk_stale = _bound_disk_is_stale(run_dir, binding)
+
+    active_codes = set(_codes(errors)) | {item.code for item in prior_feedback}
+    actions: list[dict[str, Any]] = []
+    if had_filter_removals:
+        actions.append({"step": "a_delete_failed_binding", "action": "retained_filtered_repair_scaffold"})
+
+    # Step (b): Adjustment-set conflict replacement or deletion.
+    working_scaffold, adj_actions = repair_adjustment_set_conflict(
+        working_scaffold,
+        context=context,
+        evidence=evidence,
+        force="MANUSCRIPT_ADJUSTMENT_SET_CONFLICT" in active_codes,
+    )
+    actions.extend(dict(item) for item in adj_actions)
+
+    # Step (c): Deduplicate repeated sentences.
+    working_scaffold, dedup_actions = deduplicate_repeated_sentences(working_scaffold)
+    actions.extend(dict(item) for item in dedup_actions)
+
+    # Step (d) pre-bind: Evidence-bound fills + unrestricted editorial placeholders.
+    methods_msgs = tuple(errors.get("methods", ()))
+    expected_baseline = extract_baseline_mentions_from_feedback(methods_msgs)
+    if context is not None:
+        for key, aliases in baseline_reporting_mentions(context).items():
+            expected_baseline.setdefault(key, aliases)
+    descriptive_baseline = _is_descriptive_baseline_study(
+        working_scaffold,
+        primary_result_facts=primary_facts,
+        verified_ids=verified_ids,
+        expected_baseline_mentions=expected_baseline,
+    )
+    working_scaffold, fill_actions, placeholder_feedback = fill_removed_required_slots_for_bind(
+        working_scaffold,
+        errors=errors,
+        primary_result_facts=primary_facts,
+        verified_ids=verified_ids,
+        context=context,
+        evidence=evidence,
+        descriptive_baseline=descriptive_baseline,
+    )
+    actions.extend(dict(item) for item in fill_actions)
+
+    needs_rebind = (
+        working_scaffold != str(current.scaffold or "")
+        or had_filter_removals
+        or bool(actions)
+        or disk_stale
+    )
+    if not needs_rebind:
+        return None
+
+    # Step (e): Full unchanged re-audit (bounded to at most 2 passes if STRICT
+    # binding identifies an additional sentence to delete in pass 1).
+    conv_row: dict[str, Any] = {"actions": actions}
+    receipt["host_convergence"] = conv_row
+
+    candidate_scaffold = working_scaffold
+    all_placeholder_feedback: list[RepairFeedback] = list(placeholder_feedback)
+    for _pass in range(2):
+        conv_start = len(findings)
+        candidate = replace(current, scaffold=candidate_scaffold)
+        try:
+            checked = _check_candidate(
+                candidate,
+                bind,
+                findings,
+                conv_start,
+                binding,
+                context,
+                evidence=evidence,
+            )
+        except EvidenceEnforcementError as exc:
+            _discard_candidate_findings(findings, conv_start)
+            detail = exc.detail if isinstance(exc.detail, Mapping) else {}
+            rejected_sentences = (
+                *(detail.get("removed_sentences") or ()),
+                *(detail.get("unsupported_scientific_claim_sentences") or ()),
+            )
+            if rejected_sentences and _pass == 0:
+                pruned, del_actions = delete_failed_binding_sentences(
+                    candidate_scaffold,
+                    [str(s) for s in rejected_sentences],
+                )
+                if del_actions and pruned != candidate_scaffold:
+                    actions.extend(dict(item) for item in del_actions)
+                    pruned, extra_fills, extra_ph = fill_removed_required_slots_for_bind(
+                        pruned,
+                        errors=errors,
+                        primary_result_facts=primary_facts,
+                        verified_ids=verified_ids,
+                        context=context,
+                        evidence=evidence,
+                        descriptive_baseline=descriptive_baseline,
+                    )
+                    actions.extend(dict(item) for item in extra_fills)
+                    all_placeholder_feedback.extend(extra_ph)
+                    candidate_scaffold = pruned
+                    continue
+            codes = _CODE.findall(str(exc)) or ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"]
+            reason = (
+                "repair_authority_changed"
+                if "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED" in codes
+                else "host_convergence_integrity_stop"
+            )
+            conv_row.update(
+                status="rejected",
+                codes=codes,
+                stop_reason=reason,
+                forward_action=forward_action_for_delivery_stop(reason, codes),
+            )
+            return None
+
+        if getattr(checked, "filter_feedback", ()):
+            _discard_candidate_findings(findings, conv_start)
+            next_repair = getattr(checked, "repair_scaffold", None)
+            if next_repair and next_repair != candidate_scaffold and _pass == 0:
+                actions.append(
+                    {"step": "a_delete_failed_binding", "action": "deleted_remaining_unbindable_sentences"}
+                )
+                next_repair, extra_fills, extra_ph = fill_removed_required_slots_for_bind(
+                    next_repair,
+                    errors=errors,
+                    primary_result_facts=primary_facts,
+                    verified_ids=verified_ids,
+                    context=context,
+                    evidence=evidence,
+                    descriptive_baseline=descriptive_baseline,
+                )
+                actions.extend(dict(item) for item in extra_fills)
+                all_placeholder_feedback.extend(extra_ph)
+                candidate_scaffold = next_repair
+                continue
+            conv_row.update(
+                status="rejected",
+                stop_reason="binding_filter_removals_present",
+                forward_action=forward_action_for_delivery_stop("binding_filter_removals_present"),
+            )
+            return None
+
+        if getattr(checked, "untraced_numerics", ()):
+            _discard_candidate_findings(findings, conv_start)
+            conv_row.update(
+                status="rejected",
+                stop_reason="untraced_numerics_present",
+                forward_action=forward_action_for_delivery_stop("untraced_numerics_present"),
+            )
+            return None
+
+        next_errors, next_feedback = _repair_targets(candidate, checked, section_errors)
+        _prune_superseded_findings(findings, start, conv_start)
+        _accept_binding(findings, checked)
+        conv_row.update(
+            status="converged",
+            numeric_checks="pass",
+            evidence_checks="pass",
+            output_sha256=hashlib.sha256(candidate.scaffold.encode()).hexdigest(),
+            output_bound_sha256=hashlib.sha256(checked.bound.encode()).hexdigest(),
+        )
+        if next_feedback:
+            conv_row["remaining_findings"] = [item.as_dict() for item in next_feedback]
+        deduped_placeholders: list[RepairFeedback] = []
+        seen_placeholders: set[tuple[str, str, str]] = set()
+        for item in all_placeholder_feedback:
+            key = (item.code, item.path, json.dumps(dict(item.facts), sort_keys=True, default=str))
+            if key not in seen_placeholders:
+                seen_placeholders.add(key)
+                deduped_placeholders.append(item)
+        return (
+            candidate,
+            checked,
+            next_errors,
+            next_feedback,
+            tuple(deduped_placeholders),
+        )
+
+    return None
+
+
 def _exc_matches_definition_findings(
     exc: EvidenceEnforcementError,
     def_findings: Sequence[Any],
@@ -1111,7 +1404,21 @@ def run_manuscript_audit_repair(
             _persist(run_dir, evidence, receipt)
             raise
     if errors and _binding_invariant_failed(findings[start:], binding):
-        receipt.update(status="non_repairable", remaining_codes=["MANUSCRIPT_AUDIT_NON_REPAIRABLE", *_codes(errors)])
+        from .manuscript_draft_delivery import forward_action_for_delivery_stop
+
+        stop_reason = (
+            "untraced_numerics_present"
+            if getattr(binding, "untraced_numerics", ())
+            else "binding_authority_failure"
+        )
+        receipt.update(
+            status="non_repairable",
+            remaining_codes=["MANUSCRIPT_AUDIT_NON_REPAIRABLE", *_codes(errors)],
+            stop_reason=stop_reason,
+            forward_action=forward_action_for_delivery_stop(
+                stop_reason, ("MANUSCRIPT_AUDIT_NON_REPAIRABLE",)
+            ),
+        )
         _record_unresolved_coverage(receipt, binding)
         _persist(run_dir, evidence, receipt)
         raise EvidenceEnforcementError("MANUSCRIPT_AUDIT_NON_REPAIRABLE: numeric or evidence checks failed.")
@@ -1376,14 +1683,65 @@ def run_manuscript_audit_repair(
                 filter_unresolved = False
             remaining = _remaining_codes(errors, binding, last_rejection)
             receipt.update(status="exhausted" if remaining else "pass", remaining_codes=remaining)
+
+    had_filter_unresolved = filter_unresolved
+    cleaned_by_host_removal = False
+    placeholder_open_feedback: tuple[RepairFeedback, ...] = ()
+    if (
+        (errors or filter_unresolved or last_rejection)
+        and not repair.available
+        and host_fallback_error is None
+        and not _has_hard_authority_rejection(last_rejection)
+    ):
+        converged = _host_post_exhaustion_convergence(
+            current=current,
+            binding=binding,
+            bind=bind,
+            section_errors=section_errors,
+            findings=findings,
+            start=start,
+            run_dir=run_dir,
+            context=context,
+            evidence=evidence,
+            errors=errors,
+            prior_feedback=prior_feedback,
+            receipt=receipt,
+        )
+        if converged is not None:
+            current, binding, errors, next_feedback, placeholder_open_feedback = converged
+            prior_feedback = (*next_feedback, *absent_open_feedback, *placeholder_open_feedback)
+            cleaned_by_host_removal = True
+            filter_unresolved = False
+            if (
+                not errors
+                and not absent_open_feedback
+                and not placeholder_open_feedback
+                and not _coverage_findings(binding)
+            ):
+                last_rejection = ()
+                receipt.update(status="pass", remaining_codes=[])
+                _record_unresolved_coverage(receipt, binding)
+                _persist(run_dir, evidence, receipt)
+                return current, binding
+            remaining = _remaining_codes(errors, binding)
+            receipt.update(status="exhausted" if remaining else "pass", remaining_codes=remaining)
+
     _record_unresolved_coverage(receipt, binding)
-    if (errors or last_rejection or host_fallback_error is not None or absent_open_feedback) and not filter_unresolved:
+    if (
+        errors
+        or last_rejection
+        or host_fallback_error is not None
+        or absent_open_feedback
+        or placeholder_open_feedback
+    ) and not filter_unresolved:
         from .manuscript_draft_delivery import maybe_deliver_editorial_draft
 
         delivered, binding = maybe_deliver_editorial_draft(
             current=current, binding=binding, prior_feedback=prior_feedback,
             last_rejection=last_rejection, findings=findings, start=start,
             run_dir=run_dir, evidence=evidence, receipt=receipt, context=context,
+            cleaned_by_host_removal=cleaned_by_host_removal,
+            placeholder_open_feedback=placeholder_open_feedback,
         )
         if delivered:
             return current, binding
@@ -1393,13 +1751,32 @@ def run_manuscript_audit_repair(
     if not errors and not last_rejection and _coverage_findings(binding):
         receipt["status"] = "non_repairable"
     if last_rejection:
-        code = "MANUSCRIPT_BINDING_FILTER_REPAIR_EXHAUSTED" if filter_unresolved else "MANUSCRIPT_AUDIT_REPAIR_FAILED"
-        if filter_unresolved:
+        from .manuscript_draft_delivery import forward_action_for_delivery_stop
+
+        filter_stop = filter_unresolved or had_filter_unresolved
+        code = "MANUSCRIPT_BINDING_FILTER_REPAIR_EXHAUSTED" if filter_stop else "MANUSCRIPT_AUDIT_REPAIR_FAILED"
+        if filter_stop:
             receipt["stop_code"] = code
+        if not receipt.get("stop_reason"):
+            receipt["stop_reason"] = (
+                "repair_authority_changed"
+                if _has_hard_authority_rejection(last_rejection)
+                else ("binding_filter_removals_present" if filter_stop else "integrity_finding_present")
+            )
+        if not receipt.get("forward_action"):
+            receipt["forward_action"] = forward_action_for_delivery_stop(
+                str(receipt["stop_reason"]),
+                receipt.get("remaining_codes") or (),
+            )
         _persist(run_dir, evidence, receipt)
         raise EvidenceEnforcementError(
             f"{code}: " + ", ".join(receipt["remaining_codes"]),
-            detail={"code": code, "audit_codes": receipt["remaining_codes"]},
+            detail={
+                "code": code,
+                "audit_codes": receipt["remaining_codes"],
+                "stop_reason": receipt["stop_reason"],
+                "forward_action": receipt["forward_action"],
+            },
         )
     _persist(run_dir, evidence, receipt)
     return current, binding

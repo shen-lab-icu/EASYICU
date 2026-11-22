@@ -77,6 +77,31 @@ INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
 
 assert EDITORIAL_FINDING_CODES.isdisjoint(INTEGRITY_FINDING_CODES)
 
+# Repair-loop / binding-filter history codes that describe past deterministic
+# sentence removal rather than a remaining defect once host removal has cleaned
+# the manuscript and the full unchanged re-audit passes with zero active
+# integrity findings.
+FILTER_HISTORY_FINDING_CODES: frozenset[str] = frozenset(
+    {
+        "MANUSCRIPT_BINDING_FILTER_REPAIR_EXHAUSTED",
+        "MANUSCRIPT_BINDING_DEPENDENT_SENTENCE_REMOVED",
+    }
+)
+
+RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX = "[to be completed by the researcher:"
+RESEARCHER_COMPLETION_PLACEHOLDER_RE = re.compile(
+    r"\[to be completed by the researcher:\s*[^\]\n]+\]",
+    flags=re.IGNORECASE,
+)
+
+# Exact host-appended audit footer (write_phase.py) recording removed unbindable
+# sentence count. Excluded from prose numeric scanning so a cleaned draft whose
+# surviving prose has no numbers is not falsely rejected as having an unbound
+# prose number.
+_HOST_AUDIT_REMOVAL_FOOTER_RE = re.compile(
+    r"(?ms)\n*^##[ \t]+Audit[ \t]*\n+\d+[ \t]+sentence\(s\)[ \t]+were[ \t]+removed[ \t]+for[ \t]+unbindable[ \t]+values\.[ \t]*$"
+)
+
 FINDING_CLASS_BY_CODE: Mapping[str, FindingClass] = MappingProxyType(
     {
         **{code: "editorial" for code in EDITORIAL_FINDING_CODES},
@@ -271,8 +296,15 @@ def extract_bound_numeric_literals(
     return frozenset(literals)
 
 
+def is_researcher_completion_placeholder(text: str) -> bool:
+    """Return True if ``text`` carries the host editorial completion placeholder."""
+
+    return bool(RESEARCHER_COMPLETION_PLACEHOLDER_RE.search(str(text or "")))
+
+
 def _sanitize_for_numeric_scan(text: str) -> str:
     sanitized = _FOOTNOTE_DEFINITION_RE.sub("", str(text or ""))
+    sanitized = _HOST_AUDIT_REMOVAL_FOOTER_RE.sub("", sanitized)
     sanitized = _MD_LINK_TARGET_RE.sub(r"\1", sanitized)
     sanitized = _LITERATURE_CITE_RE.sub("", sanitized)
     return sanitized
@@ -334,6 +366,11 @@ def _collect_excerpts(
     return collected
 
 
+_ACTIVE_INTEGRITY_FACT_KEYS_FOR_HISTORY: frozenset[str] = (
+    _INTEGRITY_FACT_KEYS - frozenset({"number_ids"})
+)
+
+
 def classify_finding(
     code: str,
     facts: Mapping[str, Any] | None = None,
@@ -341,6 +378,7 @@ def classify_finding(
     bound_literals: Collection[str] | None = None,
     untraced_numerics: Collection[str] | None = None,
     excerpts: Sequence[str] = (),
+    cleaned_by_host_removal: bool = False,
 ) -> FindingClassification:
     """Classify an audit finding using both its code and its structured facts.
 
@@ -348,15 +386,40 @@ def classify_finding(
     ``integrity`` (blocking) if its facts reveal an integrity breach, an
     unresolved evidence/TBD placeholder, missing host repair facts for
     ``writer_question_part_uncovered``, or an unbound prose number in an excerpt.
+
+    When ``cleaned_by_host_removal`` is True, filter-loop history codes in
+    ``FILTER_HISTORY_FINDING_CODES`` stop blocking delivery by themselves so
+    long as their facts and excerpts contain no surviving integrity breach or
+    unbound number.
     """
 
     normalized = str(code or "").strip()
+    facts_map: Mapping[str, Any] = facts if isinstance(facts, Mapping) else {}
+    if cleaned_by_host_removal and normalized in FILTER_HISTORY_FINDING_CODES:
+        for key in _ACTIVE_INTEGRITY_FACT_KEYS_FOR_HISTORY:
+            if facts_map.get(key):
+                return FindingClassification(normalized, "integrity", "integrity_fact_present")
+        for excerpt in _collect_excerpts(facts_map, excerpts):
+            if _UNRESOLVED_PLACEHOLDER_RE.search(excerpt):
+                return FindingClassification(
+                    normalized, "integrity", "unresolved_placeholder_in_excerpt"
+                )
+            if has_unbound_prose_numbers(
+                excerpt,
+                bound_literals=bound_literals,
+                untraced_numerics=untraced_numerics,
+                require_inline_markers=False,
+            ):
+                return FindingClassification(
+                    normalized, "integrity", "unbound_number_in_excerpt"
+                )
+        return FindingClassification(normalized, "editorial", "resolved_filter_history")
+
     if normalized in INTEGRITY_FINDING_CODES:
         return FindingClassification(normalized, "integrity", "classified_integrity")
     if normalized not in EDITORIAL_FINDING_CODES:
         return FindingClassification(normalized, "integrity", "unknown_code")
 
-    facts_map: Mapping[str, Any] = facts if isinstance(facts, Mapping) else {}
     if normalized == "writer_question_part_uncovered":
         repair_facts = facts_map.get("repair_facts")
         if not (
@@ -391,14 +454,18 @@ def classify_finding(
 __all__ = [
     "EDITORIAL_FINDING_CODES",
     "EDITORIAL_OPEN_ITEM_INSTRUCTIONS",
+    "FILTER_HISTORY_FINDING_CODES",
     "FINDING_CLASS_BY_CODE",
     "FindingClass",
     "FindingClassification",
     "INTEGRITY_FINDING_CODES",
+    "RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX",
+    "RESEARCHER_COMPLETION_PLACEHOLDER_RE",
     "canonical_section_label",
     "classify_finding",
     "classify_finding_code",
     "editorial_open_item_instruction",
     "extract_bound_numeric_literals",
     "has_unbound_prose_numbers",
+    "is_researcher_completion_placeholder",
 ]
