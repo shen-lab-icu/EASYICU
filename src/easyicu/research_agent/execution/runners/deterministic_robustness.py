@@ -33,10 +33,16 @@ from ...robustness.estimators import (
     _data_with_predicate_aliases,
     fit_robustness_rows_from_records,
 )
+from ...robustness.ipw_missing import (
+    IPW_MISSING_STRATEGY,
+    IPWNotEstimableError,
+    fit_ipw_complete_case_sensitivity,
+)
 from ...robustness.primary_effect import (
     _extract_primary_effect_payload_from_records,
     _primary_effect_payload_is_complete,
 )
+from ..model_matrix import compile_model_terms
 from .typed_input_binding import contained_regular_file
 from .replay_environment import primary_replay_refusal, replay_command, replay_environment
 from ...robustness.membership import (
@@ -59,7 +65,11 @@ from ...robustness.panel import (
     validate_robustness_specs,
 )
 from ...contracts.ownership_verdict import OwnershipVerdict
-from ...contracts.model_tokens import binary_effect_measure
+from ...contracts.model_tokens import (
+    ASSOCIATION_OLS_ESTIMATOR,
+    binary_effect_measure,
+    canonical_association_method,
+)
 from ...contracts.result_envelope import (
     MODEL_SUMMARY_ANALYSIS_DEFINITION_KEY,
     MODEL_SUMMARY_COVARIATE_KEYS,
@@ -522,6 +532,7 @@ _SUPPORTED_MISSING_STRATEGIES = {
 _STRUCTURED_MISSING_STRATEGIES = {
     "complete_case",
     "source_aware_categories_no_imputation",
+    IPW_MISSING_STRATEGY,
 }
 _AUTHORITY_SNAPSHOT_SCHEMA = "easyicu.run_artifact_authority_snapshot/1"
 _AUTHORITY_SNAPSHOT_ENV = "EASYICU_RUN_ARTIFACT_AUTHORITY_SNAPSHOT"
@@ -873,10 +884,10 @@ def _run_robustness_preflight(
 
     effect_scale = str((primary or {}).get("effect_measure") or "").upper()
     # Variants are fitted for an odds-ratio primary, and for a declared
-    # risk-ratio primary only by exact replay of its registered code, which
-    # refits the same modified-Poisson model; no adapter switches the scale.
+    # risk-ratio or continuous-beta primary only with a verified structured
+    # primary contract so no adapter switches scale or invents a model.
     variant_fitting = effect_scale == "OR" or (
-        effect_scale == "RR" and structured_source is not None
+        effect_scale in {"RR", "BETA"} and structured_source is not None
     )
     fitted_rows: List[RobustnessPanelRow] = []
     structured_replay: Dict[str, Any] = {}
@@ -932,6 +943,10 @@ def _run_robustness_preflight(
     missing_by_id = {row["spec_id"]: row for row in missing_rows}
     specs_by_id = {spec.spec_id: spec for spec in specs}
 
+    for spec_id, diag in (structured_replay.get("ipw_diagnostics") or {}).items():
+        if spec_id in missing_by_id:
+            missing_by_id[spec_id]["ipw_diagnostics"] = diag
+
     unexecutable_specs = _unexecutable_locked_spec_ids(
         specs=specs,
         membership_rows=membership_rows,
@@ -950,11 +965,20 @@ def _run_robustness_preflight(
             and not is_researcher_explicit_robustness_spec(spec_obj, context)
         ):
             membership = membership_by_id.get(spec_id, {})
+            strategy_token = str(
+                (spec_obj.missing_override or {}).get("strategy") or ""
+            ).strip().lower()
             if (
                 spec_obj.axis == "cohort"
                 and membership.get("membership_source") == "unavailable"
             ):
                 reason_code = "host_variant_preselection_universe_unavailable"
+            elif (
+                spec_obj.axis == "missing"
+                and strategy_token == IPW_MISSING_STRATEGY
+                and not variant_fitting
+            ):
+                reason_code = "ipw_effect_scale_not_supported"
             else:
                 reason_code = "host_variant_not_executable"
             limitation_reason_by_id[spec_id] = reason_code
@@ -984,23 +1008,98 @@ def _run_robustness_preflight(
             warnings.append(limitation_line)
         else:
             blocking_unexecutable.append(spec_id)
+
+    for spec_id, info in (structured_replay.get("not_estimable_by_id") or {}).items():
+        spec_obj = specs_by_id.get(spec_id)
+        if spec_id in missing_by_id and info.get("diagnostics"):
+            missing_by_id[spec_id]["ipw_diagnostics"] = info["diagnostics"]
+        if (
+            spec_obj is not None
+            and is_host_declared_robustness_spec(spec_obj.spec_id)
+            and not is_researcher_explicit_robustness_spec(spec_obj, context)
+        ):
+            reason_code = str(info.get("reason_code") or "host_variant_not_executable")
+            reason_note = str(
+                info.get("message")
+                or "Host-declared missing-data sensitivity was not estimable on this run's data."
+            )
+            limitation_reason_by_id[spec_id] = reason_code
+            not_estimated_variants.append(
+                {
+                    "spec_id": spec_id,
+                    "axis": spec_obj.axis,
+                    "status": "not_estimated",
+                    "not_estimable_reason": reason_code,
+                    "notes": reason_note,
+                    **(
+                        {"diagnostics": info["diagnostics"]}
+                        if info.get("diagnostics")
+                        else {}
+                    ),
+                }
+            )
+            limitation_line = (
+                f"Host-declared robustness variant '{spec_id}' ({spec_obj.axis}) "
+                f"was not estimated ({reason_code}): {reason_note}"
+            )
+            variant_limitations.append(limitation_line)
+            warnings.append(limitation_line)
+
     if blocking_unexecutable:
         blocking_reasons.append(
             "Locked robustness specifications are not executable under the "
             "registered analysis contract: " + ", ".join(blocking_unexecutable)
         )
     if _complete_primary_payload(primary) and specs and not variant_fitting:
-        blocking_reasons.append(
-            "Locked robustness specifications require variant estimates, but "
-            "deterministic fitting is unavailable for primary effect scale "
-            f"{effect_scale or 'unlabeled'}"
-        )
+        non_disclosed_scale_specs: List[str] = []
+        for spec_obj in specs:
+            if spec_obj.spec_id in limitation_reason_by_id:
+                continue
+            strategy_token = str(
+                (spec_obj.missing_override or {}).get("strategy") or ""
+            ).strip().lower()
+            if (
+                spec_obj.axis == "missing"
+                and strategy_token == IPW_MISSING_STRATEGY
+                and is_host_declared_robustness_spec(spec_obj.spec_id)
+                and not is_researcher_explicit_robustness_spec(spec_obj, context)
+            ):
+                reason_code = "ipw_effect_scale_not_supported"
+                reason_note = (
+                    "Deterministic IPW fitting is unavailable for primary effect "
+                    f"scale {effect_scale or 'unlabeled'}."
+                )
+                limitation_reason_by_id[spec_obj.spec_id] = reason_code
+                not_estimated_variants.append(
+                    {
+                        "spec_id": spec_obj.spec_id,
+                        "axis": spec_obj.axis,
+                        "status": "not_estimated",
+                        "not_estimable_reason": reason_code,
+                        "notes": reason_note,
+                    }
+                )
+                limitation_line = (
+                    f"Host-declared robustness variant '{spec_obj.spec_id}' "
+                    f"({spec_obj.axis}) was not estimated ({reason_code}): {reason_note}"
+                )
+                variant_limitations.append(limitation_line)
+                warnings.append(limitation_line)
+            else:
+                non_disclosed_scale_specs.append(spec_obj.spec_id)
+        if non_disclosed_scale_specs:
+            blocking_reasons.append(
+                "Locked robustness specifications require variant estimates, but "
+                "deterministic fitting is unavailable for primary effect scale "
+                f"{effect_scale or 'unlabeled'}"
+            )
 
     row_by_id = {row.spec_id: row for row in fitted_rows}
     missing_estimates = [
         spec.spec_id
         for spec in executable_specs
-        if not _panel_row_has_verifiable_estimate(row_by_id.get(spec.spec_id))
+        if spec.spec_id not in limitation_reason_by_id
+        and not _panel_row_has_verifiable_estimate(row_by_id.get(spec.spec_id))
     ]
     if missing_estimates:
         blocking_reasons.append(
@@ -1053,9 +1152,16 @@ def _run_robustness_preflight(
             structured_replay=structured_replay,
         )
         if structured_source is not None and converged:
-            missing_trace = [
-                field
-                for field in (
+            required_trace_fields = (
+                (
+                    "model_id",
+                    "exposure_expression",
+                    "coefficient_source_table",
+                    "coefficient_term",
+                    "model_contract_source",
+                )
+                if effect_scale == "BETA"
+                else (
                     "model_id",
                     "event_n",
                     "exposure_expression",
@@ -1063,6 +1169,10 @@ def _run_robustness_preflight(
                     "coefficient_term",
                     "model_contract_source",
                 )
+            )
+            missing_trace = [
+                field
+                for field in required_trace_fields
                 if model_trace.get(field) in (None, "")
             ]
             contract_n = model_trace.get("model_contract_n")
@@ -1188,13 +1298,24 @@ def _run_robustness_preflight(
         ),
         encoding="utf-8",
     )
-    note_lines = [
-        "Prespecified missing-data robustness strategies",
-        *[
+    def _missing_note_line(row: Mapping[str, Any]) -> str:
+        base = (
             f"- {row.get('spec_id')}: {row.get('strategy') or 'unspecified'}; "
             f"executable={bool(row.get('strategy_executable'))}; {row.get('notes') or ''}"
-            for row in missing_rows
-        ],
+        )
+        diag = row.get("ipw_diagnostics")
+        if isinstance(diag, Mapping) and diag.get("effective_sample_size") is not None:
+            base += (
+                f" [IPW ESS={float(diag['effective_sample_size']):.1f}/"
+                f"{int(diag.get('n_complete') or 0)}, "
+                f"weights={float(diag.get('weight_min') or 0.0):.2f}-"
+                f"{float(diag.get('weight_max') or 0.0):.2f}]"
+            )
+        return base
+
+    note_lines = [
+        "Prespecified missing-data robustness strategies",
+        *[_missing_note_line(row) for row in missing_rows],
         *[f"WARNING: {warning}" for warning in warnings],
     ]
     (out_dir / "missingness_strategy_notes.txt").write_text(
@@ -1695,10 +1816,61 @@ def _fit_structured_robustness_rows(
     replay_index: List[Dict[str, Any]] = []
     variant_contracts: List[Dict[str, Any]] = []
     variant_coefficients: List[Dict[str, Any]] = []
+    not_estimable_by_id: Dict[str, Dict[str, Any]] = {}
+    ipw_diagnostics_by_id: Dict[str, Dict[str, Any]] = {}
 
     for spec in specs:
         if spec.axis == "missing":
             strategy = str((spec.missing_override or {}).get("strategy") or "").lower()
+            if strategy == IPW_MISSING_STRATEGY:
+                try:
+                    ipw_outcome = fit_ipw_complete_case_sensitivity(
+                        spec=spec,
+                        source=source,
+                        primary_data=primary_data,
+                        compile_terms_fn=compile_model_terms,
+                    )
+                except IPWNotEstimableError as exc:
+                    rows.append(
+                        RobustnessPanelRow(
+                            spec_id=spec.spec_id,
+                            axis=spec.axis,
+                            n=0,
+                            point_estimate=None,
+                            ci_low=None,
+                            ci_high=None,
+                            se=None,
+                            evidence_id="",
+                            converged=False,
+                            notes=exc.message,
+                            not_estimable_reason=exc.reason_code,
+                        )
+                    )
+                    not_estimable_by_id[spec.spec_id] = {
+                        "reason_code": exc.reason_code,
+                        "message": exc.message,
+                        "diagnostics": exc.diagnostics,
+                    }
+                    replay_index.append(
+                        {
+                            "spec_id": spec.spec_id,
+                            "axis": spec.axis,
+                            "mode": "deterministic_ipw_missingness",
+                            "source_step_id": source["step_id"],
+                            "status": "not_estimable",
+                            "not_estimable_reason": exc.reason_code,
+                            "error": exc.message,
+                            "diagnostics": exc.diagnostics,
+                        }
+                    )
+                    warnings.append(f"{spec.spec_id}: {exc.reason_code}: {exc.message}")
+                    continue
+                rows.append(ipw_outcome["row"])
+                variant_contracts.append(ipw_outcome["contract"])
+                variant_coefficients.extend(ipw_outcome["coefficient_rows"])
+                replay_index.append(ipw_outcome["index"])
+                ipw_diagnostics_by_id[spec.spec_id] = ipw_outcome["diagnostics"]
+                continue
             if strategy == "complete_case":
                 contract = _matching_primary_contract(
                     source,
@@ -1842,6 +2014,8 @@ def _fit_structured_robustness_rows(
             "variant_coefficients": variant_coefficients,
             "replay_index_file": replay_index_filename,
             "variant_coefficients_file": coefficient_filename or None,
+            "not_estimable_by_id": not_estimable_by_id,
+            "ipw_diagnostics": ipw_diagnostics_by_id,
         },
     )
 
@@ -1857,13 +2031,24 @@ def _matrix_independent_variant(
     The outcome audit decides for outcome variants.  A variant row proved
     identical to the primary documents that identity: its estimate is the
     primary's own fit, reported as fitted, but it is no variant and no
-    robustness evidence.  ``None`` means no owner stated it (the primary row
-    included).
+    robustness evidence.  A converged inverse-probability-weighted missing-data
+    refit is explicitly marked independent.  ``None`` means no owner stated it
+    (the primary row included).
     """
 
     stated = outcome_audit.get("independent_variant")
     if stated is None and spec is not None and not row.independent_variant:
         return False
+    if (
+        stated is None
+        and spec is not None
+        and spec.axis == "missing"
+        and str((spec.missing_override or {}).get("strategy") or "").strip().lower()
+        == IPW_MISSING_STRATEGY
+        and row.converged
+        and row.independent_variant
+    ):
+        return True
     return stated
 
 
@@ -2925,13 +3110,20 @@ def _structured_primary_effect_payload(
             errors.append(f"{label} effect measure is not the verified {measure} scale")
 
     # The registered contract's estimator names the scale: a declared
-    # modified-Poisson primary reports a risk ratio, every other primary keeps
-    # the verified odds-ratio label this owner has always required.
-    measure = (
-        "RR"
-        if binary_effect_measure(source["primary_contract"].get("method_family")) == "risk_ratio"
-        else "OR"
-    )
+    # modified-Poisson primary reports a risk ratio, a declared linear OLS
+    # primary reports BETA, and every other primary keeps the verified
+    # odds-ratio label this owner has always required.
+    primary_method = source["primary_contract"].get("method_family")
+    if binary_effect_measure(primary_method) == "risk_ratio":
+        measure = "RR"
+    elif (
+        canonical_association_method(primary_method) == ASSOCIATION_OLS_ESTIMATOR
+        or str(source["primary_contract"].get("outcome_type") or "").strip().lower()
+        == "continuous"
+    ):
+        measure = "BETA"
+    else:
+        measure = "OR"
     _payload_disagrees(summary_payload, "Registered step summary")
     _payload_disagrees(reported_payload, "Current manifest")
     if isinstance(reported_payload, dict) and str(
@@ -3089,16 +3281,23 @@ def _missing_strategy_audit(
                 "strategy": strategy or None,
                 "strategy_executable": executable,
                 "notes": (
-                    "Strategy is supported by exact registered primary-model replay."
-                    if executable and structured_source_aware_available
+                    "Strategy is supported by deterministic host inverse-probability-of-"
+                    "selection weighting of the declared primary model."
+                    if executable
+                    and structured_source_aware_available
+                    and normalized == IPW_MISSING_STRATEGY
                     else (
-                        "Strategy is supported by the deterministic estimator adapter."
-                        if executable
+                        "Strategy is supported by exact registered primary-model replay."
+                        if executable and structured_source_aware_available
                         else (
-                            "Strategy is not emitted by the registered primary-model "
-                            "script; exact replay refuses to invent an imputation fit."
-                            if structured_source_aware_available
-                            else "Strategy is not supported by the deterministic estimator adapter."
+                            "Strategy is supported by the deterministic estimator adapter."
+                            if executable
+                            else (
+                                "Strategy is not emitted by the registered primary-model "
+                                "script; exact replay refuses to invent an imputation fit."
+                                if structured_source_aware_available
+                                else "Strategy is not supported by the deterministic estimator adapter."
+                            )
                         )
                     )
                 ),

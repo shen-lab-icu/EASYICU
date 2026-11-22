@@ -51,6 +51,12 @@ _HOST_ROBUSTNESS_NOT_ESTIMABLE_REASONS = frozenset(
     {
         "host_variant_preselection_universe_unavailable",
         "host_variant_not_executable",
+        "ipw_insufficient_incomplete_rows",
+        "ipw_selection_covariates_unavailable",
+        "ipw_selection_model_separation",
+        "ipw_effective_sample_size_too_small",
+        "ipw_outcome_model_not_converged",
+        "ipw_effect_scale_not_supported",
     }
 )
 _ROBUSTNESS_REPLAY_OWNER_KINDS = frozenset(
@@ -79,6 +85,33 @@ ROBUSTNESS_NOT_ESTIMABLE_REASONS: Mapping[str, str] = MappingProxyType(
         "host_variant_not_executable": (
             "this host-added robustness variant could not be executed under "
             "the registered analysis contract on this run's data"
+        ),
+        "ipw_insufficient_incomplete_rows": (
+            "too few incomplete rows exist to estimate a missingness selection "
+            "model, so inverse-probability weighting cannot differ meaningfully "
+            "from the primary complete-case fit"
+        ),
+        "ipw_selection_covariates_unavailable": (
+            "no declared pre-exposure covariates are observed across both "
+            "complete and incomplete rows to fit the inverse-probability "
+            "selection model"
+        ),
+        "ipw_selection_model_separation": (
+            "the pre-specified logistic model for being complete exhibited "
+            "(quasi-)separation or failed to converge, so stable selection "
+            "weights cannot be estimated"
+        ),
+        "ipw_effective_sample_size_too_small": (
+            "the stabilized truncated selection weights yielded an effective "
+            "sample size too small to support the declared outcome model"
+        ),
+        "ipw_outcome_model_not_converged": (
+            "the weighted refit of the declared primary model did not converge "
+            "or exhibited separation"
+        ),
+        "ipw_effect_scale_not_supported": (
+            "inverse-probability-of-selection weighting is not supported for "
+            "this primary model family or effect scale"
         ),
     }
 )
