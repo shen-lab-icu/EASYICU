@@ -2725,6 +2725,68 @@ def _apply_binding_literature_hygiene(
     return scaffold
 
 
+def _project_registered_report_content(
+    scaffold: str, *, evidence: Any, records: Sequence[Dict[str, Any]],
+    plan: AnalysisPlan | None, context: ResearchContext | None,
+    primary_result_facts: tuple[Any, ...], selected_question_facts: Sequence[Any],
+    reader_display_labels: Mapping[str, str], claim_labels: Mapping[str, str],
+    host_refill_sections: Sequence[str], current_evidence_names: Sequence[str],
+    reader_tables: Sequence[ReaderTableCallout], reader_figures: Sequence[ReaderFigureCallout],
+) -> tuple[str, tuple[Any, ...], frozenset[str]]:
+    """Project verified host content after Writer filtering and before binding."""
+    from .cohort_and_diagnostic_facts import (
+        place_methods_promised_result_facts,
+        registered_diagnostic_kinds_from_records,
+    )
+    from .manuscript_quality import repair_registered_display_callouts
+    from .prediction_manuscript_methods import place_prediction_methods
+
+    scaffold = render_descriptive_report_claims(
+        place_descriptive_report_facts(scaffold, selected_question_facts), primary_result_facts,
+    )
+    scaffold = place_prediction_methods(scaffold, evidence=evidence, records=records, plan=plan)
+    scaffold, placed_diagnostic_facts = place_methods_promised_result_facts(
+        scaffold, records=records, evidence=evidence, reader_display_labels=reader_display_labels,
+        context=context, place=place_descriptive_report_facts,
+    )
+    primary_result_facts = (*primary_result_facts, *placed_diagnostic_facts)
+    if host_refill_sections:
+        from .manuscript_host_convergence import refill_registered_result_sections
+
+        scaffold = refill_registered_result_sections(
+            scaffold, sections=host_refill_sections, primary_result_facts=primary_result_facts,
+            evidence=evidence, records=records, plan=plan, claim_labels=claim_labels,
+        )
+    diagnostic_kinds = registered_diagnostic_kinds_from_records(records, evidence=evidence)
+    # Filtering can remove model-authored callouts. Reapply the registered ones.
+    scaffold, _ = repair_registered_display_callouts(
+        scaffold, analysis_plan=plan, reader_tables=reader_tables, reader_figures=reader_figures,
+        expected_display_labels=expected_manuscript_display_labels(
+            current_evidence_names, reader_tables, reader_figures=reader_figures,
+        ),
+    )
+    return scaffold, primary_result_facts, diagnostic_kinds
+
+
+def _audit_bound_reader_labels(
+    bound: str, *, plan: AnalysisPlan | None, context: ResearchContext | None, evidence: Any,
+    per_step_records: Sequence[Dict[str, Any]], run_dir: Path, language: str,
+    findings: List[ValidationFinding],
+) -> tuple[ReaderLabelFinding, ...]:
+    from .manuscript_figures import ManuscriptFigureProjectionError
+
+    try:
+        _, _, label_findings = project_and_audit_reader_displays(
+            bound, plan=plan, context=context, records=evidence.current_verified_records(per_step_records),
+            run_dir=run_dir, language=language,
+        )
+    except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError):
+        # The existing provenance and document projection audits own these failures.
+        return ()
+    _record_reader_label_findings(findings, label_findings)
+    return label_findings
+
+
 def _bind_and_review_manuscript(
     pipeline: Any,
     *,
@@ -2807,54 +2869,12 @@ def _bind_and_review_manuscript(
             on_sha_change="new_id",
         )
 
-    # The model grammar has already passed. Project only envelope-verified host
-    # facts here, then apply the unchanged evidence and per-value binding gates.
-    evidence_bound_scaffold = render_descriptive_report_claims(
-        place_descriptive_report_facts(evidence_bound_scaffold, selected_question_facts), primary_result_facts,
-    )
-    from .prediction_manuscript_methods import place_prediction_methods
-
-    evidence_bound_scaffold = place_prediction_methods(
-        evidence_bound_scaffold, evidence=evidence, records=per_step_records, plan=plan,
-    )
-    from .cohort_and_diagnostic_facts import (
-        place_methods_promised_result_facts,
-        registered_diagnostic_kinds_from_records,
-    )
-
-    evidence_bound_scaffold, placed_diagnostic_facts = place_methods_promised_result_facts(
-        evidence_bound_scaffold,
-        records=per_step_records,
-        evidence=evidence,
-        reader_display_labels=reader_display_labels,
-        context=context,
-        place=place_descriptive_report_facts,
-    )
-    if placed_diagnostic_facts:
-        primary_result_facts = (*primary_result_facts, *placed_diagnostic_facts)
-    if host_refill_sections:
-        from .manuscript_host_convergence import refill_registered_result_sections
-
-        evidence_bound_scaffold = refill_registered_result_sections(
-            evidence_bound_scaffold, sections=host_refill_sections,
-            primary_result_facts=primary_result_facts, evidence=evidence,
-            records=per_step_records, plan=plan, claim_labels=claim_labels,
-        )
-    registered_diagnostic_kinds = registered_diagnostic_kinds_from_records(
-        per_step_records, evidence=evidence
-    )
-    from .manuscript_quality import repair_registered_display_callouts
-
-    # Scientific filtering can remove a model-authored Table/Figure sentence.
-    # Reapply only host-registered callouts before the unchanged binding gates.
-    evidence_bound_scaffold, _display_callouts = repair_registered_display_callouts(
-        evidence_bound_scaffold,
-        expected_display_labels=expected_manuscript_display_labels(
-            current_evidence_names, reader_tables, reader_figures=reader_figures
-        ),
-        analysis_plan=plan,
-        reader_tables=reader_tables,
-        reader_figures=reader_figures,
+    evidence_bound_scaffold, primary_result_facts, registered_diagnostic_kinds = _project_registered_report_content(
+        evidence_bound_scaffold, evidence=evidence, records=per_step_records, plan=plan, context=context,
+        primary_result_facts=primary_result_facts, selected_question_facts=selected_question_facts,
+        reader_display_labels=reader_display_labels, claim_labels=claim_labels,
+        host_refill_sections=host_refill_sections, current_evidence_names=current_evidence_names,
+        reader_tables=reader_tables, reader_figures=reader_figures,
     )
     if normalize_paper_language(manuscript_language) == "en":
         project_text = paper_display_text_projector(context, reader_display_labels, language="en")
@@ -3099,10 +3119,7 @@ def _bind_and_review_manuscript(
                 detail={"removed_sentences": removed_tbd_sentences},
             )
         )
-    manuscript_value_findings = audit_manuscript_numeric_claims(
-        bound,
-        per_step_records=per_step_records,
-    )
+    manuscript_value_findings = audit_manuscript_numeric_claims(bound, per_step_records=per_step_records)
     findings.extend(manuscript_value_findings)
     manuscript_numeric_findings = [
         *numeric_binding_findings,
@@ -3121,19 +3138,11 @@ def _bind_and_review_manuscript(
         if outcome_finding is not None:
             question_coverage_findings.append(outcome_finding)
     findings.extend(question_coverage_findings)
-    reader_label_findings: tuple[ReaderLabelFinding, ...] = ()
-    if not writer_probe_mode and not manuscript_output_blockers:
-        from .manuscript_figures import ManuscriptFigureProjectionError
-
-        try:
-            _, _, reader_label_findings = project_and_audit_reader_displays(
-                bound, plan=plan, context=context, records=evidence.current_verified_records(per_step_records),
-                run_dir=run_dir, language=manuscript_language,
-            )
-        except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError):
-            # The existing provenance and document projection audits own these failures.
-            pass
-        _record_reader_label_findings(findings, reader_label_findings)
+    reader_label_findings = (
+        _audit_bound_reader_labels(bound, plan=plan, context=context, evidence=evidence, findings=findings,
+                                  per_step_records=per_step_records, run_dir=run_dir, language=manuscript_language)
+        if not writer_probe_mode and not manuscript_output_blockers else ()
+    )
     reader_label_blocked = any(finding.blocking for finding in reader_label_findings)
     manuscript_quality_errors = _persist_manuscript_quality_artifacts(
         bound=bound,
@@ -4502,6 +4511,41 @@ def _draft_bind_and_repair_manuscript(
     return draft, binding
 
 
+def _prepare_manuscript_delivery(
+    pipeline: Any, *, binding: _BindingStageResult, draft: _DraftStageResult,
+    context: ResearchContext | None, plan: AnalysisPlan, evidence: Any, run_dir: Path,
+    findings: List[ValidationFinding], literature: Optional[LiteratureBundle],
+    per_step_records: Sequence[Dict[str, Any]], language: str,
+) -> tuple[_BindingStageResult, str | None]:
+    """Apply delivery gates and re-audit any deferred source flow."""
+    if any(finding.blocking for finding in binding.reader_label_findings):
+        return binding, str(ManuscriptRegisteredLabelLeak(binding.reader_label_findings))
+    causal_blockers = _causal_delivery_blockers(
+        bound=binding.bound,
+        evidence_records=evidence.current_verified_records(per_step_records),
+        run_dir=run_dir, numeric_binding_map=binding.numeric_binding_map,
+    )
+    if causal_blockers:
+        findings.append(ValidationFinding(
+            validator="causal_delivery_gate", severity="error",
+            message="The draft asserts causation for a linked associational result; revise the claim before delivery.",
+            evidence_ids=sorted({eid for hit in causal_blockers for eid in hit.linked_evidence_ids}),
+            detail={"reportability_allowed": False, "hits": [hit.to_json() for hit in causal_blockers]},
+        ))
+        return binding, "Revise causal wording linked to an associational result before delivery."
+
+    try:
+        binding = _append_deferred_source_flow(
+            pipeline, binding=binding, draft=draft, context=context, plan=plan,
+            evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
+            per_step_records=per_step_records, language=language,
+        )
+    except ManuscriptRegisteredLabelLeak as exc:
+        _record_reader_label_findings(findings, exc.findings)
+        return binding, str(exc)
+    return binding, None
+
+
 def run_write_phase(
     pipeline,
     *,
@@ -4755,46 +4799,21 @@ def run_write_phase(
         writer_probe_mode=writer_probe_mode, writer_probe_failed_steps=writer_probe_failed_steps,
         emit_progress=emit_progress,
     )
-    if any(finding.blocking for finding in binding.reader_label_findings):
-        return blocked_write_result(
-            binding.bound_path, str(ManuscriptRegisteredLabelLeak(binding.reader_label_findings))
-        )
-    causal_blockers = _causal_delivery_blockers(
-        bound=binding.bound,
-        evidence_records=evidence.current_verified_records(per_step_records),
-        run_dir=run_dir, numeric_binding_map=binding.numeric_binding_map,
+    delivery, blocker = _prepare_manuscript_delivery(
+        pipeline, binding=binding, draft=draft, context=context, plan=execute_result.plan,
+        evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
+        per_step_records=per_step_records, language=run_language,
     )
-    if causal_blockers:
-        findings.append(ValidationFinding(
-            validator="causal_delivery_gate", severity="error",
-            message="The draft asserts causation for a linked associational result; revise the claim before delivery.",
-            evidence_ids=sorted({eid for hit in causal_blockers for eid in hit.linked_evidence_ids}),
-            detail={"reportability_allowed": False, "hits": [hit.to_json() for hit in causal_blockers]},
-        ))
-        return blocked_write_result(binding.bound_path, "Revise causal wording linked to an associational result before delivery.")
-
-    try:
-        local_binding = _append_deferred_source_flow(
-            pipeline, binding=binding, draft=draft, context=context, plan=execute_result.plan,
-            evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
-            per_step_records=per_step_records, language=run_language,
-        )
-    except ManuscriptRegisteredLabelLeak as exc:
-        _record_reader_label_findings(findings, exc.findings)
-        return blocked_write_result(binding.bound_path, str(exc))
+    if blocker is not None:
+        return blocked_write_result(delivery.bound_path, blocker)
     current_verified_evidence_records = (
         evidence.current_verified_records(per_step_records)
-        if local_binding is not binding else draft.current_verified_evidence_records
+        if delivery is not binding else draft.current_verified_evidence_records
     )
-    binding = local_binding
-    manuscript_packet = draft.manuscript_packet
-    bound_path = binding.bound_path
-    manuscript_critique = binding.manuscript_critique
-
     _publish_and_audit_manuscript(
         pipeline,
-        bound=binding.bound,
-        bound_path=bound_path,
+        bound=delivery.bound,
+        bound_path=delivery.bound_path,
         context=context,
         plan=execute_result.plan,
         current_verified_evidence_records=current_verified_evidence_records,
@@ -4822,9 +4841,9 @@ def run_write_phase(
 
     return WritePhaseResult(
         literature=literature,
-        bound_path=bound_path,
-        manuscript_packet=manuscript_packet,
-        manuscript_critique=manuscript_critique,
+        bound_path=delivery.bound_path,
+        manuscript_packet=draft.manuscript_packet,
+        manuscript_critique=delivery.manuscript_critique,
         writer_probe_mode=writer_probe_mode,
         writer_probe_failed_steps=tuple(writer_probe_failed_steps),
     )

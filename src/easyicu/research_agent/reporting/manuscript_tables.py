@@ -584,7 +584,7 @@ def validate_manuscript_exposure_labels(plan: AnalysisPlan, context: ResearchCon
 def _table_one_labels(context, display_labels, *, language):
     labels = paper_language_display_labels(context, display_labels, language=language, include_unlabeled=True)
     for variable in getattr(context, "variables", ()):
-        unit = (variable.unit or "").strip()
+        unit = (getattr(variable, "unit", None) or "").strip()
         label = labels.get(variable.name, variable.name.replace("_", " "))
         if unit and unit.casefold() not in {"unitless", "dimensionless", "none", "n/a", "1"}:
             suffix = f"({unit})"

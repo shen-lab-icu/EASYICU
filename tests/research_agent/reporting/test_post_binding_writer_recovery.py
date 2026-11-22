@@ -145,15 +145,15 @@ def test_drafting_reviewer_sees_current_errors_and_preserves_recovered_history(t
     assert sha256_of_file(tmp_path / first_json.relative_path) == first_json.sha256
 
 
-GOOD = """# Potassium and renal readmission in a retrospective ICU cohort
+GOOD = """# Serum potassium and renal readmission in a retrospective ICU cohort
 
-**Keywords:** potassium, kidney, readmission, cohort, prediction
+**Keywords:** serum potassium, kidney, renal readmission, cohort, prediction
 
 ## Abstract
 
 **Background:** Renal readmission is a clinically relevant endpoint.
 
-**Methods:** We assessed the supplied potassium representation.
+**Methods:** We assessed the supplied serum potassium representation.
 
 **Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}.
 
@@ -161,7 +161,7 @@ GOOD = """# Potassium and renal readmission in a retrospective ICU cohort
 
 ## Introduction
 
-Potassium measurements can inform the design of prognostic research.
+Serum potassium measurements can inform the design of prognostic research.
 
 ## Methods
 
@@ -552,7 +552,7 @@ def test_binding_filter_removes_prose_citing_a_registered_alias(strict_writer_ru
 @pytest.mark.parametrize(("citation", "removed_count"), [("retired_enrollment", 1), ("renal_summary", 1)])
 def test_comparison_counts_as_one_binding_filter_removal(tmp_path, strict_writer_run, citation, removed_count):
     run, client, _, _ = strict_writer_run
-    opener = "Potassium measurements can inform the design of prognostic research."
+    opener = "Serum potassium measurements can inform the design of prognostic research."
     prefix = "{evidence:renal_summary} " if citation == "renal_summary" else ""
     comparison = f"Enrollment was 812 {prefix}vs. 913 across wards {{evidence:{citation}}}."
     initial = _STRICT_GOOD.replace(opener, f"{comparison} {opener}")
@@ -596,7 +596,7 @@ def test_numeric_filter_removes_rejected_markdown_from_the_repair_source(
     tmp_path, strict_writer_run, before, rejected, after,
 ):
     run, client, _, _ = strict_writer_run
-    opener = "Potassium measurements can inform the design of prognostic research."
+    opener = "Serum potassium measurements can inform the design of prognostic research."
     initial = _STRICT_GOOD.replace(opener, f"{opener}\n\n{before}{rejected}\n{after}")
     response = f"## Introduction\n\n{_section(_STRICT_GOOD, 'Introduction')}\n\n{before}{after}"
     _, binding = run(initial, [response])
@@ -851,7 +851,7 @@ def test_dh4_shape_repairs_numeric_and_stale_evidence_removals_with_repeated_sen
     from easyicu.research_agent.reporting.manuscript_audit_repair import EVIDENCE_REMOVAL, NUMERIC_REMOVAL
 
     run, client, findings, _ = strict_writer_run
-    repeated = "Potassium measurements can inform the design of prognostic research."
+    repeated = "Serum potassium measurements can inform the design of prognostic research."
     stale = "The outcome count was 777 {evidence:retired_summary}."
     initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND).replace(
         "## Discussion\n\n", f"## Discussion\n\n{repeated}\n\n",
