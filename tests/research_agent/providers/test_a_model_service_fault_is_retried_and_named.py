@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from easyicu.research_agent.agents.progressive_payload import progressive_outline_structured_output_request
 from easyicu.research_agent.providers import codex_app_server, llm
@@ -16,6 +17,7 @@ from easyicu.research_agent.providers.strict_json_schema import (
     assert_closed_json_schema,
 )
 from tests.support.provider_app_server import _authorized_client, _FakeRuntime
+from tests.support.schema_refs import resolve_local_schema
 
 _INVALID_SCHEMA = {
     "message": json.dumps({
@@ -114,17 +116,33 @@ def test_a_rejected_request_is_not_retried_and_keeps_its_code(tmp_path: Path, mo
     assert not codex_app_server.codex_failure_is_transient(raised.value)
 
 
-@pytest.mark.parametrize(("design_cards", "citations"), [((), ("c1",)), (None, ()), (("c1",), ("c1",))])
+@pytest.mark.parametrize(
+    ("design_cards", "citations"),
+    [((), ("c1",)), (None, ()), (("c1",), ("c1", "background"))],
+)
 def test_an_outline_without_design_cards_is_a_valid_strict_schema(design_cards: Any, citations: Any) -> None:
     request = progressive_outline_structured_output_request(
-        analysis_types=["descriptive_epidemiology"], variable_names=["age"], scientific_action_ids=["a1"],
+        analysis_types=["descriptive_epidemiology"], variable_names=["synthetic_feature"], scientific_action_ids=["a1"],
         allowed_literature_citation_keys=citations, design_card_citation_keys=design_cards,
     )
     schema = json.loads(request.transport_schema_json)
 
-    assert_closed_json_schema(schema)
-    decisions = schema["$defs"]["ResearchDesignCandidate"]["properties"]["literature_design_decisions"]
+    assert request.strict
+    candidate = resolve_local_schema(schema, schema["$defs"]["ResearchDesignCandidate"])
+    decisions = resolve_local_schema(schema, candidate["properties"]["literature_design_decisions"])
+    assert decisions.get("type") == "array"
     assert isinstance(decisions.get("items"), dict)
+    assert_closed_json_schema(schema)
+
+    allowed_decision_keys = citations if design_cards is None else design_cards
+    if not allowed_decision_keys:
+        assert decisions.get("maxItems") == 0
+        assert Draft202012Validator(decisions).is_valid([])
+    else:
+        assert decisions.get("maxItems", 1) > 0
+        decision = resolve_local_schema(schema, decisions["items"])
+        keys = resolve_local_schema(schema, decision["properties"]["citation_keys"])
+        assert resolve_local_schema(schema, keys["items"])["enum"] == list(allowed_decision_keys)
 
 
 def test_the_strict_owner_refuses_an_array_without_items() -> None:
