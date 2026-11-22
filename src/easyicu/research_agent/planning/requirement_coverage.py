@@ -517,7 +517,7 @@ _NAMES: dict[PlanDeliverableKind, tuple[str, ...]] = {
 }
 _BY_NAME = {name: kind for kind, names in _NAMES.items() for name in names}
 _ORDERED_NAMES = sorted(_BY_NAME, key=len, reverse=True)
-_JOINERS = (", and ", " and ", ",", "、", "，", "以及", "和", "与", "及")
+_JOINERS = (", and ", ",and ", " and ", ",", "、", "，", "以及", "和", "与", "及")
 _PREFIXES = (
     "please provide ", "please include ", "provide ", "include ", "deliver ", "report ",
     "请提供", "请包含", "请报告", "提供", "包含", "报告",

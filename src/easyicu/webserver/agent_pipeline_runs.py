@@ -8797,16 +8797,24 @@ def make_research_pipeline_run_runner(
                         resolve_operational_covariates,
                     )
 
-                    cov_resolution = resolve_operational_covariates(
-                        Path(acquisition.universe_path),
-                        declared_covariates=covariates,
-                        operationalizations=dict(
-                            study.get("covariate_operationalizations") or {}
-                        ),
-                    )
-                    host_derived_bindings = tuple(
-                        binding.to_dict() for binding in cov_resolution.host_derived_bindings
-                    )
+                    # Display-only: the plan card lists host-derived bindings. A universe or
+                    # binding the runtime compile cannot resolve is reported by that compile
+                    # at its own owner, never by this projection.
+                    try:
+                        cov_resolution = resolve_operational_covariates(
+                            Path(acquisition.universe_path),
+                            declared_covariates=covariates,
+                            operationalizations=dict(
+                                study.get("covariate_operationalizations") or {}
+                            ),
+                        )
+                    except WebScientificRuntimeProjectionError:
+                        cov_resolution = None
+                    if cov_resolution is not None:
+                        host_derived_bindings = tuple(
+                            binding.to_dict()
+                            for binding in cov_resolution.host_derived_bindings
+                        )
             except WebScientificRuntimeProjectionError as exc:
                 raise ResearchPipelineRunError(
                     exc.code,

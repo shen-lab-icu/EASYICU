@@ -83,6 +83,25 @@
     return `<section class="gpi-host-derived-bindings" data-gpi-host-derived-bindings="true"><strong>${esc(heading)}</strong><ul>${items}</ul></section>`;
   }
 
+  const FORWARD_CARD_CODES = ['plan_scientific_changes_required', 'agent_plan_revision_nonconvergent', 'question_requirement_not_covered'];
+
+  /* A review whose every option only starts a revised study version has nothing answered yet. */
+  function isRevisionOnly(item) {
+    const options = item && item.decision_context && Array.isArray(item.decision_context.options)
+      ? item.decision_context.options : [];
+    return options.length > 0 && options.every(option => option && option.kind === 'prefill');
+  }
+
+  /* What a stopped plan card adds: the review's forward actions (so it never ends without a way on)
+     and the host-derived covariate bindings kept visible until the researcher reviews them. */
+  function cardExtras(review, code, helpers) {
+    const { skipForward = false } = helpers || {};
+    return {
+      forwardActions: !skipForward && FORWARD_CARD_CODES.includes(code) ? forwardActionsHtml(review, helpers) : '',
+      bindings: hostDerivedBindingsHtml(review, helpers),
+    };
+  }
+
   function covariateOperationalizationStopHtml(stopDetails, { tr, esc, disabled = false }) {
     const card = stopDetails && stopDetails.decision_card && typeof stopDetails.decision_card === 'object'
       ? stopDetails.decision_card
@@ -197,6 +216,8 @@
     optionsHtml,
     forwardActionsHtml,
     hostDerivedBindingsHtml,
+    cardExtras,
+    isRevisionOnly,
     covariateOperationalizationStopHtml,
     arrangementQuestionFromSummary,
   });

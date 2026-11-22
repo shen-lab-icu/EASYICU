@@ -1976,13 +1976,14 @@ def _capability_downgraded_to_analysis_only(
     from ..authority.runtime_artifacts import verified_run_evidence_path
     from ..research_context.concept_population import context_data_constraints
 
-    confirmations = context_data_constraints(context).get("confirmations")
+    constraints = context_data_constraints(context)
+    confirmations = constraints.get("confirmations") if isinstance(constraints, Mapping) else None
     if (
         isinstance(confirmations, Mapping)
         and confirmations.get("plan_capability_analysis_only") is True
     ):
         return True
-    if evidence is not None:
+    if evidence is not None and callable(getattr(evidence, "get", None)):
         review_record = evidence.get("scientific_plan_review")
         if review_record is not None:
             path = verified_run_evidence_path(evidence.root, review_record)

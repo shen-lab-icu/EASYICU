@@ -26,7 +26,7 @@ _PUNCTUATION = str.maketrans({
 })
 _QUOTE_PARTS = re.compile(r"\s+|\S")
 _CJK_NAMES = ("CJK ", "HIRAGANA ", "KATAKANA ", "HANGUL ", "BOPOMOFO ")
-_OPTIONAL_SPACE_CHARS = frozenset("<>=≤≥-/,;:()[]")
+_OPTIONAL_SPACE_CHARS = frozenset("<>=≤≥-/()[]")
 _SENTENCE_SPLIT = re.compile(r"(?<=[。！？.?!;；])\s+|\n+")
 
 

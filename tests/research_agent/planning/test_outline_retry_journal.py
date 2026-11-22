@@ -288,7 +288,7 @@ def test_replay_rebuilds_the_bounded_capability_gap_repair(tmp_path, monkeypatch
             outline_retry_journal={"task": task, "run_dir": tmp_path / "continued",
                                    "source_path": source, "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
                                    "literature_sha256": "e" * 64})
-    assert stopped.value.reason_code == "progressive_capability_gap"
+    assert stopped.value.reason_code == "progressive_capability_gap_confirmation_required"
     assert len(calls) == 4 and calls[1] == calls[2]
 
 

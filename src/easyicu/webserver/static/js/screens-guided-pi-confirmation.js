@@ -1107,22 +1107,12 @@
         tr, esc, disabled: host.busy(),
       }) || '';
       const failureNotice = latestAttemptFailureHtml();
-      // Host-resolved covariate columns stay visible (and marked unreviewed) until the researcher checks them.
-      const hostBindingsOwner = window.EasyICU.guidedPi.optional('planDecisions');
-      const hostBindings = hostBindingsOwner && typeof hostBindingsOwner.hostDerivedBindingsHtml === 'function'
-        ? hostBindingsOwner.hostDerivedBindingsHtml(review, { tr, esc })
-        : '';
       const decisionActions = firstDecisionCopy && Array.isArray(firstDecisionCopy.options)
         ? firstDecisionCopy.options.map(option => `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(String(firstDecisionItem && firstDecisionItem.code || ''))}" data-gpi-plan-decision-option="${esc(option.optionId)}"${firstDecisionCopy.cardSha256 ? ` data-gpi-plan-decision-card="${esc(firstDecisionCopy.cardSha256)}"` : ''}><strong>${esc(option.label)}</strong><span>${esc(option.effect)}</span>${option.requirement ? `<small>${esc(option.requirement)}</small>` : ''}</button>`).join('')
         : '';
       const timingAlternatives = timingAlternativesHtml(firstDecisionCopy);
-      // Forward actions of the review (typed options for further findings, and the
-      // blockers a revision cannot close) so a stopped plan card never ends without a way on.
-      const planDecisionsOwner = window.EasyICU.guidedPi.optional('planDecisions');
-      const forwardActions = !timingAlternatives && planDecisionsOwner && typeof planDecisionsOwner.forwardActionsHtml === 'function'
-        && ['plan_scientific_changes_required', 'agent_plan_revision_nonconvergent', 'question_requirement_not_covered'].includes(confirmation.code)
-        ? planDecisionsOwner.forwardActionsHtml(review, { tr, esc, disabled: host.busy() })
-        : '';
+      // Plan-card extras owned by planDecisions: the review's forward actions and host-derived bindings.
+      const { forwardActions = '', bindings: hostBindings = '' } = window.EasyICU.guidedPi.optional('planDecisions')?.cardExtras?.(review, confirmation.code, { tr, esc, disabled: host.busy(), skipForward: Boolean(timingAlternatives) }) || {};
       const { readiness, retryPlanRevision } = confirmation;
       const stopEdits = (confirmation.stopEdits || []).map(action => {
         const copy = stopActionCopy(action, tr);
@@ -1439,10 +1429,7 @@
           requirement: '',
         })),
       };
-      const itemOptions = item && item.decision_context && Array.isArray(item.decision_context.options)
-        ? item.decision_context.options : [];
-      // Every option only starts a revised study version: nothing here is answered yet.
-      const revisionOnly = itemOptions.length > 0 && itemOptions.every(option => option && option.kind === 'prefill');
+      const revisionOnly = Boolean(window.EasyICU.guidedPi.optional('planDecisions')?.isRevisionOnly?.(item));
       return {
         cardTitle: revisionOnly
           ? tr('This plan needs a change to the study before it can run', '这份计划需要先调整研究设置才能运行')
