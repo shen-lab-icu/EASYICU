@@ -101,6 +101,7 @@ from ..planning.question_requirements import (
     question_effect_measures,
     question_requirements_schema,
     question_requirements_shape,
+    quote_names_competing_exposures,
     requirement_delivery_kinds,
     question_analysis_exposures,
 )
@@ -1769,6 +1770,7 @@ def run_family_spec_attempt(
                 "progressive_distribution_spec_invalid",
                 "progressive_distribution_missingness_authority_invalid",
                 "progressive_question_named_exposure_demoted",
+                "progressive_question_exposure_choice_ungrounded",
                 "progressive_stated_population_condition_missing",
                 "declared_exposure_level_empty",
             }
@@ -1805,12 +1807,35 @@ def run_family_spec_attempt(
                 parse_family_plan_spec(raw, request, capture_typings=capture_typings)
                 if typing_shadow_enabled() else parse_family_plan_spec(raw, request)
             )
+            ungrounded_choices = {
+                item.id: list(item.analysis_exposures)
+                for item in spec.question_requirements
+                if (item.coverage == "needs_choice" or len(item.analysis_exposures) > 1)
+                and not quote_names_competing_exposures(
+                    item.quote,
+                    item.analysis_exposures,
+                    requirements=spec.question_requirements,
+                    named=request.question_named_concepts,
+                )
+            }
+            if ungrounded_choices:
+                if parse_attempts <= parse_limit:
+                    raise ProgressivePlanCompileError(
+                        "progressive_question_exposure_choice_ungrounded",
+                        f"Only a requirement whose quote names two or more competing exposures "
+                        f"may use coverage='needs_choice' or multiple analysis_exposures; "
+                        f"{ungrounded_choices} does not name competing exposures. Use "
+                        "analysis_exposures=[] and the appropriate typed kind/coverage instead.",
+                        path="question_requirements",
+                    )
+                attempt.prompt_metrics["question_exposure_choice_ungrounded_fallback"] = ungrounded_choices
             choices = {
                 item.id: list(exposures)
                 for item in spec.question_requirements
                 if item.coverage != "needs_choice" and (exposures := question_analysis_exposures(
                     item, spec.question_requirements,
                     sealed=(request.primary_exposure, request.outcome),
+                    named=request.question_named_concepts,
                 ))
                 # The researcher already chose to analyse only the primary
                 # exposure (B29): the other mention stays a definition.

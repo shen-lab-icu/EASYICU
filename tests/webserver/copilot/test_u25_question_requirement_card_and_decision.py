@@ -385,11 +385,19 @@ def test_capability_gap_and_unknown_kind_do_not_offer_adopt_default() -> None:
         recorded=[QUESTION_REQUIREMENTS_REVIEW_FILENAME],
     )
     assert gap_notes is not None
-    assert "forward_decision" not in gap_notes
+    # U37: capability_gap receives its own typed capability-gap forward card
+    # (capability confirmation / downgrade to analysis-only), never adopt_default.
+    gap_forward = gap_notes.get("forward_decision")
+    assert isinstance(gap_forward, dict)
+    assert gap_forward["code"] == "QUESTION_REQUIREMENT_CAPABILITY_GAP"
+    assert DEFAULT_HANDLING_OPTION_ID not in {
+        opt["option_id"] for opt in gap_forward["decision_context"]["options"]
+    }
     gap_html = _render_card(
         gap_notes, QUESTION_REQUIREMENT_APPROVAL_STOPS["capability_gap"], lang="en"
     )
-    assert "data-gpi-plan-decision-option=" not in gap_html
+    assert f'data-gpi-plan-decision-option="{DEFAULT_HANDLING_OPTION_ID}"' not in gap_html
+    assert 'data-gpi-plan-decision-code="QUESTION_REQUIREMENT_CAPABILITY_GAP"' in gap_html
 
     unknown_notes = project_question_requirement_notes(
         _review_payload(

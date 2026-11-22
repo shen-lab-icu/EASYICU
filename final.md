@@ -1,0 +1,44 @@
+STATUS: DONE
+
+## What Changed
+- `src/easyicu/research_agent/planning/requirement_coverage.py`: added typed host-step owners (`measurement_audit_owner_steps`, `cohort_accounting_owner_steps`, `sensitivity_analysis_owner_steps`, `prediction_model_owner_steps`, `phenotyping_owner_steps`, `survival_ph_diagnostics_owner_steps`) and neutral `measurement_audit` / sensitivity `PlanDeliverableKind` entries backed strictly by typed specs/outputs/inputs.
+- `src/easyicu/research_agent/planning/question_requirements.py`: (a) accepted `compiled_plan_sha256` on `host_facts` across post-compile shaping (still rejecting foreign digests); stopped hijacking 1-clause atomic non-methods quotes into `_judge_clauses`; added observation-window facet matching and typed clause owners; (b) added `quote_names_competing_exposures` so `question_named_exposure_choice_required` triggers only when the quote names >=2 competing exposures (or alternative operationalization of a shared stem); (c) structurally verified outcome-less trajectory outcome-association gaps as `capability_gap` + exported `QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION`; (d) added typed `RequirementKind` values (`measurement_audit`, `sensitivity_analysis`, `prediction_model`, `phenotyping`).
+- `src/easyicu/research_agent/agents/family_spec_planner.py`: added retryable parse feedback `progressive_question_exposure_choice_ungrounded` rejecting ungrounded `needs_choice` / `analysis_exposures` on non-competing requirements.
+- `src/easyicu/webserver/pi_copilot/plan_decisions.py`: added typed non-waivable Class-A forward action patterns (`unsealed_survival_owner`, `unsealed_trajectory_owner`) for `SURVIVAL_LANDMARK_OWNER_NOT_SEALED` and `TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED`, plus `QUESTION_REQUIREMENT_CAPABILITY_GAP` options (confirm capability gap / downgrade to analysis-only / revise question; never `adopt_default_record_limitation`).
+- `src/easyicu/webserver/pi_copilot/question_requirement_notes.py`: projected `QUESTION_REQUIREMENT_CAPABILITY_GAP` forward decisions for `capability_gap` rows; defaulted `exposure_arrangement_offer` to `analyse_both` on explicit "assess/evaluate both" quotes.
+- NEW tests: `tests/research_agent/planning/test_u37_requirement_judge_and_exposure_choice.py`, `tests/webserver/copilot/test_u37_capability_gap_and_arrangement_cards.py`.
+- Edited existing test assertion (provably pinned pre-U37 `capability_gap` dead-end): `tests/webserver/copilot/test_u25_question_requirement_card_and_decision.py:388,392` now asserts `gap_notes["forward_decision"]["code"] == "QUESTION_REQUIREMENT_CAPABILITY_GAP"` and that `adopt_default_record_limitation` is absent.
+
+## Failing-First Evidence & Test Results (PYTHONPATH=$PWD/src:$PWD ~/easyicu_dev9/venv311/bin/python -m pytest <file> --basetemp=$TMPDIR/bt_<n> -q)
+- `tests/research_agent/planning/test_u37_requirement_judge_and_exposure_choice.py`: **16 failed, 3 passed** before -> **19 passed** after.
+- `tests/webserver/copilot/test_u37_capability_gap_and_arrangement_cards.py`: **5 failed, 1 passed** before -> **6 passed** after.
+- Adjacent & governance suites (all passed): `test_a_question_states_what_its_plan_must_answer.py` (149), `test_family_spec_planner.py` (48), `test_a_cohort_count_requirement_has_its_typed_owner.py` (10), `test_an_answered_exposure_choice_is_not_asked_again.py` (9), `test_u25_generic_question_requirements_and_default_limitation.py` (9), `test_a_changed_requirement_is_not_a_dropped_one.py` (6), `test_u25_question_requirement_card_and_decision.py` (4), `test_u28_roster_arrangement_and_card_wiring.py` (5), `test_pi_copilot_exposure_arrangement.py` (8), `test_plan_decision_duplicate_robustness_and_forward_actions.py` (24), `test_capability_gap_confirmation_card_and_exhaustion_receipt.py` (4), `test_pi_copilot_trajectory_configuration.py` (13), `test_a_survival_stop_offers_the_landmark_decision.py` (52), `test_every_review_decision_reads_in_chinese.py` (17), `test_research_agent_module_graph.py` (15).
+
+## Artifact Replay Table (./artifacts/ has 5 studies: M1, M2, H1, H3, M3; M3/run0 duplicates M1/run1)
+| Study/Req | Plan step carrying it (or none) | Owner / location (`file:line`) | Verdict |
+|---|---|---|---|
+| M1 r1 (bili + SOFA-2 liver) | `adjusted_association` (`bili` only) | `question_requirements.py:1306,1339` | run0: needs researcher decision; run1: true capability gap (single-exposure family) |
+| M1 r2 (audit missingness) | `measurement_audit` (omits `sofa2_liver`) | `question_requirements.py:1535`, `requirement_coverage.py:589` | judge false negative (no typed audit owner) + planner omission (`sofa2_liver`) |
+| M1 r3 (5 methods clauses) | 7 `host_facts` + `adjustment_proposal` | `question_requirements.py:1222,1249` | judge false negative (`host_facts` digest drift post-shaping -> now `covered`) |
+| M1 r4 (complete-case shrinkage) | `cohort_definition` + `robustness_replay` | `question_requirements.py:1574` | planner omission (`sofa2_liver` listed in `concepts`; cohort step lacks it) |
+| M1 r5 (missingness sensitivity) | `robustness_replay` (`bili`/`death`/`age`/`sex`) | `question_requirements.py:1535` | judge false negative (no typed sensitivity owner) + planner omission (`sofa2_liver`) |
+| M1 r6 (complete-case vs full) | `adjusted_association` + `robustness_replay` | `question_requirements.py:1642` | run0: `covered`; run1: planner omission (`sofa2_liver` added to `concepts`) |
+| M2 run0 r1,r2 | default section; `primary_performance` | `question_requirements.py:1456,1646` | `covered_by_default_section` / `attested` (typed `prediction_model` added) |
+| M2 run1 r1 (24h prediction) | `primary_performance` + 550 window `host_facts` | `question_requirements.py:1222,1522` | judge false negative (clause hijack + digest drift + no prediction owner -> `covered`) |
+| H1 run0 blocker (unsealed surv) | none until sealed | `plan_decisions.py:1948` | true capability gap (was missing Class-A forward pattern -> now typed card) |
+| H1 run0 r1 (vent status/dur) | `primary_survival_suite` (`vent_ind` only) | `question_requirements.py:1306` | needs researcher decision (time-varying duration = true capability gap) |
+| H1 run0 r2,r3 | `primary_survival_suite` | `question_requirements.py:1646` | `attested` |
+| H1 run0 r4,r5; run1 r1 | `primary_survival_suite` + survival figure | `study_intent.py:1841` (out of scope) | upstream bug misreads `"PH"` as blood `ph`; judge stays honest on unconsumed `ph` |
+| H1 run1 r2 (PH non-const HR) | `primary_survival_suite` (PH/RMST/TV outputs) | `question_requirements.py:1522` | judge false negative (clause hijack; fixed via typed PH owner) + upstream `ph` bug |
+| H3 run0 blocker (unsealed traj) | none until sealed | `plan_decisions.py:800,1948` | true capability gap (had no options/card -> now typed non-waivable card) |
+| H3 run1 r1 (SOFA or lactate) | `00_representation`/`01_candidates` (SOFA-2) | `question_requirements.py:1306` | needs researcher decision |
+| H3 run1 r2 (traj vs outcome) | none (`endpoint=None`) | `question_requirements.py:1665`, `question_requirement_notes.py:144` | true capability gap (downgraded to bare `not_covered` -> now verified `capability_gap` + typed card) |
+| H3 run1 r3,r4 (align/methods) | `00_representation`/`01_candidates`/`02_stability` | `question_requirements.py:1306`, `family_spec_planner.py:1791` | judge false negative (over-triggered exposure choice; 0 competing exposures -> `attested`) |
+| H3 run1 r5 (not causal groups) | `design_selection` (`cannot_prove`) | `question_requirements.py:1013,1522` | judge false negative (1-clause atomic quote hijacked -> `attested`) |
+| M3 run1 r1,r3 | `cohort_accounting`; `cluster_characterization` | `question_requirements.py:1558,1646` | `definition_only` / `attested` |
+| M3 run1 r2 (clinical subtypes) | `primary_cluster_solution` (16 features) | `orchestration/workflow.py:1450`, `question_requirements.py:1646` | judge false negative (repair loop restored draft-1 `not_covered` over unverified `attested`; typed `phenotyping` owner fixes) |
+
+## Repair Loop, Out-of-Scope & JS Card Copy Notes
+- **Repair non-convergence**: (1) `orchestration/workflow.py:1450` restores prior `verified` `not_covered` over unverified `attested` (fixed by host-verified typed owners); (2) `family_spec_planner.py` lacked parse feedback for ungrounded `needs_choice` (fixed).
+- **Out of scope**: `study_intent.py:1841` / `research_launch_scientific.py:1855` matches `"PH"` (proportional hazards) to arterial blood `ph` in H1; left untouched per file scope (judge honestly keeps unconsumed `ph` uncovered).
+- **JS card copy (no JS edited)**: `screens-guided-pi-question-requirements.js:221` renders `QUESTION_REQUIREMENT_CAPABILITY_GAP` buttons automatically; add a zh/en vocabulary prompt in `screens-agent-reader-vocab.js` for `TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED` ("请指定固定时间窗纵向轨迹变量与观察窗口，或改为横断面分型。").

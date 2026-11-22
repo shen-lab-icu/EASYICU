@@ -51,7 +51,8 @@ RequirementKind = Literal["outcome", "sensitivity", "covariate", "question"]
 RequirementCoverageStatus = Literal["covered", "missing", "unsupported"]
 PlanDeliverableKind = Literal[
     "literature_grounded_design", "population_description", "reproducible_analysis",
-    "missing_data_handling", "repeated_admission_handling", "diagnostics", "sensitivity_analyses",
+    "missing_data_handling", "repeated_admission_handling", "diagnostics",
+    "measurement_audit", "sensitivity_analyses",
 ]
 
 
@@ -511,8 +512,16 @@ _NAMES: dict[PlanDeliverableKind, tuple[str, ...]] = {
         "handling of repeat stays", "重复入院处理", "重复住院处理", "重复入住处理",
     ),
     "diagnostics": ("diagnostics", "analysis diagnostics", "诊断检查", "分析诊断"),
+    "measurement_audit": (
+        "measurement audit", "missingness audit", "missing-data audit", "audit missingness",
+        "audit missing data", "missingness and measurement audit",
+        "缺失审计", "重点审计缺失", "审计缺失", "测量审计", "缺失率审计",
+    ),
     "sensitivity_analyses": (
-        "sensitivity analysis", "sensitivity analyses", "sensitivity checks", "敏感性分析",
+        "sensitivity analysis", "sensitivity analyses", "sensitivity checks",
+        "missing-data sensitivity analysis", "missing data sensitivity analysis",
+        "complete-case sensitivity analysis", "complete case sensitivity analysis",
+        "敏感性分析", "缺失处理敏感性分析", "缺失值敏感性分析", "完整病例敏感性分析",
     ),
 }
 _BY_NAME = {name: kind for kind, names in _NAMES.items() for name in names}
@@ -595,9 +604,197 @@ def _owns(kind: PlanDeliverableKind, step: AnalysisStep, plan: AnalysisPlan) -> 
             return prediction_subgroup_step_matches(step)
         except ValueError:
             return False
+    if kind == "measurement_audit":
+        return bool(measurement_audit_owner_steps(plan)) and step.step_id in measurement_audit_owner_steps(plan)
     return step.robustness_replay_spec is not None or (
         step.planned_analysis_role == "sensitivity" and _registered_analysis(step, plan)
     )
+
+
+def _step_consumes_all(denoted: Sequence[frozenset[str]], available: set[str]) -> bool:
+    return all(bool(columns & available) for columns in denoted)
+
+
+def measurement_audit_owner_steps(
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]] = (),
+) -> tuple[str, ...]:
+    """Steps with a complete typed measurement-audit spec whose declared tables exist."""
+
+    owners: list[str] = []
+    for step in plan.steps:
+        spec = getattr(step, "measurement_audit_spec", None)
+        if spec is None or not getattr(spec, "products", None):
+            continue
+        outputs = set(step.expected_outputs)
+        if not all(f"table:{item.product_id}" in outputs for item in spec.products):
+            continue
+        if denoted and not _step_consumes_all(denoted, set(step.inputs)):
+            continue
+        owners.append(step.step_id)
+    return tuple(owners)
+
+
+def cohort_accounting_owner_steps(
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]] = (),
+) -> tuple[str, ...]:
+    """Steps with the unique typed cohort-definition and flow owner contract."""
+
+    owners: list[str] = []
+    for step in plan.steps:
+        spec = getattr(step, "cohort_definition_spec", None)
+        if spec is None or not primary_analysis_cohort_producer_uses_universe(step=step, plan=plan):
+            continue
+        available = set(step.inputs) | {spec.identity_column}
+        if denoted and not _step_consumes_all(denoted, available):
+            continue
+        owners.append(step.step_id)
+    return tuple(owners)
+
+
+def _robustness_spec_variables(plan: AnalysisPlan) -> set[str]:
+    variables: set[str] = set()
+    for spec in getattr(plan, "robustness_specs", None) or ():
+        missing_override = getattr(spec, "missing_override", None)
+        if isinstance(missing_override, Mapping):
+            raw_vars = missing_override.get("variables")
+            if isinstance(raw_vars, (list, tuple, set, frozenset)):
+                variables.update(str(value).strip() for value in raw_vars if str(value or "").strip())
+        for attr in ("exposure_override", "outcome_override"):
+            override = getattr(spec, attr, None)
+            if isinstance(override, Mapping):
+                for key in ("variable", "column", "name"):
+                    val = str(override.get(key) or "").strip()
+                    if val:
+                        variables.add(val)
+    return variables
+
+
+def sensitivity_analysis_owner_steps(
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]] = (),
+) -> tuple[str, ...]:
+    """Steps with a typed robustness replay or sensitivity analysis contract."""
+
+    from ..contracts.phenotyping_execution import cross_sectional_phenotyping_owns_step
+    from .robustness_contract import ROBUSTNESS_REPLAY_OUTPUT_PRODUCT_KINDS
+
+    robustness_vars = _robustness_spec_variables(plan)
+    has_robustness_specs = bool(getattr(plan, "robustness_specs", None))
+    owners: list[str] = []
+    for step in plan.steps:
+        replay = getattr(step, "robustness_replay_spec", None)
+        outputs = set(step.expected_outputs)
+        if replay is not None and getattr(replay, "products", None) and has_robustness_specs:
+            expected_tokens = {
+                f"{ROBUSTNESS_REPLAY_OUTPUT_PRODUCT_KINDS.get(item.output, 'table')}:{item.product_id}"
+                for item in replay.products
+            }
+            if expected_tokens <= outputs:
+                available = set(step.inputs) | robustness_vars
+                if not denoted or _step_consumes_all(denoted, available):
+                    owners.append(step.step_id)
+                    continue
+        if step.planned_analysis_role != "sensitivity":
+            continue
+        has_typed_sensitivity = (
+            getattr(step, "functional_form_spec", None) is not None
+            or getattr(step, "trajectory_stability_spec", None) is not None
+            or _preparation_has_missing_policy(step)
+            or any(
+                req.analysis_role == "sensitivity" and req.required_for_step_success
+                for req in step.model_requirements
+            )
+            or cross_sectional_phenotyping_owns_step(step)
+        )
+        if has_typed_sensitivity and (not denoted or _step_consumes_all(denoted, set(step.inputs))):
+            owners.append(step.step_id)
+    return tuple(owners)
+
+
+def prediction_model_owner_steps(
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]] = (),
+) -> tuple[str, ...]:
+    """Primary steps owned by the host static-prediction execution contract."""
+
+    from ..contracts.prediction_execution import (
+        static_prediction_execution_verdict,
+        static_prediction_model_columns,
+    )
+
+    owners: list[str] = []
+    for step in plan.steps:
+        if not static_prediction_execution_verdict(step).claimed:
+            continue
+        columns = set(static_prediction_model_columns(step))
+        if denoted and not _step_consumes_all(denoted, columns):
+            continue
+        owners.append(step.step_id)
+    return tuple(owners)
+
+
+def phenotyping_owner_steps(
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]] = (),
+    *,
+    sealed_owner_concepts: Mapping[str, Sequence[str] | frozenset[str] | set[str]] | None = None,
+) -> tuple[str, ...]:
+    """Primary steps owned by the cross-sectional phenotyping or sealed trajectory contract."""
+
+    from ..contracts.phenotyping_execution import (
+        cross_sectional_phenotyping_owns_step,
+        phenotyping_raw_input_columns,
+    )
+
+    owners: list[str] = []
+    for step in plan.steps:
+        if step.planned_analysis_role == "primary" and cross_sectional_phenotyping_owns_step(step):
+            available = set(phenotyping_raw_input_columns(step))
+            if not denoted or _step_consumes_all(denoted, available):
+                owners.append(step.step_id)
+            continue
+        method = str(getattr(step, "method", None) or "").strip()
+        if (
+            step.planned_analysis_role == "primary"
+            and plan.analysis_type in {"trajectory_clustering", "phenotyping"}
+            and step.runtime_outcome_contract is not None
+            and step.runtime_outcome_contract.owner_ref in step.icu_rule_refs
+            and method.startswith("signed_")
+        ):
+            available = set(step.inputs) | set((sealed_owner_concepts or {}).get(method, ()))
+            if not denoted or _step_consumes_all(denoted, available):
+                owners.append(step.step_id)
+    return tuple(owners)
+
+
+def survival_ph_diagnostics_owner_steps(
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]] = (),
+) -> tuple[str, ...]:
+    """Sealed survival primaries declaring PH diagnostics, RMST, and time-varying outputs."""
+
+    required_outputs = {
+        "table:landmark_ph_diagnostics",
+        "table:landmark_rmst_summary",
+        "table:landmark_time_varying_cox_summary",
+    }
+    owners: list[str] = []
+    for step in plan.steps:
+        if (
+            step.planned_analysis_role != "primary"
+            or step.runtime_outcome_contract is None
+            or step.runtime_outcome_contract.owner_ref not in step.icu_rule_refs
+            or not str(getattr(step, "method", None) or "").startswith("signed_")
+        ):
+            continue
+        if not required_outputs <= set(step.expected_outputs):
+            continue
+        if denoted and not _step_consumes_all(denoted, set(step.inputs)):
+            continue
+        owners.append(step.step_id)
+    return tuple(owners)
 
 
 def prefill_plan_deliverables(
@@ -739,4 +936,10 @@ __all__ = [
     "stated_subgroup_coverage",
     "stated_subgroup_owner_steps",
     "subgroup_actions_for_family",
+    "cohort_accounting_owner_steps",
+    "measurement_audit_owner_steps",
+    "phenotyping_owner_steps",
+    "prediction_model_owner_steps",
+    "sensitivity_analysis_owner_steps",
+    "survival_ph_diagnostics_owner_steps",
 ]
