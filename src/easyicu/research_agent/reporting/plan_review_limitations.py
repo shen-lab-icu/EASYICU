@@ -32,6 +32,7 @@ from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..orchestration.scientific_plan_review_gate import (
     SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID,
 )
+from ..planning.adjustment_authority import COVARIATE_OPERATIONALIZATION_LIMITATION
 from ..planning.scientific_review import (
     PUBLICATION_AUTHORITY_ONLY_FINDINGS,
     PlanScientificFinding,
@@ -44,6 +45,11 @@ from .manuscript_method_facts import missing_bound_method_facts
 #: The sentence that states each finding the manuscript must carry.
 PLAN_REVIEW_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType(
     {
+        COVARIATE_OPERATIONALIZATION_LIMITATION: (
+            "The adjustment set omitted covariates that could not be operationalized "
+            "on the bound data, so residual confounding from those variables cannot "
+            "be ruled out"
+        ),
         "POPULATION_CRITERION_NOT_APPLIED": (
             "A population criterion in the analysis plan was not applied to the "
             "analysed data, so the analysed cohort is broader than the "

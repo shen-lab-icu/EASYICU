@@ -11,6 +11,7 @@ from easyicu.research_agent.authority.declared_levels import closed_planning_lev
 from easyicu.research_agent.planning.family_spec import BASELINE_ASSOCIATION_FAMILY_ID, build_family_spec_request
 from easyicu.research_agent.planning.association_scope import baseline_association_context
 from easyicu.research_agent.schema import CohortDescriptor, ConceptDescriptor, ResearchContext, UserPreferences
+from .study_scientific_configuration import ScientificConfiguration
 
 
 def compile_baseline_association_runtime_projection(
@@ -85,7 +86,8 @@ def compile_baseline_association_runtime_projection(
             covariate_selection=study.get("covariate_selection") or "planner_selectable",
             covariates=list(declared_covariates), covariate_operationalizations=dict(covariate_operationalizations),
             data_constraints=json.dumps({
-                **{field: study.get(field) or [] for field in ("stated_adjustments", "stated_subgroups")},
+                "stated_adjustments": ScientificConfiguration.inspect(study).effective_stated_adjustments(),
+                "stated_subgroups": study.get("stated_subgroups") or [],
                 "materialization_window": {**window, "role": "outer_observation_window"} if window else None,
             }),
         ),

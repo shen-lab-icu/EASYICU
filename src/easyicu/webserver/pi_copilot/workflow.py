@@ -1713,7 +1713,13 @@ def _enrich_plan_review(
                 "decision_context": pending_card.model_dump(mode="json"),
             }]},
         })
-    if covariate_question is not None and snapshot.next_action_code == "failed_pipeline_requires_fresh_plan":
+    if covariate_question is not None and (
+        snapshot.next_action_code == "failed_pipeline_requires_fresh_plan"
+        or (
+            snapshot.next_action_code == "plan_scientific_changes_required"
+            and snapshot.plan_review_summary is None
+        )
+    ):
         return snapshot.model_copy(update={
             "next_action_code": "plan_scientific_changes_required",
             "next_actions": [],

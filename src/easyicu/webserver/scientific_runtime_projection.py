@@ -1604,6 +1604,7 @@ def resolve_operational_covariates(
             candidate_columns=candidate_columns,
             resolution_status=resolution_status,
             declared_covariates=declared_covariates,
+            operationalizations=operationalizations,
         )
         raise WebScientificRuntimeProjectionError(
             "web_covariate_operationalization_required",
@@ -1650,6 +1651,8 @@ def resolve_operational_covariates(
                 for declared in (colliding or list(declared_covariates))
             },
             declared_covariates=declared_covariates,
+            operationalizations=operationalizations,
+            column_collision=True,
         )
         raise WebScientificRuntimeProjectionError(
             "web_covariate_operationalization_ambiguous",
