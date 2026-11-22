@@ -24,8 +24,15 @@ from pathlib import Path
 import re
 from typing import Any, Protocol
 
+from ..authority.manuscript_claim_policy import (
+    fact_sentence_in_results,
+    place_scientific_claim_tokens_in_results,
+)
 from ..bounded_repair import RepairFeedback
-from .descriptive_report_facts import fill_baseline_cohort_subsection_from_facts
+from .descriptive_report_facts import (
+    fill_baseline_cohort_subsection_from_facts,
+    place_descriptive_report_facts,
+)
 from .manuscript_baseline import (
     _format_english_list,
     _replace_sentence_in_section,
@@ -60,6 +67,13 @@ from .manuscript_surface import (
     _strip_audit_markup,
     render_reader_manuscript,
 )
+from .manuscript_result_facts import result_fact_carriage, result_fact_rows
+from .manuscript_result_structure import (
+    planned_result_roles,
+    primary_result_heading,
+    required_result_subsections,
+)
+from .prediction_report_facts import prediction_performance_report_facts
 
 _METHODS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\bno\s)(?<!\bwithout\s)\badjustment covariates were\s+([^.;\n]+)", re.I),
@@ -143,6 +157,95 @@ def _replace_section_body_safe(text: str, heading: str, new_body: str) -> str:
     normalized = new_body.strip("\n")
     replacement = f"\n{normalized}\n\n" if normalized else "\n"
     return text[:start] + replacement + text[end:]
+
+
+def _ensure_result_section(text: str, heading: str) -> str:
+    if heading in _sections(text):
+        return text
+    following = {
+        "Results": r"Discussion|Limitations|Conclusion",
+        "Conclusion": r"Data and code availability|Funding|Ethics approval|Conflicts of interest",
+    }[heading]
+    boundary = re.search(rf"(?m)^## (?:{following})[ \t]*$", text)
+    index = boundary.start() if boundary else len(text)
+    return f"{text[:index].rstrip()}\n\n## {heading}\n\n{text[index:]}"
+
+
+def refill_registered_result_sections(
+    scaffold: str, *, sections: Collection[str], primary_result_facts: Sequence[Any],
+    evidence: Any, records: Sequence[Mapping[str, Any]], plan: Any,
+    claim_labels: Mapping[str, str],
+) -> str:
+    """Project host facts after Writer grammar and before STRICT binding."""
+    claims = tuple(evidence.authoritative_scientific_claims(records))
+    primary_heading = primary_result_heading(plan) if plan is not None else "Model performance"
+    performance = prediction_performance_report_facts(evidence, records, subsection=primary_heading)
+    primary_steps = {
+        step.step_id for step in getattr(plan, "steps", ()) if step.planned_analysis_role == "primary"
+    }
+    if primary_steps:
+        performance = tuple(fact for fact in performance if fact.step_id in primary_steps)
+    # The model-performance contract does not supply reader labels for comparing
+    # multiple primary models. Leave an ambiguous refill to the completeness gate.
+    if len({fact.evidence_id for fact in performance}) > 1:
+        performance = ()
+    registered_results = tuple(
+        fact for fact in primary_result_facts if "Results" in fact.required_result_sections
+    )
+    facts = (*registered_results, *performance) if "results" in sections else performance
+    if facts or ("results" in sections and claims):
+        scaffold = _ensure_result_section(scaffold, "Results")
+        body = _sections(scaffold)["Results"]
+        headings = tuple(dict.fromkeys((
+            *(required_result_subsections(plan) if plan is not None else ()),
+            *(fact.subsection for fact in facts),
+        )))
+        existing = _subsections(body)
+        body = "\n\n".join((body, *(f"### {name}" for name in headings if name not in existing)))
+        scaffold = _replace_section_body_safe(scaffold, "Results", body)
+        scaffold = place_descriptive_report_facts(scaffold, facts)
+    carried_claims = result_fact_carriage(
+        scaffold, facts=result_fact_rows(registered_results), claims=claims, evidence=evidence,
+    ).carried
+    if "results" in sections and claims:
+        scaffold = place_scientific_claim_tokens_in_results(
+            scaffold, claims=tuple(claim for claim in claims if claim.claim_ref not in carried_claims),
+            planned_step_roles=planned_result_roles(plan),
+        ).scaffold
+
+    if "conclusion" not in sections:
+        return scaffold
+    result_body = _sections(scaffold).get("Results", "")
+    conclusion = _sections(scaffold).get("Conclusion", "")
+    # Preserve existing numbers and claim authority even when the prose is short.
+    if _carries_numeric_or_claim(conclusion):
+        return scaffold
+    statements = [
+        claim.placeholder for claim in claims
+        if claim.analysis_role == "primary"
+        and (claim.placeholder in result_body or claim.claim_ref in carried_claims)
+        and not re.search(r"\d", claim.render_reader_text(include_estimate=False, labels=claim_labels))
+    ]
+    if not statements and performance:
+        reported = [fact for fact in performance if fact_sentence_in_results(scaffold, fact.text)]
+        if reported:
+            fields = {field for fact in reported for field in fact.source_fields}
+            topics = []
+            if fields & {"auroc", "average_precision"}:
+                topics.append("discrimination")
+            if "brier_score" in fields:
+                topics.append("prediction error")
+            if fields & {"calibration_intercept", "calibration_slope"}:
+                topics.append("calibration")
+            citations = " ".join(dict.fromkeys(f"{{evidence:{fact.evidence_id}}}" for fact in reported))
+            statements.append(
+                f"The held-out evaluation characterizes model {_format_english_list(topics)} "
+                f"within the study cohort {citations}."
+            )
+    if not statements:
+        return scaffold
+    scaffold = _ensure_result_section(scaffold, "Conclusion")
+    return _replace_section_body_safe(scaffold, "Conclusion", "\n\n".join(dict.fromkeys(statements)))
 
 
 def _carries_numeric_or_claim(sentence: str) -> bool:

@@ -35,6 +35,7 @@ from .manuscript_baseline import (
     extract_baseline_mentions_from_feedback,
     fill_missing_baseline_methods_statement,
 )
+from .manuscript_finding_classes import REQUIRED_SECTION_INCOMPLETE
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
     DEFINITION_NOT_FROM_DICTIONARY,
@@ -73,7 +74,7 @@ REPAIRABLE_MANUSCRIPT_CODES = frozenset({
     "MANUSCRIPT_DISPLAY_NOT_CALLED_OUT", "MANUSCRIPT_REPEATED_PARAGRAPH", "MANUSCRIPT_REPEATED_SENTENCE",
     "MANUSCRIPT_METRIC_UNNAMED", "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE",
     "MANUSCRIPT_PRIMARY_RESULT_COVERAGE_INCOMPLETE", "MANUSCRIPT_REPORTED_RESULT_DISCLAIMED",
-    "OWNER_CLAIM_TARGET_ABSENT",
+    "OWNER_CLAIM_TARGET_ABSENT", REQUIRED_SECTION_INCOMPLETE,
 })
 _CODE = re.compile(r"\b(?:MANUSCRIPT_[A-Z0-9_]+|OWNER_CLAIM_TARGET_ABSENT|writer_question_part_uncovered)\b")
 _MARKER = re.compile(
@@ -1089,6 +1090,13 @@ def _host_post_exhaustion_convergence(
     definition_repaired = False
     deduped_sections: set[str] = set()
 
+    refill_sections = tuple(
+        section for section in ("results", "conclusion")
+        if hasattr(current, "host_refill_sections")
+        and REQUIRED_SECTION_INCOMPLETE in _codes({section: errors.get(section, ())})
+    )
+    for section in refill_sections:
+        actions.append({"step": "d_fill_required_slot", "section": section, "action": "rebind_registered_results"})
     if had_filter_removals:
         actions.append({"step": "a_delete_failed_binding", "action": "retained_filtered_repair_scaffold"})
         for item in prior_filter_feedback:
@@ -1213,6 +1221,8 @@ def _host_post_exhaustion_convergence(
     for _pass in range(max_conv_passes):
         conv_start = len(findings)
         candidate = _with_scaffold(current, candidate_scaffold)
+        if refill_sections:
+            candidate = replace(candidate, host_refill_sections=refill_sections)
         try:
             checked = _check_candidate(
                 candidate,
@@ -2247,6 +2257,26 @@ def run_manuscript_audit_repair(
     if host_fallback_error is not None:
         _persist(run_dir, evidence, receipt)
         raise host_fallback_error
+    if REQUIRED_SECTION_INCOMPLETE in _codes(errors) and not _has_hard_authority_rejection(last_rejection):
+        incomplete_sections = [
+            section for section, messages in errors.items()
+            if REQUIRED_SECTION_INCOMPLETE in _codes({section: messages})
+        ]
+        remaining_codes = _remaining_codes(errors, binding, last_rejection)
+        receipt.update(
+            status="exhausted", stop_code=REQUIRED_SECTION_INCOMPLETE,
+            stop_reason="required_section_incomplete", remaining_codes=remaining_codes,
+        )
+        _persist(run_dir, evidence, receipt)
+        raise EvidenceEnforcementError(
+            f"{REQUIRED_SECTION_INCOMPLETE}: " + ", ".join(incomplete_sections),
+            detail={
+                "code": REQUIRED_SECTION_INCOMPLETE,
+                "stop_reason": "required_section_incomplete",
+                "sections": incomplete_sections,
+                "audit_codes": remaining_codes,
+            },
+        )
     if not errors and not last_rejection and _coverage_findings(binding):
         receipt["status"] = "non_repairable"
     if delivered_authority_changed:

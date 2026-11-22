@@ -44,9 +44,8 @@ class ManuscriptSectionSpec:
     required_subsections: tuple[str, ...] = ()
     # The length bound the instruction already states in prose. Carrying it as
     # data lets `scientific_maturity` report whether the Writer honoured its own
-    # request. These are advisory targets, not gates: the anti-stub floors in
-    # `scientific_maturity.section_word_floors` stay the only blocking bound, so a
-    # target can never become a quota a descriptive study is padded to meet.
+    # request. These advisory targets are separate from the final writer
+    # completeness and submission-readiness floors.
     # ``None`` means the instruction states no numeric bound; none is inferred.
     word_target: tuple[int, int] | None = None
     paragraph_target: tuple[int, int] | None = None
@@ -789,6 +788,7 @@ def _quality_repair_specs(
     analysis_plan: AnalysisPlan | None = None,
     repairable_warning_codes: frozenset[str] = frozenset(),
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
+    require_section_completeness: bool = False,
 ) -> tuple[tuple[ManuscriptSectionSpec, str], ...]:
     """Map deterministic manuscript findings to their section owners."""
 
@@ -815,6 +815,7 @@ def _quality_repair_specs(
         expected_baseline_mentions=expected_baseline_mentions,
         require_administrative_sections=False,
         registered_diagnostic_kinds=registered_diagnostic_kinds,
+        require_section_completeness=require_section_completeness,
     ).findings
     repair_findings = [
         finding for finding in findings
@@ -890,6 +891,7 @@ def quality_repair_section_errors(
     analysis_plan: AnalysisPlan | None = None,
     repairable_warning_codes: frozenset[str] = frozenset(),
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
+    require_section_completeness: bool = False,
 ) -> dict[str, tuple[str, ...]]:
     """Map errors and any accompanying allowed warnings to their section owners."""
 
@@ -904,6 +906,7 @@ def quality_repair_section_errors(
             expected_baseline_mentions=expected_baseline_mentions,
             repairable_warning_codes=repairable_warning_codes,
             registered_diagnostic_kinds=registered_diagnostic_kinds,
+            require_section_completeness=require_section_completeness,
         )
     }
 
