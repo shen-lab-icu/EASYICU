@@ -21,6 +21,10 @@ import pytest
 
 from easyicu.research_agent.authority.evidence_store import EvidenceEnforcementMode, EvidenceStore
 from easyicu.research_agent.authority.manuscript_method_facts import MethodFactAuthorityError
+from easyicu.research_agent.reporting.manuscript_method_facts import (
+    method_fact_binding,
+    place_manuscript_method_facts,
+)
 from easyicu.research_agent.reporting.manuscript_post import bind_numeric_values
 from easyicu.research_agent.research_context.builder import build_research_context
 from easyicu.research_agent.research_context.typed import RESEARCH_CONTEXT_V3_SCHEMA_VERSION
@@ -65,11 +69,16 @@ def test_a_prepared_context_quotes_its_exposure_and_outcome(tmp_path):
     assert "Recorded source definition for the primary outcome" in roles
     assert all(fact.evidence_id == "research_context" for fact in facts)
 
-    scaffold = "## Methods\n\n### Variables\n\n" + "\n\n".join(fact.scaffold for fact in facts)
+    scaffold, placed = place_manuscript_method_facts(
+        "## Methods\n\n### Study design and cohort\n\n### Variables\n\n", facts,
+    )
+    assert set(placed) == {fact.source_field for fact in facts}
     safe, removed = store.enforce_evidence_bound_scaffold(scaffold, per_step_records=[])
     assert not removed
     bound = store.bind_manuscript(safe, per_step_records=[])
-    _, _, untraced = bind_numeric_values(bound, evidence=store, per_step_records=[])
+    _, _, untraced = bind_numeric_values(
+        bound, evidence=store, per_step_records=[], **method_fact_binding(store, []),
+    )
     assert not untraced
 
 

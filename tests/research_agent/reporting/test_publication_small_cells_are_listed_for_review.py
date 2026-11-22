@@ -420,9 +420,23 @@ def test_generated_data_leaves_no_review_behind(tmp_path):
 
 
 def test_the_review_follows_binding_outside_the_writer_probe():
-    stage = inspect.getsource(write_phase._bind_and_review_manuscript)
-    guard = stage.index("if not writer_probe_mode:\n        _persist_reader_artifacts(")
+    from tests.support.writer_ast import writer_calls, writer_keyword, writer_tree
 
-    assert stage.index("bind_numeric_values(") < guard < stage.index("_review_manuscript_with_fail_safe(")
-    assert "numeric_binding_map=numeric_binding_map" in stage[guard:guard + 300]
-    assert "persist_publication_disclosure_review(" in inspect.getsource(write_phase._persist_reader_artifacts)
+    stage = writer_tree(write_phase._bind_and_review_manuscript)
+    (binding,) = writer_calls(stage, "bind_numeric_values")
+    (persist,) = writer_calls(stage, "_persist_reader_artifacts")
+    (signoff,) = writer_calls(stage, "_persist_manuscript_critique")
+    assert binding.lineno < persist.lineno < signoff.lineno
+    assert any(
+        isinstance(node, ast.If)
+        and persist in writer_calls(ast.Module(body=node.body, type_ignores=[]), "_persist_reader_artifacts")
+        and any(
+            ast.unparse(term) == "not writer_probe_mode"
+            for term in (node.test.values if isinstance(node.test, ast.BoolOp)
+                         and isinstance(node.test.op, ast.And) else (node.test,))
+        )
+        for node in ast.walk(stage)
+    )
+    assert writer_keyword(persist, "numeric_binding_map") == "numeric_binding_map"
+    (review,) = writer_calls(write_phase._persist_reader_artifacts, "persist_publication_disclosure_review")
+    assert writer_keyword(review, "numeric_binding_map") == "numeric_binding_map"
