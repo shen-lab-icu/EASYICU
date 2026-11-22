@@ -25,7 +25,6 @@ from easyicu.webserver.pi_copilot.contracts import (
 from easyicu.webserver.pi_copilot.provider_config import (
     DEFAULT_API_TRANSPORT,
     DEFAULT_BASE_URL,
-    DEFAULT_MODEL,
     DEFAULT_PROVIDER,
     PiProviderConnection,
     PiProviderDeclarationState,
@@ -152,6 +151,7 @@ class PiSessionCreateRequest(BaseModel):
     external_llm_opt_in: StrictBool = False
     research_provider: Literal["api", "codex"] = "api"
     research_model: ModelText | None = None
+    research_model_source: Literal["user", "recommended"] | None = None
 
 
 class PiSessionRenameRequest(BaseModel):
@@ -454,7 +454,7 @@ class PiProviderConfigRequest(BaseModel):
     provider: ProviderText = "easyicu-local"
     api_key: CredentialText = ""
     base_url: EndpointText = "http://127.0.0.1:8317/v1"
-    model: ModelText = DEFAULT_MODEL
+    model: ModelText | None = None
     api_transport: Literal[
         "anthropic-messages",
         "google-generative-ai",
@@ -788,6 +788,7 @@ def post_pi_copilot_session(body: PiSessionCreateRequest, request: Request) -> d
                 selected_model = codex_account_sessions.validated_model_for_request(
                     request,
                     str(body.research_model or ""),
+                    **({"source": body.research_model_source} if body.research_model_source else {}),
                 )
                 research_provider = ResearchProviderBinding(
                     provider="codex",
@@ -856,6 +857,15 @@ def post_pi_copilot_codex_logout(request: Request) -> dict:
 def get_pi_copilot_codex_models(request: Request) -> dict:
     try:
         return codex_account_sessions.models(request)
+    except codex_account_sessions.CodexAccountSessionError as exc:
+        _raise_codex_http(exc)
+
+
+@router.post("/api/copilot/pi/research-provider/codex/model")
+def post_pi_copilot_codex_model(body: PiProviderModelRequest, request: Request) -> dict:
+    try:
+        selected = codex_account_sessions.validated_model_for_request(request, body.model, source="user")
+        return {"ok": True, "model_selection": {"model": selected, "source": "user"}}
     except codex_account_sessions.CodexAccountSessionError as exc:
         _raise_codex_http(exc)
 

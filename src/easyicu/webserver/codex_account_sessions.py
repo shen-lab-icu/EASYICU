@@ -9,14 +9,16 @@ process may read the current access credential in memory from that exact home.
 from __future__ import annotations
 
 import hashlib
-import logging
+import json
 import os
 import re
 import secrets
+import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 from urllib.parse import urlsplit
 
 from fastapi import Request, Response
@@ -24,13 +26,20 @@ from fastapi import Request, Response
 from easyicu.research_agent.providers.codex_app_server import (
     CodexAppServerError,
     CodexAppServerRuntime,
+    codex_executed_model,
 )
 from easyicu.research_agent.providers.subprocess_env import (
     build_provider_subprocess_env,
 )
 from easyicu.webserver import state_paths
-
-_LOGGER = logging.getLogger(__name__)
+from easyicu.webserver.model_recommendation import (
+    PROBE_PROMPT,
+    PROBE_TIMEOUT_SECONDS,
+    ModelRecommendation,
+    ModelSelection,
+    RecommendationReason,
+    recommend_model,
+)
 
 COOKIE_NAME = "easyicu_codex_user_session"
 SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
@@ -40,27 +49,6 @@ _USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,32}")
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _SUBSCRIPTION_MODEL_CATALOG_AUTHORITY = "easyicu.codex-subscription-model-catalog/1"
 _MAX_CODEX_AUTH_FILE_BYTES = 256 * 1024
-# Codex App Server releases can lag the subscription backend catalog. These
-# account models are documented by OpenAI and independently shipped by the
-# OpenCode/Pi Codex OAuth providers; the real App Server turn remains the final
-# capability check.
-_DOCUMENTED_SUBSCRIPTION_MODELS = (
-    (
-        "gpt-5.6-luna",
-        "GPT-5.6 Luna",
-        "Cost-sensitive, high-volume GPT-5.6 model.",
-    ),
-    (
-        "gpt-5.6-sol",
-        "GPT-5.6 Sol",
-        "Flagship GPT-5.6 model for complex professional work.",
-    ),
-    (
-        "gpt-5.6-terra",
-        "GPT-5.6 Terra",
-        "Balanced GPT-5.6 model for intelligence and cost.",
-    ),
-)
 
 
 class CodexAccountSessionError(ValueError):
@@ -88,6 +76,7 @@ class _ManagedRuntime:
     auth_url: str = ""
     verification_url: str = ""
     user_code: str = ""
+    last_recommendation: ModelRecommendation | None = None
     lock: Any = field(default_factory=threading.RLock, repr=False)
 
 
@@ -246,7 +235,11 @@ def environment_for_request(request: Request) -> dict[str, str]:
     with managed.lock:
         if not _status_for_managed(managed).get("authentication_verified"):
             raise CodexAccountSessionError("codex_auth_login_required")
-    return environment_for_coordinates(coordinates)
+        selection = _read_model_selection(coordinates)
+    environment = environment_for_coordinates(coordinates)
+    if selection.model:
+        environment["EASYICU_CODEX_MODEL"] = selection.model
+    return environment
 
 
 def binding_for_request(request: Request) -> str:
@@ -346,6 +339,7 @@ def _runtime_for(coordinates: CodexSessionCoordinates) -> _ManagedRuntime:
                     environment=environment_for_coordinates(coordinates),
                     cwd=coordinates.runtime_cwd,
                     request_timeout=30.0,
+                    experimental_api=True,
                 )
             )
             _RUNTIMES[coordinates.binding_sha256] = managed
@@ -397,7 +391,21 @@ def status(request: Request) -> dict[str, Any]:
         return _base_status(session_present=False)
     managed = _runtime_for(coordinates)
     with managed.lock:
-        return _status_for_managed(managed)
+        return _status_with_model(coordinates, managed)
+
+
+def _status_with_model(coordinates: CodexSessionCoordinates, managed: _ManagedRuntime) -> dict[str, Any]:
+    login_pending = bool(managed.login_id)
+    current = _status_for_managed(managed)
+    if current["authentication_verified"]:
+        if login_pending:
+            _refresh_model_selection(coordinates, managed, *_model_rows(managed))
+        selection = _read_model_selection(coordinates)
+        recommendation = managed.last_recommendation
+        if recommendation is None or recommendation.selection != selection:
+            recommendation = ModelRecommendation(selection)
+        current.update(recommendation.public_fields())
+    return current
 
 
 def _status_for_managed(managed: _ManagedRuntime) -> dict[str, Any]:
@@ -484,7 +492,7 @@ def start_login(
     managed = _runtime_for(coordinates)
     selected_flow = "device_code" if flow == "device_code" else "browser"
     with managed.lock:
-        current = _status_for_managed(managed)
+        current = _status_with_model(coordinates, managed)
         if current["authentication_verified"]:
             return {"ok": True, "auth": current, "login_started": False}
         if managed.login_id and managed.login_flow == selected_flow:
@@ -550,7 +558,7 @@ def start_login(
         managed.user_code = user_code
         return {
             "ok": True,
-            "auth": _status_for_managed(managed),
+            "auth": _status_with_model(coordinates, managed),
             "login_started": True,
             "flow": selected_flow,
             **({"auth_url": managed.auth_url} if managed.auth_url else {}),
@@ -576,14 +584,13 @@ def _model_rows(
             timeout=20.0,
         )
     except CodexAppServerError as exc:
-        # The authenticated App Server can transiently fail its catalog lookup
-        # even though account turns remain available. Keep the documented
-        # subscription catalog usable and expose the typed degraded reason;
-        # the first real turn remains the final model capability check.
         result = {}
         app_server_failure_code = exc.code
+    data = result.get("data")
+    if not isinstance(data, list):
+        return [], app_server_failure_code or "codex_auth_model_catalog_invalid"
     rows: list[dict[str, Any]] = []
-    for raw in result.get("data") or []:
+    for raw in data:
         if not isinstance(raw, Mapping) or bool(raw.get("hidden")):
             continue
         model = str(raw.get("model") or raw.get("id") or "").strip()
@@ -594,25 +601,10 @@ def _model_rows(
                 "id": model,
                 "label": str(raw.get("displayName") or model).strip()[:160],
                 "description": str(raw.get("description") or "").strip()[:400],
-                "is_default": bool(raw.get("isDefault")),
+                "is_default": False,
                 "catalog_source": "codex_app_server",
             }
         )
-    observed = {row["id"] for row in rows}
-    for model, label, description in _DOCUMENTED_SUBSCRIPTION_MODELS:
-        if model in observed:
-            continue
-        rows.append(
-            {
-                "id": model,
-                "label": label,
-                "description": description,
-                "is_default": False,
-                "catalog_source": "openai_documented_subscription",
-            }
-        )
-    if not rows:
-        raise CodexAccountSessionError("codex_auth_model_catalog_empty")
     conversation = _conversation_models()
     for row in rows:
         row["conversation_supported"] = conversation is None or row["id"] in conversation
@@ -626,21 +618,147 @@ def _conversation_models() -> frozenset[str] | None:
 
 
 def _validated_model(
-    managed: _ManagedRuntime, model: str, *, conversation: bool = False
+    managed: _ManagedRuntime, model: str, *, conversation: bool = False,
+    rows: list[dict[str, Any]] | None = None,
 ) -> str:
     requested = str(model or "").strip()
-    rows, _app_server_failure_code = _model_rows(managed)
-    if not requested:
-        # Prefer the account default, but only one the conversation can start.
-        usable = [row for row in rows if row["conversation_supported"]] or rows
-        default = next((row["id"] for row in usable if row["is_default"]), None)
-        return str(default or usable[0]["id"])
+    if rows is None:
+        rows, failure = _model_rows(managed)
+        if failure:
+            raise CodexAccountSessionError(failure)
     row = next((row for row in rows if row["id"] == requested), None)
     if row is None:
         raise CodexAccountSessionError("codex_auth_model_unavailable")
     if conversation and not row["conversation_supported"]:
         raise CodexAccountSessionError("codex_auth_model_conversation_unsupported")
     return requested
+
+
+def _read_model_selection(coordinates: CodexSessionCoordinates) -> ModelSelection:
+    path = coordinates.root / "model-selection.json"
+    try:
+        if path.is_symlink():
+            raise ValueError("symbolic link")
+        with path.open(encoding="utf-8") as handle:
+            value = json.loads(handle.read(1024))
+        model, source = value["model"], value["source"]
+        if not isinstance(model, str) or not _MODEL_RE.fullmatch(model) or source not in ("user", "recommended"):
+            raise ValueError("invalid selection")
+        return ModelSelection(model, source)
+    except FileNotFoundError:
+        environment = environment_for_coordinates(coordinates)
+        model = str(environment.get("EASYICU_CODEX_MODEL") or environment.get("CODEX_MODEL") or "").strip()
+        return ModelSelection(model, "user") if _MODEL_RE.fullmatch(model) else ModelSelection()
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise CodexAccountSessionError("codex_auth_model_selection_invalid") from exc
+
+
+def _save_model_selection(
+    coordinates: CodexSessionCoordinates, selection: ModelSelection, *, expected: ModelSelection | None = None,
+) -> ModelSelection:
+    from .pi_copilot.contracts import PiCopilotError
+    from .pi_copilot.locking import exclusive_file_lock
+
+    target = coordinates.root / "model-selection.json"
+    scratch = None
+    try:
+        with exclusive_file_lock(target.with_suffix(".lock"), code="codex_auth_model_selection_write_failed"):
+            if expected is not None:
+                latest = _read_model_selection(coordinates)
+                if latest != expected:
+                    return latest
+            with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, encoding="utf-8", delete=False) as handle:
+                scratch = Path(handle.name)
+                json.dump({"model": selection.model, "source": selection.source}, handle)
+            os.replace(scratch, target)
+        return selection
+    except (OSError, PiCopilotError) as exc:
+        raise CodexAccountSessionError("codex_auth_model_selection_write_failed") from exc
+    finally:
+        if scratch is not None:
+            scratch.unlink(missing_ok=True)
+
+
+def _probe_account_model(managed: _ManagedRuntime, cwd: Path, model: str) -> bool:
+    runtime = managed.runtime
+    deadline = time.monotonic() + PROBE_TIMEOUT_SECONDS
+
+    def remaining() -> float:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise CodexAppServerError("codex_auth_model_probe_timeout")
+        return seconds
+
+    thread_id = turn_id = None
+    try:
+        started = runtime.request("thread/start", {
+            "cwd": str(cwd), "model": model, "ephemeral": True,
+            "approvalPolicy": "never", "sandbox": "read-only", "dynamicTools": [],
+            "environments": [], "runtimeWorkspaceRoots": [str(cwd)],
+            "developerInstructions": "Answer briefly without inspecting files, running commands, or using tools.",
+        }, timeout=remaining())
+        thread = started.get("thread") or {}
+        thread_id = thread.get("id")
+        if not thread_id or started.get("model") != model:
+            return False
+        after = runtime.notification_count
+        started_turn = runtime.request("turn/start", {
+            "threadId": thread_id, "input": [{"type": "text", "text": PROBE_PROMPT}],
+            "approvalPolicy": "never", "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
+            "environments": [], "runtimeWorkspaceRoots": [str(cwd)],
+        }, timeout=remaining())
+        turn_id = (started_turn.get("turn") or {}).get("id")
+        if not turn_id:
+            return False
+        completed = runtime.wait_for_notification(
+            lambda event: event.get("method") == "turn/completed"
+            and (event.get("params") or {}).get("threadId") == thread_id
+            and ((event.get("params") or {}).get("turn") or {}).get("id") == turn_id,
+            after=after, timeout=remaining(),
+        )
+        ended = completed["params"]["turn"]
+        notifications = runtime.notifications_since(after)
+        actual_model = codex_executed_model(started.get("model"), notifications, thread_id=thread_id, turn_id=turn_id)
+        has_message = any(
+            isinstance(item, Mapping) and item.get("type") == "agentMessage" and str(item.get("text") or "").strip()
+            for item in ended.get("items") or []
+        ) or any(
+            item.get("method") == "item/agentMessage/delta"
+            and (item.get("params") or {}).get("turnId") == turn_id
+            and str((item.get("params") or {}).get("delta") or "").strip()
+            for item in notifications
+        )
+        turn_id = None
+        return ended.get("status") == "completed" and actual_model == model and has_message
+    except CodexAppServerError:
+        return False
+    finally:
+        if turn_id:
+            try:
+                runtime.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=0.25)
+            except CodexAppServerError:
+                pass
+
+
+def _refresh_model_selection(
+    coordinates: CodexSessionCoordinates, managed: _ManagedRuntime,
+    rows: list[dict[str, Any]], failure: str,
+) -> ModelRecommendation:
+    previous = _read_model_selection(coordinates)
+    if failure:
+        result = ModelRecommendation(previous, reason=RecommendationReason.CATALOG_UNAVAILABLE)
+    else:
+        result = recommend_model(
+            previous,
+            (row["id"] for row in rows if row["conversation_supported"]),
+            lambda model: _probe_account_model(managed, coordinates.runtime_cwd, model),
+        )
+    if result.selection != previous:
+        current = _save_model_selection(coordinates, result.selection, expected=previous)
+        if current != result.selection:
+            result = ModelRecommendation(current)
+    managed.last_recommendation = result
+    return result
 
 
 def models(request: Request) -> dict[str, Any]:
@@ -650,19 +768,16 @@ def models(request: Request) -> dict[str, Any]:
         if not _status_for_managed(managed).get("authentication_verified"):
             raise CodexAccountSessionError("codex_auth_login_required")
         rows, app_server_failure_code = _model_rows(managed)
-    _LOGGER.info(
-        "Codex account model catalog ready status=%s model_count=%d",
-        "documented_fallback"
-        if app_server_failure_code
-        else "app_server_verified",
-        len(rows),
-    )
+        recommendation = _refresh_model_selection(coordinates, managed, rows, app_server_failure_code)
+        for row in rows:
+            row["is_default"] = row["id"] == recommendation.recommended
+        rows.sort(key=lambda row: row["id"] != recommendation.selection.model)
     return {
         "schema_version": "easyicu.codex-user-model-catalog/1",
         "provider": "codex",
         "catalog_authority": _SUBSCRIPTION_MODEL_CATALOG_AUTHORITY,
         "catalog_status": (
-            "documented_fallback"
+            "app_server_unavailable"
             if app_server_failure_code
             else "app_server_verified"
         ),
@@ -672,6 +787,7 @@ def models(request: Request) -> dict[str, Any]:
             else {}
         ),
         "models": rows,
+        **recommendation.public_fields(),
         "secrets_returned": False,
     }
 
@@ -692,7 +808,9 @@ def discovered_models_for_binding(binding_sha256: str) -> list[str]:
         ]
 
 
-def validated_model_for_request(request: Request, model: str) -> str:
+def validated_model_for_request(
+    request: Request, model: str, *, source: Literal["recommended", "user"] | None = None,
+) -> str:
     """Compile a browser selection against the signed-in account catalog."""
 
     coordinates = _coordinates(_request_token(request), create=False)
@@ -700,7 +818,26 @@ def validated_model_for_request(request: Request, model: str) -> str:
     with managed.lock:
         if not _status_for_managed(managed).get("authentication_verified"):
             raise CodexAccountSessionError("codex_auth_login_required")
-        return _validated_model(managed, model, conversation=True)
+        rows, failure = _model_rows(managed)
+        if failure:
+            raise CodexAccountSessionError(failure)
+        selection = _read_model_selection(coordinates)
+        if model and source != "recommended":
+            selected = _validated_model(managed, model, conversation=True, rows=rows)
+            if source == "user" or selected != selection.model:
+                choice = ModelSelection(selected, "user")
+                _save_model_selection(coordinates, choice)
+                managed.last_recommendation = ModelRecommendation(choice)
+            return selected
+        if selection.model is None:
+            recommendation = _refresh_model_selection(coordinates, managed, rows, failure)
+            selection = recommendation.selection
+            if recommendation.reason:
+                raise CodexAccountSessionError(recommendation.reason.value)
+        previous = managed.last_recommendation
+        if previous and previous.selection == selection and previous.reason:
+            raise CodexAccountSessionError(previous.reason.value)
+        return _validated_model(managed, selection.model or "", conversation=True, rows=rows)
 
 
 def status_for_coordinates(coordinates: CodexSessionCoordinates) -> dict[str, Any]:

@@ -36,19 +36,25 @@ from easyicu.webserver.provider_url_security import (
     ProviderUrlSecurityError,
     validate_credential_endpoint,
 )
+from easyicu.webserver.model_recommendation import (
+    PROBE_PROMPT,
+    PROBE_TIMEOUT_SECONDS,
+    ModelRecommendation,
+    ModelSelection,
+    RecommendationReason,
+    recommend_model,
+)
 
 from .contracts import PiCopilotError, utc_now
 from .provider_credentials import CredentialBackend, ProviderCredentials
 
 DEFAULT_PROVIDER = "easyicu-local"
 DEFAULT_BASE_URL = "http://127.0.0.1:8317/v1"
-DEFAULT_MODEL = "gpt-5.6-luna"
+DEFAULT_MODEL = ""
 DEFAULT_API_TRANSPORT = "openai-completions"
 # Recommendation defaults from the connection form's provider presets. A model
 # is recommended only when the endpoint actually reports this identifier.
 PROVIDER_DEFAULT_MODELS = {
-    DEFAULT_PROVIDER: DEFAULT_MODEL,
-    "openai": DEFAULT_MODEL,
     "deepseek": "deepseek-chat",
     "anthropic": "claude-sonnet-4-6",
     "google": "gemini-3.5-flash",
@@ -82,6 +88,7 @@ _CONFIG_KEYS = frozenset(
         "EASYICU_PI_API_KEY",
         "EASYICU_PI_PROVIDER",
         "EASYICU_PI_MODEL",
+        "EASYICU_PI_MODEL_SOURCE",
         "EASYICU_PI_BASE_URL",
         "EASYICU_PI_API",
         "EASYICU_PI_DATA_HANDLING",
@@ -180,6 +187,7 @@ class PiProviderConfig:
     api_transport: str
     data_handling: DataHandling = DataHandling.UNSPECIFIED
     inference_location: InferenceLocation = InferenceLocation.UNSPECIFIED
+    model_source: Literal["user", "recommended"] = "user"
 
     def __post_init__(self) -> None:
         handling = DataHandling(self.data_handling)
@@ -205,6 +213,7 @@ class PiProviderConfig:
             "EASYICU_PI_API_KEY": self.api_key,
             "EASYICU_PI_BASE_URL": self.base_url,
             "EASYICU_PI_MODEL": self.model,
+            "EASYICU_PI_MODEL_SOURCE": self.model_source,
             "EASYICU_PI_API": self.api_transport,
             "EASYICU_PI_DATA_HANDLING": self.data_handling.value,
             "EASYICU_PI_INFERENCE_LOCATION": self.inference_location.value,
@@ -212,6 +221,7 @@ class PiProviderConfig:
 
     def fingerprint(self) -> str:
         environment = self.as_environment()
+        environment.pop("EASYICU_PI_MODEL_SOURCE")
         if (
             self.data_handling is DataHandling.UNSPECIFIED
             and self.inference_location is InferenceLocation.UNSPECIFIED
@@ -446,7 +456,7 @@ class PiProviderConfigStore:
         reuse_credential = not api_key.strip()
         # Settings declarations remain in their journal; copying their effective
         # value here would turn them into administrator policy on a new model.
-        stored = self._configured_connection(environ=environ) if reuse_credential else None
+        stored = self._configured_connection(environ=environ, allow_unset_model=True) if reuse_credential else None
         if reuse_credential and stored is None:
             raise PiCopilotError(
                 "pi_provider_credential_required",
@@ -484,7 +494,7 @@ class PiProviderConfigStore:
         provider: str,
         api_key: str,
         base_url: str,
-        model: str,
+        model: str | None,
         api_transport: str,
         data_handling: Optional[DataHandling] = None,
         inference_location: Optional[InferenceLocation] = None,
@@ -499,16 +509,35 @@ class PiProviderConfigStore:
             provider=provider,
             api_key=api_key,
             base_url=base_url,
-            model=model,
+            model=model if model is not None else "catalog-discovery",
             api_transport=api_transport,
             data_handling=data_handling,
             inference_location=inference_location,
             environ=environ,
         )
-        verification = verify_provider_connection(config, transport=verifier)
         source = os.environ if environ is None else environ
         policy = {key: source[key] for key in _POLICY_ENV_KEYS if key in source}
         with self._lock:
+            if model is None:
+                current = self._configured_connection(environ=environ)
+                if (
+                    current and current.model_source == "user"
+                    and current.conversation_connection_sha256() == config.conversation_connection_sha256()
+                ):
+                    config = replace(config, model=current.model)
+                    verification = verify_provider_connection(config, transport=verifier)
+                else:
+                    identifiers = discover_provider_models(config, transport=verifier, timeout=PROBE_TIMEOUT_SECONDS)
+                    recommendation = recommend_provider_model(config, identifiers, transport=verifier)
+                    if recommendation.recommended is None:
+                        raise PiCopilotError(
+                            RecommendationReason.NO_CALLABLE_CANDIDATE.value,
+                            "No callable model was found in the recommended tier. Choose a model from the catalog.",
+                        )
+                    config = replace(config, model=recommendation.recommended, model_source="recommended")
+                    verification = _verified_catalog_probe(identifiers)
+            else:
+                verification = verify_provider_connection(config, transport=verifier)
             self._declaration_record(config.connection())
             self._write_config(config, remember_key=remember_key)
             # Verify the effective policy without copying a human declaration
@@ -563,6 +592,25 @@ class PiProviderConfigStore:
             transport=verifier,
         )
 
+    def refresh_model_catalog(self) -> tuple[list[str], ModelRecommendation, PiProviderConfig | None]:
+        """Refresh a saved automatic choice without changing a manual model."""
+        with self._lock:
+            current = self._require_stored_config()
+            identifiers = discover_provider_models(current)
+            selection = ModelSelection(current.model, current.model_source)
+            recommendation = recommend_provider_model(current, identifiers, selection)
+            if recommendation.selection == selection:
+                return identifiers, recommendation, None
+            configured = self._configured_connection()
+            if configured is None or recommendation.recommended is None:
+                raise PiCopilotError("pi_provider_connection_not_configured", "Connect a model service before choosing a model.")
+            replacement = replace(configured, model=recommendation.recommended)
+            self._declaration_record(replacement.connection())
+            self._write_config(replacement)
+            effective = self._require_stored_config()
+            self._write_receipt(effective, _verified_catalog_probe(identifiers))
+            return identifiers, recommendation, effective
+
     def switch_model(
         self,
         model: str,
@@ -611,6 +659,8 @@ class PiProviderConfigStore:
             self._read_config_file() if include_file else ({}, "not_loaded")
         )
         merged = self.credentials.resolve(file_values) if include_file else dict(file_values)
+        if "EASYICU_PI_MODEL" in source and "EASYICU_PI_MODEL_SOURCE" not in source:
+            merged.pop("EASYICU_PI_MODEL_SOURCE", None)
         if _POLICY_ENV_KEYS.intersection(source):
             # Do not let an inherited inference_location undo an explicit env
             # clear of data_handling (or the converse).
@@ -642,6 +692,7 @@ class PiProviderConfigStore:
         *,
         environ: Optional[Mapping[str, str]] = None,
         include_file: bool = True,
+        allow_unset_model: bool = False,
     ) -> Optional[PiProviderConfig]:
         values = self.environment(
             environ=environ,
@@ -651,17 +702,20 @@ class PiProviderConfigStore:
         if not api_key:
             return None
         try:
-            return self.make_config(
+            config = self.make_config(
                 provider=str(values.get("EASYICU_PI_PROVIDER") or DEFAULT_PROVIDER),
                 api_key=api_key,
                 base_url=str(values.get("EASYICU_PI_BASE_URL") or DEFAULT_BASE_URL),
-                model=str(values.get("EASYICU_PI_MODEL") or DEFAULT_MODEL),
+                model=str(values.get("EASYICU_PI_MODEL") or ("catalog-discovery" if allow_unset_model else DEFAULT_MODEL)),
                 api_transport=str(
                     values.get("EASYICU_PI_API") or DEFAULT_API_TRANSPORT
                 ),
                 data_handling=DataHandling(values.get("EASYICU_PI_DATA_HANDLING", "unspecified")),
                 inference_location=InferenceLocation(values.get("EASYICU_PI_INFERENCE_LOCATION", "unspecified")),
             )
+            if values.get("EASYICU_PI_MODEL_SOURCE") == "recommended":
+                return replace(config, model_source="recommended")
+            return config
         except (PiCopilotError, ValueError):
             return None
 
@@ -747,6 +801,7 @@ class PiProviderConfigStore:
                 "provider": values.get("EASYICU_PI_PROVIDER") or DEFAULT_PROVIDER,
                 "base_url": values.get("EASYICU_PI_BASE_URL") or DEFAULT_BASE_URL,
                 "model": values.get("EASYICU_PI_MODEL") or DEFAULT_MODEL,
+                "model_source": "user" if values.get("EASYICU_PI_MODEL") else "unset",
                 "api_transport": values.get("EASYICU_PI_API") or DEFAULT_API_TRANSPORT,
                 "credential_present": False, "connection_verified": False,
                 "model_available": False, "inference_verified": False,
@@ -767,6 +822,7 @@ class PiProviderConfigStore:
             "provider": str(values.get("EASYICU_PI_PROVIDER") or DEFAULT_PROVIDER),
             "base_url": str(values.get("EASYICU_PI_BASE_URL") or DEFAULT_BASE_URL),
             "model": str(values.get("EASYICU_PI_MODEL") or DEFAULT_MODEL),
+            "model_source": config.model_source if config else ("user" if values.get("EASYICU_PI_MODEL") else "unset"),
             "api_transport": str(values.get("EASYICU_PI_API") or DEFAULT_API_TRANSPORT),
             "data_handling": config.data_handling.value if config else "unspecified",
             "inference_location": config.inference_location.value if config else "unspecified",
@@ -1058,6 +1114,88 @@ def discover_provider_models(
     )
 
 
+def recommend_provider_model(
+    config: PiProviderConfig,
+    identifiers: list[str],
+    selection: ModelSelection = ModelSelection(),
+    *,
+    transport: Verifier | None = None,
+) -> ModelRecommendation:
+    """Probe the candidate on the same wire and credential as model discovery."""
+    if config.api_transport not in {"openai-completions", "openai-responses"}:
+        return ModelRecommendation(selection)
+    verifier = transport or _default_verification_transport
+
+    def probe(model: str) -> bool:
+        try:
+            _verify_chat_inference(replace(config, model=model), verifier, PROBE_TIMEOUT_SECONDS)
+        except PiCopilotError:
+            return False
+        return True
+
+    return recommend_model(selection, identifiers, probe)
+
+
+def _verified_catalog_probe(identifiers: list[str] | None, *, inference: bool = True) -> Dict[str, Any]:
+    return {
+        "connection_verified": True,
+        "model_available": True,
+        "inference_verified": inference,
+        "models_reported": len(identifiers) if identifiers is not None else 0,
+        "catalog_status": "endpoint_reported" if identifiers is not None else "endpoint_unavailable",
+        "secrets_returned": False,
+    }
+
+
+def _verify_chat_inference(config: PiProviderConfig, verifier: Verifier, timeout: float) -> None:
+    try:
+        validate_credential_endpoint(config.base_url)
+    except ProviderUrlSecurityError as exc:
+        raise PiCopilotError(
+            "pi_provider_base_url_rejected",
+            "The model-service address is not allowed by the local security policy.",
+            details={"reason": exc.reason},
+        ) from exc
+    _, headers = _discovery_request(config)
+    responses = config.api_transport == "openai-responses"
+    if responses:
+        path = "responses"
+        body = {"model": config.model, "input": PROBE_PROMPT, "max_output_tokens": 16, "store": False}
+    else:
+        path = "chat/completions"
+        body = {
+            "model": config.model,
+            "messages": [{"role": "user", "content": PROBE_PROMPT}],
+            "max_tokens": 8,
+            "stream": False,
+        }
+    status, payload = verifier(
+        "POST", f"{config.base_url.rstrip('/')}/{path}",
+        {**headers, "Content-Type": "application/json"}, body, timeout,
+    )
+    if status in {401, 403}:
+        raise PiCopilotError(
+            "pi_provider_auth_failed",
+            "The model service rejected this API credential for inference.",
+        )
+    if not 200 <= status < 300:
+        raise PiCopilotError(
+            "pi_provider_inference_verification_failed",
+            "The selected model did not accept a bounded verification request.",
+            details={"status_code": int(status)},
+        )
+    entries = payload.get("output" if responses else "choices") if isinstance(payload, Mapping) else None
+    if not isinstance(entries, list) or not entries or not isinstance(entries[0], Mapping) or (
+        not responses and not isinstance(entries[0].get("message"), Mapping)
+    ):
+        raise PiCopilotError(
+            "pi_provider_inference_response_invalid",
+            "The model service returned an invalid verification response.",
+        )
+    if responses and payload.get("status") != "completed":
+        raise PiCopilotError("pi_provider_inference_verification_failed", "The verification response did not complete.")
+
+
 def verify_provider_connection(
     config: PiProviderConfig,
     *,
@@ -1088,10 +1226,6 @@ def verify_provider_connection(
         ):
             raise
         identifiers = None
-    # The bounded inference probe below authenticates the same way discovery
-    # does, so rebuild the wire headers rather than carry them out of the
-    # catalog request.
-    _, headers = _discovery_request(config)
     if identifiers is not None and config.model not in identifiers:
         raise PiCopilotError(
             "pi_provider_model_unavailable",
@@ -1101,64 +1235,10 @@ def verify_provider_connection(
                 "models_reported": len(identifiers),
             },
         )
-    inference_verified = False
-    if config.api_transport == "openai-completions":
-        inference_url = f"{config.base_url.rstrip('/')}/chat/completions"
-        inference_headers = {
-            **headers,
-            "Content-Type": "application/json",
-        }
-        inference_status, inference_payload = verifier(
-            "POST",
-            inference_url,
-            inference_headers,
-            {
-                "model": config.model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": "Reply with READY.",
-                    }
-                ],
-                "max_tokens": 8,
-                "stream": False,
-            },
-            timeout,
-        )
-        if inference_status in {401, 403}:
-            raise PiCopilotError(
-                "pi_provider_auth_failed",
-                "The model service rejected this API credential for inference.",
-            )
-        if inference_status < 200 or inference_status >= 300:
-            raise PiCopilotError(
-                "pi_provider_inference_verification_failed",
-                "The selected model did not accept a bounded verification request.",
-                details={"status_code": int(inference_status)},
-            )
-        choices = (
-            inference_payload.get("choices")
-            if isinstance(inference_payload, Mapping)
-            else None
-        )
-        if (
-            not isinstance(choices, list)
-            or not choices
-            or not isinstance(choices[0], Mapping)
-        ):
-            raise PiCopilotError(
-                "pi_provider_inference_response_invalid",
-                "The model service returned an invalid Chat Completions response.",
-            )
-        inference_verified = True
-    return {
-        "connection_verified": True,
-        "model_available": True,
-        "inference_verified": inference_verified,
-        "models_reported": len(identifiers) if identifiers is not None else 0,
-        "catalog_status": "endpoint_reported" if identifiers is not None else "endpoint_unavailable",
-        "secrets_returned": False,
-    }
+    inference = config.api_transport == "openai-completions"
+    if inference:
+        _verify_chat_inference(config, verifier, timeout)
+    return _verified_catalog_probe(identifiers, inference=inference)
 
 
 __all__ = [

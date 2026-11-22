@@ -985,7 +985,7 @@ class CodexAppServerLLMClient:
         top_p: Optional[float] = None,
         structured_output: Optional[StructuredOutputRequest] = None,
         **_ignored: Any,
-    ) -> tuple[str, Optional[Dict[str, int]]]:
+    ) -> tuple[str, Optional[Dict[str, Any]]]:
         """Run one ask, retrying only transient model-service failures.
 
         Each turn is an ephemeral thread with no tools, so a retry repeats the
@@ -1026,13 +1026,14 @@ class CodexAppServerLLMClient:
         seed: Optional[int] = None,
         top_p: Optional[float] = None,
         structured_output: Optional[StructuredOutputRequest] = None,
-    ) -> tuple[str, Optional[Dict[str, int]]]:
+    ) -> tuple[str, Optional[Dict[str, Any]]]:
         del max_tokens, temperature, seed, top_p
         import tempfile
 
         from .codex_app_server import (
             CodexAppServerError,
             CodexAppServerRuntime,
+            codex_executed_model,
             codex_turn_failure,
         )
 
@@ -1085,7 +1086,6 @@ class CodexAppServerLLMClient:
                 thread = thread_result.get("thread")
                 if not isinstance(thread, Mapping) or not thread.get("id"):
                     raise RuntimeError("codex_app_server_thread_start_invalid")
-                self.last_model = str(thread_result.get("model") or "") or None
                 turn_params: Dict[str, Any] = {
                     "threadId": str(thread["id"]),
                     "input": [{"type": "text", "text": prompt}],
@@ -1157,6 +1157,9 @@ class CodexAppServerLLMClient:
                     if isinstance(item, Mapping) and item.get("type") == "agentMessage":
                         text = str(item.get("text") or "").strip()
                 notifications = runtime.notifications_since(notification_start)
+                actual_model = codex_executed_model(
+                    thread_result.get("model"), notifications, thread_id=thread_id, turn_id=turn_id,
+                )
                 if not text:
                     text = "".join(
                         str((item.get("params") or {}).get("delta") or "")
@@ -1183,7 +1186,10 @@ class CodexAppServerLLMClient:
                             "total_tokens": max(0, int(last.get("totalTokens") or 0)),
                         }
                 self.last_usage = dict(usage) if usage is not None else None
+                self.last_model = actual_model
                 self.last_finish_reason = "stop"
+                if actual_model:
+                    return text, {**(usage or {}), "actual_model": actual_model}
                 return text, usage
 
 
