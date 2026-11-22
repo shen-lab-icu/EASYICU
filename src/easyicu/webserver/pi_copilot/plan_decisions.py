@@ -1482,6 +1482,53 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
             },
         ),
     },
+    QUESTION_REQUIREMENT_NOT_COVERED_DECISION: {
+        "options": (
+            {
+                "option_id": DEFAULT_HANDLING_OPTION_ID,
+                "kind": "decision",
+                "confirmation_key": DEFAULT_HANDLING_CONFIRMATION_KEY,
+                "label_en": "Adopt default handling and record the limitation",
+                "label_zh": "采用默认处理并记录局限",
+                "effect_en": (
+                    "Adopt host default handling for unanswered requirement items, "
+                    "record the limitation in the plan review, and regenerate an approvable plan."
+                ),
+                "effect_zh": (
+                    "对当前计划未能覆盖的题面要求采用默认处理、在审阅与报告中记录局限，并生成可批准的计划。"
+                ),
+                "requirement_en": (
+                    "The plan review and report will explicitly state the recorded limitation."
+                ),
+                "requirement_zh": "计划审阅与报告将明确记录这项局限。",
+                "display_label_en": "Adopt default handling (limitation recorded)",
+                "display_label_zh": "采用默认处理（已记录局限）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "regenerate_plan",
+                "kind": "prefill",
+                "label_en": "Regenerate the plan",
+                "label_zh": "重新生成计划",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise or clarify "
+                    "the unanswered requirement before regenerating the plan."
+                ),
+                "effect_zh": (
+                    "在输入框填入修订或澄清未覆盖要求的请求，核对后发送以重新生成计划。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review and edit the request first.",
+                "requirement_zh": "不会自动发送，请先核对并补充所需修改。",
+                "draft_en": (
+                    "Please revise and regenerate the research plan so it addresses the "
+                    "unanswered question requirements: "
+                ),
+                "draft_zh": (
+                    "请修订并重新生成研究计划，以覆盖尚未回答的题面要求："
+                ),
+            },
+        ),
+    },
     "ROSTER_ARRANGEMENT_CHOICE": {
         "options": (
             {
@@ -1618,53 +1665,6 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
                 ),
                 "draft_zh": (
                     "请放宽人群筛选条件，或改为在当前数据集上进行描述性汇总与缺失核查，再重新生成计划："
-                ),
-            },
-        ),
-    },
-    QUESTION_REQUIREMENT_NOT_COVERED_DECISION: {
-        "options": (
-            {
-                "option_id": DEFAULT_HANDLING_OPTION_ID,
-                "kind": "decision",
-                "confirmation_key": DEFAULT_HANDLING_CONFIRMATION_KEY,
-                "label_en": "Adopt default handling and record the limitation",
-                "label_zh": "采用默认处理并记录局限",
-                "effect_en": (
-                    "Adopt host default handling for unanswered requirement items, "
-                    "record the limitation in the plan review, and regenerate an approvable plan."
-                ),
-                "effect_zh": (
-                    "对当前计划未能覆盖的题面要求采用默认处理、在审阅与报告中记录局限，并生成可批准的计划。"
-                ),
-                "requirement_en": (
-                    "The plan review and report will explicitly state the recorded limitation."
-                ),
-                "requirement_zh": "计划审阅与报告将明确记录这项局限。",
-                "display_label_en": "Adopt default handling (limitation recorded)",
-                "display_label_zh": "采用默认处理（已记录局限）",
-                "next_action": "replan",
-            },
-            {
-                "option_id": "regenerate_plan",
-                "kind": "prefill",
-                "label_en": "Regenerate the plan",
-                "label_zh": "重新生成计划",
-                "effect_en": (
-                    "Put a prefilled request in the message box to revise or clarify "
-                    "the unanswered requirement before regenerating the plan."
-                ),
-                "effect_zh": (
-                    "在输入框填入修订或澄清未覆盖要求的请求，核对后发送以重新生成计划。"
-                ),
-                "requirement_en": "Nothing is sent automatically; review and edit the request first.",
-                "requirement_zh": "不会自动发送，请先核对并补充所需修改。",
-                "draft_en": (
-                    "Please revise and regenerate the research plan so it addresses the "
-                    "unanswered question requirements: "
-                ),
-                "draft_zh": (
-                    "请修订并重新生成研究计划，以覆盖尚未回答的题面要求："
                 ),
             },
         ),
