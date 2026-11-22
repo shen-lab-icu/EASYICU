@@ -853,12 +853,43 @@ def read_run_evidence_preview(
     }
 
 
+_MANUSCRIPT_RECEIPT_BOUND_ARTIFACTS = frozenset({
+    "manuscript_scaffold.pdf",
+    "manuscript_scaffold.tex",
+    "manuscript_scaffold.bib",
+    "manuscript_audit_appendix.md",
+    "manuscript_pdf_receipt.json",
+})
+
+
+def _standalone_audit_appendix_matches_receipt(run_dir: Path, raw: bytes) -> bool:
+    """Verify ``manuscript_audit_appendix.md`` against a standalone run's PDF receipt."""
+    _, receipt_raw, error = _read_safe_artifact_bytes(run_dir, "manuscript_pdf_receipt.json")
+    if error or receipt_raw is None:
+        return False
+    try:
+        receipt = json.loads(receipt_raw)
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(receipt, Mapping) or receipt.get("schema_version") != "easyicu.manuscript_pdf_receipt.v1":
+        return False
+    row = receipt.get("audit_appendix")
+    if not isinstance(row, Mapping) or row.get("name") != "manuscript_audit_appendix.md":
+        return False
+    declared = str(row.get("sha256") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", declared):
+        return False
+    return hashlib.sha256(raw).hexdigest() == declared
+
+
 def _current_manuscript_projection_matches(run_dir: Path, name: str, raw: bytes) -> bool:
     """Recheck a cached wrapper manuscript against its current pipeline owner."""
     pipeline = run_dir / "pipeline"
     try:
         pipeline_info = pipeline.lstat()
     except FileNotFoundError:
+        if name == "manuscript_audit_appendix.md":
+            return _standalone_audit_appendix_matches_receipt(run_dir, raw)
         return True  # Legacy/non-pipeline run wrappers retain their old behavior.
     except OSError:
         return False
@@ -919,8 +950,7 @@ def read_run_artifact_bytes(
             "error": path_error or "artifact_not_allowed",
             "artifact": artifact_name,
         }
-    if artifact_path.name in {"manuscript_scaffold.pdf", "manuscript_scaffold.tex",
-                              "manuscript_scaffold.bib", "manuscript_pdf_receipt.json"}:
+    if artifact_path.name in _MANUSCRIPT_RECEIPT_BOUND_ARTIFACTS:
         if not _current_manuscript_projection_matches(run_dir, artifact_path.name, raw):
             return {"ok": False, "error": "manuscript_current_projection_unavailable", "artifact": artifact_name}
     if artifact_path.name in _RUN_ARTIFACT_NAMES:
@@ -1422,7 +1452,7 @@ def _run_artifacts(run_dir: Path) -> List[Dict[str, Any]]:
     for name in [*_RUN_ARTIFACT_NAMES, *_RUN_DOCUMENT_SPECS]:
         path, raw, _path_error = _read_safe_artifact_bytes(run_dir, name)
         if path is not None and raw is not None:
-            if name in {"manuscript_scaffold.pdf", "manuscript_scaffold.tex", "manuscript_scaffold.bib", "manuscript_pdf_receipt.json"} and not _current_manuscript_projection_matches(run_dir, name, raw):
+            if name in _MANUSCRIPT_RECEIPT_BOUND_ARTIFACTS and not _current_manuscript_projection_matches(run_dir, name, raw):
                 continue
             artifacts.append(_artifact_from_raw(path, run_dir, raw))
     return artifacts
@@ -1447,7 +1477,7 @@ def _load_run_artifacts(run_dir: Path) -> Dict[str, Any]:
             continue
         if path is None or raw is None:
             return {"ok": False, "error": path_error, "artifact": name}
-        if name in {"manuscript_scaffold.pdf", "manuscript_scaffold.tex", "manuscript_scaffold.bib", "manuscript_pdf_receipt.json"} and not _current_manuscript_projection_matches(run_dir, name, raw):
+        if name in _MANUSCRIPT_RECEIPT_BOUND_ARTIFACTS and not _current_manuscript_projection_matches(run_dir, name, raw):
             continue
         artifacts.append(_artifact_from_raw(path, run_dir, raw))
         if name not in _RUN_ARTIFACT_NAMES:

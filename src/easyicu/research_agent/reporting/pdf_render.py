@@ -113,6 +113,7 @@ def _write_receipt(
     pdf_path: Path,
     engine: str,
     draft_watermark: bool,
+    audit_appendix_path: Optional[Path] = None,
 ) -> Path:
     receipt = {
         "schema_version": "easyicu.manuscript_pdf_receipt.v1",
@@ -134,6 +135,16 @@ def _write_receipt(
             {"name": bib_path.name, "sha256": _sha256(bib_path)}
             if bib_path is not None and bib_path.exists()
             else None
+        ),
+        **(
+            {
+                "audit_appendix": {
+                    "name": audit_appendix_path.name,
+                    "sha256": _sha256(audit_appendix_path),
+                }
+            }
+            if audit_appendix_path is not None and audit_appendix_path.exists()
+            else {}
         ),
         "pdf": {
             "name": pdf_path.name,
@@ -159,6 +170,7 @@ def _success_result(
     engine: str,
     draft_watermark: bool,
     notes: List[str],
+    audit_appendix_path: Optional[Path] = None,
 ) -> PDFRenderResult:
     _validate_pdf(pdf_path, output_dir=output_dir)
     receipt_path = _write_receipt(
@@ -168,6 +180,7 @@ def _success_result(
         pdf_path=pdf_path,
         engine=engine,
         draft_watermark=draft_watermark,
+        audit_appendix_path=audit_appendix_path,
     )
     return PDFRenderResult(
         pdf_path=pdf_path,
@@ -183,6 +196,7 @@ def render_pdf_for_run(
     *,
     tex_path: Path,
     bib_path: Optional[Path] = None,
+    audit_appendix_path: Optional[Path] = None,
     output_dir: Optional[Path] = None,
     timeout: float = 240.0,
     draft_watermark: bool = False,
@@ -221,6 +235,12 @@ def render_pdf_for_run(
         source_bib = out_dir / resolved_bib.name
         if resolved_bib != source_bib:
             source_bib.write_bytes(resolved_bib.read_bytes())
+    source_appendix: Optional[Path] = None
+    if audit_appendix_path is not None and Path(audit_appendix_path).exists():
+        resolved_appendix = Path(audit_appendix_path).resolve(strict=True)
+        source_appendix = out_dir / resolved_appendix.name
+        if resolved_appendix != source_appendix:
+            source_appendix.write_bytes(resolved_appendix.read_bytes())
     tex_basename = tex_in_out.name
     pdf_path = out_dir / f"{tex_in_out.stem}.pdf"
     log_path = out_dir / f"{tex_in_out.stem}.pdfrender.log"
@@ -254,6 +274,7 @@ def render_pdf_for_run(
                 engine="tectonic",
                 draft_watermark=draft_watermark,
                 notes=notes,
+                audit_appendix_path=source_appendix,
             )
         notes.append(f"tectonic failed (rc={rc}); see {log_path.name}")
 
@@ -282,6 +303,7 @@ def render_pdf_for_run(
                 engine="latexmk",
                 draft_watermark=draft_watermark,
                 notes=notes,
+                audit_appendix_path=source_appendix,
             )
         notes.append(f"latexmk failed (rc={rc}); see {log_path.name}")
 
@@ -337,6 +359,7 @@ def render_pdf_for_run(
             engine=Path(engine).name,
             draft_watermark=draft_watermark,
             notes=notes,
+            audit_appendix_path=source_appendix,
         )
     return PDFRenderResult(
         pdf_path=None,

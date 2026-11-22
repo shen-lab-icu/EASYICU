@@ -34,7 +34,8 @@ RUN_FILES = (
     "result_tables.json", "figure_gallery.json", "cohort_summary.json", "table1_summary.json",
     "missingness_audit.json", "roc_curve.json", "calibration_curve.json",
     "manuscript_draft.json", "manuscript_scaffold.pdf", "manuscript_scaffold.tex",
-    "manuscript_scaffold.bib", "manuscript_revision.pdf", "manuscript_provenance.json",
+    "manuscript_scaffold.bib", "manuscript_audit_appendix.md",
+    "manuscript_revision.pdf", "manuscript_provenance.json",
 )
 
 

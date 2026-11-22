@@ -272,6 +272,10 @@ _MANUSCRIPT_DOCUMENT_SPECS = {
         "application/x-bibtex; charset=utf-8",
         2 * 1024 * 1024,
     ),
+    "manuscript_audit_appendix.md": (
+        "text/markdown; charset=utf-8",
+        2 * 1024 * 1024,
+    ),
 }
 _SYSTEM_VALIDATION_DOCUMENT_SPECS = {
     "system_validation_report.html": ("text/html; charset=utf-8", 8 * 1024 * 1024),
@@ -4733,17 +4737,21 @@ def _validated_manuscript_documents(
         "manuscript_scaffold.pdf": receipt.get("pdf"),
         "manuscript_scaffold.tex": receipt.get("source"),
         "manuscript_scaffold.bib": receipt.get("bibliography"),
+        "manuscript_audit_appendix.md": receipt.get("audit_appendix"),
     }
     documents: List[Dict[str, Any]] = []
     root = run_dir.resolve(strict=True)
     for name, receipt_row in receipt_rows.items():
-        if receipt_row is None and name == "manuscript_scaffold.bib":
+        optional_audit = name == "manuscript_audit_appendix.md"
+        if receipt_row is None and (name == "manuscript_scaffold.bib" or optional_audit):
             continue
         if (
             not isinstance(receipt_row, Mapping)
             or receipt_row.get("name") != name
             or not re.fullmatch(r"[0-9a-f]{64}", str(receipt_row.get("sha256") or ""))
         ):
+            if optional_audit:
+                continue
             raise ResearchPipelineRunError(
                 "research_pipeline_pdf_receipt_binding_invalid",
                 f"The PDF receipt does not bind {name}.",
@@ -4754,6 +4762,8 @@ def _validated_manuscript_documents(
             resolved = source.resolve(strict=True)
             resolved.relative_to(root)
         except (FileNotFoundError, OSError, ValueError) as exc:
+            if optional_audit:
+                continue
             raise ResearchPipelineRunError(
                 "research_pipeline_pdf_document_missing",
                 f"The receipt-bound manuscript document {name} is unavailable.",
@@ -4764,12 +4774,16 @@ def _validated_manuscript_documents(
             or not stat.S_ISREG(metadata.st_mode)
             or metadata.st_size > max_bytes
         ):
+            if optional_audit:
+                continue
             raise ResearchPipelineRunError(
                 "research_pipeline_pdf_document_unsafe",
                 f"The manuscript document {name} failed the file boundary.",
             )
         raw = source.read_bytes()
         if hashlib.sha256(raw).hexdigest() != receipt_row.get("sha256"):
+            if optional_audit:
+                continue
             raise ResearchPipelineRunError(
                 "research_pipeline_pdf_document_digest_mismatch",
                 f"The manuscript document {name} no longer matches its receipt.",
@@ -5493,7 +5507,7 @@ def _write_projection(
         if "manuscript_pdf" in failed_deliveries:
             pdf_receipt = None
             manuscript_documents = [row for row in manuscript_documents if row["name"] not in {
-                "manuscript_scaffold.pdf", "manuscript_scaffold.tex",
+                "manuscript_scaffold.pdf", "manuscript_scaffold.tex", "manuscript_audit_appendix.md",
             }]
         if "references" in failed_deliveries:
             manuscript_documents = [row for row in manuscript_documents if row["name"] != "manuscript_scaffold.bib"]

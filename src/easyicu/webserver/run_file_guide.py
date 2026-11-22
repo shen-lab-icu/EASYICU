@@ -230,11 +230,16 @@ _FIRST_REPORT_SOURCES: Dict[str, Tuple[str, str, str, str]] = {
         "Report bibliography (BibTeX)", "报告参考文献（BibTeX）",
         "References cited by the first report.", "首份报告引用的参考文献。",
     ),
+    "manuscript_audit_appendix.md": (
+        "Manuscript audit appendix (Markdown)", "稿件审计附录（Markdown）",
+        "Audit hashes, evidence IDs, and numeric-provenance footnotes separated from the reader PDF.",
+        "从阅读版 PDF 移出的审计哈希、证据 ID 与数值溯源脚注。",
+    ),
 }
 
 _ORDER = (
     "manuscript_revision.pdf", "manuscript_scaffold.pdf", "manuscript_provenance.json",
-    "manuscript_scaffold.tex", "manuscript_scaffold.bib",
+    "manuscript_scaffold.tex", "manuscript_scaffold.bib", "manuscript_audit_appendix.md",
     "result_tables.json", "figure_gallery.json", "cohort_summary.json", "table1_summary.json",
     "missingness_audit.json", "roc_curve.json", "calibration_curve.json",
     "agent_plan.json", "scientific_plan_review.json", "question_requirements.json",

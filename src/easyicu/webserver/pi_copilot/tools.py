@@ -473,6 +473,7 @@ def _document_resource(
         "manuscript_scaffold.pdf": "Rendered manuscript draft (PDF)",
         "manuscript_scaffold.tex": "LaTeX manuscript source",
         "manuscript_scaffold.bib": "BibTeX bibliography",
+        "manuscript_audit_appendix.md": "Manuscript audit appendix (Markdown)",
         "system_validation_report.html": "System validation dossier (HTML)",
         "system_validation_report.pdf": "System validation dossier (PDF)",
     }
@@ -481,6 +482,7 @@ def _document_resource(
         "manuscript_scaffold.pdf": "application/pdf",
         "manuscript_scaffold.tex": "text/x-tex",
         "manuscript_scaffold.bib": "application/x-bibtex",
+        "manuscript_audit_appendix.md": "text/markdown",
         "system_validation_report.html": "text/html",
         "system_validation_report.pdf": "application/pdf",
     }
