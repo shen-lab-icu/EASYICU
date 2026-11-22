@@ -15,16 +15,20 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from ..authority.evidence_store import _NUMERIC_IN_PROSE_RE
+from .writer_stop import WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
 
 FindingClass = Literal["integrity", "editorial"]
 
 REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
+WRITER_FALLBACK_LITERATURE_PENDING = "writer_fallback_literature_pending"
 
 # Quality/prose findings that a researcher can complete in a delivered DRAFT
 # provided the draft passes every unchanged numeric and evidence check and the
 # finding facts contain no integrity breach.
 EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
     {
+        *WRITER_FAILURE_CODES,
+        WRITER_FALLBACK_LITERATURE_PENDING,
         "MANUSCRIPT_TITLE_MISSING",
         "MANUSCRIPT_KEYWORDS_MISSING",
         "MANUSCRIPT_SECTION_MISSING",
@@ -128,6 +132,8 @@ FINDING_CLASS_BY_CODE: Mapping[str, FindingClass] = MappingProxyType(
 # prose excerpts from the manuscript.
 EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
     {
+        **dict.fromkeys(WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION + " and review the open sections."),
+        WRITER_FALLBACK_LITERATURE_PENDING: "Add the verified literature support required by the manuscript sections.",
         "MANUSCRIPT_DISPLAY_LABEL_MISSING": "Add a reader display label for each unnamed category.",
         "MANUSCRIPT_TITLE_MISSING": "Add a concise study title before review.",
         "MANUSCRIPT_KEYWORDS_MISSING": "Add a Keywords line naming the clinical concepts and study design.",

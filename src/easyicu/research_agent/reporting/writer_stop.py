@@ -1,29 +1,75 @@
-"""Why the Writer left an executed run without a draft, as codes.
-
-Owner
------
-The write phase records a Writer failure as a ``writer_agent`` error finding.
-This module owns the one Writer stop that names its cause: the model
-provider's transport failed with a typed server status (5xx), connection
-failure or timeout after the attempts its transport policy allowed. The cause
-is read from typed exception fields/classes, never from response text, so a
-message that quotes "503" names nothing. Any other Writer failure
-names no stop, and its finding stays as it was.
-
-The stop travels in the finding's detail.  Readiness reports the stop of the
-current Writer error (the last one supersession has not retired) as
-``writer_stop``, re-validated here, so the Web host can name it as what
-stopped a failed-closed run instead of the gate axis the missing draft failed.
-"""
+"""Redacted Writer outcomes and compatibility with recorded transport stops."""
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence
+from pathlib import Path
+from typing import Any, Literal, Mapping, Optional, Sequence, get_args
 
 from ..providers.clients import safe_provider_http_status_code, transient_transport_failure
+from ..providers.structured_retry import safe_provider_error_category
 from ..providers.transport_retry import RETRY_STOP_REASONS
+from .host_delivery_receipt import write_pipeline_failure_receipt
 
 WRITER_PROVIDER_TRANSPORT_UNAVAILABLE = "writer_provider_transport_unavailable"
+WriterFailureCode = Literal["writer_provider_failed", "writer_empty_output", "writer_validation_failed"]
+WRITER_FAILURE_CODES = frozenset(get_args(WriterFailureCode))
+WRITER_REWRITE_ACTION = "Write the report again"
+RETRYABLE_WRITER_OUTCOMES = frozenset({"timeout", "connection", "server_error", "rate_limit", "error", "empty_output"})
+_PROVIDER_OUTCOMES = RETRYABLE_WRITER_OUTCOMES | {
+    "authorization", "provider_budget", "provider_refusal", "provider_http",
+    "structured_response", "validation", "parse", "section_validation", "output_limit",
+}
+
+
+class WriterEmptyOutput(RuntimeError):
+    """The provider returned no usable text for the requested section."""
+
+    writer_provider_outcome = "empty_output"
+
+
+def writer_provider_outcome(exc: BaseException) -> str:
+    transient = writer_transport_stop(exc)
+    if transient:
+        return {
+            "provider_timeout": "timeout", "provider_connection_failure": "connection",
+        }.get(transient.get("provider_failure_code"), "server_error")
+    if safe_provider_http_status_code(exc) == 429:
+        return "rate_limit"
+    return safe_provider_error_category(exc) or "error"
+
+
+def typed_writer_failure(exc: BaseException, *, validation: bool = False) -> dict[str, Any]:
+    """Summarize the failing section's request or structural-repair sequence."""
+    outcome = getattr(exc, "writer_provider_outcome", None)
+    if not isinstance(outcome, str) or outcome not in _PROVIDER_OUTCOMES:
+        outcome = "section_validation" if validation else writer_provider_outcome(exc)
+    code: WriterFailureCode = (
+        "writer_empty_output" if outcome == "empty_output"
+        else "writer_validation_failed" if validation or outcome in {"validation", "structured_response", "parse"}
+        else "writer_provider_failed"
+    )
+    repair = getattr(exc, "repair_receipt", None)
+    attempts = getattr(exc, "writer_attempt_count", None)
+    if type(attempts) is not int:
+        attempts = 1 + len(repair.get("attempts", ())) if isinstance(repair, Mapping) else 1
+    return {"stage": "write", "reason_code": code, "attempt_count": attempts, "provider_outcome": outcome}
+
+
+def write_writer_failure_receipt(run_dir: Path, failure: Mapping[str, Any], **kwargs: Any) -> str | None:
+    stop = writer_stop(failure)
+    if stop is None or stop.get("stage") != "write":
+        return None
+    return write_pipeline_failure_receipt(run_dir, {
+        "schema_version": "easyicu.web-research-pipeline-failure/4",
+        "status": "failed",
+        "code": stop["reason_code"],
+        "failure_type": "writer",
+        "typed_failure": stop,
+        "raw_model_output_recorded": False,
+        "prompt_recorded": False,
+        "patient_rows_recorded": False,
+        "secrets_recorded": False,
+    }, **kwargs)
 
 
 def _server_status(value: Any) -> Optional[int]:
@@ -80,6 +126,12 @@ def writer_stop(detail: Any) -> Optional[dict[str, Any]]:
 
     if not isinstance(detail, Mapping):
         return None
+    reason = detail.get("reason_code")
+    if detail.get("stage") == "write" and isinstance(reason, str) and reason in WRITER_FAILURE_CODES:
+        attempts, outcome = detail.get("attempt_count"), detail.get("provider_outcome")
+        if type(attempts) is not int or attempts < 1 or not isinstance(outcome, str) or outcome not in _PROVIDER_OUTCOMES:
+            return None
+        return {key: detail[key] for key in ("stage", "reason_code", "attempt_count", "provider_outcome")}
     if detail.get("reason_code") != WRITER_PROVIDER_TRANSPORT_UNAVAILABLE:
         return None
     return _stop(
@@ -103,7 +155,10 @@ def current_writer_stop(active_findings: Sequence[Any]) -> Optional[dict[str, An
             getattr(finding, "validator", None) == "writer_agent"
             and getattr(finding, "severity", None) == "error"
         ):
-            return writer_stop(getattr(finding, "detail", None))
+            detail = getattr(finding, "detail", None)
+            if isinstance(detail, Mapping):
+                return writer_stop(detail.get("writer_failure")) or writer_stop(detail)
+            return None
     return None
 
 

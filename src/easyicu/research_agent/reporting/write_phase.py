@@ -190,7 +190,8 @@ from .plan_review_limitations import (
     writer_plan_review_limitations,
 )
 from .writer_evidence_repair import decide_writer_evidence_repairs
-from .writer_stop import writer_failure_detail
+from ..contracts.control_signals import ProgressControlSignal
+from .writer_stop import typed_writer_failure, write_writer_failure_receipt, writer_failure_detail
 from ..replication.notebook import (
     NotebookStep,
     build_notebook,
@@ -857,6 +858,7 @@ class _DraftStageResult:
     absent_owner_claim_targets: tuple[Mapping[str, Any], ...] = ()
     unregistered_evidence: tuple[UnregisteredEvidence, ...] = ()
     host_refill_sections: tuple[str, ...] = ()
+    writer_failure: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1996,6 +1998,7 @@ def _draft_manuscript(
             on_sha_change="new_id",
         )
     writer_error_message: Optional[str] = None
+    writer_failure = None
     review_limitations, review_finding = writer_plan_review_limitations(evidence)
     omitted_outcomes = [item.text for item in review_limitations if item.omitted_outcome_aliases]
     unmet_design_clauses = [item.text for item in review_limitations if item.design_clause_unmet]
@@ -2063,6 +2066,8 @@ def _draft_manuscript(
                 message="Regenerated section owners rejected by final manuscript checks; all evidence and numeric gates run again.",
                 detail={"reason_code": "post_binding_section_repair", "section_keys": list(repaired_keys)},
             ))
+    except ProgressControlSignal:
+        raise
     except Exception as exc:
         from .manuscript_sections import ManuscriptSectionContractError, completed_section_repair_candidate
 
@@ -2077,7 +2082,11 @@ def _draft_manuscript(
                 detail={"reason_code": "completed_draft_requires_final_audit", "section_keys": list(repaired_keys)},
             ))
         else:
-            writer_error_message = f"{type(exc).__name__}: {exc}"
+            validation = isinstance(exc, ManuscriptSectionContractError)
+            if section_repair is None and (validation or getattr(exc, "writer_attempt_count", None) is not None):
+                writer_failure = typed_writer_failure(exc, validation=validation)
+                write_writer_failure_receipt(run_dir, writer_failure)
+            writer_error_message = "WriterAgent failed before producing a manuscript scaffold."
             rejected_candidate = _preserve_rejected_writer_candidate(
                 exc, evidence=evidence, per_step_records=per_step_records,
             )
@@ -2086,18 +2095,23 @@ def _draft_manuscript(
                 ValidationFinding(
                     validator="writer_agent",
                     severity="error",
-                    message=(
-                        "WriterAgent failed before producing a manuscript scaffold: "
-                        f"{writer_error_message}"
-                    ),
+                    message=writer_error_message,
                     detail=writer_failure_detail(
                         exc,
                         exception_type=type(exc).__name__,
                         writer_digest_widened=bool(pipeline._writer_digest_widened),
                         rejected_candidate_evidence_id=rejected_candidate,
+                        **({"writer_failure": writer_failure} if writer_failure else {}),
                     ),
                 )
             )
+    if writer_failure:
+        _store_raw_scaffold(run_dir, "", evidence=evidence, prompt_version=prompt_version)
+        return _DraftStageResult(
+            current_verified_evidence_records, current_evidence_names, manuscript_packet,
+            writer_error_message, "", reader_tables=reader_tables, reader_figures=reader_figures,
+            writer_failure=writer_failure,
+        )
     if section_repair is not None and not writer_error_message:
         from .manuscript_audit_repair import require_preserved_section_tokens, splice_manuscript_sections
 
@@ -2365,6 +2379,7 @@ def _draft_manuscript(
         reader_figures=reader_figures,
         absent_owner_claim_targets=absent_owner_claim_targets,
         unregistered_evidence=unregistered_evidence,
+        writer_failure=writer_failure,
     )
 
 
@@ -2451,6 +2466,7 @@ def _persist_literature_audit(
     evidence: Any,
     run_dir: Path,
     findings: List[ValidationFinding],
+    host_writer_fallback: bool = False,
 ) -> None:
     """Persist the exact-bundle audit and preserve any blocking finding."""
     audit = audit_manuscript_literature(scaffold, literature)
@@ -2466,12 +2482,17 @@ def _persist_literature_audit(
         on_sha_change="new_id",
     )
     if audit.status != "pass":
+        from .manuscript_finding_classes import WRITER_FALLBACK_LITERATURE_PENDING
+
+        detail = audit.model_dump(mode="json")
+        if host_writer_fallback and not audit.unknown_keys:
+            detail["reason_code"] = WRITER_FALLBACK_LITERATURE_PENDING
         findings.append(ValidationFinding(
             validator="manuscript_literature",
             severity="error",
             message=audit.message,
             evidence_ids=[audit_record.evidence_id],
-            detail=audit.model_dump(mode="json"),
+            detail=detail,
         ))
 
 
@@ -2654,6 +2675,7 @@ def _apply_binding_literature_hygiene(
     findings: List[ValidationFinding],
     context: ResearchContext | None = None,
     plan: AnalysisPlan | None = None,
+    host_writer_fallback: bool = False,
 ) -> str:
     """Sanitize literature citation syntax and verify cited keys before binding."""
     scaffold = normalize_literature_citation_wrappers(scaffold)
@@ -2725,6 +2747,7 @@ def _apply_binding_literature_hygiene(
     _persist_literature_audit(
         scaffold, literature=literature, evidence=evidence,
         run_dir=run_dir, findings=findings,
+        host_writer_fallback=host_writer_fallback and not removed_unknown_keys and not unverified_drop.dropped_keys,
     )
     return scaffold
 
@@ -2814,6 +2837,7 @@ def _bind_and_review_manuscript(
     reader_figures: Sequence[ReaderFigureCallout] = (),
     unregistered_evidence: Sequence[UnregisteredEvidence] = (),
     host_refill_sections: Sequence[str] = (),
+    host_writer_fallback: bool = False,
 ) -> _BindingStageResult:
     """Bind manuscript claims to current evidence and persist the critique."""
     demo_source = registered_demo_source(context)
@@ -2836,6 +2860,7 @@ def _bind_and_review_manuscript(
         findings=findings,
         context=context,
         plan=plan,
+        host_writer_fallback=host_writer_fallback,
     )
 
     enforce = partial(evidence.enforce_evidence_bound_scaffold, per_step_records=per_step_records)
@@ -3188,7 +3213,7 @@ def _bind_and_review_manuscript(
         context=context,
         publish_reader=not reader_label_blocked,
     )
-    if not writer_probe_mode and not reader_label_blocked:
+    if not writer_probe_mode and not reader_label_blocked and not manuscript_output_blockers and not host_writer_fallback:
         _persist_reader_artifacts(
             bound=bound, numeric_binding_map=numeric_binding_map, run_dir=run_dir,
             evidence=evidence, findings=findings, context=context, plan=plan, literature=literature,
@@ -3197,11 +3222,18 @@ def _bind_and_review_manuscript(
             language=manuscript_language,
         )
 
-    manuscript_critique, critic_review_error = _review_manuscript_with_fail_safe(
-        critic,
-        scaffold=bound if critic_scaffold is None else critic_scaffold,
-        available_evidence_ids=current_evidence_names,
-    )
+    if host_writer_fallback:
+        manuscript_critique = CritiqueReport(
+            status="needs_revision", reviewer="HostWriterFallback",
+            concerns=["Researcher review and manuscript writing remain open."],
+        )
+        critic_review_error = None
+    else:
+        manuscript_critique, critic_review_error = _review_manuscript_with_fail_safe(
+            critic,
+            scaffold=bound if critic_scaffold is None else critic_scaffold,
+            available_evidence_ids=current_evidence_names,
+        )
     review_critique_blocked = manuscript_critique.status == "blocked"
     if manuscript_output_blockers:
         manuscript_critique = _blocked_critique(
@@ -3258,7 +3290,7 @@ def _bind_and_review_manuscript(
         critique=manuscript_critique,
         run_dir=run_dir,
         evidence=evidence,
-        producer="pipeline" if critic_review_error else "critic",
+        producer="pipeline" if critic_review_error or host_writer_fallback else "critic",
     )
     if critic_review_error is not None:
         findings.append(
@@ -4432,10 +4464,18 @@ def _draft_bind_and_repair_manuscript(
             section_repair=section_repair,
         )
         if section_repair is None:
+            if getattr(candidate, "writer_failure", None) and not writer_probe_mode:
+                from .manuscript_host_convergence import build_registered_writer_fallback
+
+                if scaffold := build_registered_writer_fallback(evidence=evidence, records=per_step_records):
+                    candidate = replace(
+                        candidate, scaffold=scaffold, host_refill_sections=("abstract", "results", "conclusion"),
+                    )
             initial_draft = candidate
         return candidate
 
     def bind_candidate(draft):
+        host_fallback = bool(getattr(draft, "writer_failure", None) and draft.host_refill_sections)
         return _bind_and_review_manuscript(
             pipeline,
             critic=critic,
@@ -4445,7 +4485,7 @@ def _draft_bind_and_repair_manuscript(
             per_step_records=per_step_records,
             current_evidence_names=draft.current_evidence_names,
             scaffold=draft.scaffold,
-            writer_error_message=draft.writer_error_message,
+            writer_error_message=None if host_fallback else draft.writer_error_message,
             writer_probe_mode=writer_probe_mode,
             writer_probe_failed_steps=writer_probe_failed_steps,
             run_dir=run_dir,
@@ -4461,6 +4501,7 @@ def _draft_bind_and_repair_manuscript(
             reader_figures=draft.reader_figures,
             unregistered_evidence=getattr(draft, "unregistered_evidence", ()),
             host_refill_sections=getattr(draft, "host_refill_sections", ()),
+            host_writer_fallback=host_fallback,
         )
 
     def section_errors(draft, binding):
@@ -4518,6 +4559,13 @@ def _draft_bind_and_repair_manuscript(
             untraced_numerics=binding.untraced_numerics,
             language=run_language,
         )
+    elif getattr(draft, "writer_failure", None) and draft.host_refill_sections:
+        critique = _blocked_critique(
+            binding.manuscript_critique,
+            concerns=["The registered scaffold did not pass editorial draft delivery checks."],
+        )
+        _persist_manuscript_critique(critique=critique, run_dir=run_dir, evidence=evidence, producer="pipeline")
+        binding = replace(binding, manuscript_critique=critique)
     if draft.scaffold != initial_draft.scaffold or (
         getattr(initial_draft, "unregistered_evidence", ()) and draft is not initial_draft
     ):

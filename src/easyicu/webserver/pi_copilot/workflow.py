@@ -1100,7 +1100,7 @@ def build_research_workflow_snapshot(
     report_rewrite_available = bool(
         analysis_outputs_available
         and job_status != "running"
-        and not has_manuscript
+        and (not has_manuscript or (manuscript_draft_open_items and not report_revision_ready))
         and agent_pipeline_runs.completed_run_needs_report_rewrite(run_row)
         and len(planned_scientific_digest) == 64
         and planned_scientific_digest == current_scientific_digest

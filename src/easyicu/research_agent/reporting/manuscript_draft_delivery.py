@@ -30,9 +30,11 @@ from ..gates.visual_qa_classes import (
     visual_qa_layout_open_item_instruction,
 )
 from .completion import count_missing_evidence_markers
+from .writer_stop import writer_stop
 from .manuscript_finding_classes import (
     EDITORIAL_FINDING_CODES,
     REQUIRED_SECTION_INCOMPLETE,
+    WRITER_FALLBACK_LITERATURE_PENDING,
     FindingClassification,
     canonical_section_label,
     classify_finding,
@@ -152,6 +154,24 @@ def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
         section=canonical_section_label(section),
         instruction=editorial_open_item_instruction(normalized, section=section),
     )
+
+
+def _writer_fallback_item(finding: Any) -> OpenEditorialItem | None:
+    validator = getattr(finding, "validator", None)
+    detail = getattr(finding, "detail", None)
+    if not isinstance(detail, Mapping):
+        return None
+    if validator == "writer_agent":
+        stop = writer_stop(detail.get("writer_failure"))
+        if stop and stop.get("stage") == "write":
+            return _bounded_open_item(stop["reason_code"], None)
+    if (
+        validator == "manuscript_literature"
+        and detail.get("reason_code") == WRITER_FALLBACK_LITERATURE_PENDING
+        and detail.get("unknown_keys") == []
+    ):
+        return _bounded_open_item(WRITER_FALLBACK_LITERATURE_PENDING, None)
+    return None
 
 
 def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditorialItem, ...]:
@@ -296,6 +316,7 @@ def evaluate_editorial_draft_eligibility(
     ):
         return _reject_delivery("definition_not_from_dictionary")
 
+    open_items: list[OpenEditorialItem] = []
     for finding in findings:
         validator = str(getattr(finding, "validator", "") or "")
         severity = str(getattr(finding, "severity", "") or "")
@@ -309,6 +330,9 @@ def evaluate_editorial_draft_eligibility(
         ):
             return _reject_delivery("binding_authority_failure")
         if severity == "error":
+            if item := _writer_fallback_item(finding):
+                open_items.append(item)
+                continue
             if validator not in _ALLOWED_EDITORIAL_ERROR_VALIDATORS:
                 return _reject_delivery(f"blocking_validator:{validator}")
             if validator == "critic_agent" and detail_map.get("exception_type"):
@@ -320,7 +344,6 @@ def evaluate_editorial_draft_eligibility(
     untraced = frozenset(str(x) for x in (getattr(binding, "untraced_numerics", ()) or ()))
 
     blocking: list[FindingClassification] = []
-    open_items: list[OpenEditorialItem] = []
 
     for item in prior_feedback:
         code = str(getattr(item, "code", "") or "").strip()
@@ -825,6 +848,8 @@ def readiness_editorial_draft_state(
     figure_layout_items: list[OpenEditorialItem] = []
     for finding in active_findings:
         if getattr(finding, "severity", None) != "error":
+            continue
+        if _writer_fallback_item(finding) is not None:
             continue
         validator = str(getattr(finding, "validator", "") or "")
         if validator in VISUAL_QA_VALIDATORS:

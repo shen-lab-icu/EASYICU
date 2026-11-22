@@ -1,13 +1,36 @@
-"""Writer of the host-delivery receipt (the reporting owner of that file)."""
+"""Persistence for host delivery and pipeline failure receipts."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 import json
 from pathlib import Path
+from typing import Any, Callable
 
 from ..authority.evidence_store import _atomic_write_text
 from ..contracts.product_files import HOST_DELIVERY_RECEIPT, HOST_DELIVERY_RECEIPT_SCHEMA, HostDeliveryKind
+
+
+def write_pipeline_failure_receipt(
+    run_dir: Path,
+    payload: Mapping[str, Any],
+    *,
+    relative: str = "diagnostics/research_pipeline_failure.json",
+    check_path: Callable[[Path], Any] | None = None,
+) -> str | None:
+    target = run_dir / relative
+    try:
+        if check_path is not None:
+            check_path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(
+            target,
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+            expected_root=run_dir,
+        )
+    except OSError:
+        return None
+    return relative
 
 
 def write_host_delivery_receipt(

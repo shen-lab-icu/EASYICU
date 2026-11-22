@@ -78,6 +78,9 @@ from .manuscript_result_structure import (
 )
 from .prediction_report_facts import prediction_performance_report_facts
 from .manuscript_text_primitives import _replace_section_body_safe, _section_bounds  # noqa: F401
+from .manuscript_method_facts import project_source_method_facts
+from .registered_plan_sources import _registered_plan
+from ..planning.analysis_types import canonical_analysis_family
 
 _METHODS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\bno\s)(?<!\bwithout\s)\badjustment covariates were\s+([^.;\n]+)", re.I),
@@ -226,6 +229,30 @@ def refill_registered_result_sections(
         scaffold = _ensure_report_section(scaffold, "Conclusion")
         scaffold = _replace_section_body_safe(scaffold, "Conclusion", "\n\n".join(dict.fromkeys(statements)))
     return _refill_abstract_findings(scaffold, reported_claims, statements)
+
+
+def build_registered_writer_fallback(
+    *, evidence: Any, records: Sequence[Mapping[str, Any]],
+) -> str:
+    """Seed the strict binder with verified Methods and slots for its result refill."""
+    registered = _registered_plan(evidence, evidence.current_verified_records(records))
+    if registered is None:
+        return ""
+    plan_record, plan, _ = registered
+    family = canonical_analysis_family(plan.get("analysis_type"))
+    methods = (
+        f"The registered plan specified the {family.replace('_', ' ')} design "
+        f"{{evidence:{plan_record.evidence_id}}}."
+    ) if family else ""
+    headings = "\n\n".join(f"### {name}" for name in _REQUIRED_METHODS_SUBSECTIONS)
+    scaffold = (
+        "# Evidence-bound draft for researcher review\n\n"
+        f"## Abstract\n\n**Methods:** {methods}\n\n**Results:**\n\n**Conclusions:**\n\n"
+        "## Introduction\n\n"
+        f"## Methods\n\n{headings}\n\n{methods}\n\n"
+        "## Results\n\n## Discussion\n\n## Limitations\n\n## Conclusion\n"
+    )
+    return project_source_method_facts(scaffold, evidence=evidence, per_step_records=records)[0]
 
 
 def _refill_abstract_findings(scaffold: str, claims: Sequence[Any], interpretations: Sequence[str]) -> str:

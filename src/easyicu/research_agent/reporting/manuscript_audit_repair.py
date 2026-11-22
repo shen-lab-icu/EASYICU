@@ -1525,6 +1525,20 @@ def run_manuscript_audit_repair(
     receipt.update(schema_version="easyicu.manuscript_audit_repair/1", status="not_needed")
     current = draft(None)
 
+    if not skip_repair and getattr(current, "writer_failure", None) and current.host_refill_sections:
+        from .manuscript_draft_delivery import maybe_deliver_editorial_draft
+
+        binding = bind(current)
+        receipt["status"] = "writer_failed"
+        delivered, binding = maybe_deliver_editorial_draft(
+            current=current, binding=binding, prior_feedback=(), last_rejection=(),
+            findings=findings, start=start, run_dir=run_dir, evidence=evidence,
+            receipt=receipt, context=context,
+        )
+        if not delivered:
+            _persist(run_dir, evidence, receipt)
+        return current, binding
+
     absent_open_feedback: tuple[RepairFeedback, ...] = ()
     initial_dict_findings: tuple[Any, ...] = ()
     if not skip_repair and context is not None and not getattr(current, "writer_error_message", None):
