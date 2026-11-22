@@ -57,6 +57,8 @@ def _run_replay(tree, scratch, name, sources, proof_root, *, explain=False):
     ]), encoding='utf-8')
     command = [sys.executable, str(_REPO / 'tools/replay_manuscript_gates.py'), '--corpus', str(selection),
                '--proof-root', str(proof_root), '--scratch', str(scratch), '--output', str(output)]
+    if tree != _REPO:
+        command.append('--audit-only')
     if explain:
         command.append('--explain')
     result = subprocess.run(
