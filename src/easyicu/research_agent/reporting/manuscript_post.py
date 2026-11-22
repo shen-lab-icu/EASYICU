@@ -49,7 +49,10 @@ from .manuscript_audit_repair import (
 )
 from .writer_repair_decision import coerce_writer_repair_decisions
 from .manuscript_sentence_context import contextual_sentence_deletion
-from .manuscript_surface import claim_token_stands_in_block
+from .manuscript_surface import (
+    claim_token_stands_in_block,
+    indefinite_article as _indefinite_article,
+)
 from .manuscript_bibliographic_years import bibliographic_year_spans
 from .manuscript_method_facts import released_fact_lines
 from .manuscript_definition_numerics import (
@@ -2582,22 +2585,6 @@ def drop_untraceable_numeric_sentences(
             detail["dependent_context_drops"] = list(edit.dependent_sentences)
         removed.append(detail)
     return filtered, removed
-
-
-def _indefinite_article(phrase: str) -> str:
-    """Choose an English article from the opening word's usual pronunciation."""
-    match = re.search(r"[A-Za-z]+", phrase)
-    if not match:
-        return "a"
-    word = match.group()
-    lower = word.casefold()
-    if word.isupper() and len(word) > 1:
-        return "an" if word[0] in "AEFHILMNORSX" else "a"
-    if lower.startswith(("hour", "honest", "honor", "heir")):
-        return "an"
-    if lower.startswith(("unit", "union", "univers", "uniform", "unicorn", "use", "usual", "euro", "one", "once")):
-        return "a"
-    return "an" if lower[0] in "aeiou" else "a"
 
 
 def repair_single_variant_robustness_metric_prose(

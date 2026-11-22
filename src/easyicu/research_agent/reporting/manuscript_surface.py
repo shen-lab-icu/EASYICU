@@ -96,6 +96,8 @@ def strip_hash_notes(
 
 def strip_audit_and_provenance_for_reader(
     bound_text: str,
+    *,
+    preserve_numeric_markers: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Strip audit sections, provenance footnotes, evidence tokens, and hashes.
 
@@ -131,9 +133,10 @@ def strip_audit_and_provenance_for_reader(
         text = text[: audit_match.start()] + "\n" + text[end:]
 
     text = _HTML_COMMENT_RE.sub("", text)
-    text = _EVIDENCE_LINK_STRIP_RE.sub("", text)
+    if not preserve_numeric_markers:
+        text = _EVIDENCE_LINK_STRIP_RE.sub("", text)
+        text = _INLINE_FOOTNOTE_MARKER_RE.sub("", text)
     text = _EVIDENCE_TOKEN_RE.sub("", text)
-    text = _INLINE_FOOTNOTE_MARKER_RE.sub("", text)
 
     def _take_hash_line(match: re.Match[str]) -> str:
         relocated_hashes.append(match.group(0).strip())
@@ -361,6 +364,87 @@ def _strip_audit_markup(text: str) -> str:
     return _CLAIM_PLACEHOLDER_RE.sub("", cleaned)
 
 
+# Uppercase words commonly pronounced as words in scientific prose.
+_SPOKEN_ACRONYMS = frozenset({"AIDS", "APACHE", "AUC", "HER2", "NASA", "NATO", "NIHSS", "SARS", "SOFA"})
+_ARTICLE_WORD = re.compile(r"[A-Za-z]+[0-9]*")
+_ARTICLE_PAIR = re.compile(
+    r"(?<![\w/.-])(?P<article>[Aa]n?)(?P<gap>(?:[ \t]+|[ \t]*\n[ \t]*)(?:[*_]{1,3}|[“\"‘'])?)"
+    r"(?P<word>[A-Za-z]+[0-9]*)(?![\w/])"
+)
+_NON_PROSE_MARKDOWN = re.compile(
+    r"```[^\n]*\n.*?^```[ \t]*$|<!--.*?-->|\`[^`\n]+\`"
+    r"|\{(?:evidence|claim):[^}\n]*\}|\[(?:@|\^)[^]\n]*\]"
+    r"|(?<=\])\([^\n)]*\)|https?://[^\s<>]+|^\[\^[^]\n]+\]:[^\n]*$",
+    re.M | re.S,
+)
+_LETTER_CONTEXT = re.compile(
+    r"\b(?:appendix|class|cohort|figure|grade|group|panel|phase|stage|table|type|vitamin)\s*$",
+    re.I,
+)
+
+
+_LETTER_FOLLOW = frozenset({
+    "and", "or", "versus", "vs", "is", "was", "has", "had", "can", "could", "would",
+})
+
+
+def indefinite_article(phrase: str) -> str:
+    """Choose the article from the usual English pronunciation of the first word."""
+    match = _ARTICLE_WORD.search(phrase)
+    if not match:
+        return "a"
+    word = match.group()
+    lower = word.casefold()
+    if word.isupper() and word not in _SPOKEN_ACRONYMS:
+        return "an" if word[0] in "AEFHILMNORSX" else "a"
+    if lower.startswith(("hour", "honest", "honor", "honour", "heir", "herb")):
+        return "an"
+    if lower.startswith((
+        "euro", "ewe", "eul", "euph", "one", "once", "ubiq", "uniax", "unic",
+        "unidirection", "unidimension", "unif", "unil", "unimodal", "union", "uniqu",
+        "unis", "unit", "univ", "use", "usual", "util", "user", "utop", "urol", "urea",
+    )) and not lower.startswith(("uninfect", "uninform")):
+        return "a"
+    return "an" if lower[0] in "aeiou" else "a"
+
+
+@dataclass(frozen=True)
+class ReaderArticleRepair:
+    article: str
+    replacement: str
+    following_word: str
+
+
+def repair_indefinite_articles(text: str) -> tuple[str, tuple[ReaderArticleRepair, ...]]:
+    """Audit and replace only article tokens in prose, preserving all other text."""
+    protected = [(match.start(), match.end()) for match in _NON_PROSE_MARKDOWN.finditer(text)]
+    repairs: list[ReaderArticleRepair] = []
+    pieces: list[str] = []
+    cursor = 0
+    region = 0
+    for match in _ARTICLE_PAIR.finditer(text):
+        start, stop = match.span("article")
+        while region < len(protected) and protected[region][1] <= start:
+            region += 1
+        if region < len(protected) and match.end() > protected[region][0]:
+            continue
+        article, word = match.group("article", "word")
+        if article == "A" and (
+            word.casefold() in _LETTER_FOLLOW or _LETTER_CONTEXT.search(text[max(0, start - 24):start])
+        ):
+            continue
+        replacement = indefinite_article(word)
+        if replacement == article.casefold():
+            continue
+        if article[0].isupper():
+            replacement = replacement.capitalize()
+        pieces.extend((text[cursor:start], replacement))
+        cursor = stop
+        repairs.append(ReaderArticleRepair(article, replacement, word))
+    pieces.append(text[cursor:])
+    return "".join(pieces), tuple(repairs)
+
+
 def render_reader_manuscript(bound_text: str) -> str:
     """Remove audit-only markup, audit sections, hashes, and provenance footnotes."""
 
@@ -370,6 +454,7 @@ def render_reader_manuscript(bound_text: str) -> str:
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n[ \t]+", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    cleaned, _repairs = repair_indefinite_articles(cleaned)
     return mark_report(cleaned.strip() + "\n")
 
 

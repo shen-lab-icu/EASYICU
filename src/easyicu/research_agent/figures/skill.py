@@ -1035,7 +1035,7 @@ class PublicationFigureSkill:
                         2,
                         width_ratios=[1.16, 1.0],
                         height_ratios=[0.86, 1.0],
-                        left=0.16,
+                        left=0.23,
                         right=0.98,
                         top=0.94,
                         bottom=0.14,
@@ -1054,7 +1054,7 @@ class PublicationFigureSkill:
                         2,
                         width_ratios=[1.45, 0.92],
                         height_ratios=[1.0, 0.78],
-                        left=0.08,
+                        left=0.23,
                         right=0.98,
                         top=0.96,
                         bottom=0.13,
@@ -1073,7 +1073,7 @@ class PublicationFigureSkill:
                     figsize=layout_hint.scaled_figsize(126 / 25.4, height),
                     constrained_layout=False,
                 )
-                fig.subplots_adjust(left=0.2, right=0.96, top=0.93, bottom=0.18)
+                fig.subplots_adjust(left=0.31, right=0.96, top=0.93, bottom=0.18)
                 side_axes = []
             y = np.arange(len(plot_df))
             estimate = plot_df["estimate"].astype(float).to_numpy()
@@ -1097,17 +1097,10 @@ class PublicationFigureSkill:
                 ax.axvline(
                     float(null_value), color=active_palette["ink_3"], linestyle=(0, (3, 2)), linewidth=0.6,
                 )
-            y_labels = plot_df["label"].astype(str).tolist()
-            if typed_distribution:
-                y_labels = [
-                    textwrap.fill(
-                        label,
-                        width=32,
-                        break_long_words=False,
-                        break_on_hyphens=False,
-                    )
-                    for label in y_labels
-                ]
+            y_labels = [
+                textwrap.fill(label, width=32, break_long_words=False, break_on_hyphens=False)
+                for label in plot_df["label"].astype(str)
+            ]
             ax.set_yticks(y, y_labels)
             ax.invert_yaxis()
             ax.set_xlabel(str(axis_meta["xlabel"]))

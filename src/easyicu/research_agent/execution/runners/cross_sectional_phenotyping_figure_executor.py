@@ -249,7 +249,7 @@ def run_cross_sectional_phenotyping_figure(
     )
 
     palette = apply_publication_style(font_size=7.0)
-    profile_labels = [textwrap.fill(display_label(str(value)), width=25) for value in wide.columns]
+    profile_labels = [textwrap.fill(display_label(str(value)), width=25, break_long_words=False, break_on_hyphens=False) for value in wide.columns]
     profile_text_rows = len(profile_labels) * max(label.count("\n") + 1 for label in profile_labels)
     height_mm = max(118.0, 30.0 + 3.4 * profile_text_rows)
     fig = plt.figure(figsize=(183 / 25.4, height_mm / 25.4), constrained_layout=True)

@@ -275,6 +275,203 @@ def reader_claim_labels(context, labels: Mapping[str, str]) -> dict[str, str]:
     return result
 
 
+RAW_READER_LABEL = "MANUSCRIPT_REGISTERED_LABEL_LEAK"
+MISSING_READER_LABEL = "MANUSCRIPT_DISPLAY_LABEL_MISSING"
+
+
+@dataclass(frozen=True)
+class ReaderLabelFinding:
+    """An unresolved category coordinate or a leak of a registered reader name."""
+
+    surface: str
+    key: str
+    code: Literal["MANUSCRIPT_REGISTERED_LABEL_LEAK", "MANUSCRIPT_DISPLAY_LABEL_MISSING"]
+
+    @property
+    def blocking(self) -> bool:
+        return self.code == RAW_READER_LABEL
+
+
+@dataclass(frozen=True)
+class ReaderFigureText:
+    text: str
+    group_variable: str | None = None
+    is_level: bool = False
+
+
+_READER_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_READER_HEADER_COUNT = re.compile(r"\s*\(n\s*=\s*[\d,]+\)\s*$", re.I)
+_READER_LINK_MARKUP = re.compile(r"(?<=\])\([^\n)]*\)|\[(?:@|\^)[^\]\n]+\]")
+_READER_GROUP = re.compile(r"(?:groups?|categor(?:y|ies)|levels?|strata|stratum|组别|分组)", re.I)
+
+
+def _reader_token_pattern(value: str) -> str:
+    return r"(?<![\w])" + re.escape(value) + r"(?![\w])"
+
+
+def _reader_level_code(value: Any) -> str:
+    text = str(value).strip().casefold()
+    if text in {"true", "false"}:
+        return "1" if text == "true" else "0"
+    if re.fullmatch(r"[+-]?\d+(?:\.0+)?", text):
+        return str(int(text.partition(".")[0]))
+    return text
+
+
+def audit_reader_display_labels(
+    manuscript: str,
+    labels: Mapping[str, str],
+    *,
+    context: Any = None,
+    group_scopes: Sequence[str] = (),
+    tables: Sequence[Any] = (),
+    figure_captions: Sequence[str] = (),
+    figure_labels: Sequence[str | ReaderFigureText] = (),
+) -> tuple[ReaderLabelFinding, ...]:
+    """Audit reader text and typed display slots without interpreting outcome numbers as levels."""
+    from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
+    from .manuscript_surface import strip_audit_and_provenance_for_reader, strip_hash_notes
+
+    findings: dict[ReaderLabelFinding, None] = {}
+    names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
+    levels: dict[str, dict[str, tuple[str, str]]] = {}
+    keys: dict[str, str] = {}
+    unlabeled_variables: dict[str, str] = {}
+    for key, label in names.items():
+        scope, sep, level = key.partition("=")
+        if sep:
+            levels.setdefault(scope, {})[_reader_level_code(level)] = (key, label)
+        elif label and key.casefold() != label.casefold():
+            keys[key.casefold()] = key
+    for variable in getattr(context, "variables", ()) or ():
+        scope = variable.name
+        if "_" in scope and not _is_row_identity(variable):
+            label = names.get(scope)
+            if not label or label.casefold() == scope.casefold():
+                unlabeled_variables[scope.casefold()] = scope
+        domain = getattr(variable, "observed_domain", None) or {}
+        for level in domain.get("levels") or ():
+            levels.setdefault(scope, {}).setdefault(_reader_level_code(level), (f"{scope}={level}", ""))
+
+    group_scopes = tuple(dict.fromkeys(scope for scope in group_scopes if scope in levels))
+    default_scope = group_scopes[0] if len(group_scopes) == 1 else None
+    # Text levels that are ambiguous across variables require a scoped mention.
+    bare: dict[str, list[str]] = {}
+    for scope, scoped in levels.items():
+        for level, (key, label) in scoped.items():
+            spelling = key.partition("=")[2]
+            if label and not _READER_NUMBER.fullmatch(level) and spelling.casefold() != label.casefold():
+                bare.setdefault(spelling.casefold(), []).append(scope)
+    words = sorted(set(keys) | set(bare) | set(unlabeled_variables), key=lambda word: (-len(word), word))
+    raw_tokens = re.compile("|".join(map(_reader_token_pattern, words)), re.I) if words else None
+    display_names = sorted({
+        value for key, value in names.items() if value and value.casefold() != key.casefold()
+    }, key=lambda label: (-len(label), label))
+    safe_names = re.compile("|".join(map(_reader_token_pattern, display_names)), re.I) if display_names else None
+
+    def note(surface: str, key: str, code: Literal["MANUSCRIPT_REGISTERED_LABEL_LEAK", "MANUSCRIPT_DISPLAY_LABEL_MISSING"]) -> None:
+        findings[ReaderLabelFinding(surface, key, code)] = None
+
+    def check_level(surface: str, scope: str, token: str) -> None:
+        entry = levels.get(scope, {}).get(_reader_level_code(token))
+        if entry is None:
+            return
+        key, label = entry
+        if not label:
+            note(surface, key, MISSING_READER_LABEL)
+        elif label.casefold() != token.strip().casefold():
+            note(surface, key, RAW_READER_LABEL)
+
+    # Contextual numeric coordinates can be named in prose and in captions.
+    # Requiring the group word or variable name keeps measured values, counts,
+    # table/figure numbers and confidence limits out of the level audit.
+    coordinate_patterns = {}
+    for scope, scoped in levels.items():
+        tokens = []
+        for level in scoped:
+            if _READER_NUMBER.fullmatch(level):
+                suffix = r"(?:\.0+)?" if "." not in level else ""
+                tokens.append(re.escape(level) + suffix)
+        tokens.extend(re.escape(value) for value in ("true", "false") if {"1", "0"} <= scoped.keys())
+        tokens.extend(re.escape(level) for level in scoped if not _READER_NUMBER.fullmatch(level))
+        if not tokens:
+            continue
+        aliases = [re.escape(scope)]
+        if "_" in scope:
+            aliases.append(re.escape(scope.replace("_", " ")))
+        if names.get(scope) and names[scope].casefold() != scope.casefold():
+            aliases.append(re.escape(names[scope]))
+        if scope == default_scope:
+            aliases.append(_READER_GROUP.pattern)
+        token = r'["\']?(' + "|".join(sorted(set(tokens), key=lambda item: (-len(item), item))) + r')["\']?(?![\w]|\.\d)'
+        coordinate_patterns[scope] = re.compile(
+            r"(?<!\w)(?:" + "|".join(aliases) + r")"
+            r"(?:\s*(?:=|:|：)\s*|\s+(?:(?:group|level|category)\s+)?)" + token
+            + r"(?:\s+(?:versus|vs\.?|(?:was\s+)?compared\s+(?:with|to))\s+" + token + r")?",
+            re.I,
+        )
+
+    def visit(surface: str, value: str, scope: str | None = None, *, exact_level: bool = False) -> None:
+        text = _READER_LINK_MARKUP.sub("", str(value or "")).strip()
+        if not text:
+            return
+        if exact_level and scope:
+            exact = _READER_HEADER_COUNT.sub("", text)
+            if exact.casefold() not in {label.casefold() for _, label in levels.get(scope, {}).values()}:
+                exact = re.sub(r"^(?:group|level|category|分组)\s+", "", exact, flags=re.I)
+                check_level(surface, scope, exact)
+        for group, pattern in coordinate_patterns.items():
+            for coordinate in pattern.finditer(text):
+                if coordinate.group().casefold() in {label.casefold() for _, label in levels[group].values()}:
+                    continue
+                for token in coordinate.groups():
+                    if token is not None:
+                        check_level(surface, group, token)
+        scan = safe_names.sub(" ", text) if safe_names else text
+        if raw_tokens:
+            for token in raw_tokens.finditer(scan):
+                raw = token[0].casefold()
+                if raw in keys:
+                    note(surface, keys[raw], RAW_READER_LABEL)
+                if raw in unlabeled_variables:
+                    note(surface, unlabeled_variables[raw], MISSING_READER_LABEL)
+                choices = bare.get(raw, [])
+                if scope in choices:
+                    check_level(surface, scope, token[0])
+                elif len(choices) == 1 and raw not in {"no", "yes", "none", "unknown", "other", "missing"}:
+                    check_level(surface, choices[0], token[0])
+
+    reader, _ = strip_audit_and_provenance_for_reader(
+        manuscript, preserve_numeric_markers=True,
+    )
+    for paragraph in re.split(r"\n\s*\n", reader):
+        line = " ".join(paragraph.splitlines())
+        visit("prose", line)
+    for table in tables:
+        scope = getattr(table, "group_variable", None) or default_scope
+        visit("table caption", table.caption, scope)
+        for header in table.columns:
+            visit("table header", header, scope, exact_level=True)
+        for row in table.rows:
+            for cell in row:
+                visit("table cell", cell)
+        notes, _ = strip_hash_notes(table.notes)
+        for note_text in notes:
+            visit("table note", note_text, scope)
+        for variable, level in getattr(table, "unlabeled_levels", ()):
+            entry = levels.get(variable, {}).get(_reader_level_code(level))
+            if entry is None or not entry[1]:
+                note("table category", f"{variable}={level}", MISSING_READER_LABEL)
+    for caption in figure_captions:
+        visit("figure caption", caption, default_scope)
+    for label in figure_labels:
+        if isinstance(label, ReaderFigureText):
+            visit("figure label", label.text, label.group_variable, exact_level=label.is_level)
+        else:
+            visit("figure label", label, default_scope, exact_level=True)
+    return tuple(findings)
+
+
 DEFINITION_NOT_FROM_DICTIONARY = "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY"
 DEFINITION_ABSENT_FROM_DICTIONARY = "MANUSCRIPT_DEFINITION_ABSENT_FROM_DICTIONARY"
 RESEARCHER_DEFINITION_PLACEHOLDER_PREFIX = (

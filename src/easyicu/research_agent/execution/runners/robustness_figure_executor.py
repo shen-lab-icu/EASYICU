@@ -1000,8 +1000,8 @@ def _draw_specification_table(ax, rows, effect_scale, anchor_bound, anchor_value
         contrast = _declared_label(row, "contrast_label", "")
         if label in repeated and contrast and contrast.lower() != "nan":
             label = f"{label}, {contrast}"
-        records.append((textwrap.fill(_reader_label(label), 28), estimate,
-                        textwrap.fill(_reader_label(basis), 34)))
+        records.append((textwrap.fill(_reader_label(label), 28, break_long_words=False, break_on_hyphens=False), estimate,
+                        textwrap.fill(_reader_label(basis), 34, break_long_words=False, break_on_hyphens=False)))
     line_counts = [max(value.count("\n") + 1 for value in record) for record in records]
     total = 1.8 + sum(lines + 0.6 for lines in line_counts) + (1.5 if anchor_bound else 0)
     ax.figure.set_figheight(max(58, total * 4.5 + 12) / 25.4)

@@ -147,7 +147,7 @@ def _render(
 
     fig = plt.figure(figsize=(183 / 25.4, 130 / 25.4))
     grid = fig.add_gridspec(
-        2, 2, left=0.09, right=0.98, top=0.93, bottom=0.09, wspace=0.42, hspace=0.62
+        2, 2, left=0.17, right=0.98, top=0.93, bottom=0.09, wspace=0.42, hspace=0.62
     )
     ax_clock = fig.add_subplot(grid[0, 0])
     ax_risk = fig.add_subplot(grid[0, 1])
@@ -223,7 +223,7 @@ def _render(
             100.0 * rows["cumulative_risk"],
             where="post",
             **curve_kwargs(palette, colors[arm]),
-            label=textwrap.fill(labels[arm], width=30),
+            label=textwrap.fill(labels[arm], width=30, break_long_words=False, break_on_hyphens=False),
         )
     difference = _effect_row(effects, "risk_difference", "stabilized")
     ax_risk.text(
@@ -266,7 +266,7 @@ def _render(
     ax_love.set_yticks(range(len(terms)))
     # Long confounder names wrap; they are never cut short.
     ax_love.set_yticklabels(
-        [textwrap.fill(term, width=30) for term in reversed(terms)],
+        [textwrap.fill(term, width=30, break_long_words=False, break_on_hyphens=False) for term in reversed(terms)],
         fontsize=5.4,
         linespacing=1.0,
     )

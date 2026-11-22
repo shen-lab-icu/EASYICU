@@ -71,6 +71,8 @@ class ManuscriptTable:
     rows: tuple[tuple[str, ...], ...]
     notes: tuple[str, ...] = ()
     source_sha256: str | None = None
+    group_variable: str | None = None
+    unlabeled_levels: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -554,6 +556,14 @@ def _table_one_tables(
             rows=tuple(rows),
             notes=tuple(notes),
             source_sha256=record.sha256,
+            group_variable=spec.group_by,
+            unlabeled_levels=tuple(dict.fromkeys(
+                (name, level) for name, level in (
+                    *((spec.group_by, str(level)) for level in spec.group_levels),
+                    *((variable.name, str(level)) for variable in spec.variables
+                      if variable.summary == "count_percent" for level in variable.levels),
+                ) if _level_label(labels, name, level) is None
+            )),
         ), printed, record))
     return tables
 
@@ -691,6 +701,8 @@ def project_table_one_with_source_cohort_column(
         rows=tuple(merged_rows),
         notes=(*primary_table.notes, extra_note),
         source_sha256=primary_table.source_sha256,
+        group_variable=primary_table.group_variable,
+        unlabeled_levels=primary_table.unlabeled_levels,
     )
 
 
@@ -841,15 +853,22 @@ def _grouped_summary(
 ):
     lang = normalize_paper_language(language)
     groups = body.groups
+    group_labels = {
+        group.prefix: (
+            _level_label(labels, body.group_variable, group.level or group.label)
+            if body.group_variable else None
+        ) or group.label
+        for group in groups
+    }
     # One group describes a whole population: there is no difference to show.
     compared = len(groups) > 1
     blank = ("",) if compared else ()
     columns = (
         "特征" if lang == "zh" else "Characteristic",
-        *(f"{group.label} (n = {group.n})" for group in groups),
+        *(f"{group_labels[group.prefix]} (n = {group.n})" for group in groups),
         *(("SMD",) if compared else ()),
     )
-    printed.extend(("n", group.label, str(group.n)) for group in groups)
+    printed.extend(("n", group_labels[group.prefix], str(group.n)) for group in groups)
     projected: list[tuple[str, ...]] = []
     opened: set[str] = set()
     for row in rows:
@@ -867,7 +886,7 @@ def _grouped_summary(
                 *(_count_percent(row[f"{g.prefix}_n"], row[f"{g.prefix}_percent"]) for g in groups),
                 *smd,
             ))
-            printed.extend((f"{label}: {level}", g.label, row[f"{g.prefix}_n"]) for g in groups)
+            printed.extend((f"{label}: {level}", group_labels[g.prefix], row[f"{g.prefix}_n"]) for g in groups)
         elif row["summary_type"] == "continuous_mean_sd":
             mean_suffix = "，均数 (标准差)" if lang == "zh" else ", mean (SD)"
             projected.append((
@@ -892,7 +911,7 @@ def _grouped_summary(
             *(_count_percent(str(group.events), repr(group.events_percent)) for group in groups),
             *blank,
         ))
-        printed.extend((body.events_label, group.label, str(group.events)) for group in groups)
+        printed.extend((body.events_label, group_labels[group.prefix], str(group.events)) for group in groups)
     return columns, projected
 
 
@@ -949,8 +968,26 @@ def _declared_table(
     lang = normalize_paper_language(language)
     rows = _source_rows(run_dir, source)
     printed: _PrintedCounts = []
+    group_variable = None
+    unlabeled_levels: tuple[tuple[str, str], ...] = ()
     try:
         if isinstance(declaration.body, GroupedSummaryLayout):
+            group_variable = declaration.body.group_variable
+            categorical_levels = [
+                (row["variable"], row["level"]) for row in rows
+                if row["summary_type"] == "categorical_n_percent"
+            ]
+            if group_variable:
+                categorical_levels.extend(
+                    (group_variable, group.level) for group in declaration.body.groups
+                    if group.level is not None and group.label.casefold() in {
+                        group.level.casefold(), f"group {group.level.casefold()}",
+                    }
+                )
+            unlabeled_levels = tuple(dict.fromkeys(
+                (variable, level) for variable, level in categorical_levels
+                if _level_label(labels, variable, level) is None
+            ))
             columns, projected = _grouped_summary(
                 labels, declaration.body, rows, printed, language=lang,
             )
@@ -964,6 +1001,8 @@ def _declared_table(
         caption=declaration.caption, columns=columns, rows=tuple(projected),
         notes=tuple(declaration.notes),
         source_sha256=source.sha256,
+        group_variable=group_variable,
+        unlabeled_levels=unlabeled_levels,
     ), printed
 
 

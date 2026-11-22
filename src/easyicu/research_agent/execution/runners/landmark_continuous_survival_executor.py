@@ -792,8 +792,13 @@ def _manuscript_tables(
             "caption": _reader_words(caption),
             "body": {
                 "layout": "grouped_summary",
+                # Tertiles define derived labels, rather than the exposure's recorded levels.
+                "group_variable": f"{sealed.exposure_column}__tertile" if not whole else None,
                 "groups": [
-                    {"prefix": prefix, "label": _reader_words(labels[group]), **counts(group)}
+                    {
+                        "prefix": prefix, "label": _reader_words(labels[group]),
+                        "level": str(group) if not whole else None, **counts(group),
+                    }
                     for group, prefix in prefixes.items()
                 ],
                 "events_label": f"Deaths by day {sealed.endpoint_horizon_days:g}, n (%)",

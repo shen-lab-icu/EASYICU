@@ -600,7 +600,7 @@ def _axes_size_pt(ax: Any) -> tuple[float, float]:
 
 
 def _wrapped_lines(label: str, wrap: int) -> int:
-    return max(1, len(textwrap.wrap(str(label), wrap)))
+    return max(1, len(textwrap.wrap(str(label), wrap, break_long_words=False, break_on_hyphens=False)))
 
 
 def _flow_type_scale(
@@ -740,7 +740,7 @@ def _add_flow_node(
             zorder=2,
         )
     )
-    wrapped = textwrap.fill(str(label), wrap)
+    wrapped = textwrap.fill(str(label), wrap, break_long_words=False, break_on_hyphens=False)
     _panel_w, panel_h_pt = _axes_size_pt(ax)
     label_block = _wrapped_lines(label, wrap) * label_fontsize * 1.25 / panel_h_pt
     count_block = count_fontsize * 1.25 / panel_h_pt

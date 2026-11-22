@@ -35,6 +35,7 @@ class TableGroup(_Closed):
 
     prefix: str = Field(pattern=r"^[a-z][a-z0-9_]{0,40}$")
     label: str = Field(pattern=_READER_TEXT)
+    level: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
     n: int = Field(ge=0)
     events: int | None = Field(default=None, ge=0)
     events_percent: float | None = Field(default=None, ge=0.0, le=100.0, allow_inf_nan=False)
@@ -66,11 +67,18 @@ class GroupedSummaryLayout(_Closed):
     layout: Literal["grouped_summary"]
     groups: list[TableGroup] = Field(min_length=1, max_length=6)
     events_label: str | None = Field(default=None, pattern=_READER_TEXT)
+    # Optional for historical declarations and tables of the whole population.
+    group_variable: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
 
     @model_validator(mode="after")
     def _distinct_groups(self) -> "GroupedSummaryLayout":
         if len({group.prefix for group in self.groups}) != len(self.groups):
             raise ValueError("table groups must have distinct field prefixes")
+        if self.group_variable is None and any(group.level is not None for group in self.groups):
+            raise ValueError("group levels need a grouping variable")
+        levels = [group.level for group in self.groups if group.level is not None]
+        if len(levels) != len(set(levels)):
+            raise ValueError("table groups must have distinct levels")
         if any((group.events is None) != (self.events_label is None) for group in self.groups):
             raise ValueError("an events row needs every group's events, and only then")
         return self

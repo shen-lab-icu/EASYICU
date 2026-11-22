@@ -4,8 +4,8 @@ This is a display projection, not a Writer, statistical executor or literature
 review. Callers supply current evidence membership and source-bound inputs.
 """
 
-from dataclasses import asdict
 import re
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..literature import LiteratureBundle, manuscript_citable_records
@@ -13,7 +13,54 @@ from ..bibliographic_metadata import complete_missing_authors
 from ..schema import AnalysisPlan, EvidenceRecord
 from .manuscript_provenance import ManuscriptProvenanceError, build_manuscript_provenance
 from .manuscript_tables import ManuscriptTableProjectionError, build_manuscript_tables
-from .manuscript_figures import ManuscriptFigureProjectionError, build_manuscript_figures
+from .manuscript_figures import (
+    ManuscriptFigureProjectionError, build_manuscript_figures, reader_figure_text,
+)
+from .manuscript_finding_classes import editorial_open_item_instruction
+from .manuscript_labels import (
+    ReaderLabelFinding, audit_reader_display_labels, paper_language_display_labels,
+)
+from .manuscript_surface import strip_hash_notes
+
+
+class ManuscriptRegisteredLabelLeak(ManuscriptProvenanceError):
+    """Reader delivery attempted to expose a code with a registered display label."""
+
+    def __init__(self, findings: Sequence[ReaderLabelFinding]):
+        self.findings = tuple(findings)
+        super().__init__("Reader content exposes codes with a registered display label.")
+
+
+def project_and_audit_reader_displays(
+    manuscript: str,
+    *,
+    plan: AnalysisPlan | None,
+    context: Any,
+    records: Sequence[EvidenceRecord],
+    run_dir: Path,
+    language: str,
+):
+    """Project the same exhibits for interactive readers, PDF and delivery checks."""
+    tables = build_manuscript_tables(
+        plan=plan, evidence_records=records, run_dir=run_dir, context=context, language=language,
+    ) if plan is not None else ()
+    gallery = build_manuscript_figures(evidence_records=records, run_dir=run_dir, language=language)
+    labels = paper_language_display_labels(
+        context, plan.display_labels if plan else {}, language=language, include_unlabeled=True,
+    )
+    group_scopes = tuple(table.group_variable for table in tables if table.group_variable)
+    primary = getattr(context, "primary_exposure", None)
+    if primary:
+        group_scopes = (*group_scopes, primary)
+    findings = audit_reader_display_labels(
+        manuscript, labels, context=context, tables=tables, group_scopes=group_scopes,
+        figure_captions=(
+            *(figure.caption for figure in gallery.figures),
+            *(note["text"] for note in gallery.context_notes),
+        ),
+        figure_labels=reader_figure_text(gallery.figures, records, run_dir, labels),
+    )
+    return tables, gallery, findings
 
 
 def refresh_reader_bibliography(payload: Any) -> Any:
@@ -65,27 +112,26 @@ def build_manuscript_reader(
         "untraced": list(untraced_numerics or ()),
     }
     try:
-        tables = build_manuscript_tables(
-            plan=plan,
-            evidence_records=evidence.records() if evidence_records is None else evidence_records,
-            run_dir=evidence.root,
-            context=context,
-            language=language,
-        ) if plan is not None else ()
-    except ManuscriptTableProjectionError as exc:
+        tables, gallery, label_findings = project_and_audit_reader_displays(
+            manuscript, plan=plan, context=context,
+            records=evidence.records() if evidence_records is None else evidence_records,
+            run_dir=evidence.root, language=language,
+        )
+    except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError) as exc:
         raise ManuscriptProvenanceError(str(exc)) from exc
+    if any(finding.blocking for finding in label_findings):
+        raise ManuscriptRegisteredLabelLeak(label_findings)
+    if label_findings:
+        payload["reader_label_findings"] = [
+            {"code": finding.code, "surface": finding.surface, "finding_class": "editorial",
+             "instruction": editorial_open_item_instruction(finding.code)}
+            for finding in label_findings
+        ]
     payload["tables"] = [
-        {"label": f"Table {index}", **asdict(table)}
+        {"label": f"Table {index}", "caption": table.caption, "columns": table.columns,
+         "rows": table.rows, "notes": strip_hash_notes(table.notes)[0], "source_sha256": table.source_sha256}
         for index, table in enumerate(tables, 1)
     ]
-    try:
-        gallery = build_manuscript_figures(
-            evidence_records=evidence.records() if evidence_records is None else evidence_records,
-            run_dir=evidence.root,
-            language=language,
-        )
-    except ManuscriptFigureProjectionError as exc:
-        raise ManuscriptProvenanceError(str(exc)) from exc
     payload["figure_context"] = list(gallery.context_notes)
     references = []
     if literature is not None:

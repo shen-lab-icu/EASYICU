@@ -1579,6 +1579,120 @@ def draw_number_at_risk(
             color=colors[index] if colors else ink_2, annotation_clip=False,
         )
 
+def _visible_axis_text(axis: Any) -> list[tuple[Any, str]]:
+    """Return only text that the axes will draw at its current limits."""
+    artists = [(axis._left_title, "title"), (axis.title, "title"), (axis._right_title, "title")]
+    if axis.axison:
+        for dimension, kind in ((axis.xaxis, "x"), (axis.yaxis, "y")):
+            if dimension.get_visible():
+                artists.extend(((dimension.label, kind + " label"), (dimension.offsetText, kind + " tick")))
+                artists.extend(
+                    (label, kind + " tick")
+                    for tick in dimension._update_ticks()
+                    for label in (tick.label1, tick.label2)
+                )
+    return [(artist, kind) for artist, kind in artists if artist.get_visible() and artist.get_text()]
+
+
+def _fit_category_ticks(dimension: Any, renderer: Any, gap: float, originals: dict[Any, Any]) -> None:
+    """Fit categorical ticks to their measured slots or the side gutter."""
+    from matplotlib.category import StrCategoryLocator
+    from matplotlib.ticker import FixedLocator, FuncFormatter
+
+    axis = dimension.axes
+    if not axis.axison or not dimension.get_visible():
+        return
+    if not isinstance(dimension.get_major_locator(), (FixedLocator, StrCategoryLocator)):
+        return
+    locations = dimension.get_majorticklocs()
+    if not len(locations):
+        return
+    formatter = originals.setdefault(dimension, dimension.get_major_formatter())
+    labels = formatter.format_ticks(locations)
+    if not any(re.search(r"[^\W\d_]", label) and "$" not in label for label in labels):
+        return
+    example = dimension.get_major_ticks(len(locations))[0].label1
+    if example.get_rotation() not in {0, 360}:
+        return
+    if dimension is axis.xaxis:
+        transform = axis.get_xaxis_transform()
+        centers = sorted({transform.transform((position, 0))[0] for position in locations})
+        distances = [right - left for left, right in zip(centers, centers[1:])]
+        room = min(distances, default=axis.bbox.width)
+    else:
+        figure = axis.get_figure()
+        room = (
+            figure.bbox.x1 - axis.bbox.x1
+            if dimension.get_ticks_position() == "right"
+            else axis.bbox.x0 - figure.bbox.x0
+        )
+        # Leave room for tick padding and any y-axis label beside the ticks.
+        room -= renderer.points_to_pixels(16 if dimension.label.get_text() else 8)
+    width = max(room - 2 * gap, gap)
+    font = example.get_fontproperties()
+    wrapped = [
+        wrap_figure_label(label, renderer=renderer, font=font, width=width)
+        if "$" not in label else label for label in labels
+    ]
+    if wrapped != dimension.get_major_formatter().format_ticks(locations):
+        def formatted(_value, position):
+            return wrapped[position] if position is not None and 0 <= position < len(wrapped) else ""
+
+        dimension.set_major_formatter(FuncFormatter(formatted))
+
+
+def _fit_axis_text(fig: Any, renderer: Any, originals: dict[Any, str], gap: float) -> None:
+    """Wrap labels to measured panel dimensions while keeping words intact."""
+    for axis in fig.axes:
+        panel = axis.get_window_extent(renderer)
+        for artist, kind in _visible_axis_text(axis):
+            if kind.endswith("tick"):
+                continue
+            source = originals.setdefault(artist, artist.get_text())
+            font = artist.get_fontproperties()
+            short_label = (
+                kind.endswith("label") and "\n" not in source
+                and renderer.get_text_width_height_descent(source, font, False)[0]
+                <= renderer.points_to_pixels(40)
+            )
+            if short_label:
+                continue
+            length = panel.height if kind == "y label" else panel.width
+            artist.set_text(wrap_figure_label(
+                source, renderer=renderer, font=font,
+                width=max(length - 2 * gap, gap),
+            ))
+
+
+def _axis_text_scale(fig: Any, renderer: Any, gap: float) -> tuple[float, float]:
+    """Size the canvas for labels that exceed their gutters after wrapping."""
+    width_scale = height_scale = 1.0
+    placed: list[tuple[Any, str, Any]] = []
+    for axis in fig.axes:
+        panel = axis.get_window_extent(renderer)
+        for artist, kind in _visible_axis_text(axis):
+            box = artist.get_window_extent(renderer)
+            if box.x0 < fig.bbox.x0 - 0.5 or box.x1 > fig.bbox.x1 + 0.5:
+                width_scale = max(width_scale, 1.15)
+            if box.y0 < fig.bbox.y0 - 0.5 or box.y1 > fig.bbox.y1 + 0.5:
+                height_scale = max(height_scale, 1.15)
+            if kind in {"x label", "title"} and box.width > panel.width:
+                width_scale = max(width_scale, (box.width + gap) / panel.width)
+            if kind == "y label" and box.height > panel.height:
+                height_scale = max(height_scale, (box.height + gap) / panel.height)
+            for other_axis, other_kind, other in placed:
+                if not box.padded(-0.5).overlaps(other.padded(-0.5)):
+                    continue
+                if ((axis is other_axis and kind == other_kind == "y tick")
+                    or (axis is not other_axis and abs(panel.y0 - other_axis.bbox.y0) > gap)
+                    or (axis is other_axis and {kind, other_kind} <= {"title", "y label"})):
+                    height_scale = max(height_scale, 1.15)
+                else:
+                    width_scale = max(width_scale, 1.15)
+            placed.append((axis, kind, box))
+    return width_scale, height_scale
+
+
 def finish_publication_layout(fig: Any) -> list[Any]:
     """Measure titles and reserve an external gutter for interval legends.
 
@@ -1601,70 +1715,75 @@ def finish_publication_layout(fig: Any) -> list[Any]:
         legend.set_in_layout(False)
 
     # Constrained layout can change the available width after the first wrap.
-    y_labels: dict[int, str] = {}
-    for _ in range(3):
+    # Keep each artist's original text so it can reflow as room becomes available.
+    originals: dict[Any, str] = {}
+    original_ticks: dict[Any, Any] = {}
+    initial_width, initial_height = fig.get_size_inches()
+    for _ in range(4):
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
         gap = renderer.points_to_pixels(3)
+        _fit_axis_text(fig, renderer, originals, gap)
         for axis in fig.axes:
-            width = axis.get_window_extent(renderer).width - 2 * gap
-            titles = [axis._left_title, axis.title, axis._right_title]
-            for title in titles:
-                if title.get_visible() and title.get_text():
-                    title.set_text(wrap_figure_label(
-                        title.get_text(), renderer=renderer,
-                        font=title.get_fontproperties(), width=max(width, gap),
-                    ))
-            # A y label longer than its axis is tall enough to reach the
-            # title line and the panel letter; fit it to the axis height
-            # (each pass rewraps the original text for the current height).
-            y_label = axis.yaxis.label
-            if y_label.get_visible() and y_label.get_text():
-                original = y_labels.setdefault(id(y_label), y_label.get_text())
-                height = axis.get_window_extent(renderer).height - 2 * gap
-                y_label.set_text(wrap_figure_label(
-                    original, renderer=renderer,
-                    font=y_label.get_fontproperties(), width=max(height, gap),
+            _fit_category_ticks(axis.xaxis, renderer, gap, original_ticks)
+            _fit_category_ticks(axis.yaxis, renderer, gap, original_ticks)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        width_scale, height_scale = _axis_text_scale(fig, renderer, gap)
+        width, height = fig.get_size_inches()
+        size = (
+            min(width * width_scale, initial_width * 1.65),
+            min(height * height_scale, initial_height * 1.65),
+        )
+        if size == (width, height):
+            break
+        fig.set_size_inches(size, forward=True)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    _fit_axis_text(fig, renderer, originals, gap)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    for axis in fig.axes:
+        titles = [axis._left_title, axis.title, axis._right_title]
+        # One letter style: the panel letter shares the baseline of the
+        # title's first line, just outside the panel's left edge.
+        shown = [title for title in titles if title.get_visible() and title.get_text()]
+        top_title = max(shown, key=lambda title: title.get_window_extent(renderer).y1,
+                        default=None)
+        if top_title is None:
+            baseline, alignment = axis.get_window_extent(renderer).y1, "bottom"
+        else:
+            font = top_title.get_fontproperties()
+            first = top_title.get_text().split("\n")[0] or "lp"
+            _, line_h, line_d = renderer.get_text_width_height_descent(first, font, False)
+            _, lp_h, lp_d = renderer.get_text_width_height_descent("lp", font, False)
+            baseline = top_title.get_window_extent(renderer).y1 - (
+                max(line_h, lp_h) - max(line_d, lp_d)
+            )
+            alignment = "baseline"
+        for letter in axis.texts:
+            if letter.get_gid() == "publication-panel-label":
+                left = axis.get_window_extent(renderer).x0
+                letter.set_verticalalignment(alignment)
+                letter_width = letter.get_window_extent(renderer).width
+                letter.set_position(axis.transAxes.inverted().transform(
+                    (left - letter_width - gap, baseline)
                 ))
-            # One letter style: the panel letter shares the baseline of the
-            # title's first line, just outside the panel's left edge.
-            shown = [title for title in titles if title.get_visible() and title.get_text()]
-            top_title = max(shown, key=lambda title: title.get_window_extent(renderer).y1,
-                            default=None)
-            if top_title is None:
-                baseline, alignment = axis.get_window_extent(renderer).y1, "bottom"
-            else:
-                font = top_title.get_fontproperties()
-                first = top_title.get_text().split("\n")[0] or "lp"
-                _, line_h, line_d = renderer.get_text_width_height_descent(first, font, False)
-                _, lp_h, lp_d = renderer.get_text_width_height_descent("lp", font, False)
-                baseline = top_title.get_window_extent(renderer).y1 - (
-                    max(line_h, lp_h) - max(line_d, lp_d)
-                )
-                alignment = "baseline"
-            for letter in axis.texts:
-                if letter.get_gid() == "publication-panel-label":
-                    left = axis.get_window_extent(renderer).x0
-                    letter.set_verticalalignment(alignment)
-                    letter_width = letter.get_window_extent(renderer).width
+                # A top y tick label (or the y label) can reach up to the
+                # title line; the letter then steps left of it rather
+                # than sit on it.
+                box = letter.get_window_extent(renderer)
+                blocking = [
+                    label.get_window_extent(renderer)
+                    for label in [*axis.get_yticklabels(), axis.yaxis.label]
+                    if label.get_visible() and label.get_text()
+                ]
+                blocking = [other for other in blocking if box.overlaps(other)]
+                if blocking:
+                    left = min(other.x0 for other in blocking)
                     letter.set_position(axis.transAxes.inverted().transform(
                         (left - letter_width - gap, baseline)
                     ))
-                    # A top y tick label (or the y label) can reach up to the
-                    # title line; the letter then steps left of it rather
-                    # than sit on it.
-                    box = letter.get_window_extent(renderer)
-                    blocking = [
-                        label.get_window_extent(renderer)
-                        for label in [*axis.get_yticklabels(), axis.yaxis.label]
-                        if label.get_visible() and label.get_text()
-                    ]
-                    blocking = [other for other in blocking if box.overlaps(other)]
-                    if blocking:
-                        left = min(other.x0 for other in blocking)
-                        letter.set_position(axis.transAxes.inverted().transform(
-                            (left - letter_width - gap, baseline)
-                        ))
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     boxes = [axis.get_tightbbox(renderer) for axis in fig.axes if axis.get_visible()]
@@ -1697,7 +1816,7 @@ def wrap_figure_label(label: str, *, renderer: Any, font: Any, width: float) -> 
     # its word ("(arterial)", "availability:"). Each CJK character remains
     # its own token because unspaced CJK text may break between characters.
     tokens = re.findall(
-        r"[^\s぀-ヿ㐀-鿿가-힯豈-﫿]+|[^\S\n]+|\n|.",
+        r"\$[^$\n]+\$|[^\s$぀-ヿ㐀-鿿가-힯豈-﫿]+|[^\S\n]+|\n|.",
         label,
     )
     for token in tokens:
@@ -1705,24 +1824,15 @@ def wrap_figure_label(label: str, *, renderer: Any, font: Any, width: float) -> 
             lines.append(line.rstrip())
             line = ""
             continue
-        candidate = line + token
-        measured, _, _ = renderer.get_text_width_height_descent(candidate, font, False)
-        if line and measured > width:
-            lines.append(line.rstrip())
-            line = ""
-            token = token.lstrip()
-        elif measured <= width:
-            line = candidate
+        if not line and token.isspace():
             continue
-        # Only a token wider than the entire column may be split internally.
-        for character in token:
-            candidate = line + character
-            measured, _, _ = renderer.get_text_width_height_descent(candidate, font, False)
-            if line and measured > width:
-                lines.append(line)
-                line = character
-            else:
-                line = candidate
+        candidate = line + token
+        measured, _, _ = renderer.get_text_width_height_descent(candidate.rstrip(), font, False)
+        if line.strip() and not token.isspace() and measured > width:
+            lines.append(line.rstrip())
+            line = token
+        else:
+            line = candidate
     lines.append(line.rstrip())
     return "\n".join(lines)
 

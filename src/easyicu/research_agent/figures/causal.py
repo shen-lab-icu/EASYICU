@@ -197,7 +197,7 @@ def render_causal_figure(
     import matplotlib.pyplot as plt
     import numpy as np
 
-    from .publication import add_panel_label, apply_publication_style
+    from .publication import add_panel_label, apply_publication_style, configure_ratio_axis
 
     palette = apply_publication_style()
     blue = palette.get("blue", "#0F4D92")
@@ -272,7 +272,7 @@ def render_causal_figure(
         smd = numeric_series(bal, generic_smd).abs().to_numpy()
         ax_love.scatter(smd, yy, s=16, color=blue, label="SMD", zorder=3)
     ax_love.axvline(0.1, color=red, linestyle="--", linewidth=0.8)
-    ax_love.set_yticks(yy, [c[:18] for c in covariates], fontsize=5.6)
+    ax_love.set_yticks(yy, covariates, fontsize=5.6)
     ax_love.invert_yaxis()
     ax_love.set_xlabel("|Standardised mean difference|")
     ax_love.set_title("Covariate balance", loc="left", pad=4)
@@ -295,7 +295,7 @@ def render_causal_figure(
     ax_eff.set_yticks([0], [scale_label], fontsize=6.4)
     ax_eff.set_ylim(-0.6, 0.6)
     if ratio_scale and lo > 0:
-        ax_eff.set_xscale("log")
+        configure_ratio_axis(ax_eff, lows=[lo], highs=[hi])
     ax_eff.set_xlabel(f"{scale_label} (95% CI)")
     ax_eff.set_title("Adjusted contrast", loc="left", pad=4)
     ax_eff.text(

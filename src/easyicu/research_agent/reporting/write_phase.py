@@ -109,7 +109,9 @@ from .manuscript_audit_repair import (
     sentence_key,
     unregistered_evidence_feedback,
 )
-from .manuscript_labels import normalize_paper_language, reader_claim_labels
+from .manuscript_labels import (
+    ReaderLabelFinding, normalize_paper_language, reader_claim_labels,
+)
 from .manuscript_source_name import (
     ensure_registered_source_database_facts,
     registered_source_database_name,
@@ -122,7 +124,9 @@ from .administrative_authority import load_manuscript_administrative_authority
 from .manuscript_provenance import (
     ManuscriptProvenanceError,
 )
-from .manuscript_reader import build_manuscript_reader
+from .manuscript_reader import (
+    ManuscriptRegisteredLabelLeak, build_manuscript_reader, project_and_audit_reader_displays,
+)
 from .manuscript_projection import project_owner_issued_manuscript_claims, with_absent_target_repairs
 from .manuscript_result_facts import (
     record_result_facts,
@@ -654,6 +658,7 @@ def _persist_manuscript_quality_artifacts(
     expected_primary_result_facts: Sequence = (),
     analysis_plan: AnalysisPlan | None = None,
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
+    publish_reader: bool = True,
 ) -> tuple[ManuscriptQualityFinding, ...]:
     """Persist a non-authoritative reader view and its deterministic audit."""
 
@@ -678,7 +683,8 @@ def _persist_manuscript_quality_artifacts(
         encoding="utf-8",
     )
     reader_path = run_dir / "manuscript_reader.md"
-    reader_path.write_text(render_reader_manuscript(bound), encoding="utf-8")
+    if publish_reader:
+        reader_path.write_text(render_reader_manuscript(bound), encoding="utf-8")
     audit_record = evidence.register_file(
         kind="log",
         description=(
@@ -691,23 +697,26 @@ def _persist_manuscript_quality_artifacts(
         generation_mode="system",
         on_sha_change="new_id",
     )
-    reader_record = evidence.register_file(
-        kind="log",
-        description=(
-            "Non-authoritative reader view with audit links and numeric claim "
-            "footnotes removed; the bound manuscript remains authoritative."
-        ),
-        source_path=reader_path,
-        evidence_id="manuscript_reader",
-        producer="pipeline",
-        generation_mode="system",
-        metadata={
-            "authoritative_manuscript": False,
-            "source_evidence_id": bound_evidence_id,
-            "source_sha256": audit.source_sha256,
-        },
-        on_sha_change="new_id",
-    )
+    audit_ids = [audit_record.evidence_id]
+    if publish_reader:
+        reader_record = evidence.register_file(
+            kind="log",
+            description=(
+                "Non-authoritative reader view with audit links and numeric claim "
+                "footnotes removed; the bound manuscript remains authoritative."
+            ),
+            source_path=reader_path,
+            evidence_id="manuscript_reader",
+            producer="pipeline",
+            generation_mode="system",
+            metadata={
+                "authoritative_manuscript": False,
+                "source_evidence_id": bound_evidence_id,
+                "source_sha256": audit.source_sha256,
+            },
+            on_sha_change="new_id",
+        )
+        audit_ids.append(reader_record.evidence_id)
     errors = tuple(item for item in audit.findings if item.severity == "error")
     if errors:
         findings.append(
@@ -718,7 +727,7 @@ def _persist_manuscript_quality_artifacts(
                     "Deterministic manuscript quality audit requires changes: "
                     + "; ".join(f"{item.code} ({item.section})" for item in errors[:8])
                 ),
-                evidence_ids=[audit_record.evidence_id, reader_record.evidence_id],
+                evidence_ids=audit_ids,
                 detail=audit.to_dict(),
             )
         )
@@ -857,6 +866,28 @@ class _BindingStageResult:
     filter_feedback: tuple[RepairFeedback, ...] = ()
     filter_loss: tuple[RepairFeedback, ...] = ()
     repair_scaffold: str | None = None
+    reader_label_findings: tuple[ReaderLabelFinding, ...] = ()
+
+
+def _record_reader_label_findings(
+    findings: List[ValidationFinding], label_findings: Sequence[ReaderLabelFinding],
+) -> None:
+    for code in dict.fromkeys(finding.code for finding in label_findings):
+        related = [finding for finding in label_findings if finding.code == code]
+        blocking = related[0].blocking
+        findings.append(ValidationFinding(
+            validator="manuscript_reader_labels",
+            severity="error" if blocking else "warning",
+            message=(
+                "Reader content exposes codes with a registered display label." if blocking
+                else "Reader content includes categories that need a registered display label."
+            ),
+            detail={
+                "reason_code": code,
+                "finding_class": "integrity" if blocking else "editorial",
+                "surfaces": sorted({finding.surface for finding in related}),
+            },
+        ))
 
 
 def _activate_publication_figure(
@@ -3063,6 +3094,20 @@ def _bind_and_review_manuscript(
         if outcome_finding is not None:
             question_coverage_findings.append(outcome_finding)
     findings.extend(question_coverage_findings)
+    reader_label_findings: tuple[ReaderLabelFinding, ...] = ()
+    if not writer_probe_mode and not manuscript_output_blockers:
+        from .manuscript_figures import ManuscriptFigureProjectionError
+
+        try:
+            _, _, reader_label_findings = project_and_audit_reader_displays(
+                bound, plan=plan, context=context, records=evidence.current_verified_records(per_step_records),
+                run_dir=run_dir, language=manuscript_language,
+            )
+        except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError):
+            # The existing provenance and document projection audits own these failures.
+            pass
+        _record_reader_label_findings(findings, reader_label_findings)
+    reader_label_blocked = any(finding.blocking for finding in reader_label_findings)
     manuscript_quality_errors = _persist_manuscript_quality_artifacts(
         bound=bound,
         analysis_plan=plan,
@@ -3091,8 +3136,9 @@ def _bind_and_review_manuscript(
             ),
         ),
         registered_diagnostic_kinds=registered_diagnostic_kinds,
+        publish_reader=not reader_label_blocked,
     )
-    if not writer_probe_mode:
+    if not writer_probe_mode and not reader_label_blocked:
         _persist_reader_artifacts(
             bound=bound, numeric_binding_map=numeric_binding_map, run_dir=run_dir,
             evidence=evidence, findings=findings, context=context, plan=plan, literature=literature,
@@ -3134,6 +3180,11 @@ def _bind_and_review_manuscript(
             manuscript_critique,
             unsupported_claims=[finding.message for finding in manuscript_numeric_findings],
             concerns=["Manuscript numeric claims disagree with registered step_summary values."],
+        )
+    if reader_label_blocked:
+        manuscript_critique = _blocked_critique(
+            manuscript_critique,
+            concerns=["Replace internal codes with their registered display labels before delivery."],
         )
     if manuscript_quality_errors:
         manuscript_critique = _blocked_critique(
@@ -3198,6 +3249,7 @@ def _bind_and_review_manuscript(
         filter_feedback=evidence_feedback + numeric_feedback,
         filter_loss=filter_loss,
         repair_scaffold=repair_scaffold,
+        reader_label_findings=reader_label_findings,
     )
 
 
@@ -4669,6 +4721,10 @@ def run_write_phase(
         writer_probe_mode=writer_probe_mode, writer_probe_failed_steps=writer_probe_failed_steps,
         emit_progress=emit_progress,
     )
+    if any(finding.blocking for finding in binding.reader_label_findings):
+        return blocked_write_result(
+            binding.bound_path, "Replace leaked category codes and keys with their registered reader labels."
+        )
     causal_blockers = _causal_delivery_blockers(
         bound=binding.bound,
         evidence_records=evidence.current_verified_records(per_step_records),
@@ -4683,11 +4739,15 @@ def run_write_phase(
         ))
         return blocked_write_result(binding.bound_path, "Revise causal wording linked to an associational result before delivery.")
 
-    local_binding = _append_deferred_source_flow(
-        pipeline, binding=binding, draft=draft, context=context, plan=execute_result.plan,
-        evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
-        per_step_records=per_step_records, language=run_language,
-    )
+    try:
+        local_binding = _append_deferred_source_flow(
+            pipeline, binding=binding, draft=draft, context=context, plan=execute_result.plan,
+            evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
+            per_step_records=per_step_records, language=run_language,
+        )
+    except ManuscriptRegisteredLabelLeak as exc:
+        _record_reader_label_findings(findings, exc.findings)
+        return blocked_write_result(binding.bound_path, str(exc))
     current_verified_evidence_records = (
         evidence.current_verified_records(per_step_records)
         if local_binding is not binding else draft.current_verified_evidence_records

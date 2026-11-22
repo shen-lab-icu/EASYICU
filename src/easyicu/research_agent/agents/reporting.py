@@ -434,6 +434,10 @@ class WriterAgent:
             self.llm, messages, max_tokens=max_tokens, temperature=0.3
         ).strip()
         cleaned = normalize_literature_citation_wrappers(_strip_code_fence(raw))
+        if str(language or self.language).lower().startswith("en"):
+            from ..reporting.manuscript_surface import repair_indefinite_articles
+
+            cleaned, _article_repairs = repair_indefinite_articles(cleaned)
         receipt = current_provider_call_receipt()
         finish_reason = (
             receipt.finish_reason

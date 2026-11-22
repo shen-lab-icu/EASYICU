@@ -704,7 +704,7 @@ def run_trajectory_selection_figure(
         if failed_closed
         else "Interior candidate selected; stability and external reproducibility remain separate requirements."
     )
-    fig.subplots_adjust(left=0.10, right=0.96, bottom=0.18, top=0.86, wspace=0.38)
+    fig.subplots_adjust(left=0.10, right=0.93, bottom=0.18, top=0.86, wspace=0.38)
 
     if failed_closed:
         core_claim = (

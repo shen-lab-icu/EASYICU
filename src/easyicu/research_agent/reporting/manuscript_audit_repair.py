@@ -506,6 +506,19 @@ def _accept_binding(findings, binding):
             if finding.validator != "writer_question_coverage" or id(finding) in current
         ]
 
+    if hasattr(binding, "reader_label_findings"):
+        active_codes = {finding.code for finding in binding.reader_label_findings}
+        latest = {
+            finding.detail.get("reason_code"): id(finding)
+            for finding in findings
+            if finding.validator == "manuscript_reader_labels"
+            and finding.detail.get("reason_code") in active_codes
+        }
+        findings[:] = [
+            finding for finding in findings
+            if finding.validator != "manuscript_reader_labels" or id(finding) in latest.values()
+        ]
+
 
 def _scope_evidence_enforcement_rejections(
     scaffold: str,
