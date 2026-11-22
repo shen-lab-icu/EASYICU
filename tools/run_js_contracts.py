@@ -97,6 +97,11 @@ CONTRACTS: dict[str, list[str]] = {
         "screens-guided-pi-confirmation.js",
         "screens-guided-pi-events.js",
     ],
+    "guided_pi_capability_gap_names_requirement.test.js": [
+        "html-escape.js",
+        "screens-agent-reader-vocab.js",
+        "screens-guided-pi-confirmation-data.js",
+    ],
     "guided_pi_outcome_scope_card.test.js": [
         "html-escape.js",
         "screens-agent-reader-vocab.js",

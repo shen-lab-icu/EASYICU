@@ -287,9 +287,22 @@
 
     let lastAuthorizationItem = null;
 
+    // The requirement(s) a capability-gap or uncovered-requirement card is
+    // about, each in its own words (typed `requirements` from the host).
+    function namedRequirements(item) {
+      const rows = item && Array.isArray(item.requirements) ? item.requirements : [];
+      const names = rows.map(row => {
+        if (!row || typeof row !== 'object') return '';
+        const label = row.quote || tr(String(row.label_en || ''), String(row.label_zh || row.label_en || ''));
+        return String(label || '').trim();
+      }).filter(Boolean);
+      return names.length ? names.map(name => `「${name}」`).join(tr('; ', '；')) : '';
+    }
+
     function localizedAuthorizationQuestion(item) {
       if (item && typeof item === 'object' && item.code) lastAuthorizationItem = item;
       const code = String((item && item.code) || '');
+      const named = namedRequirements(item);
       const known = {
         OUTCOME_DEFINITION_UNRESOLVED: tr(
           'Which available clinical endpoint and time horizon should this study use?',
@@ -312,8 +325,8 @@
           '这项研究需要预先设定哪些可执行的敏感性分析？',
         ),
         CAPABILITY_GAP_CONFIRMATION_REQUIRED: tr(
-          'Planning reported an analysis requirement that EasyICU cannot verify automatically. Confirm how you would like to proceed.',
-          '规划报告了一项 EasyICU 无法自动核实的分析要求。请选择接下来的处理方式。',
+          `Planning reported an analysis requirement that EasyICU cannot verify automatically${named ? `: ${named}` : ''}. Confirm how you would like to proceed.`,
+          `规划报告了一项 EasyICU 无法自动核实的分析要求${named ? `：${named}` : ''}。请选择接下来的处理方式。`,
         ),
       };
       const vocab = window.AGENT_READER_VOCAB;
