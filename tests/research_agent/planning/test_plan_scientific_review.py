@@ -971,6 +971,7 @@ def test_runtime_coverage_rejects_an_unbound_projection_ref() -> None:
 
 
 def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
+    stages = [0, 1, 2, 3]
     context = ResearchContext(
         research_question=(
             "Assess an ordered stage against mortality and length of stay."
@@ -989,7 +990,7 @@ def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
                 role=VariableRole.ORDINAL_SCORE,
                 dtype="int64",
                 is_ordinal=True,
-                ordinal_levels=[0, 1, 2, 3],
+                ordinal_levels=stages,
             ),
             ConceptDescriptor(
                 name="death", role=VariableRole.OUTCOME, dtype="int64"
@@ -1007,15 +1008,22 @@ def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
             levels=[0, 1],
         ),
     )
-    primary = _plan().steps[0].model_copy(
-        update={
-            "inputs": ["stage", "death"],
-            "model_requirements": [
-                _plan().steps[0].model_requirements[0].model_copy(
-                    update={"exposure_source": "stage"}
-                )
-            ],
-        }
+    primary = AnalysisStep(
+        step_id="primary_model",
+        planned_analysis_role="primary",
+        intent="Fit the declared ordered exposure model.",
+        method="adjusted_association_models",
+        inputs=["artifact:analysis_cohort", "stage", "death"],
+        expected_outputs=["table:adjusted_association_estimates"],
+        model_requirements=[PlannedModelRequirement(
+            requirement_id="primary", outcome="death", outcome_type="binary",
+            method_family="statsmodels_logit_mle", exposure_source="stage",
+            analysis_role="primary", analysis_set="source_aware", covariates=[],
+            model_terms=[ModelTermSpec(
+                name="stage", role="exposure", coding="ordinal_linear",
+                levels=[str(stage) for stage in stages], transform="declared_level_index",
+            )],
+        )],
     )
     ordered = AnalysisStep(
         step_id="ordered_multioutcome_trend",
@@ -1032,7 +1040,10 @@ def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
         method="ordinal_stratified_descriptive_analysis",
         scientific_action_id="association.ordinal_trend",
     )
-    plan = _plan().model_copy(update={"steps": [primary, ordered]})
+    plan = AnalysisPlan(
+        research_question=context.research_question, analysis_type="association_study",
+        steps=[primary, ordered],
+    )
 
     review = build_plan_scientific_review(context=context, plan=plan)
 

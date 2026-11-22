@@ -12,7 +12,10 @@ from easyicu.research_agent.planning.question_requirements import (
     QuestionRequirement,
     judge_question_requirements,
 )
-from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep
+from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
+from easyicu.research_agent.schema import (
+    AnalysisPlan, AnalysisStep, RobustnessReplayProduct, RobustnessReplaySpec,
+)
 
 
 NOT_COVERED = "question_requirement_not_covered"
@@ -300,17 +303,32 @@ def test_delivery_requires_a_figure_owner_in_the_reviewed_plan(include_figure, f
     assert request.payload["reason"] == ("operator_plan_approval_required" if include_figure else NOT_COVERED)
 
 
+def _complete_case_replay(product, column):
+    replay = RobustnessReplaySpec(products=[
+        RobustnessReplayProduct(product_id=product, output="robustness_summary"),
+    ])
+    spec = RobustnessSpec(
+        spec_id="complete_case", axis="missing",
+        description="Repeat the estimate among complete cases.",
+        missing_override={"strategy": "complete_case", "variables": [column]},
+    )
+    return replay, spec
+
+
 @pytest.mark.parametrize("quote", ["Include a sensitivity analysis", "请提供敏感性分析"])
 @pytest.mark.parametrize("include_owner", [True, False])
 def test_host_delivery_depends_on_the_current_plan_owner(quote, include_owner):
     item = QuestionRequirement(id="r1", kind="analysis", quote=quote, coverage="plan")
+    replay, spec = _complete_case_replay("sensitivity", "signal")
     step = AnalysisStep(
         step_id="robustness", intent="Check uncertainty",
         planned_analysis_role="sensitivity", method="sensitivity_analysis", inputs=["signal"],
         scientific_action_id="association.robustness_panel", expected_outputs=["table:sensitivity"],
+        robustness_replay_spec=replay,
     )
     plan = AnalysisPlan(
         research_question=quote, analysis_type="association", steps=[step] if include_owner else [],
+        robustness_specs=[spec] if include_owner else [],
     )
     (judged,) = judge_question_requirements(
         (item,), plan=plan, family_template=False, relatives=lambda _: frozenset(),
@@ -347,13 +365,15 @@ def test_generic_deliverables_use_their_typed_owners(quote):
         method="measurement_audit", expected_outputs=["table:measurement_audit"],
         measurement_audit_spec={"products": [{"product_id": "measurement_audit", "audit": "measurement_missingness"}]},
     )
+    replay, spec = _complete_case_replay("sensitivity", "exposure")
     sensitivity = AnalysisStep(
         step_id="sensitivity", intent="Check a prespecified alternative", planned_analysis_role="sensitivity",
         scientific_action_id="descriptive.descriptive_summary", expected_outputs=["table:sensitivity"],
+        inputs=["exposure"], robustness_replay_spec=replay,
     )
     plan = AnalysisPlan(
         research_question=quote, analysis_type="descriptive_epidemiology",
-        steps=[primary, _traditional_table_one_step(), audit, sensitivity],
+        steps=[primary, _traditional_table_one_step(), audit, sensitivity], robustness_specs=[spec],
     )
     item = QuestionRequirement(id="r1", kind="analysis", quote=quote, coverage="plan")
     (row,) = judge_question_requirements(
@@ -617,12 +637,16 @@ def test_review_rechecks_a_removed_host_deliverable_owner(tmp_path):
         planned_analysis_role="primary", scientific_action_id="association.adjusted_association",
         expected_outputs=["table:primary"],
     )
+    replay, spec = _complete_case_replay("stability", "signal")
     sensitivity = AnalysisStep(
         step_id="sensitivity", intent="Check the stability of the estimate",
         planned_analysis_role="sensitivity", scientific_action_id="association.robustness_panel",
-        expected_outputs=["table:stability"],
+        inputs=["signal"], expected_outputs=["table:stability"], robustness_replay_spec=replay,
     )
-    plan = AnalysisPlan(research_question=quote, analysis_type="association", steps=[primary, sensitivity])
+    plan = AnalysisPlan(
+        research_question=quote, analysis_type="association", steps=[primary, sensitivity],
+        robustness_specs=[spec],
+    )
     facts = SimpleNamespace(family_template=True, question_requirements=[
         QuestionRequirement(
             id="r1", kind="analysis", quote=quote, coverage="plan", clauses=["可复现分析", "敏感性分析"],
