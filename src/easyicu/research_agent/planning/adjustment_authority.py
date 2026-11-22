@@ -456,13 +456,17 @@ def stated_subgroup_columns(context: Any) -> frozenset[str]:
 
 
 def _family_default_adjustment(context: Any) -> "AdjustmentSetAuthority | None":
-    """Bind the same minimal roster for family templates and general planning.
+    """Bind the host-owned association confounder menu for templates and general planning.
 
-    Use the existing study-family router and source metadata. An incomplete
-    context cannot establish a default; other families retain their owners.
-    A modifier's main effect and interaction remain its model owner's job.
+    Uses case-neutral dictionary and descriptor metadata via
+    ``build_association_confounder_menu``: pre-exposure baseline severity,
+    comorbidity indices, and standard demographics present in the export,
+    capped at ``DEFAULT_MAX_MENU_COVARIATES``. An explicit user/study roster
+    never enters this path. An incomplete context cannot establish a default;
+    other families retain their owners.
     """
     from .analysis_types import infer_analysis_type
+    from .confounder_menu import build_association_confounder_menu
 
     if (not getattr(context, "primary_exposure", None) or not getattr(context, "target_outcome", None)
             or context.variable(context.primary_exposure) is None
@@ -471,36 +475,17 @@ def _family_default_adjustment(context: Any) -> "AdjustmentSetAuthority | None":
     family = infer_analysis_type(context).key
     if family not in FAMILY_MINIMAL_ADJUSTMENTS:
         return None
-    relatives = concept_relatives(context)
-    excluded = set(exposure_adjustment_columns(context))
-    for name in (context.primary_exposure, context.target_outcome, *context.cohort.outcome_columns):
-        excluded.update(relatives(name))
-    for item in context_stated_variables(context, "stated_subgroups"):
-        if item.concept:
-            excluded.update(relatives(item.concept))
-    selected = []
-    for concept in FAMILY_MINIMAL_ADJUSTMENTS[family]:
-        candidates = [v.name for v in context.variables
-                      if v.name not in excluded and owner_declared_baseline_static(v)
-                      and not v.derived_from_concepts
-                      and (v.source_concept == concept or (v.name == concept and v.source_concept is None))
-                      and not variable_source_unavailability(v, str(context.cohort.database or ""))]
-        if concept in candidates:
-            selected.append(concept)
-        elif len(candidates) == 1:
-            selected.append(candidates[0])
-    reason = (
-        f"{FAMILY_MINIMAL_ADJUSTMENT_RULE}; family={family}: prespecified age, sex "
-        "in that order when uniquely available as baseline demographics, excluding "
-        "exposure sources, outcomes and modifiers. No adjustment was stated. "
-        "This minimal association model does not eliminate residual confounding."
-    )
+    menu = build_association_confounder_menu(context)
+    selected = tuple(item.name for item in menu.candidates)
     return AdjustmentSetAuthority(
-        selection="exact", covariates=tuple(selected), authority="agent_plan",
-        rationales=tuple((name, reason) for name in selected),
-        temporal_roles=tuple((name, "baseline_static") for name in selected),
-        operationalizations=tuple((name, name) for name in selected),
-        rule=FAMILY_MINIMAL_ADJUSTMENT_RULE,
+        selection="exact",
+        covariates=selected,
+        authority="agent_plan",
+        rationales=tuple((item.name, item.default_rationale) for item in menu.candidates),
+        temporal_roles=tuple((item.name, item.temporal_role) for item in menu.candidates),
+        operationalizations=tuple((item.name, item.name) for item in menu.candidates),
+        rule=menu.rule,
+        unavailable_menu_categories=menu.unavailable_categories,
     )
 
 
@@ -515,6 +500,7 @@ class AdjustmentSetAuthority:
     temporal_roles: tuple[tuple[str, str], ...] = ()
     operationalizations: tuple[tuple[str, str], ...] = ()
     rule: Optional[str] = None  # Host-only provenance; not a Planner output field.
+    unavailable_menu_categories: tuple[str, ...] = ()
 
     @classmethod
     def from_context(cls, context: Any) -> "AdjustmentSetAuthority":
@@ -610,17 +596,42 @@ class AdjustmentSetAuthority:
             **({"selection_rule": self.rule} if self.rule else {}),
         }
 
-    def plan_rationale(self, rationale: str) -> str:
+    def plan_rationale(
+        self,
+        rationale: str,
+        *,
+        menu_exclusions: Sequence[Any] = (),
+    ) -> str:
         """Persist the host decision even for an empty default or an LLM omission."""
         if not self.rule:
             return rationale
+        from .confounder_menu import format_menu_exclusions_clause
+
+        excluded_names = {
+            str(getattr(item, "name", "") or "").strip()
+            for item in menu_exclusions
+            if str(getattr(item, "name", "") or "").strip()
+        }
+        effective = [
+            name for name in self.operational_covariates if name not in excluded_names
+        ]
+        unavailable_note = (
+            " Unavailable confounder menu categories: "
+            + ", ".join(self.unavailable_menu_categories)
+            + "."
+            if self.unavailable_menu_categories
+            else ""
+        )
+        exclusion_clause = format_menu_exclusions_clause(menu_exclusions)
+        exclusion_note = f" {exclusion_clause}" if exclusion_clause else ""
         return (
             f"{rationale} Adjustment policy {self.rule}: no adjustment was stated; "
-            "bind age then sex when uniquely available as baseline demographics, "
-            "excluding exposure sources, outcomes and modifiers. The bound roster is "
-            f"{list(self.operational_covariates)!r}. Stated/exact study rosters take priority, "
-            "including explicit no adjustment. Additions require a recorded rationale "
-            "and a reviewed study revision. This minimal set does not eliminate residual confounding."
+            "bind pre-exposure standard demographics, baseline severity, and comorbidity "
+            "confounders present in the dictionary menu, excluding exposure/outcome "
+            "components, post-exposure variables, and modifiers. The bound roster is "
+            f"{effective!r}.{unavailable_note}{exclusion_note} Stated/exact study rosters "
+            "take priority, including explicit no adjustment. Additions require a recorded "
+            "rationale and a reviewed study revision. Residual confounding cannot be excluded."
         )
 
     def validate_plan(self, plan: Any) -> None:
@@ -634,8 +645,22 @@ class AdjustmentSetAuthority:
         if self.selection != "exact":
             return
 
-        mismatches: list[str] = []
         operationalizations = dict(self.operationalizations)
+        expected_covariates = self.covariates
+        if self.rule:
+            from .confounder_menu import parse_recorded_menu_exclusions
+
+            recorded = parse_recorded_menu_exclusions(getattr(plan, "rationale", None))
+            if recorded:
+                valid_ops = set(self.operational_covariates)
+                excluded_ops = {name for name in recorded if name in valid_ops}
+                expected_covariates = tuple(
+                    name
+                    for name in self.covariates
+                    if operationalizations.get(name, name) not in excluded_ops
+                )
+
+        mismatches: list[str] = []
         for step in getattr(plan, "steps", ()) or ():
             step_id = str(getattr(step, "step_id", "") or "<unnamed>")
             for requirement in getattr(step, "model_requirements", ()) or ():
@@ -647,14 +672,14 @@ class AdjustmentSetAuthority:
                 )
                 roster_matches = (
                     observed is not None
-                    and len(observed) == len(self.covariates)
+                    and len(observed) == len(expected_covariates)
                     and all(
                         (
                             actual == operationalizations[expected]
                             if expected in operationalizations
                             else _matches_declared_covariate(expected, actual)
                         )
-                        for expected, actual in zip(self.covariates, observed)
+                        for expected, actual in zip(expected_covariates, observed)
                     )
                 )
                 if not roster_matches:
@@ -668,7 +693,7 @@ class AdjustmentSetAuthority:
         binding = f"host rule {self.rule}" if self.rule else "user_preferences.covariate_selection='exact'"
         raise AdjustmentAuthorityError(
             f"{AdjustmentAuthorityError.code}: {binding} binds "
-            f"every planned model to covariates={list(self.covariates)!r}; "
+            f"every planned model to covariates={list(expected_covariates)!r}; "
             "the Planner may not add, remove, infer, or reorder covariates. "
             "Mismatches: "
             + "; ".join(mismatches[:6])

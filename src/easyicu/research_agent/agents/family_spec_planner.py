@@ -65,6 +65,8 @@ from ..planning.family_spec import (
     sealed_trajectory_suite_coordinates,
 )
 from ..contracts.model_retention import MISSING_CATEGORY_SHARE_THRESHOLD
+from ..planning.adjustment_authority import AdjustmentSetAuthority
+from ..planning.confounder_menu import CONFOUNDER_EXCLUSION_REASONS
 from ..planning.family_spec.contract import (
     FAMILY_SPEC_SCHEMA_VERSION,
     LANDMARK_FAMILY_IDS,
@@ -79,6 +81,7 @@ from ..planning.family_spec.contract import (
     literature_design_card_keys_by_dimension,
     planner_selects_adjustment,
     population_required,
+    resolved_confounder_menu_roster,
     validate_family_plan_spec,
 )
 from ..bounded_repair import RepairFeedback
@@ -165,7 +168,7 @@ FAMILY_SPEC_GUIDE = (
 
 The host has already fixed the study family, exposure, outcome, time zero, the typed cohort bounds, dependence handling, sensitivity axes, and every executable step. You decide only what a statistician decides at this point:
 
-1. For baseline and landmark association families: the host binds the adjustment set before this call, using the stated/exact study roster or the versioned family minimal rule in exact_rationales. Preserve exact_roster, including an empty roster; you may leave adjustment_set empty to use it. Do not add, remove or reorder covariates. Propose any addition only with a clinical rationale in roster_decision_note for a separately reviewed study revision; the current model keeps the bound roster. For other requests marked planner_selectable, choose only selectable candidates, each with a concise confounding rationale and host-proven baseline timing. A rationale never grants timing authority.
+1. For baseline and landmark association families: when an explicit user/study roster is bound, preserve exact_roster (including an empty roster) without adding, removing, or reordering covariates; you may leave adjustment_set empty to keep it. When no adjustment was stated and the host presents a Candidate confounder menu (pre-exposure standard demographics, baseline severity, and comorbidity concepts present in the dictionary, capped by the over-adjustment bound), decide every offered candidate in confounder_menu_decisions by either including it (decision="include", exclusion_reason_code=null) or excluding it with a typed exclusion_reason_code and clinical rationale (decision="exclude"). Never add post-exposure variables, mediators/colliders, exposure/outcome components, or unoffered variables; propose any addition outside the menu only in roster_decision_note for a separately reviewed study revision. For other requests marked planner_selectable, choose only selectable candidates, each with a concise confounding rationale and host-proven baseline timing. A rationale never grants timing authority.
    Code each covariate with one of that candidate's allowed_codings. A binary or categorical coding needs reference_level_index, the 0-based index of the reference level (below the candidate's closed_domain_size); a continuous coding takes reference_level_index null.
    For the descriptive family: no adjustment set (leave it empty). Choose baseline_variables for Table 1 ONLY when baseline summaries are requested; [] means no baseline table. A variable used only for eligibility does not require a baseline summary. Select only candidates marked selectable. Explicitly declare distribution_missing_policies before review: choose whether missing exposure/outcome stops execution (fail_closed) or leaves the descriptive denominator with counts reported (exclude_from_denominator). Missing outcomes stay in cohort/missingness audits, never become negative outcomes. The denominator is observed_outcome_rows exactly when missing outcomes are excluded; otherwise all_declared_rows. Metadata-only missingness is unknown, even when its placeholder counts are zero. Follow the user's declared policies; do not select or change them after reading prepared data.
    For the phenotyping family: no adjustment set. Choose feature_variables (at least two) ONLY from the feature candidates marked selectable — the numeric window-bound measurements that should define candidate phenotypes; choose baseline_variables for the cluster characterization from the baseline candidates; optionally choose one cohort_membership_column from the membership flags when the question restricts the population to rows with that flag. Label every selected feature and baseline variable.
@@ -376,6 +379,28 @@ def family_spec_user_prompt(
         + json.dumps(_candidate_rows(request), ensure_ascii=False, sort_keys=True),
         block="variables",
     )
+    if request.confounder_menu or request.confounder_menu_unavailable_categories:
+        menu_payload = {
+            "max_covariates": request.confounder_menu_max_covariates,
+            "qualification_rules": (
+                "Each candidate is materialized in the bound export, measured at or before "
+                "exposure time zero (no post-exposure variable, no mediator/collider, not "
+                "part of the exposure or outcome definition), and meets usability missingness. "
+                "Include each offered candidate or give a typed exclusion_reason_code and "
+                "rationale in confounder_menu_decisions."
+            ),
+            "candidates": [
+                item.model_dump(mode="json") for item in request.confounder_menu
+            ],
+            "unavailable_categories": list(request.confounder_menu_unavailable_categories),
+            "exclusion_reason_codes": list(CONFOUNDER_EXCLUSION_REASONS),
+        }
+        sections.append(
+            "Candidate confounder menu (host-qualified pre-exposure confounders; "
+            "include each candidate or give a typed exclusion reason):\n"
+            + json.dumps(menu_payload, ensure_ascii=False, sort_keys=True),
+            block="variables",
+        )
     if keeps_unmeasured_covariate_rows(request):
         sections.append(
             "Unmeasured covariates: the host keeps the unmeasured rows of a selected covariate "
@@ -843,6 +868,7 @@ def family_spec_structured_output_request(
         "__no_direct_comparator__"
     ]
     design_cards = bool(request.literature_design_cards)
+    menu_names = [item.name for item in request.confounder_menu]
     schema: dict[str, Any] = {
         "type": "object",
         "additionalProperties": False,
@@ -850,6 +876,7 @@ def family_spec_structured_output_request(
             "schema_version",
             "family_id",
             "adjustment_set",
+            *(["confounder_menu_decisions"] if menu_names else []),
             *(["baseline_variables"] if descriptive or phenotyping else []),
             *(["distribution_missing_policies"] if descriptive else []),
             *(["feature_variables", "cohort_membership_column"] if phenotyping else []),
@@ -879,6 +906,36 @@ def family_spec_structured_output_request(
                     },
                 },
             },
+            **(
+                {
+                    "confounder_menu_decisions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": [
+                                "name",
+                                "decision",
+                                "exclusion_reason_code",
+                                "rationale",
+                            ],
+                            "properties": {
+                                "name": _enum(menu_names),
+                                "decision": _enum(["include", "exclude"]),
+                                "exclusion_reason_code": {
+                                    "anyOf": [
+                                        _enum(CONFOUNDER_EXCLUSION_REASONS),
+                                        {"type": "null"},
+                                    ]
+                                },
+                                "rationale": {"type": "string"},
+                            },
+                        },
+                    }
+                }
+                if menu_names
+                else {}
+            ),
             **(
                 {"baseline_variables": {"type": "array", "items": _enum(covariate_names)}}
                 if descriptive or phenotyping
@@ -1179,6 +1236,16 @@ def family_spec_response_shape(request: FamilySpecRequest) -> str:
             'continuous coding), and "clinical_rationale" (one sentence, 16-500 characters)'
             + ("; at least one entry" if planner_roster and selectable else "")
         )
+    if request.confounder_menu:
+        menu_names = [item.name for item in request.confounder_menu]
+        lines.append(
+            '- "confounder_menu_decisions": array with exactly one object for each of '
+            + json.dumps(menu_names)
+            + ', each with exactly the keys "name", "decision" ("include" or "exclude"), '
+            '"exclusion_reason_code" (null when included; one of '
+            + json.dumps(list(CONFOUNDER_EXCLUSION_REASONS))
+            + ' when excluded), and "rationale" (16-500 characters)'
+        )
     if request.family_id in {DESCRIPTIVE_FAMILY_ID, PHENOTYPING_FAMILY_ID}:
         lines.append('- "baseline_variables": array of distinct names from ' + json.dumps(selectable))
     if request.family_id == DESCRIPTIVE_FAMILY_ID:
@@ -1449,18 +1516,31 @@ def run_family_spec_attempt(
     Provider call (``planner_provider_calls`` 0).
     """
 
+    authority_covariates = AdjustmentSetAuthority.from_context(context).operational_covariates
+    effective_variables = tuple(
+        dict.fromkeys(
+            [
+                *variables,
+                *(
+                    name
+                    for name in authority_covariates
+                    if context.variable(name) is not None
+                ),
+            ]
+        )
+    )
     try:
         request = build_family_spec_request(
             context,
             analysis_types=analysis_types,
-            variable_roster=variables,
+            variable_roster=effective_variables,
             allowed_literature_citation_keys=allowed_citations,
             direct_comparator_literature_keys=direct_keys,
             comparison_literature_keys=comparison_keys,
             required_primary_cohort_selection_mode=required_primary_cohort_selection_mode,
             planning_contract_context=planning_contract_context,
             literature_design_cards=design_cards,
-            cohort_concept_ids=progressive_cohort_concept_ids(context, variables),
+            cohort_concept_ids=progressive_cohort_concept_ids(context, effective_variables),
         )
     except FamilySpecError as exc:
         error = ProgressivePlanCompileError(
@@ -1482,7 +1562,7 @@ def run_family_spec_attempt(
             )
             if part
         )
-        for name in variables
+        for name in effective_variables
         if (descriptor := context.variable(name)) is not None
     }
     response_shape = family_spec_response_shape(request)
@@ -1874,9 +1954,14 @@ def run_family_spec_attempt(
     # Retain proposals for review even when the executable roster is host-bound.
     attempt.prompt_metrics["family_spec_roster_decision_note"] = spec.roster_decision_note
     attempt.prompt_metrics["family_spec_bound_adjustment_set"] = (
-        list(request.exact_roster) if request.adjustment_selection == "exact"
+        resolved_confounder_menu_roster(request, spec)
+        if request.adjustment_selection == "exact"
         else [item.name for item in spec.adjustment_set]
     )
+    if request.confounder_menu:
+        attempt.prompt_metrics["family_spec_confounder_menu_decisions"] = [
+            item.model_dump(mode="json") for item in spec.confounder_menu_decisions
+        ]
     # What the question asks beyond the design, judged once the plan exists,
     # and that the plan's steps are the family template's.
     attempt.question_requirements = list(spec.question_requirements)

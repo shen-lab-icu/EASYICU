@@ -1359,6 +1359,7 @@ def _compile_ordered_stratified_contract(
     parent_requirements = _compile_adjusted_association(
         context=context, variables=variables, step=parent,
         step_index=skeleton.steps.index(parent),
+        confounder_menu_exclusions=skeleton.confounder_menu_exclusions,
     )
     if (
         len(levels) < 3 or binary_levels != [0, 1]
@@ -2215,6 +2216,7 @@ def _compile_adjusted_association(
     variables: Mapping[str, Any],
     step: ProgressiveSkeletonStep,
     step_index: int,
+    confounder_menu_exclusions: Sequence[Any] = (),
 ) -> list[PlannedModelRequirement]:
     exposure = str(step.primary_exposure or "")
     outcome = str(step.outcome or "")
@@ -2305,6 +2307,21 @@ def _compile_adjusted_association(
             )
     if adjustment_authority.selection == "exact":
         bound = list(adjustment_authority.operational_covariates)
+        if adjustment_authority.rule and confounder_menu_exclusions:
+            excluded_names = {
+                str(getattr(item, "name", "") or "").strip()
+                for item in confounder_menu_exclusions
+            }
+            unknown_exclusions = sorted(excluded_names - set(bound))
+            if unknown_exclusions:
+                raise _fail(
+                    "progressive_confounder_menu_exclusion_invalid",
+                    f"confounder menu exclusions name variables outside the bound menu: {unknown_exclusions!r}",
+                    step=step,
+                    step_index=step_index,
+                    path="model_terms",
+                )
+            bound = [name for name in bound if name not in excluded_names]
         if covariates != bound:
             missing = [name for name in bound if name not in covariates]
             extra = [name for name in covariates if name not in bound]
@@ -3399,6 +3416,7 @@ def _compile_one_step(
             variables=variables,
             step=step,
             step_index=step_index,
+            confounder_menu_exclusions=skeleton.confounder_menu_exclusions,
         )
         kwargs["scientific_capability"] = "association_adjusted_v1"
         kwargs["inputs"] = list(
@@ -3430,7 +3448,13 @@ def _compile_one_step(
         if len(parents) != 1 or step.planned_analysis_role != "secondary":
             raise _fail("progressive_adjusted_model_contract_invalid", "Effect modification needs one preceding primary model.",
                         step=step, step_index=step_index, path="depends_on")
-        parent = _compile_adjusted_association(context=context, variables=variables, step=parents[0], step_index=step_index)[0]
+        parent = _compile_adjusted_association(
+            context=context,
+            variables=variables,
+            step=parents[0],
+            step_index=step_index,
+            confounder_menu_exclusions=skeleton.confounder_menu_exclusions,
+        )[0]
         modifiers = []
         from .adjustment_authority import context_stated_variables
         from .question_requirements import concept_relatives
@@ -3944,7 +3968,10 @@ def compile_progressive_plan(
                     "know_how_decisions": [
                         item.model_dump(mode="json") for item in know_how_decisions
                     ],
-                    "rationale": AdjustmentSetAuthority.from_context(context).plan_rationale(skeleton.rationale),
+                    "rationale": AdjustmentSetAuthority.from_context(context).plan_rationale(
+                        skeleton.rationale,
+                        menu_exclusions=skeleton.confounder_menu_exclusions,
+                    ),
                     "revision": 1,
                     **(
                         {"adjustment_proposal": adjustment_proposal.model_dump(mode="json")}

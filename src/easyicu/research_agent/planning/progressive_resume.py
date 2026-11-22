@@ -430,6 +430,7 @@ def assemble_progressive_skeleton(
         display_labels=list(foundation.display_labels),
         robustness_intents=list(foundation.robustness_intents),
         know_how_decisions=list(foundation.know_how_decisions),
+        confounder_menu_exclusions=list(foundation.confounder_menu_exclusions),
         steps=list(steps),
         rationale=outline.rationale,
     )

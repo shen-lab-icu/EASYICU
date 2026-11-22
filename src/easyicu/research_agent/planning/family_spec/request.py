@@ -113,6 +113,7 @@ from .contract import (
     AcceptedFeatureGroup,
     AdjustmentCandidate,
     BenchmarkCandidate,
+    ConfounderMenuItem,
     ExposureKind,
     FamilySpecError,
     FamilySpecRequest,
@@ -2136,6 +2137,7 @@ def _family_spec_request(
         exact_rationales=dict(adjustment.operational_rationales) if adjustment.selection == "exact" else {},
         exact_temporal_roles=dict(adjustment.operational_temporal_roles) if adjustment.selection == "exact" else {},
         adjustment_candidates=candidates,
+        **_confounder_menu_fields(context, roster=roster, adjustment=adjustment),
         alternate_exposures=alternates,
         subgroup_columns=_association_subgroups(context, roster) if family_id == LANDMARK_CATEGORICAL_FAMILY_ID else [],
         first_stay=first_stay,
@@ -2302,9 +2304,14 @@ def _require_landmark_adjustment_timing(
             role = adjustment.operational_temporal_roles.get(name)
         known = role in {"baseline_static", "at_or_before_time_zero"}
         if window is not None and window.start_hours is not None:
+            start_ok = (
+                window.start_hours <= window.end_hours
+                if adjustment.rule
+                else 0 <= window.start_hours <= window.end_hours
+            ) if window.end_hours is not None else False
             known = (window.anchor == "icu_admission" and landmark is not None
                      and window.end_hours is not None
-                     and 0 <= window.start_hours <= window.end_hours <= landmark)
+                     and start_ok and window.end_hours <= landmark)
         elif window is not None and role == "baseline_static":
             known = False  # A conflicting/unknown measurement window is not static.
         if variable is None or not known:
@@ -2344,6 +2351,36 @@ def _baseline_sensitivity_bindings(context, roster):
     )
 
 
+def _confounder_menu_fields(
+    context: ResearchContext,
+    *,
+    roster: Sequence[str],
+    adjustment: AdjustmentSetAuthority,
+) -> dict[str, Any]:
+    """Attach the host-owned association confounder menu only when the default menu rule governs."""
+
+    if not adjustment.rule:
+        return {}
+    from ..confounder_menu import build_association_confounder_menu
+
+    menu = build_association_confounder_menu(context, variable_roster=roster)
+    return {
+        "confounder_menu": [
+            ConfounderMenuItem(
+                name=item.name,
+                concept=item.concept,
+                category=item.category,
+                temporal_role=item.temporal_role,
+                timing_basis=item.timing_basis,
+                missing_share=item.missing_share,
+            )
+            for item in menu.candidates
+        ],
+        "confounder_menu_unavailable_categories": list(menu.unavailable_categories),
+        "confounder_menu_max_covariates": menu.max_covariates,
+    }
+
+
 def _build_baseline_request(
     context: ResearchContext,
     *,
@@ -2376,6 +2413,7 @@ def _build_baseline_request(
         exact_rationales=adjustment.operational_rationales,
         exact_temporal_roles=adjustment.operational_temporal_roles,
         adjustment_candidates=candidates, subgroup_columns=subgroups,
+        **_confounder_menu_fields(context, roster=roster, adjustment=adjustment),
         **_baseline_sensitivity_bindings(context, roster),
         required_reader_label_keys=list(dict.fromkeys([exposure, outcome, *adjustment.operational_covariates, *subgroups])),
         variable_roster=roster,

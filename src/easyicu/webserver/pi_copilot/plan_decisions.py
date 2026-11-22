@@ -3710,11 +3710,35 @@ def compile_plan_decision(
                 "plan_decision_adjustment_set_missing",
                 "The reviewed plan does not declare a proposed adjustment set.",
             )
+        primary_requirement = _primary_requirement(agent_plan) or {}
+        recorded_rationales = (
+            dict(primary_requirement.get("covariate_rationales") or {})
+            if isinstance(primary_requirement, Mapping)
+            else {}
+        )
+        recorded_roles = (
+            dict(primary_requirement.get("covariate_temporal_roles") or {})
+            if isinstance(primary_requirement, Mapping)
+            else {}
+        )
         rationales = {
             covariate: (
                 "入 ICU 时已确定的基线人口学因素，可能同时关联主要暴露与结局。"
                 if covariate in {"age", "sex"}
-                else "候选计划提出的基线混杂因素；仅在研究时间零点前可用时纳入调整。"
+                else (
+                    str(recorded_rationales[covariate]).strip()
+                    if str(recorded_rationales.get(covariate) or "").strip()
+                    else "候选计划提出的基线混杂因素；仅在研究时间零点前可用时纳入调整。"
+                )
+            )
+            for covariate in covariates
+        }
+        temporal_roles = {
+            covariate: (
+                str(recorded_roles[covariate])
+                if recorded_roles.get(covariate)
+                in {"baseline_static", "at_or_before_time_zero"}
+                else "baseline_static"
             )
             for covariate in covariates
         }
@@ -3726,9 +3750,7 @@ def compile_plan_decision(
                 "covariate_selection": "exact",
                 "covariate_authority": "user",
                 "covariate_rationales": rationales,
-                "covariate_temporal_roles": {
-                    covariate: "baseline_static" for covariate in covariates
-                },
+                "covariate_temporal_roles": temporal_roles,
                 "covariate_operationalizations": {
                     covariate: covariate for covariate in covariates
                 },

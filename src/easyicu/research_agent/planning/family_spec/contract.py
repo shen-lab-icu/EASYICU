@@ -32,6 +32,12 @@ from ...contracts.model_tokens import BinaryEffectMeasure
 from ..adjustment_authority import HostTemporalRole
 from ..association_scope import MAX_ASSOCIATION_EXPOSURE_LEVELS
 from ..benchmark_comparator import ComparatorKind
+from ..confounder_menu import (
+    CONFOUNDER_EXCLUSION_REASONS,
+    DEFAULT_MAX_MENU_COVARIATES,
+    ConfounderCategory,
+    ConfounderExclusionReason,
+)
 from ..design_selection import ResearchDesignCandidate
 from ..distribution_authority import DistributionMissingnessFacts
 from ..literature_design_authority import (
@@ -55,6 +61,7 @@ from ..question_requirements import (
 from ..progressive_contract import (
     ModelTermCoding,
     ProgressiveCohortPredicate,
+    ProgressiveConfounderMenuExclusion,
     ProgressivePopulationCriterion,
     ProgressivePredicateValue,
 )
@@ -906,6 +913,18 @@ class FamilySpecRequest(BaseModel):
     benchmark_omissions: list[dict[str, str]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: Host-owned candidate-confounder menu for unstated association designs.
+    #: Empty for explicit user/study rosters and non-association families so
+    #: their digests remain unchanged.
+    confounder_menu: list[ConfounderMenuItem] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    confounder_menu_unavailable_categories: list[ConfounderCategory] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    confounder_menu_max_covariates: Optional[int] = Field(
+        default=None, ge=0, le=24, exclude_if=lambda value: value is None
+    )
 
     @field_validator(
         "exposure_levels",
@@ -1295,6 +1314,35 @@ class FamilySpecRequest(BaseModel):
         return None
 
 
+class ConfounderMenuItem(BaseModel):
+    """One host-qualified candidate confounder offered to the Planner for an association study."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    concept: str = Field(min_length=1, max_length=128)
+    category: ConfounderCategory
+    temporal_role: HostTemporalRole
+    timing_basis: str = Field(min_length=1, max_length=200)
+    missing_share: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class SpecConfounderMenuDecision(BaseModel):
+    """Planner disposition for one host-offered candidate confounder."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    decision: Literal["include", "exclude"]
+    exclusion_reason_code: Optional[ConfounderExclusionReason] = None
+    rationale: str = Field(min_length=_RATIONALE_MIN, max_length=_RATIONALE_MAX)
+
+    @field_validator("rationale")
+    @classmethod
+    def _collapse_whitespace(cls, value: str) -> str:
+        return " ".join(str(value or "").split())
+
+
 class SpecCovariateDecision(BaseModel):
     """One Planner-selected adjustment covariate with its confounding rationale."""
 
@@ -1555,6 +1603,13 @@ class FamilyPlanSpec(BaseModel):
     effect_measure: Optional[BinaryEffectMeasure] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: Explicit include/exclude dispositions for the host-offered association
+    #: confounder menu. Omitted from the spec digest when empty.
+    confounder_menu_decisions: list[SpecConfounderMenuDecision] = Field(
+        default_factory=list,
+        max_length=24,
+        exclude_if=lambda value: not value,
+    )
 
     @field_validator("reader_display_labels", mode="before")
     @classmethod
@@ -1589,6 +1644,127 @@ def _is_mechanical_label(key: str, value: str) -> bool:
     normalized_value = " ".join(str(value or "").split()).casefold()
     normalized_key = str(key or "").strip().casefold()
     return normalized_value in {normalized_key, normalized_key.replace("_", " ")}
+
+
+def resolved_confounder_menu_roster(
+    request: "FamilySpecRequest",
+    spec: "FamilyPlanSpec",
+) -> list[str]:
+    """Effective exact adjustment roster after applying validated Planner menu exclusions."""
+
+    if not request.confounder_menu or not spec.confounder_menu_decisions:
+        return list(request.exact_roster)
+    excluded = {
+        item.name
+        for item in spec.confounder_menu_decisions
+        if item.decision == "exclude"
+    }
+    return [name for name in request.exact_roster if name not in excluded]
+
+
+def confounder_menu_exclusions(
+    request: "FamilySpecRequest",
+    spec: "FamilyPlanSpec",
+) -> list[ProgressiveConfounderMenuExclusion]:
+    """Typed Planner menu exclusions to carry through foundation and plan rationale."""
+
+    if not request.confounder_menu or not spec.confounder_menu_decisions:
+        return []
+    menu_names = {item.name for item in request.confounder_menu}
+    exclusions: list[ProgressiveConfounderMenuExclusion] = []
+    for item in spec.confounder_menu_decisions:
+        if (
+            item.decision == "exclude"
+            and item.name in menu_names
+            and item.exclusion_reason_code is not None
+        ):
+            exclusions.append(
+                ProgressiveConfounderMenuExclusion(
+                    name=item.name,
+                    exclusion_reason_code=item.exclusion_reason_code,
+                    rationale=item.rationale,
+                )
+            )
+    return exclusions
+
+
+def _validate_confounder_menu_decisions(
+    spec: "FamilyPlanSpec",
+    request: "FamilySpecRequest",
+) -> list[str]:
+    """Validate Planner confounder-menu decisions and return the effective exact roster."""
+
+    menu_names = [item.name for item in request.confounder_menu]
+    if not menu_names:
+        if spec.confounder_menu_decisions:
+            raise FamilySpecError(
+                "family_spec_confounder_menu_not_applicable",
+                "confounder_menu_decisions is allowed only when the request offers a host confounder menu",
+                path="confounder_menu_decisions",
+            )
+        return list(request.exact_roster)
+
+    decisions = spec.confounder_menu_decisions
+    if not decisions:
+        return list(request.exact_roster)
+
+    seen: set[str] = set()
+    included: set[str] = set()
+    menu_set = set(menu_names)
+    for index, item in enumerate(decisions):
+        path = f"confounder_menu_decisions[{index}]"
+        if item.name not in menu_set:
+            raise FamilySpecError(
+                "family_spec_confounder_menu_unknown_variable",
+                f"{item.name!r} is outside the host-offered confounder menu {menu_names!r}",
+                path=path,
+            )
+        if item.name in seen:
+            raise FamilySpecError(
+                "family_spec_confounder_menu_duplicate_variable",
+                f"{item.name!r} appears more than once in confounder_menu_decisions",
+                path=path,
+            )
+        seen.add(item.name)
+        if item.decision == "exclude":
+            if (
+                item.exclusion_reason_code is None
+                or item.exclusion_reason_code not in CONFOUNDER_EXCLUSION_REASONS
+            ):
+                raise FamilySpecError(
+                    "family_spec_confounder_menu_exclusion_reason_missing",
+                    f"excluding menu candidate {item.name!r} requires a typed exclusion_reason_code "
+                    f"from {list(CONFOUNDER_EXCLUSION_REASONS)!r}",
+                    path=f"{path}.exclusion_reason_code",
+                )
+        else:
+            if item.exclusion_reason_code is not None:
+                raise FamilySpecError(
+                    "family_spec_confounder_menu_exclusion_reason_unexpected",
+                    f"included menu candidate {item.name!r} must set exclusion_reason_code to null",
+                    path=f"{path}.exclusion_reason_code",
+                )
+            included.add(item.name)
+
+    missing = [name for name in menu_names if name not in seen]
+    if missing:
+        raise FamilySpecError(
+            "family_spec_confounder_menu_incomplete",
+            f"confounder_menu_decisions must decide every offered candidate; missing {missing!r}",
+            path="confounder_menu_decisions",
+        )
+    max_cov = (
+        request.confounder_menu_max_covariates
+        if request.confounder_menu_max_covariates is not None
+        else DEFAULT_MAX_MENU_COVARIATES
+    )
+    if len(included) > max_cov:
+        raise FamilySpecError(
+            "family_spec_confounder_menu_bound_exceeded",
+            f"included menu covariates ({len(included)}) exceed the over-adjustment bound ({max_cov})",
+            path="confounder_menu_decisions",
+        )
+    return [name for name in request.exact_roster if name in included]
 
 
 def validate_family_plan_spec(spec: FamilyPlanSpec, request: FamilySpecRequest) -> None:
@@ -1753,12 +1929,14 @@ def validate_family_plan_spec(spec: FamilyPlanSpec, request: FamilySpecRequest) 
                 f"{name!r} is not a host-offered baseline variable",
                 path=f"baseline_variables[{index}]",
             )
+    effective_exact_roster = _validate_confounder_menu_decisions(spec, request)
     if request.adjustment_selection == "exact":
-        if names and names != list(request.exact_roster):
+        if names and names != effective_exact_roster:
             raise FamilySpecError(
                 "family_spec_exact_roster_mismatch",
-                "an exact user-reviewed roster cannot be added to, removed from, "
-                f"or reordered: expected {list(request.exact_roster)!r}",
+                "an exact user-reviewed or menu-bound roster cannot be added to, "
+                "removed from without a typed confounder_menu_decisions exclusion, "
+                f"or reordered: expected {effective_exact_roster!r}",
                 path="adjustment_set",
             )
     for index, item in enumerate(spec.adjustment_set):
@@ -2321,9 +2499,13 @@ __all__ = [
     "BenchmarkCandidate",
     "ExposureKind",
     "FamilyId",
+    "ConfounderMenuItem",
     "FamilyPlanSpec",
     "FamilySpecError",
     "FamilySpecRequest",
+    "SpecConfounderMenuDecision",
+    "confounder_menu_exclusions",
+    "resolved_confounder_menu_roster",
     "SealedContinuousSuiteCoordinates",
     "SealedFeasibilityCoordinates",
     "SensitivityAxisBinding",

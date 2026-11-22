@@ -1246,6 +1246,22 @@ class ProgressiveSkeletonStep(ExternalValidationPlanFields, RepeatedMeasurePlanF
         return self
 
 
+class ProgressiveConfounderMenuExclusion(BaseModel):
+    """Typed Planner exclusion of one host-offered confounder menu candidate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    exclusion_reason_code: Literal[
+        "collinear_with_included_confounder",
+        "clinical_mediator_or_post_exposure_risk",
+        "excessive_missingness_or_measurement_bias",
+        "irrelevant_to_exposure_outcome_pathway",
+        "redundant_severity_or_comorbidity_measure",
+    ]
+    rationale: str = Field(min_length=16, max_length=500)
+
+
 class ProgressivePlanFoundation(BaseModel):
     """Plan-wide detail bound once while the first outline step is materialized."""
 
@@ -1255,6 +1271,10 @@ class ProgressivePlanFoundation(BaseModel):
     display_labels: list[ProgressiveDisplayLabel] = Field(default_factory=list)
     robustness_intents: list[ProgressiveRobustnessIntent] = Field(default_factory=list)
     know_how_decisions: list[ProgressiveKnowHowDecision] = Field(default_factory=list)
+    confounder_menu_exclusions: list[ProgressiveConfounderMenuExclusion] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+    )
 
     @field_validator("display_labels", mode="before")
     @classmethod
@@ -1414,6 +1434,10 @@ class ProgressivePlanSkeleton(BaseModel):
     display_labels: list[ProgressiveDisplayLabel] = Field(default_factory=list)
     robustness_intents: list[ProgressiveRobustnessIntent] = Field(default_factory=list)
     know_how_decisions: list[ProgressiveKnowHowDecision] = Field(default_factory=list)
+    confounder_menu_exclusions: list[ProgressiveConfounderMenuExclusion] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+    )
     steps: list[ProgressiveSkeletonStep] = Field(min_length=1, max_length=24)
     rationale: str = Field(min_length=8, max_length=1200)
 

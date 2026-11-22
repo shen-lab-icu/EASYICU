@@ -313,9 +313,12 @@ def _covariate_terms(
 
     decisions: list[SpecCovariateDecision]
     if request.adjustment_selection == "exact":
+        from .contract import resolved_confounder_menu_roster
+
+        effective_roster = resolved_confounder_menu_roster(request, spec)
         by_name = {item.name: item for item in spec.adjustment_set}
         decisions = []
-        for name in request.exact_roster:
+        for name in effective_roster:
             candidate = request.candidate(name)
             chosen = by_name.get(name)
             coding = (
@@ -1361,13 +1364,18 @@ def build_landmark_categorical_skeleton(
         *request.measurement_audit_columns,
         *([first_stay] if first_stay else []),
     ]
+    from .contract import confounder_menu_exclusions
+
+    menu_exclusions = confounder_menu_exclusions(request, spec)
+    excluded_menu_names = [item.name for item in menu_exclusions]
     primary_variables = [identity, exposure, outcome, *landmark_columns, *covariates]
+    outline_primary_variables = list(dict.fromkeys([*primary_variables, *excluded_menu_names]))
     absolute_variables = [exposure, outcome, *([secondary] if secondary else []), *landmark_columns]
     robustness_variables = [exposure, *alternates, *([first_stay] if first_stay else []), outcome, *covariates, identity]
     visualization_variables = [exposure, outcome, *([secondary] if secondary else []), *covariates, *request.measurement_audit_columns]
     report_variables = [identity, exposure, outcome, *([secondary] if secondary else []), *covariates]
 
-    required_variables = landmark_design_roster(request, covariates)
+    required_variables = landmark_design_roster(request, list(dict.fromkeys([*covariates, *excluded_menu_names])))
     design_limit = design_field_max_length("required_variables")
     if len(required_variables) > design_limit:
         # The spec contract refuses this roster before a template is built;
@@ -1548,7 +1556,7 @@ def build_landmark_categorical_skeleton(
             step_id="adjusted_association", role="primary", module_id="adjusted_association",
             objective=objectives["adjusted_association"],
             depends_on=["cohort_definition", "measurement_audit"],
-            variable_names=primary_variables, citations=primary_keys, action=PRIMARY_ACTION,
+            variable_names=outline_primary_variables, citations=primary_keys, action=PRIMARY_ACTION,
         ),
         _outline_step(
             step_id="absolute_risk_context", role="secondary", module_id="absolute_risk_context",
@@ -1900,6 +1908,7 @@ def build_landmark_categorical_skeleton(
                 )
             ],
             know_how_decisions=[],
+            confounder_menu_exclusions=menu_exclusions,
         ),
     )
     materializations = tuple(

@@ -49,18 +49,26 @@ def test_unstated_adjustment_is_bound_before_the_planner(family):
     context = _study(family)
     original = context.model_dump(mode="json")
     first, second = _request(context), _request(context.model_copy(deep=True))
+    expected_roster = ["age", "sex"] if family == "baseline" else ["age", "sex", "severity_score_24h"]
+    expected_rule = "family_minimal_adjustment/1" if family == "baseline" else "association_confounder_menu/1"
+    expected_roles = (
+        {"age": "baseline_static", "sex": "baseline_static"}
+        if family == "baseline"
+        else {"age": "baseline_static", "sex": "baseline_static", "severity_score_24h": "at_or_before_time_zero"}
+    )
     assert first.adjustment_selection == "exact"
-    assert first.exact_roster == second.exact_roster == ["age", "sex"]
+    assert first.exact_roster == second.exact_roster == expected_roster
     assert first.request_sha256 == second.request_sha256
-    assert set(first.exact_rationales) == {"age", "sex"}
-    assert all("family_minimal_adjustment/1" in reason for reason in first.exact_rationales.values())
-    assert first.exact_temporal_roles == {"age": "baseline_static", "sex": "baseline_static"}
+    assert set(first.exact_rationales) == set(expected_roster)
+    assert all(expected_rule in reason for reason in first.exact_rationales.values())
+    assert first.exact_temporal_roles == expected_roles
     assert context.model_dump(mode="json") == original
 
 
 @pytest.mark.parametrize("family", ["baseline", "categorical", "spline"])
 def test_a_default_covariate_that_is_a_modifier_has_its_own_model_role(family):
-    assert _request(_study(family, modifier="sex")).exact_roster == ["age"]
+    expected = ["age"] if family == "baseline" else ["age", "severity_score_24h"]
+    assert _request(_study(family, modifier="sex")).exact_roster == expected
 
 
 @pytest.mark.parametrize("exposure,expected", [("age", ["sex"]), ("sex", ["age"]), ("age_group", ["sex"])])
@@ -183,6 +191,7 @@ def test_two_plans_keep_the_same_adjustment_and_complete_case_population(family)
     counts, rosters = [], []
     frame = pd.DataFrame({
         "age": [30.0 + i for i in range(48)], "sex": [0, 1] * 24,
+        "severity_score_24h": [float(i % 10) for i in range(48)],
         context.primary_exposure: [0, 1, 2, 3] * 12 if family == "categorical" else [0, 1] * 24,
         "death": [0, 0, 1, 1] * 12, "death_time_hours": [None, None, 48, 48] * 12,
         "followup_time_hours": [96.0] * 48,
@@ -192,10 +201,12 @@ def test_two_plans_keep_the_same_adjustment_and_complete_case_population(family)
     frame.loc[2, context.primary_exposure] = float("nan")
     frame.loc[3, "followup_time_hours"] = 12
     frame.loc[6, "death_time_hours"] = 12
+    expected_roster = ["age", "sex"] if family == "baseline" else ["age", "sex", "severity_score_24h"]
+    expected_rule = "family_minimal_adjustment/1" if family == "baseline" else "association_confounder_menu/1"
     for _ in range(2):
         plan = _plan(context.model_copy(deep=True))
         requirement = next(s for s in plan.steps if s.planned_analysis_role == "primary").model_requirements[0]
-        assert "family_minimal_adjustment/1" in plan.rationale
+        assert expected_rule in plan.rationale
         assert all("No adjustment was stated" in r for r in requirement.covariate_rationales.values())
         rosters.append(requirement.covariates)
         population = frame
@@ -208,7 +219,7 @@ def test_two_plans_keep_the_same_adjustment_and_complete_case_population(family)
         compiled = primary_model_rows(population, terms=requirement.model_terms,
                                       exposure=context.primary_exposure, outcome="death")
         counts.append(len(compiled.design))
-    assert rosters == [["age", "sex"], ["age", "sex"]]
+    assert rosters == [expected_roster, expected_roster]
     assert counts == ([45, 45] if family == "baseline" else [43, 43])
 
 
@@ -291,15 +302,15 @@ def test_subgroup_fallback_gets_the_same_bound_authority_and_prompt():
     assert family_spec_fallback_reason(context, analysis_types=("association_study",),
                                        resume_checkpoint=None, stop_after_outline=False) == "family_template_stated_subgroup_requires_outline"
     authority = AdjustmentSetAuthority.from_context(context)
-    assert authority.operational_covariates == ("age",)
-    assert authority.rule == "family_minimal_adjustment/1"
+    assert authority.operational_covariates == ("age", "severity_score_24h")
+    assert authority.rule == "association_confounder_menu/1"
     assert authority.prompt_projection()["selection_rule"] == authority.rule
     assert "Host family default" in authority.prompt_projection()["authorship_boundary"]
     variables = select_progressive_variables(context)
     assert "age" in variables
     prompt = ProgressivePlannerAgent._user_prompt(context, analysis_types=("association_study",),
                                                   variables=variables, action_rows=())
-    assert "family_minimal_adjustment/1" in prompt
+    assert "association_confounder_menu/1" in prompt
 
 
 @pytest.mark.parametrize("roster", [["age"], ["sex", "age"], ["age_first", "sex"], ["age", "sex", "admission_type"]])

@@ -148,6 +148,22 @@ PUBLICATION_AUTHORITY_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType
             "analysis database has not been established, so publication claims "
             "relying on that phenotype definition are withheld"
         ),
+        "BASELINE_SEVERITY_CONFOUNDER_UNAVAILABLE": (
+            "No pre-exposure baseline illness severity score was available in "
+            "the bound dataset for default confounding adjustment, so residual "
+            "confounding by baseline illness severity cannot be excluded"
+        ),
+        "COMORBIDITY_CONFOUNDER_UNAVAILABLE": (
+            "No pre-exposure comorbidity index was available in the bound "
+            "dataset for default confounding adjustment, so residual "
+            "confounding by chronic comorbidity burden cannot be excluded"
+        ),
+        "EXPLICIT_ADJUSTMENT_OMITS_MENU_CONFOUNDER_CATEGORIES": (
+            "The prespecified adjustment roster was preserved as specified "
+            "and omits available baseline severity or comorbidity confounder "
+            "categories, so residual confounding from those omitted domains "
+            "cannot be excluded"
+        ),
     }
 )
 

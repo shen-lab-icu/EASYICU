@@ -30,7 +30,7 @@ from ..progressive_contract import (
 )
 from .contract import (
     BASELINE_ASSOCIATION_FAMILY_ID, FamilyPlanSpec, FamilySpecError, FamilySpecRequest,
-    table_one_group_column,
+    confounder_menu_exclusions, table_one_group_column,
 )
 from .contract import first_result_subset
 from .landmark_categorical_template import (
@@ -68,6 +68,8 @@ def build_baseline_association_skeleton(
     # before scientific review and approval, as for the landmark families.
     action = "association.adjusted_association"
     roster = list(dict.fromkeys([request.identity_column, exposure, outcome, *covariates, *subgroups]))
+    menu_exclusions = confounder_menu_exclusions(request, spec)
+    outline_roster = list(dict.fromkeys([*roster, *(item.name for item in menu_exclusions)]))
     labels = [_label(spec, name) for name in covariates]
     adjustment = "adjusted for " + ", ".join(labels) if labels else "without adjustment covariates"
     encoding = "restricted cubic spline (10/50/90 knots, median reference)" if continuous else "declared treatment contrasts"
@@ -88,7 +90,7 @@ def build_baseline_association_skeleton(
         estimand=estimand, time_zero="ICU admission; the exposure is a baseline attribute.",
         observation_window=f"From ICU admission through ascertainment of {_label(spec, outcome)}.",
         primary_method=f"{model} with {encoding}, {adjustment}.",
-        required_variables=roster,
+        required_variables=outline_roster,
         assumptions=["The exposure is known at baseline.", "Inference follows the declared dependence contract."],
         literature_citation_keys=keys[:8], literature_design_decisions=spec.literature_design_decisions,
         novelty_positioning="Compare the observational design with the screened sources without claiming novelty.",
@@ -138,7 +140,7 @@ def build_baseline_association_skeleton(
     outline_steps = [
         _outline_step(
             step_id=step_id, role=roles.get(step_id, "auxiliary"), module_id=step_id,
-            objective=objective, depends_on=dependencies[step_id], variable_names=roster,
+            objective=objective, depends_on=dependencies[step_id], variable_names=outline_roster,
             citations=keys if step_id in roles else [],
             action=action if step_id == "adjusted_association" else None,
             population_scope="primary_model" if step_id == "absolute_risk_context" else None,
@@ -219,6 +221,7 @@ def build_baseline_association_skeleton(
                 cohort=_cohort_intent(request, spec.population),
                 display_labels=[ProgressiveDisplayLabel(key=key, value=value) for key, value in spec.labels.items()],
                 robustness_intents=[], know_how_decisions=[],
+                confounder_menu_exclusions=menu_exclusions,
             ),
         ),
         materializations=tuple(_materialization(bound[step.step_id], step) for step in steps),
