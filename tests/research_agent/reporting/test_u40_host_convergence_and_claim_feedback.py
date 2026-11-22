@@ -79,6 +79,8 @@ from easyicu.research_agent.schema import (
     ValidationFinding,
 )
 
+from tests.support.manuscript_delivery import draft_outcome
+
 
 def _synthetic_literature(question: str) -> LiteratureBundle:
     return LiteratureBundle(
@@ -525,7 +527,7 @@ def test_u40_combined_e2_shape_all_attempts_rejected_converges_to_draft_with_ope
     )
     repeated_prose = (
         "The retrospective hospital cohort protocol applies strictly to eligible stays "
-        "captured within the participating ward network."
+        "captured within the participating ward network [@synth_2025]."
     )
 
     def build_initial(claim_placeholder):
@@ -640,7 +642,7 @@ def test_u40_combined_e2_shape_all_attempts_rejected_converges_to_draft_with_ope
 
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
     assert outcomes["analysis_outcome"] == {"status": "completed", "reason_code": None}
 
     # Repair feedback to the Writer instructed deletion rather than rewriting for the claim sentence.
@@ -659,7 +661,7 @@ def test_u40_section_tokens_rejected_attempt_is_history_not_delivered_defect(
 ) -> None:
     repeated = (
         "The retrospective hospital cohort protocol applies strictly to eligible stays "
-        "captured within the participating ward network."
+        "captured within the participating ward network [@synth_2025]."
     )
 
     def build_initial(_claim_placeholder):
@@ -705,7 +707,7 @@ def test_u40_section_tokens_rejected_attempt_is_history_not_delivered_defect(
 
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
 
 
 # ---------------------------------------------------------------------------
@@ -722,7 +724,7 @@ def test_u40_dictionary_absent_age_definition_removed_with_placeholder_after_rej
     )
     repeated = (
         "The retrospective hospital cohort protocol applies strictly to eligible stays "
-        "captured within the participating ward network."
+        "captured within the participating ward network [@synth_2025]."
     )
 
     def build_initial(_claim_placeholder):
@@ -779,7 +781,7 @@ def test_u40_dictionary_absent_age_definition_removed_with_placeholder_after_rej
 
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
 
 
 # ---------------------------------------------------------------------------
@@ -904,7 +906,7 @@ def test_u40_repeated_claim_tokens_deduped_without_false_authority_change(
     assert is_delivered_with_open_items(tmp_path, binding.bound)
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
 
 
 # ---------------------------------------------------------------------------

@@ -54,6 +54,8 @@ from easyicu.research_agent.schema import (
     ValidationFinding,
 )
 
+from tests.support.manuscript_delivery import draft_outcome
+
 
 def _base_scaffold(*, claim_placeholder: str | None = None) -> str:
     primary_line = (
@@ -417,7 +419,7 @@ def test_u31_run_a_shape_converges_after_exhaustion(tmp_path: Path, monkeypatch)
 
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
     assert (tmp_path / "manuscript_scaffold_bound.md").read_text(encoding="utf-8") == binding.bound
     assert (tmp_path / "manuscript_reader.md").is_file()
 
@@ -498,7 +500,7 @@ def test_u31_run_b_shape_converges_to_draft_with_open_items(tmp_path: Path, monk
 
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
 
 
 # ---------------------------------------------------------------------------
@@ -526,7 +528,7 @@ def test_u31_step_a_non_results_section_only_unbindable_sentences_converges(tmp_
     assert is_delivered_with_open_items(tmp_path, binding.bound)
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
 
 
 # ---------------------------------------------------------------------------
@@ -648,7 +650,7 @@ def test_u31_step_c_repeated_sentence_regression_from_repair_still_converges(tmp
     assert is_delivered_with_open_items(tmp_path, binding.bound)
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
 
 
 # ---------------------------------------------------------------------------
@@ -696,7 +698,7 @@ def test_u31_step_d_abstract_all_labels_unbindable_filled_or_placeholdered(tmp_p
     assert is_delivered_with_open_items(tmp_path, binding.bound)
     editorial, outcomes = _readiness_outcome(tmp_path, binding.bound, findings, manuscript_ready=False)
     assert editorial["manuscript_draft_with_open_items"] is True
-    assert outcomes["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert outcomes["manuscript_outcome"] == draft_outcome(editorial["manuscript_open_editorial_items"])
 
 
 # ---------------------------------------------------------------------------

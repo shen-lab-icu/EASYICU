@@ -1504,6 +1504,40 @@ def _merge_definition_errors(
     return merged_errors, tuple(merged_feedback)
 
 
+def _repairable_initial_rejection(
+    scaffold: str, detail: Mapping[str, Any], rejected: Sequence[str], definition_keys: set[str],
+) -> bool:
+    """Retry typed STRICT rejections of verified definitions or tentative background."""
+    if (
+        not rejected
+        or set(detail["reason_codes"]) - {NUMERIC_REMOVAL, UNSUPPORTED_RESULT_CLAIM}
+        or set(detail) - {
+            "reason_codes", "stop_reason", "forward_action",
+            "removed_sentences", "unsupported_scientific_claim_sentences",
+        }
+    ):
+        return False
+    abstract = next((block for section, block in _section_blocks(scaffold) if section == "abstract"), "")
+    repairable = set(definition_keys)
+    for span in sentence_spans(abstract, inline_sections=True):
+        raw = abstract[span.start:span.end]
+        if (
+            span.section == "introduction"  # The Abstract Background label maps to this owner.
+            and _BACKGROUND_UNCERTAINTY.match(raw)
+            and not _SCIENTIFIC_ASSERTION.search(raw)
+        ):
+            repairable.add(span.key)
+    rejected_keys = {sentence_key(sentence) for sentence in rejected}
+    if not rejected_keys <= repairable:
+        return False
+    # The same text can also occur in a protected result position.
+    return not any(
+        span.section in {"results", "conclusion"} and span.key in rejected_keys
+        and span.key not in definition_keys
+        for span in sentence_spans(scaffold, inline_sections=True, include_structural=True)
+    )
+
+
 def run_manuscript_audit_repair(
     *, draft: Callable[[Any], Any], bind: Callable[[Any], Any],
     section_errors: Callable[[Any, Any], Mapping[str, tuple[str, ...]]],
@@ -1588,10 +1622,9 @@ def run_manuscript_audit_repair(
             sentence_key(sentence) in definition_keys for sentence in initial_rejected_claims
         )
         reason_codes = set(init_detail.get("reason_codes") or ())
-        # A verified definition can replace the rejected prose before a fresh
-        # STRICT bind. Any other typed integrity error keeps its original stop.
-        definition_retry = matches_def_only and reason_codes <= {NUMERIC_REMOVAL, UNSUPPORTED_RESULT_CLAIM}
-        if reason_codes and not definition_retry:
+        if reason_codes and not _repairable_initial_rejection(
+            current.scaffold, init_detail, initial_rejected_claims, definition_keys,
+        ):
             receipt.update(
                 status="non_repairable", remaining_codes=init_detail["reason_codes"],
                 integrity_stop={key: init_detail[key] for key in ("reason_codes", "forward_action")},
@@ -2578,6 +2611,9 @@ def adjudicate_registered_sentences(
 _PROCEDURE = re.compile(r"\b(?:audit(?:ed)?|assess(?:ed)?|check(?:ed)?|review(?:ed)?|inspect(?:ed)?|examin(?:e|ed))\b", re.I)
 _LIMITATION = re.compile(r"\b(?:may|might|could|cannot)\b.*\b(?:limit\w*|generalizab\w*|generalisab\w*|applicab\w*)\b", re.I)
 _IMPUTATION_DISCLOSURE = re.compile(r"\b(?:with no|without) (?:silent|undocumented|unreported) imputation\b", re.I)
+_BACKGROUND_UNCERTAINTY = re.compile(
+    r"^(?:uncertainty remains|it (?:is|remains) (?:unclear|uncertain|unknown))\b", re.I,
+)
 _SCIENTIFIC_ASSERTION = re.compile(
     r"[\d%\[\]{}<>]|\b(?:significan\w*|associated|correlat\w*|caus\w*|effect|estimate|odds|hazard|"
     r"increas\w*|decreas\w*|reduc\w*|improv\w*|outperform\w*|guarantee\w*|"

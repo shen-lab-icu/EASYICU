@@ -41,6 +41,7 @@ from easyicu.research_agent.schema import (
     CritiqueReport,
     ResearchContext,
 )
+from tests.support.manuscript_delivery import synthetic_context_literature
 
 
 LABELS = {
@@ -219,8 +220,10 @@ def _subsection(text: str, name: str) -> str:
     return match.group(1).strip()
 
 
-def _build_draft(claims: list[Any], *, extra_descriptive_sentence: str = "") -> str:
-    tokens = "\n\n".join(claim.placeholder for claim in claims)
+def _build_draft(
+    claims: list[Any], *, extra_descriptive_sentence: str = "", omitted_result_claim=None,
+) -> str:
+    tokens = "\n\n".join(claim.placeholder for claim in claims if claim != omitted_result_claim)
     extra = f"{extra_descriptive_sentence}\n\n" if extra_descriptive_sentence else ""
     return (
         "# Biomarker X Distribution and Ward Transfer in Synthetic ICU Stays\n\n"
@@ -228,13 +231,13 @@ def _build_draft(claims: list[Any], *, extra_descriptive_sentence: str = "") -> 
         "## Abstract\n\n"
         "**Background:** Describing biomarker X strata clarifies ICU clinical observation.\n\n"
         "**Methods:** This retrospective descriptive study examined synthetic ICU stays without adjustment covariates {evidence:cohort_sum}.\n\n"
-        "**Results:** The analysis cohort comprised 180 ICU stays {evidence:cohort_sum}.\n\n"
+        "**Results:** The analysis cohort included a total of 180 ICU stays {evidence:cohort_sum}.\n\n"
         f"**Conclusions:**\n\n{claims[-1].placeholder}\n\n"
         "## Introduction\n\n"
-        "Characterizing biomarker X strata and ward transfer informs routine clinical observation.\n\n"
+        "Characterizing biomarker X strata and ward transfer informs routine clinical observation [@synth_context].\n\n"
         "## Methods\n\n"
         "### Study design and cohort\n"
-        "Adult ICU stays from the synthetic archive were retained {evidence:cohort_sum}.\n\n"
+        "Adult ICU stays from the synthetic archive were retained [@synth_context] {evidence:cohort_sum}.\n\n"
         "### Variables\n"
         "Biomarker X was represented as a closed two-level exposure and ward transfer as a binary outcome {evidence:occ_sum}.\n\n"
         "### Statistical analysis\n"
@@ -247,10 +250,9 @@ def _build_draft(claims: list[Any], *, extra_descriptive_sentence: str = "") -> 
         "### Descriptive results\n"
         f"{extra}{tokens}\n\n"
         "## Discussion\n\n"
-        f"{claims[-1].placeholder}\n\n"
-        "Clinical observation of biomarker X strata provides descriptive context for synthetic ICU cohorts {evidence:occ_sum}.\n\n"
+        "Clinical observation of biomarker X strata provides descriptive context for synthetic ICU cohorts [@synth_context].\n\n"
         "## Limitations\n\n"
-        "This single-archive descriptive design does not evaluate causal mechanisms {evidence:occ_sum}.\n\n"
+        "This single-archive descriptive design does not evaluate causal mechanisms [@synth_context].\n\n"
         "## Conclusion\n\n"
         f"{claims[-1].placeholder}\n\n"
         "## Data and code availability\n\n"
@@ -334,15 +336,17 @@ def test_host_question_repair_preserves_unmodified_shared_count_across_steps(
     store, records, context, plan = _setup_clustered_run(tmp_path, monkeypatch)
     claims = store.scientific_claims()
     # Unmodified sibling sentence in Descriptive results cites both cohort_sum and occ_sum
-    # with the shared count 180; before insertion it tie-breaks to cohort_accounting via
-    # previous_step_id, and after inserting the exposure_distribution fact it tie-breaks
-    # to exposure_occurrence without changing the sentence, citations, literal, or value.
+    # with a shared count. The missing registered outcome claim must be inserted without
+    # changing the sibling sentence or its cited sources.
+    shared_count_sentence = (
+        "The analysis cohort included 180 ICU stays "
+        "{evidence:cohort_sum} {evidence:occ_sum}."
+    )
+    missing_claim = claims[0]
     initial = _build_draft(
         claims,
-        extra_descriptive_sentence=(
-            "The analysis cohort included 180 ICU stays "
-            "{evidence:cohort_sum} {evidence:occ_sum}."
-        ),
+        omitted_result_claim=missing_claim,
+        extra_descriptive_sentence=shared_count_sentence,
     )
     store.enforce_evidence_bound_scaffold(initial, per_step_records=records)
 
@@ -352,7 +356,7 @@ def test_host_question_repair_preserves_unmodified_shared_count_across_steps(
     def draft(*_args, section_repair, **_kwargs):
         scaffold = initial
         if section_repair:
-            # Writer omits the exposure-distribution placeholder so host fallback must close it.
+            # Writer omits the outcome-claim placeholder so host fallback must close it.
             client.responses.append("## Results\n\n" + _section(initial, "Results"))
             try:
                 scaffold, _ = writer.repair_sections(
@@ -380,7 +384,7 @@ def test_host_question_repair_preserves_unmodified_shared_count_across_steps(
         agent_context=context,
         evidence=store,
         findings=findings,
-        literature=None,
+        literature=synthetic_context_literature(context.research_question),
         per_step_records=records,
         plan_result=SimpleNamespace(resume_state=None),
         execute_result=SimpleNamespace(plan=plan),
@@ -402,7 +406,9 @@ def test_host_question_repair_preserves_unmodified_shared_count_across_steps(
     assert binding.question_coverage_findings == ()
     assert not binding.untraced_numerics
     assert "55.56%" in binding.bound and "44.44%" in binding.bound
-    assert "{claim:exposure_occurrence.report_fact_" in repaired_draft.scaffold
+    repaired_results = _section(repaired_draft.scaffold, "Results")
+    assert missing_claim.placeholder in repaired_results
+    assert shared_count_sentence in repaired_results
 
 
 def test_repair_recovers_when_writer_echoes_audit_value_marker(
@@ -410,7 +416,8 @@ def test_repair_recovers_when_writer_echoes_audit_value_marker(
 ) -> None:
     store, records, context, plan = _setup_clustered_run(tmp_path, monkeypatch)
     claims = store.scientific_claims()
-    initial = _build_draft(claims)
+    missing_claim = claims[0]
+    initial = _build_draft(claims, omitted_result_claim=missing_claim)
     store.enforce_evidence_bound_scaffold(initial, per_step_records=records)
 
     client = ScriptedMockLLMClient([], repeat_last=True)
@@ -423,7 +430,8 @@ def test_repair_recovers_when_writer_echoes_audit_value_marker(
             return write_phase._DraftStageResult((), ("cohort_sum", "occ_sum"), None, None, initial)
         attempt_index += 1
         feedback = " ".join(section_repair[1]["results"])
-        token = re.search(r"\{claim:exposure_occurrence\.[^}]+\}", feedback).group()
+        token = missing_claim.placeholder
+        assert token in feedback
         if attempt_index == 1:
             # Simulate an LLM echoing an {audit_value:...} diagnostic marker from the masked host fact.
             bad_response = "## Results\n\n" + _section(initial, "Results").replace(
@@ -463,7 +471,7 @@ def test_repair_recovers_when_writer_echoes_audit_value_marker(
         agent_context=context,
         evidence=store,
         findings=findings,
-        literature=None,
+        literature=synthetic_context_literature(context.research_question),
         per_step_records=records,
         plan_result=SimpleNamespace(resume_state=None),
         execute_result=SimpleNamespace(plan=plan),
@@ -483,10 +491,13 @@ def test_repair_recovers_when_writer_echoes_audit_value_marker(
     assert attempt_index == 2
     assert receipt["status"] == "pass"
     assert receipt["attempts"][0]["status"] == "rejected"
+    assert {item["code"] for item in receipt["attempts"][0]["findings"]} == {
+        "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",
+    }
     assert receipt["attempts"][1]["status"] == "pass"
     assert binding.question_coverage_findings == ()
     assert "55.56%" in binding.bound
-    assert "{claim:exposure_occurrence.report_fact_" in repaired_draft.scaffold
+    assert missing_claim.placeholder in _section(repaired_draft.scaffold, "Results")
 
 
 def test_study_population_and_secondary_exposure_occurrence_close_question_coverage(
