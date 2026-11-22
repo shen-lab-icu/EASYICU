@@ -19,6 +19,17 @@ from ..authority.evidence_store import _NUMERIC_IN_PROSE_RE
 FindingClass = Literal["integrity", "editorial"]
 
 REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
+UNSUPPORTED_NONNUMERIC_PROSE_REMOVED = "MANUSCRIPT_UNSUPPORTED_NONNUMERIC_PROSE_REMOVED"
+REGISTERED_LABEL_REPLACED = "MANUSCRIPT_REGISTERED_LABEL_REPLACED"
+CRITIC_REVIEW_UNAVAILABLE = "MANUSCRIPT_CRITIC_REVIEW_UNAVAILABLE"
+CRITIC_RESULT_CONCERN = "Some result-like sentences were filtered or remain unsupported."
+UNSUPPORTED_RESULT_CLAIM = "MANUSCRIPT_UNSUPPORTED_RESULT_CLAIM"
+UNVERIFIED_EVIDENCE = "MANUSCRIPT_UNVERIFIED_EVIDENCE"
+CRITIQUE_UNCLASSIFIED = "MANUSCRIPT_CRITIQUE_UNCLASSIFIED"
+CAUSAL_ASSOCIATIONAL_CLAIM = "MANUSCRIPT_CAUSAL_ASSOCIATIONAL_CLAIM"
+NUMERIC_PROVENANCE_FAILED = "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE"
+FINDING_INTEGRITY_BREACH = "MANUSCRIPT_FINDING_INTEGRITY_BREACH"
+UNREGISTERED_READER_CODE = "MANUSCRIPT_UNREGISTERED_READER_CODE"
 
 # Quality/prose findings that a researcher can complete in a delivered DRAFT
 # provided the draft passes every unchanged numeric and evidence check and the
@@ -30,6 +41,9 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_SECTION_MISSING",
         "MANUSCRIPT_SECTION_EMPTY",
         REQUIRED_SECTION_INCOMPLETE,
+        UNSUPPORTED_NONNUMERIC_PROSE_REMOVED,
+        REGISTERED_LABEL_REPLACED,
+        CRITIC_REVIEW_UNAVAILABLE,
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY",
         "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
         "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
@@ -51,8 +65,6 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE",
         "MANUSCRIPT_NUMERIC_OVERPRECISION",
         "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED",
-        "MANUSCRIPT_EMPTY_SENSITIVITY_CROSS_REFERENCE",
-        "MANUSCRIPT_PREDICTION_TIME_CONFLICT",
         "MANUSCRIPT_HOST_REMOVED_UNSUPPORTED_CLAIM",
         "MANUSCRIPT_HOST_REMOVED_UNBINDABLE_NUMERIC",
         "MANUSCRIPT_HOST_REPLACED_RECORDED_DEFINITION",
@@ -65,8 +77,15 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
 # Any code not present in EDITORIAL_FINDING_CODES also defaults to "integrity".
 INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
     {
-        "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE",
+        NUMERIC_PROVENANCE_FAILED,
+        UNSUPPORTED_RESULT_CLAIM,
+        UNVERIFIED_EVIDENCE,
+        CRITIQUE_UNCLASSIFIED,
+        CAUSAL_ASSOCIATIONAL_CLAIM,
+        FINDING_INTEGRITY_BREACH,
         "MANUSCRIPT_REGISTERED_LABEL_LEAK",
+        UNREGISTERED_READER_CODE,
+        "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH",
         "MANUSCRIPT_UNREGISTERED_EVIDENCE_PLACEHOLDER_REMOVED",
         "MANUSCRIPT_BINDING_DEPENDENT_SENTENCE_REMOVED",
         "MANUSCRIPT_BINDING_FILTER_LOSS_STOP",
@@ -77,6 +96,8 @@ INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY",
         "MANUSCRIPT_ADJUSTMENT_SET_CONFLICT",
         "MANUSCRIPT_REPORTED_RESULT_DISCLAIMED",
+        "MANUSCRIPT_EMPTY_SENSITIVITY_CROSS_REFERENCE",
+        "MANUSCRIPT_PREDICTION_TIME_CONFLICT",
         "MANUSCRIPT_PRIMARY_RESULT_COVERAGE_INCOMPLETE",
         "OWNER_CLAIM_TARGET_ABSENT",
         "MANUSCRIPT_REPAIR_REGRESSION",
@@ -134,6 +155,9 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         "MANUSCRIPT_SECTION_MISSING": "Add the missing manuscript section using only registered study evidence.",
         "MANUSCRIPT_SECTION_EMPTY": "Complete the empty section using only registered study evidence.",
         REQUIRED_SECTION_INCOMPLETE: "Section {section} needs researcher completion.",
+        UNSUPPORTED_NONNUMERIC_PROSE_REMOVED: "Verify the omitted methodological or limitation statement before restoring it.",
+        REGISTERED_LABEL_REPLACED: "Confirm the registered display labels in the revised prose.",
+        CRITIC_REVIEW_UNAVAILABLE: "Complete the independent manuscript review before submission.",
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY": "Complete the missing or empty subsection using only registered study evidence.",
         "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY": "Add a brief evidence-bound summary sentence beside the table or figure callout.",
         "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY": "Complete every required structured Abstract label using verified study results.",
@@ -154,8 +178,6 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE": "Verify and include the registered numeric estimate or remove the unsupported mention.",
         "MANUSCRIPT_NUMERIC_OVERPRECISION": "Round the reported decimal precision to match standard clinical reporting conventions.",
         "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED": "Either register statistics for the diagnostic or sensitivity analysis promised in Methods, remove the unexecuted promise from Methods, or note its absence in Limitations.",
-        "MANUSCRIPT_EMPTY_SENSITIVITY_CROSS_REFERENCE": "Report the registered sensitivity findings in Results or remove the unsupported interpretation from Discussion.",
-        "MANUSCRIPT_PREDICTION_TIME_CONFLICT": "Describe prediction at the registered landmark in Discussion.",
         "MANUSCRIPT_HOST_REMOVED_UNSUPPORTED_CLAIM": "Review the section where the host deleted an unsupported scientific-claim sentence and add verified prose if needed.",
         "MANUSCRIPT_HOST_REMOVED_UNBINDABLE_NUMERIC": "Review the section where the host deleted an unbindable numeric sentence and cite registered outputs if needed.",
         "MANUSCRIPT_HOST_REPLACED_RECORDED_DEFINITION": "Review the host-inserted dictionary definition or placeholder and confirm wording before external review.",
@@ -192,6 +214,7 @@ _EXCERPT_FACT_KEYS: tuple[str, ...] = (
     "sentences",
     "offending_text",
 )
+_READER_CODE_EXCERPT = re.compile(r"`?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+`?")
 
 _UNRESOLVED_PLACEHOLDER_RE = re.compile(
     r"\[evidence\s+missing:[^\]]+\]"
@@ -260,10 +283,7 @@ class FindingClassification:
 def classify_finding_code(code: str) -> FindingClass:
     """Return ``editorial`` only for explicitly listed editorial codes."""
 
-    normalized = str(code or "").strip()
-    if normalized in EDITORIAL_FINDING_CODES:
-        return "editorial"
-    return "integrity"
+    return FINDING_CLASS_BY_CODE.get(str(code or "").strip(), "integrity")
 
 
 def canonical_section_label(section: str | None) -> str:
@@ -442,10 +462,9 @@ def classify_finding(
                 )
         return FindingClassification(normalized, "editorial", "resolved_filter_history")
 
-    if normalized in INTEGRITY_FINDING_CODES:
-        return FindingClassification(normalized, "integrity", "classified_integrity")
-    if normalized not in EDITORIAL_FINDING_CODES:
-        return FindingClassification(normalized, "integrity", "unknown_code")
+    if classify_finding_code(normalized) == "integrity":
+        reason = "classified_integrity" if normalized in FINDING_CLASS_BY_CODE else "unknown_code"
+        return FindingClassification(normalized, "integrity", reason)
 
     if normalized == "writer_question_part_uncovered":
         repair_facts = facts_map.get("repair_facts")
@@ -461,6 +480,8 @@ def classify_finding(
             return FindingClassification(normalized, "integrity", "integrity_fact_present")
 
     for excerpt in _collect_excerpts(facts_map, excerpts):
+        if normalized == "MANUSCRIPT_INTERNAL_TERM_EXPOSED" and _READER_CODE_EXCERPT.fullmatch(excerpt):
+            return FindingClassification(UNREGISTERED_READER_CODE, "integrity", "unregistered_reader_code")
         if _UNRESOLVED_PLACEHOLDER_RE.search(excerpt):
             return FindingClassification(
                 normalized, "integrity", "unresolved_placeholder_in_excerpt"

@@ -15,8 +15,10 @@ from easyicu.synthetic_source_provenance import active_provenance
 
 from ..contracts.executor_stop import executor_stop_codes
 from ..contracts.execution_result import runtime_failure_codes, standard_executor_failure_codes
+from ..gates.visual_qa_classes import LAYOUT_VISUAL_QA_CODES
 from ..planning.figure_step_contract import _output_declares_figure
 from ..schema import AnalysisPlan
+from .manuscript_finding_classes import classify_finding_code
 from .writer_stop import writer_stop
 
 
@@ -56,6 +58,7 @@ class ManuscriptOutcome(BaseModel):
         "research_pipeline_manuscript_pdf_delivery_unverified",
         "research_pipeline_references_delivery_unverified",
     ] | None = None
+    reason_codes: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     concern: str | None = Field(default=None, exclude_if=lambda value: value is None)
     forward_action: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -128,6 +131,11 @@ def completion_outcomes(
             status="not_passed", reason_code=MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
             concern=concern, forward_action=TABLE_PROJECTION_FORWARD_ACTION,
         )
+    elif analysis.status == "completed" and (integrity_stop := axes.get("manuscript_integrity_stop")):
+        manuscript = ManuscriptOutcome(
+            status="not_passed", reason_code="strict_evidence_enforcement_failed",
+            reason_codes=integrity_stop["reason_codes"], forward_action=integrity_stop["forward_action"],
+        )
     elif (analysis.status == "completed" and isinstance(concern := axes.get("manuscript_critique_concern"), str)
           and concern):
         manuscript = ManuscriptOutcome(
@@ -148,7 +156,11 @@ def completion_outcomes(
         and axes.get("numeric_verified") is True
         and axes.get("missing_evidence_count") in (0, None)
     ):
-        manuscript = ManuscriptOutcome(status="draft_with_open_items")
+        codes = tuple(dict.fromkeys(
+            code for code in axes.get("manuscript_editorial_reason_codes", ())
+            if isinstance(code, str) and (classify_finding_code(code) == "editorial" or code in LAYOUT_VISUAL_QA_CODES)
+        ))
+        manuscript = ManuscriptOutcome(status="draft_with_open_items", reason_codes=codes)
     else:
         stop = writer_stop(axes.get("writer_stop"))
         reason = analysis_reason or (stop or {}).get("reason_code")
@@ -192,6 +204,8 @@ def _strict_article_preview_stop(run_dir: Path, axes: Mapping[str, Any]) -> dict
         "document": bound_name,
         "field": "manuscript_state.reason_code",
     }
+    if reasons := axes.get("manuscript_integrity_stop"):
+        detail.update(reasons)
     try:
         provenance = json.loads(read_host_delivery_source(run_dir, provenance_name))
     except (OSError, ValueError):
@@ -242,6 +256,48 @@ def blocked_article_preview_detail(run_dir: Path, axes: Mapping[str, Any]) -> di
     return _strict_article_preview_stop(run_dir, axes) or blocked_manuscript_critique_detail(run_dir)
 
 
+def _recorded_integrity_stop(run_dir: Path) -> dict[str, Any]:
+    from ..contracts.product_files import read_host_delivery_source
+
+    try:
+        receipt = json.loads(read_host_delivery_source(run_dir, "manuscript_audit_repair.json"))
+        stop = receipt.get("integrity_stop") if isinstance(receipt, dict) else None
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(stop, dict) or not isinstance(stop.get("reason_codes"), list):
+        return {}
+    action = stop.get("forward_action")
+    codes = [code for code in stop["reason_codes"] if isinstance(code, str) and classify_finding_code(code) == "integrity"]
+    return {"reason_codes": codes, "forward_action": action} if codes and isinstance(action, str) else {}
+
+
+def _editorial_delivery_failure(run_dir: Path) -> str | None:
+    from ..contracts.product_files import EMPTY_BIBTEX, host_delivery_failure_code, read_host_delivery_source
+
+    try:
+        bibliography = read_host_delivery_source(run_dir, "manuscript_scaffold.bib")
+    except (OSError, ValueError):
+        return host_delivery_failure_code("references")
+    try:
+        receipt = json.loads(read_host_delivery_source(run_dir, "manuscript_pdf_receipt.json"))
+        bound = read_host_delivery_source(run_dir, "manuscript_scaffold_bound.md")
+        pdf = read_host_delivery_source(run_dir, "manuscript_scaffold.pdf")
+        appendix = read_host_delivery_source(run_dir, "manuscript_audit_appendix.md")
+        bib_receipt = receipt.get("bibliography", {}) or {}
+        if bibliography != EMPTY_BIBTEX.encode() and bib_receipt.get("sha256") != hashlib.sha256(bibliography).hexdigest():
+            return host_delivery_failure_code("references")
+        if (
+            receipt["draft_watermark"] is True and receipt["status"] == "rendered"
+            and receipt["bound_manuscript_sha256"] == hashlib.sha256(bound).hexdigest()
+            and pdf.startswith(b"%PDF") and receipt["pdf"]["sha256"] == hashlib.sha256(pdf).hexdigest()
+            and receipt["audit_appendix"]["sha256"] == hashlib.sha256(appendix).hexdigest()
+        ):
+            return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return host_delivery_failure_code("manuscript_pdf")
+
+
 def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan | None, run_dir: Path) -> None:
     """Recheck promised document products before making the run final."""
     from ..canonical_json import canonical_sha256
@@ -253,6 +309,19 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
 
     if not host_delivery_checks_apply(gates):
         return
+    integrity_stop = _recorded_integrity_stop(run_dir) if gates.get("manuscript_generated") is False else {}
+    if integrity_stop:
+        gates.update(
+            manuscript_integrity_stop=integrity_stop,
+            manuscript_ready=False, manuscript_draft_with_open_items=False,
+            publication_ready=False, submission_ready=False, publication_artifacts_ready=False,
+            paper_authorized=False,
+        )
+    if gates.get("manuscript_draft_with_open_items") and (failure := _editorial_delivery_failure(run_dir)):
+        gates.update(
+            host_delivery_failure=failure, manuscript_draft_with_open_items=False,
+            forced_diagnostic_only=True, completion_status="diagnostic_only",
+        )
     critique_stop = blocked_manuscript_critique_detail(run_dir)
     if critique_stop:
         gates.update(

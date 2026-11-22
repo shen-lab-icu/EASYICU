@@ -369,11 +369,11 @@
     ],
     [
       "easyicu.research_agent.acquisition.foundation",
-      "easyicu.research_agent.providers.factory"
+      "easyicu.research_agent.providers.protocol"
     ],
     [
       "easyicu.research_agent.acquisition.foundation",
-      "easyicu.research_agent.providers.protocol"
+      "easyicu.research_agent.providers.structured_retry"
     ],
     [
       "easyicu.research_agent.acquisition.hospital_followup_materialization",
@@ -1694,6 +1694,10 @@
     [
       "easyicu.research_agent.agents.roles",
       "easyicu.research_agent.providers.protocol"
+    ],
+    [
+      "easyicu.research_agent.agents.roles",
+      "easyicu.research_agent.reporting.manuscript_finding_classes"
     ],
     [
       "easyicu.research_agent.agents.roles",
@@ -6633,6 +6637,14 @@
     ],
     [
       "easyicu.research_agent.execution.runners.cohort_flow_figure_executor",
+      "easyicu.research_agent.execution.runners.bound_variable_display"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.cohort_flow_figure_executor",
+      "easyicu.research_agent.figures.display_labels"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.cohort_flow_figure_executor",
       "easyicu.research_agent.figures.publication"
     ],
     [
@@ -7158,6 +7170,10 @@
     [
       "easyicu.research_agent.execution.runners.exposure_outcome_distribution_render",
       "easyicu.research_agent.numeric_scalars"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.exposure_outcome_distribution_render",
+      "easyicu.research_agent.planning.method_vocabulary"
     ],
     [
       "easyicu.research_agent.execution.runners.exposure_outcome_distribution_render",
@@ -13253,6 +13269,10 @@
     ],
     [
       "easyicu.research_agent.planning.family_spec.request",
+      "easyicu.research_agent.reporting.manuscript_labels"
+    ],
+    [
+      "easyicu.research_agent.planning.family_spec.request",
       "easyicu.research_agent.research_context.concept_population"
     ],
     [
@@ -14190,6 +14210,10 @@
     [
       "easyicu.research_agent.planning.progressive_compiler",
       "easyicu.research_agent.planning.stated_population"
+    ],
+    [
+      "easyicu.research_agent.planning.progressive_compiler",
+      "easyicu.research_agent.reporting.manuscript_labels"
     ],
     [
       "easyicu.research_agent.planning.progressive_compiler",
@@ -16341,11 +16365,19 @@
     ],
     [
       "easyicu.research_agent.reporting.completion",
+      "easyicu.research_agent.gates.visual_qa_classes"
+    ],
+    [
+      "easyicu.research_agent.reporting.completion",
       "easyicu.research_agent.planning.figure_step_contract"
     ],
     [
       "easyicu.research_agent.reporting.completion",
       "easyicu.research_agent.reporting.host_delivery_receipt"
+    ],
+    [
+      "easyicu.research_agent.reporting.completion",
+      "easyicu.research_agent.reporting.manuscript_finding_classes"
     ],
     [
       "easyicu.research_agent.reporting.completion",
@@ -16622,6 +16654,10 @@
     [
       "easyicu.research_agent.reporting.manuscript_definition_numerics",
       "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_draft_delivery",
+      "easyicu.research_agent.authority.evidence_store"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_draft_delivery",
@@ -17897,6 +17933,10 @@
     ],
     [
       "easyicu.research_agent.reporting.write_phase",
+      "easyicu.research_agent.authority.evidence_snapshot"
+    ],
+    [
+      "easyicu.research_agent.reporting.write_phase",
       "easyicu.research_agent.authority.evidence_store"
     ],
     [
@@ -18022,6 +18062,10 @@
     [
       "easyicu.research_agent.reporting.write_phase",
       "easyicu.research_agent.reporting.manuscript_figures"
+    ],
+    [
+      "easyicu.research_agent.reporting.write_phase",
+      "easyicu.research_agent.reporting.manuscript_finding_classes"
     ],
     [
       "easyicu.research_agent.reporting.write_phase",
@@ -19552,7 +19596,7 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4880,
+    "edge_count": 4891,
     "largest_scc_size": 0,
     "module_count": 956,
     "package_count": 43,

@@ -31,6 +31,7 @@ from ..research_context.temporal_semantics import (
     TemporalAlignmentEngine,
 )
 from ..review.step_semantics import decide_step_scientific_review
+from ..reporting.manuscript_finding_classes import CRITIC_RESULT_CONCERN
 from ._support import (
     _coerce_primary_estimate,
     _empty_df_placeholder,
@@ -342,9 +343,7 @@ class CriticAgent:
             available_evidence_ids=available_evidence_ids,
         )
         if unsupported:
-            concerns.append(
-                "Some result-like sentences were filtered or remain unsupported."
-            )
+            concerns.append(CRITIC_RESULT_CONCERN)
         status: str = "pass"
         if missing:
             status = "blocked"

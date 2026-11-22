@@ -1721,7 +1721,7 @@ def audit_manuscript_quality(
     section_map = _sections(text)
     findings: list[ManuscriptQualityFinding] = []
     from .descriptive_report_facts import missing_primary_result_facts
-    from .manuscript_source_name import DEMO_SOURCE_MISSING, missing_demo_source_sections
+    from .manuscript_source_name import DEMO_SOURCE_MISSING, mask_registered_demo_identifier, missing_demo_source_sections
     from .manuscript_surface import (
         estimates_without_values,
         repeated_reader_paragraphs,
@@ -2116,7 +2116,7 @@ def audit_manuscript_quality(
                     excerpts=(_strip_audit_markup(section_text).rstrip()[-160:],),
                 )
             )
-        excerpts = _internal_excerpts(section_text)
+        excerpts = _internal_excerpts(mask_registered_demo_identifier(section_text, context))
         if excerpts:
             findings.append(
                 ManuscriptQualityFinding(
