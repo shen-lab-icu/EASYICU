@@ -86,6 +86,9 @@ def _item(row: Mapping[str, Any]) -> Dict[str, Any]:
         item["omission_accepted"] = True
     if row.get("reason_code") == UNKNOWN_KIND_REASON:
         item["reason_code"] = UNKNOWN_KIND_REASON
+    if isinstance(row.get("design_gap"), Mapping):
+        item["reason_code"] = row["design_gap"].get("reason_code")
+        item["design_gap"] = dict(row["design_gap"])
     if row.get("restored_by_host") is True:
         # The revised draft dropped it; the host put it back from the previous draft.
         item["restored_by_host"] = True
@@ -178,11 +181,44 @@ def question_requirement_forward_decision(
         )
         if study is not None and decision_is_resolved(study, code):
             return None
+        context = plan_decision_context({}, code)
+        alternatives = {
+            alternative["design"]: alternative
+            for item in requirements for gap in item.get("design_gaps", ())
+            for alternative in gap.get("alternatives", ())
+            if alternative.get("executable") is True
+        }
+        options = list(context.get("options", ()))
+        if alternatives:
+            options = [
+                {**option,
+                 "label_en": "Confirm as a partial answer",
+                 "label_zh": "确认作为部分回答",
+                 "display_label_en": "Confirm as a partial answer",
+                 "display_label_zh": "确认作为部分回答",
+                 "effect_en": "Keep the current design, record the unmet requirements and their limitations, and regenerate the plan for review.",
+                 "effect_zh": "保留当前设计，记录未满足的要求及其局限，并重新生成计划供审阅。"}
+                if option.get("kind") == "decision" else option for option in options
+            ]
+        for design, alternative in alternatives.items():
+            label = alternative["label"]
+            label_zh = {"time_varying_exposure": "时变暴露分析", "clone_censor_weight": "克隆-删失-加权目标试验模拟"}.get(design, label)
+            options.append({
+                "option_id": f"revise_to_{design}", "kind": "prefill", "design": design,
+                "label_en": f"Revise the study design: {label}",
+                "label_zh": f"修订研究设计：{label_zh}",
+                "effect_en": alternative["qualification"],
+                "effect_zh": "需要单独审阅并签署相应方案，且数据须满足其输入要求。",
+                "requirement_en": "Review and edit the request before sending it.",
+                "requirement_zh": "发送前请审阅并编辑请求。",
+                "draft_en": f"Please revise the study design for review using {label}, addressing the requested exclusion of exposure before follow-up, if its required inputs and signed owner are available.",
+                "draft_zh": f"如果所需输入和已签署的分析方案可用，请使用{label_zh}修订研究设计，处理题面要求的排除随访开始前暴露，并供审阅。",
+            })
         return {
             "code": code,
             "item_ids": [item["id"] for item in requirements],
             "requirements": requirements,
-            "decision_context": plan_decision_context({}, code),
+            "decision_context": {**context, "options": options},
         }
     if any(row.get("disposition") in {"not_covered", "capability_gap"} for row in judged):
         context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
@@ -208,11 +244,15 @@ def _card_requirements(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]
             fit_explanatory_text(raw_quote, _INLINE_REQUIREMENT_LIMIT)
             if isinstance(raw_quote, str) else ("", None)
         )
+        gaps = [dict(clause["design_gap"]) for clause in row.get("clauses", ())
+                if isinstance(clause, Mapping) and clause.get("disposition") == "not_covered"
+                and isinstance(clause.get("design_gap"), Mapping)]
         items.append({
             "id": item_id,
             "kind": _text(row.get("kind"), 40),
             "quote": quote,
             **({"full_quote": raw_quote} if full_quote else {}),
+            **({"design_gap": gaps[0], "design_gaps": gaps} if gaps else {}),
         })
     return items[:MAX_QUESTION_REQUIREMENTS]
 
@@ -282,7 +322,8 @@ def project_question_requirement_notes(
         clauses = row.get("clauses")
         if row.get("disposition") == "not_covered" and isinstance(clauses, list) and clauses:
             items.extend(
-                _item({**row, "quote": clause.get("quote")}) for clause in clauses
+                _item({**row, "quote": clause.get("quote"),
+                       "design_gap": clause.get("design_gap")}) for clause in clauses
                 if isinstance(clause, Mapping) and clause.get("disposition") == "not_covered"
             )
         else:

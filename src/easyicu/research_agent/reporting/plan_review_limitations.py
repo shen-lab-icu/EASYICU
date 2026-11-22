@@ -20,6 +20,7 @@ the manuscript with a typed reason; it is never skipped.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -190,6 +191,7 @@ class _UnansweredRequirement(BaseModel):
     id: str
     quote: str
     disposition: Literal["not_covered", "capability_gap", "adopted_default_with_limitation"]
+    design_gap: dict[str, Any] | None = None
 
 
 def _reviewed_outcomes(review: PlanScientificReview) -> tuple[RequestedOutcomeRequirement, ...]:
@@ -221,6 +223,7 @@ class PlanReviewLimitation:
     section: str = "limitations"
     fact_field: str | None = None
     omitted_outcome_aliases: tuple[str, ...] = ()
+    design_clause_unmet: bool = False
 
     @property
     def source_field(self) -> str:
@@ -345,11 +348,31 @@ def load_plan_review_limitations(
             ))
     for index, omission in enumerate(omissions):
         quote = " ".join(omission.quote.split()).rstrip(".?!。？！")
+        gap = omission.design_gap
+        is_design_gap = bool(gap and gap.get("reason_code") == "design_clause_unsatisfiable_under_design"
+                             and gap.get("clause") == omission.quote
+                             and gap.get("design_family") == "landmark_survival")
+        if gap and not is_design_gap:
+            raise PlanReviewLimitationError(PLAN_REVIEW_UNVERIFIED, "The approved design gap could not be verified.")
+        text = f"This study partially answers the research question because the requested item (“{quote}”) was not carried out as specified"
+        if is_design_gap:
+            try:
+                cutoff, start = float(gap["prevalent_exposure_cutoff_hours"]), float(gap["followup_start_hours"])
+                if not (math.isfinite(cutoff) and math.isfinite(start) and cutoff < start):
+                    raise ValueError("invalid cutoff")
+            except (KeyError, TypeError, ValueError) as exc:
+                raise PlanReviewLimitationError(PLAN_REVIEW_UNVERIFIED, "The approved design gap timing could not be verified.") from exc
+            text = (f"This study partially answers the research question: the requested clause (“{quote}”) was not met; "
+                    "the landmark design retains exposure occurring between the prevalent-exposure cutoff "
+                    "and the landmark, where follow-up starts; alternatives include time-varying exposure analysis "
+                    "or clone-censor-weight target-trial emulation, "
+                    "subject to their required inputs and reviewed authority")
         limitations.append(PlanReviewLimitation(
             code=f"question_requirement_{omission.disposition}",
-            text=f"This study partially answers the research question because the requested item (“{quote}”) was not carried out as specified",
+            text=text,
             source_sha256=source_sha256,
             fact_field=f"{UNANSWERED_REQUIREMENTS_FACT}.{index}",
+            design_clause_unmet=is_design_gap,
         ))
     return tuple(limitations)
 
@@ -425,7 +448,8 @@ def _abstract_scope_finding(
 ) -> Optional[ValidationFinding]:
     omitted = [item for item in limitations if item.omitted_outcome_aliases]
     abstract = re.search(r"^##[ \t]+(?:Abstract|摘要)[ \t]*\n(.*?)(?=^##[ \t]+|\Z)", bound, re.M | re.S | re.I)
-    if not omitted or abstract is None:
+    design_gaps = [item for item in limitations if item.design_clause_unmet]
+    if not (omitted or design_gaps) or abstract is None:
         return None
     abstract_text = re.sub(r"<!--.*?(?:-->|\Z)", "", abstract.group(1), flags=re.S)
     abstract_text = re.sub(r"[_\-‐‑–—]+", " ", abstract_text)
@@ -434,18 +458,32 @@ def _abstract_scope_finding(
         item.source_field for item in omitted
         if _unqualified_outcome_mention(matcher, item.omitted_outcome_aliases)
     ]
+    # Explicit positive assertions of the excluded-prevalent-exposure clause
+    # contradict this approved scope. Negative statements remain permissible.
+    for sentence in re.split(r"(?<=[.!?。！？])\s*|\n+", abstract_text):
+        positive = re.search(
+            r"\b(?:exclud(?:e|ed|ing)|remov(?:e|ed|ing))\b.{0,100}\b(?:prevalent|pre[- ]existing)\s+(?:exposure|cases|users)\b.{0,80}\b(?:follow[- ]?up|landmark)\b"
+            r"|\b(?:prevalent|pre[- ]existing)\s+(?:exposure|cases|users)\b.{0,80}\b(?:exclud(?:e|ed)|remov(?:e|ed))\b.{0,80}\b(?:follow[- ]?up|landmark)\b"
+            r"|\b(?:exclud(?:e|ed|ing)|remov(?:e|ed|ing))\b.{0,80}\bexposures?\b.{0,40}\bbefore\s+(?:the\s+)?(?:follow[- ]?up|landmark)\b"
+            r"|\bexposures?\b.{0,40}\bbefore\s+(?:the\s+)?(?:follow[- ]?up|landmark)\b.{0,80}\b(?:exclud(?:e|ed)|remov(?:e|ed))\b"
+            r"|(?:排除|剔除).{0,50}(?:现患|既往)暴露.{0,40}(?:随访|地标|界标)", sentence, re.I)
+        negative = positive and re.search(
+            r"\b(?:not|never|did not|didn't|cannot|could not|unable to|failed to)\b|未能|没有|不能|未排除|并未",
+            sentence[max(0, positive.start() - 24):positive.start() + 24], re.I)
+        if positive and not negative:
+            affected.extend(item.source_field for item in design_gaps)
     if re.search(
         r"\b(?:both|all)\s+(?:(?:requested|study|clinical)\s+)?(?:outcomes|endpoints)\b"
         r"|(?:两个|两项|全部|所有)(?:研究)?(?:结局|终点)",
         abstract_text, re.I,
     ):
-        affected = [item.source_field for item in omitted]
+        affected.extend(item.source_field for item in omitted)
     if not affected:
         return None
     return ValidationFinding(
         validator="evidence_bound_writer",
         severity="error",
-        message="The Abstract must describe the outcomes analysed under the approved partial scope.",
+        message="The Abstract must describe the approved partial scope without claiming an unmet requirement was satisfied.",
         detail={"reason_code": PLAN_REVIEW_ABSTRACT_SCOPE, "source_fields": affected},
     )
 
