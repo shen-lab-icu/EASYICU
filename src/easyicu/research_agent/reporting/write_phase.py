@@ -112,7 +112,9 @@ from .manuscript_audit_repair import (
 from .manuscript_labels import normalize_paper_language, reader_claim_labels
 from .manuscript_source_name import (
     ensure_registered_source_database_facts,
+    registered_demo_source,
     registered_source_database_name,
+    strip_writer_demo_source_fields,
 )
 from .manuscript_surface import (
     repair_filtered_section_openers,
@@ -654,6 +656,7 @@ def _persist_manuscript_quality_artifacts(
     expected_primary_result_facts: Sequence = (),
     analysis_plan: AnalysisPlan | None = None,
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
+    context: ResearchContext | None = None,
 ) -> tuple[ManuscriptQualityFinding, ...]:
     """Persist a non-authoritative reader view and its deterministic audit."""
 
@@ -666,6 +669,7 @@ def _persist_manuscript_quality_artifacts(
         reader_display_labels=reader_display_labels,
         expected_baseline_mentions=expected_baseline_mentions,
         registered_diagnostic_kinds=registered_diagnostic_kinds,
+        context=context,
     )
     quality_audit_path = run_dir / "manuscript_quality_audit.json"
     quality_audit_path.write_text(
@@ -2290,7 +2294,7 @@ def _draft_manuscript(
     )
     if method_finding is not None:
         findings.append(method_finding)
-    if scaffold and context is not None and not writer_error_message:
+    if scaffold and context is not None and not writer_error_message and registered_demo_source(context) is None:
         scaffold, _source_db_repairs = ensure_registered_source_database_facts(
             scaffold,
             database=getattr(getattr(context, "cohort", None), "database", None),
@@ -2709,6 +2713,9 @@ def _bind_and_review_manuscript(
     host_refill_sections: Sequence[str] = (),
 ) -> _BindingStageResult:
     """Bind manuscript claims to current evidence and persist the critique."""
+    demo_source = registered_demo_source(context)
+    if demo_source is not None:
+        scaffold = strip_writer_demo_source_fields(scaffold)
     claim_labels = reader_claim_labels(context, reader_display_labels)
     writer_scaffold = scaffold
     primary_result_facts = compile_primary_counts_only_report_facts(
@@ -2843,7 +2850,7 @@ def _bind_and_review_manuscript(
         manuscript_language=manuscript_language,
         findings=findings,
     )
-    if bound and context is not None and not writer_error_message:
+    if bound and context is not None and not writer_error_message and demo_source is None:
         bound, _bound_source_db_repairs = ensure_registered_source_database_facts(
             bound,
             database=getattr(getattr(context, "cohort", None), "database", None),
@@ -2936,6 +2943,12 @@ def _bind_and_review_manuscript(
         literature=literature,
         **method_fact_binding(evidence, per_step_records),
     )
+    # Release identifiers and versions are registry metadata. Project them
+    # after STRICT has bound every number in the Writer's scientific prose.
+    if demo_source is not None and not manuscript_output_blockers:
+        bound, _ = ensure_registered_source_database_facts(
+            bound, database=context.cohort.database, language=manuscript_language, context=context,
+        )
     filter_counts = [
         finding.detail["removed_sentence_count"] for finding in findings
         if (finding.detail or {}).get("reason_code") in FILTER_FINDING_CODES
@@ -3091,6 +3104,7 @@ def _bind_and_review_manuscript(
             ),
         ),
         registered_diagnostic_kinds=registered_diagnostic_kinds,
+        context=context,
     )
     if not writer_probe_mode:
         _persist_reader_artifacts(
@@ -3356,6 +3370,7 @@ def _append_deferred_source_flow(
         language=language)
     _persist_manuscript_quality_artifacts(bound=bound, bound_evidence_id=record.evidence_id,
         run_dir=run_dir, evidence=evidence, findings=findings, analysis_plan=plan,
+        context=context,
         expected_primary_result_facts=binding.primary_result_facts,
         expected_display_labels=expected_manuscript_display_labels(
             draft.current_evidence_names, draft.reader_tables, reader_figures=draft.reader_figures
@@ -3596,7 +3611,8 @@ def _publish_and_audit_manuscript(
             # logical figure; publication TIFF remains registered for release
             # but is not a LaTeX input.
             paper_language = normalize_paper_language(run_language)
-            source_database = registered_source_database_name(
+            demo_source = registered_demo_source(context)
+            source_database = demo_source.label if demo_source is not None else registered_source_database_name(
                 getattr(getattr(context, "cohort", None), "database", None),
                 include_demo_release=False,
             )

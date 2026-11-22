@@ -503,6 +503,13 @@ def _component_completeness(frame: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(
             "component-completeness rows must be unique by concept and exposure category"
         )
+    if "indicator_semantics" in result:
+        if result.groupby("concept")["indicator_semantics"].nunique(dropna=False).gt(1).any():
+            raise ValueError("component observation semantics must agree across strata")
+        if "timestamp_observed_n" in result:
+            timestamps = result.loc[result["indicator_semantics"].eq("conditional_event_time")]
+            if not _integers(timestamps, "timestamp_observed_n").eq(timestamps["measured_n"]).all():
+                raise ValueError("component timestamp counts do not reconcile")
     return result
 
 
@@ -547,9 +554,20 @@ def _draw_component_completeness(ax: Any, frame: pd.DataFrame) -> None:
         ha="right",
         fontsize=5.5,
     )
+    semantics = (
+        frame.set_index("concept")["indicator_semantics"].to_dict()
+        if "indicator_semantics" in frame else {}
+    )
+    observation_notes = {
+        "conditional_event_time": (
+            " (timestamp observed among events)" if "timestamp_observed_n" in frame
+            else " (complete where applicable)"
+        ),
+        "binary_event_presence": " (event status known)",
+    }
     ax.set_yticks(
         np.arange(len(concepts)),
-        [display_label(value) for value in concepts],
+        [display_label(value) + observation_notes.get(semantics.get(value), "") for value in concepts],
         fontsize=5.2,
     )
     for row_index in range(len(concepts)):
@@ -564,7 +582,7 @@ def _draw_component_completeness(ax: Any, frame: pd.DataFrame) -> None:
                 fontsize=4.5,
                 color="white" if value >= 55 else "#202020",
             )
-    ax.figure.colorbar(image, ax=ax, fraction=0.046, pad=0.04, label="Measured (%)")
+    ax.figure.colorbar(image, ax=ax, fraction=0.046, pad=0.04, label="Share of stratum (%)")
     ax.set_title("Component completeness", loc="left", pad=12)
 
 
@@ -609,8 +627,8 @@ _PANEL_LEGENDS = {
         "the percentage of records without a recorded value for each variable"
     ),
     "Component completeness": (
-        "the percentage of records in which each component of the exposure "
-        "definition was available"
+        "the share of each stratum with an observed value or known event status. "
+        "Event-time row labels specify timestamp observation or completeness where applicable"
     ),
     "Measurement availability": (
         "the percentage of eligible records with each measurement available"

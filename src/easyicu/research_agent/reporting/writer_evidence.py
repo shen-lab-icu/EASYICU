@@ -999,6 +999,20 @@ def _render_writer_evidence_digest(
             lines.append("  {}")
             continue
         digest_row: Dict[str, Any] = {}
+        observation_audits = summary.get("observation_semantics_audit")
+        if (
+            summary.get("interpretation_class") == "missingness_measurement_audit"
+            and isinstance(observation_audits, Mapping)
+            and any(
+                isinstance(item, Mapping) and item.get("observation_semantics") == "conditional_event_time"
+                for item in observation_audits.values()
+            )
+        ):
+            digest_row["event_time_field_labels"] = {
+                "event_status_known_n": "Event status known across audited stays",
+                "timestamp_observed_n": "Timestamp observed among events",
+                "n_complete": "Analytically complete where applicable, including non-events",
+            }
         formal_rejection = summary.get("scientific_status") == "failed_closed"
         if formal_rejection:
             # The owner ran and its prespecified rule rejected the result.  Its

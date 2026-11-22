@@ -1,17 +1,16 @@
-"""Host-owned registered database display-name normalization and placement.
-
-The registered ``DatabaseProfile.display_name`` (exact casing and hyphenation,
-e.g. ``MIMIC-IV`` for ``miiv``) is the sole authority for naming the data
-source in manuscript prose and page-level metadata.  Model free text must never
-supply or mangle the source name (e.g. uppercasing ``miiv`` into ``MIIV``).
-"""
+"""Host-owned database names and provenance for registered demo releases."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
+from easyicu import official_demo_sources
 from easyicu.databases.profiles import database_display_name, get_database_profile
+from ..research_context.export_selection import SourceIdentity
 from .manuscript_labels import normalize_paper_language
 
 # Protected spans that carry audit/code/citation syntax and must never be
@@ -38,6 +37,166 @@ _DB_CONTEXT_PRECEDE_RE = re.compile(
     r"(?:from\s+(?:the\s+)?|in\s+(?:the\s+)?|using\s+(?:the\s+)?|database\s+|来自|基于)\s*$",
     re.I,
 )
+
+DEMO_SOURCE_MISSING = "MANUSCRIPT_REGISTERED_DEMO_SOURCE_MISSING"
+_ABSTRACT_HEADING = r"(?:Abstract|摘要)"
+_METHODS_HEADING = r"(?:Methods|Materials and Methods|方法)"
+_ABSTRACT_METHODS = re.compile(
+    r"(?im)^\*\*(?:Design and setting|Methods|设计与研究场所|设计与场所|方法)[:：]\*\*[ \t]*"
+)
+_STUDY_DESIGN = re.compile(
+    r"(?im)^###[ \t]+(?:Study design and cohort|研究设计与队列)[ \t]*\n"
+)
+_SOURCE_LINE = re.compile(
+    r"^[ \t]*(?:\*\*(?:Data source|数据来源)[:：]\*\*"
+    r"|\*\*(?:Data source|数据来源)\*\*[:：]|(?:Data source|数据来源)[:：]).*(?:\n|$)",
+    re.I | re.M,
+)
+_SOURCE_SUBSECTION = re.compile(
+    r"(?ims)^###[ \t]+(?:Data source|数据来源)[ \t]*\n.*?(?=^###[ \t]+|\Z)"
+)
+
+
+@dataclass(frozen=True)
+class RegisteredDemoSource:
+    title: str
+    identifier: str
+    version: str | None
+    origin: str
+    official: bool
+
+    @property
+    def label(self) -> str:
+        return f"{self.title} v{self.version}" if self.version else self.title
+
+    def description(self, language: str) -> str:
+        if language == "zh":
+            kind = "官方演示版" if self.official else "已登记演示版"
+            version = "" if self.version else "，版本未登记"
+            return f"{self.origin} 的{kind} {self.label}（{self.identifier}{version}）"
+        kind = "the official demo release" if self.official else "the registered demo export"
+        version = "" if self.version else ", release version unrecorded"
+        return f"{kind} {self.label} ({self.identifier}{version}) from {self.origin}"
+
+
+def registered_demo_source(context: Any) -> RegisteredDemoSource | None:
+    """Resolve the frozen registration and match official releases to the allowlist."""
+    cohort = getattr(context, "cohort", None)
+    provenance = getattr(cohort, "provenance", None)
+    if not isinstance(provenance, Mapping) or provenance.get("source_kind") == "synthetic":
+        return None
+    identity = SourceIdentity.from_record(provenance.get("source_identity"))
+    if identity is None or identity.database != getattr(cohort, "database", None):
+        return None
+    try:
+        release = official_demo_sources.get_source(identity.source_id)
+    except KeyError:
+        release = None
+    if release is not None:
+        if (
+            release.database != identity.database
+            or release.version != identity.version
+            or (release.archive_sha256 and release.archive_sha256 != identity.archive_sha256)
+        ):
+            return None
+        return RegisteredDemoSource(
+            release.title, release.id, identity.version,
+            urlsplit(release.landing_page).hostname or release.landing_page, True,
+        )
+    try:
+        profile = get_database_profile(identity.database)
+    except KeyError:
+        return None
+    if profile.is_public:
+        return None
+    parent = database_display_name(profile.parent_key, include_demo_release=False)
+    return RegisteredDemoSource(
+        profile.display_name, identity.source_id or profile.key, identity.version,
+        parent or profile.display_name, False,
+    )
+
+
+def _source_section(text: str, heading: str) -> re.Match[str] | None:
+    return re.search(rf"(?ims)^##[ \t]+{heading}[ \t]*\n(?P<body>.*?)(?=^##[ \t]+|\Z)", text)
+
+
+def _replace_source_section(text: str, section: re.Match[str], body: str) -> str:
+    return text[: section.start("body")] + body + text[section.end("body") :]
+
+
+def strip_writer_demo_source_fields(text: str) -> str:
+    """Clear dedicated source fields before passing Writer prose to the binder."""
+    first_section = re.search(r"(?m)^##[ \t]+", text)
+    if first_section is None:
+        return text
+    start = first_section.start()
+    text = _SOURCE_LINE.sub("", text[:start]) + text[start:]
+    for heading in (_ABSTRACT_HEADING, _METHODS_HEADING):
+        section = _source_section(text, heading)
+        if section is not None:
+            body = _SOURCE_SUBSECTION.sub("", section.group("body"))
+            text = _replace_source_section(text, section, _SOURCE_LINE.sub("", body))
+    return text
+
+
+def _project_demo_source(text: str, demo: RegisteredDemoSource, language: str) -> str:
+    description = demo.description(language)
+    title = (
+        f"{description}。分析单位为 ICU 入住。" if language == "zh"
+        else f"{description[0].upper()}{description[1:]}. The analysis unit was the ICU stay."
+    )
+    # Use the dedicated Data source fields in all three surfaces. A Writer's
+    # structured Methods/Results prose around those fields is kept intact.
+    text = strip_writer_demo_source_fields(text)
+    text, _ = _replace_or_insert_title_data_source(text, canonical=title, language=language)
+    abstract = _source_section(text, _ABSTRACT_HEADING)
+    if abstract is not None:
+        body = abstract.group("body")
+        methods = _ABSTRACT_METHODS.search(body)
+        sentence = (
+            f"数据来源：以 ICU 入住为单位分析了 {description} 的数据。" if language == "zh"
+            else f"Data source: We analyzed ICU stays from {description}."
+        )
+        if methods is None:
+            label = "**方法：**" if language == "zh" else "**Methods:** "
+            body = f"\n{label}\n\n{sentence}\n\n" + body.lstrip("\n")
+        else:
+            lead = body[: methods.end()].rstrip()
+            content = body[methods.end():].lstrip()
+            body = f"{lead}\n\n{sentence}\n\n{content}"
+        text = _replace_source_section(text, abstract, body)
+
+    methods = _source_section(text, _METHODS_HEADING)
+    if methods is not None:
+        body = methods.group("body")
+        design = _STUDY_DESIGN.search(body)
+        start = design.end() if design is not None else 0
+        sentence = (
+            f"数据来源：研究所用数据导出自 {description}，分母按 ICU 入住次数计算。"
+            if language == "zh" else
+            f"Data source: The study export came from {description}, and the denominator counted ICU stays."
+        )
+        body = body[:start] + f"\n{sentence}\n\n" + body[start:].lstrip("\n")
+        text = _replace_source_section(text, methods, body)
+    return text
+
+
+def missing_demo_source_sections(text: str, context: Any) -> tuple[str, ...]:
+    """Check each reader-facing source statement for the registered public identifier."""
+    demo = registered_demo_source(context)
+    if demo is None:
+        return ()
+    abstract = _source_section(text, _ABSTRACT_HEADING)
+    methods = _source_section(text, _METHODS_HEADING)
+    lead = re.split(r"(?m)^##[ \t]+", text, maxsplit=1)[0]
+    identifier = re.compile(rf"(?<![\w.-]){re.escape(demo.identifier)}(?![\w.-])")
+    return tuple(
+        section for section, body in (
+            ("Title", lead), ("Abstract", abstract.group("body") if abstract else ""),
+            ("Methods", methods.group("body") if methods else ""),
+        )
+        if not identifier.search(body)
+    )
 
 
 def registered_source_database_name(
@@ -277,10 +436,19 @@ def ensure_registered_source_database_facts(
     *,
     database: Any,
     language: str = "en",
+    context: Any = None,
 ) -> tuple[str, tuple[dict[str, str], ...]]:
     """Normalize raw DB keys and guarantee registered source facts in Title, Abstract, and Methods."""
 
     repaired, norm_repairs = normalize_source_database_mentions(text, database=database)
+    demo = registered_demo_source(context)
+    if demo is not None and (
+        _source_section(repaired, _ABSTRACT_HEADING) or _source_section(repaired, _METHODS_HEADING)
+    ):
+        projected = _project_demo_source(repaired, demo, normalize_paper_language(language))
+        if projected != repaired:
+            return projected, (*norm_repairs, {"code": "MANUSCRIPT_REGISTERED_DEMO_SOURCE_PLACED"})
+        return projected, norm_repairs
     canonical = registered_source_database_name(database, include_demo_release=False)
     if not canonical or not repaired.strip():
         return repaired, norm_repairs

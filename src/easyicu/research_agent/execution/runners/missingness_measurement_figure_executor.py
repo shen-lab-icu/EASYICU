@@ -782,6 +782,18 @@ def _validate_audit_rows(frame: pd.DataFrame) -> dict[str, dict[str, Any]]:
                 f"variable {variable!r} has not-applicable stays without "
                 "conditional event-time semantics"
             )
+        conditional = semantics == "conditional_event_time"
+        observation_label = {
+            "conditional_event_time": "Timestamp observed among events",
+            "binary_event_presence": "Event status known",
+        }.get(semantics, "Measurement observed")
+        if conditional:
+            for field, expected in (
+                ("timestamp_observed_n", counts["measured_one_n"]),
+                ("event_status_known_n", cohort),
+            ):
+                if field in frame.columns and _integer(row[field]) != expected:
+                    raise ValueError(f"variable {variable!r} has inconsistent {field}")
         eligible = counts["eligible_n"]
         per_variable[variable] = {
             "denominator": cohort,
@@ -795,7 +807,8 @@ def _validate_audit_rows(frame: pd.DataFrame) -> dict[str, dict[str, Any]]:
             "available": counts["measured_one_n"],
             "available_pct": 100.0 * counts["measured_one_n"] / cohort,
             "not_applicable_pct": 100.0 * counts["not_applicable_n"] / cohort,
-            "conditional": semantics == "conditional_event_time",
+            "conditional": conditional,
+            "observation_label": observation_label,
             "indicator_semantics": semantics,
         }
     if not per_variable:
@@ -1004,11 +1017,13 @@ def run_measurement_missingness_figure(
     annotation_texts: list[str] = []
     for y, name in zip(positions, variables):
         entry = per_variable[name]
-        if entry["conditional"]:
+        if entry["conditional"] and entry["eligible"]:
             annotation = (
                 f"{entry['eligible']:,} applicable; "
                 f"{entry['missing']:,}/{entry['eligible']:,} missing"
             )
+        elif entry["conditional"]:
+            annotation = "No events eligible for a timestamp"
         else:
             annotation = f"{entry['missing']:,}/{entry['eligible']:,} missing"
         annotation_texts.append(annotation)
@@ -1024,7 +1039,8 @@ def run_measurement_missingness_figure(
             color=palette["ink_3"],
             annotation_clip=False,
         )
-    if any(entry["conditional"] for entry in per_variable.values()):
+    has_conditional_time = any(entry["conditional"] for entry in per_variable.values())
+    if has_conditional_time:
         ax.set_xlabel(
             "Share of the declared cohort (%)\n"
             "Conditional event times are applicable only when the event occurs"
@@ -1120,6 +1136,13 @@ def run_measurement_missingness_figure(
             }
         ],
         source_data=[source_path.name],
+        reader_caption=(
+            "Bars show observed and missing values within the applicable group and "
+            "stays where the field does not apply, as shares of the cohort. "
+            "For event-time fields, event status and timestamp observation are separate. "
+            "Timestamp coverage uses event-positive stays as its denominator."
+            if has_conditional_time else None
+        ),
         statistics_note=(
             "The executor consumes every row under the all_rows contract and "
             "re-derives both cohort and eligible-stay count partitions. It "
@@ -1343,12 +1366,12 @@ def run_missingness_measurement_figure(
         missing_counts,
     ):
         if zero_missing_display:
-            eligible_n = int(per_variable[variable]["eligible"])
-            label = (
-                "0 missing / 100% complete"
-                if eligible_n > 0
-                else "0 eligible / completeness N/A"
-            )
+            entry = per_variable[variable]
+            eligible_n = entry["eligible"]
+            if entry["conditional"] and eligible_n:
+                label = "Timestamp observed among events"
+            else:
+                label = "0 missing / 100% complete" if eligible_n else "0 eligible / completeness N/A"
             x = min(float(plotted) - 1.0, 97.0) if eligible_n > 0 else 1.0
             horizontal_alignment = "right" if eligible_n > 0 else "left"
         else:
@@ -1521,7 +1544,8 @@ def run_missingness_measurement_figure(
             + "(b) Shading and labels show applicable stays, stays with a source "
             "value/status, and stays with repeated source records, each as a "
             "percentage of the cohort. "
-            + ("The dagger marks variables applicable to only part of the cohort. "
+            + ("The dagger marks event timestamps. Event status can be known across the cohort, "
+               "while timestamps are observed among events with a recorded time. "
                if any(entry['conditional'] for entry in per_variable.values()) else "")
             + "N/A denotes an event or event-time field with no repetition display; "
             "Unknown denotes unestablished repetition-source semantics. Source "

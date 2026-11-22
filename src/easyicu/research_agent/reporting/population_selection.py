@@ -66,6 +66,7 @@ from ..research_context.export_selection import (
 )
 from ..research_context.outbound import SUPPRESSED_COUNT, project_outbound_counts
 from ..schema import AnalysisPlan, ResearchContext
+from .manuscript_source_name import registered_demo_source
 
 
 SourceScope = Literal[
@@ -151,6 +152,7 @@ class AnalyzedPopulation:
     #: profile), which names the population for readers; ``None`` for a
     #: database without a profile.  A reader label, not part of ``record()``.
     source_database_label: Optional[str] = None
+    host_projects_demo_source: bool = False
 
     def record(self) -> dict[str, Any]:
         """The JSON shape both owners of this record agree on."""
@@ -224,6 +226,7 @@ def analyzed_population(
     else:
         scope = "all_icu_stays_of_source_export"
     counts = export_selection_counts(context)
+    demo_source = registered_demo_source(context)
     return AnalyzedPopulation(
         selection_mode=cohort.selection_mode,
         inclusion_predicates=inclusion,
@@ -240,7 +243,8 @@ def analyzed_population(
         selection_counts=counts.counts,
         export_cap=counts.cap,
         selection_counts_unavailable=counts.unavailable,
-        source_database_label=_database_label(context.cohort.database),
+        source_database_label=demo_source.title if demo_source else _database_label(context.cohort.database),
+        host_projects_demo_source=demo_source is not None,
     )
 
 
@@ -409,7 +413,12 @@ def writer_population_block(
                 + _listed(list(population.unapplied_population_criteria))
             )
     lines.append(_DESCRIBE_RULE)
-    if population is not None and population.source_database_label is not None:
+    if population is not None and population.host_projects_demo_source:
+        lines.append(
+            "- The host writes the registered demo's Data source statements in Title, "
+            "Abstract, and Methods. Leave the release version and provenance to the host."
+        )
+    elif population is not None and population.source_database_label is not None:
         lines.append(
             f"- Name the data source using its exact registered display name "
             f"({population.source_database_label}) in Methods, Abstract, and Title; "
