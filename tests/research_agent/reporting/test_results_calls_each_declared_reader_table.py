@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import inspect
 import json
 from typing import Annotated, Union, get_args, get_origin
 
@@ -228,34 +227,28 @@ def test_every_declared_layout_names_its_results_subsection():
     assert set(manuscript_tables._RESULTS_SUBSECTION_BY_LAYOUT.values()) <= PLAN_RESULT_HEADINGS
 
 
-def _calls(function, name):
-    tree = ast.parse(inspect.getsource(function).lstrip())
-    return [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
-    ]
-
-
 def test_the_write_phase_carries_the_declared_tables_to_every_callout_gate():
-    (draft_call,) = _calls(write_phase._draft_manuscript, "_DraftStageResult")
-    assert "reader_tables" in {keyword.arg for keyword in draft_call.keywords}
-    assert _calls(write_phase._draft_manuscript, "declared_table_callouts")
-    assert _calls(write_phase._draft_manuscript, "reader_table_digest")
+    from tests.support.writer_ast import writer_calls, writer_keyword
 
-    (bind_call,) = _calls(write_phase._draft_bind_and_repair_manuscript, "_bind_and_review_manuscript")
-    keyword = next(item for item in bind_call.keywords if item.arg == "reader_tables")
-    assert ast.unparse(keyword.value) == "draft.reader_tables"
-    loop_labels = _calls(write_phase._draft_bind_and_repair_manuscript, "expected_manuscript_display_labels")
-    assert loop_labels and all(
-        [ast.unparse(arg) for arg in call.args] == ["draft.current_evidence_names", "draft.reader_tables"]
-        for call in loop_labels
-    )
+    draft = write_phase._draft_manuscript
+    draft_returns = writer_calls(draft, "_DraftStageResult")
+    assert draft_returns and all(writer_keyword(call, "reader_tables") == "reader_tables" for call in draft_returns)
+    (declared,) = writer_calls(draft, "declared_table_callouts")
+    (digest,) = writer_calls(draft, "reader_table_digest")
+    assert declared.lineno < digest.lineno and [ast.unparse(arg) for arg in digest.args] == ["reader_tables"]
 
-    binding_labels = _calls(write_phase._bind_and_review_manuscript, "expected_manuscript_display_labels")
-    assert len(binding_labels) == 2 and all(
-        [ast.unparse(arg) for arg in call.args] == ["current_evidence_names", "reader_tables"]
-        for call in binding_labels
-    )
-    (repair_call,) = _calls(write_phase._bind_and_review_manuscript, "repair_registered_display_callouts")
-    keyword = next(item for item in repair_call.keywords if item.arg == "reader_tables")
-    assert ast.unparse(keyword.value) == "reader_tables"
+    loop = write_phase._draft_bind_and_repair_manuscript
+    (bind_call,) = writer_calls(loop, "_bind_and_review_manuscript")
+    assert writer_keyword(bind_call, "reader_tables") == "draft.reader_tables"
+    (loop_labels,) = writer_calls(loop, "expected_manuscript_display_labels")
+    assert [ast.unparse(arg) for arg in loop_labels.args] == ["draft.current_evidence_names", "draft.reader_tables"]
+
+    binding = write_phase._bind_and_review_manuscript
+    projection = write_phase._project_registered_report_content
+    (project,) = writer_calls(binding, "_project_registered_report_content")
+    assert writer_keyword(project, "reader_tables") == "reader_tables"
+    for gate in (binding, projection):
+        (labels,) = writer_calls(gate, "expected_manuscript_display_labels")
+        assert [ast.unparse(arg) for arg in labels.args] == ["current_evidence_names", "reader_tables"]
+    (repair_call,) = writer_calls(projection, "repair_registered_display_callouts")
+    assert writer_keyword(repair_call, "reader_tables") == "reader_tables"

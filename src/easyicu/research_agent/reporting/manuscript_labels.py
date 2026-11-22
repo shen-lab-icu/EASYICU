@@ -278,7 +278,11 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
     for name, variable in variables.items():
         if not include_unlabeled and name not in result:
             continue
-        if name in result and str(result[name]).strip().casefold() != name.casefold():
+        # A supplied English word can also be the variable name. Only a raw
+        # underscore-delimited code is a placeholder for reader-label recovery.
+        if name in result and (
+            "_" not in name or result[name].strip().casefold() != name.casefold()
+        ):
             continue
         if _is_row_identity(variable):
             continue

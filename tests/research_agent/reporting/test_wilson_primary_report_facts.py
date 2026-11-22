@@ -10,7 +10,7 @@ from easyicu.research_agent.reporting.descriptive_report_facts import (
     compile_counts_only_report_facts,
     writer_question_coverage,
 )
-from tests.support.descriptive_report import _inputs
+from tests.support.descriptive_report import _inputs, independent_distribution_plan
 
 
 def _wilson():
@@ -155,7 +155,13 @@ def test_shared_report_compiler_admits_sealed_wilson_source_and_binds_all_parts(
     )
     from easyicu.research_agent.reporting.manuscript_post import bind_numeric_values
 
-    records, _, plan = _wilson()
+    records, _, _ = _wilson()
+    row = records[0]
+    summary = row["step_summary"]
+    plan = independent_distribution_plan(
+        row["step_id"], exposure=summary["exposure"], outcome=summary["outcome"],
+        confidence_level=summary["confidence_level"],
+    )
     store = EvidenceStore(tmp_path / 'run')
     source = tmp_path / 'summary.json'
     source.write_text(json.dumps(records[0]['step_summary']))
@@ -172,3 +178,8 @@ def test_shared_report_compiler_admits_sealed_wilson_source_and_binds_all_parts(
         evidence=store, per_step_records=records)
     assert bindings and not untraced and '95% Wilson CI' in manuscript
     assert not writer_question_coverage(bound, plan=plan, facts=facts, evidence=store)
+
+    registered_source = store.root / store.get("summary").relative_path
+    registered_source.write_text(registered_source.read_text() + "\n")
+    with pytest.raises(RuntimeError, match="failed digest verification"):
+        compile_primary_counts_only_report_facts(records, evidence=store, reader_display_labels={}, plan=plan)

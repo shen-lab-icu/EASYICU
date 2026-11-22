@@ -30,7 +30,10 @@ from easyicu.research_agent.reporting import write_phase
 from easyicu.research_agent.reporting.latex import scaffold_to_latex
 from easyicu.research_agent.reporting.manuscript_figures import build_manuscript_figures
 from easyicu.research_agent.reporting.manuscript_quality import audit_manuscript_quality
-from easyicu.research_agent.reporting.manuscript_reader import build_manuscript_reader
+from easyicu.research_agent.reporting.manuscript_reader import (
+    ManuscriptRegisteredLabelLeak,
+    build_manuscript_reader,
+)
 from easyicu.research_agent.reporting.manuscript_tables import build_manuscript_tables
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.research_agent.reporting.population_selection import (
@@ -376,6 +379,14 @@ def test_english_manuscript_tables_latex_and_pdf_have_zero_cjk_and_exact_source_
     assert "Lactate" in table_text
     assert "synth_unregistered_var" in table_text
 
+    with pytest.raises(ManuscriptRegisteredLabelLeak, match="without a registered display label"):
+        build_manuscript_reader(
+            manuscript=normalized_md, evidence=store, plan=plan, literature=lit,
+            evidence_records=records, context=context, language="en",
+        )
+    plan = plan.model_copy(update={"display_labels": {
+        **plan.display_labels, "synth_unregistered_var": "Additional synthetic index",
+    }})
     reader = build_manuscript_reader(
         manuscript=normalized_md,
         evidence=store,
@@ -387,7 +398,12 @@ def test_english_manuscript_tables_latex_and_pdf_have_zero_cjk_and_exact_source_
     )
     reader_table_text = json.dumps(reader["tables"], ensure_ascii=False)
     assert not _CJK_RE.search(reader_table_text)
+    assert "Additional synthetic index" in reader_table_text
+    assert "synth_unregistered_var" not in reader_table_text
 
+    tables = build_manuscript_tables(
+        plan=plan, evidence_records=records, run_dir=tmp_path, context=context, language="en"
+    )
     fig_proj = build_manuscript_figures(
         evidence_records=records, run_dir=tmp_path, language="en"
     )

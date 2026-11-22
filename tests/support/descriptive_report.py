@@ -1,6 +1,35 @@
 """Synthetic source-bound descriptive report facts."""
 from types import SimpleNamespace
 
+from easyicu.research_agent.contracts.exposure_outcome_distribution import ExposureOutcomeDistributionSpec
+from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep
+
+
+def independent_distribution_plan(step_id, *, exposure, outcome, confidence_level):
+    """A typed plan for a synthetic independent-row Wilson result."""
+    return AnalysisPlan(
+        research_question="Describe a synthetic exposure and outcome with uncertainty.",
+        steps=[AnalysisStep(
+            step_id=step_id,
+            intent="Describe exposure and outcome counts and intervals.",
+            planned_analysis_role="primary",
+            inputs=[exposure, outcome],
+            expected_outputs=["table:exposure_outcome_distribution"],
+            exposure_outcome_distribution_spec=ExposureOutcomeDistributionSpec(
+                exposure=exposure,
+                exposure_levels=[0, 1],
+                outcome=outcome,
+                outcome_levels=[0, 1],
+                outcome_positive_value=1,
+                level_match_policy="exact_typed",
+                denominator_policy="all_declared_rows",
+                missing_outcome_policy="fail_closed",
+                interval_method="wilson",
+                confidence_level=confidence_level,
+            ),
+        )],
+    )
+
 
 def _inputs():
     def row(level, count, denominator, *, events=False):

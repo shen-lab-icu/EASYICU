@@ -19,7 +19,7 @@ primary block. The v1 path is unchanged and tested in
 
 from __future__ import annotations
 
-import inspect
+import ast
 import json
 from pathlib import Path
 
@@ -37,6 +37,7 @@ from easyicu.research_agent.reporting.writer_evidence import (
     _render_writer_evidence_digest_v2,
 )
 from easyicu.research_agent.schema import CohortDescriptor, ResearchContext
+from tests.support.writer_ast import writer_calls, writer_keyword, writer_tree
 
 
 def _record(step_id: str, status: str, summary: dict) -> dict:
@@ -80,10 +81,16 @@ def _register_step_evidence(
 def test_write_phase_never_reads_append_only_evidence_without_current_ledger() -> None:
     """Every writer-side reader must share the current verified snapshot."""
 
-    source = inspect.getsource(write_phase)
-
-    assert "evidence.current_verified_records(" in source
-    assert "evidence.records()" not in source
+    module = writer_tree(write_phase)
+    assert writer_calls(module, "evidence.current_verified_records")
+    (archive_read,) = writer_calls(module, "evidence.records")
+    (review_audit,) = writer_calls(module, "audit_reported_review_outcomes")
+    assert archive_read in ast.walk(next(
+        item.value for item in review_audit.keywords if item.arg == "review_records"
+    ))
+    assert writer_keyword(review_audit, "verified_result_records") == (
+        "lambda: evidence.current_verified_records(per_step_records)"
+    )
 
 
 def test_numeric_registry_does_not_bypass_the_writer_field_allowlist(tmp_path):
@@ -101,17 +108,24 @@ def test_numeric_registry_does_not_bypass_the_writer_field_allowlist(tmp_path):
 
 
 def test_live_writer_digest_uses_verified_result_envelope_records() -> None:
-    source = inspect.getsource(write_phase._draft_manuscript)
-    dispatch_source = inspect.getsource(write_phase._render_or_resume_writer_scaffold)
+    digest = write_phase._build_and_register_writer_evidence_digest
+    (authority,) = writer_calls(digest, "RegisteredOutputEnvelopeConsumer().authoritative_writer_records")
+    (widened,) = writer_calls(digest, "_render_writer_evidence_digest_v2")
+    (original,) = writer_calls(digest, "_render_writer_evidence_digest")
+    assert authority.lineno < min(widened.lineno, original.lineno)
+    assert [ast.unparse(arg) for arg in authority.args] == ["current_step_records(per_step_records)"]
+    assert writer_keyword(authority, "evidence_store") == "evidence"
+    assert [ast.unparse(arg) for arg in widened.args] == ["writer_authority_records"]
+    assert writer_keyword(original, "per_step_records") == "writer_authority_records"
+    assert writer_keyword(widened, "evidence") == writer_keyword(original, "evidence") == "evidence"
 
-    authority_call = source.index("authoritative_writer_records(")
-    digest_call = source.index("_render_writer_evidence_digest_v2(")
-    writer_prompt_call = source.index("_render_or_resume_writer_scaffold(")
-    assert authority_call < digest_call < writer_prompt_call
-    assert source.count("per_step_records=writer_authority_records") == 1
-    assert source.count("writer_authority_records,") == 2
-    assert source.count("evidence=evidence") >= 2
-    assert "writer.run(" in dispatch_source
+    draft = write_phase._draft_manuscript
+    (build,) = writer_calls(draft, "_build_and_register_writer_evidence_digest")
+    (dispatch,) = writer_calls(draft, "_render_or_resume_writer_scaffold")
+    assert build.lineno < dispatch.lineno
+    assert writer_keyword(dispatch, "writer_evidence_digest") == "writer_evidence_digest"
+    (run,) = writer_calls(write_phase._render_or_resume_writer_scaffold, "writer.run")
+    assert writer_keyword(run, "evidence_digest") == "writer_evidence_digest"
 
 
 def test_preferred_writer_evidence_names_excludes_records_with_active_findings(
