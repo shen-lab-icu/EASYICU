@@ -21,6 +21,7 @@ from easyicu.webserver.pi_copilot.workflow import build_research_workflow_snapsh
 from easyicu.webserver.scientific_readiness_projection import (
     build_scientific_readiness_projection,
 )
+from tests.support.manuscript_delivery import record_synthetic_audit_appendix
 
 
 def _setup_synthetic_run_dir(
@@ -154,6 +155,7 @@ def _setup_synthetic_run_dir(
                 "status": "rendered",
                 "draft_watermark": True,
                 "bound_manuscript_sha256": bound_sha,
+                "audit_appendix": record_synthetic_audit_appendix(run_dir),
                 "security": {
                     "network_allowed": False,
                     "shell_escape_allowed": False,
@@ -252,7 +254,9 @@ def test_layout_only_figure_qa_failure_delivers_watermarked_draft_pdf_bib_and_re
     assert gate["status"] == "analysis_only"
     assert gate["reason"] != "research_agent_pipeline_failed_closed"
     assert gate["analysis_outcome"] == {"status": "completed", "reason_code": None}
-    assert gate["manuscript_outcome"] == {"status": "draft_with_open_items", "reason_code": None}
+    assert gate["manuscript_outcome"] == {
+        "status": "draft_with_open_items", "reason_code": None, "reason_codes": ("svg_text_overlap_spacing",),
+    }
 
     parsed_gate = run_record.RunGate.from_payload(gate)
     assert parsed_gate.analysis_outcome.status == "completed"
@@ -293,6 +297,17 @@ def test_layout_only_figure_qa_failure_delivers_watermarked_draft_pdf_bib_and_re
         for item in ms["draft_researcher_to_complete"]["items"]
     )
     assert "MANUSCRIPT_DRAFT_RESEARCHER_TO_COMPLETE" in {f.code for f in proj.findings}
+
+    wrapper_dir = tmp_path / "wrapper"
+    agent_pipeline_runs._write_projection(
+        wrapper_dir=wrapper_dir,
+        study={"id": "study_synth", "question": "Synthetic question?"},
+        provider={"provider": "synthetic"},
+        acquisition=None,
+        run_dir=run_dir,
+    )
+    assert (wrapper_dir / "manuscript_scaffold.pdf").is_file()
+    assert (wrapper_dir / "manuscript_scaffold.bib").is_file()
 
     # With no unrelated scientific-maturity blockers, layout-only figure QA
     # must NOT mark the analysis domain as blocked.

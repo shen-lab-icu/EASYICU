@@ -3388,10 +3388,13 @@ def _audit_appendix_receipt_entry(run_dir: Path) -> Optional[Dict[str, str]]:
     }
 
 
-def _bind_pdf_receipt_to_bound_manuscript(*, receipt_path: Path, bound_path: Path,
-                                          bound: str, run_dir: Path) -> None:
+def _bind_pdf_receipt_to_bound_manuscript(
+    *, receipt_path: Path, bound_path: Path, bound: str, run_dir: Path,
+    bind_empty_bibliography: bool = False,
+) -> None:
     """Bind a newly rendered PDF receipt to the exact current draft."""
     from ..authority.evidence_store import _atomic_write_text
+    from ..contracts.product_files import EMPTY_BIBTEX
 
     expected = bound.encode("utf-8")
     if bound_path.read_bytes() != expected:
@@ -3403,6 +3406,13 @@ def _bind_pdf_receipt_to_bound_manuscript(*, receipt_path: Path, bound_path: Pat
     appendix_entry = _audit_appendix_receipt_entry(run_dir)
     if appendix_entry is not None:
         receipt["audit_appendix"] = appendix_entry
+    if bind_empty_bibliography:
+        # The compiler skips BibTeX when there are no citations, but the
+        # downloadable bibliography still belongs to the rendered draft.
+        receipt["bibliography"] = {
+            "name": "manuscript_scaffold.bib",
+            "sha256": hashlib.sha256(EMPTY_BIBTEX.encode()).hexdigest(),
+        }
     _atomic_write_text(receipt_path, json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n", expected_root=run_dir)
 
 
@@ -3692,14 +3702,16 @@ def _publish_and_audit_manuscript(
 ) -> None:
     """Render publication artifacts and run post-binding scientific audits."""
     from ..contracts.product_files import EMPTY_BIBTEX, host_delivery_owners
+    from ..gates.visual_qa_classes import has_open_layout_visual_qa_findings
     from .manuscript_draft_delivery import is_delivered_with_open_items
 
     requested = host_delivery_owners(plan.model_dump(mode="json")) if isinstance(plan, AnalysisPlan) else {}
     written: set[str] = set()
-    editorial_draft = is_delivered_with_open_items(run_dir, bound)
+    layout_draft = has_open_layout_visual_qa_findings(findings)
+    review_draft = is_delivered_with_open_items(run_dir, bound) or layout_draft
     pdf_requested = "manuscript_pdf" in requested
     selection = getattr(plan, "deliverables", None)
-    export_bibtex = editorial_draft or "references" in requested or (selection is None and pipeline._enable_latex)
+    export_bibtex = review_draft or "references" in requested or (selection is None and pipeline._enable_latex)
     bib_path = run_dir / "manuscript_scaffold.bib"
     bibtex = ""
     verified_lit = verified_literature_bundle(
@@ -3711,7 +3723,7 @@ def _publish_and_audit_manuscript(
     if export_bibtex:
         try:
             bibtex = render_bibtex(verified_lit)
-            if bibtex or editorial_draft or "references" in requested:
+            if bibtex or review_draft or "references" in requested:
                 bib_path.write_text(bibtex or EMPTY_BIBTEX, encoding="utf-8")
                 if evidence.get("manuscript_bibliography") is None:
                     evidence.register_file(
@@ -3728,15 +3740,9 @@ def _publish_and_audit_manuscript(
                 validator="latex_export", severity="warning", message=f"BibTeX export failed: {exc}",
             ))
 
-    if pipeline._enable_latex or pdf_requested or editorial_draft:
+    if pipeline._enable_latex or pdf_requested or review_draft:
         try:
-            from ..gates.visual_qa_classes import has_open_layout_visual_qa_findings
-            draft_watermark = (
-                pdf_requested
-                or editorial_draft
-                or has_open_layout_visual_qa_findings(findings)
-                or pipeline._latex_draft_watermark
-            )
+            draft_watermark = pdf_requested or review_draft or pipeline._latex_draft_watermark
             emit_progress(
                 "latex",
                 "Rendering LaTeX and BibTeX scaffold.",
@@ -3837,7 +3843,7 @@ def _publish_and_audit_manuscript(
                     producer="pipeline",
                     generation_mode="system",
                 )
-            if editorial_draft or pdf_requested or (selection is None and pipeline._enable_pdf_render):
+            if review_draft or pdf_requested or (selection is None and pipeline._enable_pdf_render):
                 bib_full = bib_path if bibtex and bib_path.name in written else None
                 pdf_result = render_pdf_for_run(
                     tex_path=tex_path,
@@ -3848,8 +3854,10 @@ def _publish_and_audit_manuscript(
                 if pdf_result.success and pdf_result.pdf_path is not None:
                     if pdf_result.receipt_path is None:
                         raise ValueError("manuscript_pdf_receipt_missing")
-                    _bind_pdf_receipt_to_bound_manuscript(receipt_path=pdf_result.receipt_path,
-                        bound_path=bound_path, bound=bound, run_dir=run_dir)
+                    _bind_pdf_receipt_to_bound_manuscript(
+                        receipt_path=pdf_result.receipt_path, bound_path=bound_path, bound=bound, run_dir=run_dir,
+                        bind_empty_bibliography=layout_draft and not bibtex and bib_path.name in written,
+                    )
                     if evidence.get("manuscript_scaffold_pdf") is None:
                         evidence.register_file(
                             kind="log",

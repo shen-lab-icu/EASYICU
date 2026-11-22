@@ -4552,6 +4552,7 @@ def _readiness_axes(run_dir: Path) -> Dict[str, Any]:
             "manuscript_draft_with_open_items",
             "manuscript_open_editorial_items",
             "manuscript_open_editorial_item_count",
+            "manuscript_editorial_reason_codes",
             "publication_ready",
             "paper_authorized",
             "display_suite_complete",

@@ -49,19 +49,24 @@ def synthetic_context_literature(question):
     )
 
 
+def record_synthetic_audit_appendix(run_dir):
+    path = run_dir / "manuscript_audit_appendix.md"
+    appendix = b"# Synthetic draft audit\n"
+    path.write_bytes(appendix)
+    return {"name": path.name, "sha256": sha256(appendix).hexdigest()}
+
+
 def record_synthetic_draft_render(run_dir):
     """Supply the completed renderer artifacts for tests that stop at binding."""
     bound = (run_dir / "manuscript_scaffold_bound.md").read_bytes()
     pdf = b"%PDF-1.4\n% Synthetic draft render\n%%EOF\n"
-    appendix = b"# Synthetic draft audit\n"
     (run_dir / "manuscript_scaffold.bib").write_text(EMPTY_BIBTEX, encoding="utf-8")
     (run_dir / "manuscript_scaffold.pdf").write_bytes(pdf)
-    (run_dir / "manuscript_audit_appendix.md").write_bytes(appendix)
     (run_dir / "manuscript_pdf_receipt.json").write_text(json.dumps({
         "schema_version": "easyicu.manuscript_pdf_receipt.v1",
         "status": "rendered",
         "draft_watermark": True,
         "bound_manuscript_sha256": sha256(bound).hexdigest(),
         "pdf": {"sha256": sha256(pdf).hexdigest()},
-        "audit_appendix": {"sha256": sha256(appendix).hexdigest()},
+        "audit_appendix": record_synthetic_audit_appendix(run_dir),
     }), encoding="utf-8")
