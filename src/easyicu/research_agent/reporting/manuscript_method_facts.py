@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 import re
 from typing import Any, Callable, Mapping, Protocol, Sequence
@@ -18,7 +19,7 @@ from ..research_context.export_selection import SourceIdentity
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
 from .manuscript_labels import has_cjk, paper_language_display_labels
 from .manuscript_finding_classes import (
-    RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
+    CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
 )
 from .manuscript_source_name import registered_demo_source
 from .registered_plan_sources import _registered_context, _registered_plan
@@ -357,6 +358,23 @@ def _working_plan_labels(
     return working.display_labels
 
 
+def _covariate_ids_by_alias(
+    names: Sequence[str], context: ResearchContext | None, *label_sources: Mapping[str, str],
+) -> dict[str, str]:
+    # Include other context variables so shared labels cannot identify a
+    # covariate unless the complete roster was rendered by a registered source.
+    known_ids = set(names)
+    if context is not None:
+        known_ids.update(variable.name for variable in context.variables)
+    owners: dict[str, set[str]] = defaultdict(set)
+    for name in known_ids:
+        owners[_words(name)].add(name)
+        for labels in label_sources:
+            if label := labels.get(name):
+                owners[_words(label)].add(name)
+    return {alias: next(iter(ids)) for alias, ids in owners.items() if len(ids) == 1}
+
+
 def _covariate_coordinates(
     add: Callable[..., None],
     names: Sequence[str],
@@ -370,16 +388,24 @@ def _covariate_coordinates(
     preferred = {**plan_labels, **working_labels}
     display = paper_language_display_labels(context, preferred, include_unlabeled=True) if working_labels else labels
     reader_names = [display.get(name, name.replace("_", " ")) for name in names]
-    aliases = [frozenset(_words(name) for name in roster) for roster in (names, approved_names)]
-    host_names = [safe_covariate_label(name, context=context, reader_display_labels=preferred) for name in names]
-    for roster in (reader_names, host_names):
+    host_labels = {
+        name: label for name in names
+        if (label := safe_covariate_label(name, context=context, reader_display_labels=preferred))
+    }
+    proven_rosters = [frozenset(_words(name) for name in roster) for roster in (names, approved_names)]
+    for roster in (reader_names, host_labels.values()):
         # A display roster must name every registered member distinctly.
-        projected = frozenset(_words(name) for name in roster if name)
+        projected = frozenset(_words(name) for name in roster)
         if len(projected) == len(names):
-            aliases.append(projected)
+            proven_rosters.append(projected)
+    context_labels = paper_language_display_labels(context, {}, include_unlabeled=True)
+    ids_by_alias = _covariate_ids_by_alias(
+        names, context, plan_labels, working_labels, labels, display, host_labels, context_labels,
+    )
     statement = ("The registered primary model adjusted for " + ", ".join(approved_names)
                  if names else "The registered primary model was unadjusted")
-    add("covariates", aliases, statement, record)
+    add("covariates", proven_rosters, statement, record,
+        covariate_roster=CovariateRoster(frozenset(names), ids_by_alias))
 
 
 def _plan_coordinates(add, plan, record, labels, context, working_labels):
@@ -424,9 +450,9 @@ def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceF
     )
     facts = RegisteredSentenceFacts({}, names, version, bool(context or plan), outcomes)
 
-    def add(kind, values, prose, record, *, template=None, subsection=None):
+    def add(kind, values, prose, record, *, template=None, subsection=None, covariate_roster=None):
         facts.coordinates[kind] = RecordedCoordinate(
-            frozenset(values), template or _bound_template(prose or "", record), subsection,
+            frozenset(values), template or _bound_template(prose or "", record), subsection, covariate_roster,
         )
 
     method_facts = evidence.manuscript_method_facts(per_step_records)
