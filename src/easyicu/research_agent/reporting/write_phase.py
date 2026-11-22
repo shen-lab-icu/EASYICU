@@ -4323,7 +4323,10 @@ def _draft_bind_and_repair_manuscript(
             run_dir=run_dir,
             reader_display_labels=dict(execute_result.plan.display_labels or {}),
             manuscript_language=run_language,
-            executed_models=plan_result.repro_envelope.executed_models() if plan_result.repro_envelope else (),
+            executed_models=(
+                getattr(plan_result, "repro_envelope", None).executed_models()
+                if getattr(plan_result, "repro_envelope", None) else ()
+            ),
             context=context,
             plan=execute_result.plan,
             reader_tables=draft.reader_tables,
