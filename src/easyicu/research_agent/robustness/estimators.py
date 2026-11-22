@@ -304,6 +304,7 @@ def fit_estimator(
     source_by_design_column: Optional[Mapping[str, str]] = None,
     variance_estimator: Literal["model_based", "cluster_robust", "sandwich_robust"] = "model_based",
     cluster_groups: Any = None,
+    sample_weights: Any = None,
 ) -> EstimatorResult:
     """Fit a supported estimator and capture failures as non-converged results.
 
@@ -342,10 +343,13 @@ def fit_estimator(
     if kind not in {"logistic", "linear", "glm_poisson"}:
         raise NotImplementedError(f"estimator kind {kind!r} is not implemented")
 
-    if kind == "glm_poisson" and variance_estimator == "model_based":
+    has_weights = sample_weights is not None
+    if (kind == "glm_poisson" or has_weights) and variance_estimator == "model_based":
         variance_estimator = "sandwich_robust"
     if variance_estimator not in {"model_based", "cluster_robust", "sandwich_robust"} or (
-        variance_estimator == "sandwich_robust" and kind != "glm_poisson"
+        variance_estimator == "sandwich_robust"
+        and kind != "glm_poisson"
+        and not has_weights
     ):
         raise NotImplementedError(
             f"variance estimator {variance_estimator!r} is not implemented"
@@ -392,6 +396,22 @@ def fit_estimator(
                 variance_estimator="cluster_robust",
             )
         columns.append(groups.rename("__cluster_group__"))
+    if has_weights:
+        weights_series = pd.to_numeric(
+            pd.Series(sample_weights).reset_index(drop=True), errors="coerce"
+        )
+        if len(weights_series) != len(x_df):
+            return EstimatorResult(
+                None,
+                None,
+                None,
+                None,
+                0,
+                False,
+                _join_notes("X/weights length mismatch", cohort_note),
+                variance_estimator=variance_estimator,
+            )
+        columns.append(weights_series.rename("__sample_weight__"))
     combined = pd.concat(columns, axis=1)
     combined = combined.dropna()
     n = int(len(combined))
@@ -410,6 +430,26 @@ def fit_estimator(
         if variance_estimator == "cluster_robust"
         else None
     )
+    used_weights = (
+        combined.pop("__sample_weight__").to_numpy(dtype=float)
+        if has_weights
+        else None
+    )
+    if used_weights is not None and (
+        not np.isfinite(used_weights).all() or (used_weights <= 0.0).any()
+    ):
+        return EstimatorResult(
+            None,
+            None,
+            None,
+            None,
+            n,
+            False,
+            _join_notes(
+                "sample weights must be finite and strictly positive", cohort_note
+            ),
+            variance_estimator=variance_estimator,
+        )
     cluster_count = (
         int(used_groups.nunique(dropna=False)) if used_groups is not None else None
     )
@@ -542,21 +582,39 @@ def fit_estimator(
                 ),
             )
         fit_note = cohort_note
+        if used_weights is not None:
+            fit_note = _join_notes(
+                fit_note,
+                "inverse-probability weighted fit with sandwich covariance",
+            )
         if cluster_count is not None:
             fit_note = _join_notes(
                 fit_note,
                 f"cluster-robust covariance across {cluster_count} groups",
             )
         if kind == "linear":
-            linear_fit = sm.OLS(y_series.astype(float), x_const)
-            result = (
-                linear_fit.fit(
-                    cov_type="cluster",
-                    cov_kwds={"groups": used_groups},
+            if used_weights is not None:
+                linear_fit = sm.WLS(
+                    y_series.astype(float), x_const, weights=used_weights
                 )
-                if variance_estimator == "cluster_robust"
-                else linear_fit.fit()
-            )
+                result = (
+                    linear_fit.fit(
+                        cov_type="cluster",
+                        cov_kwds={"groups": used_groups},
+                    )
+                    if variance_estimator == "cluster_robust"
+                    else linear_fit.fit(cov_type="HC0")
+                )
+            else:
+                linear_fit = sm.OLS(y_series.astype(float), x_const)
+                result = (
+                    linear_fit.fit(
+                        cov_type="cluster",
+                        cov_kwds={"groups": used_groups},
+                    )
+                    if variance_estimator == "cluster_robust"
+                    else linear_fit.fit()
+                )
             coef = float(result.params[coefficient_name])
             ci_low, ci_high = _conf_interval_for(result, coefficient_name)
             se = _float_or_none(result.bse[coefficient_name])
@@ -578,6 +636,10 @@ def fit_estimator(
                 ),
                 variance_estimator=variance_estimator,
                 cluster_count=cluster_count,
+                coefficient_covariance=tuple(
+                    tuple(float(v) for v in row)
+                    for row in result.cov_params().to_numpy()
+                ),
             )
 
         if len(set(y_series.astype(int).tolist())) < 2:
@@ -596,15 +658,38 @@ def fit_estimator(
         )
         if kind == "glm_poisson":
             import warnings
+            from statsmodels.tools.sm_exceptions import SpecificationWarning
 
             with warnings.catch_warnings():
                 warnings.simplefilter("error")
-                result = sm.GLM(
-                    y_series.astype(float), x_const,
-                    family=sm.families.Poisson(link=sm.families.links.Log()),
-                ).fit(maxiter=100, **(covariance or {"cov_type": "HC0"}))
+                if used_weights is not None:
+                    warnings.filterwarnings("ignore", category=SpecificationWarning)
+                    result = sm.GLM(
+                        y_series.astype(float), x_const,
+                        family=sm.families.Poisson(link=sm.families.links.Log()),
+                        var_weights=used_weights,
+                    ).fit(maxiter=100, **(covariance or {"cov_type": "HC0"}))
+                else:
+                    result = sm.GLM(
+                        y_series.astype(float), x_const,
+                        family=sm.families.Poisson(link=sm.families.links.Log()),
+                    ).fit(maxiter=100, **(covariance or {"cov_type": "HC0"}))
             converged = bool(result.converged)
             separated, separation_note = False, "modified Poisson binary risk ratio"
+        elif used_weights is not None:
+            import warnings
+            from statsmodels.tools.sm_exceptions import SpecificationWarning
+
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=SpecificationWarning)
+                result = sm.GLM(
+                    y_series.astype(float),
+                    x_const,
+                    family=sm.families.Binomial(),
+                    var_weights=used_weights,
+                ).fit(maxiter=100, **(covariance or {"cov_type": "HC0"}))
+            converged = bool(result.converged)
+            separated, separation_note = _logistic_separation(result)
         else:
             result = sm.Logit(y_series.astype(float), x_const).fit(
                 disp=False, maxiter=100, **covariance,
