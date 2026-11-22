@@ -18,7 +18,7 @@ from easyicu.webserver import source_identity_authority
 from easyicu.webserver import study_contexts as study_context_owner
 from easyicu.webserver.pi_copilot import workflow as workflow_owner
 from easyicu.webserver.pi_copilot.workflow import build_research_workflow_snapshot
-from tests.support.reviewed_candidate import reviewed_candidate
+from tests.support.reviewed_candidate import reviewed_candidate, runtime_scientific_review
 from tests.webserver.copilot.research_workflow_fixtures import complete_study
 
 _RUN_ID = "run-candidate-repeated-stays"
@@ -81,8 +81,14 @@ def _enriched(study: dict[str, Any], runtime_codes: list[str], run: dict[str, An
     payloads: dict[str, Any] = {"agent_plan.json": _plan()}
     if compiled_source_run_id is not None:
         payloads["run_context.json"] = {"compiled_configuration_source_run_id": compiled_source_run_id}
+    snapshot = _candidate(study, runtime_codes)
+    unpublished = workflow_owner._enrich_plan_review(
+        snapshot, study=study, review={"artifact_payloads": payloads}, run=run,
+    )
+    assert unpublished.next_action_code == "plan_execution_upgrade_required"
+    payloads["scientific_plan_review.json"] = runtime_scientific_review(runtime_codes)
     return workflow_owner._enrich_plan_review(
-        _candidate(study, runtime_codes),
+        snapshot,
         study=study,
         review={"artifact_payloads": payloads},
         run=run,

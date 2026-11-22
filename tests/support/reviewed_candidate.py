@@ -15,6 +15,26 @@ from easyicu.webserver.pi_copilot.workflow import build_research_workflow_snapsh
 _RUN_ID = "run-candidate-repeated-stays"
 
 
+def runtime_scientific_review(
+    runtime_codes: list[str], *, approval_allowed: bool = True,
+    revision_codes: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    return {
+        "status": "analysis_only" if approval_allowed else "changes_required",
+        "approval_allowed": approval_allowed,
+        "findings": [],
+        "facts": {
+            "remediation_buckets": {
+                "agent_plan_revision": list(revision_codes),
+                "runtime_capability": runtime_codes,
+                "study_authority_change": [],
+                "external_evidence": [],
+                "independent_review": [],
+            },
+        },
+    }
+
+
 def reviewed_candidate(study: dict[str, Any], runtime_codes: list[str]):
     digest = study_context_owner.scientific_configuration_sha256(study)
     snapshot = build_research_workflow_snapshot(
@@ -44,20 +64,7 @@ def reviewed_candidate(study: dict[str, Any], runtime_codes: list[str]):
             "budget_mode": "planner_canary",
             "research_input_state": "metadata_only",
             "plan_approval_allowed": True,
-            "scientific_plan_review": {
-                "status": "analysis_only",
-                "approval_allowed": True,
-                "findings": [],
-                "facts": {
-                    "remediation_buckets": {
-                        "agent_plan_revision": [],
-                        "runtime_capability": runtime_codes,
-                        "study_authority_change": [],
-                        "external_evidence": [],
-                        "independent_review": [],
-                    }
-                },
-            },
+            "scientific_plan_review": runtime_scientific_review(runtime_codes),
         },
     )
     assert snapshot.next_action_code == "plan_execution_upgrade_required"
