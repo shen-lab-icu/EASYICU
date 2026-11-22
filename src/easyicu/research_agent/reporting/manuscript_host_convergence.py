@@ -423,16 +423,217 @@ def repair_adjustment_set_conflict(
     return updated, tuple(actions)
 
 
+_DEDUP_DISPLAY_CALLOUT_RE = re.compile(
+    r"^(?:see\s+)?(?:supplementary\s+)?(?:figure|table)\s+[a-z]?\d+[a-z]?$",
+    re.I,
+)
+_DEDUP_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+_DEDUP_CLAIM_TOKEN_RE = re.compile(r"\{claim:([^}\s]+)\}")
+_DEDUP_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?(?![A-Za-z0-9_])"
+)
+_DEDUP_LEADING_CONNECTOR_RE = re.compile(
+    r"^(?:additionally|furthermore|moreover|however|nevertheless|second|third|finally|"
+    r"in\s+addition|as\s+a\s+result|for\s+this\s+reason|overall|importantly|notably)\s*,?\s+",
+    re.I,
+)
+_DEDUP_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "because", "been", "being",
+        "by", "for", "from", "had", "has", "have", "in", "into", "is", "it",
+        "its", "of", "on", "or", "our", "since", "that", "the", "their", "these",
+        "this", "those", "to", "was", "we", "were", "which", "while", "with",
+        "also", "additionally", "furthermore", "moreover", "however", "overall",
+        "thus", "therefore", "here", "there", "such",
+    }
+)
+_DEDUP_SPELLING_NORMALIZATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bgeneralisability\b", re.I), "generalizability"),
+    (re.compile(r"\bgeneralise([ds]?)\b", re.I), r"generalize\1"),
+    (re.compile(r"\bstandardis(e[ds]?|ation|ing)\b", re.I), r"standardiz\1"),
+    (re.compile(r"\bnormalis(e[ds]?|ation|ing)\b", re.I), r"normaliz\1"),
+    (re.compile(r"\banalys(e[ds]?)\b", re.I), r"analyz\1"),
+    (re.compile(r"\bcharacteris(e[ds]?|ation)\b", re.I), r"characteriz\1"),
+    (re.compile(r"\bsummaris(e[ds]?|ing)\b", re.I), r"summariz\1"),
+    (re.compile(r"\bmodelled\b", re.I), "modeled"),
+    (re.compile(r"\bmodelling\b", re.I), "modeling"),
+)
+_DEDUP_SAME_SECTION_MIN_CHARS = 20
+_DEDUP_CROSS_SECTION_MIN_CHARS = _REPEATED_SENTENCE_MIN_CHARS
+_DEDUP_ADJACENT_WINDOW = 3
+
+
+def _dedup_claim_signature(raw: str) -> tuple[str, ...]:
+    return tuple(sorted(set(_DEDUP_CLAIM_TOKEN_RE.findall(raw or ""))))
+
+
+def _dedup_numeric_signature(raw: str) -> tuple[tuple[float, bool], ...]:
+    cleaned = _LITERATURE_CITE_RE.sub(" ", raw or "")
+    cleaned = _strip_audit_markup(cleaned)
+    cleaned = _DEDUP_LIST_PREFIX_RE.sub("", cleaned)
+    values: list[tuple[float, bool]] = []
+    for match in _DEDUP_NUMBER_RE.finditer(cleaned):
+        token = match.group(0)
+        is_pct = token.endswith("%")
+        raw_num = token.rstrip("%").replace(",", "")
+        try:
+            values.append((round(float(raw_num), 9), is_pct))
+        except ValueError:
+            continue
+    return tuple(values)
+
+
+def _dedup_normalize_surface(raw: str) -> tuple[str, frozenset[str], int]:
+    """Return ``(normalized_text, content_tokens, word_count)`` for dedup."""
+
+    text = _LITERATURE_CITE_RE.sub(" ", raw or "")
+    text = render_reader_manuscript(text)
+    text = _DEDUP_LIST_PREFIX_RE.sub("", text).strip()
+    for pat, repl in _DEDUP_SPELLING_NORMALIZATIONS:
+        text = pat.sub(repl, text)
+    text = re.sub(r"[-–—/]+", " ", text)
+    text = re.sub(r"[^\w\s%]", " ", text)
+    text = " ".join(text.casefold().split())
+    text = _DEDUP_LEADING_CONNECTOR_RE.sub("", text).strip()
+    words = text.split()
+    content = frozenset(
+        w for w in words if w not in _DEDUP_STOPWORDS and len(w) > 1
+    )
+    return text, content, len(words)
+
+
+def _dedup_is_near_duplicate(
+    *,
+    norm_a: str,
+    content_a: frozenset[str],
+    nums_a: tuple[tuple[float, bool], ...],
+    claims_a: tuple[str, ...],
+    norm_b: str,
+    content_b: frozenset[str],
+    nums_b: tuple[tuple[float, bool], ...],
+    claims_b: tuple[str, ...],
+    allow_near: bool,
+    in_limitations: bool,
+) -> bool:
+    """Strictly require identical numbers & claims before matching duplicates."""
+
+    if nums_a != nums_b or claims_a != claims_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    if not allow_near or not content_a or not content_b:
+        return False
+    union = content_a | content_b
+    if not union:
+        return False
+    inter = content_a & content_b
+    jaccard = len(inter) / len(union)
+    only_a = content_a - content_b
+    only_b = content_b - content_a
+    # Never treat sentences that substitute one content word for another
+    # (e.g., "Group alpha" vs "Group beta", "higher" vs "lower") as duplicates,
+    # except in Limitations when at least 80% of content tokens match and neither
+    # sentence carries any numeric value or claim token.
+    if only_a and only_b:
+        if in_limitations and not nums_a and not claims_a and jaccard >= 0.78:
+            return True
+        return False
+    min_overlap = 0.75 if in_limitations else 0.78
+    if jaccard >= min_overlap and len(inter) >= 4:
+        return True
+    if (
+        len(inter) >= 5
+        and max(len(only_a), len(only_b)) <= 2
+        and (len(inter) / min(len(content_a), len(content_b))) >= 0.85
+    ):
+        return True
+    return False
+
+
+def _dedup_limitations_list_items(
+    scaffold: str,
+    seen_records: list[tuple[str, str, frozenset[str], tuple[tuple[float, bool], ...], tuple[str, ...]]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Deduplicate repeated/near-duplicate bullet or numbered items inside Limitations."""
+
+    bounds = _section_bounds(scaffold, "Limitations")
+    if bounds is None:
+        return scaffold, []
+    body_start, body_end = bounds
+    body = scaffold[body_start:body_end]
+    lines = body.splitlines(keepends=True)
+    kept_lines: list[str] = []
+    actions: list[dict[str, Any]] = []
+    lim_seen: list[
+        tuple[str, frozenset[str], tuple[tuple[float, bool], ...], tuple[str, ...]]
+    ] = [
+        (norm, content, nums, claims)
+        for sec, norm, content, nums, claims in seen_records
+        if sec == "limitations"
+    ]
+    for line in lines:
+        stripped = line.strip()
+        if not _DEDUP_LIST_PREFIX_RE.match(stripped):
+            kept_lines.append(line)
+            continue
+        norm, content, word_count = _dedup_normalize_surface(stripped)
+        if len(norm) < _DEDUP_SAME_SECTION_MIN_CHARS or word_count < 4:
+            kept_lines.append(line)
+            continue
+        if _DEDUP_DISPLAY_CALLOUT_RE.fullmatch(norm):
+            kept_lines.append(line)
+            continue
+        nums = _dedup_numeric_signature(stripped)
+        claims = _dedup_claim_signature(stripped)
+        is_dup = any(
+            _dedup_is_near_duplicate(
+                norm_a=prev_norm,
+                content_a=prev_content,
+                nums_a=prev_nums,
+                claims_a=prev_claims,
+                norm_b=norm,
+                content_b=content,
+                nums_b=nums,
+                claims_b=claims,
+                allow_near=True,
+                in_limitations=True,
+            )
+            for prev_norm, prev_content, prev_nums, prev_claims in lim_seen
+        )
+        if is_dup:
+            actions.append(
+                {
+                    "step": "c_deduplicate_repeated_sentence",
+                    "section": "limitations",
+                    "action": "deleted_duplicate_limitation_item",
+                }
+            )
+            continue
+        lim_seen.append((norm, content, nums, claims))
+        kept_lines.append(line)
+    if not actions:
+        return scaffold, []
+    new_body = "".join(kept_lines)
+    new_body = re.sub(r"\n{3,}", "\n\n", new_body)
+    return scaffold[:body_start] + new_body + scaffold[body_end:], actions
+
+
 def deduplicate_repeated_sentences(
     scaffold: str,
     *,
     ops: "SentenceEditing",
 ) -> tuple[str, tuple[dict[str, Any], ...]]:
-    """Step (c): Remove later verbatim duplicates of long non-numeric sentences.
+    """Step (c): Remove repeated and near-duplicate sentences safely.
 
-    Matches ``repeated_reader_sentences`` semantics (non-Abstract reader-facing
-    sections, minimum length 60 chars, keeping the first occurrence). Never
-    deletes sentences carrying numeric values or ``{claim:...}`` tokens.
+    Normalises literature citation tokens (``[@...]``), evidence/audit markup,
+    list prefixes, minor spelling/punctuation variants, and whitespace. Handles
+    repeated short cohort-definition sentences within a section, near-duplicate
+    adjacent sentences, and repeated/near-duplicate items in ``## Limitations``.
+
+    Safety invariant: NEVER deletes a sentence that carries a different numeric
+    value or a different ``{claim:...}`` token than the earlier sentence, nor a
+    sentence that substitutes a distinct content word (e.g., another group or
+    direction).
     """
 
     delete_spans, sentence_spans = ops.delete_spans, ops.sentence_spans
@@ -440,20 +641,67 @@ def deduplicate_repeated_sentences(
     if not scaffold:
         return scaffold, ()
 
-    seen: set[str] = set()
+    # Track kept entries: (section, section_index, norm, content, nums, claims)
+    kept: list[
+        tuple[str, int, str, frozenset[str], tuple[tuple[float, bool], ...], tuple[str, ...]]
+    ] = []
+    section_counters: dict[str, int] = {}
     to_delete = []
     actions: list[dict[str, Any]] = []
+
     for span in sentence_spans(scaffold):
         if span.section not in _READER_NON_ABSTRACT_SECTIONS:
             continue
         raw = scaffold[span.start : span.end]
-        visible = " ".join(render_reader_manuscript(raw).split())
-        if len(visible) < _REPEATED_SENTENCE_MIN_CHARS:
+        # Skip bullet/numbered list lines inside Limitations here; they are
+        # handled atomically as complete list items below so no orphan marker
+        # ("- ") is ever left behind.
+        line_start = scaffold.rfind("\n", 0, span.start) + 1
+        line_prefix = scaffold[line_start : span.start]
+        if span.section == "limitations" and _DEDUP_LIST_PREFIX_RE.match(line_prefix + raw):
             continue
-        key = visible.casefold()
-        if key in seen:
-            if _carries_numeric_or_claim(raw):
+
+        norm, content, word_count = _dedup_normalize_surface(raw)
+        if not norm or word_count < 4 or _DEDUP_DISPLAY_CALLOUT_RE.fullmatch(norm):
+            continue
+        if norm == "independent validation is required":
+            continue
+        nums = _dedup_numeric_signature(raw)
+        claims = _dedup_claim_signature(raw)
+        sec_idx = section_counters.get(span.section, 0)
+        section_counters[span.section] = sec_idx + 1
+        in_limitations = span.section == "limitations"
+
+        matched = False
+        for prev_sec, prev_idx, prev_norm, prev_content, prev_nums, prev_claims in kept:
+            same_section = prev_sec == span.section
+            min_chars = (
+                _DEDUP_SAME_SECTION_MIN_CHARS
+                if (same_section or in_limitations)
+                else _DEDUP_CROSS_SECTION_MIN_CHARS
+            )
+            if len(norm) < min_chars:
                 continue
+            allow_near = same_section and (
+                in_limitations
+                or (sec_idx - prev_idx) <= _DEDUP_ADJACENT_WINDOW
+            )
+            if _dedup_is_near_duplicate(
+                norm_a=prev_norm,
+                content_a=prev_content,
+                nums_a=prev_nums,
+                claims_a=prev_claims,
+                norm_b=norm,
+                content_b=content,
+                nums_b=nums,
+                claims_b=claims,
+                allow_near=allow_near,
+                in_limitations=in_limitations,
+            ):
+                matched = True
+                break
+
+        if matched:
             to_delete.append(span)
             actions.append(
                 {
@@ -463,11 +711,18 @@ def deduplicate_repeated_sentences(
                 }
             )
         else:
-            seen.add(key)
+            kept.append((span.section, sec_idx, norm, content, nums, claims))
 
-    if not to_delete:
-        return scaffold, ()
-    return delete_spans(scaffold, to_delete), tuple(actions)
+    updated = delete_spans(scaffold, to_delete) if to_delete else scaffold
+    # Clean any empty bullet line left behind if a list item's sole sentence was removed.
+    if to_delete:
+        updated = re.sub(r"(?m)^[ \t]*(?:[-*+]|\d+[.)])[ \t]*\n", "", updated)
+    updated, lim_actions = _dedup_limitations_list_items(
+        updated,
+        [(sec, norm, content, nums, claims) for sec, _idx, norm, content, nums, claims in kept],
+    )
+    actions.extend(lim_actions)
+    return updated, tuple(actions)
 
 
 def _insert_placeholder_into_subsection(

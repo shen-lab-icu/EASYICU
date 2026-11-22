@@ -474,7 +474,9 @@ MANUSCRIPT_SECTION_SPECS = (
         instruction=(
             "Write `## Results` with sub-sections:\n"
             "### Cohort characteristics\n"
-            "  N, key demographics. When `table_one` is available, call the "
+            "  State stepwise cohort attrition (each registered exclusion rule with "
+            "its excluded count and remaining count), cohort N, and main baseline "
+            "distribution summaries. When `table_one` is available, call the "
             "display `Table 1` in prose and cite {evidence:table_one}.\n"
             "### Primary outcome\n"
             "  Report the overall outcome count and proportion from the digest, "
@@ -491,9 +493,11 @@ MANUSCRIPT_SECTION_SPECS = (
             "association. Do not invent missing estimates, uncertainty, "
             "tests, or evidence ids.\n"
             "  Report a p-value only when the machine digest names the exact "
-            "test and its scientific role. Never relabel a non-linearity, "
-            "functional-form, calibration, or goodness-of-fit p-value as the "
-            "primary association test.\n"
+            "test and its scientific role. Report every registered model diagnostic "
+            "(such as nonlinearity Wald tests or AIC/BIC comparisons) and every "
+            "registered sensitivity analysis promised in Methods; never relabel a "
+            "non-linearity, functional-form, calibration, or goodness-of-fit p-value "
+            "as the primary association test.\n"
             "  Name the exact metric and contrast for every reported value; "
             "never use an unlabelled `point estimate`, `score`, or `range`.\n"
             "  When the machine digest supplies a host-authorized scientific "
@@ -643,7 +647,7 @@ MANUSCRIPT_SECTION_SPECS = (
 )
 
 
-MANUSCRIPT_WRITER_CONTRACT_VERSION = "39"
+MANUSCRIPT_WRITER_CONTRACT_VERSION = "40"
 
 
 def manuscript_section_specs(analysis_plan: AnalysisPlan | None = None):
@@ -780,6 +784,7 @@ def _quality_repair_specs(
     expected_primary_result_facts: Sequence = (),
     analysis_plan: AnalysisPlan | None = None,
     repairable_warning_codes: frozenset[str] = frozenset(),
+    registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
 ) -> tuple[tuple[ManuscriptSectionSpec, str], ...]:
     """Map deterministic manuscript findings to their section owners."""
 
@@ -805,6 +810,7 @@ def _quality_repair_specs(
         reader_display_labels=reader_display_labels,
         expected_baseline_mentions=expected_baseline_mentions,
         require_administrative_sections=False,
+        registered_diagnostic_kinds=registered_diagnostic_kinds,
     ).findings
     repair_findings = [
         finding for finding in findings
@@ -879,6 +885,7 @@ def quality_repair_section_errors(
     expected_primary_result_facts: Sequence = (),
     analysis_plan: AnalysisPlan | None = None,
     repairable_warning_codes: frozenset[str] = frozenset(),
+    registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
 ) -> dict[str, tuple[str, ...]]:
     """Map errors and any accompanying allowed warnings to their section owners."""
 
@@ -892,6 +899,7 @@ def quality_repair_section_errors(
             reader_display_labels=reader_display_labels,
             expected_baseline_mentions=expected_baseline_mentions,
             repairable_warning_codes=repairable_warning_codes,
+            registered_diagnostic_kinds=registered_diagnostic_kinds,
         )
     }
 

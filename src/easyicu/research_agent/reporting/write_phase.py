@@ -635,6 +635,7 @@ def _persist_manuscript_quality_artifacts(
     expected_baseline_mentions: Mapping[str, Sequence[str]] | None = None,
     expected_primary_result_facts: Sequence = (),
     analysis_plan: AnalysisPlan | None = None,
+    registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
 ) -> tuple[ManuscriptQualityFinding, ...]:
     """Persist a non-authoritative reader view and its deterministic audit."""
 
@@ -645,6 +646,7 @@ def _persist_manuscript_quality_artifacts(
         expected_display_labels=expected_display_labels,
         reader_display_labels=reader_display_labels,
         expected_baseline_mentions=expected_baseline_mentions,
+        registered_diagnostic_kinds=registered_diagnostic_kinds,
     )
     quality_audit_path = run_dir / "manuscript_quality_audit.json"
     quality_audit_path.write_text(
@@ -2623,6 +2625,23 @@ def _bind_and_review_manuscript(
     evidence_bound_scaffold = render_descriptive_report_claims(
         place_descriptive_report_facts(evidence_bound_scaffold, selected_question_facts), primary_result_facts,
     )
+    from .cohort_and_diagnostic_facts import (
+        place_methods_promised_result_facts,
+        registered_diagnostic_kinds_from_records,
+    )
+
+    evidence_bound_scaffold, placed_diagnostic_facts = place_methods_promised_result_facts(
+        evidence_bound_scaffold,
+        records=per_step_records,
+        evidence=evidence,
+        reader_display_labels=reader_display_labels,
+        context=context,
+    )
+    if placed_diagnostic_facts:
+        primary_result_facts = (*primary_result_facts, *placed_diagnostic_facts)
+    registered_diagnostic_kinds = registered_diagnostic_kinds_from_records(
+        per_step_records, evidence=evidence
+    )
     from .manuscript_quality import repair_registered_display_callouts
 
     # Scientific filtering can remove a model-authored Table/Figure sentence.
@@ -2886,6 +2905,7 @@ def _bind_and_review_manuscript(
         ),
         reader_display_labels=reader_display_labels,
         expected_baseline_mentions=baseline_reporting_mentions(context, reader_display_labels),
+        registered_diagnostic_kinds=registered_diagnostic_kinds,
     )
     if not writer_probe_mode:
         _persist_reader_artifacts(
@@ -4008,6 +4028,8 @@ def _draft_bind_and_repair_manuscript(
         )
 
     def section_errors(draft, binding):
+        from .cohort_and_diagnostic_facts import registered_diagnostic_kinds_from_records
+
         errors = quality_repair_section_errors(
             binding.bound,
             analysis_plan=execute_result.plan,
@@ -4018,6 +4040,9 @@ def _draft_bind_and_repair_manuscript(
             ),
             reader_display_labels=dict(execute_result.plan.display_labels or {}),
             expected_baseline_mentions=baseline_reporting_mentions(context, execute_result.plan.display_labels),
+            registered_diagnostic_kinds=registered_diagnostic_kinds_from_records(
+                per_step_records, evidence=evidence
+            ),
         )
         return with_absent_target_repairs(errors, draft.absent_owner_claim_targets)
 
