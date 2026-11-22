@@ -1033,6 +1033,14 @@
       }
       const value = String(code || '').trim();
       if (!value) return '';
+      if (value === 'web_scientific_runtime_columns_missing' && detail && Array.isArray(detail.missing)
+        && detail.missing.some(Boolean)) {
+        const named = detail.missing.map(String).filter(Boolean).slice(0, 12).join(', ');
+        return tr(
+          `The prepared data lack variables this plan needs: ${named}. Analysis stopped before it began. Prepare the data again with those variables, or revise the plan.`,
+          `准备好的数据缺少计划所需的变量：${named}。分析在开始前停止。请重新准备包含这些变量的数据，或修改计划。`,
+        );
+      }
       if (value === 'study_coordinate_unavailable' || value === 'study_coordinate_unrecognized') {
         return runFailureDetailText({ ...detail, code: value });
       }

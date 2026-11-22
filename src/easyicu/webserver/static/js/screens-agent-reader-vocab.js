@@ -136,6 +136,7 @@
     ROBUSTNESS_AXES_TOO_NARROW: '新的研究版本应增加预先设定、有来源支持的敏感性分析维度，还是让当前较窄的分析保持仅分析级？',
     ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE: '这份数据上没有可运行的、与主分析不同的敏感性分析。您想改为只要分析结果，还是在新的研究版本中补充这些选项需要的变量？',
     STUDY_TIME_ZERO_MISMATCH: '研究应以观察窗的起点作为时间零点，还是修订研究，使观察窗从所声明的时间零点开始计时？',
+    TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED: '请指定固定时间窗纵向轨迹变量与观察窗口，或改为横断面分型。',
     SURVIVAL_LANDMARK_OWNER_NOT_SEALED: '请确定生存随访从何时开始；本研究应采用哪个固定时限的死亡结局及其对应的随访时长，以及哪些调整协变量？',
     UNADJUSTED_ASSOCIATION_NOT_ARTICLE_GRADE: '保留描述性分析，还是授权一个采用有临床时序调整策略的新研究版本？',
   };
