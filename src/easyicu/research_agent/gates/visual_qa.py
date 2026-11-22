@@ -94,6 +94,7 @@ class VisualQAAuditor:
                 findings.append(ValidationFinding(
                     validator=self.name, severity="error",
                     message=f"Registered figure missing on disk: {p}",
+                    detail={"reason": "figure_missing_on_disk", "path": str(p)},
                 ))
                 continue
             size = p.stat().st_size
@@ -104,7 +105,7 @@ class VisualQAAuditor:
                         f"Figure '{p.name}' is suspiciously small ({size} bytes). "
                         "Could indicate an empty plot or a truncated render."
                     ),
-                    detail={"path": str(p), "bytes": size},
+                    detail={"reason": "figure_file_too_small", "path": str(p), "bytes": size},
                 ))
                 continue
 
@@ -141,7 +142,7 @@ class VisualQAAuditor:
                             validator=self.name,
                             severity="warning",
                             message=f"Figure '{p.name}' is unusually small for publication ({w}x{h}).",
-                            detail={"path": str(p), "size": [w, h]},
+                            detail={"reason": "figure_canvas_too_small", "path": str(p), "size": [w, h]},
                         ))
                 continue
 
@@ -154,7 +155,7 @@ class VisualQAAuditor:
                 findings.append(ValidationFinding(
                     validator=self.name, severity="error",
                     message=f"Could not open figure '{p.name}': {exc}",
-                    detail={"path": str(p)},
+                    detail={"reason": "figure_unreadable_image", "path": str(p)},
                 ))
                 continue
 
@@ -162,7 +163,7 @@ class VisualQAAuditor:
                 findings.append(ValidationFinding(
                     validator=self.name, severity="warning",
                     message=f"Figure '{p.name}' is unusually small for publication ({w}x{h}).",
-                    detail={"path": str(p), "size": [w, h]},
+                    detail={"reason": "figure_canvas_too_small", "path": str(p), "size": [w, h]},
                 ))
 
             # Solid-colour heuristic: if every channel has min == max, the
@@ -174,7 +175,7 @@ class VisualQAAuditor:
                         findings.append(ValidationFinding(
                             validator=self.name, severity="warning",
                             message=f"Figure '{p.name}' appears to be solid-colour (likely empty plot).",
-                            detail={"path": str(p), "extrema": extrema},
+                            detail={"reason": "figure_solid_colour_blank", "path": str(p), "extrema": extrema},
                         ))
                 elif isinstance(extrema, tuple) and all(
                     isinstance(c, tuple) and c[0] == c[1] for c in extrema
@@ -182,7 +183,7 @@ class VisualQAAuditor:
                     findings.append(ValidationFinding(
                         validator=self.name, severity="warning",
                         message=f"Figure '{p.name}' appears to be solid-colour (likely empty plot).",
-                        detail={"path": str(p), "extrema": list(extrema)},
+                        detail={"reason": "figure_solid_colour_blank", "path": str(p), "extrema": list(extrema)},
                     ))
 
             if p.suffix.lower() in {".png", ".pdf"} and not _matching_svg_exists(p):
@@ -193,7 +194,7 @@ class VisualQAAuditor:
                         f"Figure '{p.name}' has no same-stem SVG export; "
                         "deterministic text-layout QA is limited."
                     ),
-                    detail={"path": str(p), "expected_svg": str(p.with_suffix(".svg"))},
+                    detail={"reason": "figure_missing_svg_companion", "path": str(p), "expected_svg": str(p.with_suffix(".svg"))},
                 ))
 
         if self.vlm_adapter is not None:
@@ -242,7 +243,7 @@ def _audit_svg_text_layout(
                 validator=validator,
                 severity="error",
                 message=f"Could not parse SVG figure '{path.name}' for text-layout QA: {exc}",
-                detail={"path": str(path)},
+                detail={"reason": "svg_parse_error", "path": str(path)},
             )
         ]
 
@@ -272,6 +273,7 @@ def _audit_svg_text_layout(
                     "labels may be cropped or pushed into the export margin."
                 ),
                 detail={
+                    "reason": "svg_text_outside_canvas",
                     "path": str(path),
                     "count": len(cropped),
                     "examples": [b.text[:80] for b in sample],
@@ -308,6 +310,7 @@ def _audit_svg_text_layout(
                 "check title spacing before final manuscript export."
             ),
             detail={
+                "reason": "svg_panel_label_title_overlap",
                 "path": str(path),
                 "count": len(panel_title_overlaps),
                 "examples": [
@@ -407,7 +410,11 @@ def _audit_svg_numeric_consistency(
                 "expected summary values from step_summary.json. Check figure-to-evidence "
                 "numeric consistency before manuscript use."
             ),
-            detail={"path": str(path), "missing_expected_values": missing[:8]},
+            detail={
+                "reason": "svg_numeric_consistency_mismatch",
+                "path": str(path),
+                "missing_expected_values": missing[:8],
+            },
         )
     ]
 
@@ -726,6 +733,7 @@ class VLMVisualQAAdapter:
                     validator=self.name,
                     severity="warning",
                     message=f"VLM visual QA failed: {exc}",
+                    detail={"reason": "vlm_visual_qa_error"},
                 )
             ]
         return findings + parse_vlm_visual_qa_response(
@@ -804,6 +812,7 @@ def parse_vlm_visual_qa_response(
                 validator=validator,
                 severity="warning",
                 message=f"VLM visual QA returned unparsable output: {head}",
+                detail={"reason": "vlm_visual_qa_unparseable"},
             )
         ]
 

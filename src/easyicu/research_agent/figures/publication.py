@@ -17,11 +17,13 @@ dashboards with no reviewable scientific logic.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import inspect
 import math
 import re
 from pathlib import Path
 import zipfile
-from typing import Any, Dict, Iterable, List, Literal, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -37,6 +39,370 @@ from .contracts import (
 # v7: a step bundle is promoted by the article strategy it satisfies, and a
 # surface the plan placed in the supplement never becomes the main figure.
 PUBLICATION_FIGURE_SKILL_POLICY_VERSION = "publication_figure_skill_policy_v7"
+
+# Journal minimum readable annotation/tick font size (pt) enforced by
+# apply_publication_style and bounded layout redraws.
+JOURNAL_MIN_ANNOTATION_FONT_PT: float = 5.5
+MAX_LAYOUT_REDRAWS: int = 2
+
+
+@dataclass(frozen=True, slots=True)
+class FigureLayoutHint:
+    """Generic spacing/sizing hint passed to figure renderers on layout redraws.
+
+    Layout hints never alter plotted values, denominators, or statistical
+    estimates — only canvas dimensions, subplot gutters (wspace/hspace),
+    export margin padding, and annotation font sizing down to the journal
+    minimum.
+    """
+
+    attempt: int = 1
+    layout_scale: float = 1.0
+    wspace_scale: float = 1.0
+    hspace_scale: float = 1.0
+    annotation_font_scale: float = 1.0
+    min_annotation_font_pt: float = JOURNAL_MIN_ANNOTATION_FONT_PT
+    pad_inches: float = 0.04
+
+    def scaled_figsize(self, width_in: float, height_in: float) -> tuple[float, float]:
+        return (
+            float(width_in) * float(self.layout_scale),
+            float(height_in) * float(self.layout_scale),
+        )
+
+    def scaled_wspace(self, wspace: float) -> float:
+        return float(wspace) * float(self.wspace_scale)
+
+    def scaled_hspace(self, hspace: float) -> float:
+        return float(hspace) * float(self.hspace_scale)
+
+    def scaled_font(self, base_pt: float) -> float:
+        return max(
+            float(base_pt) * float(self.annotation_font_scale),
+            float(self.min_annotation_font_pt),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "attempt": int(self.attempt),
+            "layout_scale": float(self.layout_scale),
+            "wspace_scale": float(self.wspace_scale),
+            "hspace_scale": float(self.hspace_scale),
+            "annotation_font_scale": float(self.annotation_font_scale),
+            "min_annotation_font_pt": float(self.min_annotation_font_pt),
+            "pad_inches": float(self.pad_inches),
+        }
+
+
+LAYOUT_REDRAW_HINTS: tuple[FigureLayoutHint, ...] = (
+    FigureLayoutHint(
+        attempt=1,
+        layout_scale=1.0,
+        wspace_scale=1.0,
+        hspace_scale=1.0,
+        annotation_font_scale=1.0,
+        min_annotation_font_pt=JOURNAL_MIN_ANNOTATION_FONT_PT,
+        pad_inches=0.04,
+    ),
+    FigureLayoutHint(
+        attempt=2,
+        layout_scale=1.2,
+        wspace_scale=1.25,
+        hspace_scale=1.25,
+        annotation_font_scale=0.90,
+        min_annotation_font_pt=JOURNAL_MIN_ANNOTATION_FONT_PT,
+        pad_inches=0.08,
+    ),
+    FigureLayoutHint(
+        attempt=3,
+        layout_scale=1.4,
+        wspace_scale=1.50,
+        hspace_scale=1.50,
+        annotation_font_scale=0.80,
+        min_annotation_font_pt=JOURNAL_MIN_ANNOTATION_FONT_PT,
+        pad_inches=0.12,
+    ),
+)
+
+
+def layout_hint_for_attempt(attempt: int) -> FigureLayoutHint:
+    """Return the bounded layout hint for 1-indexed ``attempt`` (1..3)."""
+
+    index = max(0, min(int(attempt) - 1, len(LAYOUT_REDRAW_HINTS) - 1))
+    return LAYOUT_REDRAW_HINTS[index]
+
+
+def coerce_layout_hint(
+    *,
+    layout_hint: Optional[FigureLayoutHint] = None,
+    layout_scale: float = 1.0,
+) -> FigureLayoutHint:
+    """Resolve an explicit ``FigureLayoutHint`` or scalar ``layout_scale``."""
+
+    if layout_hint is not None:
+        return layout_hint
+    scale = float(layout_scale)
+    if scale <= 1.0:
+        return LAYOUT_REDRAW_HINTS[0]
+    if abs(scale - 1.2) < 1e-6:
+        return LAYOUT_REDRAW_HINTS[1]
+    if abs(scale - 1.4) < 1e-6:
+        return LAYOUT_REDRAW_HINTS[2]
+    spacing = 1.0 + (scale - 1.0) * 1.25
+    font_scale = max(0.75, 1.0 - (scale - 1.0) * 0.5)
+    return FigureLayoutHint(
+        attempt=2,
+        layout_scale=scale,
+        wspace_scale=spacing,
+        hspace_scale=spacing,
+        annotation_font_scale=font_scale,
+        min_annotation_font_pt=JOURNAL_MIN_ANNOTATION_FONT_PT,
+        pad_inches=min(0.16, 0.04 * scale),
+    )
+
+
+def supports_layout_hint(func: Any) -> Optional[str]:
+    """Return the accepted hint parameter name (``'layout_hint'`` or ``'layout_scale'``), or ``None``."""
+
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return None
+    params = sig.parameters
+    if "layout_hint" in params:
+        return "layout_hint"
+    if "layout_scale" in params:
+        return "layout_scale"
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return "layout_hint"
+    return None
+
+
+def apply_layout_hint_to_figure(fig: Any, hint: Optional[FigureLayoutHint]) -> None:
+    """Apply canvas, subplot-gutter, and annotation font hints to a matplotlib Figure.
+
+    Plotted coordinates, data marks, and numeric values are never modified.
+    Guarded by ``fig._easyicu_layout_hint_applied`` so renderers that already
+    sized their canvas from ``hint`` are not scaled twice on save.
+    """
+
+    if hint is None:
+        return
+    if (
+        hint.layout_scale == 1.0
+        and hint.wspace_scale == 1.0
+        and hint.hspace_scale == 1.0
+        and hint.annotation_font_scale == 1.0
+    ):
+        return
+    if getattr(fig, "_easyicu_layout_hint_applied", None) == hint:
+        return
+
+    if hasattr(fig, "get_size_inches") and hasattr(fig, "set_size_inches"):
+        width_in, height_in = fig.get_size_inches()
+        fig.set_size_inches(
+            float(width_in) * float(hint.layout_scale),
+            float(height_in) * float(hint.layout_scale),
+            forward=True,
+        )
+
+    use_constrained = False
+    if hasattr(fig, "get_constrained_layout"):
+        try:
+            use_constrained = bool(fig.get_constrained_layout())
+        except Exception:
+            use_constrained = False
+
+    if use_constrained and hasattr(fig, "get_layout_engine"):
+        engine = fig.get_layout_engine()
+        if engine is not None and hasattr(engine, "get") and hasattr(engine, "set"):
+            try:
+                params = engine.get() or {}
+                w_pad = float(params.get("w_pad", 0.04167)) * float(hint.wspace_scale)
+                h_pad = float(params.get("h_pad", 0.04167)) * float(hint.hspace_scale)
+                wspace = float(params.get("wspace", 0.02)) * float(hint.wspace_scale)
+                hspace = float(params.get("hspace", 0.02)) * float(hint.hspace_scale)
+                engine.set(w_pad=w_pad, h_pad=h_pad, wspace=wspace, hspace=hspace)
+            except Exception:
+                pass
+    else:
+        seen_gridspecs: set[int] = set()
+        for axis in getattr(fig, "axes", ()):
+            if not hasattr(axis, "get_subplotspec"):
+                continue
+            try:
+                spec = axis.get_subplotspec()
+                gs = spec.get_gridspec() if spec is not None else None
+            except Exception:
+                gs = None
+            if gs is None or id(gs) in seen_gridspecs:
+                continue
+            seen_gridspecs.add(id(gs))
+            if hasattr(gs, "update"):
+                updates: Dict[str, float] = {}
+                cur_wspace = getattr(gs, "wspace", None)
+                cur_hspace = getattr(gs, "hspace", None)
+                if cur_wspace is not None:
+                    updates["wspace"] = float(cur_wspace) * float(hint.wspace_scale)
+                if cur_hspace is not None:
+                    updates["hspace"] = float(cur_hspace) * float(hint.hspace_scale)
+                if updates:
+                    try:
+                        gs.update(**updates)
+                    except Exception:
+                        pass
+        if not seen_gridspecs and hasattr(fig, "subplotpars") and hasattr(fig, "subplots_adjust"):
+            try:
+                pars = fig.subplotpars
+                fig.subplots_adjust(
+                    wspace=float(pars.wspace) * float(hint.wspace_scale),
+                    hspace=float(pars.hspace) * float(hint.hspace_scale),
+                )
+            except Exception:
+                pass
+
+    if hint.annotation_font_scale < 1.0:
+        for axis in getattr(fig, "axes", ()):
+            for text in getattr(axis, "texts", ()):
+                if getattr(text, "get_gid", lambda: None)() == "publication-panel-label":
+                    continue
+                try:
+                    current_pt = float(text.get_fontsize())
+                    text.set_fontsize(hint.scaled_font(current_pt))
+                except Exception:
+                    pass
+    try:
+        setattr(fig, "_easyicu_layout_hint_applied", hint)
+    except Exception:
+        pass
+
+
+@dataclass(frozen=True)
+class FigureRedrawOutcome:
+    """Final result + audit receipt from :func:`run_figure_with_layout_redraw`."""
+
+    output: Any
+    findings: List[ValidationFinding]
+    receipt: Dict[str, Any]
+
+
+def run_figure_with_layout_redraw(
+    render_fn: Callable[..., Any],
+    *,
+    audit_fn: Callable[[Any], Sequence[ValidationFinding]],
+    figure_id: str = "publication_figure",
+    deterministic: bool = True,
+    max_redraws: int = MAX_LAYOUT_REDRAWS,
+    hints: Sequence[FigureLayoutHint] = LAYOUT_REDRAW_HINTS,
+) -> FigureRedrawOutcome:
+    """Run figure rendering and visual QA with a bounded layout-only redraw loop.
+
+    * On a clean pass: returns after attempt 1.
+    * On a DATA-class, mixed (layout + data), or unknown-code failure: stops
+      immediately on attempt 1 without redrawing.
+    * On a LAYOUT-only failure:
+      - If ``render_fn`` declares a ``layout_hint`` or ``layout_scale``
+        parameter (or ``**kwargs``), redraws up to ``max_redraws`` more times
+        (default 2, i.e., 3 attempts total at 1.0x -> 1.2x -> 1.4x).
+      - If ``render_fn`` does NOT support a layout hint and ``deterministic``
+        is True, skips redraws to avoid pointless looping.
+      - If ``render_fn`` does NOT support a layout hint and ``deterministic``
+        is False, re-runs at most once with the same inputs.
+    * Only the last attempt's output and findings count; every attempt's
+      hint and outcome are recorded in ``receipt``.
+    """
+
+    from ..gates.visual_qa_classes import (
+        classify_visual_qa_finding,
+        summarize_visual_qa_findings,
+    )
+
+    hint_param = supports_layout_hint(render_fn)
+    hint_supported = hint_param is not None
+    bounded_max_redraws = max(0, min(int(max_redraws), MAX_LAYOUT_REDRAWS))
+    hint_ladder = tuple(hints) if hints else LAYOUT_REDRAW_HINTS
+
+    if hint_supported:
+        max_attempts = 1 + bounded_max_redraws
+    elif not deterministic:
+        max_attempts = 2 if bounded_max_redraws >= 1 else 1
+    else:
+        max_attempts = 1
+
+    attempts: List[Dict[str, Any]] = []
+    redraw_skipped_reason: Optional[str] = None
+    last_output: Any = None
+    last_findings: List[ValidationFinding] = []
+    last_summary = None
+
+    for attempt_index in range(1, max_attempts + 1):
+        hint = (
+            hint_ladder[min(attempt_index - 1, len(hint_ladder) - 1)]
+            if hint_supported
+            else None
+        )
+        if hint_param == "layout_hint":
+            output = render_fn(layout_hint=hint)
+        elif hint_param == "layout_scale":
+            output = render_fn(layout_scale=hint.layout_scale if hint is not None else 1.0)
+        else:
+            output = render_fn()
+
+        attempt_findings = list(audit_fn(output))
+        summary = summarize_visual_qa_findings(attempt_findings)
+        layout_codes = [
+            classify_visual_qa_finding(f).code for f in summary.layout_errors
+        ]
+        data_codes = [
+            classify_visual_qa_finding(f).code for f in summary.data_errors
+        ]
+        attempts.append(
+            {
+                "attempt": attempt_index,
+                "hint": hint.to_dict() if hint is not None else None,
+                "hint_supported": hint_supported,
+                "outcome": summary.outcome,
+                "layout_error_codes": layout_codes,
+                "data_error_codes": data_codes,
+                "error_count": len(summary.all_errors),
+                "finding_count": len(attempt_findings),
+            }
+        )
+        last_output = output
+        last_findings = attempt_findings
+        last_summary = summary
+
+        if summary.outcome == "passed":
+            break
+        if summary.outcome in {"data_failed", "mixed_failed"}:
+            redraw_skipped_reason = "data_class_failure"
+            break
+        # layout_failed
+        if not hint_supported and deterministic:
+            redraw_skipped_reason = "deterministic_renderer_no_layout_hint"
+            break
+
+    final_outcome = last_summary.outcome if last_summary is not None else "passed"
+    receipt: Dict[str, Any] = {
+        "schema_version": "easyicu.figure_visual_qa_receipt/1",
+        "figure_id": str(figure_id),
+        "attempt_count": len(attempts),
+        "redraw_count": max(0, len(attempts) - 1),
+        "max_redraws": bounded_max_redraws,
+        "hint_supported": hint_supported,
+        "deterministic": bool(deterministic),
+        "redraw_skipped_reason": redraw_skipped_reason,
+        "final_outcome": final_outcome,
+        "passed": final_outcome == "passed",
+        "layout_only_failure": final_outcome == "layout_failed",
+        "attempts": attempts,
+        "final_findings": [f.model_dump(mode="json") for f in last_findings],
+    }
+    return FigureRedrawOutcome(
+        output=last_output,
+        findings=last_findings,
+        receipt=receipt,
+    )
 
 
 _RATIO_TICK_CANDIDATES = (
@@ -723,12 +1089,14 @@ def audit_figure_contract(contract: FigureContract) -> List[ValidationFinding]:
             validator="publication_figure_contract",
             severity="error",
             message=f"{contract.figure_id} has no core claim.",
+            detail={"reason": "contract_missing_core_claim"},
         ))
     if len(contract.panels) == 0:
         findings.append(ValidationFinding(
             validator="publication_figure_contract",
             severity="error",
             message=f"{contract.figure_id} has no panels.",
+            detail={"reason": "contract_missing_panels"},
         ))
         return findings
     roles = [p.role for p in contract.panels]
@@ -742,7 +1110,7 @@ def audit_figure_contract(contract: FigureContract) -> List[ValidationFinding]:
                 + ", ".join(duplicate_roles)
                 + ". Confirm the panels are not redundant."
             ),
-            detail={"duplicate_roles": duplicate_roles},
+            detail={"reason": "contract_duplicate_panel_roles", "duplicate_roles": duplicate_roles},
         ))
     no_evidence = [p.panel_id for p in contract.panels if not p.evidence_ids]
     if no_evidence:
@@ -753,13 +1121,14 @@ def audit_figure_contract(contract: FigureContract) -> List[ValidationFinding]:
                 f"{contract.figure_id} has panel(s) without evidence ids: "
                 + ", ".join(no_evidence)
             ),
-            detail={"panel_ids": no_evidence},
+            detail={"reason": "contract_missing_panel_evidence", "panel_ids": no_evidence},
         ))
     if "svg" not in contract.export_formats:
         findings.append(ValidationFinding(
             validator="publication_figure_contract",
             severity="warning",
             message=f"{contract.figure_id} does not request SVG as a primary editable export.",
+            detail={"reason": "contract_missing_svg_export"},
         ))
     return findings
 
@@ -770,6 +1139,8 @@ def apply_publication_style(
     font_size: float = 7.5,
     axes_linewidth: float = 0.8,
     palette: Optional[Mapping[str, str]] = None,
+    layout_hint: Optional[FigureLayoutHint] = None,
+    layout_scale: float = 1.0,
 ) -> Mapping[str, str]:
     """Apply Nature-style matplotlib rcParams and return the palette.
 
@@ -778,6 +1149,12 @@ def apply_publication_style(
     """
     import matplotlib.pyplot as plt
 
+    resolved_hint = coerce_layout_hint(layout_hint=layout_hint, layout_scale=layout_scale)
+    effective_font_size = (
+        resolved_hint.scaled_font(font_size)
+        if resolved_hint.annotation_font_scale != 1.0
+        else float(font_size)
+    )
     colours = PublicationPalette(palette or PALETTE_CLINICAL)
     ink = colours.get("baseline", PALETTE_CLINICAL["baseline"])
     ink_2 = colours.get("ink_2", PALETTE_CLINICAL["ink_2"])
@@ -789,17 +1166,17 @@ def apply_publication_style(
         "font.family": _installed_font_families(),
         "svg.fonttype": "none",
         "pdf.fonttype": 42,
-        "font.size": font_size,
+        "font.size": effective_font_size,
         "text.color": ink,
-        "axes.labelsize": font_size,
+        "axes.labelsize": effective_font_size,
         "axes.labelcolor": ink_2,
-        "axes.titlesize": font_size + 0.5,
+        "axes.titlesize": effective_font_size + 0.5,
         "axes.titleweight": "bold",
         "axes.titlelocation": "left",
         "axes.titlepad": 5.0,
         "axes.titlecolor": ink,
-        "xtick.labelsize": max(font_size - 0.5, 5.5),
-        "ytick.labelsize": max(font_size - 0.5, 5.5),
+        "xtick.labelsize": max(effective_font_size - 0.5, JOURNAL_MIN_ANNOTATION_FONT_PT),
+        "ytick.labelsize": max(effective_font_size - 0.5, JOURNAL_MIN_ANNOTATION_FONT_PT),
         "xtick.color": rule,
         "ytick.color": rule,
         "xtick.labelcolor": ink_2,
@@ -823,13 +1200,14 @@ def apply_publication_style(
         "patch.linewidth": 0.0,
         "errorbar.capsize": 0.0,
         "legend.frameon": False,
-        "legend.fontsize": font_size,
+        "legend.fontsize": effective_font_size,
         "legend.handlelength": 1.4,
         "legend.borderaxespad": 0.3,
         "figure.facecolor": "white",
         "savefig.facecolor": "white",
     })
-    _ = fig
+    if fig is not None:
+        apply_layout_hint_to_figure(fig, resolved_hint)
     return colours
 
 
@@ -1363,6 +1741,8 @@ def save_publication_figure(
     formats: Optional[Sequence[ExportFormat]] = None,
     dpi: int = 300,
     pad_inches: float = 0.04,
+    layout_hint: Optional[FigureLayoutHint] = None,
+    layout_scale: float = 1.0,
     output_path: Optional[str | Path] = None,
     step_out_dir: Optional[str | Path] = None,
     **legacy_kwargs: object,
@@ -1573,6 +1953,9 @@ def save_publication_figure(
             saved["contract"] = contract_path
         return saved
 
+    resolved_hint = coerce_layout_hint(layout_hint=layout_hint, layout_scale=layout_scale)
+    apply_layout_hint_to_figure(fig, resolved_hint)
+    effective_pad_inches = max(float(pad_inches), float(resolved_hint.pad_inches))
     layout_artists = finish_publication_layout(fig)
     if layout_artists:
         layout_artists = [*fig.get_default_bbox_extra_artists(), *layout_artists]
@@ -1597,7 +1980,7 @@ def save_publication_figure(
                     pass
             saved[fmt] = path
             continue
-        kwargs = {"bbox_inches": "tight", "pad_inches": float(pad_inches)}
+        kwargs = {"bbox_inches": "tight", "pad_inches": effective_pad_inches}
         if layout_artists:
             kwargs["bbox_extra_artists"] = layout_artists
         if fmt == "png":
@@ -1747,6 +2130,7 @@ def audit_publication_exports(
                 validator="publication_figure_export",
                 severity="error",
                 message=f"Figure export missing: {path}",
+                detail={"reason": "export_file_missing", "path": str(path)},
             ))
             continue
         size = path.stat().st_size
@@ -1755,7 +2139,7 @@ def audit_publication_exports(
                 validator="publication_figure_export",
                 severity="warning",
                 message=f"Figure export '{path.name}' is suspiciously small ({size} bytes).",
-                detail={"path": str(path), "bytes": size},
+                detail={"reason": "export_file_too_small", "path": str(path), "bytes": size},
             ))
         if require_svg_text and path.suffix.lower() == ".svg":
             text = path.read_text(encoding="utf-8", errors="ignore")
@@ -1767,7 +2151,7 @@ def audit_publication_exports(
                         f"SVG export '{path.name}' does not contain editable <text> nodes. "
                         "Set matplotlib rcParams['svg.fonttype'] = 'none'."
                     ),
-                    detail={"path": str(path)},
+                    detail={"reason": "svg_non_editable_text", "path": str(path)},
                 ))
             else:
                 from ..gates.visual_qa import audit_svg_text_layout
@@ -1820,14 +2204,24 @@ __all__ = [
     "PanelRole",
     "PanelSpec",
     "FigureContract",
+    "FigureLayoutHint",
+    "FigureRedrawOutcome",
+    "JOURNAL_MIN_ANNOTATION_FONT_PT",
+    "LAYOUT_REDRAW_HINTS",
+    "MAX_LAYOUT_REDRAWS",
     "PALETTE_CLINICAL",
     "make_figure_contract",
     "audit_figure_contract",
+    "apply_layout_hint_to_figure",
     "apply_publication_style",
+    "coerce_layout_hint",
     "configure_ratio_axis",
     "exposure_distribution_bin_edges",
     "add_panel_label",
+    "layout_hint_for_attempt",
+    "run_figure_with_layout_redraw",
     "save_publication_figure",
+    "supports_layout_hint",
     "audit_publication_exports",
     "audit_publication_exports_json",
 ]

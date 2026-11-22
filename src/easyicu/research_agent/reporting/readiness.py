@@ -120,6 +120,10 @@ from ..contracts.prediction_execution import PREDICTION_MODEL_ANALYSIS_KIND
 from ..contracts.survival_execution import SURVIVAL_PRIMARY_ANALYSIS_KIND
 from ..contracts.survival import SURVIVAL_PRIMARY_OWNER
 from ..gates.visual import is_cosmetic_visual_finding
+from ..gates.visual_qa_classes import (
+    classify_visual_qa_finding,
+    is_layout_only_visual_qa_finding,
+)
 from ..planning.capability_registry import (
     assess_scientific_capability,
     get_capability_by_id,
@@ -793,7 +797,16 @@ def _publication_figure_bundle_ready(
         for finding in (findings or [])
         if finding.severity == "error"
         and finding.validator in _PUBLICATION_FIGURE_VISUAL_ERROR_VALIDATORS
-        and not _is_cosmetic_visual_error(finding)
+    ]
+    layout_visual_errors = [
+        finding
+        for finding in visual_errors
+        if is_layout_only_visual_qa_finding(finding)
+    ]
+    data_visual_errors = [
+        finding
+        for finding in visual_errors
+        if not is_layout_only_visual_qa_finding(finding)
     ]
     for record in current_records:
         metadata = record.metadata or {}
@@ -841,6 +854,7 @@ def _publication_figure_bundle_ready(
         or {"svg", "png", "pdf", "tif"} <= suffixes
     ]
     visual_qa_passed = not visual_errors
+    layout_only_failure = bool(layout_visual_errors) and not data_visual_errors
     contract_complete = contract_ready and source_ready and visual_qa_passed
     if not contract_complete:
         ready_stems = []
@@ -855,6 +869,25 @@ def _publication_figure_bundle_ready(
         "publication_figure_visual_qa_errors": [
             {"validator": finding.validator, "message": finding.message}
             for finding in visual_errors
+        ],
+        "publication_figure_visual_qa_layout_only_failure": layout_only_failure,
+        "publication_figure_visual_qa_layout_error_count": len(layout_visual_errors),
+        "publication_figure_visual_qa_layout_errors": [
+            {
+                "validator": finding.validator,
+                "code": classify_visual_qa_finding(finding).code,
+                "message": finding.message,
+            }
+            for finding in layout_visual_errors
+        ],
+        "publication_figure_visual_qa_data_error_count": len(data_visual_errors),
+        "publication_figure_visual_qa_data_errors": [
+            {
+                "validator": finding.validator,
+                "code": classify_visual_qa_finding(finding).code,
+                "message": finding.message,
+            }
+            for finding in data_visual_errors
         ],
     }
 
@@ -1988,7 +2021,7 @@ def _compute_readiness_gates(
         f.message
         for f in active_findings
         if f.severity == "error"
-        and not _is_cosmetic_visual_error(f)
+        and not is_layout_only_visual_qa_finding(f)
         # Use the same step attribution as supersession, including historical
         # runner/coder terminal messages that predate detail.step_id.
         # Manuscript evidence/numeric errors above remain blocking, even when
@@ -2231,6 +2264,9 @@ def _compute_readiness_gates(
             plan_truncated=plan_truncation["plan_truncated"],
             replan_budget_exhausted=replan_budget_exhausted,
             administrative_metadata_verified=administrative_metadata_verified,
+            publication_figure_layout_qa_open=bool(
+                publication["publication_figure_visual_qa_layout_only_failure"]
+            ),
         ),
         forced_diagnostic_only=force_diagnostic_only,
         execution_paper_eligible=execution_paper_eligible and getattr(getattr(plan, "design_selection", None), "execution_tier", None) != "first_result",
@@ -2253,6 +2289,10 @@ def _compute_readiness_gates(
         stop_after_analysis=bool(stop_after_analysis),
         writer_probe_mode=bool(writer_probe_mode),
         force_diagnostic_only=bool(force_diagnostic_only),
+        evidence_complete=bool(evidence_complete),
+        publication_figure_layout_errors=publication[
+            "publication_figure_visual_qa_layout_errors"
+        ],
     )
     return {
         **execution,
@@ -2965,6 +3005,7 @@ def _render_author_review_note(
         f
         for f in findings
         if f.severity == "error"
+        and not is_layout_only_visual_qa_finding(f)
         and (str(f.validator or ""), str(f.message or "")) not in superseded_error_keys
     ]
     superseded_error_findings = [

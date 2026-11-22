@@ -1702,18 +1702,28 @@ def build_scientific_maturity_audit(
             )
         )
     if not bool(publication.get("publication_figure_visual_qa_passed")):
+        layout_only_qa = bool(
+            publication.get("publication_figure_visual_qa_layout_only_failure")
+        )
         findings.append(
             ScientificMaturityFinding(
                 code="PUBLICATION_FIGURE_VISUAL_QA_NOT_PASSED",
-                severity="blocker",
+                severity="major" if layout_only_qa else "blocker",
                 dimension="figures",
                 message=(
-                    "Deterministic/model visual QA has unresolved layout, label, "
+                    "Deterministic/model visual QA has unresolved layout-only "
+                    "spacing or label findings for the primary publication figure; "
+                    "data integrity checks were not failed."
+                    if layout_only_qa
+                    else "Deterministic/model visual QA has unresolved layout, label, "
                     "or export findings for the primary publication figure."
                 ),
                 evidence_refs=["visual_qa.json", "publication_figures"],
                 remediation=(
-                    "Repair the exact rendered figure and rerun visual/export QA; "
+                    "Adjust figure spacing or typography before publication; "
+                    "the watermarked draft remains available with this item listed for researcher completion."
+                    if layout_only_qa
+                    else "Repair the exact rendered figure and rerun visual/export QA; "
                     "a syntactically valid contract alone is not visual acceptance."
                 ),
             )
