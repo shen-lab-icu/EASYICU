@@ -186,7 +186,7 @@ def test_an_unverifiable_longitudinal_gap_uses_the_remaining_repair_budget(earli
             progress_callback=progress.append, stop_after_outline=True,
         )
 
-    assert caught.value.reason_code == "progressive_capability_gap"
+    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
     assert caught.value.easyicu_safe_diagnostic["cause_code"] == GAP
     assert caught.value.details["findings"][0]["verification"] == "unverifiable"
     assert "question_required" not in caught.value.easyicu_safe_diagnostic
@@ -215,7 +215,7 @@ def test_confirmation_does_not_hide_a_different_unsupported_design():
     with pytest.raises(ProgressivePlanCompileError) as caught:
         ProgressivePlannerAgent(llm).run(context, stop_after_outline=True)
     assert len(llm.calls) == 4
-    assert caught.value.reason_code == "progressive_capability_gap"
+    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
     assert caught.value.easyicu_safe_diagnostic["cause_code"] == "design_element_unsupported"
     assert caught.value.details["findings"][0]["verification"] == "unverifiable"
 

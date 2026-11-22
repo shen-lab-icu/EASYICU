@@ -102,7 +102,12 @@ def test_a_stopped_gap_persists_planning_evidence_and_private_diagnostics(
     assert diagnostic["patient_rows_recorded"] is False
     assert "PRIVATE_CONTEXT_SENTINEL" not in checkpoint_path.read_text() + diagnostic_text
     gate = json.loads((tmp_path / "quality_gate.json").read_text())["gate"]["detail"]
-    assert gate["reason_code"] == "progressive_capability_gap"
+    expected_reason = (
+        "progressive_capability_gap"
+        if verification == "verified"
+        else "progressive_capability_gap_confirmation_required"
+    )
+    assert gate["reason_code"] == expected_reason
     assert gate["cause_code"] == requirement
     assert not {"rationale", "fact", "capability_gap"}.intersection(gate)
     assert outline["rationale"] not in json.dumps(agent_pipeline_runs._safe_pipeline_typed_failure(caught.value))
