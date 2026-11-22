@@ -32,6 +32,7 @@ from ..gates.visual_qa_classes import (
 from .completion import count_missing_evidence_markers
 from .manuscript_finding_classes import (
     EDITORIAL_FINDING_CODES,
+    FILTER_HISTORY_FINDING_CODES,
     FindingClassification,
     canonical_section_label,
     classify_finding,
@@ -39,6 +40,7 @@ from .manuscript_finding_classes import (
     extract_bound_numeric_literals,
     has_unbound_prose_numbers,
 )
+from .manuscript_host_convergence import fill_empty_slots_for_delivered_draft
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
     audit_recorded_definitions,
@@ -64,6 +66,23 @@ _ALLOWED_EDITORIAL_ERROR_VALIDATORS = frozenset(
     {"manuscript_quality", "writer_question_coverage", "critic_agent"}
 )
 _MAX_OPEN_EDITORIAL_ITEMS = 32
+_DISCARDED_ATTEMPT_HISTORY_CODES = frozenset(
+    {
+        "MANUSCRIPT_AUDIT_REPAIR_FAILED",
+        "MANUSCRIPT_AUDIT_NON_REPAIRABLE",
+        "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE",
+        "MANUSCRIPT_UNREGISTERED_EVIDENCE_PLACEHOLDER_REMOVED",
+        "MANUSCRIPT_BINDING_DEPENDENT_SENTENCE_REMOVED",
+        "MANUSCRIPT_BINDING_FILTER_REPAIR_EXHAUSTED",
+    }
+)
+_HARD_AUTHORITY_REJECTION_CODES = frozenset(
+    {
+        "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",
+        "MANUSCRIPT_BINDING_FILTER_LOSS_STOP",
+        "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +109,33 @@ class EditorialDraftEligibility:
     reason: str
     open_items: tuple[OpenEditorialItem, ...] = ()
     blocking_findings: tuple[FindingClassification, ...] = ()
+    forward_action: str | None = None
+
+
+def forward_action_for_delivery_stop(
+    reason: str,
+    blocking_codes: Sequence[str] = (),
+) -> str:
+    """Return a concise, digit-free next action explaining how to clear a delivery stop."""
+
+    codes = {str(code or "").strip() for code in blocking_codes if str(code or "").strip()}
+    if "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED" in codes or reason == "repair_authority_changed":
+        return "Restore the original host-bound evidence and numeric authority tokens and retry manuscript generation."
+    if "MANUSCRIPT_ADJUSTMENT_SET_CONFLICT" in codes:
+        return "Reconcile the Methods adjustment-set statement with the registered model covariates and re-run the manuscript audit."
+    if "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY" in codes or reason == "definition_not_from_dictionary":
+        return "Replace the altered variable definition with the sealed dictionary wording and re-run manuscript binding."
+    if "MANUSCRIPT_BINDING_FILTER_LOSS_STOP" in codes or reason == "binding_filter_loss_stop":
+        return "Regenerate the affected Results section using only verified step outputs and claim placeholders."
+    if reason in {"untraced_numerics_present", "unbound_number_in_bound_manuscript", "binding_authority_failure"}:
+        return "Remove or re-bind the surviving unbound numeric claim against registered step outputs before retrying manuscript delivery."
+    if reason in {"missing_evidence_markers", "unresolved_tokens_in_bound", "manuscript_not_evidence_bound"}:
+        return "Bind every remaining evidence placeholder to a verified registered artifact and retry manuscript generation."
+    if reason in {"bound_manuscript_missing_on_disk", "bound_manuscript_disk_mismatch", "bound_manuscript_unreadable"}:
+        return "Re-run the final manuscript binding stage so the persisted bound manuscript matches the verified digest."
+    if reason == "binding_filter_removals_present":
+        return "Re-run host sentence removal and full binding verification so no uncleaned filter removals remain."
+    return "Resolve the remaining integrity finding in the manuscript audit receipt and re-run the final manuscript check."
 
 
 def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
@@ -171,6 +217,22 @@ def _classify_rejection_item(
     )
 
 
+def _reject_delivery(
+    reason: str,
+    *,
+    blocking_findings: tuple[FindingClassification, ...] = (),
+) -> EditorialDraftEligibility:
+    return EditorialDraftEligibility(
+        False,
+        reason,
+        blocking_findings=blocking_findings,
+        forward_action=forward_action_for_delivery_stop(
+            reason,
+            blocking_codes=tuple(item.code for item in blocking_findings),
+        ),
+    )
+
+
 def evaluate_editorial_draft_eligibility(
     *,
     binding: Any,
@@ -179,53 +241,54 @@ def evaluate_editorial_draft_eligibility(
     findings: Sequence[Any] = (),
     run_dir: Path | None = None,
     context: Any = None,
+    cleaned_by_host_removal: bool = False,
 ) -> EditorialDraftEligibility:
     """Decide strictly whether the best accepted attempt may ship as an open-items draft."""
 
     bound = str(getattr(binding, "bound", "") or "")
     if not bound.strip() or is_not_generated(bound):
-        return EditorialDraftEligibility(False, "manuscript_not_generated")
+        return _reject_delivery("manuscript_not_generated")
     if count_missing_evidence_markers(bound) > 0:
-        return EditorialDraftEligibility(False, "missing_evidence_markers")
+        return _reject_delivery("missing_evidence_markers")
     if _RAW_UNBOUND_TOKEN_RE.search(bound):
-        return EditorialDraftEligibility(False, "unresolved_tokens_in_bound")
+        return _reject_delivery("unresolved_tokens_in_bound")
     if getattr(binding, "untraced_numerics", ()):
-        return EditorialDraftEligibility(False, "untraced_numerics_present")
+        return _reject_delivery("untraced_numerics_present")
     if getattr(binding, "filter_feedback", ()) or getattr(binding, "filter_loss", ()):
-        return EditorialDraftEligibility(False, "binding_filter_removals_present")
+        return _reject_delivery("binding_filter_removals_present")
 
     numeric_map = getattr(binding, "numeric_binding_map", None)
     has_numeric_map = isinstance(numeric_map, Mapping) and bool(numeric_map)
     has_evidence_links = bool(_EVIDENCE_LINK_RE.search(bound))
     if not (has_evidence_links or has_numeric_map):
-        return EditorialDraftEligibility(False, "manuscript_not_evidence_bound")
+        return _reject_delivery("manuscript_not_evidence_bound")
 
     if run_dir is not None:
         bound_path = getattr(binding, "bound_path", None)
         if bound_path is None or not Path(bound_path).is_file():
-            return EditorialDraftEligibility(False, "bound_manuscript_missing_on_disk")
+            return _reject_delivery("bound_manuscript_missing_on_disk")
         try:
             if Path(bound_path).read_text(encoding="utf-8") != bound:
-                return EditorialDraftEligibility(False, "bound_manuscript_disk_mismatch")
+                return _reject_delivery("bound_manuscript_disk_mismatch")
         except OSError:
-            return EditorialDraftEligibility(False, "bound_manuscript_unreadable")
+            return _reject_delivery("bound_manuscript_unreadable")
 
     if not has_numeric_map and has_unbound_prose_numbers(
         bound,
         numeric_binding_map={},
         require_inline_markers=True,
     ):
-        return EditorialDraftEligibility(False, "unbound_number_in_bound_manuscript")
+        return _reject_delivery("unbound_number_in_bound_manuscript")
 
     critique = getattr(binding, "manuscript_critique", None)
     if critique is not None and getattr(critique, "unsupported_claims", ()):
-        return EditorialDraftEligibility(False, "critique_unsupported_claims")
+        return _reject_delivery("critique_unsupported_claims")
 
     if context is not None and (
         recorded_definition_section_errors(bound, context)
         or audit_recorded_definitions(bound, context)
     ):
-        return EditorialDraftEligibility(False, "definition_not_from_dictionary")
+        return _reject_delivery("definition_not_from_dictionary")
 
     for finding in findings:
         validator = str(getattr(finding, "validator", "") or "")
@@ -238,12 +301,12 @@ def evaluate_editorial_draft_eligibility(
             or detail_map.get("removed_sentences")
             or detail_map.get("reason_code") == "unregistered_evidence_placeholder_removed"
         ):
-            return EditorialDraftEligibility(False, "binding_authority_failure")
+            return _reject_delivery("binding_authority_failure")
         if severity == "error":
             if validator not in _ALLOWED_EDITORIAL_ERROR_VALIDATORS:
-                return EditorialDraftEligibility(False, f"blocking_validator:{validator}")
+                return _reject_delivery(f"blocking_validator:{validator}")
             if validator == "critic_agent" and detail_map.get("exception_type"):
-                return EditorialDraftEligibility(False, "critic_agent_exception")
+                return _reject_delivery("critic_agent_exception")
 
     bound_literals = extract_bound_numeric_literals(
         bound, numeric_map if isinstance(numeric_map, Mapping) else None
@@ -261,10 +324,11 @@ def evaluate_editorial_draft_eligibility(
             facts if isinstance(facts, Mapping) else None,
             bound_literals=bound_literals,
             untraced_numerics=untraced,
+            cleaned_by_host_removal=cleaned_by_host_removal,
         )
         if verdict.blocking:
             blocking.append(verdict)
-        else:
+        elif verdict.reason != "resolved_filter_history":
             open_items.append(_bounded_open_item(code, getattr(item, "path", None)))
 
     for entry in _active_quality_error_entries(findings):
@@ -274,10 +338,11 @@ def evaluate_editorial_draft_eligibility(
             entry,
             bound_literals=bound_literals,
             untraced_numerics=untraced,
+            cleaned_by_host_removal=cleaned_by_host_removal,
         )
         if verdict.blocking:
             blocking.append(verdict)
-        else:
+        elif verdict.reason != "resolved_filter_history":
             open_items.append(_bounded_open_item(code, entry.get("section")))
 
     for coverage in getattr(binding, "question_coverage_findings", ()) or ():
@@ -289,6 +354,7 @@ def evaluate_editorial_draft_eligibility(
             detail_map,
             bound_literals=bound_literals,
             untraced_numerics=untraced,
+            cleaned_by_host_removal=cleaned_by_host_removal,
         )
         if verdict.blocking:
             blocking.append(verdict)
@@ -297,6 +363,18 @@ def evaluate_editorial_draft_eligibility(
 
     rejection_editorial_items: list[OpenEditorialItem] = []
     for item in last_rejection:
+        code = str(getattr(item, "code", "") or "").strip()
+        facts = getattr(item, "facts", None)
+        facts_map: Mapping[str, Any] = facts if isinstance(facts, Mapping) else {}
+        if (
+            cleaned_by_host_removal
+            and code in _DISCARDED_ATTEMPT_HISTORY_CODES
+            and code not in _HARD_AUTHORITY_REJECTION_CODES
+            and not facts_map.get("authority_failure")
+            and not facts_map.get("missing_tokens")
+            and not facts_map.get("binding_filter_stop")
+        ):
+            continue
         verdict = _classify_rejection_item(
             item,
             bound_literals=bound_literals,
@@ -304,21 +382,20 @@ def evaluate_editorial_draft_eligibility(
         )
         if verdict.blocking:
             blocking.append(verdict)
-        elif str(getattr(item, "code", "") or "").strip() in EDITORIAL_FINDING_CODES:
+        elif code in EDITORIAL_FINDING_CODES:
             rejection_editorial_items.append(
-                _bounded_open_item(item.code, getattr(item, "path", None))
+                _bounded_open_item(code, getattr(item, "path", None))
             )
 
     if blocking:
-        return EditorialDraftEligibility(
-            False,
+        return _reject_delivery(
             "integrity_finding_present",
             blocking_findings=tuple(blocking),
         )
 
     deduped = _dedupe_open_items(open_items or rejection_editorial_items)
     if not deduped:
-        return EditorialDraftEligibility(False, "no_open_editorial_items")
+        return _reject_delivery("no_open_editorial_items")
 
     return EditorialDraftEligibility(True, "editorial_only", open_items=deduped)
 
@@ -403,6 +480,8 @@ def maybe_deliver_editorial_draft(
     evidence: Any,
     receipt: dict[str, Any],
     context: Any = None,
+    cleaned_by_host_removal: bool = False,
+    placeholder_open_feedback: Sequence[Any] = (),
 ) -> tuple[bool, Any]:
     """Deliver the best accepted draft with open editorial items when eligible."""
 
@@ -413,11 +492,20 @@ def maybe_deliver_editorial_draft(
         findings=findings[start:],
         run_dir=run_dir,
         context=context,
+        cleaned_by_host_removal=cleaned_by_host_removal,
     )
     if not verdict.eligible:
+        receipt["stop_reason"] = verdict.reason
+        if verdict.forward_action:
+            receipt["forward_action"] = verdict.forward_action
         return False, binding
 
-    updated_bound = append_open_items_appendix(binding.bound, verdict.open_items)
+    active_quality = _active_quality_error_entries(findings[start:])
+    filled_bound, post_bind_placeholders = fill_empty_slots_for_delivered_draft(
+        binding.bound,
+        quality_entries=active_quality,
+    )
+    updated_bound = append_open_items_appendix(filled_bound, verdict.open_items)
     bound_sha = hashlib.sha256(updated_bound.encode("utf-8")).hexdigest()
 
     updated_critique = getattr(binding, "manuscript_critique", None)
@@ -432,12 +520,19 @@ def maybe_deliver_editorial_draft(
     open_item_dicts = [item.as_dict() for item in verdict.open_items]
     quality_error_codes = {
         str(entry.get("code") or "").strip()
-        for entry in _active_quality_error_entries(findings[start:])
+        for entry in active_quality
+    }
+    placeholder_codes = {
+        str(getattr(item, "code", "") or "").strip()
+        for item in (*placeholder_open_feedback, *prior_feedback)
+        if isinstance(getattr(item, "facts", None), Mapping)
+        and getattr(item, "facts", {}).get("placeholder_inserted")
     }
     missing_quality_items = [
         item
         for item in verdict.open_items
-        if item.code == DEFINITION_ABSENT_FROM_DICTIONARY and item.code not in quality_error_codes
+        if (item.code == DEFINITION_ABSENT_FROM_DICTIONARY or item.code in placeholder_codes)
+        and item.code not in quality_error_codes
     ]
     if missing_quality_items:
         from ..schema import ValidationFinding
@@ -560,8 +655,10 @@ def maybe_deliver_editorial_draft(
                 }
             )
 
+    receipt.pop("stop_reason", None)
+    receipt.pop("forward_action", None)
     receipt["status"] = EDITORIAL_DRAFT_RECEIPT_STATUS
-    receipt["delivered_with_open_items"] = {
+    delivered_block: dict[str, Any] = {
         "schema_version": EDITORIAL_DRAFT_SCHEMA_VERSION,
         "delivered": True,
         "manuscript_outcome": EDITORIAL_DRAFT_OUTCOME_STATUS,
@@ -569,6 +666,9 @@ def maybe_deliver_editorial_draft(
         "items": open_item_dicts,
         "delivered_bound_sha256": bound_sha,
     }
+    if post_bind_placeholders:
+        delivered_block["placeholders_inserted"] = [dict(row) for row in post_bind_placeholders]
+    receipt["delivered_with_open_items"] = delivered_block
     _persist_receipt(run_dir, evidence, receipt)
 
     updates: dict[str, Any] = {"bound": updated_bound}
@@ -822,6 +922,7 @@ __all__ = [
     "OpenEditorialItem",
     "append_open_items_appendix",
     "evaluate_editorial_draft_eligibility",
+    "forward_action_for_delivery_stop",
     "is_delivered_with_open_items",
     "maybe_deliver_editorial_draft",
     "project_draft_open_editorial_items",

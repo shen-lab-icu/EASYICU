@@ -1,0 +1,754 @@
+"""Deterministic post-exhaustion host convergence for evidence-bound manuscripts.
+
+After the bounded Writer LLM repair budget is exhausted, this module performs
+strictly deterministic, zero-invention host cleanups before the FULL unchanged
+binding and quality audit are re-run:
+  (a) delete sentences that fail unchanged STRICT evidence/numeric binding,
+  (b) replace an adjustment-set conflict sentence with the host's registered
+      adjustment-set sentence (or delete it when unadjusted / unregistered),
+  (c) deduplicate verbatim repeated sentences/paragraphs across reader sections,
+  (d) fill removed required Abstract labels / subsections / sections with
+      evidence-bound host sentences or explicit researcher placeholders
+      ``[to be completed by the researcher: <label>]``.
+
+It never invents scientific claims or numbers, never alters numeric-bearing
+sentences during adjustment or deduplication cleanup, and never weakens STRICT
+numeric/evidence verification.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+from ..bounded_repair import RepairFeedback
+from .descriptive_report_facts import fill_baseline_cohort_subsection_from_facts
+from .manuscript_baseline import (
+    _format_english_list,
+    baseline_reporting_mentions,
+    extract_baseline_mentions_from_feedback,
+    fill_missing_baseline_methods_statement,
+)
+from .manuscript_finding_classes import (
+    RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX,
+    RESEARCHER_COMPLETION_PLACEHOLDER_RE,
+)
+from .manuscript_quality import (
+    _ABSTRACT_LABELS,
+    _abstract_label_has_prose,
+    _adjustment_sets,
+    _has_prose,
+    _sections,
+    _subsections,
+    _upsert_abstract_label,
+    fill_descriptive_baseline_conclusion,
+    fill_missing_abstract_labels_from_bound_sections,
+)
+from .manuscript_surface import (
+    _REPEATED_SENTENCE_MIN_CHARS,
+    _strip_audit_markup,
+    render_reader_manuscript,
+)
+
+_METHODS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?<!\bno\s)(?<!\bwithout\s)\badjustment covariates were\s+([^.;\n]+)", re.I),
+    re.compile(r"(?<!\bno\s)\badjustment set (?:comprised|included|was)\s+([^.;\n]+)", re.I),
+    re.compile(r"(?<!\bno\s)\bmodel was adjusted for\s+([^.;\n]+)", re.I),
+)
+_RESULTS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?<!\bno\s)(?<!\bwithout\s)(?<!\bnot\s)\bafter adjustment for\s+([^.;\n]+?),\s+[^,.;\n]+?\s+"
+        r"(?:was|were|had|showed)\b",
+        re.I,
+    ),
+    re.compile(r",\s+(?<!\bwithout\s)after adjustment for\s+([^.;\n]+)", re.I),
+)
+_EVIDENCE_TOKEN_RE = re.compile(r"\{evidence:[^{}\s]+\}")
+_LITERATURE_CITE_RE = re.compile(r"\[@[A-Za-z0-9_.:-]+(?:\s*;\s*@[A-Za-z0-9_.:-]+)*\]")
+_UNSAFE_PLACEHOLDER_LABEL_RE = re.compile(r"[\d\[\]{}<>*`#;\n\r]+")
+_UNSAFE_COVARIATE_LABEL_RE = re.compile(r"[\d%_{}\[\]<>`*#\n\r;.]")
+
+# Unrestricted sections where STRICT claim policy permits a number-free
+# researcher-completion placeholder before binding.
+_UNRESTRICTED_ABSTRACT_LABELS: tuple[str, ...] = ("Background", "Methods")
+_UNRESTRICTED_REQUIRED_SECTIONS: tuple[str, ...] = ("Introduction", "Discussion", "Limitations")
+_REQUIRED_METHODS_SUBSECTIONS: tuple[str, ...] = (
+    "Study design and cohort",
+    "Variables",
+    "Statistical analysis",
+    "Software and reproducibility",
+)
+_ALL_REQUIRED_SECTIONS: tuple[str, ...] = (
+    "Introduction",
+    "Methods",
+    "Results",
+    "Discussion",
+    "Limitations",
+    "Conclusion",
+)
+_READER_NON_ABSTRACT_SECTIONS: frozenset[str] = frozenset(
+    {"introduction", "methods", "results", "discussion", "limitations", "conclusion"}
+)
+
+
+def researcher_completion_placeholder(label: str) -> str:
+    """Return a digit-free, terminal-punctuated editorial completion placeholder."""
+
+    cleaned = str(label or "").replace("_", " ")
+    cleaned = _UNSAFE_PLACEHOLDER_LABEL_RE.sub(" ", cleaned)
+    cleaned = " ".join(cleaned.split()).strip(" .:-")
+    if not cleaned or not re.search(r"[A-Za-z]{2,}", cleaned):
+        cleaned = "section"
+    return f"{RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX} {cleaned}]"
+
+
+def _section_bounds(text: str, heading: str) -> tuple[int, int] | None:
+    """Locate the body span of an H2 section, stopping before footnotes or next H2."""
+
+    match = re.search(
+        rf"(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(?P<body>.*?)(?=^##[ \t]+|^\[\^[A-Za-z0-9_-]+\]:|\Z)",
+        text,
+    )
+    if match is None:
+        return None
+    return match.start("body"), match.end("body")
+
+
+def _replace_section_body_safe(text: str, heading: str, new_body: str) -> str:
+    bounds = _section_bounds(text, heading)
+    if bounds is None:
+        return text
+    start, end = bounds
+    normalized = new_body.strip("\n")
+    replacement = f"\n{normalized}\n\n" if normalized else "\n"
+    return text[:start] + replacement + text[end:]
+
+
+def _carries_numeric_or_claim(sentence: str) -> bool:
+    from ..authority.manuscript_claim_policy import _carries_numeric_value
+
+    text = str(sentence or "")
+    if "{claim:" in text or "[^claim_" in text:
+        return True
+    return bool(_carries_numeric_value(text))
+
+
+def delete_failed_binding_sentences(
+    scaffold: str,
+    rejected_sentences: Sequence[str],
+    *,
+    protected_keys: Collection[str] = (),
+) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Step (a): Delete exact sentences rejected by unchanged STRICT binding checks."""
+
+    from .manuscript_audit_repair import delete_spans, sentence_key, sentence_spans
+
+    if not scaffold or not rejected_sentences:
+        return scaffold, ()
+    wanted_keys: dict[str, int] = {}
+    wanted_norm: dict[str, int] = {}
+    for raw in rejected_sentences:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        key = sentence_key(text)
+        norm = " ".join(text.split()).casefold()
+        if key:
+            wanted_keys[key] = wanted_keys.get(key, 0) + 1
+        if norm:
+            wanted_norm[norm] = wanted_norm.get(norm, 0) + 1
+    if not wanted_keys and not wanted_norm:
+        return scaffold, ()
+
+    protected = {str(k).strip().casefold() for k in protected_keys if str(k).strip()}
+    selected = []
+    actions: list[dict[str, Any]] = []
+    for span in sentence_spans(scaffold, include_structural=True):
+        if span.section_heading is not None:
+            continue
+        if any(pkey and pkey in span.key for pkey in protected):
+            continue
+        raw_norm = " ".join(scaffold[span.start : span.end].split()).casefold()
+        matched = False
+        if raw_norm and wanted_norm.get(raw_norm, 0) > 0:
+            wanted_norm[raw_norm] -= 1
+            if span.key and wanted_keys.get(span.key, 0) > 0:
+                wanted_keys[span.key] -= 1
+            matched = True
+        elif span.key and wanted_keys.get(span.key, 0) > 0:
+            wanted_keys[span.key] -= 1
+            matched = True
+        if matched:
+            selected.append(span)
+            actions.append(
+                {
+                    "step": "a_delete_failed_binding",
+                    "section": span.section,
+                    "action": "deleted_rejected_sentence",
+                }
+            )
+    if not selected:
+        return scaffold, ()
+    return delete_spans(scaffold, selected), tuple(actions)
+
+
+def _safe_covariate_label(
+    name: str,
+    *,
+    context: Any = None,
+    reader_display_labels: Mapping[str, str] | None = None,
+) -> str | None:
+    from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
+
+    candidates: list[str] = []
+    if reader_display_labels:
+        mapped = reader_display_labels.get(name)
+        if mapped:
+            candidates.append(str(mapped))
+    if context is not None:
+        for var in getattr(context, "variables", ()) or ():
+            if getattr(var, "name", None) == name:
+                desc = " ".join(str(getattr(var, "description", "") or "").split())
+                if desc and len(desc) <= 80 and not re.search(r"[.;\n]", desc):
+                    candidates.append(re.sub(r"^patient\s+", "", desc, flags=re.I))
+                break
+    candidates.append(str(name or "").replace("_", " "))
+
+    for raw in candidates:
+        cleaned = " ".join(str(raw).split()).strip(" .;")
+        if not cleaned or len(cleaned) > 80 or _UNSAFE_COVARIATE_LABEL_RE.search(cleaned):
+            continue
+        probe = f"The adjustment set comprised {cleaned}."
+        if _looks_qualitative_scientific_assertion(probe):
+            continue
+        return cleaned
+    return None
+
+
+def resolve_registered_adjustment_set(
+    context: Any,
+    *,
+    evidence: Any = None,
+) -> tuple[str, ...]:
+    """Return the host's registered exact adjustment covariates, or empty if unadjusted."""
+
+    if context is not None:
+        try:
+            from ..planning.adjustment_authority import AdjustmentSetAuthority
+
+            authority = AdjustmentSetAuthority.from_context(context)
+            if authority.selection == "exact" and authority.covariates:
+                return tuple(authority.covariates)
+        except Exception:
+            pass
+        prefs = getattr(context, "user_preferences", None)
+        selection = str(getattr(prefs, "covariate_selection", "") or "").strip()
+        covs = tuple(
+            str(v or "").strip()
+            for v in (getattr(prefs, "covariates", ()) or ())
+            if str(v or "").strip()
+        )
+        if selection == "exact" and covs:
+            return covs
+
+    if evidence is not None and callable(getattr(evidence, "get", None)):
+        plan_rec = evidence.get("analysis_plan")
+        plan_path = getattr(plan_rec, "path", None) if plan_rec is not None else None
+        root = getattr(evidence, "root", None)
+        if plan_path and root is not None:
+            full = Path(root) / str(plan_path)
+            if full.is_file():
+                try:
+                    payload = json.loads(full.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    payload = None
+                if isinstance(payload, Mapping):
+                    found: list[str] = []
+                    for step in payload.get("steps") or ():
+                        if not isinstance(step, Mapping):
+                            continue
+                        for req in step.get("model_requirements") or ():
+                            if not isinstance(req, Mapping):
+                                continue
+                            for cov in req.get("covariates") or ():
+                                text = str(cov or "").strip()
+                                if text and text not in found:
+                                    found.append(text)
+                    if found:
+                        return tuple(found)
+    return ()
+
+
+def _render_registered_adjustment_sentence(
+    covariates: Sequence[str],
+    *,
+    context: Any = None,
+    reader_display_labels: Mapping[str, str] | None = None,
+    preserved_tokens: Sequence[str] = (),
+    preserved_cites: Sequence[str] = (),
+) -> str | None:
+    labels: list[str] = []
+    for cov in covariates:
+        label = _safe_covariate_label(
+            cov, context=context, reader_display_labels=reader_display_labels
+        )
+        if label is None:
+            return None
+        if label.casefold() not in {existing.casefold() for existing in labels}:
+            labels.append(label)
+    if not labels:
+        return None
+    joined = _format_english_list(labels)
+    extras = [*dict.fromkeys(preserved_cites), *dict.fromkeys(preserved_tokens)]
+    suffix = (" " + " ".join(extras)) if extras else ""
+    return f"The adjustment set comprised {joined}{suffix}."
+
+
+def repair_adjustment_set_conflict(
+    scaffold: str,
+    *,
+    context: Any = None,
+    evidence: Any = None,
+    reader_display_labels: Mapping[str, str] | None = None,
+    force: bool = False,
+) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Step (b): Replace conflicting Methods adjustment-set sentence or delete it.
+
+    Never alters or deletes any sentence carrying a numeric value or ``{claim:...}``
+    placeholder, preserving strict numeric/definition authority invariants.
+    """
+
+    from .manuscript_audit_repair import delete_spans, sentence_spans
+
+    if not scaffold:
+        return scaffold, ()
+    sections = _sections(scaffold)
+    adjustments = _adjustment_sets(sections, reader_display_labels)
+    has_scaffold_conflict = (
+        "Methods" in adjustments
+        and "Results" in adjustments
+        and adjustments["Methods"] != adjustments["Results"]
+    )
+    if not force and not has_scaffold_conflict:
+        return scaffold, ()
+
+    registered = resolve_registered_adjustment_set(context, evidence=evidence)
+    spans = [
+        span
+        for span in sentence_spans(scaffold)
+        if span.section == "methods"
+        and any(pat.search(_strip_audit_markup(scaffold[span.start : span.end])) for pat in _METHODS_ADJUSTMENT_PATTERNS)
+    ]
+    if not spans:
+        return scaffold, ()
+
+    # Apply edits from right to left so offsets remain exact.
+    updated = scaffold
+    actions: list[dict[str, Any]] = []
+    deletions = []
+    for span in reversed(spans):
+        raw = updated[span.start : span.end]
+        if _carries_numeric_or_claim(raw):
+            continue
+        if registered:
+            tokens = _EVIDENCE_TOKEN_RE.findall(raw)
+            cites = _LITERATURE_CITE_RE.findall(raw)
+            replacement = _render_registered_adjustment_sentence(
+                registered,
+                context=context,
+                reader_display_labels=reader_display_labels,
+                preserved_tokens=tokens,
+                preserved_cites=cites,
+            )
+            if replacement is not None and replacement != raw:
+                updated = updated[: span.start] + replacement + updated[span.end :]
+                actions.append(
+                    {
+                        "step": "b_adjustment_set_conflict",
+                        "section": "Methods",
+                        "action": "replaced_with_registered_adjustment_set",
+                        "covariates": list(registered),
+                    }
+                )
+                continue
+        deletions.append(span)
+
+    if deletions and updated == scaffold:
+        updated = delete_spans(scaffold, deletions)
+        actions.append(
+            {
+                "step": "b_adjustment_set_conflict",
+                "section": "Methods",
+                "action": "deleted_conflicting_adjustment_sentence",
+                "count": len(deletions),
+            }
+        )
+    elif deletions:
+        # Re-resolve remaining deletion spans on updated text when mixed.
+        remaining_spans = [
+            span
+            for span in sentence_spans(updated)
+            if span.section == "methods"
+            and not _carries_numeric_or_claim(updated[span.start : span.end])
+            and any(
+                pat.search(_strip_audit_markup(updated[span.start : span.end]))
+                for pat in _METHODS_ADJUSTMENT_PATTERNS
+            )
+        ]
+        if not registered and remaining_spans:
+            updated = delete_spans(updated, remaining_spans)
+            actions.append(
+                {
+                    "step": "b_adjustment_set_conflict",
+                    "section": "Methods",
+                    "action": "deleted_conflicting_adjustment_sentence",
+                    "count": len(remaining_spans),
+                }
+            )
+    return updated, tuple(actions)
+
+
+def deduplicate_repeated_sentences(
+    scaffold: str,
+) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Step (c): Remove later verbatim duplicates of long non-numeric sentences.
+
+    Matches ``repeated_reader_sentences`` semantics (non-Abstract reader-facing
+    sections, minimum length 60 chars, keeping the first occurrence). Never
+    deletes sentences carrying numeric values or ``{claim:...}`` tokens.
+    """
+
+    from .manuscript_audit_repair import delete_spans, sentence_spans
+
+    if not scaffold:
+        return scaffold, ()
+
+    seen: set[str] = set()
+    to_delete = []
+    actions: list[dict[str, Any]] = []
+    for span in sentence_spans(scaffold):
+        if span.section not in _READER_NON_ABSTRACT_SECTIONS:
+            continue
+        raw = scaffold[span.start : span.end]
+        visible = " ".join(render_reader_manuscript(raw).split())
+        if len(visible) < _REPEATED_SENTENCE_MIN_CHARS:
+            continue
+        key = visible.casefold()
+        if key in seen:
+            if _carries_numeric_or_claim(raw):
+                continue
+            to_delete.append(span)
+            actions.append(
+                {
+                    "step": "c_deduplicate_repeated_sentence",
+                    "section": span.section,
+                    "action": "deleted_duplicate_sentence",
+                }
+            )
+        else:
+            seen.add(key)
+
+    if not to_delete:
+        return scaffold, ()
+    return delete_spans(scaffold, to_delete), tuple(actions)
+
+
+def _insert_placeholder_into_subsection(
+    section_body: str,
+    subsection: str,
+    placeholder: str,
+    *,
+    create_if_missing: bool = False,
+) -> tuple[str, bool]:
+    pattern = re.compile(
+        rf"(?ms)(^###[ \t]+{re.escape(subsection)}[ \t]*\n)(?P<body>.*?)(?=^###[ \t]+|\Z)"
+    )
+    match = pattern.search(section_body)
+    if match is not None:
+        sub_body = match.group("body")
+        if _has_prose(sub_body) or RESEARCHER_COMPLETION_PLACEHOLDER_RE.search(sub_body):
+            return section_body, False
+        updated = (
+            section_body[: match.start("body")]
+            + f"{placeholder}\n\n"
+            + section_body[match.end("body") :]
+        )
+        return updated, True
+    if not create_if_missing:
+        return section_body, False
+    trimmed = section_body.rstrip()
+    block = f"\n\n### {subsection}\n{placeholder}\n" if trimmed else f"### {subsection}\n{placeholder}\n"
+    return trimmed + block, True
+
+
+def fill_removed_required_slots_for_bind(
+    scaffold: str,
+    *,
+    errors: Mapping[str, Sequence[str]],
+    primary_result_facts: Sequence[Any] = (),
+    verified_ids: Sequence[str] = (),
+    context: Any = None,
+    evidence: Any = None,
+    descriptive_baseline: bool = False,
+) -> tuple[str, tuple[dict[str, Any], ...], tuple[RepairFeedback, ...]]:
+    """Step (d) pre-bind: evidence-bound host fills + unrestricted editorial placeholders.
+
+    Restricted sections (Abstract Results/Conclusions, Results subsections,
+    Conclusion) are only filled here when a verified evidence-bound sentence is
+    available; otherwise they remain empty during STRICT re-binding so unchanged
+    claim policy runs cleanly, and receive explicit researcher placeholders
+    post-bind inside ``maybe_deliver_editorial_draft``.
+    """
+
+    updated = str(scaffold or "")
+    actions: list[dict[str, Any]] = []
+    placeholder_feedback: list[RepairFeedback] = []
+
+    # 1. Existing evidence-bound structural fills (cohort, baseline methods, conclusion, abstract)
+    filled, cohort_fills = fill_baseline_cohort_subsection_from_facts(
+        updated, primary_result_facts, evidence=evidence, context=context,
+    )
+    if cohort_fills and filled != updated:
+        updated = filled
+        actions.extend(dict(item) for item in cohort_fills)
+
+    methods_msgs = tuple(errors.get("methods", ()))
+    expected_baseline = extract_baseline_mentions_from_feedback(methods_msgs)
+    if context is not None:
+        for key, aliases in baseline_reporting_mentions(context).items():
+            expected_baseline.setdefault(key, aliases)
+    if expected_baseline:
+        filled, baseline_fills = fill_missing_baseline_methods_statement(
+            updated,
+            expected_mentions=expected_baseline,
+            context=context,
+            allowed_evidence_ids=verified_ids,
+        )
+        if baseline_fills and filled != updated:
+            updated = filled
+            actions.extend(dict(item) for item in baseline_fills)
+
+    if descriptive_baseline:
+        filled, conc_fills = fill_descriptive_baseline_conclusion(
+            updated, allow_descriptive_baseline_conclusion=True,
+        )
+        if conc_fills and filled != updated:
+            updated = filled
+            actions.extend(dict(item) for item in conc_fills)
+
+    filled, abs_fills = fill_missing_abstract_labels_from_bound_sections(
+        updated,
+        primary_result_facts=primary_result_facts,
+        allow_descriptive_baseline_conclusion=descriptive_baseline,
+    )
+    if abs_fills and filled != updated:
+        updated = filled
+        actions.extend(dict(item) for item in abs_fills)
+
+    # 2. Unrestricted Abstract labels (Background, Methods) still missing or empty
+    section_map = _sections(updated)
+    abstract = section_map.get("Abstract")
+    if abstract is not None:
+        abstract_changed = False
+        for label in _UNRESTRICTED_ABSTRACT_LABELS:
+            if not _abstract_label_has_prose(abstract, label):
+                placeholder = researcher_completion_placeholder(label)
+                abstract = _upsert_abstract_label(abstract, label, placeholder)
+                abstract_changed = True
+                actions.append(
+                    {
+                        "step": "d_fill_required_slot",
+                        "section": "Abstract",
+                        "label": label,
+                        "action": "inserted_researcher_placeholder",
+                    }
+                )
+                placeholder_feedback.append(
+                    RepairFeedback(
+                        "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
+                        "abstract",
+                        {"label": label, "placeholder_inserted": True},
+                    )
+                )
+        if abstract_changed:
+            updated = _replace_section_body_safe(updated, "Abstract", abstract)
+
+    # 3. Unrestricted Methods subsections that are present-and-empty or missing
+    section_map = _sections(updated)
+    methods_body = section_map.get("Methods")
+    if methods_body is not None:
+        methods_changed = False
+        existing_subs = _subsections(methods_body)
+        for sub in _REQUIRED_METHODS_SUBSECTIONS:
+            if sub in existing_subs and not _has_prose(existing_subs[sub]):
+                placeholder = researcher_completion_placeholder(sub)
+                methods_body, changed = _insert_placeholder_into_subsection(
+                    methods_body, sub, placeholder, create_if_missing=False
+                )
+                if changed:
+                    methods_changed = True
+                    actions.append(
+                        {
+                            "step": "d_fill_required_slot",
+                            "section": "Methods",
+                            "subsection": sub,
+                            "action": "inserted_researcher_placeholder",
+                        }
+                    )
+                    placeholder_feedback.append(
+                        RepairFeedback(
+                            "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY",
+                            "methods",
+                            {"subsection": sub, "placeholder_inserted": True},
+                        )
+                    )
+        if methods_changed:
+            updated = _replace_section_body_safe(updated, "Methods", methods_body)
+
+    # 4. Unrestricted top-level sections (Introduction, Discussion, Limitations) that became empty
+    section_map = _sections(updated)
+    for sec in _UNRESTRICTED_REQUIRED_SECTIONS:
+        body = section_map.get(sec)
+        if body is not None and not _has_prose(body):
+            placeholder = researcher_completion_placeholder(sec)
+            updated = _replace_section_body_safe(updated, sec, placeholder)
+            actions.append(
+                {
+                    "step": "d_fill_required_slot",
+                    "section": sec,
+                    "action": "inserted_researcher_placeholder",
+                }
+            )
+            placeholder_feedback.append(
+                RepairFeedback(
+                    "MANUSCRIPT_SECTION_EMPTY",
+                    sec.lower(),
+                    {"section": sec, "placeholder_inserted": True},
+                )
+            )
+
+    return updated, tuple(actions), tuple(placeholder_feedback)
+
+
+def fill_empty_slots_for_delivered_draft(
+    bound_text: str,
+    *,
+    quality_entries: Sequence[Mapping[str, Any]] = (),
+) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Step (d) post-bind: place digit-free researcher placeholders into still-empty slots.
+
+    Runs strictly AFTER full unchanged binding, STRICT numeric verification, and
+    editorial eligibility have passed with zero integrity findings, before the
+    bound digest is computed and persisted.
+    """
+
+    updated = str(bound_text or "")
+    actions: list[dict[str, Any]] = []
+
+    # 1. Any still-empty required Abstract label (Background, Methods, Results, Conclusions)
+    bounds = _section_bounds(updated, "Abstract")
+    if bounds is not None:
+        abstract = updated[bounds[0] : bounds[1]]
+        abstract_changed = False
+        for label in _ABSTRACT_LABELS:
+            if not _abstract_label_has_prose(abstract, label):
+                placeholder = researcher_completion_placeholder(label)
+                abstract = _upsert_abstract_label(abstract, label, placeholder)
+                abstract_changed = True
+                actions.append(
+                    {
+                        "step": "d_delivered_placeholder",
+                        "section": "Abstract",
+                        "label": label,
+                    }
+                )
+        if abstract_changed:
+            updated = _replace_section_body_safe(updated, "Abstract", abstract)
+
+    # 2. Missing or empty required subsections in Methods and Results
+    missing_subs_by_section: dict[str, list[str]] = {}
+    for entry in quality_entries:
+        if str(entry.get("code") or "").strip() != "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY":
+            continue
+        sec = str(entry.get("section") or "").strip()
+        raw_excerpts = entry.get("excerpts") or ()
+        if isinstance(raw_excerpts, Sequence) and not isinstance(raw_excerpts, (str, bytes)):
+            for ex in raw_excerpts:
+                sub_name = str(ex or "").strip()
+                if sub_name and sec in {"Methods", "Results"}:
+                    bucket = missing_subs_by_section.setdefault(sec, [])
+                    if sub_name not in bucket:
+                        bucket.append(sub_name)
+
+    for sec in ("Methods", "Results"):
+        bounds = _section_bounds(updated, sec)
+        if bounds is None:
+            continue
+        body = updated[bounds[0] : bounds[1]]
+        sec_changed = False
+        existing_subs = _subsections(body)
+        # Fill any existing empty H3 headings first
+        for sub_name, sub_body in existing_subs.items():
+            if not _has_prose(sub_body):
+                placeholder = researcher_completion_placeholder(sub_name)
+                body, changed = _insert_placeholder_into_subsection(
+                    body, sub_name, placeholder, create_if_missing=False
+                )
+                if changed:
+                    sec_changed = True
+                    actions.append(
+                        {
+                            "step": "d_delivered_placeholder",
+                            "section": sec,
+                            "subsection": sub_name,
+                        }
+                    )
+        # Create + fill any missing required subsections reported by audit_manuscript_quality
+        for sub_name in missing_subs_by_section.get(sec, ()):
+            placeholder = researcher_completion_placeholder(sub_name)
+            body, changed = _insert_placeholder_into_subsection(
+                body, sub_name, placeholder, create_if_missing=True
+            )
+            if changed:
+                sec_changed = True
+                actions.append(
+                    {
+                        "step": "d_delivered_placeholder",
+                        "section": sec,
+                        "subsection": sub_name,
+                    }
+                )
+        if sec_changed:
+            updated = _replace_section_body_safe(updated, sec, body)
+
+    # 3. Any still-empty required top-level section
+    for sec in _ALL_REQUIRED_SECTIONS:
+        bounds = _section_bounds(updated, sec)
+        if bounds is None:
+            continue
+        body = updated[bounds[0] : bounds[1]]
+        if not _has_prose(body):
+            placeholder = researcher_completion_placeholder(sec)
+            updated = _replace_section_body_safe(updated, sec, placeholder)
+            actions.append(
+                {
+                    "step": "d_delivered_placeholder",
+                    "section": sec,
+                }
+            )
+
+    return updated, tuple(actions)
+
+
+__all__ = [
+    "deduplicate_repeated_sentences",
+    "delete_failed_binding_sentences",
+    "fill_empty_slots_for_delivered_draft",
+    "fill_removed_required_slots_for_bind",
+    "repair_adjustment_set_conflict",
+    "researcher_completion_placeholder",
+    "resolve_registered_adjustment_set",
+]
