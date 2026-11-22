@@ -1791,7 +1791,28 @@ def _write_pipeline_failure_projection(
         },
     }
     if plan_decision is not None:
+        from easyicu.webserver.pi_copilot.plan_decisions import (
+            COVARIATE_OPERATIONALIZATION_DECISION,
+        )
+
         gate.update(reason="plan_scientific_changes_required", next_actions=[])
+        if plan_decision.get("decision_code") == COVARIATE_OPERATIONALIZATION_DECISION:
+            gate["detail"] = {
+                **(gate.get("detail") if isinstance(gate.get("detail"), Mapping) else {}),
+                "reason_code": code,
+                "field": "covariate_operationalizations",
+                "missing_operationalizations": list(
+                    plan_decision.get("missing_covariates") or ()
+                ),
+                "candidate_columns": dict(
+                    plan_decision.get("candidate_columns") or {}
+                ),
+                "resolution_status": dict(
+                    plan_decision.get("resolution_status") or {}
+                ),
+                "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+                "decision_card": dict(plan_decision),
+            }
         payloads["source_run_manifest.json"].update(
             status="plan_decision_pending", plan_decision=dict(plan_decision),
         )
@@ -1849,12 +1870,21 @@ def _record_pipeline_failure(
     if execution_retry_id is None:
         # The allowlisted owner projection has already validated the code.
         typed = _receipt_typed_failure(exc, code)
-        from easyicu.webserver.pi_copilot.plan_decisions import capability_gap_stop_decision
+        from easyicu.webserver.pi_copilot.plan_decisions import (
+            capability_gap_stop_decision,
+            covariate_operationalization_stop_decision,
+        )
         from easyicu.webserver.pi_copilot.survival_plan_decision import family_stop_decision
 
-        decision = family_stop_decision(
-            study, code=code, typed_failure=typed, wrapper_dir=wrapper_dir,
-        ) or capability_gap_stop_decision(study, code=code, typed_failure=typed)
+        decision = (
+            family_stop_decision(
+                study, code=code, typed_failure=typed, wrapper_dir=wrapper_dir,
+            )
+            or capability_gap_stop_decision(study, code=code, typed_failure=typed)
+            or covariate_operationalization_stop_decision(
+                study, code=code, exc=exc,
+            )
+        )
         reason_code = typed.get("reason_code")
         cause_code = typed.get("cause_code")
         coordinates = {key: value for key, value in safe_stop_coordinates(typed).items() if not (key == "step_id" and value == "unknown")}
@@ -5158,6 +5188,7 @@ def _write_projection(
     plan_revision_source_run_id: str = "",
     plan_repair: Mapping[str, Any] | None = None,
     compiled_configuration_source_run_id: str = "",
+    host_derived_covariate_bindings: Sequence[Mapping[str, Any]] = (),
 ) -> Dict[str, Any]:
     wrapper_dir.mkdir(parents=True, exist_ok=True)
     run_id = str(
@@ -5264,6 +5295,15 @@ def _write_projection(
     )
     if exposure_groups is not None:
         run_context["exposure_groups"] = exposure_groups
+    from easyicu.webserver.pi_copilot.plan_decisions import (
+        host_derived_covariate_bindings_for_card,
+    )
+
+    projected_host_bindings = host_derived_covariate_bindings_for_card(
+        host_derived_covariate_bindings
+    )
+    if projected_host_bindings:
+        run_context["host_derived_covariate_bindings"] = projected_host_bindings
     plan_recommendation_complete = _plan_has_complete_reviewable_recommendation(plan)
     literature_evidence = (
         load_run_literature_projection(
@@ -5532,6 +5572,11 @@ def _write_projection(
         },
         "path_values_returned": False,
         "provider_usage": _provider_usage_projection(wrapper_dir),
+        **(
+            {"host_derived_covariate_bindings": projected_host_bindings}
+            if projected_host_bindings
+            else {}
+        ),
     }
     from .scientific_review_metadata import recorded_review_metadata
 
@@ -6024,6 +6069,13 @@ def pending_review(run_id: Any) -> Optional[Dict[str, Any]]:
         "exposure_group_labels_recorded": (
             run_dir / EXPOSURE_GROUPINGS_FILENAME
         ).is_file(),
+        **(
+            {"host_derived_covariate_bindings": list(source_manifest["host_derived_covariate_bindings"])}
+            if isinstance(source_manifest, Mapping)
+            and isinstance(source_manifest.get("host_derived_covariate_bindings"), list)
+            and source_manifest.get("host_derived_covariate_bindings")
+            else {}
+        ),
     }
 
 
@@ -6097,40 +6149,112 @@ def _carried_exposure_decisions(
 ) -> list[dict[str, Any]]:
     """The researcher's exposure-arrangement answers a revised plan is judged on (B29).
 
-    The answer this request carries, and those the source plan's own planning
-    record carried, so a later revision of the same study does not ask again.
-    A source record that cannot be read carries none: the choice is then
-    offered again, never assumed.
+    The answer this request carries, any typed ``ROSTER_ARRANGEMENT_CHOICE``
+    confirmation recorded on ``study``, and those the source plan's own
+    planning record carried, so a later revision of the same study does not
+    ask again. A source record that cannot be read carries none: the choice
+    is then offered again, never assumed.
     """
+
+    from easyicu.webserver.pi_copilot import plan_decisions, plan_review_progress
 
     decisions: list[dict[str, Any]] = []
     if change_request is not None and change_request.exposure_decision is not None:
         decisions.append(change_request.exposure_decision.model_dump(mode="json"))
-    run_ids = dict.fromkeys(
-        value for value in (
-            change_request.source_run_id if change_request is not None else "", source_run_id,
-        ) if value
-    )
-    if run_ids:
-        rows = agent_runs.list_run_history(
-            study_id=_clean_text(study.get("id"), 160), project_root=project_root, limit=100,
-        ).get("runs", [])
-        for run_id in run_ids:
-            row = next((item for item in rows if _clean_text(item.get("run_id"), 160) == run_id), None)
-            record = agent_runs.read_run_record(str(row.get("project_dir") or "")) if isinstance(row, Mapping) else None
-            payload = (
-                None if record is None or isinstance(record, RunRecordReadError)
-                else record.artifact_payloads.get(QUESTION_REQUIREMENTS_FILENAME)
+    run_ids = list(
+        dict.fromkeys(
+            value
+            for value in (
+                change_request.source_run_id if change_request is not None else "",
+                source_run_id,
             )
-            try:
-                carried = recorded_exposure_decisions(thaw_payload(payload)) if isinstance(payload, Mapping) else ()
-            except ValueError:
-                carried = ()
-            decisions.extend(item.model_dump(mode="json") for item in carried)
-    unique: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
+            if value
+        )
+    )
+    has_typed_arrangement = plan_decisions.decision_is_resolved(
+        study, plan_decisions.ROSTER_ARRANGEMENT_DECISION
+    )
+    rows: list[Any] = []
+    if run_ids or has_typed_arrangement:
+        rows = list(
+            agent_runs.list_run_history(
+                study_id=_clean_text(study.get("id"), 160),
+                project_root=project_root,
+                limit=100,
+            ).get("runs", [])
+        )
+    records_by_run_id: dict[str, Mapping[str, Any]] = {}
+
+    def _payloads_for_run(candidate_run_id: str) -> Mapping[str, Any]:
+        if candidate_run_id in records_by_run_id:
+            return records_by_run_id[candidate_run_id]
+        row = next(
+            (item for item in rows if _clean_text(item.get("run_id"), 160) == candidate_run_id),
+            None,
+        )
+        record = (
+            agent_runs.read_run_record(str(row.get("project_dir") or ""))
+            if isinstance(row, Mapping)
+            else None
+        )
+        loaded = (
+            {}
+            if record is None or isinstance(record, RunRecordReadError)
+            else record.artifact_payloads
+        )
+        records_by_run_id[candidate_run_id] = loaded
+        return loaded
+
+    if has_typed_arrangement:
+        progress_receipt = plan_review_progress._receipt(study)
+        progress_run_id = (
+            progress_receipt.run_id
+            if progress_receipt is not None
+            and progress_receipt.study_id == str(study.get("id") or "")
+            else ""
+        )
+        ordered_candidates = list(
+            dict.fromkeys(
+                value
+                for value in (
+                    *run_ids,
+                    progress_run_id,
+                    *(_clean_text(item.get("run_id"), 160) for item in rows if isinstance(item, Mapping)),
+                )
+                if value
+            )
+        )
+        for candidate_run_id in ordered_candidates:
+            pair = plan_decisions.extract_roster_arrangement_pair(
+                _payloads_for_run(candidate_run_id)
+            )
+            if pair is None:
+                continue
+            primary_col, additional_cols = pair
+            recorded = plan_decisions.recorded_roster_arrangement_decision(
+                study,
+                primary=primary_col,
+                additional=additional_cols,
+                source_run_id=candidate_run_id,
+            )
+            if recorded is not None:
+                decisions.append(recorded)
+                break
+    for run_id in run_ids:
+        payload = _payloads_for_run(run_id).get(QUESTION_REQUIREMENTS_FILENAME)
+        try:
+            carried = (
+                recorded_exposure_decisions(thaw_payload(payload))
+                if isinstance(payload, Mapping)
+                else ()
+            )
+        except ValueError:
+            carried = ()
+        decisions.extend(item.model_dump(mode="json") for item in carried)
+    unique: dict[frozenset[str], dict[str, Any]] = {}
     for item in decisions:
-        # One answer per exposure set: the newest (this request's) wins.
-        unique.setdefault((item["primary"], tuple(sorted(item["additional"]))), item)
+        # One answer per exposure set: the newest (this request's or recorded confirmation) wins.
+        unique.setdefault(frozenset((item["primary"], *item["additional"])), item)
     return list(unique.values())
 
 
@@ -7428,6 +7552,8 @@ def _materialization_concept_roster(
     foundation_profile: Mapping[str, Any],
     development_resume_acquisition: Optional[_DevelopmentResumeAcquisition],
     baseline_requirements: Optional[AcceptedBaselineRequirements] = None,
+    exposure_decisions: Sequence[Mapping[str, Any]] = (),
+    protected_concepts: Sequence[str] = (),
 ) -> Dict[str, tuple[str, ...]]:
     """Resolve the patient-level roster for a reviewed execution.
 
@@ -7462,6 +7588,65 @@ def _materialization_concept_roster(
             else foundation_profile["static_concepts"]
         ),
     }
+    if exposure_decisions and materialized is None:
+        from easyicu.webserver.research_launch_scientific import (
+            _source_concept_for_operational_column,
+        )
+
+        available_concepts = tuple(foundation_profile.get("available_concepts") or ())
+        available_map = {str(item): item for item in available_concepts if str(item or "").strip()}
+        already_classified = set(roster["static_concepts"]) | set(roster["outcome_concepts"])
+        protected = (
+            {str(item).strip() for item in protected_concepts if str(item or "").strip()}
+            | already_classified
+        )
+        feature_list = list(roster["required_feature_concepts"])
+
+        def _resolve_available_concept(column: str) -> Optional[str]:
+            clean = str(column or "").strip()
+            if not clean or not available_map:
+                return None
+            return _source_concept_for_operational_column(clean, by_id=available_map)
+
+        # Follow the same optional-carry discipline as ``cohort_optional_robustness_concepts``:
+        # only concepts verified in the bound export catalog are added; never invent a column.
+        for decision in exposure_decisions:
+            if not isinstance(decision, Mapping):
+                continue
+            option = str(decision.get("option") or "").strip()
+            primary_col = str(decision.get("primary") or "").strip()
+            additional_cols = [
+                str(item or "").strip()
+                for item in (decision.get("additional") or ())
+                if str(item or "").strip()
+            ]
+            resolved_primary = _resolve_available_concept(primary_col)
+            if option in {"analyse_both", "primary_and_secondary"}:
+                for col in (primary_col, *additional_cols):
+                    resolved_col = _resolve_available_concept(col)
+                    if (
+                        resolved_col is not None
+                        and resolved_col not in already_classified
+                        and resolved_col not in feature_list
+                    ):
+                        feature_list.append(resolved_col)
+            elif option == "only_primary":
+                if (
+                    resolved_primary is not None
+                    and resolved_primary not in already_classified
+                    and resolved_primary not in feature_list
+                ):
+                    feature_list.append(resolved_primary)
+                omitted = {
+                    resolved_col
+                    for col in additional_cols
+                    if (resolved_col := _resolve_available_concept(col)) is not None
+                    and resolved_col != resolved_primary
+                    and resolved_col not in protected
+                }
+                if omitted:
+                    feature_list = [col for col in feature_list if col not in omitted]
+        roster["required_feature_concepts"] = tuple(dict.fromkeys(feature_list))
     if baseline_requirements is not None:
         from easyicu.concept_output_sources import resolve_composite_concept_output
         from easyicu.webserver.scientific_runtime_projection import (
@@ -8052,6 +8237,12 @@ def make_research_pipeline_run_runner(
                     study, bound=patient_grouping,
                     first_icu_stay_restricted=_verified_first_icu_stay_or_none(study) is not None,
                 )
+            carried_exposure_decisions = _carried_exposure_decisions(
+                study=study,
+                project_root=project_root,
+                change_request=bound_change_request,
+                source_run_id=source_run_id,
+            )
             if execution_resume_inputs is not None:
                 acquisition = _execution_resume_acquisition_projection(
                     execution_resume_inputs
@@ -8077,6 +8268,22 @@ def make_research_pipeline_run_runner(
                     operationalized_columns=metadata_operationalized_columns,
                 )
             elif metadata_only_planning:
+                arrangement_added: list[str] = []
+                arrangement_omitted: set[str] = set()
+                for decision in carried_exposure_decisions:
+                    opt = str(decision.get("option") or "").strip()
+                    p_col = str(decision.get("primary") or "").strip()
+                    add_cols = [
+                        str(item or "").strip()
+                        for item in (decision.get("additional") or ())
+                        if str(item or "").strip()
+                    ]
+                    if opt in {"analyse_both", "primary_and_secondary"}:
+                        arrangement_added.extend([p_col, *add_cols])
+                    elif opt == "only_primary":
+                        if p_col:
+                            arrangement_added.append(p_col)
+                        arrangement_omitted.update(c for c in add_cols if c != p_col)
                 acquisition = _metadata_only_planning_acquisition(
                     database=database,
                     export_path=export_path,
@@ -8096,7 +8303,7 @@ def make_research_pipeline_run_runner(
                         metadata_planning_coordinates.get("target_outcome"),
                         metadata_planning_coordinates.get("primary_exposure"),
                         # Every concept the question names reaches the roster,
-                        # so the plan can state what the question asks of it.
+                        # except additional exposures explicitly omitted by a recorded choice.
                         *(
                             column
                             for item in metadata_planning_coordinates.get(
@@ -8104,7 +8311,9 @@ def make_research_pipeline_run_runner(
                             )
                             or ()
                             for column in item["concepts"]
+                            if column not in arrangement_omitted
                         ),
+                        *arrangement_added,
                         *candidate_outcome_concepts,
                         *(metadata_planning_coordinates.get("required_adjustment_concepts") or ()),
                         *(metadata_planning_coordinates.get("required_subgroup_concepts") or ()),
@@ -8150,6 +8359,16 @@ def make_research_pipeline_run_runner(
                     foundation_profile=foundation_profile,
                     development_resume_acquisition=development_resume_acquisition,
                     baseline_requirements=bound_baseline_requirements,
+                    exposure_decisions=carried_exposure_decisions,
+                    protected_concepts=(
+                        target or "",
+                        *covariates,
+                        *(
+                            variable
+                            for spec in sensitivity_specs
+                            for variable in spec.source_materialization_variables
+                        ),
+                    ),
                 )
                 from easyicu.webserver.scientific_runtime_projection import (
                     required_host_derivations as _required_host_derivations,
@@ -8524,6 +8743,7 @@ def make_research_pipeline_run_runner(
                 if decision.disposition == "include"
                 and decision.evidence_role == "direct_comparator"
             )
+            host_derived_bindings: tuple[dict[str, Any], ...] = ()
             try:
                 runtime_dependence = run_patient_grouping.runtime_patient_dependence(
                     patient_grouping, validated_analysis_design, study=candidate_planning_study,
@@ -8561,6 +8781,32 @@ def make_research_pipeline_run_runner(
                         runtime_direct_comparator_keys
                     ),
                 )
+                if runtime_projection is not None:
+                    host_derived_bindings = tuple(
+                        runtime_projection.host_derived_covariate_bindings
+                    )
+                if (
+                    not host_derived_bindings
+                    and covariate_selection == "exact"
+                    and covariates
+                    and not metadata_only_planning
+                    and execution_resume_inputs is None
+                    and Path(acquisition.universe_path).is_file()
+                ):
+                    from easyicu.webserver.scientific_runtime_projection import (
+                        resolve_operational_covariates,
+                    )
+
+                    cov_resolution = resolve_operational_covariates(
+                        Path(acquisition.universe_path),
+                        declared_covariates=covariates,
+                        operationalizations=dict(
+                            study.get("covariate_operationalizations") or {}
+                        ),
+                    )
+                    host_derived_bindings = tuple(
+                        binding.to_dict() for binding in cov_resolution.host_derived_bindings
+                    )
             except WebScientificRuntimeProjectionError as exc:
                 raise ResearchPipelineRunError(
                     exc.code,
@@ -8697,10 +8943,7 @@ def make_research_pipeline_run_runner(
             declarations = research_context_declarations(
                 replace(scientific, patient_grouping=patient_grouping), export_path=export_path, acquisition=acquisition,
                 source_identity=prepared.source_identity.to_dict() if prepared.source_identity is not None else None,
-                exposure_decisions=_carried_exposure_decisions(
-                    study=study, project_root=project_root, change_request=bound_change_request,
-                    source_run_id=source_run_id,
-                ),
+                exposure_decisions=carried_exposure_decisions,
             )
             from .research_launch_population import resolved_launch_population_mode
 
@@ -9079,6 +9322,7 @@ def make_research_pipeline_run_runner(
                     pending=outcome,
                     plan_revision_source_run_id=source_run_id,
                     compiled_configuration_source_run_id=execution.compiled_configuration_source_run_id,
+                    host_derived_covariate_bindings=host_derived_bindings,
                     **({"plan_repair": plan_repair} if plan_repair is not None else {}),
                 )
             projection = _write_terminal_projection(
@@ -9091,6 +9335,7 @@ def make_research_pipeline_run_runner(
                 run_dir=Path(outcome.manifest_path).parent,
                 plan_revision_source_run_id=source_run_id,
                 compiled_configuration_source_run_id=execution.compiled_configuration_source_run_id,
+                host_derived_covariate_bindings=host_derived_bindings,
             )
             _cleanup_recovery_after_projection(
                 wrapper_dir=wrapper_dir,
@@ -9117,6 +9362,13 @@ def make_research_pipeline_run_runner(
                     str(job.id) if execution_resume_target is not None else None
                 ),
             )
+            from easyicu.webserver.pi_copilot.plan_decisions import (
+                covariate_operationalization_stop_result,
+            )
+
+            decision_result = covariate_operationalization_stop_result(wrapper_dir)
+            if decision_result is not None:
+                return decision_result
             raise
         except Exception as exc:
             from easyicu.webserver.provider_job_recovery import defer_provider_failure

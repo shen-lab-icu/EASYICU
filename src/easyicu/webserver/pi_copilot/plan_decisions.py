@@ -5029,6 +5029,231 @@ def recorded_roster_arrangement_decision(
     return None
 
 
+def extract_roster_arrangement_pair(
+    payloads: Mapping[str, Any] | None = None,
+    *,
+    review_summary: Mapping[str, Any] | None = None,
+) -> tuple[str, tuple[str, ...]] | None:
+    """Recover ``(primary, additional)`` columns from a run's arrangement evidence."""
+
+    def _pair(choice: Mapping[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+        primary = str(
+            choice.get("primary_exposure")
+            or choice.get("primary")
+            or choice.get("primary_column")
+            or ""
+        ).strip()
+        raw_add = (
+            choice.get("additional_exposures")
+            if choice.get("additional_exposures") is not None
+            else (
+                choice.get("additional")
+                if choice.get("additional") is not None
+                else choice.get("additional_columns")
+            )
+        )
+        additional = tuple(
+            dict.fromkeys(
+                str(item or "").strip()
+                for item in (raw_add or ())
+                if str(item or "").strip() and str(item or "").strip() != primary
+            )
+        )
+        return (primary, additional) if primary and additional else None
+
+    if isinstance(payloads, Mapping):
+        for key in ("question_requirements_review.json", "question_requirements.json"):
+            qr = payloads.get(key)
+            judged = qr.get("judged") if isinstance(qr, Mapping) else None
+            if not isinstance(judged, Sequence) or isinstance(judged, (str, bytes)):
+                continue
+            for item in judged:
+                if not isinstance(item, Mapping):
+                    continue
+                choice = item.get("exposure_choice")
+                if isinstance(choice, Mapping):
+                    found = _pair(choice)
+                    if found is not None:
+                        return found
+        sci = payloads.get("scientific_plan_review.json")
+        findings = sci.get("findings") if isinstance(sci, Mapping) else None
+        if isinstance(findings, Sequence) and not isinstance(findings, (str, bytes)):
+            for item in findings:
+                if (
+                    isinstance(item, Mapping)
+                    and str(item.get("code") or "").strip() == ROSTER_ARRANGEMENT_DECISION
+                ):
+                    ctx = item.get("decision_context")
+                    if isinstance(ctx, Mapping):
+                        found = _pair(ctx)
+                        if found is not None:
+                            return found
+
+    if isinstance(review_summary, Mapping):
+        arr = review_summary.get("exposure_arrangement")
+        if isinstance(arr, Mapping):
+            found = _pair(arr)
+            if found is not None:
+                return found
+        qr_val = review_summary.get("question_requirements")
+        qr_rows = qr_val.get("items") if isinstance(qr_val, Mapping) else qr_val
+        if isinstance(qr_rows, Sequence) and not isinstance(qr_rows, (str, bytes)):
+            for row in qr_rows:
+                if isinstance(row, Mapping) and isinstance(row.get("exposure_choice"), Mapping):
+                    found = _pair(row["exposure_choice"])
+                    if found is not None:
+                        return found
+    return None
+
+
+def pending_roster_arrangement_card(
+    study: Mapping[str, Any],
+    payloads: Mapping[str, Any] | None = None,
+    *,
+    review_summary: Mapping[str, Any] | None = None,
+) -> Dict[str, Any] | None:
+    """Project an unresolved roster-arrangement question as an authorization card entry."""
+
+    normalized_summary = review_summary
+    if isinstance(review_summary, Mapping) and isinstance(
+        review_summary.get("question_requirements"), Mapping
+    ):
+        qr_items = review_summary["question_requirements"].get("items")
+        if isinstance(qr_items, Sequence) and not isinstance(qr_items, (str, bytes)):
+            normalized_summary = {
+                **dict(review_summary),
+                "question_requirements": list(qr_items),
+            }
+    question = pending_roster_arrangement_question(
+        study, payloads, review_summary=normalized_summary,
+    )
+    if question is None:
+        return None
+    return {**question, "requires_user_authorization": True}
+
+
+def covariate_operationalization_stop_decision(
+    study: Mapping[str, Any],
+    *,
+    code: str,
+    exc: BaseException | None = None,
+    details: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Build or extract the signed decision card for a covariate-operationalization stop."""
+
+    if code not in {
+        "web_covariate_operationalization_required",
+        "web_covariate_operationalization_ambiguous",
+    }:
+        return None
+    raw_details: Mapping[str, Any] | None = details if isinstance(details, Mapping) else None
+    if raw_details is None and exc is not None:
+        for candidate in (exc, getattr(exc, "__cause__", None), getattr(exc, "__context__", None)):
+            exc_details = getattr(candidate, "details", None)
+            if isinstance(exc_details, Mapping) and (
+                isinstance(exc_details.get("decision_card"), Mapping)
+                or exc_details.get("missing_operationalizations")
+                or exc_details.get("colliding_covariates")
+            ):
+                raw_details = exc_details
+                break
+    if not isinstance(raw_details, Mapping):
+        return None
+    raw_card = raw_details.get("decision_card")
+    if (
+        isinstance(raw_card, Mapping)
+        and raw_card.get("decision_code") == COVARIATE_OPERATIONALIZATION_DECISION
+        and isinstance(raw_card.get("options"), Sequence)
+        and raw_card.get("card_sha256")
+    ):
+        return dict(raw_card)
+    missing = raw_details.get("missing_operationalizations") or raw_details.get("colliding_covariates")
+    if not isinstance(missing, Sequence) or isinstance(missing, (str, bytes)) or not missing:
+        return None
+    return build_covariate_operationalization_decision_card(
+        missing_covariates=[str(item) for item in missing if str(item or "").strip()],
+        candidate_columns=(
+            raw_details.get("candidate_columns")
+            if isinstance(raw_details.get("candidate_columns"), Mapping)
+            else {}
+        ),
+        resolution_status=(
+            raw_details.get("resolution_status")
+            if isinstance(raw_details.get("resolution_status"), Mapping)
+            else None
+        ),
+        declared_covariates=list(study.get("covariates") or ()),
+    )
+
+
+def covariate_operationalization_stop_result(wrapper_dir: Path) -> dict[str, Any] | None:
+    """Return a persisted covariate-operationalization stop as a plan_decision_pending result."""
+
+    try:
+        manifest = json.loads(
+            (wrapper_dir / "source_run_manifest.json").read_text(encoding="utf-8")
+        )
+        if not isinstance(manifest, dict) or manifest.get("status") != "plan_decision_pending":
+            return None
+        card = manifest.get("plan_decision")
+        if (
+            not isinstance(card, Mapping)
+            or card.get("decision_code") != COVARIATE_OPERATIONALIZATION_DECISION
+            or not card.get("card_sha256")
+        ):
+            return None
+        gate = json.loads((wrapper_dir / "quality_gate.json").read_text(encoding="utf-8"))[
+            "gate"
+        ]
+    except (OSError, ValueError, KeyError):
+        return None
+    return {
+        "run_id": manifest["run_id"],
+        "project_dir": str(wrapper_dir),
+        "status": "plan_decision_pending",
+        "gate": gate,
+        "plan_decision": dict(card),
+        "human_review_pending": False,
+        "analysis_started": False,
+        "uploads": 0,
+    }
+
+
+def pending_covariate_operationalization_card(
+    study: Mapping[str, Any],
+    payloads: Mapping[str, Any] | None,
+) -> Dict[str, Any] | None:
+    """Project an unresolved covariate-operationalization stop card as an authorization item."""
+
+    question = pending_covariate_operationalization_question(study, payloads)
+    if question is None and isinstance(payloads, Mapping):
+        manifest = payloads.get("source_run_manifest.json")
+        if (
+            isinstance(manifest, Mapping)
+            and manifest.get("status") == "plan_decision_pending"
+            and isinstance(manifest.get("plan_decision"), Mapping)
+            and manifest["plan_decision"].get("decision_code")
+            == COVARIATE_OPERATIONALIZATION_DECISION
+        ):
+            question = pending_covariate_operationalization_question(
+                study,
+                {
+                    "quality_gate.json": {
+                        "gate": {
+                            "reason": "web_covariate_operationalization_required",
+                            "detail": {
+                                "decision_code": COVARIATE_OPERATIONALIZATION_DECISION,
+                                "decision_card": manifest["plan_decision"],
+                            },
+                        }
+                    }
+                },
+            )
+    if question is None:
+        return None
+    return {**question, "requires_user_authorization": True}
+
+
 __all__ = [
     "AGENT_POST_BASELINE_LANDMARK_SPEC_ID",
     "COVARIATE_DROPPED_LIMITATION_KEY",
@@ -5050,12 +5275,17 @@ __all__ = [
     "capability_gap_stop_result",
     "compile_agent_plan_configuration",
     "compile_plan_decision",
+    "covariate_operationalization_stop_decision",
+    "covariate_operationalization_stop_result",
     "decision_is_resolved",
     "endpoint_decision_options",
+    "extract_roster_arrangement_pair",
     "host_derived_covariate_bindings_for_card",
     "match_roster_arrangement_chat_reply",
     "pending_authorization_questions",
+    "pending_covariate_operationalization_card",
     "pending_covariate_operationalization_question",
+    "pending_roster_arrangement_card",
     "pending_roster_arrangement_question",
     "pending_capability_gap_decision",
     "landmark_unavailable_timing_question",
