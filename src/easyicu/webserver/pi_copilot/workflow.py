@@ -63,7 +63,13 @@ from .contracts import (
 )
 from .plan_projection import project_plan_conversation_preview
 from .exposure_group_notes import project_exposure_groups
-from .question_requirement_notes import exposure_arrangement_offer, project_question_requirement_notes
+from .question_requirement_notes import (
+    REQUIREMENT_REVIEW_DECISION_CODES,
+    exposure_arrangement_offer,
+    has_requirement_records,
+    project_question_requirement_notes,
+    reviewed_requirement_forward_decision,
+)
 from .population_preparation import (
     UNSOURCED_FIRST_STAY_DROPPED, current_population_preparation, study_for_next_plan,
 )
@@ -847,7 +853,7 @@ def build_research_workflow_snapshot(
                 projected_authorization_question(item)
                 for item in review_findings[:40]
                 if isinstance(item, Mapping)
-                and bool(item.get("requires_user_authorization"))
+                and item.get("requires_user_authorization") is True
                 and str(item.get("code") or "") not in legacy_proposal_codes
                 and str(item.get("code") or "")
                 not in resolved_study_authority_codes
@@ -1660,19 +1666,6 @@ def _repeated_stays_decided(study: Mapping[str, Any]) -> bool:
     )
 
 
-def _scientific_review_facts(review: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """The facts of the exact scientific review shown with this plan."""
-
-    payloads = review.get("artifact_payloads")
-    scientific = (
-        payloads.get("scientific_plan_review.json")
-        if isinstance(payloads, Mapping)
-        else None
-    )
-    facts = scientific.get("facts") if isinstance(scientific, Mapping) else None
-    return facts if isinstance(facts, Mapping) else None
-
-
 def _enrich_plan_review(
     snapshot: ResearchWorkflowSnapshot,
     *,
@@ -1703,7 +1696,15 @@ def _enrich_plan_review(
         else None
     )
     pending_card = decision or gap_decision
-    if pending_card is not None and snapshot.next_action_code == "failed_pipeline_requires_fresh_plan":
+    if pending_card is not None and (
+        snapshot.next_action_code == "failed_pipeline_requires_fresh_plan"
+        or (gap_decision is not None and snapshot.next_action_code == "plan_scientific_changes_required")
+    ):
+        requirements = (
+            [plan_decisions.capability_gap_requirement_item(gap_decision)]
+            if gap_decision is not None else []
+        )
+        requirement_copy = {"requirements": requirements} if requirements else {}
         return snapshot.model_copy(update={
             "next_action_code": "plan_scientific_changes_required",
             "next_actions": [],
@@ -1715,10 +1716,14 @@ def _enrich_plan_review(
                 }) if stage.id == "plan" else stage
                 for stage in snapshot.stages
             ],
-            "plan_review_summary": {"authorization_questions": [{
-                "code": pending_card.decision_code, "requires_user_authorization": True,
-                "decision_context": pending_card.model_dump(mode="json"),
-            }]},
+            "plan_review_summary": {
+                **requirement_copy,
+                "authorization_questions": [{
+                    "code": pending_card.decision_code, "requires_user_authorization": True,
+                    "decision_context": pending_card.model_dump(mode="json"),
+                    **requirement_copy,
+                }],
+            },
         })
     if covariate_question is not None and (
         snapshot.next_action_code == "failed_pipeline_requires_fresh_plan"
@@ -1741,6 +1746,31 @@ def _enrich_plan_review(
         })
     agent_plan = payloads.get("agent_plan.json")
     review_summary = snapshot.plan_review_summary
+    if isinstance(review_summary, Mapping):
+        requirement_offer = reviewed_requirement_forward_decision(study, payloads)
+        summary = dict(review_summary)
+        notes = summary.get("question_requirements")
+        if isinstance(notes, Mapping):
+            notes = {key: value for key, value in notes.items() if key != "forward_decision"}
+            if requirement_offer is not None and snapshot.next_action_code in {
+                "plan_scientific_changes_required",
+                "agent_plan_revision_nonconvergent",
+                "question_requirement_not_covered",
+                "question_requirement_capability_gap",
+                "agent_plan_configuration_required",
+            }:
+                notes["forward_decision"] = requirement_offer
+                if requirement_offer.get("requirements"):
+                    summary["requirements"] = requirement_offer["requirements"]
+            summary["question_requirements"] = notes
+        if has_requirement_records(payloads):
+            # The bound judgment owns these options when present.
+            summary["authorization_questions"] = [
+                item for item in (summary.get("authorization_questions") or ())
+                if isinstance(item, Mapping) and item.get("code") not in REQUIREMENT_REVIEW_DECISION_CODES
+            ]
+        review_summary = summary
+        snapshot = snapshot.model_copy(update={"plan_review_summary": summary})
     if (
         isinstance(review_summary, Mapping)
         and isinstance(agent_plan, Mapping)
@@ -1886,17 +1916,7 @@ def _enrich_plan_review(
         if summary_changed:
             summary_cur["authorization_questions"] = cur_questions
             snapshot = snapshot.model_copy(update={"plan_review_summary": summary_cur})
-    current_summary = snapshot.plan_review_summary
-    remediation = (
-        current_summary.get("remediation_buckets")
-        if isinstance(current_summary, Mapping)
-        else None
-    )
-    runtime_codes = (
-        remediation.get("runtime_capability")
-        if isinstance(remediation, Mapping)
-        else None
-    )
+    review_facts, runtime_codes = plan_decisions.runtime_configuration_review(payloads)
     # A candidate reviewed before the study chose clustered inference was
     # planned without the source's patient grouping, so it is approvable only
     # with a "patient identity unavailable" limitation.  When the bound source
@@ -1914,6 +1934,7 @@ def _enrich_plan_review(
     )
     if (
         isinstance(agent_plan, Mapping)
+        and isinstance(snapshot.plan_review_summary, Mapping)
         and isinstance(runtime_codes, list)
         and runtime_codes
         and (
@@ -1936,7 +1957,7 @@ def _enrich_plan_review(
             study=study,
             agent_plan=agent_plan,
             runtime_finding_codes=runtime_codes,
-            review_facts=_scientific_review_facts(review),
+            review_facts=review_facts,
             exposure_groups=exposure_groups if isinstance(exposure_groups, list) else None,
         )
     ):

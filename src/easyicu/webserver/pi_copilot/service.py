@@ -4342,12 +4342,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if isinstance(scientific_review, Mapping)
             else None
         )
-        authorized_codes = {
-            str(item.get("code") or "")
-            for item in findings or []
-            if isinstance(item, Mapping)
-            and item.get("requires_user_authorization") is True
-        }
+        authorized_codes = plan_decisions.review_finding_decision_codes(context, payloads)
         if pending_decision is not None:
             authorized_codes.add(pending_decision.decision_code)
         if roster_question is not None:
@@ -4683,19 +4678,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 status_code=409,
                 details=plan_review_progress.compile_lineage_state(context, row, review),
             )
-        scientific_review = payloads.get("scientific_plan_review.json")
-        facts = (
-            scientific_review.get("facts")
-            if isinstance(scientific_review, Mapping)
-            else None
-        )
-        buckets = facts.get("remediation_buckets") if isinstance(facts, Mapping) else None
-        runtime_codes = (
-            buckets.get("runtime_capability")
-            if isinstance(buckets, Mapping)
-            else None
-        )
-        runtime_codes = runtime_codes if isinstance(runtime_codes, list) else []
+        facts, runtime_codes = plan_decisions.runtime_configuration_review(payloads)
         agent_plan = payloads.get("agent_plan.json")
         if not isinstance(agent_plan, Mapping):
             raise PiCopilotError(

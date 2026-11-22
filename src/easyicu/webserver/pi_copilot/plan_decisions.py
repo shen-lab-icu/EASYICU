@@ -23,6 +23,7 @@ from easyicu.research_agent.contracts.trajectory_design import (
     executable_trajectory_coordinates,
     normalize_trajectory_design,
 )
+from easyicu.research_agent.planning.progressive_contract import fit_explanatory_text
 from easyicu.research_agent.planning.question_requirements import (
     DEFAULT_HANDLING_CONFIRMATION_KEY,
     DEFAULT_HANDLING_OPTION_ID,
@@ -376,6 +377,33 @@ def pending_authorization_questions(
             continue
         result.append(dict(raw))
     return result
+
+
+def review_finding_decision_codes(
+    study: Mapping[str, Any], payloads: Mapping[str, Any]
+) -> set[str]:
+    """Decision codes owned by scientific findings or the bound requirement judgment."""
+    from .question_requirement_notes import (
+        REQUIREMENT_REVIEW_DECISION_CODES,
+        has_requirement_records,
+        reviewed_requirement_forward_decision,
+    )
+
+    scientific_review = payloads.get("scientific_plan_review.json")
+    findings = scientific_review.get("findings") if isinstance(scientific_review, Mapping) else None
+    codes = {
+        str(item.get("code") or "")
+        for item in findings or ()
+        if isinstance(item, Mapping) and item.get("requires_user_authorization") is True
+    }
+    if has_requirement_records(payloads):
+        codes.difference_update(REQUIREMENT_REVIEW_DECISION_CODES)
+        forward = reviewed_requirement_forward_decision(study, payloads)
+        if forward and any(
+            option.get("kind") == "decision" for option in forward["decision_context"]["options"]
+        ):
+            codes.add(forward["code"])
+    return codes
 
 
 def _landmark_axis_columns(outcome: str) -> Dict[str, str]:
@@ -2228,6 +2256,48 @@ class CapabilityGapConfirmationDecision(BaseModel):
     card_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+_CAPABILITY_GAP_LABELS = {
+    "levels_from_thresholds_unavailable": ("Grouping by thresholds", "按阈值分组"),
+    "longitudinal_representation_unavailable": ("Longitudinal measurements", "纵向测量"),
+    "multiple_sources_required": ("Analysis across multiple data sources", "跨数据源分析"),
+    "estimand_unsupported": ("Requested estimand", "题面要求的估计目标"),
+    "design_element_unsupported": ("Requested design element", "题面要求的设计要素"),
+}
+_CAPABILITY_GAP_ELEMENT_LABELS = {
+    "population": ("population", "研究人群"),
+    "exposure": ("exposure", "暴露"),
+    "outcome": ("outcome", "结局"),
+    "timing": ("timing", "时间设计"),
+    "comparison": ("comparison", "比较方案"),
+    "analysis": ("analysis", "分析方法"),
+}
+
+
+def capability_gap_requirement_item(card: CapabilityGapConfirmationDecision) -> Dict[str, Any]:
+    """Name a pre-plan gap from the validated card's typed coordinates."""
+    en, zh = _CAPABILITY_GAP_LABELS.get(
+        card.requirement, (card.requirement.replace("_", " "), card.requirement)
+    )
+    if card.element in _CAPABILITY_GAP_ELEMENT_LABELS:
+        element_en, element_zh = _CAPABILITY_GAP_ELEMENT_LABELS[card.element]
+        en, zh = f"{en} ({element_en})", f"{zh}（{element_zh}）"
+    if card.concept:
+        concept_en, concept_zh = _reader_labels(card.concept)
+        en, zh = f"{en} · {concept_en}", f"{zh} · {concept_zh}"
+    label_en, full_label_en = fit_explanatory_text(en, 120)
+    label_zh, full_label_zh = fit_explanatory_text(zh, 120)
+    return {
+        "id": card.requirement,
+        "kind": card.requirement,
+        "label_en": label_en,
+        "label_zh": label_zh,
+        **({"full_label_en": full_label_en} if full_label_en else {}),
+        **({"full_label_zh": full_label_zh} if full_label_zh else {}),
+        **({"element": card.element} if card.element else {}),
+        **({"concept": card.concept} if card.concept else {}),
+    }
+
+
 def _capability_gap_card_digest(body: Mapping[str, Any]) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -3727,6 +3797,19 @@ def compile_agent_plan_configuration(
         patch=patch,
         runtime_finding_codes=codes,
     )
+
+
+def runtime_configuration_review(
+    payloads: Mapping[str, Any],
+) -> tuple[Mapping[str, Any] | None, list[str]]:
+    """Read the runtime compiler's inputs from the immutable scientific review."""
+    review = payloads.get("scientific_plan_review.json")
+    facts = review.get("facts") if isinstance(review, Mapping) else None
+    if not isinstance(facts, Mapping):
+        return None, []
+    buckets = facts.get("remediation_buckets")
+    codes = buckets.get("runtime_capability") if isinstance(buckets, Mapping) else None
+    return facts, codes if isinstance(codes, list) else []
 
 
 def agent_plan_configuration_available(
