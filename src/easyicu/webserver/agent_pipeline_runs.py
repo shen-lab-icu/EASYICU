@@ -122,7 +122,7 @@ from easyicu.research_agent.reporting.system_validation_report import (
     projection_payload_sha256,
     render_system_validation_html,
 )
-from easyicu.research_agent.reporting.writer_stop import writer_stop
+from easyicu.research_agent.reporting.writer_stop import WRITER_FAILURE_CODES, write_writer_failure_receipt, writer_stop
 from easyicu.research_agent.trajectory.scientific_runtime_authority import (
     TrajectoryScientificAuthorityError,
 )
@@ -1685,13 +1685,12 @@ def _write_pipeline_failure_diagnostic(
     if execution_retry_id is not None:
         attempt_digest = hashlib.sha256(execution_retry_id.encode("utf-8")).hexdigest()
         relative = f"diagnostics/execution_retries/{attempt_digest}.json"
-    try:
-        target = wrapper_dir / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        _write_json(target, payload)
-    except OSError:
-        return None
-    return relative
+    from easyicu.research_agent.reporting.host_delivery_receipt import write_pipeline_failure_receipt
+    from easyicu.webserver.hosted import require_instance_path
+
+    return write_pipeline_failure_receipt(
+        wrapper_dir, payload, relative=relative, check_path=require_instance_path,
+    )
 
 
 def _foundation_selection_failure(selection: Any, wrapper_dir: Path) -> dict[str, Any]:
@@ -4665,7 +4664,10 @@ def _gate_from_axes(axes: Mapping[str, Any], *, pending: bool) -> Dict[str, Any]
     outcomes = completion_outcomes(axes, pending=pending)
     delivery_failure = axes.get("host_delivery_failure") if not pending and host_delivery_checks_apply(axes) else None
     manuscript = outcomes["manuscript_outcome"]
-    projection_blocked = manuscript["reason_code"] in {MANUSCRIPT_CRITIQUE_BLOCKED, MANUSCRIPT_TABLE_PROJECTION_BLOCKED}
+    writer_failed = manuscript["reason_code"] in WRITER_FAILURE_CODES
+    projection_blocked = writer_failed or manuscript["reason_code"] in {
+        MANUSCRIPT_CRITIQUE_BLOCKED, MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
+    }
     blocked_reason = manuscript["reason_code"] if projection_blocked else delivery_failure
     analysis_complete = outcomes["analysis_outcome"]["status"] == "completed"
     status = "analysis_only" if analysis_complete and not blocked_reason else "blocked"
@@ -4701,6 +4703,7 @@ def _gate_from_axes(axes: Mapping[str, Any], *, pending: bool) -> Dict[str, Any]
         **outcomes,
         **({"manuscript_detail": {key: value for key, value in manuscript.items() if key != "status"}}
            if projection_blocked else {}),
+        **({"detail": writer_stop(axes.get("writer_stop"))} if writer_failed else {}),
         "status": status,
         "reason": reason,
         "reportable": False,
@@ -5310,8 +5313,9 @@ def _check_host_manuscript_delivery(
         reason = detail["reason_code"]
         concern = {"manuscript_critique_concern": detail["concern"]} if reason == MANUSCRIPT_CRITIQUE_BLOCKED else {}
         gate.update(completion_outcomes({**axes, **concern, "host_delivery_failure": reason}))
-        gate.update(status="blocked", reason=reason, reportable=False, draft_unlocked=False)
-        gate["manuscript_detail"] = detail
+        gate.update(status="blocked", reportable=False, draft_unlocked=False)
+        if gate["reason"] not in WRITER_FAILURE_CODES:
+            gate.update(reason=reason, manuscript_detail=detail)
         for check in gate["checks"]:
             if check["id"] in {"manuscript_ready", "publication_ready", "paper_authorized"}:
                 check.update(passed=False, reason=reason)
@@ -5658,11 +5662,16 @@ def _write_projection(
     if repair_detail:
         gate["detail"] = {**(gate.get("detail") or {}), "reason_code": gate["reason"], **repair_detail}
     source = study.get("data_source")
+    if run_dir is not None and (failure := writer_stop(axes.get("writer_stop"))) and failure.get("stage") == "write":
+        from easyicu.webserver.hosted import require_instance_path
+
+        write_writer_failure_receipt(wrapper_dir, failure, check_path=require_instance_path)
     gate["next_actions"] = project_stop_next_actions(
         gate, pending_reason_codes=[item["reason_code"] for item in pending_requests],
         database=source.get("database") if isinstance(source, Mapping) else None,
         report_rewrite_available=(
-            run_dir is not None and gate["reason"] == MANUSCRIPT_CRITIQUE_BLOCKED
+            run_dir is not None and gate["reason"] in {MANUSCRIPT_CRITIQUE_BLOCKED, *WRITER_FAILURE_CODES}
+            and gate["analysis_outcome"]["status"] == "completed"
             and _report_rewrite_inputs_ready(wrapper_dir, run_dir)
         ),
     )
@@ -7383,20 +7392,20 @@ def writer_never_reached(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _critique_needs_report_rewrite(row: Mapping[str, Any]) -> bool:
+def _writing_stop_needs_report_rewrite(row: Mapping[str, Any]) -> bool:
     from easyicu.research_agent.reporting.completion import MANUSCRIPT_CRITIQUE_BLOCKED
 
     analysis, manuscript = row.get("analysis_outcome"), row.get("manuscript_outcome")
     return (
         isinstance(analysis, Mapping) and analysis.get("status") == "completed"
-        and isinstance(manuscript, Mapping) and manuscript.get("status") == "not_passed"
-        and manuscript.get("reason_code") == MANUSCRIPT_CRITIQUE_BLOCKED
+        and isinstance(manuscript, Mapping) and manuscript.get("status") in {"not_passed", "draft_with_open_items"}
+        and manuscript.get("reason_code") in {MANUSCRIPT_CRITIQUE_BLOCKED, *WRITER_FAILURE_CODES}
     )
 
 
 def completed_run_needs_report_rewrite(row: Mapping[str, Any]) -> bool:
     return writer_never_reached(row) or (
-        row.get("run_status") == "completed" and _critique_needs_report_rewrite(row)
+        row.get("run_status") == "completed" and _writing_stop_needs_report_rewrite(row)
     )
 
 
@@ -7721,7 +7730,7 @@ def _cleanup_recovery_after_projection(
 
         sealed = retain_completed_append_source(wrapper_dir=wrapper_dir, projection=projection)
         manuscript = gate.get("manuscript_outcome")
-        keep_report_source = _critique_needs_report_rewrite(gate) or (
+        keep_report_source = _writing_stop_needs_report_rewrite(gate) or (
             isinstance(manuscript, Mapping) and manuscript.get("reason_code") == WRITER_TRANSPORT_UNAVAILABLE
         )
         # A seal that failed keeps the seed, so the source can be sealed again (B34).

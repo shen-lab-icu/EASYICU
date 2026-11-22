@@ -1633,6 +1633,10 @@
     ],
     [
       "easyicu.research_agent.agents.reporting",
+      "easyicu.research_agent.contracts.control_signals"
+    ],
+    [
+      "easyicu.research_agent.agents.reporting",
       "easyicu.research_agent.providers.clients"
     ],
     [
@@ -1662,6 +1666,10 @@
     [
       "easyicu.research_agent.agents.reporting",
       "easyicu.research_agent.reporting.manuscript_surface"
+    ],
+    [
+      "easyicu.research_agent.agents.reporting",
+      "easyicu.research_agent.reporting.writer_stop"
     ],
     [
       "easyicu.research_agent.agents.reporting",
@@ -16689,6 +16697,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_draft_delivery",
+      "easyicu.research_agent.reporting.writer_stop"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_draft_delivery",
       "easyicu.research_agent.schema"
     ],
     [
@@ -16728,6 +16740,10 @@
       "easyicu.research_agent.authority.evidence_store"
     ],
     [
+      "easyicu.research_agent.reporting.manuscript_finding_classes",
+      "easyicu.research_agent.reporting.writer_stop"
+    ],
+    [
       "easyicu.research_agent.reporting.manuscript_gate_state",
       "easyicu.research_agent.authority.manuscript_claim_policy"
     ],
@@ -16757,6 +16773,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.planning.analysis_types"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
       "easyicu.research_agent.reporting.descriptive_report_facts"
     ],
     [
@@ -16770,6 +16790,10 @@
     [
       "easyicu.research_agent.reporting.manuscript_host_convergence",
       "easyicu.research_agent.reporting.manuscript_labels"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.manuscript_method_facts"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_host_convergence",
@@ -16794,6 +16818,10 @@
     [
       "easyicu.research_agent.reporting.manuscript_host_convergence",
       "easyicu.research_agent.reporting.prediction_report_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_host_convergence",
+      "easyicu.research_agent.reporting.registered_plan_sources"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_labels",
@@ -17109,6 +17137,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_sections",
+      "easyicu.research_agent.providers.structured_retry"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_sections",
       "easyicu.research_agent.reporting.administrative_authority"
     ],
     [
@@ -17130,6 +17162,10 @@
     [
       "easyicu.research_agent.reporting.manuscript_sections",
       "easyicu.research_agent.reporting.population_selection"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_sections",
+      "easyicu.research_agent.reporting.writer_stop"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_sections",
@@ -17965,6 +18001,10 @@
     ],
     [
       "easyicu.research_agent.reporting.write_phase",
+      "easyicu.research_agent.contracts.control_signals"
+    ],
+    [
+      "easyicu.research_agent.reporting.write_phase",
       "easyicu.research_agent.contracts.product_files"
     ],
     [
@@ -18365,7 +18405,15 @@
     ],
     [
       "easyicu.research_agent.reporting.writer_stop",
+      "easyicu.research_agent.providers.structured_retry"
+    ],
+    [
+      "easyicu.research_agent.reporting.writer_stop",
       "easyicu.research_agent.providers.transport_retry"
+    ],
+    [
+      "easyicu.research_agent.reporting.writer_stop",
+      "easyicu.research_agent.reporting.host_delivery_receipt"
     ],
     [
       "easyicu.research_agent.research_context.builder",
@@ -19596,7 +19644,7 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4891,
+    "edge_count": 4903,
     "largest_scc_size": 0,
     "module_count": 956,
     "package_count": 43,

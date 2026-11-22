@@ -27,11 +27,14 @@ from .population_selection import analyzed_population, writer_population_block
 from ..planning.analysis_types import canonical_analysis_family
 from ..bounded_repair import (
     BoundedRepair,
+    DEFAULT_REPAIR_ATTEMPTS,
     RepairFeedback,
     bound_feedback_excerpt,
     bound_feedback_excerpts,
 )
+from ..providers.structured_retry import automatic_retry_limit
 from ..schema import AnalysisPlan
+from .writer_stop import RETRYABLE_WRITER_OUTCOMES
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,7 @@ class ManuscriptSectionTruncatedError(ManuscriptSectionContractError):
     """A Writer section was truncated by a token budget or ended mid-sentence."""
 
     code = "MANUSCRIPT_SECTION_TRUNCATED"
+    writer_provider_outcome = "output_limit"
 
     def __init__(
         self,
@@ -178,101 +182,69 @@ def _call_section_with_truncation_recovery(
     repair_feedback: str = "",
     receipts: list[Mapping[str, Any]] | None = None,
 ) -> str:
-    """Invoke a Writer section call with bounded escalated-budget retry on truncation."""
-
-    def _invoke(cur_instruction: str, cur_tokens: int, cur_feedback: str) -> str:
+    """Retry a section within the existing truncation-recovery allowance."""
+    repair = BoundedRepair(automatic_retry_limit(DEFAULT_REPAIR_ATTEMPTS))
+    current_tokens = max_tokens
+    current_instruction = instruction
+    current_feedback = repair_feedback
+    truncation_note = (
+        "\n\nTRUNCATION CONTRACT REPAIR:\n"
+        "MANUSCRIPT_SECTION_TRUNCATED: The previous response hit the output "
+        "token budget before finishing this section. Regenerate the complete "
+        "section concisely so every required heading, label, and subsection "
+        "ends in complete sentences with terminal punctuation."
+    )
+    while True:
         kwargs: dict[str, Any] = {
             "section_name": spec.section_name,
-            "instruction": cur_instruction,
-            "max_tokens": cur_tokens,
+            "instruction": current_instruction,
+            "max_tokens": current_tokens,
             **common,
         }
-        if cur_feedback:
-            kwargs["repair_feedback"] = cur_feedback
-        return call_section(**kwargs)
-
-    try:
-        return _invoke(instruction, max_tokens, repair_feedback)
-    except ManuscriptSectionTruncatedError as first_exc:
-        last_exc = first_exc
-        current_tokens = int(max_tokens)
-        repair = BoundedRepair()
-        if receipts is not None:
-            receipts.append(repair.receipt)
-        truncation_note = (
-            "\n\nTRUNCATION CONTRACT REPAIR:\n"
-            "MANUSCRIPT_SECTION_TRUNCATED: The previous response hit the output "
-            "token budget before finishing this section. Regenerate the complete "
-            "section concisely so every required heading, label, and subsection "
-            "ends in complete sentences with terminal punctuation."
-        )
-        while repair.available:
-            next_tokens = _escalated_section_max_tokens(spec, current_tokens)
-            feedback = RepairFeedback(
-                "MANUSCRIPT_SECTION_TRUNCATED",
-                spec.key,
-                {
-                    "finish_reason": last_exc.finish_reason or "length",
+        if current_feedback:
+            kwargs["repair_feedback"] = current_feedback
+        try:
+            completed = call_section(**kwargs)
+        except Exception as exc:
+            truncated = isinstance(exc, ManuscriptSectionTruncatedError)
+            outcome = getattr(exc, "writer_provider_outcome", None)
+            retryable = truncated or outcome in RETRYABLE_WRITER_OUTCOMES
+            next_tokens = _escalated_section_max_tokens(spec, current_tokens) if truncated else current_tokens
+            if truncated:
+                feedback = RepairFeedback("MANUSCRIPT_SECTION_TRUNCATED", spec.key, {
+                    "finish_reason": exc.finish_reason or "length",
                     "max_tokens": current_tokens,
                     "next_max_tokens": next_tokens,
-                },
-            )
-            repair.begin(
-                (feedback,),
-                section_key=spec.key,
-                previous_max_tokens=current_tokens,
-                next_max_tokens=next_tokens,
-            )
-            retry_instruction = instruction if repair_feedback else instruction + truncation_note
-            retry_feedback = (
-                _bound_repair_feedback_text(
-                    prefix="",
-                    detail=repair_feedback,
-                    suffix=truncation_note,
-                )
-                if repair_feedback
-                else ""
-            )
-            try:
-                completed = _invoke(retry_instruction, next_tokens, retry_feedback)
-            except ManuscriptSectionTruncatedError as retry_exc:
-                last_exc = retry_exc
-                current_tokens = next_tokens
-                repair.finish(
-                    "rejected",
-                    findings=(
-                        RepairFeedback(
-                            "MANUSCRIPT_SECTION_TRUNCATED",
-                            spec.key,
-                            {
-                                "finish_reason": retry_exc.finish_reason or "length",
-                                "max_tokens": next_tokens,
-                            },
-                        ),
-                    ),
-                )
-            except BaseException as exc:
-                repair.finish(
-                    "rejected",
-                    findings=(
-                        RepairFeedback(
-                            "MANUSCRIPT_SECTION_REPAIR_INTERRUPTED",
-                            spec.key,
-                            {"error_type": type(exc).__name__},
-                        ),
-                    ),
-                )
-                raise
+                })
             else:
-                repair.finish("resolved", findings=())
-                return completed
-        raise ManuscriptSectionTruncatedError(
-            section_name=spec.section_name,
-            max_tokens=current_tokens,
-            finish_reason=last_exc.finish_reason,
-            partial_text=last_exc.partial_text,
-            repair_receipt=repair.receipt,
-        ) from last_exc
+                feedback = RepairFeedback("MANUSCRIPT_SECTION_CALL_FAILED", spec.key, {
+                    "provider_outcome": outcome,
+                })
+            if repair.active:
+                repair.finish("rejected", findings=(feedback,))
+            if not retryable or not repair.available:
+                exc.writer_attempt_count = 1 + len(repair.receipt["attempts"])
+                if truncated:
+                    exc.repair_receipt = repair.receipt
+                raise
+            if receipts is not None and not repair.receipt["attempts"]:
+                receipts.append(repair.receipt)
+            repair.begin(
+                (feedback,), section_key=spec.key,
+                previous_max_tokens=current_tokens, next_max_tokens=next_tokens,
+            )
+            current_tokens = next_tokens
+            if truncated:
+                if repair_feedback:
+                    current_feedback = _bound_repair_feedback_text(
+                        prefix="", detail=repair_feedback, suffix=truncation_note,
+                    )
+                else:
+                    current_instruction = instruction + truncation_note
+        else:
+            if repair.active:
+                repair.finish("resolved")
+            return completed
 
 
 class ManuscriptReaderQualityContractError(RuntimeError):
@@ -1483,7 +1455,7 @@ def _repair_section_structure(
     missing = _missing_required_subsections(spec, section)
     if not missing:
         return section
-    repair = BoundedRepair()
+    repair = BoundedRepair(automatic_retry_limit(DEFAULT_REPAIR_ATTEMPTS))
     if receipts is not None:
         receipts.append(repair.receipt)
     code = "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY"

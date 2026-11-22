@@ -21,6 +21,7 @@ from easyicu.research_agent.authority.baseline_association_runtime import Baseli
 from easyicu.research_agent.concept_availability import explain_concept_availability
 from easyicu.research_agent.planning.approval_stops import PLAN_APPROVAL_STOPS
 from easyicu.research_agent.reporting.completion import MANUSCRIPT_CRITIQUE_BLOCKED
+from easyicu.research_agent.reporting.writer_stop import WRITER_FAILURE_CODES
 from easyicu.webserver.research_pipeline_run_errors import WINDOWED_SUMMARY_STOP_MESSAGES
 from easyicu.webserver.study_family_scope import v1_scope_description
 
@@ -437,6 +438,7 @@ STOP_POLICIES = {
     "research_pipeline_metadata_provider_capacity_unavailable": "none",
     "research_pipeline_metadata_shared_scope_unavailable": "none",
     MANUSCRIPT_CRITIQUE_BLOCKED: "report_rewrite",
+    **dict.fromkeys(WRITER_FAILURE_CODES, "report_rewrite"),
     # Source and first-observed input identities must be re-established by
     # their owners; retrying or editing away the population would bypass them.
     "research_pipeline_first_observed_input_binding_unavailable": "none",
@@ -690,7 +692,7 @@ def next_actions_for_stop(
     if reason is None:
         return []
     codes = stop_reason_codes(reason, detail)
-    if reason == MANUSCRIPT_CRITIQUE_BLOCKED:
+    if reason == MANUSCRIPT_CRITIQUE_BLOCKED or reason in WRITER_FAILURE_CODES:
         return [_action("regenerate_manuscript", ReportRewriteParams())] if report_rewrite_available else []
     policies = {STOP_POLICIES.get(code) for code in codes}
     if "none" in policies or "report_rewrite" in policies:

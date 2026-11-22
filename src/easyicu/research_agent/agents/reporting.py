@@ -12,6 +12,7 @@ from ..providers.clients import (
     safe_provider_finish_reason,
 )
 from ..providers.factory import authorized_complete
+from ..contracts.control_signals import ProgressControlSignal
 from ..research_context.prompt_scope import (
     scoped_coder_context,
     scoped_reporting_context,
@@ -35,6 +36,7 @@ from ..reporting.manuscript_sections import (
     render_manuscript_sections,
 )
 from ..reporting.administrative_authority import ManuscriptAdministrativeAuthority
+from ..reporting.writer_stop import WriterEmptyOutput, writer_provider_outcome
 
 from ._support import (
     _NATURE_WRITING_GUIDE,
@@ -363,10 +365,14 @@ class WriterAgent:
                 limit_bytes=_WRITER_PROMPT_BYTE_LIMIT + _WRITER_REPAIR_FEEDBACK_BYTE_LIMIT,
             )
         clear_provider_call_receipt()
-        raw = authorized_complete(
-            self.llm, messages, max_tokens=max_tokens, temperature=0.3
-        ).strip()
-        cleaned = normalize_literature_citation_wrappers(_strip_code_fence(raw))
+        try:
+            raw = authorized_complete(self.llm, messages, max_tokens=max_tokens, temperature=0.3)
+        except ProgressControlSignal:
+            raise
+        except Exception as exc:
+            exc.writer_provider_outcome = writer_provider_outcome(exc)
+            raise
+        cleaned = normalize_literature_citation_wrappers(_strip_code_fence((raw or "").strip()))
         if str(language or self.language).lower().startswith("en"):
             from ..reporting.manuscript_surface import repair_indefinite_articles
 
@@ -384,6 +390,8 @@ class WriterAgent:
                 finish_reason=finish_reason,
                 partial_text=cleaned,
             )
+        if not cleaned.strip():
+            raise WriterEmptyOutput()
         return cleaned
 
     def run(

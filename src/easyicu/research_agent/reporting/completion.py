@@ -19,7 +19,7 @@ from ..gates.visual_qa_classes import LAYOUT_VISUAL_QA_CODES
 from ..planning.figure_step_contract import _output_declares_figure
 from ..schema import AnalysisPlan
 from .manuscript_finding_classes import classify_finding_code
-from .writer_stop import writer_stop
+from .writer_stop import WRITER_REWRITE_ACTION, WriterFailureCode, writer_stop
 
 
 MANUSCRIPT_TABLE_PROJECTION_BLOCKED = "manuscript_table_projection_blocked"
@@ -57,7 +57,7 @@ class ManuscriptOutcome(BaseModel):
         "research_pipeline_article_preview_delivery_unverified",
         "research_pipeline_manuscript_pdf_delivery_unverified",
         "research_pipeline_references_delivery_unverified",
-    ] | None = None
+    ] | WriterFailureCode | None = None
     reason_codes: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     concern: str | None = Field(default=None, exclude_if=lambda value: value is None)
     forward_action: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -122,10 +122,22 @@ def completion_outcomes(
         reason_code="human_plan_review_required" if pending else analysis_reason,
     )
     concern = axes.get("manuscript_table_projection_concern")
+    stop = writer_stop(axes.get("writer_stop"))
     if pending:
         manuscript = ManuscriptOutcome(status="pending")
     elif axes.get("manuscript_requested") is False:
         manuscript = ManuscriptOutcome(status="not_requested")
+    elif stop and stop.get("stage") == "write":
+        delivered = (
+            analysis.status == "completed"
+            and axes.get("manuscript_draft_with_open_items") is True
+            and axes.get("numeric_verified") is True
+            and axes.get("missing_evidence_count") in (0, None)
+        )
+        manuscript = ManuscriptOutcome(
+            status="draft_with_open_items" if delivered else "not_passed",
+            reason_code=stop["reason_code"], forward_action=WRITER_REWRITE_ACTION,
+        )
     elif analysis.status == "completed" and isinstance(concern, str) and concern:
         manuscript = ManuscriptOutcome(
             status="not_passed", reason_code=MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
@@ -162,7 +174,6 @@ def completion_outcomes(
         ))
         manuscript = ManuscriptOutcome(status="draft_with_open_items", reason_codes=codes)
     else:
-        stop = writer_stop(axes.get("writer_stop"))
         reason = analysis_reason or (stop or {}).get("reason_code")
         if reason is None:
             if axes.get("evidence_complete") is not True:
