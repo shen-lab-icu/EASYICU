@@ -34,8 +34,14 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from easyicu.synthetic_source_provenance import active_provenance, mark_report
+
+from ..schema import ValidationFinding
+
+if TYPE_CHECKING:
+    from ..authority.evidence_store import EvidenceStore
+    from ..schema import AnalysisPlan, ResearchContext
 
 
 # ---------------------------------------------------------------------------
@@ -1960,6 +1966,109 @@ def choose_checklist(
     return chosen
 
 
+def persist_reporting_checklists(
+    *,
+    enabled: bool,
+    causal_audit_enabled: bool,
+    requested_names: Sequence[str] | None,
+    task_kind: str | None,
+    bound_manuscript: str,
+    plan: AnalysisPlan,
+    context: ResearchContext | None,
+    evidence: EvidenceStore,
+    findings: list[ValidationFinding],
+    per_step_records: Sequence[Mapping[str, Any]],
+    run_dir: Path,
+) -> None:
+    """Report coverage from current analysis evidence and available bound prose."""
+    selected: tuple[str, ...] = ()
+    records = []
+    if enabled:
+        analysis_family = (
+            getattr(plan, "analysis_type", None)
+            or getattr(getattr(context, "user_preferences", None), "inferred_analysis_family", None)
+            or task_kind
+        )
+        selected = choose_checklist(
+            analysis_family,
+            database=getattr(getattr(context, "cohort", None), "database", None),
+            requested_names=requested_names,
+            target_trial=plan_has_target_trial(plan),
+        )
+        selected = tuple("tripod_ai" if name == "tripod+ai" else name for name in selected)
+        # Take a fresh verified view after the causal audit has been registered.
+        # Run-level records survive resumes, including older bound manuscripts.
+        inactive_prefixes = ()
+        if not bound_manuscript:
+            inactive_prefixes += ("manuscript_",)
+        if not causal_audit_enabled:
+            inactive_prefixes += ("causal_audit_",)
+        records = [
+            record for record in evidence.current_verified_records(per_step_records)
+            if not record.evidence_id.startswith(inactive_prefixes)
+        ]
+
+    for key, build in (
+        ("strobe", build_strobe_checklist),
+        ("tripod_ai", build_tripod_ai_checklist),
+        ("target", build_target_checklist),
+        ("record", build_record_checklist),
+        ("internal_phenotype", build_internal_phenotype_checklist),
+    ):
+        base_id = f"reporting_checklist_{key}"
+        md_path = run_dir / f"{base_id}.md"
+        json_path = run_dir / f"{base_id}.json"
+        if key not in selected:
+            md_path.unlink(missing_ok=True)
+            json_path.unlink(missing_ok=True)
+            continue
+
+        options = {"task_kind": task_kind} if key in {"strobe", "internal_phenotype"} else {}
+        report = build(evidence_records=records, bound_manuscript=bound_manuscript, **options)
+        md_path.write_text(report.to_markdown(), encoding="utf-8")
+        json_path.write_text(json.dumps(report.to_json(), indent=2, default=str), encoding="utf-8")
+        md_record = evidence.register_file(
+            kind="log", description=f"Auto-filled {report.name} reporting checklist (O16).",
+            source_path=md_path, evidence_id=base_id,
+            producer="pipeline", generation_mode="system", on_sha_change="new_id",
+        )
+        evidence.register_file(
+            kind="log", description=f"Structured {report.name} reporting checklist (O16).",
+            source_path=json_path, evidence_id=f"{base_id}_json",
+            producer="pipeline", generation_mode="system", on_sha_change="new_id",
+        )
+        md_id = getattr(md_record, "evidence_id", base_id)
+        summary = report.summary()
+        findings.append(
+            ValidationFinding(
+                validator="reporting_checklist",
+                severity="info",
+                message=(
+                    f"{report.name} coverage {summary['coverage']:.0%} "
+                    f"({summary['n_addressed']} addressed, "
+                    f"{summary['n_partial']} partial, "
+                    f"{summary['n_open']} open, "
+                    f"{summary['n_not_applicable']} n/a)."
+                ),
+                evidence_ids=[md_id],
+                detail=summary,
+            )
+        )
+        if summary["coverage"] < 0.5:
+            findings.append(
+                ValidationFinding(
+                    validator="reporting_checklist",
+                    severity="warning",
+                    message=(
+                        f"{report.name} reporting coverage below 50 %; "
+                        "expect reviewer pushback on Methods completeness."
+                    ),
+                    evidence_ids=[md_id],
+                    detail=summary,
+                )
+            )
+
+
 __all__ = [
     "ChecklistItem",
     "ChecklistReport",
@@ -1969,5 +2078,6 @@ __all__ = [
     "build_target_checklist",
     "build_internal_phenotype_checklist",
     "choose_checklist",
+    "persist_reporting_checklists",
     "checklist_names_for_kind",
 ]
