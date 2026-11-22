@@ -713,7 +713,7 @@ def render_continuous_measurement_audit_bundle(
     positions = range(len(prepared.status_schema))
     bars = ax_b.barh(positions, percentages, color=palette["blue_soft"], height=0.58)
     ax_b.set_yticks(list(positions))
-    ax_b.set_yticklabels([_wrapped(status) for status in prepared.status_schema])
+    ax_b.set_yticklabels([status.replace("_", " ") for status in prepared.status_schema], fontsize=6.0)
     ax_b.invert_yaxis()
     ax_b.set_xlim(0, 100)
     ax_b.set_xlabel("Analysis cohort (%)")
@@ -729,7 +729,7 @@ def render_continuous_measurement_audit_bundle(
             fontsize=6.3,
         )
     add_panel_label(ax_b, "B", x=-0.12, y=1.03)
-    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.20, top=0.86, wspace=0.46)
+    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.20, top=0.86, wspace=1.65)
 
     stem = "continuous_distribution_measurement_availability"
     source_files = [

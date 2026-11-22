@@ -28,6 +28,7 @@ from ..contracts.manuscript_tables import (
     validate_manuscript_table_declarations,
 )
 from ..methods.table_one import table_one_spec_sha256
+from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext
 from .manuscript_labels import (
     normalize_paper_language,
@@ -529,10 +530,6 @@ def _table_one_tables(
                 notes.append(
                     f"SMD 参照组：{display_levels[0]}；比较组：{display_levels[1]}。"
                 )
-            for level in spec.group_levels:
-                label = _level_label(labels, spec.group_by, str(level))
-                if label:
-                    notes.append(f"分组 {_level_code(str(level))}：{label}。")
             if not spec.p_values_required:
                 notes.append("本方案未规划推断性 P 值，读取器亦未额外添加。")
             caption = "基线特征"
@@ -546,10 +543,6 @@ def _table_one_tables(
             ]
             if len(spec.group_levels) == 2:
                 notes.append(f"SMD reference: {display_levels[0]}; comparison: {display_levels[1]}.")
-            for level in spec.group_levels:
-                label = _level_label(labels, spec.group_by, str(level))
-                if label:
-                    notes.append(f"Group {_level_code(str(level))}: {label}.")
             if not spec.p_values_required:
                 notes.append("No inferential P values were planned or added by this reader.")
             caption = "Baseline characteristics"
@@ -874,6 +867,8 @@ def _protocol_rows(body: ProtocolRowsLayout, rows, *, language: str = "en"):
     projected = []
     for row in rows:
         text = " ".join(str(row["specification"]).split())
+        if row["item"] in {"variance_estimator", "variance_method"}:
+            text = VARIANCE_ESTIMATOR_DISPLAY_NAMES.get(text, text)
         if not text or _MARKUP_CHARACTERS.intersection(text):
             raise ManuscriptTableProjectionError("A recorded protocol specification is not reader text")
         projected.append((body.item_labels[row["item"]], text))
