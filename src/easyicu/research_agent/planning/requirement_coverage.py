@@ -16,6 +16,7 @@ both without the Planner-facing question-requirement owner.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -511,7 +512,7 @@ _NAMES: dict[PlanDeliverableKind, tuple[str, ...]] = {
         "handling of repeated admissions", "repeated admission handling", "repeated stay handling",
         "handling of repeat stays", "重复入院处理", "重复住院处理", "重复入住处理",
     ),
-    "diagnostics": ("diagnostics", "analysis diagnostics", "诊断检查", "分析诊断"),
+    "diagnostics": ("diagnostics", "analysis diagnostics", "诊断检查", "分析诊断", "诊断"),
     "measurement_audit": (
         "measurement audit", "missingness audit", "missing-data audit", "audit missingness",
         "audit missing data", "missingness and measurement audit",
@@ -531,17 +532,28 @@ _PREFIXES = (
     "please provide ", "please include ", "provide ", "include ", "deliver ", "report ",
     "请提供", "请包含", "请报告", "提供", "包含", "报告",
 )
+_REQUIRED_CHECKS = re.compile(r"^(?:(?:the )?(?:necessary|required) |必要的|所需的)")
+_GENERIC_CHECK_NAMES = frozenset({
+    *_NAMES["diagnostics"], "sensitivity analysis", "sensitivity analyses",
+    "sensitivity checks", "敏感性分析",
+})
 
 
-def requested_plan_deliverables(quote: str) -> tuple[PlanDeliverableKind, ...]:
+def requested_plan_deliverables(
+    quote: str, *, checks_only: bool = False,
+) -> tuple[PlanDeliverableKind, ...]:
     text = normalize_question_quote(quote).rstrip(".。?!？！")
     prefix = next((prefix for prefix in _PREFIXES if text.startswith(prefix)), "")
     text = text[len(prefix):]
+    qualified = _REQUIRED_CHECKS.match(text)
+    if qualified:
+        text = text[qualified.end():]
+        checks_only = True
     kinds = []
     while text:
         text = text.lstrip().removeprefix("a ").removeprefix("an ").removeprefix("the ")
         name = next((name for name in _ORDERED_NAMES if text.startswith(name)), None)
-        if name is None:
+        if name is None or (checks_only and name not in _GENERIC_CHECK_NAMES):
             break
         kinds.append(_BY_NAME[name])
         text = text[len(name):]
@@ -596,7 +608,7 @@ def _owns(kind: PlanDeliverableKind, step: AnalysisStep, plan: AnalysisPlan) -> 
         )
     if kind == "diagnostics":
         if any((
-            step.measurement_audit_spec, step.covariate_balance_spec, step.cluster_size_spec,
+            step.covariate_balance_spec, step.cluster_size_spec,
             step.trajectory_stability_spec,
         )):
             return True
@@ -604,11 +616,7 @@ def _owns(kind: PlanDeliverableKind, step: AnalysisStep, plan: AnalysisPlan) -> 
             return prediction_subgroup_step_matches(step)
         except ValueError:
             return False
-    if kind == "measurement_audit":
-        return bool(measurement_audit_owner_steps(plan)) and step.step_id in measurement_audit_owner_steps(plan)
-    return step.robustness_replay_spec is not None or (
-        step.planned_analysis_role == "sensitivity" and _registered_analysis(step, plan)
-    )
+    return False
 
 
 def _step_consumes_all(denoted: Sequence[frozenset[str]], available: set[str]) -> bool:
@@ -899,7 +907,21 @@ def planned_run_delivery_evidence(
 def planned_delivery_evidence(
     kinds: Sequence[PlanDeliverableKind], *, plan: AnalysisPlan,
 ) -> dict[str, object] | None:
-    owners = {kind: [step.step_id for step in plan.steps if _owns(kind, step, plan)] for kind in kinds}
+    audit_owners = (
+        measurement_audit_owner_steps(plan)
+        if "diagnostics" in kinds or "measurement_audit" in kinds else ()
+    )
+    owners: dict[PlanDeliverableKind, list[str]] = {}
+    for kind in kinds:
+        if kind == "measurement_audit":
+            owners[kind] = list(audit_owners)
+        elif kind == "sensitivity_analyses":
+            owners[kind] = list(sensitivity_analysis_owner_steps(plan))
+        else:
+            owners[kind] = [
+                step.step_id for step in plan.steps
+                if (kind == "diagnostics" and step.step_id in audit_owners) or _owns(kind, step, plan)
+            ]
     if not owners or not all(owners.values()):
         return None
     return {
