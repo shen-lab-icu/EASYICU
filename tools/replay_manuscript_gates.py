@@ -20,7 +20,10 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
-from easyicu.research_agent.audits.envelope_consumers import RegisteredOutputAuthorityError
+from easyicu.research_agent.audits.envelope_consumers import (
+    RegisteredOutputAuthorityError,
+    RegisteredOutputEnvelopeConsumer,
+)
 from easyicu.research_agent.audits.manuscript_claims import audit_manuscript_numeric_claims
 from easyicu.research_agent.authority.evidence_snapshot import (
     EVIDENCE_AUTHORITY_FILENAME,
@@ -34,6 +37,10 @@ from easyicu.research_agent.authority.evidence_snapshot import (
 )
 from easyicu.research_agent.authority.evidence_store import EvidenceEnforcementError, EvidenceStore
 from easyicu.research_agent.authority.manuscript_method_facts import MethodFactAuthorityError
+from easyicu.research_agent.authority.result_envelope_sidecar import (
+    LoadedStepResultEnvelopeSidecar,
+    step_record_declares_sidecar,
+)
 from easyicu.research_agent.authority.runtime_artifacts import (
     current_evidence_records, current_successful_step_records, load_run_artifact_authority,
     verified_run_evidence_path,
@@ -182,8 +189,9 @@ _NUMERIC_TABLES = {
 }
 _LITERATURE_EVIDENCE = ("preplan_literature_bundle", "literature_bundle")
 _STEP_LOG_PATH = re.compile(r"log_step_artifact_[0-9a-f]{16}__[\w.-]+\.(?:txt|json)")
+_STEP_REPORT_PATH = re.compile(r"log_step_artifact_[0-9a-f]{16}__[\w.-]+\.md", re.ASCII)
 _AUTHORITY_NAME = re.compile(r"[\w.-]+", re.ASCII)
-_AGGREGATE_REPORTS = {"report.md", "manuscript_provenance.json", "step_attempt_history.jsonl"}
+_AGGREGATE_REPORTS = {"manuscript_provenance.json", "step_attempt_history.jsonl"}
 _FIGURE_SUFFIXES = {".svg", ".png", ".pdf", ".tiff"}
 _ROW_FIELD = re.compile(
     r"(?:^|_)(?:patient|subject|person|stay|icu_?stay|hadm|admission|encounter|row|record)_?"
@@ -204,6 +212,15 @@ _DIAGNOSTIC_FOOTNOTE = re.compile(r"\[\^(?P<id>[\w.-]+)\]")
 _DIAGNOSTIC_DEFINITION = re.compile(r"(?m)^\[\^(?P<id>[\w.-]+)\]:[^\r\n]*?; evidence=(?P<evidence>[\w.-]+)(?=;|$)")
 _EVIDENCE_LINK = re.compile(r'\[(?P<alias>[^\]\n]+)\]\((?P<path>evidence/[^\s)]+)(?:\s+"sha256=(?P<sha>[0-9a-fA-F]+)")?\)')
 _AUTHORITY_MARKUP = re.compile(r"\{(?:evidence|claim)\s*:|<!--\s*(?:UNTRACED|MISCITED|AMBIGUOUS|EVIDENCE MISSING):", re.I)
+_METHODS_HEADING = re.compile(r"^##[ \t]+(?:Methods|方法)[ \t]*$", re.MULTILINE | re.IGNORECASE)
+_MODEL_ID = r"`[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}`"
+_MODEL_IDS = rf"{_MODEL_ID}(?:, {_MODEL_ID})*"
+# The host adds this paragraph after binding. Keep these templates aligned
+# with manuscript_sections.disclose_executed_models.
+_MODEL_DISCLOSURE = re.compile(
+    rf"\n\n(?:The language model identities recorded for this EasyICU run were {_MODEL_IDS}\."
+    rf"|本次运行记录的语言模型为 {_MODEL_IDS}。)(?=\n[ \t]*\n|\n?\Z)"
+)
 _STATUS = {"passed": "passed", "draft_with_open_items": "draft_with_open_items", "not_passed": "blocked", "blocked": "blocked"}
 _MAX_BYTES = 64 * 1024 * 1024
 _READER_LABEL_AUDIT = getattr(manuscript_reader, "project_and_audit_reader_displays", None)
@@ -230,6 +247,7 @@ def _reason(code, module, finding_class=None):
 def _archive_file_allowed(
     relative: Path, *, product_name: str = "", figure: bool = False, table_one: bool = False,
     flow_digest: str = "", materialization: bool = False, registered_record: dict | None = None,
+    registered_report_size: int | None = None,
 ) -> bool:
     parts = relative.parts
     if relative.is_absolute() or ".." in parts:
@@ -244,7 +262,9 @@ def _archive_file_allowed(
         )
     if len(parts) == 2 and parts[0] == "evidence":
         if registered_record is not None:
-            return evidence_relative(registered_record) == relative and _registered_binding_product(registered_record, relative)
+            return evidence_relative(registered_record) == relative and _registered_binding_product(
+                registered_record, relative, report=registered_report_size is not None,
+            )
         if relative.name in _LEDGER_FILES or _protected_digest_sidecar(relative):
             return True
         if relative.name.startswith("log_step_artifact_"):
@@ -318,7 +338,7 @@ def _row_marked_field(field: str, *, text: bool = False) -> bool:
 def _screen_aggregate_log(data: bytes, suffix: str):
     try:
         text = data.decode("utf-8-sig")
-        if suffix == ".txt":
+        if suffix in {".txt", ".md"}:
             unsafe = bool(re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text)) or any(
                 _row_marked_field(field[0], text=True) for field in re.finditer(r"[^,|;\t\r\n=:]+", text)
             )
@@ -345,6 +365,7 @@ def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
     flow_digest = role.get("flow_digest")
     registered_record = role.get("registered_record")
     registered_digest = str(registered_record.get("sha256") or "").lower() if registered_record is not None else None
+    registered_report_size = role.get("registered_report_size")
     if flow_digest and not any(
         relative.name == name or relative.name.endswith(f"__{name}") for name in _FLOW_NAMES
     ):
@@ -362,9 +383,11 @@ def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
                 raise ReplayError("replay_unsafe_archive_file")
             if info.st_size > limit:
                 raise ReplayError("replay_archive_file_oversize")
+            if registered_report_size is not None and info.st_size != registered_report_size:
+                raise ReplayError("replay_registered_aggregate_size_mismatch")
             fd = directory.open(relative.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
             is_csv = relative.suffix.lower() == ".csv"
-            is_text_log = registered_digest is not None and relative.suffix == ".txt"
+            is_text_log = registered_digest is not None and relative.suffix in {".txt", ".md"}
             with os.fdopen(fd, "rb", buffering=0 if is_csv or digest_only or is_text_log else -1) as stream:
                 opened = os.fstat(stream.fileno())
                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
@@ -377,7 +400,7 @@ def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
                     header = stream.readline(_MAX_HEADER + 1)
                     if len(header) > _MAX_HEADER:
                         raise ReplayError("replay_unsafe_archive_file")
-                    _screen_aggregate_log(header, ".txt")
+                    _screen_aggregate_log(header, relative.suffix)
                 data = header + stream.read(limit + 1 - len(header))
             if len(data) > limit:
                 raise ReplayError("replay_archive_file_oversize")
@@ -390,7 +413,7 @@ def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
                     raise ReplayError("replay_registered_aggregate_size_mismatch")
                 if hashlib.sha256(data).hexdigest() != registered_digest:
                     raise ReplayError("replay_registered_aggregate_digest_mismatch")
-                if relative.suffix in {".json", ".txt"}:
+                if is_text_log or relative.suffix == ".json":
                     _screen_aggregate_log(data, relative.suffix)
             return data
     except FileNotFoundError:
@@ -408,7 +431,7 @@ def _copy_file(source, target, relative, **role):
             os.utime(destination, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
 
 
-def _registered_binding_product(record, relative):
+def _registered_binding_product(record, relative, *, report=False):
     evidence_id = record.get("evidence_id")
     name = relative.name.removeprefix(f"{evidence_id}__")
     if name == relative.name:
@@ -419,7 +442,8 @@ def _registered_binding_product(record, relative):
     if not isinstance(step, str) or not _AUTHORITY_NAME.fullmatch(step):
         return False
     if record.get("kind") == "log":
-        return bool(_STEP_LOG_PATH.fullmatch(relative.name))
+        pattern = _STEP_REPORT_PATH if report else _STEP_LOG_PATH
+        return bool(pattern.fullmatch(relative.name))
     return record.get("kind") == "table" and name in _NUMERIC_TABLES
 
 
@@ -471,6 +495,41 @@ def _snapshot(source: Path, target: Path, *, authority_only: bool = False) -> Ev
         if _archive_file_allowed(output, **role) and not _row_file(output):
             _copy_file(source, target, output, **role)
     return EvidenceStore(target, enforcement_mode="strict")
+
+
+def _snapshot_registered_reports(source, target, evidence, steps):
+    """Admit Markdown only at the immutable coordinates of a sealed report."""
+    records = {
+        record.evidence_id: (record, relative)
+        for record in evidence.records()
+        if record.kind == "log" and (relative := evidence_relative(record)) is not None
+        and _STEP_REPORT_PATH.fullmatch(relative.name)
+    }
+    consumer = RegisteredOutputEnvelopeConsumer()
+    for step in current_successful_step_records(steps):
+        active_ids = step.get("evidence_ids")
+        if not step_record_declares_sidecar(active_ids):
+            continue
+        candidates = [records[key] for key in active_ids if isinstance(key, str) and key in records]
+        if not candidates:
+            continue
+        step_id = step["step_id"]
+        loaded = consumer._load_upstream_envelope(step_id, step, evidence)
+        if not isinstance(loaded, LoadedStepResultEnvelopeSidecar):
+            continue
+        for artifact in loaded.envelope.artifacts:
+            if artifact.kind != "report":
+                continue
+            for record, relative in candidates:
+                if (
+                    record.produced_by_step == step_id and record.script_evidence_id == step["script_evidence_id"]
+                    and record.sha256 == artifact.sha256
+                    and relative.name == f"{record.evidence_id}__{artifact.relative_path}"
+                ):
+                    _copy_file(
+                        source, target, relative, registered_record=record.model_dump(),
+                        registered_report_size=artifact.byte_size,
+                    )
 
 
 def _snapshot_literature(evidence):
@@ -700,9 +759,17 @@ def _explain_primary_failure(exc, evidence, steps):
     return detail
 
 
+def _without_model_disclosure(text):
+    heading = _METHODS_HEADING.search(text)
+    if heading is not None and (disclosure := _MODEL_DISCLOSURE.match(text, heading.end())) is not None:
+        return text[:disclosure.start()] + text[disclosure.end():]
+    return text
+
+
 def _numeric_replay(text, origin, *, evidence, steps, literature, explanation=None):
+    binding_text = text if origin == "scaffold" else _without_model_disclosure(text)
     saved = _scientific_body(_FOOTNOTE.sub(
-        lambda match: match[0] if match["ref"] else "", text,
+        lambda match: match[0] if match["ref"] else "", binding_text,
     ))
     raw = _FOOTNOTE.sub("", saved)
     try:
@@ -920,6 +987,7 @@ def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explana
     steps = manifest.get("per_step_records") or []
     if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
         raise ReplayError("replay_malformed_saved_metadata")
+    _snapshot_registered_reports(source, root, evidence, steps)
     _snapshot_host_receipts(source, root, evidence, steps)
     plan_data = _json_object(root, "analysis_plan.json")
     plan = AnalysisPlan.model_validate(plan_data) if plan_data else None
