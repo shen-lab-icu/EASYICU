@@ -106,6 +106,22 @@ class WebScientificRuntimeProjection:
     host_derived_covariate_bindings: tuple[dict[str, Any], ...] = ()
 
 
+@dataclass(frozen=True)
+class LandmarkRuntimeColumnSpec:
+    """Single-owner required-column contract for a landmark runtime family.
+
+    Both the materialization/planning roster builders and each
+    ``compile_landmark_*_runtime_projection`` adapter read from this owner
+    instead of maintaining parallel lists.
+    """
+
+    family: str
+    required_columns: tuple[str, ...]
+    source_concepts: tuple[str, ...]
+    operationalized_columns: tuple[str, ...]
+    host_derivation_columns: tuple[str, ...]
+
+
 #: The concept owner declares which KDIGO stage bindings coalesce an
 #: unobserved component to zero; this owner decides what that means for an
 #: exposure.  Keeping one list would have let the two drift, and the refusal
@@ -448,6 +464,55 @@ def one_sensitivity_spec(
     return matching[0]
 
 
+def _grouping_reads_unmaterializable_host_derivation(
+    column: PlannedGroupColumn,
+) -> bool:
+    """Whether a grouping reads synthetic window suffixes of a host derivation.
+
+    A declared host derivation (``contracts.host_derivations``) publishes one
+    reading per stay under its declared output column names; the materializer
+    never produces window-aggregated companions such as ``<derived>_max``.
+    """
+
+    if host_derived_design_sources(column.concept) is None:
+        return False
+    from easyicu.research_agent.contracts.host_derivations import (
+        host_derivation_producing,
+    )
+
+    read_columns = read_grouping_rules(column.parameters).read_columns
+    return any(host_derivation_producing(name) is None for name in read_columns)
+
+
+def filter_executable_exposure_groupings(
+    groupings: PlanningRunGroupings | None,
+    *,
+    primary_exposure: str | None,
+) -> PlanningRunGroupings | None:
+    """Drop non-executable fallback groupings of host derivations without inventing columns.
+
+    When ``primary_exposure`` explicitly names a grouped variable, retain
+    ``groupings`` so runtime projection still fails closed if its source column
+    is absent.  When ``primary_exposure`` names the underlying host-derived
+    column directly and every carried grouping reads an unmaterializable window
+    suffix of that derivation, drop the stale grouping so the real derived
+    column binds cleanly.
+    """
+
+    if groupings is None:
+        return None
+    if primary_exposure and any(
+        column.variable == primary_exposure for column in groupings.columns
+    ):
+        return groupings
+    if groupings.columns and all(
+        _grouping_reads_unmaterializable_host_derivation(column)
+        for column in groupings.columns
+    ):
+        return None
+    return groupings
+
+
 def _bound_exposure_group(
     groupings: PlanningRunGroupings | None,
     *, primary_exposure: str | None, primary_exposure_source: str | None,
@@ -455,7 +520,9 @@ def _bound_exposure_group(
     """Select a bound declaration; grouping policy stays with its owner.
 
     An exact grouped column disambiguates several groupings of one concept.
-    Otherwise the source concept must identify exactly one applied grouping.
+    Otherwise the source concept must identify exactly one executable applied
+    grouping (skipping stale window-aggregated groupings of a host derivation
+    that never materializes ``<derived>_<agg>``).
     """
 
     if groupings is None:
@@ -464,6 +531,7 @@ def _bound_exposure_group(
     matching = exact or [
         column for column in groupings.columns
         if column.concept == (primary_exposure_source or primary_exposure)
+        and not _grouping_reads_unmaterializable_host_derivation(column)
     ]
     if len(matching) > 1:
         raise WebScientificRuntimeProjectionError(
@@ -472,6 +540,337 @@ def _bound_exposure_group(
             details={"grouped_columns": [column.variable for column in matching]},
         )
     return matching[0] if matching else None
+
+
+def landmark_categorical_required_columns(
+    *,
+    source_columns: Sequence[str],
+    target_outcome: str | None,
+    landmark: PrespecifiedSensitivitySpec,
+    covariates: Sequence[str] = (),
+    dependence: PlannedDependenceRequirement | None = None,
+    alternate_exposure_columns: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Single-owner required-column set for the landmark categorical runtime."""
+
+    raw = (
+        *source_columns,
+        target_outcome,
+        landmark.event_time_variable,
+        landmark.observation_duration_variable,
+        *covariates,
+        *((dependence.group_source,) if dependence is not None else ()),
+        *alternate_exposure_columns,
+    )
+    return tuple(dict.fromkeys(str(item).strip() for item in raw if str(item or "").strip()))
+
+
+def landmark_spline_required_columns(
+    *,
+    primary_exposure: str | None,
+    target_outcome: str | None,
+    landmark: PrespecifiedSensitivitySpec,
+    covariates: Sequence[str] = (),
+    dependence: PlannedDependenceRequirement | None = None,
+) -> tuple[str, ...]:
+    """Single-owner required-column set for the landmark spline runtime."""
+
+    raw = (
+        primary_exposure,
+        target_outcome,
+        landmark.event_time_variable,
+        landmark.observation_duration_variable,
+        *covariates,
+        *((dependence.group_source,) if dependence is not None else ()),
+    )
+    return tuple(dict.fromkeys(str(item).strip() for item in raw if str(item or "").strip()))
+
+
+def landmark_runtime_column_spec(
+    *,
+    study: Mapping[str, Any],
+    sensitivity_specs: Sequence[PrespecifiedSensitivitySpec],
+    primary_exposure: str | None,
+    primary_exposure_source: str | None,
+    target_outcome: str | None,
+    declared_covariates: Sequence[str] = (),
+    covariate_operationalizations: Mapping[str, str] = (),
+    dependence: PlannedDependenceRequirement | None = None,
+    exposure_groupings: PlanningRunGroupings | None = None,
+    universe_path: Path | None = None,
+) -> LandmarkRuntimeColumnSpec | None:
+    """Derive the exact columns and source concepts a landmark runtime requires.
+
+    Returns ``None`` when ``sensitivity_specs`` does not declare one landmark
+    specification.  Otherwise routes to the exact same family rules and
+    per-family required-column helpers invoked by
+    :func:`compile_web_scientific_runtime_projection`.
+    """
+
+    landmarks = [spec for spec in sensitivity_specs if spec.strategy == "landmark"]
+    if len(landmarks) != 1:
+        return None
+    landmark = landmarks[0]
+
+    covariate_selection = str(study.get("covariate_selection") or "planner_selectable")
+    exact_covariates = (
+        tuple(
+            str(item).strip()
+            for item in declared_covariates
+            if str(item or "").strip()
+        )
+        if covariate_selection == "exact"
+        else ()
+    )
+    exact_covariate_columns = tuple(
+        str(covariate_operationalizations.get(cov) or cov).strip()
+        for cov in exact_covariates
+        if str(covariate_operationalizations.get(cov) or cov).strip()
+    )
+    covariate_op_columns = tuple(
+        col
+        for cov, col in zip(exact_covariates, exact_covariate_columns)
+        if col != cov
+    )
+
+    from .landmark_continuous_survival_runtime_projection import (
+        landmark_continuous_survival_required_columns,
+    )
+    from .landmark_survival_runtime_projection import (
+        landmark_survival_required_columns,
+        survival_exposure_onset_column,
+        survival_family_declared,
+    )
+
+    if survival_family_declared(study):
+        from easyicu.outcome_availability import fixed_horizon_mortality_endpoint
+
+        endpoint = fixed_horizon_mortality_endpoint(target_outcome)
+        event_col = endpoint.event_concept if endpoint is not None else target_outcome
+        followup_col = (
+            endpoint.followup_concept
+            if endpoint is not None
+            else landmark.observation_duration_variable
+        )
+        exposure_kind, _levels = primary_exposure_kind(
+            universe_path=universe_path,
+            primary_exposure=primary_exposure,
+            primary_exposure_source=primary_exposure_source,
+        )
+        exp_source = str(primary_exposure_source or primary_exposure or "").strip()
+        exp_col = str(primary_exposure or "").strip()
+        if exposure_kind == VariableKind.CONTINUOUS:
+            family = "landmark_continuous_survival"
+            required = tuple(
+                dict.fromkeys(
+                    landmark_continuous_survival_required_columns(
+                        primary_exposure=primary_exposure,
+                        event_column=event_col,
+                        followup_column=followup_col,
+                        covariates=exact_covariate_columns,
+                    )
+                )
+            )
+            op_cols = tuple(
+                dict.fromkeys(
+                    col
+                    for col in (
+                        exp_col if exp_col and exp_col != exp_source else "",
+                        *covariate_op_columns,
+                    )
+                    if col
+                )
+            )
+        else:
+            family = "landmark_survival"
+            onset_col = survival_exposure_onset_column(
+                study,
+                sensitivity_specs=sensitivity_specs,
+                primary_exposure_source=primary_exposure_source,
+            )
+            required = tuple(
+                dict.fromkeys(
+                    landmark_survival_required_columns(
+                        primary_exposure=primary_exposure,
+                        onset_column=onset_col,
+                        event_column=event_col,
+                        followup_column=followup_col,
+                        covariates=exact_covariate_columns,
+                        dependence=dependence,
+                    )
+                )
+            )
+            op_cols = tuple(
+                dict.fromkeys(
+                    col
+                    for col in (
+                        exp_col if exp_col and exp_col != exp_source else "",
+                        onset_col or "",
+                        *covariate_op_columns,
+                    )
+                    if col
+                )
+            )
+        sources = tuple(
+            dict.fromkeys(
+                str(item).strip()
+                for item in (
+                    exp_source,
+                    event_col,
+                    followup_col,
+                    *landmark.source_materialization_variables,
+                    *exact_covariates,
+                )
+                if str(item or "").strip()
+            )
+        )
+        host_cols = tuple(
+            dict.fromkeys(
+                col
+                for col in (*required, exp_source)
+                if col and host_derived_design_sources(col) is not None
+            )
+        )
+        return LandmarkRuntimeColumnSpec(
+            family=family,
+            required_columns=required,
+            source_concepts=sources,
+            operationalized_columns=op_cols,
+            host_derivation_columns=host_cols,
+        )
+
+    grouped = _bound_exposure_group(
+        exposure_groupings,
+        primary_exposure=primary_exposure,
+        primary_exposure_source=primary_exposure_source,
+    )
+    exposure_kind, _levels = primary_exposure_kind(
+        universe_path=universe_path,
+        primary_exposure=primary_exposure,
+        primary_exposure_source=primary_exposure_source,
+        exposure_groupings=exposure_groupings,
+    )
+    exp_source = str(
+        (grouped.concept if grouped is not None else None)
+        or primary_exposure_source
+        or primary_exposure
+        or ""
+    ).strip()
+    if grouped is not None or exposure_kind in {
+        VariableKind.ORDINAL,
+        VariableKind.CATEGORICAL,
+        VariableKind.BINARY,
+    }:
+        family = "landmark_categorical"
+        source_columns = (
+            read_grouping_rules(grouped.parameters).read_columns
+            if grouped is not None
+            else ((str(primary_exposure),) if primary_exposure else ())
+        )
+        alternate_exposure_columns = tuple(
+            spec.execution_variables[0]
+            for spec in sensitivity_specs
+            if spec.strategy == "alternate_exposure"
+            and len(spec.execution_variables) == 1
+        )
+        required = landmark_categorical_required_columns(
+            source_columns=source_columns,
+            target_outcome=target_outcome,
+            landmark=landmark,
+            covariates=exact_covariate_columns,
+            dependence=dependence,
+            alternate_exposure_columns=alternate_exposure_columns,
+        )
+        alternate_sources = tuple(
+            alt
+            if host_derived_design_sources(alt) is not None
+            else _kdigo_binding_stem(alt)
+            for alt in alternate_exposure_columns
+        )
+        sources = tuple(
+            dict.fromkeys(
+                str(item).strip()
+                for item in (
+                    exp_source,
+                    target_outcome,
+                    *landmark.source_materialization_variables,
+                    *exact_covariates,
+                    *alternate_sources,
+                )
+                if str(item or "").strip()
+            )
+        )
+        op_cols = tuple(
+            dict.fromkeys(
+                str(item).strip()
+                for item in (
+                    *(
+                        col
+                        for col in source_columns
+                        if col and col != exp_source
+                    ),
+                    landmark.event_time_variable,
+                    landmark.observation_duration_variable,
+                    *covariate_op_columns,
+                    *(
+                        alt
+                        for alt, alt_src in zip(
+                            alternate_exposure_columns, alternate_sources
+                        )
+                        if alt != alt_src
+                    ),
+                )
+                if str(item or "").strip()
+            )
+        )
+    else:
+        family = "landmark_spline"
+        required = landmark_spline_required_columns(
+            primary_exposure=primary_exposure,
+            target_outcome=target_outcome,
+            landmark=landmark,
+            covariates=exact_covariate_columns,
+            dependence=dependence,
+        )
+        sources = tuple(
+            dict.fromkeys(
+                str(item).strip()
+                for item in (
+                    exp_source,
+                    target_outcome,
+                    *landmark.source_materialization_variables,
+                    *exact_covariates,
+                )
+                if str(item or "").strip()
+            )
+        )
+        exp_col = str(primary_exposure or "").strip()
+        op_cols = tuple(
+            dict.fromkeys(
+                str(item).strip()
+                for item in (
+                    exp_col if exp_col and exp_col != exp_source else "",
+                    landmark.event_time_variable,
+                    landmark.observation_duration_variable,
+                    *covariate_op_columns,
+                )
+                if str(item or "").strip()
+            )
+        )
+    host_cols = tuple(
+        dict.fromkeys(
+            col
+            for col in (*required, exp_source)
+            if col and host_derived_design_sources(col) is not None
+        )
+    )
+    return LandmarkRuntimeColumnSpec(
+        family=family,
+        required_columns=required,
+        source_concepts=sources,
+        operationalized_columns=op_cols,
+        host_derivation_columns=host_cols,
+    )
 
 
 def primary_exposure_kind(
@@ -1579,20 +1978,20 @@ def compile_landmark_categorical_runtime_projection(
         scientific_configuration_sha256=scientific_configuration_sha256,
         plan_bound_roster=plan_bound_roster,
     )
-    required_columns = {
-        *source_columns,
-        str(target_outcome),
-        str(landmark.event_time_variable),
-        str(landmark.observation_duration_variable),
-        *map(str, covariates),
-        *((dependence.group_source,) if dependence is not None else ()),
-    }
-    if grid is not None:
-        required_columns.update(
-            variant["exposure_column"]
-            for variant in grid["variants"]
-            if variant.get("exposure_column")
+    required_columns = set(
+        landmark_categorical_required_columns(
+            source_columns=source_columns,
+            target_outcome=str(target_outcome),
+            landmark=landmark,
+            covariates=covariates,
+            dependence=dependence,
+            alternate_exposure_columns=tuple(
+                variant["exposure_column"]
+                for variant in (grid["variants"] if grid is not None else ())
+                if variant.get("exposure_column")
+            ),
         )
+    )
     try:
         import pyarrow.parquet as pq
 
@@ -1789,14 +2188,15 @@ def compile_landmark_spline_runtime_projection(
         categorical = categorical_adjustments(
             universe_path, covariates=covariates
         )
-    required_columns = {
-        str(primary_exposure),
-        str(target_outcome),
-        str(landmark.event_time_variable),
-        str(landmark.observation_duration_variable),
-        *map(str, covariates),
-        *((dependence.group_source,) if dependence is not None else ()),
-    }
+    required_columns = set(
+        landmark_spline_required_columns(
+            primary_exposure=str(primary_exposure),
+            target_outcome=str(target_outcome),
+            landmark=landmark,
+            covariates=covariates,
+            dependence=dependence,
+        )
+    )
     try:
         import pyarrow.parquet as pq
 
@@ -1898,6 +2298,7 @@ def compile_landmark_spline_runtime_projection(
 __all__ = [
     "CovariateOperationalizationBinding",
     "CovariateOperationalizationResolution",
+    "LandmarkRuntimeColumnSpec",
     "WebScientificRuntimeProjection",
     "WebScientificRuntimeProjectionError",
     "categorical_adjustments",
@@ -1905,9 +2306,13 @@ __all__ = [
     "compile_landmark_spline_runtime_projection",
     "compile_web_scientific_runtime_projection",
     "exposure_kind_for_dtype",
+    "filter_executable_exposure_groupings",
     "kdigo_observability_authority_missing",
     "export_kdigo_strict_derivation_available",
     "kdigo_strict_derivation_available",
+    "landmark_categorical_required_columns",
+    "landmark_runtime_column_spec",
+    "landmark_spline_required_columns",
     "required_host_derivations",
     "one_sensitivity_spec",
     "operational_covariates",

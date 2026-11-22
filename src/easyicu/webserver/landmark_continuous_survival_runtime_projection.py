@@ -164,6 +164,27 @@ def _window_summary(
     return summary
 
 
+def landmark_continuous_survival_required_columns(
+    *,
+    primary_exposure: str | None,
+    event_column: str | None,
+    followup_column: str | None,
+    covariates: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Single-owner required-column list for the continuous landmark survival suite.
+
+    Preserves role ordering and duplicates so callers can detect ambiguous
+    multi-role bindings before checking schema coverage.
+    """
+
+    columns: list[str] = []
+    for item in (primary_exposure, event_column, followup_column, *covariates):
+        clean = str(item or "").strip()
+        if clean:
+            columns.append(clean)
+    return tuple(columns)
+
+
 def compile_landmark_continuous_survival_runtime_projection(
     *,
     study: Mapping[str, Any],
@@ -205,12 +226,14 @@ def compile_landmark_continuous_survival_runtime_projection(
         operationalizations=covariate_operationalizations,
     )
     categorical = categorical_adjustments(universe_path, covariates=covariates)
-    required = [
-        primary_exposure,
-        endpoint.event_concept,
-        endpoint.followup_concept,
-        *covariates,
-    ]
+    required = list(
+        landmark_continuous_survival_required_columns(
+            primary_exposure=primary_exposure,
+            event_column=endpoint.event_concept,
+            followup_column=endpoint.followup_concept,
+            covariates=covariates,
+        )
+    )
     if len(required) != len(set(required)):
         raise WebScientificRuntimeProjectionError(
             "web_landmark_survival_columns_ambiguous",
@@ -307,4 +330,5 @@ def compile_landmark_continuous_survival_runtime_projection(
 __all__ = [
     "CONTINUOUS_SURVIVAL_OUTPUTS",
     "compile_landmark_continuous_survival_runtime_projection",
+    "landmark_continuous_survival_required_columns",
 ]

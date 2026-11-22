@@ -1158,6 +1158,28 @@ _RUNNER_IMAGE_MISMATCH_REASONS = frozenset(
 )
 
 
+_SAFE_COLUMN_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,79}$")
+
+
+def _safe_column_identifiers(values: Any, *, limit: int = 16) -> List[str]:
+    """Return bounded, allowlist-validated schema column identifiers (never prose or paths)."""
+
+    if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+        return []
+    safe: List[str] = []
+    for item in values:
+        if not isinstance(item, str):
+            continue
+        clean = item.strip()
+        if not clean or _SAFE_COLUMN_IDENTIFIER_RE.fullmatch(clean) is None:
+            continue
+        if clean not in safe:
+            safe.append(clean)
+        if len(safe) >= limit:
+            break
+    return safe
+
+
 def _safe_pipeline_typed_failure(exc: BaseException) -> Dict[str, Any]:
     """Project one allowlisted owner diagnostic without exception text."""
 
@@ -1168,6 +1190,9 @@ def _safe_pipeline_typed_failure(exc: BaseException) -> Dict[str, Any]:
         CurrentCaseScientificAuthorityError,
     )
     from easyicu.research_agent.authority.provider_hard_stop import ProviderHardStopExceeded
+    from easyicu.webserver.scientific_runtime_projection import (
+        WebScientificRuntimeProjectionError,
+    )
 
     chain = _pipeline_exception_chain(exc)
     for item in chain:
@@ -1199,6 +1224,23 @@ def _safe_pipeline_typed_failure(exc: BaseException) -> Dict[str, Any]:
         }
 
     for item in chain:
+        if (
+            isinstance(item, (WebScientificRuntimeProjectionError, ResearchPipelineRunError))
+            and getattr(item, "code", None) == "web_scientific_runtime_columns_missing"
+        ):
+            details = getattr(item, "details", None)
+            safe_missing = _safe_column_identifiers(
+                details.get("missing_columns") if isinstance(details, Mapping) else None
+            )
+            projected: Dict[str, Any] = {
+                "owner": "easyicu.webserver.scientific_runtime_projection_v1",
+                "reason_code": "web_scientific_runtime_columns_missing",
+            }
+            if safe_missing:
+                projected["missing_columns"] = safe_missing
+                projected["details"] = {"missing_columns": list(safe_missing)}
+                projected["concepts"] = list(safe_missing)
+            return projected
         if isinstance(item, ExecutionCohortSchemaError):
             location = execution_failure_diagnostic(chain)
             # Execution preflight can report the phase before the first step starts.
@@ -1593,12 +1635,18 @@ def _write_pipeline_failure_diagnostic(
         for item in _pipeline_exception_chain(exc)
         if isinstance(rows := getattr(item, "easyicu_compile_retry_metadata", None), list) and rows
     ), attempts)
+    typed_details = typed.get("details")
     payload = {
         "schema_version": "easyicu.web-research-pipeline-failure/4",
         "status": "failed",
         "code": code,
         "failure_type": _pipeline_failure_category(exc),
         "typed_failure": typed,
+        **(
+            {"details": dict(typed_details)}
+            if isinstance(typed_details, Mapping) and typed_details
+            else {}
+        ),
         "exception_types": exception_types,
         # Bounded code coordinates make an otherwise generic RuntimeError
         # attributable without persisting exception messages, prompts, paths,
@@ -1681,14 +1729,17 @@ def _repairable_plan_check(exc: Exception) -> Mapping[str, Any]:
 def _failure_gate_detail(
     reason_code: str, cause_code: Optional[str], concepts: Sequence[str] = (),
     *, action_coordinates: Mapping[str, Any] | None = None,
+    missing_columns: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """A failed run's typed reason, its cause and the concepts the stop names."""
 
+    safe_missing_columns = _safe_column_identifiers(missing_columns)
     return {
         **safe_stop_coordinates(action_coordinates),
         "reason_code": reason_code,
         **({"cause_code": cause_code} if cause_code else {}),
         **({"missing_concepts": list(concepts)} if concepts else {}),
+        **({"missing_columns": safe_missing_columns} if safe_missing_columns else {}),
     }
 
 
@@ -1708,6 +1759,7 @@ def _write_pipeline_failure_projection(
     detail_reason_code: Optional[str] = None,
     detail_cause_code: Optional[str] = None,
     detail_concepts: Sequence[str] = (),
+    detail_missing_columns: Sequence[str] = (),
     detail_action_coordinates: Mapping[str, Any] | None = None,
     analysis_started: bool = False,
     plan_decision: Optional[Mapping[str, Any]] = None,
@@ -1749,6 +1801,7 @@ def _write_pipeline_failure_projection(
             {"detail": _failure_gate_detail(
                 detail_reason_code, detail_cause_code, detail_concepts,
                 action_coordinates=detail_action_coordinates,
+                missing_columns=detail_missing_columns,
             )}
             if detail_reason_code
             else {}
@@ -1913,6 +1966,7 @@ def _record_pipeline_failure(
             detail_reason_code=reason_code if isinstance(reason_code, str) else None,
             detail_cause_code=cause_code if isinstance(cause_code, str) else None,
             detail_concepts=_typed_failure_concepts(typed),
+            detail_missing_columns=tuple(typed.get("missing_columns") or ()),
             detail_action_coordinates=coordinates,
             analysis_started=typed.get("phase") in {"execute", "write", "finalise"},
             plan_decision=decision,
@@ -7554,6 +7608,7 @@ def _materialization_concept_roster(
     baseline_requirements: Optional[AcceptedBaselineRequirements] = None,
     exposure_decisions: Sequence[Mapping[str, Any]] = (),
     protected_concepts: Sequence[str] = (),
+    runtime_required_concepts: Sequence[str] = (),
 ) -> Dict[str, tuple[str, ...]]:
     """Resolve the patient-level roster for a reviewed execution.
 
@@ -7588,16 +7643,21 @@ def _materialization_concept_roster(
             else foundation_profile["static_concepts"]
         ),
     }
-    if exposure_decisions and materialized is None:
+    if (exposure_decisions or runtime_required_concepts) and materialized is None:
         from easyicu.webserver.research_launch_scientific import (
             _source_concept_for_operational_column,
+        )
+        from easyicu.webserver.scientific_runtime_projection import (
+            host_derived_design_sources,
         )
 
         available_concepts = tuple(foundation_profile.get("available_concepts") or ())
         available_map = {str(item): item for item in available_concepts if str(item or "").strip()}
+        available_set = set(available_map)
         already_classified = set(roster["static_concepts"]) | set(roster["outcome_concepts"])
         protected = (
             {str(item).strip() for item in protected_concepts if str(item or "").strip()}
+            | {str(item).strip() for item in runtime_required_concepts if str(item or "").strip()}
             | already_classified
         )
         feature_list = list(roster["required_feature_concepts"])
@@ -7646,6 +7706,22 @@ def _materialization_concept_roster(
                 }
                 if omitted:
                     feature_list = [col for col in feature_list if col not in omitted]
+        for concept in runtime_required_concepts:
+            clean = str(concept or "").strip()
+            if not clean or clean in already_classified or clean in feature_list:
+                continue
+            derived_sources = host_derived_design_sources(clean)
+            if derived_sources is not None:
+                if available_set and set(derived_sources) <= available_set:
+                    feature_list.append(clean)
+                continue
+            resolved_col = _resolve_available_concept(clean)
+            if (
+                resolved_col is not None
+                and resolved_col not in already_classified
+                and resolved_col not in feature_list
+            ):
+                feature_list.append(resolved_col)
         roster["required_feature_concepts"] = tuple(dict.fromkeys(feature_list))
     if baseline_requirements is not None:
         from easyicu.concept_output_sources import resolve_composite_concept_output
@@ -8032,12 +8108,23 @@ def make_research_pipeline_run_runner(
                         prepared_revision.prior_plan_contract,
                         bound_plan_revision_contract,
                     ))
-        bound_exposure_groupings = candidate_authority.exposure_groupings if candidate_authority else None
+        from easyicu.webserver.scientific_runtime_projection import (
+            filter_executable_exposure_groupings as _filter_executable_exposure_groupings,
+            landmark_runtime_column_spec as _landmark_runtime_column_spec,
+        )
+
+        bound_exposure_groupings = _filter_executable_exposure_groupings(
+            candidate_authority.exposure_groupings if candidate_authority else None,
+            primary_exposure=primary_exposure,
+        )
         if not source_run_id and execution_resume_inputs is None and development_resume_binding is None:
             from easyicu.webserver.research_plan_revision import load_configured_plan_groupings
 
-            bound_exposure_groupings = load_configured_plan_groupings(study=study, project_root=project_root)
-            if bound_exposure_groupings is not None:
+            bound_exposure_groupings = _filter_executable_exposure_groupings(
+                load_configured_plan_groupings(study=study, project_root=project_root),
+                primary_exposure=primary_exposure,
+            )
+            if bound_exposure_groupings is not None and not metadata_only_planning:
                 foundation_profile = _data_foundation_profile(
                     export_path=export_path, study=candidate_planning_study,
                     target=target, primary_exposure=primary_exposure,
@@ -8243,6 +8330,69 @@ def make_research_pipeline_run_runner(
                 change_request=bound_change_request,
                 source_run_id=source_run_id,
             )
+            pre_acquisition_exposure = primary_exposure
+            pre_acquisition_exposure_source = str(
+                foundation_profile.get("primary_exposure_source_concept")
+                or planning_exposure_source
+                or primary_exposure
+                or ""
+            ).strip() or None
+            if metadata_only_planning:
+                pre_acquisition_exposure = (
+                    _clean_text(execution_concepts.get("primary_exposure"), 160)
+                    or metadata_planning_coordinates.get("primary_exposure")
+                    or primary_exposure
+                )
+                pre_acq_agg = metadata_planning_coordinates.get(
+                    "primary_exposure_aggregation"
+                )
+                if pre_acquisition_exposure and pre_acq_agg:
+                    pre_acquisition_exposure = (
+                        f"{pre_acquisition_exposure}_{pre_acq_agg}"
+                    )
+            elif configured_primary_exposure or primary_exposure:
+                mat_agg = (
+                    _primary_exposure_aggregation(study)
+                    or candidate_exposure_aggregation
+                )
+                base_exposure = configured_primary_exposure or primary_exposure
+                if (
+                    base_exposure
+                    and mat_agg
+                    and not str(base_exposure).endswith(f"_{mat_agg}")
+                ):
+                    pre_acquisition_exposure = f"{base_exposure}_{mat_agg}"
+            pre_acquisition_target = (
+                (
+                    getattr(metadata_planning_coordinates.get("endpoint"), "name", None)
+                    if _clean_text(execution_concepts.get("outcome"), 160)
+                    in {"", metadata_planning_coordinates.get("target_outcome")}
+                    else None
+                )
+                or _clean_text(execution_concepts.get("outcome"), 160)
+                or metadata_planning_coordinates.get("target_outcome")
+                or target
+                if metadata_only_planning
+                else target
+            )
+            pre_acquisition_dependence = run_patient_grouping.runtime_patient_dependence(
+                patient_grouping,
+                validated_analysis_design,
+                study=candidate_planning_study,
+            )
+            landmark_column_spec = _landmark_runtime_column_spec(
+                study=candidate_planning_study,
+                sensitivity_specs=sensitivity_specs,
+                primary_exposure=pre_acquisition_exposure,
+                primary_exposure_source=pre_acquisition_exposure_source,
+                target_outcome=pre_acquisition_target,
+                declared_covariates=covariates,
+                covariate_operationalizations=dict(
+                    study.get("covariate_operationalizations") or {}
+                ),
+                dependence=pre_acquisition_dependence,
+                exposure_groupings=bound_exposure_groupings,
+            )
             if execution_resume_inputs is not None:
                 acquisition = _execution_resume_acquisition_projection(
                     execution_resume_inputs
@@ -8265,7 +8415,18 @@ def make_research_pipeline_run_runner(
                     endpoint=metadata_planning_coordinates.get("endpoint"),
                     patient_grouping=patient_grouping,
                     patient_grouping_status=planning_grouping_status,
-                    operationalized_columns=metadata_operationalized_columns,
+                    operationalized_columns=tuple(
+                        dict.fromkeys(
+                            (
+                                *metadata_operationalized_columns,
+                                *(
+                                    landmark_column_spec.operationalized_columns
+                                    if landmark_column_spec is not None
+                                    else ()
+                                ),
+                            )
+                        )
+                    ),
                 )
             elif metadata_only_planning:
                 arrangement_added: list[str] = []
@@ -8323,6 +8484,11 @@ def make_research_pipeline_run_runner(
                             for spec in sensitivity_specs
                             for variable in spec.source_materialization_variables
                         ),
+                        *(
+                            landmark_column_spec.source_concepts
+                            if landmark_column_spec is not None
+                            else ()
+                        ),
                         *primary_cohort.cohort_required_concepts(
                             study.get("cohort"), study.get("analysis_design")
                         ),
@@ -8340,7 +8506,18 @@ def make_research_pipeline_run_runner(
                     ),
                     patient_grouping=patient_grouping,
                     patient_grouping_status=planning_grouping_status,
-                    operationalized_columns=metadata_operationalized_columns,
+                    operationalized_columns=tuple(
+                        dict.fromkeys(
+                            (
+                                *metadata_operationalized_columns,
+                                *(
+                                    landmark_column_spec.operationalized_columns
+                                    if landmark_column_spec is not None
+                                    else ()
+                                ),
+                            )
+                        )
+                    ),
                     first_icu_stay=_verified_first_icu_stay_or_none(study),
                     first_icu_stay_per_hospitalization=_verified_hospital_first_stay_or_none(study),
                     required_coordinates=(primary_exposure, target),
@@ -8368,6 +8545,11 @@ def make_research_pipeline_run_runner(
                             for spec in sensitivity_specs
                             for variable in spec.source_materialization_variables
                         ),
+                    ),
+                    runtime_required_concepts=(
+                        landmark_column_spec.source_concepts
+                        if landmark_column_spec is not None
+                        else ()
                     ),
                 )
                 from easyicu.webserver.scientific_runtime_projection import (
@@ -8429,6 +8611,11 @@ def make_research_pipeline_run_runner(
                     # single concept can express.  Materialize exactly the
                     # declared derivations its variables require.
                     host_derivations=_required_host_derivations(
+                        *(
+                            landmark_column_spec.host_derivation_columns
+                            if landmark_column_spec is not None
+                            else ()
+                        ),
                         primary_exposure,
                         foundation_profile.get("primary_exposure_source_concept"),
                         target,

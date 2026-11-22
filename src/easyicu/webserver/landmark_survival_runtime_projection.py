@@ -332,6 +332,40 @@ def validate_landmark_survival_declaration(
     return _declared_landmark_hours(study, landmark, endpoint)
 
 
+def landmark_survival_required_columns(
+    *,
+    primary_exposure: str | None,
+    onset_column: str | None,
+    event_column: str | None,
+    followup_column: str | None,
+    covariates: Sequence[str] = (),
+    dependence: Any = None,
+) -> tuple[str, ...]:
+    """Single-owner required-column list for the binary landmark survival suite.
+
+    Preserves role ordering and duplicates so callers can detect ambiguous
+    multi-role bindings before checking schema coverage.
+    """
+
+    columns: list[str] = []
+    for item in (
+        primary_exposure,
+        onset_column,
+        event_column,
+        followup_column,
+        *covariates,
+        *(
+            (dependence.group_source,)
+            if dependence is not None and getattr(dependence, "group_source", None)
+            else ()
+        ),
+    ):
+        clean = str(item or "").strip()
+        if clean:
+            columns.append(clean)
+    return tuple(columns)
+
+
 def survival_exposure_onset_column(
     study: Mapping[str, Any],
     *,
@@ -470,14 +504,16 @@ def compile_landmark_survival_runtime_projection(
         operationalizations=covariate_operationalizations,
     )
     categorical = categorical_adjustments(universe_path, covariates=covariates)
-    required_columns = [
-        str(primary_exposure),
-        onset_column,
-        endpoint.event_concept,
-        endpoint.followup_concept,
-        *covariates,
-        *((dependence.group_source,) if dependence is not None else ()),
-    ]
+    required_columns = list(
+        landmark_survival_required_columns(
+            primary_exposure=str(primary_exposure),
+            onset_column=onset_column,
+            event_column=endpoint.event_concept,
+            followup_column=endpoint.followup_concept,
+            covariates=covariates,
+            dependence=dependence,
+        )
+    )
     if len(required_columns) != len(set(required_columns)):
         raise WebScientificRuntimeProjectionError(
             "web_landmark_survival_columns_ambiguous",
@@ -611,6 +647,7 @@ def compile_landmark_survival_runtime_projection(
 
 __all__ = [
     "compile_landmark_survival_runtime_projection",
+    "landmark_survival_required_columns",
     "survival_exposure_onset_column",
     "survival_family_declared",
     "survival_inference_supported",
