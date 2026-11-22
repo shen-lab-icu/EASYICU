@@ -319,6 +319,9 @@ _CLAIM_PLACEHOLDER_RE = re.compile(
 )
 _CLAIM_DEFINITION_RE = re.compile(r"^\[\^[A-Za-z0-9_-]+\]:.*$", flags=re.M)
 _ANY_FOOTNOTE_MARKER_RE = re.compile(r"[ \t]*\[\^[A-Za-z0-9_-]+\](?!:)")
+# An evidence placeholder with doubled braces can leave this orphan when its
+# inner evidence link has already been projected. It is not a literature cite.
+_ORPHAN_EVIDENCE_REFERENCE_RE = re.compile(r"\{\[\d+\]\}")
 
 
 # Each value is ``(word_target, paragraph_target)``.  ``None`` means the
@@ -354,6 +357,7 @@ def _strip_audit_markup(text: str) -> str:
     cleaned = _CLAIM_DEFINITION_RE.sub("", text)
     cleaned = AUDIT_MARKUP_RE.sub("", cleaned)
     cleaned = _ANY_FOOTNOTE_MARKER_RE.sub("", cleaned)
+    cleaned = _ORPHAN_EVIDENCE_REFERENCE_RE.sub("", cleaned)
     return _CLAIM_PLACEHOLDER_RE.sub("", cleaned)
 
 
@@ -715,8 +719,8 @@ def repeated_reader_paragraphs(section: str) -> tuple[str, ...]:
 
 
 _SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?。！？])\s+")
-#: A sentence this long said twice reads as a template, not as emphasis.
-_REPEATED_SENTENCE_MIN_CHARS = 60
+# Match the host's same-section threshold for exact cross-section repeats too.
+_REPEATED_SENTENCE_MIN_CHARS = 20
 
 
 def repeated_reader_sentences(sections: Mapping[str, str]) -> tuple[tuple[str, str], ...]:

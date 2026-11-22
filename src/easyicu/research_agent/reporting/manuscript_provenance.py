@@ -238,6 +238,9 @@ def _related_artifacts(
 def _reader_blocks(markdown: str) -> list[dict[str, Any]]:
     body = _FOOTNOTE_DEFINITION.sub("", markdown).strip()
     body = _INTERNAL_EVIDENCE_LINK.sub(lambda match: f"[{match.group('label')}]", body)
+    from .manuscript_surface import _ORPHAN_EVIDENCE_REFERENCE_RE
+
+    body = _ORPHAN_EVIDENCE_REFERENCE_RE.sub("", body)
     blocks: list[dict[str, Any]] = []
     paragraph: list[str] = []
 

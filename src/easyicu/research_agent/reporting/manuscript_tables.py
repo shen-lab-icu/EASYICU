@@ -469,7 +469,7 @@ def _table_one_tables(
 
     lang = normalize_paper_language(language)
     labels = paper_language_display_labels(
-        context, plan.display_labels, language=lang, include_unlabeled=False,
+        context, plan.display_labels, language=lang, include_unlabeled=True,
     )
     tables: list[tuple[ManuscriptTable, _PrintedCounts, EvidenceRecord]] = []
     for step in plan.steps:
@@ -581,7 +581,7 @@ def project_table_one_with_source_cohort_column(
 
     lang = normalize_paper_language(language)
     labels = paper_language_display_labels(
-        context, plan.display_labels, language=lang, include_unlabeled=False,
+        context, plan.display_labels, language=lang, include_unlabeled=True,
     )
     table_one_steps = [step for step in plan.steps if step.table_one_spec is not None]
     if len(table_one_steps) != 1:
@@ -922,7 +922,7 @@ def _declared_tables(
 
     lang = normalize_paper_language(language)
     labels = paper_language_display_labels(
-        context, plan.display_labels, language=lang, include_unlabeled=False,
+        context, plan.display_labels, language=lang, include_unlabeled=True,
     )
     tables: list[tuple[ManuscriptTable, ManuscriptTableDeclaration, EvidenceRecord, _PrintedCounts]] = []
     for step in plan.steps:

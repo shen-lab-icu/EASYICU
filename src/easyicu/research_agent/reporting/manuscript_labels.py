@@ -185,12 +185,21 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
         for variable in (getattr(context, "variables", None) or ())
         if getattr(variable, "name", None)
     }
-    for name, variable in (variables.items() if include_unlabeled else ()):
+    for name, variable in variables.items():
+        if not include_unlabeled and name not in result:
+            continue
         if name in result and result[name] != name:
             continue
         if _is_row_identity(variable):
             continue
         description = str(variable.description or "").strip()
+        if not description or description.casefold() == name.casefold():
+            description = _dictionary_concept_label(name, language="en") or ""
+            concept = str(getattr(variable, "source_concept", "") or "").strip()
+            if not description and concept and sum(
+                getattr(other, "source_concept", None) == concept for other in variables.values()
+            ) == 1:
+                description = _dictionary_concept_label(concept, language="en") or ""
         if description and not re.search(r"[\u3400-\u9fff]", description):
             term = _recorded_term(variable)
             result[name] = f"Recorded {term} status" if term else description
