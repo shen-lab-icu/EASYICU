@@ -50,10 +50,13 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
     }
 )
 
+REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
+
 # Findings representing scientific, numeric, citation, or authority breaches.
 # Any code not present in EDITORIAL_FINDING_CODES also defaults to "integrity".
 INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
     {
+        REQUIRED_SECTION_INCOMPLETE,
         "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE",
         "MANUSCRIPT_UNREGISTERED_EVIDENCE_PLACEHOLDER_REMOVED",
         "MANUSCRIPT_BINDING_DEPENDENT_SENTENCE_REMOVED",

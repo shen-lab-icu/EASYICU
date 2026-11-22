@@ -23,6 +23,11 @@ from .manuscript_baseline import (
     missing_baseline_method_mentions,
 )
 from .manuscript_figures import ReaderFigureCallout
+from .manuscript_finding_classes import (
+    REQUIRED_SECTION_INCOMPLETE,
+    RESEARCHER_COMPLETION_PLACEHOLDER_RE,
+    _BOUND_CLAIM_LITERAL_RE,
+)
 from .manuscript_result_structure import (
     PRIMARY_RESULT_HEADINGS,
     primary_result_heading,
@@ -66,6 +71,10 @@ _REQUIRED_SECTIONS: Mapping[str, tuple[str, ...]] = {
     "Supplementary artifact release": (),
 }
 _ABSTRACT_LABELS = ("Background", "Methods", "Results", "Conclusions")
+# Final writer anti-stub checks. The submission-readiness floors are separate.
+_REQUIRED_PROSE_FLOORS = {
+    "Abstract": 24, "Methods": 24, "Results": 24, "Discussion": 8, "Conclusion": 8,
+}
 _READER_FACING_SECTIONS = frozenset(
     {
         "Abstract",
@@ -223,6 +232,52 @@ def _abstract_label_has_prose(abstract: str, label: str) -> bool:
 
 def _words(text: str) -> int:
     return len(re.findall(r"[A-Za-z][A-Za-z0-9'-]*", text))
+
+
+def _completeness_prose(text: str) -> str:
+    text = RESEARCHER_COMPLETION_PLACEHOLDER_RE.sub("", text)
+    text = re.sub(r"(?ms)(^```.*?^```[^\n]*|^~~~.*?^~~~[^\n]*|<!--.*?-->)", "", text)
+    text = re.sub(r"(?m)^\s*(?:#{1,6}[ \t].*|\[\^[^\]]+\]:.*)$", "", text)
+    text = re.sub(r"(?mi)^\*\*(?:Background|Methods|Results|Conclusions):\*\*[ \t]*", "", text)
+    return re.sub(r"(?mi)^\s*(?:See|Reported in|As shown in) (?:Table|Figure) S?\d+[a-z]?\.?\s*$", "", text)
+
+
+def _section_completeness_findings(
+    bound_sections: Mapping[str, str],
+    reader_sections: Mapping[str, str],
+    analysis_plan: AnalysisPlan | None,
+) -> tuple[ManuscriptQualityFinding, ...]:
+    findings = []
+    for section, floor in _REQUIRED_PROSE_FLOORS.items():
+        body = _completeness_prose(reader_sections.get(section, ""))
+        body = _LITERATURE_CITATION_RE.sub("", body)
+        # Chinese prose has no space-delimited words. Count its visible characters.
+        words = _words(body) + len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", body))
+        message = ""
+        if words < floor:
+            message = f"Required section {section!r} is below the minimum of {floor} words of substantive prose."
+        elif (
+            section == "Results" and analysis_plan is not None
+            and primary_result_heading(analysis_plan) == "Model performance"
+        ):
+            # A single number-bearing sentence can be just the cohort size or an
+            # isolated metric. Display ordinals and identifiers are not results.
+            bound_body = bound_sections.get(section, "")
+            bound = _completeness_prose(bound_body)
+            performance = _completeness_prose(_subsections(bound_body).get("Model performance", ""))
+            statements = re.split(r"(?<=[.!?。！？])\s+|\n\s*\n", bound)
+            numeric_statements = {
+                _strip_audit_markup(statement).strip().casefold()
+                for statement in statements if _BOUND_CLAIM_LITERAL_RE.search(statement)
+            }
+            if len(numeric_statements) < 2 or not _BOUND_CLAIM_LITERAL_RE.search(performance):
+                message = (
+                    "Report at least two distinct evidence-bound numeric result sentences, "
+                    "including a registered metric in Model performance."
+                )
+        if message:
+            findings.append(ManuscriptQualityFinding(REQUIRED_SECTION_INCOMPLETE, "error", section, message))
+    return tuple(findings)
 
 
 def repair_section_opening_connectors(manuscript: str) -> str:
@@ -1676,6 +1731,7 @@ def audit_manuscript_quality(
     analysis_plan: AnalysisPlan | None = None,
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
     table_one_variables: Sequence[str] | None = None,
+    require_section_completeness: bool = False,
 ) -> ManuscriptQualityAudit:
     """Audit structure, terminology, and one high-confidence consistency rule."""
 
@@ -1691,6 +1747,8 @@ def audit_manuscript_quality(
     )
 
     reader_sections = _sections(reader)
+    if require_section_completeness:
+        findings.extend(_section_completeness_findings(section_map, reader_sections, analysis_plan))
     for section, body in reader_sections.items():
         duplicates = repeated_reader_paragraphs(body)
         if duplicates:

@@ -1652,10 +1652,12 @@ def descriptive_table_numeric_claims(evidence, records):
         diagnostic_table_numeric_claims,
         table_one_baseline_numeric_claims,
     )
+    from .prediction_report_facts import prediction_performance_numeric_claims
 
     claims.extend(cohort_flow_table_numeric_claims(evidence, records))
     claims.extend(table_one_baseline_numeric_claims(evidence, records))
     claims.extend(diagnostic_table_numeric_claims(evidence, records))
+    claims.extend(prediction_performance_numeric_claims(evidence, records))
     return claims
 
 

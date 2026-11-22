@@ -656,6 +656,7 @@ def _persist_manuscript_quality_artifacts(
     audit = audit_manuscript_quality(
         bound,
         analysis_plan=analysis_plan,
+        require_section_completeness=True,
         expected_primary_result_facts=expected_primary_result_facts,
         expected_display_labels=expected_display_labels,
         reader_display_labels=reader_display_labels,
@@ -835,6 +836,7 @@ class _DraftStageResult:
     reader_figures: tuple[ReaderFigureCallout, ...] = ()
     absent_owner_claim_targets: tuple[Mapping[str, Any], ...] = ()
     unregistered_evidence: tuple[UnregisteredEvidence, ...] = ()
+    host_refill_sections: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2690,6 +2692,7 @@ def _bind_and_review_manuscript(
     reader_tables: Sequence[ReaderTableCallout] = (),
     reader_figures: Sequence[ReaderFigureCallout] = (),
     unregistered_evidence: Sequence[UnregisteredEvidence] = (),
+    host_refill_sections: Sequence[str] = (),
 ) -> _BindingStageResult:
     """Bind manuscript claims to current evidence and persist the critique."""
     claim_labels = reader_claim_labels(context, reader_display_labels)
@@ -2766,6 +2769,14 @@ def _bind_and_review_manuscript(
     )
     if placed_diagnostic_facts:
         primary_result_facts = (*primary_result_facts, *placed_diagnostic_facts)
+    if host_refill_sections:
+        from .manuscript_host_convergence import refill_registered_result_sections
+
+        evidence_bound_scaffold = refill_registered_result_sections(
+            evidence_bound_scaffold, sections=host_refill_sections,
+            primary_result_facts=primary_result_facts, evidence=evidence,
+            records=per_step_records, plan=plan, claim_labels=claim_labels,
+        )
     registered_diagnostic_kinds = registered_diagnostic_kinds_from_records(
         per_step_records, evidence=evidence
     )
@@ -4313,6 +4324,7 @@ def _draft_bind_and_repair_manuscript(
             reader_tables=draft.reader_tables,
             reader_figures=draft.reader_figures,
             unregistered_evidence=getattr(draft, "unregistered_evidence", ()),
+            host_refill_sections=getattr(draft, "host_refill_sections", ()),
         )
 
     def section_errors(draft, binding):
@@ -4321,6 +4333,7 @@ def _draft_bind_and_repair_manuscript(
         errors = quality_repair_section_errors(
             binding.bound,
             analysis_plan=execute_result.plan,
+            require_section_completeness=True,
             repairable_warning_codes=REPAIRABLE_MANUSCRIPT_CODES,
             expected_primary_result_facts=binding.primary_result_facts,
             expected_display_labels=expected_manuscript_display_labels(
