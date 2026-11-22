@@ -1107,6 +1107,11 @@
         tr, esc, disabled: host.busy(),
       }) || '';
       const failureNotice = latestAttemptFailureHtml();
+      // Host-resolved covariate columns stay visible (and marked unreviewed) until the researcher checks them.
+      const hostBindingsOwner = window.EasyICU.guidedPi.optional('planDecisions');
+      const hostBindings = hostBindingsOwner && typeof hostBindingsOwner.hostDerivedBindingsHtml === 'function'
+        ? hostBindingsOwner.hostDerivedBindingsHtml(review, { tr, esc })
+        : '';
       const decisionActions = firstDecisionCopy && Array.isArray(firstDecisionCopy.options)
         ? firstDecisionCopy.options.map(option => `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(String(firstDecisionItem && firstDecisionItem.code || ''))}" data-gpi-plan-decision-option="${esc(option.optionId)}"${firstDecisionCopy.cardSha256 ? ` data-gpi-plan-decision-card="${esc(firstDecisionCopy.cardSha256)}"` : ''}><strong>${esc(option.label)}</strong><span>${esc(option.effect)}</span>${option.requirement ? `<small>${esc(option.requirement)}</small>` : ''}</button>`).join('')
         : '';
@@ -1115,7 +1120,7 @@
       // blockers a revision cannot close) so a stopped plan card never ends without a way on.
       const planDecisionsOwner = window.EasyICU.guidedPi.optional('planDecisions');
       const forwardActions = !timingAlternatives && planDecisionsOwner && typeof planDecisionsOwner.forwardActionsHtml === 'function'
-        && ['plan_scientific_changes_required', 'agent_plan_revision_nonconvergent'].includes(confirmation.code)
+        && ['plan_scientific_changes_required', 'agent_plan_revision_nonconvergent', 'question_requirement_not_covered'].includes(confirmation.code)
         ? planDecisionsOwner.forwardActionsHtml(review, { tr, esc, disabled: host.busy() })
         : '';
       const { readiness, retryPlanRevision } = confirmation;
@@ -1140,7 +1145,7 @@
       const hasRecovery = showEdit || stopEdits || decisionActions || forwardActions || readiness?.connect || (showPrimaryAction && !primaryDisabled);
       return `${planConversation}<section class="gpi-confirmation${confirmation.code === 'plan_scientific_changes_required' ? ' is-science-review' : ''}${confirmation.compactApproval ? ' is-plan-approval' : ''}"${hasRecovery ? ' data-gpi-review-recovery' : ''}${confirmation.clarification ? ' data-gpi-clarification' : ''} aria-label="${tr('Workflow confirmation required', '需要确认科研流程')}">
         <span class="gpi-confirmation-icon" aria-hidden="true">${iconHtml('shield', 17)}</span>
-        <div class="gpi-confirmation-body">${failureNotice}<strong>${esc(displayedTitle)}</strong>${confirmation.reason && !firstDecisionCopy ? `<p class="gpi-confirmation-reason">${esc(confirmation.reason)}</p>` : ''}${displayedNote ? `<small>${esc(displayedNote)}</small>` : ''}${conversationOnlyNote}${desktopProfile}${reviewedPopulation}${deferredInputScope}${populationPreparation}${populationAcceptance}${sourceAdjustments}${deliverables}${flowSteps}${dataStatus}${pendingPreparation}${repeatedStaysDefault}${icdSourceNotice}${reviewStatus}${studyReadings}${trialBody}${groupNotes}${questionNotes}${reviewMaterials}${compactOtherAction}</div>
+        <div class="gpi-confirmation-body">${failureNotice}<strong>${esc(displayedTitle)}</strong>${confirmation.reason && !firstDecisionCopy ? `<p class="gpi-confirmation-reason">${esc(confirmation.reason)}</p>` : ''}${displayedNote ? `<small>${esc(displayedNote)}</small>` : ''}${conversationOnlyNote}${desktopProfile}${reviewedPopulation}${deferredInputScope}${populationPreparation}${populationAcceptance}${sourceAdjustments}${deliverables}${hostBindings}${flowSteps}${dataStatus}${pendingPreparation}${repeatedStaysDefault}${icdSourceNotice}${reviewStatus}${studyReadings}${trialBody}${groupNotes}${questionNotes}${reviewMaterials}${compactOtherAction}</div>
         <div class="gpi-confirmation-actions${decisionActions ? ' has-decision-options' : ''}">
           ${confirmation.dataStatus && !confirmation.compactApproval ? `<button class="btn sm" type="button" data-gpi-confirm-preview-data>${esc(tr('Preview analysis data', '先预览分析数据'))}</button>` : ''}
           ${decisionActions || timingAlternatives || forwardActions || stopEdits || (confirmation.newProject ? `<button class="btn primary sm" type="button" data-project-new>${esc(confirmation.editLabel)}</button>` : showEdit ? `<button class="btn ${editPrimary ? 'primary ' : ''}sm" type="button" data-gpi-confirm-edit>${conversationOnly ? esc(tr('Request changes (back to the conversation)', '提出修改（回到对话）')) : confirmation.editLabel ? esc(confirmation.editLabel) : icdSourceFinding && !decisionCount ? tr('Change cohort', '修改人群') : confirmation.code === 'plan_scientific_changes_required' ? tr('Answer this question', '回答这个问题') : confirmation.code === 'provider_ready_to_generate_plan' ? tr('Add research requirements', '我想先补充研究要求') : confirmation.code === 'failed_pipeline_execution_retry_available' ? tr('Generate a fresh research plan', '重新生成研究计划') : confirmation.compactApproval ? tr('Change plan', '修改计划') : tr('Request changes', '提出修改')}</button>` : '')}
