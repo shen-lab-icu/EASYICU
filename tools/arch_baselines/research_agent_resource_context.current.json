@@ -1,9 +1,18 @@
 {
   "baseline_change_summary": {
     "source_digest_changes": [
-      "src/easyicu/data/concept-dict.json"
+      "src/easyicu/research_agent/research_context/outbound.py"
     ],
-    "summary_changes": {}
+    "summary_changes": {
+      "max_planner_with_resources_bytes": {
+        "now": 63482,
+        "was": 63447
+      },
+      "max_planner_without_resources_bytes": {
+        "now": 59074,
+        "was": 59039
+      }
+    }
   },
   "baseline_history": [
     {
@@ -394,9 +403,25 @@
         "src/easyicu/data/concept-dict.json"
       ],
       "summary_changes": {}
+    },
+    {
+      "reason": "Record intentional registered database display name in outbound planner context; retains all historical resource ceilings",
+      "source_digest_changes": [
+        "src/easyicu/research_agent/research_context/outbound.py"
+      ],
+      "summary_changes": {
+        "max_planner_with_resources_bytes": {
+          "now": 63482,
+          "was": 63447
+        },
+        "max_planner_without_resources_bytes": {
+          "now": 59074,
+          "was": 59039
+        }
+      }
     }
   ],
-  "baseline_reason": "reseal 15 (user consent: 同意 reseal 15): AUDIT15 profiles; +6 opt-in concepts",
+  "baseline_reason": "Record intentional registered database display name in outbound planner context; retains all historical resource ceilings",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -429,7 +454,7 @@
     "src/easyicu/research_agent/planning/study_design_playbook.py": "d8ed48cb61aace3c42b2f5cc3bbc4453d7d4daf9a97d8243a86697b32a26ba6f",
     "src/easyicu/research_agent/providers/prompts/v1/system.txt": "cf9212ac318beac1b2690738506b0b9d658bc28db4b98a521022d57a317eb692",
     "src/easyicu/research_agent/reporting/article_contract.py": "882743dc1beff5ea792ce8cefbb986c89b33ffa8358daa0daaa84c607ddac509",
-    "src/easyicu/research_agent/research_context/outbound.py": "25de8dda47d7fe84e69e799b2fcf4fd0dd92848a8c3aefb9200ef465f7d6cd12",
+    "src/easyicu/research_agent/research_context/outbound.py": "9c2a7163ce78cc4486766bb28c4eeb3a75c9ab8d5446d7b7d2f9663cfc3bc194",
     "src/easyicu/research_agent/resources/capability.py": "3fc6dea8ffde23a358dfccd02b5f31620069fcccba8012807057a9913c70ca84",
     "src/easyicu/research_agent/resources/capability_runtime.py": "037224b99bddde4ef37cf2119fc708ca33a932b274e932ba6cb902e689f8bd75",
     "src/easyicu/research_agent/resources/catalog.py": "d1df9901759c3a323ac6a9bb4998cefa7ca2deb978ddd8409851a68f2beeff2f",
@@ -444,8 +469,8 @@
   "summary": {
     "coder_resource_provider_calls": 0,
     "max_coder_resource_prompt_bytes": 2255,
-    "max_planner_with_resources_bytes": 63447,
-    "max_planner_without_resources_bytes": 59039,
+    "max_planner_with_resources_bytes": 63482,
+    "max_planner_without_resources_bytes": 59074,
     "max_resource_added_bytes": 4565,
     "selected_resource_count": 7,
     "task_count": 9
@@ -498,15 +523,15 @@
       "know_how_prompt_bytes": 4029,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14483,
+        "approx_input_tokens": 14491,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 44920,
+            "bytes": 44955,
             "included": true,
             "required": true,
-            "sha256": "251d3818ef62e6ce34a4a1f7eb6098b888f93b29428f3ad7c327464984ed0b36"
+            "sha256": "a1a006eaad68bae9e9a5bc30a2be402dbca60930b59e3d421dfeab120a901365"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -517,27 +542,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 57929,
+        "total_bytes": 57964,
         "truncated_strings": false,
-        "user_bytes": 49485
+        "user_bytes": 49520
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13341,
+        "approx_input_tokens": 13350,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 44920,
+            "bytes": 44955,
             "included": true,
             "required": true,
-            "sha256": "251d3818ef62e6ce34a4a1f7eb6098b888f93b29428f3ad7c327464984ed0b36"
+            "sha256": "a1a006eaad68bae9e9a5bc30a2be402dbca60930b59e3d421dfeab120a901365"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 53364,
+        "total_bytes": 53399,
         "truncated_strings": false,
-        "user_bytes": 44920
+        "user_bytes": 44955
       },
       "planning_contract_bytes": 6128,
       "planning_contract_sha256": "703681b904a34c690aacf7f56dedb766cf1d8f311dabbc8988ef54d93dfb9d4f",
@@ -612,15 +637,15 @@
       "know_how_prompt_bytes": 3791,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14974,
+        "approx_input_tokens": 14983,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47123,
+            "bytes": 47158,
             "included": true,
             "required": true,
-            "sha256": "e670e311c1d929d9b93fa8b288cdfb4665ef612d22bfcbe762acfb5693367fc0"
+            "sha256": "0e89fbb3ea534debf13400018dfce6d1e8847391020f43147caa5a6861a3074f"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -631,27 +656,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 59894,
+        "total_bytes": 59929,
         "truncated_strings": false,
-        "user_bytes": 51450
+        "user_bytes": 51485
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13892,
+        "approx_input_tokens": 13901,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47123,
+            "bytes": 47158,
             "included": true,
             "required": true,
-            "sha256": "e670e311c1d929d9b93fa8b288cdfb4665ef612d22bfcbe762acfb5693367fc0"
+            "sha256": "0e89fbb3ea534debf13400018dfce6d1e8847391020f43147caa5a6861a3074f"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 55567,
+        "total_bytes": 55602,
         "truncated_strings": false,
-        "user_bytes": 47123
+        "user_bytes": 47158
       },
       "planning_contract_bytes": 7541,
       "planning_contract_sha256": "50e21b7661aafd128d44ec79f5ee5b0828e92a427a3c6c505273ad900529caa3",
@@ -727,39 +752,39 @@
       "know_how_prompt_bytes": 0,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13281,
+        "approx_input_tokens": 13290,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 44678,
+            "bytes": 44713,
             "included": true,
             "required": true,
-            "sha256": "b3fbf699509b167ed4681f68c12307b13aba47650040ec22e9afa6eb057c4916"
+            "sha256": "6c879bccef77056329a0e1f1e3128775b7f051ac59f3a25c5f25bfb03e834c4d"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 53122,
+        "total_bytes": 53157,
         "truncated_strings": false,
-        "user_bytes": 44678
+        "user_bytes": 44713
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13281,
+        "approx_input_tokens": 13290,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 44678,
+            "bytes": 44713,
             "included": true,
             "required": true,
-            "sha256": "b3fbf699509b167ed4681f68c12307b13aba47650040ec22e9afa6eb057c4916"
+            "sha256": "6c879bccef77056329a0e1f1e3128775b7f051ac59f3a25c5f25bfb03e834c4d"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 53122,
+        "total_bytes": 53157,
         "truncated_strings": false,
-        "user_bytes": 44678
+        "user_bytes": 44713
       },
       "planning_contract_bytes": 5784,
       "planning_contract_sha256": "9ec94c6b086f85e8708e27dfb0e64c1720dc0b6edbeb2df65752f710c7795862",
@@ -827,39 +852,39 @@
       "know_how_prompt_bytes": 0,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 12873,
+        "approx_input_tokens": 12881,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 43045,
+            "bytes": 43080,
             "included": true,
             "required": true,
-            "sha256": "5777631851d92fbbb999821fe3a21c822c5105aa2324704f4b800529b34c17aa"
+            "sha256": "a29254e61974ba561a208b3251f42efa86918f0e559517f1ff3d3ca97b1bd8be"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 51489,
+        "total_bytes": 51524,
         "truncated_strings": false,
-        "user_bytes": 43045
+        "user_bytes": 43080
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 12873,
+        "approx_input_tokens": 12881,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 43045,
+            "bytes": 43080,
             "included": true,
             "required": true,
-            "sha256": "5777631851d92fbbb999821fe3a21c822c5105aa2324704f4b800529b34c17aa"
+            "sha256": "a29254e61974ba561a208b3251f42efa86918f0e559517f1ff3d3ca97b1bd8be"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 51489,
+        "total_bytes": 51524,
         "truncated_strings": false,
-        "user_bytes": 43045
+        "user_bytes": 43080
       },
       "planning_contract_bytes": 5559,
       "planning_contract_sha256": "7787cb4516d89155e10167ef38a1fe6a75c18f2cab1dd33029a381712f6093de",
@@ -927,15 +952,15 @@
       "know_how_prompt_bytes": 4012,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 15230,
+        "approx_input_tokens": 15239,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47928,
+            "bytes": 47963,
             "included": true,
             "required": true,
-            "sha256": "cf96bafd5487722bd5aca74dbb9f9cf6d8be347a18cfde751dd50ff455baf360"
+            "sha256": "df9f399ebae9a9d8d9cf392b3c2fabcad402cc8b55fae0c827bf215bcd2b2103"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -946,27 +971,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 60920,
+        "total_bytes": 60955,
         "truncated_strings": false,
-        "user_bytes": 52476
+        "user_bytes": 52511
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14093,
+        "approx_input_tokens": 14102,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47928,
+            "bytes": 47963,
             "included": true,
             "required": true,
-            "sha256": "cf96bafd5487722bd5aca74dbb9f9cf6d8be347a18cfde751dd50ff455baf360"
+            "sha256": "df9f399ebae9a9d8d9cf392b3c2fabcad402cc8b55fae0c827bf215bcd2b2103"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 56372,
+        "total_bytes": 56407,
         "truncated_strings": false,
-        "user_bytes": 47928
+        "user_bytes": 47963
       },
       "planning_contract_bytes": 7361,
       "planning_contract_sha256": "bfe258634fb7add9efb0ddfc113cde254a7772148b59c47af0f3f0182c0cc8bc",
@@ -1036,15 +1061,15 @@
       "know_how_prompt_bytes": 3872,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 15862,
+        "approx_input_tokens": 15871,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 50595,
+            "bytes": 50630,
             "included": true,
             "required": true,
-            "sha256": "927d9ccd33e31d62de117150ccba5c0edeacfe98e793ac407bbdadc89e8f861f"
+            "sha256": "a84bc7a188b4a505951f4e46d7a57e0765d84f2d5294515830598fe9ddbf880a"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -1055,27 +1080,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 63447,
+        "total_bytes": 63482,
         "truncated_strings": false,
-        "user_bytes": 55003
+        "user_bytes": 55038
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14760,
+        "approx_input_tokens": 14769,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 50595,
+            "bytes": 50630,
             "included": true,
             "required": true,
-            "sha256": "927d9ccd33e31d62de117150ccba5c0edeacfe98e793ac407bbdadc89e8f861f"
+            "sha256": "a84bc7a188b4a505951f4e46d7a57e0765d84f2d5294515830598fe9ddbf880a"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 59039,
+        "total_bytes": 59074,
         "truncated_strings": false,
-        "user_bytes": 50595
+        "user_bytes": 50630
       },
       "planning_contract_bytes": 6797,
       "planning_contract_sha256": "e004ee08cb5fce9b9e1486479caf6db5074f9447cb5585bc479936bd53464d7d",
@@ -1150,15 +1175,15 @@
       "know_how_prompt_bytes": 4015,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14620,
+        "approx_input_tokens": 14629,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 45483,
+            "bytes": 45518,
             "included": true,
             "required": true,
-            "sha256": "124fb11d1bd7eac803adca5ad5eccf41718bf62a3815c5800003b891fbf5551b"
+            "sha256": "5a8204e40e2599d40ecd9797a521c3cebae43889c7d3a55c2bd5038a1bb8ad3d"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -1169,27 +1194,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 58478,
+        "total_bytes": 58513,
         "truncated_strings": false,
-        "user_bytes": 50034
+        "user_bytes": 50069
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13482,
+        "approx_input_tokens": 13491,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 45483,
+            "bytes": 45518,
             "included": true,
             "required": true,
-            "sha256": "124fb11d1bd7eac803adca5ad5eccf41718bf62a3815c5800003b891fbf5551b"
+            "sha256": "5a8204e40e2599d40ecd9797a521c3cebae43889c7d3a55c2bd5038a1bb8ad3d"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 53927,
+        "total_bytes": 53962,
         "truncated_strings": false,
-        "user_bytes": 45483
+        "user_bytes": 45518
       },
       "planning_contract_bytes": 6777,
       "planning_contract_sha256": "7426aa9258538c2435537b62ad55d33c38c7c0acffa9624978eddce8b2f6dd06",
@@ -1265,15 +1290,15 @@
       "know_how_prompt_bytes": 3905,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14999,
+        "approx_input_tokens": 15007,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47108,
+            "bytes": 47143,
             "included": true,
             "required": true,
-            "sha256": "63f373ff3db97f845059a179b1f8c44dfb6265a3150a23fdfac104a596712f55"
+            "sha256": "a606811c6e3a6aaf3f96229cb1fcc49a28124f720de34edc8a674495060a5002"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -1284,27 +1309,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 59993,
+        "total_bytes": 60028,
         "truncated_strings": false,
-        "user_bytes": 51549
+        "user_bytes": 51584
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13888,
+        "approx_input_tokens": 13897,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47108,
+            "bytes": 47143,
             "included": true,
             "required": true,
-            "sha256": "63f373ff3db97f845059a179b1f8c44dfb6265a3150a23fdfac104a596712f55"
+            "sha256": "a606811c6e3a6aaf3f96229cb1fcc49a28124f720de34edc8a674495060a5002"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 55552,
+        "total_bytes": 55587,
         "truncated_strings": false,
-        "user_bytes": 47108
+        "user_bytes": 47143
       },
       "planning_contract_bytes": 7064,
       "planning_contract_sha256": "aafe0c660d3095ecd5bb1da2d748f729f6bb180d98012f6af64edc302a9de199",
@@ -1372,15 +1397,15 @@
       "know_how_prompt_bytes": 3872,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14893,
+        "approx_input_tokens": 14902,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 46718,
+            "bytes": 46753,
             "included": true,
             "required": true,
-            "sha256": "51a0e530ed7d6ee57f56aacc9b4561cd66c3358f30dbf19be7fbb2cc5bf3d2fc"
+            "sha256": "4364433dad436b6285caec5ed8fb785f81abd0a045d761e9ce7b1e1f42fa75a3"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -1391,27 +1416,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 59570,
+        "total_bytes": 59605,
         "truncated_strings": false,
-        "user_bytes": 51126
+        "user_bytes": 51161
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13791,
+        "approx_input_tokens": 13800,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 46718,
+            "bytes": 46753,
             "included": true,
             "required": true,
-            "sha256": "51a0e530ed7d6ee57f56aacc9b4561cd66c3358f30dbf19be7fbb2cc5bf3d2fc"
+            "sha256": "4364433dad436b6285caec5ed8fb785f81abd0a045d761e9ce7b1e1f42fa75a3"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 55162,
+        "total_bytes": 55197,
         "truncated_strings": false,
-        "user_bytes": 46718
+        "user_bytes": 46753
       },
       "planning_contract_bytes": 6791,
       "planning_contract_sha256": "62e1d3ad93ceab51cf7fcb9c872658398efcd2b4de7fe3d55fe660a6d87aaeb2",

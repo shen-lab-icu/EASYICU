@@ -1281,6 +1281,10 @@
     ],
     [
       "easyicu.research_agent.agents.progressive_planner",
+      "easyicu.research_agent.agents.progressive_variable_roster"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_planner",
       "easyicu.research_agent.agents.progressive_variant_fill"
     ],
     [
@@ -1524,6 +1528,14 @@
       "easyicu.research_agent.schema"
     ],
     [
+      "easyicu.research_agent.agents.progressive_variable_roster",
+      "easyicu.research_agent.cohort.schema"
+    ],
+    [
+      "easyicu.research_agent.agents.progressive_variable_roster",
+      "easyicu.research_agent.schema"
+    ],
+    [
       "easyicu.research_agent.agents.progressive_variant_fill",
       "easyicu.research_agent.planning.analysis_types"
     ],
@@ -1602,6 +1614,10 @@
     [
       "easyicu.research_agent.agents.reporting",
       "easyicu.research_agent.agents._support"
+    ],
+    [
+      "easyicu.research_agent.agents.reporting",
+      "easyicu.research_agent.agents.writer_digest_projection"
     ],
     [
       "easyicu.research_agent.agents.reporting",
@@ -6993,6 +7009,10 @@
     ],
     [
       "easyicu.research_agent.execution.runners.deterministic_robustness",
+      "easyicu.research_agent.execution.runners.robustness_variant_audit"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.deterministic_robustness",
       "easyicu.research_agent.execution.runners.typed_input_binding"
     ],
     [
@@ -8066,6 +8086,18 @@
     [
       "easyicu.research_agent.execution.runners.robustness_figure_executor",
       "easyicu.research_agent.schema"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.robustness_variant_audit",
+      "easyicu.research_agent.robustness.ipw_missing"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.robustness_variant_audit",
+      "easyicu.research_agent.robustness.membership"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.robustness_variant_audit",
+      "easyicu.research_agent.robustness.panel"
     ],
     [
       "easyicu.research_agent.execution.runners.scientific_reporting_executor",
@@ -9385,6 +9417,10 @@
     ],
     [
       "easyicu.research_agent.figures.skill",
+      "easyicu.research_agent.figures.strata_missingness_panels"
+    ],
+    [
+      "easyicu.research_agent.figures.skill",
       "easyicu.research_agent.gates.figure_privacy"
     ],
     [
@@ -9414,6 +9450,14 @@
     [
       "easyicu.research_agent.figures.strata",
       "easyicu.research_agent.figures.exposure_outcome_distribution"
+    ],
+    [
+      "easyicu.research_agent.figures.strata_missingness_panels",
+      "easyicu.research_agent.figures.publication"
+    ],
+    [
+      "easyicu.research_agent.figures.strata_missingness_panels",
+      "easyicu.research_agent.figures.strata"
     ],
     [
       "easyicu.research_agent.figures.survival",
@@ -17469,6 +17513,10 @@
     ],
     [
       "easyicu.research_agent.reporting.readiness",
+      "easyicu.research_agent.reporting.readiness_review_artifacts"
+    ],
+    [
+      "easyicu.research_agent.reporting.readiness",
       "easyicu.research_agent.reporting.result_integrity"
     ],
     [
@@ -17514,6 +17562,26 @@
     [
       "easyicu.research_agent.reporting.readiness",
       "easyicu.research_agent.trajectory.runtime_validation"
+    ],
+    [
+      "easyicu.research_agent.reporting.readiness_review_artifacts",
+      "easyicu.research_agent.authority.evidence_store"
+    ],
+    [
+      "easyicu.research_agent.reporting.readiness_review_artifacts",
+      "easyicu.research_agent.gates.visual_qa_classes"
+    ],
+    [
+      "easyicu.research_agent.reporting.readiness_review_artifacts",
+      "easyicu.research_agent.reporting.completion"
+    ],
+    [
+      "easyicu.research_agent.reporting.readiness_review_artifacts",
+      "easyicu.research_agent.reporting.manuscript_state"
+    ],
+    [
+      "easyicu.research_agent.reporting.readiness_review_artifacts",
+      "easyicu.research_agent.schema"
     ],
     [
       "easyicu.research_agent.reporting.registered_plan_sources",
@@ -19460,9 +19528,9 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4857,
+    "edge_count": 4874,
     "largest_scc_size": 0,
-    "module_count": 950,
+    "module_count": 955,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -19501,12 +19569,14 @@
     "easyicu.research_agent.agents.progressive_payload": "agents/progressive_payload.py",
     "easyicu.research_agent.agents.progressive_planner": "agents/progressive_planner.py",
     "easyicu.research_agent.agents.progressive_prompt_contracts": "agents/progressive_prompt_contracts.py",
+    "easyicu.research_agent.agents.progressive_variable_roster": "agents/progressive_variable_roster.py",
     "easyicu.research_agent.agents.progressive_variant_fill": "agents/progressive_variant_fill.py",
     "easyicu.research_agent.agents.replanner": "agents/replanner.py",
     "easyicu.research_agent.agents.replanner_context": "agents/replanner_context.py",
     "easyicu.research_agent.agents.reporting": "agents/reporting.py",
     "easyicu.research_agent.agents.roles": "agents/roles.py",
     "easyicu.research_agent.agents.runtime_suffix_replanner": "agents/runtime_suffix_replanner.py",
+    "easyicu.research_agent.agents.writer_digest_projection": "agents/writer_digest_projection.py",
     "easyicu.research_agent.agents.writer_display_labels": "agents/writer_display_labels.py",
     "easyicu.research_agent.architecture": "architecture.py",
     "easyicu.research_agent.audits": "audits/__init__.py",
@@ -19847,6 +19917,7 @@
     "easyicu.research_agent.execution.runners.report_input_authority": "execution/runners/report_input_authority.py",
     "easyicu.research_agent.execution.runners.rmst_executor": "execution/runners/rmst_executor.py",
     "easyicu.research_agent.execution.runners.robustness_figure_executor": "execution/runners/robustness_figure_executor.py",
+    "easyicu.research_agent.execution.runners.robustness_variant_audit": "execution/runners/robustness_variant_audit.py",
     "easyicu.research_agent.execution.runners.scientific_reporting_executor": "execution/runners/scientific_reporting_executor.py",
     "easyicu.research_agent.execution.runners.selection": "execution/runners/selection.py",
     "easyicu.research_agent.execution.runners.source_feasibility_executor": "execution/runners/source_feasibility_executor.py",
@@ -19899,6 +19970,7 @@
     "easyicu.research_agent.figures.sensitivity_prior_outputs": "figures/sensitivity_prior_outputs.py",
     "easyicu.research_agent.figures.skill": "figures/skill.py",
     "easyicu.research_agent.figures.strata": "figures/strata.py",
+    "easyicu.research_agent.figures.strata_missingness_panels": "figures/strata_missingness_panels.py",
     "easyicu.research_agent.figures.survival": "figures/survival.py",
     "easyicu.research_agent.gates": "gates/__init__.py",
     "easyicu.research_agent.gates.ast_semantics": "gates/ast_semantics.py",
@@ -20292,6 +20364,7 @@
     "easyicu.research_agent.reporting.publication_disclosure_review": "reporting/publication_disclosure_review.py",
     "easyicu.research_agent.reporting.publication_filesystem": "reporting/publication_filesystem.py",
     "easyicu.research_agent.reporting.readiness": "reporting/readiness.py",
+    "easyicu.research_agent.reporting.readiness_review_artifacts": "reporting/readiness_review_artifacts.py",
     "easyicu.research_agent.reporting.registered_plan_sources": "reporting/registered_plan_sources.py",
     "easyicu.research_agent.reporting.registered_report_inputs": "reporting/registered_report_inputs.py",
     "easyicu.research_agent.reporting.report_fact": "reporting/report_fact.py",

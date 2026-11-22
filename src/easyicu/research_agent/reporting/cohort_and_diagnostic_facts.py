@@ -51,7 +51,7 @@ _UNSAFE_LABEL_RE = re.compile(r"[#|\n\r`*_{}\[\]<>]")
 _MAX_BASELINE_VARIABLES = 6
 
 
-def _finite_float(value: Any) -> float | None:
+def _parse_report_numeric_text(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     text = str(value).strip()
@@ -65,7 +65,7 @@ def _finite_float(value: Any) -> float | None:
 
 
 def _nonneg_int(value: Any) -> int | None:
-    number = _finite_float(value)
+    number = _parse_report_numeric_text(value)
     if number is None or number < 0 or not float(number).is_integer():
         return None
     return int(number)
@@ -623,7 +623,7 @@ def table_one_baseline_numeric_claims(
     ):
         for idx, csv_row in overall_rows:
             for col in numeric_cols:
-                value = _finite_float(csv_row.get(col))
+                value = _parse_report_numeric_text(csv_row.get(col))
                 if value is None:
                     continue
                 claims.append(
@@ -685,11 +685,11 @@ def compile_baseline_distribution_report_facts(
             unit_suffix = f" {unit}" if unit else ""
             # Check continuous summary first (single row per variable).
             row_idx, first = entries[0]
-            med = _finite_float(first.get("median"))
-            q25 = _finite_float(first.get("q25"))
-            q75 = _finite_float(first.get("q75"))
-            mean = _finite_float(first.get("mean"))
-            sd = _finite_float(first.get("sd"))
+            med = _parse_report_numeric_text(first.get("median"))
+            q25 = _parse_report_numeric_text(first.get("q25"))
+            q75 = _parse_report_numeric_text(first.get("q75"))
+            mean = _parse_report_numeric_text(first.get("mean"))
+            sd = _parse_report_numeric_text(first.get("sd"))
             if med is not None and q25 is not None and q75 is not None:
                 clauses.append(
                     f"median {label} was {_format_reader_number(med)}{unit_suffix} "
@@ -720,7 +720,7 @@ def compile_baseline_distribution_report_facts(
             for c_idx, c_row in entries:
                 cat = str(c_row.get("category") or "").strip()
                 cnt = _nonneg_int(c_row.get("count"))
-                pct = _finite_float(c_row.get("percentage"))
+                pct = _parse_report_numeric_text(c_row.get("percentage"))
                 if cat and cnt is not None and pct is not None:
                     cat_candidates.append((cnt, c_idx, cat, pct))
             if cat_candidates:
@@ -975,7 +975,7 @@ def _effect_scale_label(mapping: Mapping[str, Any]) -> tuple[str, str, float] | 
         ("point_estimate", "effect estimate"),
     )
     for key, label in candidates:
-        val = _finite_float(mapping.get(key))
+        val = _parse_report_numeric_text(mapping.get(key))
         if val is not None:
             return key, label, val
     return None
@@ -995,9 +995,9 @@ def _nested_model_test(comparison, *, explicit_comparison: bool, target: str = "
                  or comparison.get("test_type") or "").casefold()
     stat_keys = _NESTED_STATISTIC_KEYS if explicit_comparison else _NESTED_STATISTIC_KEYS[:-1]
     p_keys = _NESTED_P_KEYS if explicit_comparison else _NESTED_P_KEYS[:-1]
-    stat_field = _first_test_value(comparison, stat_keys, _finite_float, lambda value: value >= 0)
+    stat_field = _first_test_value(comparison, stat_keys, _parse_report_numeric_text, lambda value: value >= 0)
     df_field = _first_test_value(comparison, _NESTED_DF_KEYS, _nonneg_int, lambda value: value > 0)
-    p_field = _first_test_value(comparison, p_keys, _finite_float, lambda value: 0 <= value <= 1)
+    p_field = _first_test_value(comparison, p_keys, _parse_report_numeric_text, lambda value: 0 <= value <= 1)
     fields = (stat_field, df_field, p_field)
     (stat_key, stat), (_, df), (_, p) = fields
     if stat is None and p is None and not explicit_comparison:
@@ -1076,10 +1076,10 @@ def _compile_diagnostics_from_summary_dict(
                 )]
 
         if "aic_bic_comparison" not in compiled:
-            s_aic = _finite_float(ffc.get("spline_aic"))
-            l_aic = _finite_float(ffc.get("linear_aic"))
-            s_bic = _finite_float(ffc.get("spline_bic"))
-            l_bic = _finite_float(ffc.get("linear_bic"))
+            s_aic = _parse_report_numeric_text(ffc.get("spline_aic"))
+            l_aic = _parse_report_numeric_text(ffc.get("linear_aic"))
+            s_bic = _parse_report_numeric_text(ffc.get("spline_bic"))
+            l_bic = _parse_report_numeric_text(ffc.get("linear_bic"))
             parts: list[str] = []
             fields = []
             if s_aic is not None and l_aic is not None:
@@ -1119,8 +1119,8 @@ def _compile_diagnostics_from_summary_dict(
         effect = _effect_scale_label(block)
         n_val = _nonneg_int(block.get("n"))
         events_val = _nonneg_int(block.get("events"))
-        ci_low = _finite_float(block.get("ci_low"))
-        ci_high = _finite_float(block.get("ci_high"))
+        ci_low = _parse_report_numeric_text(block.get("ci_low"))
+        ci_high = _parse_report_numeric_text(block.get("ci_high"))
         if effect is None:
             continue
         est_key, est_label, est_val = effect
@@ -1155,7 +1155,7 @@ def _compile_diagnostics_from_summary_dict(
 
     # 4: proportional_hazards_diagnostic
     for key in ("proportional_hazards_p_value", "ph_p_value", "schoenfeld_p_value", "global_ph_p_value"):
-        val = _finite_float(source.get(key))
+        val = _parse_report_numeric_text(source.get(key))
         if val is not None and 0.0 <= val <= 1.0:
             compiled.setdefault("proportional_hazards_diagnostic", []).append(
                 DescriptiveReportFact(
@@ -1172,9 +1172,9 @@ def _compile_diagnostics_from_summary_dict(
             break
 
     # 5: calibration_diagnostic
-    cal_slope = _finite_float(source.get("calibration_slope"))
-    cal_int = _finite_float(source.get("calibration_intercept"))
-    hl_p = _finite_float(source.get("hosmer_lemeshow_p_value"))
+    cal_slope = _parse_report_numeric_text(source.get("calibration_slope"))
+    cal_int = _parse_report_numeric_text(source.get("calibration_intercept"))
+    hl_p = _parse_report_numeric_text(source.get("hosmer_lemeshow_p_value"))
     if cal_slope is not None or cal_int is not None or hl_p is not None:
         bits: list[str] = []
         fields = []
@@ -1201,8 +1201,8 @@ def _compile_diagnostics_from_summary_dict(
         )
 
     # 6: e_value_sensitivity
-    e_val = _finite_float(source.get("e_value") if "e_value" in source else source.get("e_value_point"))
-    e_ci = _finite_float(source.get("e_value_ci"))
+    e_val = _parse_report_numeric_text(source.get("e_value") if "e_value" in source else source.get("e_value_point"))
+    e_ci = _parse_report_numeric_text(source.get("e_value_ci"))
     if e_val is not None:
         e_key = "e_value" if "e_value" in source else "e_value_point"
         text = f"The E-value for unmeasured confounding was {_format_reader_number(e_val)}"
@@ -1225,7 +1225,7 @@ def _compile_diagnostics_from_summary_dict(
 
     # 7: subgroup_interaction_sensitivity
     for key in ("interaction_p_value", "heterogeneity_p_value"):
-        val = _finite_float(source.get(key))
+        val = _parse_report_numeric_text(source.get(key))
         if val is not None and 0.0 <= val <= 1.0:
             compiled.setdefault("subgroup_interaction_sensitivity", []).append(
                 DescriptiveReportFact(
@@ -1304,7 +1304,7 @@ _SCALE_BY_ESTIMATE_KEY: Mapping[str, NumericEffectScale] = {
 
 def _block_effect_scale(block: Mapping[str, Any]) -> NumericEffectScale | None:
     for key, scale in _SCALE_BY_ESTIMATE_KEY.items():
-        if _finite_float(block.get(key)) is not None:
+        if _parse_report_numeric_text(block.get(key)) is not None:
             return scale
     return None
 
@@ -1319,7 +1319,7 @@ def diagnostic_table_numeric_claims(
         for idx, csv_row in enumerate(csv_rows):
             row_scale = _block_effect_scale(csv_row)
             for col in _DIAGNOSTIC_CSV_NUMERIC_COLUMNS:
-                val = _finite_float(csv_row.get(col))
+                val = _parse_report_numeric_text(csv_row.get(col))
                 if val is None:
                     continue
                 scale = _SCALE_BY_ESTIMATE_KEY.get(col)
@@ -1372,7 +1372,7 @@ def diagnostic_table_numeric_claims(
                 ("ci_low", NumericEstimand.CONFIDENCE_INTERVAL_LOWER),
                 ("ci_high", NumericEstimand.CONFIDENCE_INTERVAL_UPPER),
             ):
-                val = _finite_float(block.get(col))
+                val = _parse_report_numeric_text(block.get(col))
                 if val is None:
                     continue
                 claims.append(
