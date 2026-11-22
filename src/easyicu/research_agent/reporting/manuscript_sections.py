@@ -32,9 +32,9 @@ from ..bounded_repair import (
     bound_feedback_excerpt,
     bound_feedback_excerpts,
 )
+from ..contracts.control_signals import RETRYABLE_WRITER_OUTCOMES
 from ..providers.structured_retry import automatic_retry_limit
 from ..schema import AnalysisPlan
-from .writer_stop import RETRYABLE_WRITER_OUTCOMES
 
 
 @dataclass(frozen=True)

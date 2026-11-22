@@ -12,7 +12,8 @@ from ..providers.clients import (
     safe_provider_finish_reason,
 )
 from ..providers.factory import authorized_complete
-from ..contracts.control_signals import ProgressControlSignal
+from ..providers.structured_diagnostics import safe_provider_request_error_category
+from ..contracts.control_signals import ProgressControlSignal, WriterEmptyOutput
 from ..research_context.prompt_scope import (
     scoped_coder_context,
     scoped_reporting_context,
@@ -36,7 +37,6 @@ from ..reporting.manuscript_sections import (
     render_manuscript_sections,
 )
 from ..reporting.administrative_authority import ManuscriptAdministrativeAuthority
-from ..reporting.writer_stop import WriterEmptyOutput, writer_provider_outcome
 
 from ._support import (
     _NATURE_WRITING_GUIDE,
@@ -370,7 +370,7 @@ class WriterAgent:
         except ProgressControlSignal:
             raise
         except Exception as exc:
-            exc.writer_provider_outcome = writer_provider_outcome(exc)
+            exc.writer_provider_outcome = safe_provider_request_error_category(exc)
             raise
         cleaned = normalize_literature_citation_wrappers(_strip_code_fence((raw or "").strip()))
         if str(language or self.language).lower().startswith("en"):

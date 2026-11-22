@@ -20,9 +20,12 @@ from ..contracts.manuscript_sentence_context import (
     prose_sentences,
     sentence_deletion_bounds,
 )
-from .manuscript_finding_classes import RESEARCHER_COMPLETION_PLACEHOLDER_RE
 
 EDITORIAL_APPENDIX_TITLE = "Items for the researcher to complete"
+RESEARCHER_COMPLETION_PLACEHOLDER_RE = re.compile(
+    r"\[to be completed by the researcher:\s*[^\]\n]+\]",
+    flags=re.IGNORECASE,
+)
 _EDITORIAL_CODE_PREFIX = re.compile(
     r"(?m)^- `?[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9_]+`? \(([^\)\n]+)\): "
 )

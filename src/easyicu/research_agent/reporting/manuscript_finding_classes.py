@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from ..authority.evidence_store import _NUMERIC_IN_PROSE_RE
 from ..schema import CritiqueReport, ValidationFinding
+from .manuscript_surface import RESEARCHER_COMPLETION_PLACEHOLDER_RE
 from .writer_stop import WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from easyicu.databases.profiles import get_database_profile
@@ -164,10 +165,6 @@ FILTER_HISTORY_FINDING_CODES: frozenset[str] = frozenset(
 )
 
 RESEARCHER_COMPLETION_PLACEHOLDER_PREFIX = "[to be completed by the researcher:"
-RESEARCHER_COMPLETION_PLACEHOLDER_RE = re.compile(
-    r"\[to be completed by the researcher:\s*[^\]\n]+\]",
-    flags=re.IGNORECASE,
-)
 
 # Exact host-appended audit footer (write_phase.py) recording removed unbindable
 # sentence count. Excluded from prose numeric scanning so a cleaned draft whose

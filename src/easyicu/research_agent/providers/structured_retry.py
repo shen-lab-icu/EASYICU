@@ -56,7 +56,6 @@ from typing import (
 from ..contracts.control_signals import ProgressControlSignal
 from .protocol import LLMMessage
 
-from .clients import safe_provider_http_status_code
 from .factory import authorized_complete
 from .prompt_budget import (
     PlanningRepairPromptBudgetError,
@@ -75,6 +74,7 @@ from .structured_diagnostics import (
     json_truncation_issues,
     safe_declared_reason_code,
     safe_json_eof_state,
+    safe_provider_error_category,
     safe_projected_validation_issues,
     safe_validation_issues,
     safe_validation_stage,
@@ -357,40 +357,6 @@ def _is_user_confirmation_stop(exc: BaseException) -> bool:
     """Terminal user-confirmation stops exit without being wrapped as generic exhaustion."""
 
     return getattr(exc, "easyicu_capability_gap_confirmation_required", False) is True
-
-
-def safe_provider_error_category(value: Any) -> Optional[str]:
-    """Map an exception/type label onto a closed, non-secret category set."""
-
-    if value is None:
-        return None
-    name = type(value).__name__ if isinstance(value, BaseException) else str(value)
-    folded = name.strip().casefold()
-    if not folded:
-        return "error"
-    if "providerhardstop" in folded or "budget" in folded:
-        return "provider_budget"
-    if "providerrefusal" in folded or "provider_refusal" in folded:
-        return "provider_refusal"
-    if "structuredresponse" in folded:
-        return "structured_response"
-    if "validation" in folded or folded in {"valueerror", "assertionerror"}:
-        return "validation"
-    if "json" in folded or "decode" in folded or "parse" in folded:
-        return "parse"
-    if "timeout" in folded:
-        return "timeout"
-    if "ratelimit" in folded or "rate_limit" in folded:
-        return "rate_limit"
-    if any(token in folded for token in ("connection", "connect", "protocol")):
-        return "connection"
-    if any(token in folded for token in ("permission", "authorization", "configuration")):
-        return "authorization"
-    if any(token in folded for token in ("http", "apierror", "status")):
-        return "provider_http"
-    if isinstance(value, BaseException) and safe_provider_http_status_code(value) is not None:
-        return "provider_http"
-    return "error"
 
 
 def _bounded_int(value: Any, *, minimum: int, default: int) -> int:
