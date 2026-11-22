@@ -57,6 +57,7 @@ from ..authority.runtime_artifacts import (
 )
 from ..figures.skill import PublicationFigureSkill
 from ..publication_skills import compile_publication_skill_activation
+from .completion import MANUSCRIPT_TABLE_PROJECTION_BLOCKED, TABLE_PROJECTION_FORWARD_ACTION
 from .latex import scaffold_to_latex
 from .manuscript_tables import (
     ManuscriptTablePopulationMismatchError,
@@ -4671,14 +4672,16 @@ def run_write_phase(
         try:
             validate_manuscript_exposure_labels(execute_result.plan, context)
         except ManuscriptTableProjectionError as exc:
-            reason = "manuscript_exposure_definition_unresolved"
+            reason = MANUSCRIPT_TABLE_PROJECTION_BLOCKED
             findings.append(ValidationFinding(
                 validator="manuscript_gate", severity="error", message=str(exc),
                 detail={"reason_code": reason},
             ))
             bound_path = run_dir / "manuscript_scaffold_bound.md"
             bound_path.write_text(
-                render_not_generated(ManuscriptState.blocked(reason), str(exc)),
+                render_not_generated(
+                    ManuscriptState.blocked(reason), f"{exc}\n\n{TABLE_PROJECTION_FORWARD_ACTION}",
+                ),
                 encoding="utf-8",
             )
             return blocked_write_result(bound_path, str(exc))

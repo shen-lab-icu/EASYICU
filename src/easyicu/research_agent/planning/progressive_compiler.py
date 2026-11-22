@@ -48,6 +48,9 @@ from ..contracts.product_identity import typed_product
 from ..contracts.prediction_execution import prediction_bootstrap_method
 from ..contracts.prediction_validation import external_validation_method
 from ..contracts.prediction_subgroup import prediction_subgroup_method
+from ..contracts.registered_event_labels import (
+    RegisteredEventGroupLabels, display_level_code, event_grouping_columns,
+)
 from ..contracts.trajectory_design import REPEATED_ACTIONS
 from ..contracts.trajectory_design import repeated_measure_compiled_method
 from ..schema import (
@@ -134,6 +137,7 @@ from .progressive_contract import (
     ProgressivePlanFoundation,
     ProgressivePlanSkeleton,
     ProgressiveSkeletonStep,
+    RegisteredDisplayLabelReplacement,
     STUDY_COHORT_SCOPE,
     is_study_population_root,
     progressive_module_ids_for_analysis_types,
@@ -302,6 +306,31 @@ def _variable_index(context: ResearchContext) -> dict[str, Any]:
     return {variable.name: variable for variable in context.variables}
 
 
+def _registered_event_display_labels(
+    context: ResearchContext, steps: Sequence[AnalysisStep], labels: Mapping[str, str],
+) -> dict[str, str]:
+    """Give each registered representative one name for each binary level."""
+    groups = event_grouping_columns(steps)
+    if context.primary_exposure and any(context.primary_exposure in step.inputs for step in steps):
+        groups.add(context.primary_exposure)
+    registered: dict[str, str] = {}
+    for variable in context.variables:
+        name = variable.name
+        if name not in groups:
+            continue
+        source = RegisteredEventGroupLabels.from_variable(variable)
+        if source is None:
+            continue
+        levels = source.levels
+        registered[name] = source.description
+        registered.update({f"{name}={code}": label for code, label in levels.items()})
+        for key in labels:
+            scope, sep, level = key.partition("=")
+            if scope == name and sep and (code := display_level_code(level)) in levels:
+                registered[key] = levels[code]
+    return registered
+
+
 def _binary_level_index(value: Any) -> int | None:
     token = str("" if value is None else value).strip().casefold()
     if token in {"0", "0.0", "false", "no", "n", "absent", "negative"}:
@@ -337,8 +366,12 @@ def required_binary_display_label_scopes(
             if candidate and candidate in variable_names:
                 scope = candidate
         descriptor = variables.get(scope)
-        domain = descriptor.observed_domain if descriptor is not None else None
-        if not scope or not isinstance(domain, Mapping) or not domain.get("is_binary"):
+        if descriptor is None or not scope:
+            continue
+        domain = descriptor.observed_domain
+        if not isinstance(domain, Mapping) or not domain.get("is_binary"):
+            continue
+        if RegisteredEventGroupLabels.from_variable(descriptor) is not None:
             continue
         levels = closed_planning_levels_for(name=scope, variables=variables)
         if {_binary_level_index(level) for level in levels} != {0, 1}:
@@ -3924,6 +3957,18 @@ def compile_progressive_plan(
             )
         )
     try:
+        planner_labels = {item.key: item.value for item in skeleton.display_labels}
+        display_labels = exposure_group_display_labels(context, planner_labels)
+        registered_labels = _registered_event_display_labels(
+            context, compiled_steps, {**planner_labels, **display_labels},
+        )
+        display_label_replacements = [
+            RegisteredDisplayLabelReplacement(
+                key=key, planner_label=planner_labels[key], registered_label=registered_labels[key],
+            )
+            for key in sorted(planner_labels.keys() & registered_labels.keys())
+            if planner_labels[key] != registered_labels[key]
+        ]
         robustness = _compile_robustness_intents(
             skeleton,
             context=context,
@@ -3964,9 +4009,7 @@ def compile_progressive_plan(
                         else None
                     ),
                     "robustness_specs": [item.to_dict() for item in robustness],
-                    "display_labels": exposure_group_display_labels(
-                        context, skeleton.display_labels
-                    ),
+                    "display_labels": {**display_labels, **registered_labels},
                     "know_how_decisions": [
                         item.model_dump(mode="json") for item in know_how_decisions
                     ],
@@ -4058,6 +4101,7 @@ def compile_progressive_plan(
         analysis_plan_sha256=canonical_sha256(plan_payload),
         compiled_steps=step_receipts,
         omitted_render_steps=omitted,
+        display_label_replacements=display_label_replacements,
     )
 
 

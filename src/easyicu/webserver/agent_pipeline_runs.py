@@ -4521,6 +4521,7 @@ def _readiness_axes(run_dir: Path) -> Dict[str, Any]:
             "plan_truncated",
             "analysis_errors",
             "writer_stop",
+            "manuscript_table_projection_concern",
             "manuscript_requested",
             "host_delivery_steps",
             "host_delivery_failure",
@@ -4604,13 +4605,18 @@ def _failed_closed_detail(axes: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _gate_from_axes(axes: Mapping[str, Any], *, pending: bool) -> Dict[str, Any]:
-    from easyicu.research_agent.reporting.completion import completion_outcomes, host_delivery_checks_apply
+    from easyicu.research_agent.reporting.completion import (
+        MANUSCRIPT_TABLE_PROJECTION_BLOCKED, completion_outcomes, host_delivery_checks_apply,
+    )
 
     outcomes = completion_outcomes(axes, pending=pending)
     delivery_failure = axes.get("host_delivery_failure") if not pending and host_delivery_checks_apply(axes) else None
+    manuscript = outcomes["manuscript_outcome"]
+    projection_blocked = manuscript["reason_code"] == MANUSCRIPT_TABLE_PROJECTION_BLOCKED
+    blocked_reason = MANUSCRIPT_TABLE_PROJECTION_BLOCKED if projection_blocked else delivery_failure
     analysis_complete = outcomes["analysis_outcome"]["status"] == "completed"
-    status = "analysis_only" if analysis_complete and not delivery_failure else "blocked"
-    reason = delivery_failure or (
+    status = "analysis_only" if analysis_complete and not blocked_reason else "blocked"
+    reason = blocked_reason or (
         "human_plan_review_required" if pending else
         "research_agent_pipeline_complete_human_interpretation_required"
         if status == "analysis_only" else "research_agent_pipeline_failed_closed"
@@ -4640,6 +4646,8 @@ def _gate_from_axes(axes: Mapping[str, Any], *, pending: bool) -> Dict[str, Any]
         )
     return {
         **outcomes,
+        **({"manuscript_detail": {key: value for key, value in manuscript.items() if key != "status"}}
+           if projection_blocked else {}),
         "status": status,
         "reason": reason,
         "reportable": False,
@@ -5301,7 +5309,7 @@ def _write_projection(
         failed_closed = _failed_closed_detail(axes)
         if failed_closed is not None:
             gate["detail"] = failed_closed
-    if gate["manuscript_outcome"]["status"] == "not_passed":
+    if gate["manuscript_outcome"]["status"] == "not_passed" and "manuscript_detail" not in gate:
         gate["manuscript_detail"] = _failed_closed_detail(axes)
     source = study.get("data_source")
     source = source if isinstance(source, Mapping) else {}

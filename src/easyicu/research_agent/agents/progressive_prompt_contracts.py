@@ -675,7 +675,8 @@ def foundation_shape_contract(
             if required_labels else
             ' display_labels must be a JSON array; each nonempty item has exactly {"key":"<1-256 characters>","value":"<1-256 characters>"}. '
         )
-        + "robustness_intents and know_how_decisions must always be JSON arrays, including when empty.\n"
+        + "The host assigns group-level labels for registered positive-only events from the source definition. "
+        "robustness_intents and know_how_decisions must always be JSON arrays, including when empty.\n"
         "If robustness_intents is nonempty, each item has exactly "
         '{"spec_id":"<lowercase id>","axis":"<cohort|missing|outcome>",'
         '"description":"<8-600 characters>","missing_strategy":"<none|complete_case>",'

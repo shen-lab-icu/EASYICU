@@ -1533,6 +1533,17 @@ class OmittedRenderStep(BaseModel):
     message: str
 
 
+class RegisteredDisplayLabelReplacement(BaseModel):
+    """A Planner label superseded by the registered event definition."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reason_code: Literal["display_label_replaced_by_registered"] = "display_label_replaced_by_registered"
+    key: str
+    planner_label: str
+    registered_label: str
+
+
 class ProgressivePlanCompileReceipt(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -1547,6 +1558,9 @@ class ProgressivePlanCompileReceipt(BaseModel):
     analysis_plan_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     compiled_steps: list[ProgressiveCompiledStepReceipt]
     omitted_render_steps: list[OmittedRenderStep] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    display_label_replacements: list[RegisteredDisplayLabelReplacement] = Field(
         default_factory=list, exclude_if=lambda value: not value,
     )
 
