@@ -33,6 +33,7 @@ from ..orchestration.scientific_plan_review_gate import (
     SCIENTIFIC_PLAN_REVIEW_EVIDENCE_ID,
 )
 from ..planning.scientific_review import (
+    PUBLICATION_AUTHORITY_ONLY_FINDINGS,
     PlanScientificFinding,
     PlanScientificReview,
     remediation_route_for_finding,
@@ -83,17 +84,69 @@ PLAN_REVIEW_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType(
             "than the study family calls for; this run was authorized for "
             "analysis results with that narrower robustness coverage recorded"
         ),
+        "SCIENTIFIC_CAPABILITY_DOWNGRADED_TO_ANALYSIS_ONLY": (
+            "This run was downgraded to analysis results only because the "
+            "selected capability has no reportable claim ceiling"
+        ),
     }
 )
 
-#: Sentences for Class-B publication/literature/novelty authority findings that
-#: do not block analysis-only approval but must still be stated in Limitations.
+_LITERATURE_SOURCE_VERIFICATION_SENTENCE = (
+    "A cited literature reference in the analysis plan did not pass "
+    "source-integrity verification, so literature-backed design and "
+    "novelty claims remain unverified and withheld"
+)
+_LITERATURE_SEARCH_COMPARATOR_SENTENCE = (
+    "Reproducible current literature retrieval or screened comparator "
+    "coverage was not established before execution, so prior-art and "
+    "novelty claims are withheld"
+)
+_LITERATURE_METHOD_BINDING_SENTENCE = (
+    "Not every planned analytical method or design element was explicitly "
+    "bound to a verified literature source, so publication-grade "
+    "methodological positioning is withheld"
+)
+_NOVELTY_POSITIONING_SENTENCE = (
+    "Independent novelty positioning against comparable published studies "
+    "was not established, so novelty and publication claims are withheld"
+)
+_ARTICLE_ASSEMBLY_ROLES_SENTENCE = (
+    "Planned figure or article content roles required for a formal "
+    "manuscript were incomplete, so publication readiness is withheld"
+)
+
+#: Sentences for Class-B publication/literature/novelty/clinical-definition
+#: authority findings that do not block analysis-only approval but must still
+#: be stated automatically in Limitations.
 PUBLICATION_AUTHORITY_LIMITATION_SENTENCES: Mapping[str, str] = MappingProxyType(
     {
-        "LITERATURE_SOURCE_INTEGRITY_INVALID": (
-            "A cited literature reference in the analysis plan did not pass "
-            "source-integrity verification, so literature-backed design and "
-            "novelty claims remain unverified and withheld"
+        "LITERATURE_SOURCE_INTEGRITY_INVALID": _LITERATURE_SOURCE_VERIFICATION_SENTENCE,
+        "LITERATURE_SOURCE_EVIDENCE_UNVERIFIED": _LITERATURE_SOURCE_VERIFICATION_SENTENCE,
+        "TOP_JOURNAL_LITERATURE_SEARCH_NOT_ESTABLISHED": _LITERATURE_SEARCH_COMPARATOR_SENTENCE,
+        "LITERATURE_SEARCH_QUERY_NOT_RECORDED": _LITERATURE_SEARCH_COMPARATOR_SENTENCE,
+        "DIRECT_COMPARATOR_NOT_ESTABLISHED": _LITERATURE_SEARCH_COMPARATOR_SENTENCE,
+        "DESIGN_ANALOGUE_NOT_ESTABLISHED": _LITERATURE_SEARCH_COMPARATOR_SENTENCE,
+        "RECENT_DIRECT_COMPARATOR_NOT_ESTABLISHED": _LITERATURE_SEARCH_COMPARATOR_SENTENCE,
+        "RECENT_DESIGN_ANALOGUE_NOT_ESTABLISHED": _LITERATURE_SEARCH_COMPARATOR_SENTENCE,
+        "DIRECT_COMPARATOR_NOT_BOUND_TO_PRIMARY_PLAN": _LITERATURE_METHOD_BINDING_SENTENCE,
+        "DESIGN_ANALOGUE_NOT_BOUND_TO_PRIMARY_PLAN": _LITERATURE_METHOD_BINDING_SENTENCE,
+        "SCIENTIFIC_STEP_METHOD_SOURCE_NOT_BOUND": _LITERATURE_METHOD_BINDING_SENTENCE,
+        "METHOD_SOURCE_DESIGN_ELEMENT_UNSUPPORTED": _LITERATURE_METHOD_BINDING_SENTENCE,
+        "APPLICABLE_METHOD_LAYERS_NOT_BOUND": _LITERATURE_METHOD_BINDING_SENTENCE,
+        "LITERATURE_DESIGN_ROUTE_NOT_EXPLICIT": _LITERATURE_METHOD_BINDING_SENTENCE,
+        "NOVELTY_NOT_ESTABLISHED": _NOVELTY_POSITIONING_SENTENCE,
+        "NOVELTY_POSITIONING_REVIEW_REQUIRED": _NOVELTY_POSITIONING_SENTENCE,
+        "FIGURE_ROLE_COVERAGE_INCOMPLETE": _ARTICLE_ASSEMBLY_ROLES_SENTENCE,
+        "ARTICLE_CONTENT_ROLES_INCOMPLETE": _ARTICLE_ASSEMBLY_ROLES_SENTENCE,
+        "CLINICAL_DEFINITION_INDEPENDENT_REVIEW_PENDING": (
+            "Independent clinician review of a clinical definition used in the "
+            "analysis plan remains pending, so publication claims relying on "
+            "that definition are withheld"
+        ),
+        "CLINICAL_DEFINITION_DATABASE_CONFORMANCE_NOT_ESTABLISHED": (
+            "Algorithm-level conformance of a clinical definition in the "
+            "analysis database has not been established, so publication claims "
+            "relying on that phenotype definition are withheld"
         ),
     }
 )
@@ -141,6 +194,7 @@ def states_a_manuscript_limitation(finding: PlanScientificFinding) -> bool:
         and (
             remediation_route_for_finding(finding) == "study_authority_change"
             or finding.code == "DESCRIPTIVE_INTERVALS_WITHHELD_WITHOUT_PATIENT_GROUPING"
+            or finding.code in PUBLICATION_AUTHORITY_ONLY_FINDINGS
             or finding.code in PUBLICATION_AUTHORITY_LIMITATION_SENTENCES
         )
     )
@@ -199,14 +253,21 @@ def load_plan_review_limitations(
             f"sentence for: {', '.join(unmapped)}.",
             codes=unmapped,
         )
-    return tuple(
-        PlanReviewLimitation(
-            code=code,
-            text=sentences[code],
-            source_sha256=str(record.sha256),
+    seen_texts: set[str] = set()
+    limitations: list[PlanReviewLimitation] = []
+    for code in codes:
+        text = sentences[code]
+        if text in seen_texts:
+            continue
+        seen_texts.add(text)
+        limitations.append(
+            PlanReviewLimitation(
+                code=code,
+                text=text,
+                source_sha256=str(record.sha256),
+            )
         )
-        for code in codes
-    )
+    return tuple(limitations)
 
 
 def _finding(error: PlanReviewLimitationError) -> ValidationFinding:

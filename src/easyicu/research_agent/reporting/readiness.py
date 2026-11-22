@@ -1935,6 +1935,39 @@ def current_validation_findings(
     return active_findings, superseded_findings, current_gate_state
 
 
+def _capability_downgraded_to_analysis_only(
+    context: ResearchContext,
+    evidence: Optional[EvidenceStore] = None,
+) -> bool:
+    """Return whether the researcher downgraded a non-reportable capability to analysis-only."""
+    from ..authority.runtime_artifacts import verified_run_evidence_path
+    from ..research_context.concept_population import context_data_constraints
+
+    confirmations = context_data_constraints(context).get("confirmations")
+    if (
+        isinstance(confirmations, Mapping)
+        and confirmations.get("plan_capability_analysis_only") is True
+    ):
+        return True
+    if evidence is not None:
+        review_record = evidence.get("scientific_plan_review")
+        if review_record is not None:
+            path = verified_run_evidence_path(evidence.root, review_record)
+            if path is not None:
+                try:
+                    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, ValueError):
+                    payload = None
+                if isinstance(payload, Mapping) and any(
+                    isinstance(item, Mapping)
+                    and item.get("code")
+                    == "SCIENTIFIC_CAPABILITY_DOWNGRADED_TO_ANALYSIS_ONLY"
+                    for item in (payload.get("findings") or ())
+                ):
+                    return True
+    return False
+
+
 def _compute_readiness_gates(
     *,
     context: ResearchContext,
@@ -1955,7 +1988,13 @@ def _compute_readiness_gates(
     execution = execution_gate_status(
         plan=plan, per_step_records=per_step_records, run_dir=run_dir, context=context
     )
-    stop_after_analysis = stop_after_analysis or getattr(getattr(plan, "design_selection", None), "execution_tier", None) == "first_result"
+    capability_downgraded = _capability_downgraded_to_analysis_only(context, evidence)
+    analysis_only_tier = (
+        getattr(getattr(plan, "design_selection", None), "execution_tier", None)
+        == "first_result"
+        or capability_downgraded
+    )
+    stop_after_analysis = stop_after_analysis or analysis_only_tier
     manuscript_text = ""
     if manuscript_path.exists():
         try:
@@ -2071,7 +2110,13 @@ def _compute_readiness_gates(
     )
     scientific_capability_errors = (
         []
-        if plan is None or capability_assessment.scientific_validator_available
+        if plan is None
+        or capability_assessment.scientific_validator_available
+        or (
+            capability_downgraded
+            and capability_assessment.claim_ceiling == "analysis_only"
+            and capability_assessment.issue_code == "scientific_validator_unavailable"
+        )
         else [
             f"{capability_assessment.issue_code or 'scientific_capability_unavailable'}: "
             f"{capability_assessment.reason}"
@@ -2233,7 +2278,7 @@ def _compute_readiness_gates(
             administrative_metadata_verified=administrative_metadata_verified,
         ),
         forced_diagnostic_only=force_diagnostic_only,
-        execution_paper_eligible=execution_paper_eligible and getattr(getattr(plan, "design_selection", None), "execution_tier", None) != "first_result",
+        execution_paper_eligible=execution_paper_eligible and not analysis_only_tier,
         plan_authority_verified=plan_authority_verified,
         plan_authority_sha256=plan_authority_sha256,
     )
@@ -2256,6 +2301,12 @@ def _compute_readiness_gates(
     )
     return {
         **execution,
+        "execution_tier": (
+            "first_result"
+            if analysis_only_tier
+            else getattr(getattr(plan, "design_selection", None), "execution_tier", "article")
+        ),
+        "capability_downgraded_to_analysis_only": capability_downgraded,
         "scientific_capability": capability_assessment.to_dict(),
         "scientific_capability_claim_ceiling_allows_reportable": (
             capability_assessment.claim_ceiling_allows_reportable
@@ -2362,7 +2413,13 @@ def write_readiness_artifacts(
     run_status_path = run_dir / "run_status.json"
     run_status_payload = build_run_status_payload(
         gates=gates, research_question=context.research_question,
-        code_version=capture_code_version(), stop_after_analysis=stop_after_analysis or getattr(getattr(plan, "design_selection", None), "execution_tier", None) == "first_result",
+        code_version=capture_code_version(),
+        stop_after_analysis=(
+            stop_after_analysis
+            or getattr(getattr(plan, "design_selection", None), "execution_tier", None)
+            == "first_result"
+            or bool(gates.get("capability_downgraded_to_analysis_only"))
+        ),
         writer_probe_mode=writer_probe_mode,
         writer_probe_failed_steps=writer_probe_failed_steps,
         force_diagnostic_only=force_diagnostic_only,
@@ -3100,6 +3157,20 @@ def render_report(
                 parts.append("- Supporting step contracts:")
                 parts.extend(f"  - `{path}`" for path in supporting_contracts)
             parts.append("")
+
+    if (
+        (readiness and readiness.get("capability_downgraded_to_analysis_only"))
+        or _capability_downgraded_to_analysis_only(context, evidence)
+    ):
+        parts.extend(
+            [
+                "## Execution tier limitation",
+                "",
+                "- This run was downgraded to analysis results only because the "
+                "selected capability has no reportable claim ceiling.",
+                "",
+            ]
+        )
 
     if readiness and readiness.get("optional_render_failures"):
         parts.extend(["## Optional figure limitations", ""])

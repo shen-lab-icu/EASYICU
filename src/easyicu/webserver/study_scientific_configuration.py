@@ -326,8 +326,16 @@ class ScientificConfiguration:
             "POPULATION_SCOPE_AMENDMENT_DECLARED": (
                 "plan_population_scope_amendment_accepted",
             ),
+            "SCIENTIFIC_CAPABILITY_NOT_REPORTABLE": (
+                "plan_capability_analysis_only",
+            ),
         }.get(code, ())
         return any(confirmations.get(key) is True for key in keys)
+
+    def capability_downgraded_to_analysis_only(self) -> bool:
+        """Return whether the researcher downgraded a non-reportable capability to analysis-only."""
+        confirmations = _mapping(self.study.get("confirmations"))
+        return confirmations.get("plan_capability_analysis_only") is True
 
     def merge_confirmations(self, **values: bool) -> dict[str, bool]:
         merged = dict(_mapping(self.study.get("confirmations")))

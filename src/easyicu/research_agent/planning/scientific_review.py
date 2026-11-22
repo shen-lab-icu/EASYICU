@@ -2077,6 +2077,8 @@ PUBLICATION_AUTHORITY_ONLY_FINDINGS = frozenset(
         "NOVELTY_POSITIONING_REVIEW_REQUIRED",
         "FIGURE_ROLE_COVERAGE_INCOMPLETE",
         "ARTICLE_CONTENT_ROLES_INCOMPLETE",
+        "CLINICAL_DEFINITION_INDEPENDENT_REVIEW_PENDING",
+        "CLINICAL_DEFINITION_DATABASE_CONFORMANCE_NOT_ESTABLISHED",
     }
 )
 _INDEPENDENT_REVIEW_FINDINGS = frozenset(
@@ -4352,7 +4354,36 @@ def build_plan_scientific_review(
                 ),
             )
         )
+    capability_analysis_only = (
+        review_confirmations.get("plan_capability_analysis_only") is True
+    )
     if (
+        capability_analysis_only
+        and not capability_assessment.claim_ceiling_allows_reportable
+    ):
+        findings.append(
+            PlanScientificFinding(
+                code="SCIENTIFIC_CAPABILITY_DOWNGRADED_TO_ANALYSIS_ONLY",
+                severity="major",
+                dimension="statistical_design",
+                message=(
+                    "This run was downgraded to analysis results only because the "
+                    "selected capability has no reportable claim ceiling."
+                ),
+                evidence_refs=[
+                    "analysis_plan.json",
+                    "research_context.json.user_preferences.data_constraints",
+                ],
+                remediation=(
+                    "Retain the analysis-only scope and recorded downgrade limitation; "
+                    "start a separate article run with a registered reportable "
+                    "capability for formal manuscript delivery."
+                ),
+                remediation_route="study_authority_change",
+                requires_user_authorization=False,
+            )
+        )
+    elif (
         require_reportable_capability
         and getattr(plan.design_selection, "execution_tier", "article") == "article"
         and not capability_assessment.claim_ceiling_allows_reportable
@@ -4370,8 +4401,15 @@ def build_plan_scientific_review(
                 evidence_refs=["analysis_plan.json"],
                 remediation=(
                     "Revise the plan to use a registered typed capability with a "
-                    "deterministic scientific validator, or start a separately "
-                    "labelled diagnostic run that permits analysis-only output."
+                    "deterministic scientific validator, or downgrade this run to "
+                    "analysis results only."
+                ),
+                requires_user_authorization=True,
+                authorization_question=(
+                    "The selected scientific capability has no reportable claim "
+                    "ceiling for a formal article run. Downgrade this run to "
+                    "analysis results only, or revise the plan to use a registered "
+                    "reportable capability?"
                 ),
             )
         )
@@ -5654,7 +5692,13 @@ def build_plan_scientific_review(
     status: Literal["changes_required", "analysis_only", "ready_for_approval"] = (
         "changes_required"
         if blockers
-        else ("analysis_only" if majors or getattr(plan.design_selection, "execution_tier", "article") == "first_result" else "ready_for_approval")
+        else (
+            "analysis_only"
+            if majors
+            or capability_analysis_only
+            or getattr(plan.design_selection, "execution_tier", "article") == "first_result"
+            else "ready_for_approval"
+        )
     )
     context_payload = context.model_dump(mode="json")
     plan_payload = plan.model_dump(mode="json")
@@ -5663,7 +5707,13 @@ def build_plan_scientific_review(
     return PlanScientificReview(
         status=status,
         approval_allowed=not blockers,
-        top_journal_candidate=novelty_required and not blockers and not majors and getattr(plan.design_selection, "execution_tier", "article") == "article",
+        top_journal_candidate=(
+            novelty_required
+            and not blockers
+            and not majors
+            and not capability_analysis_only
+            and getattr(plan.design_selection, "execution_tier", "article") == "article"
+        ),
         score=score,
         dimension_scores=dimensions,
         findings=findings,
@@ -5685,7 +5735,15 @@ def build_plan_scientific_review(
                 accepted_baseline.model_dump(mode="json") if accepted_baseline else None
             ),
             "scientific_capability": capability_assessment.to_dict(),
-            "reportable_capability_required": bool(require_reportable_capability and getattr(plan.design_selection, "execution_tier", "article") == "article"),
+            "reportable_capability_required": bool(
+                require_reportable_capability
+                and not capability_analysis_only
+                and getattr(plan.design_selection, "execution_tier", "article") == "article"
+            ),
+            "capability_downgraded_to_analysis_only": bool(
+                capability_analysis_only
+                and not capability_assessment.claim_ceiling_allows_reportable
+            ),
             "score_interpretation": {
                 "scope": "pre_execution_plan",
                 "figures": (

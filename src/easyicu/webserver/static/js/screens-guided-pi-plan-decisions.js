@@ -31,7 +31,9 @@
       );
       const body = `<strong>${esc(label)}</strong>${effect ? `<span>${esc(effect)}</span>` : ''}${requirement ? `<small>${esc(requirement)}</small>` : ''}`;
       if (kind === 'decision') {
-        return `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${patternAttr}${disabledAttr}>${body}</button>`;
+        const targetTier = String(option.target_execution_tier || '').trim();
+        const tierAttr = targetTier ? ` data-gpi-target-execution-tier="${esc(targetTier)}"` : '';
+        return `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${tierAttr}${patternAttr}${disabledAttr}>${body}</button>`;
       }
       const draft = tr(String(option.draft_en || ''), String(option.draft_zh || option.draft_en || ''));
       if (!draft) return '';

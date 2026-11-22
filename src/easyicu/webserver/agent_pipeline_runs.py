@@ -8554,7 +8554,21 @@ def make_research_pipeline_run_runner(
                         ),
                     }
                 )
-            analysis_only_execution = bool(runtime_projection is not None and runtime_projection.analysis_only_execution)
+            runtime_analysis_only = bool(
+                runtime_projection is not None and runtime_projection.analysis_only_execution
+            )
+            capability_downgraded = (
+                ScientificConfiguration.inspect(study).capability_downgraded_to_analysis_only()
+            )
+            if capability_downgraded:
+                from easyicu.webserver.research_launch_runtime import (
+                    capability_downgrade_profile_overrides,
+                )
+
+                profile_options.update(
+                    capability_downgrade_profile_overrides(study, submission_profile)
+                )
+            analysis_only_execution = runtime_analysis_only or capability_downgraded
             if development_resume_binding is not None:
                 profile_options.update(
                     {
@@ -8634,9 +8648,12 @@ def make_research_pipeline_run_runner(
                 # implying reportable science. All other Web routes retain
                 # their existing reportable-capability requirement.
                 require_reportable_scientific_capability=not analysis_only_execution,
-                development_diagnostic=analysis_only_execution,
+                development_diagnostic=runtime_analysis_only,
                 required_primary_cohort_selection_mode=required_cohort_mode,
-                enable_pdf_render=submission_profile.generate_manuscript is not False,
+                enable_pdf_render=(
+                    submission_profile.generate_manuscript is not False
+                    and not capability_downgraded
+                ),
                 latex_draft_watermark=True,
                 bound_preplan_literature=bound_preplan_literature,
                 bound_plan_revision_contract=(bound_plan_revision_contract or None),
