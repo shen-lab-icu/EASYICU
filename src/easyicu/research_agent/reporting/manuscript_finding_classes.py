@@ -17,6 +17,21 @@ from typing import Any, Literal
 from ..authority.evidence_store import _NUMERIC_IN_PROSE_RE
 from ..schema import CritiqueReport, ValidationFinding
 from .writer_stop import WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
+from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
+from easyicu.databases.profiles import get_database_profile
+
+from ..contracts.manuscript_sentence_context import SENTENCE_CITATIONS_RE
+from ..contracts.model_tokens import (
+    ASSOCIATION_GLM_BINOMIAL_ESTIMATOR,
+    ASSOCIATION_LOGIT_ESTIMATOR,
+    ASSOCIATION_OLS_ESTIMATOR,
+    ASSOCIATION_RR_ESTIMATOR,
+    SURVIVAL_COX_ESTIMATOR,
+    canonical_association_method,
+    canonical_survival_estimator,
+)
+from ..planning.analysis_types import canonical_analysis_family
+from ..planning.sensitivity_authority import EXECUTABLE_METHODS_BY_STRATEGY
 
 FindingClass = Literal["integrity", "editorial"]
 
@@ -33,6 +48,18 @@ NUMERIC_PROVENANCE_FAILED = "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE"
 FINDING_INTEGRITY_BREACH = "MANUSCRIPT_FINDING_INTEGRITY_BREACH"
 UNREGISTERED_READER_CODE = "MANUSCRIPT_UNREGISTERED_READER_CODE"
 WRITER_FALLBACK_LITERATURE_PENDING = "writer_fallback_literature_pending"
+METHOD_SENTENCE_REWRITTEN = "method_sentence_rewritten_from_record"
+METHOD_SENTENCE_REMOVED = "method_sentence_removed_unsupported"
+METHOD_RECORD_CONTRADICTION = "MANUSCRIPT_METHOD_RECORD_CONTRADICTION"
+SOURCE_RECORD_CONTRADICTION = "MANUSCRIPT_SOURCE_RECORD_CONTRADICTION"
+COHORT_RECORD_CONTRADICTION = "MANUSCRIPT_COHORT_RECORD_CONTRADICTION"
+OUTCOME_RECORD_CONTRADICTION = "MANUSCRIPT_OUTCOME_RECORD_CONTRADICTION"
+CLINICAL_RECOMMENDATION = "MANUSCRIPT_CLINICAL_RECOMMENDATION"
+
+PER_CHANGE_EDITORIAL_CODES = frozenset({
+    UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, REGISTERED_LABEL_REPLACED,
+    METHOD_SENTENCE_REWRITTEN, METHOD_SENTENCE_REMOVED,
+})
 
 # Quality/prose findings that a researcher can complete in a delivered DRAFT
 # provided the draft passes every unchanged numeric and evidence check and the
@@ -47,6 +74,8 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_SECTION_EMPTY",
         REQUIRED_SECTION_INCOMPLETE,
         UNSUPPORTED_NONNUMERIC_PROSE_REMOVED,
+        METHOD_SENTENCE_REWRITTEN,
+        METHOD_SENTENCE_REMOVED,
         REGISTERED_LABEL_REPLACED,
         CRITIC_REVIEW_UNAVAILABLE,
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY",
@@ -90,6 +119,11 @@ INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
         FINDING_INTEGRITY_BREACH,
         "MANUSCRIPT_REGISTERED_LABEL_LEAK",
         UNREGISTERED_READER_CODE,
+        METHOD_RECORD_CONTRADICTION,
+        SOURCE_RECORD_CONTRADICTION,
+        COHORT_RECORD_CONTRADICTION,
+        OUTCOME_RECORD_CONTRADICTION,
+        CLINICAL_RECOMMENDATION,
         "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH",
         "MANUSCRIPT_UNREGISTERED_EVIDENCE_PLACEHOLDER_REMOVED",
         "MANUSCRIPT_BINDING_DEPENDENT_SENTENCE_REMOVED",
@@ -163,6 +197,8 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         "MANUSCRIPT_SECTION_EMPTY": "Complete the empty section using only registered study evidence.",
         REQUIRED_SECTION_INCOMPLETE: "Section {section} needs researcher completion.",
         UNSUPPORTED_NONNUMERIC_PROSE_REMOVED: "Verify the omitted methodological or limitation statement before restoring it.",
+        METHOD_SENTENCE_REWRITTEN: "Review the method statement rewritten from the registered study record.",
+        METHOD_SENTENCE_REMOVED: "Verify the omitted method statement against the study record before restoring it.",
         REGISTERED_LABEL_REPLACED: "Confirm the registered display labels in the revised prose.",
         CRITIC_REVIEW_UNAVAILABLE: "Complete the independent manuscript review before submission.",
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY": "Complete the missing or empty subsection using only registered study evidence.",
@@ -291,6 +327,314 @@ def classify_finding_code(code: str) -> FindingClass:
     """Return ``editorial`` only for explicitly listed editorial codes."""
 
     return FINDING_CLASS_BY_CODE.get(str(code or "").strip(), "integrity")
+
+
+@dataclass(frozen=True)
+class StudyCoordinate:
+    kind: str
+    value: str | float | tuple[str, float, float] | frozenset[str] | None = None
+
+
+@dataclass(frozen=True)
+class RecordedCoordinate:
+    values: frozenset[str | float | tuple[str, float, float] | frozenset[str]]
+    template: str | None = None
+    subsection: str | None = None
+
+
+@dataclass
+class RegisteredSentenceFacts:
+    coordinates: dict[str, RecordedCoordinate]
+    source_names: frozenset[str] = frozenset()
+    source_version: str | None = None
+    registered: bool = False
+    outcome_aliases: frozenset[str] = frozenset()
+
+    def matches(self, claimed: StudyCoordinate) -> bool | None:
+        fact = self.coordinates.get(claimed.kind)
+        if fact and fact.values and claimed.value is not None:
+            if claimed.value in fact.values:
+                return True
+            if claimed.kind == "outcome":
+                return False if claimed.value in self.outcome_aliases else None
+            if claimed.kind in {"inclusion", "exclusion"} and isinstance(claimed.value, frozenset):
+                other = "exclusion" if claimed.kind == "inclusion" else "inclusion"
+                opposite = self.coordinates.get(other)
+                if opposite is not None and any(
+                    isinstance(roster, frozenset) and claimed.value & roster for roster in opposite.values
+                ):
+                    return False
+                return None
+            return False
+        return None
+
+
+def _words(value: str) -> str:
+    return " ".join(value.casefold().replace("_", " ").replace("–", "-").split())
+
+
+def _database_key(name: str) -> str:
+    try:
+        return get_database_profile(name).key
+    except KeyError:
+        return _words(name)
+
+
+_MODELS = {
+    ASSOCIATION_LOGIT_ESTIMATOR: "logistic regression",
+    ASSOCIATION_GLM_BINOMIAL_ESTIMATOR: "binomial logistic regression",
+    ASSOCIATION_OLS_ESTIMATOR: "linear regression",
+    ASSOCIATION_RR_ESTIMATOR: "modified Poisson regression",
+    SURVIVAL_COX_ESTIMATOR: "Cox proportional hazards",
+    "statsmodels_quantreg": "quantile regression",
+    "statsmodels_quantreg_median_vcov_robust": "median quantile regression",
+    "random_forest": "random forest",
+}
+
+
+def _model(value: str) -> str | None:
+    value = re.sub(r"\s+models?$", "", _words(value))
+    by_label = {_words(label): key for key, label in _MODELS.items()}
+    canonical = by_label.get(value) or canonical_survival_estimator(canonical_association_method(value))
+    return canonical if canonical in _MODELS else None
+
+
+_ANCHOR = r"icu admission|hospital admission|event onset|first intensive or intermediate care transfer"
+_NUMBER = r"-?\d+(?:\.\d+)?"
+_WINDOW = re.compile(
+    rf"^(?:the )?(?P<name>[\w -]*?)\s*window (?:was|spanned|ran from) "
+    rf"(?:from )?(?P<start>{_NUMBER})\s*(?:to|–|-)\s*(?P<end>{_NUMBER}) hours? "
+    rf"(?:after|relative to) (?P<anchor>{_ANCHOR})$", re.I,
+)
+_WINDOW_MENTION = re.compile(r"^(?:the )?(?P<name>[\w -]*?)\s*window (?:was|spanned|ran from)\b", re.I)
+_LANDMARK = re.compile(
+    rf"^(?:the )?(?:prediction |analysis )?landmark (?:was|occurred|was set) (?:at )?"
+    rf"(?P<hours>{_NUMBER})(?: |-)?hours? after (?P<anchor>{_ANCHOR})$", re.I,
+)
+_TIME_ZERO = re.compile(r"^(?:the )?(?:time (?:zero|origin)|follow-up) (?:was|started|began|was set) (?:at )?(.+)$", re.I)
+_PRIMARY_MODEL = re.compile(
+    r"^(?:(?:the )?(?:primary |main )?(?:statistical )?(?:model|estimator) "
+    r"(?:was fitted using|was|used)|we (?:fitted|fit|used|applied)) (?:an? )?(.+)$", re.I,
+)
+_ROSTER = re.compile(
+    r"^(?:(?:the )?(?:primary )?adjustment set (?:was|comprised|consisted of|included)|"
+    r"(?:the )?primary (?:analysis|model) adjusted for|we adjusted for|"
+    r"(?:the )?(?:primary )?(?:covariates|predictors) (?:were|were limited to|included)) (.+)$", re.I,
+)
+_POPULATION = re.compile(
+    r"^(?:(?:the )?(?:study |analysis )?cohort|we) "
+    r"(?P<verb>included|excluded|was restricted to|was defined as) (?P<only>only )?(?P<value>.+)$",
+    re.I,
+)
+_OUTCOME = re.compile(
+    r"^(?:the )?(?:primary (?:outcome|endpoint)|outcome) (?:was defined as|was|was a measure of) (.+)$", re.I,
+)
+_OUTCOME_TYPES = {
+    "binary": "binary", "continuous": "continuous", "time to event": "time_to_event",
+    "time-to-event": "time_to_event", "ordinal": "ordinal", "count": "count",
+}
+_DESIGN = re.compile(r"^(?:this|the) (?:study|analysis) (?:was|used|followed) (?:an? )?(.+)$", re.I)
+_MISSING = re.compile(r"\b(?:missing (?:values|data)|complete.case|imput\w+)\b", re.I)
+_SENSITIVITY = re.compile(r"\bsensitivity (?:analysis|analyses|refit)\b", re.I)
+_METHOD_PROCEDURE = re.compile(
+    r"\b(?:assess(?:ed)?|audit(?:ed)?|check(?:ed)?|inspect(?:ed)?|examin(?:e|ed)|"
+    r"evaluat(?:e|ed)|calculat(?:e|ed)|fit(?:ted)?|includ(?:e|ed)|exclud(?:e|ed)|"
+    r"restrict(?:ed)?|adjust(?:ed)?|defin(?:e|ed)|collect(?:ed)?|select(?:ed)?|imput(?:e|ed))\b", re.I,
+)
+_SOURCE = re.compile(
+    r"^(?:\*{0,2}(?:data source|database|数据来源)\*{0,2}[:：]\*{0,2}\s*|"
+    r"(?:(?:the )?(?:study |source )?(?:data|records|export) (?:were (?:obtained|drawn|extracted|derived|sourced)|"
+    r"came)|we (?:obtained|extracted|used|analyzed) (?:the )?(?:data|records)|"
+    r"(?:this|the) study used (?:data|records)) from (?:the )?)(.+)$", re.I,
+)
+_VERSION = re.compile(r"\s+(?:version\s+|release\s+|v)(\d+(?:\.\d+)*(?:[-.][a-z0-9]+)?)$", re.I)
+_SOURCE_DESCRIPTOR = re.compile(r"\s+(?:registry|database|dataset|release)$", re.I)
+_RECOMMENDATION = re.compile(
+    r"\b(?:should|must|ought to|recommend(?:s|ed)?(?: that)?)\b[^.!?]*"
+    r"\b(?:administer|prescribe|initiate|start|discontinue|withhold|treat|screen|"
+    r"monitor|diagnose|implement|adopt|use|avoid|offer|receive)(?:s|d|ing)?\b", re.I,
+)
+_STUDY_INFERENCE = re.compile(
+    r"\b(?:our|this study(?:'s)?|these) (?:results|findings|data|study)\b|\bbased on this study\b", re.I,
+)
+_RESEARCH_ADVICE = re.compile(r"\b(?:future|further) (?:stud(?:y|ies)|research|trials?|validation)\b", re.I)
+
+
+def _names(value):
+    return frozenset(_words(item) for item in re.split(r"\s*(?:,\s*(?:and\s+)?|\band\b)\s*", value) if item.strip())
+
+
+def _source_coordinates(value: str) -> tuple[StudyCoordinate, ...]:
+    name = value.strip("“”\"")
+    version = _VERSION.search(name)
+    if version:
+        name = name[:version.start()]
+    candidate = _SOURCE_DESCRIPTOR.sub("", name)
+    if not re.fullmatch(r"[\w -]+", candidate) or re.search(
+        r"\b(?:and|or|registered|available|from|were)\b", candidate, re.I,
+    ):
+        return ()
+    key = _database_key(name)
+    if key == _words(name):
+        key = _database_key(candidate)
+    coordinates = (StudyCoordinate("source", key),)
+    return (*coordinates, StudyCoordinate("version", version[1])) if version else coordinates
+
+
+def _missing_strategy(prose: str) -> str | None:
+    for pattern, strategy in (
+        (r"\bmultiple imputation\b", "multiple imputation"),
+        (r"\bcomplete[- ]cas(?:e|es)\b", "complete case"),
+        (r"\b(?:median|mode) imput", "median/mode imputation"),
+    ):
+        if re.search(pattern, prose, re.I):
+            return strategy
+    return None
+
+
+def _sensitivity_strategies(prose: str) -> frozenset[str] | None:
+    match = re.fullmatch(
+        r"(?:the )?sensitivity analyses (?:were|comprised|consisted of) (.+)", prose, re.I,
+    )
+    if match:
+        proposed = _names(match[1].replace("-", " "))
+        known = {_words(strategy) for strategy in EXECUTABLE_METHODS_BY_STRATEGY}
+        if proposed <= known:
+            return proposed
+    return None
+
+
+def _method_coordinates(prose: str) -> tuple[StudyCoordinate, ...]:
+    if match := _WINDOW.fullmatch(prose):
+        span = (_words(match["anchor"]), float(match["start"]), float(match["end"]))
+        name = _words(match["name"])
+        return (StudyCoordinate("window_" + name if name else "window", span),)
+    if match := _WINDOW_MENTION.match(prose):
+        name = _words(match["name"])
+        return (StudyCoordinate("window_" + name if name else "window"),)
+    if match := _LANDMARK.fullmatch(prose):
+        hour = float(match["hours"])
+        return (StudyCoordinate("landmark", (_words(match["anchor"]), hour, hour)),)
+    if match := _TIME_ZERO.fullmatch(prose):
+        value = None
+        if re.fullmatch(_ANCHOR, match[1], re.I):
+            value = (_words(match[1]), 0.0, 0.0)
+        elif timed := re.fullmatch(rf"({_NUMBER}) hours? after ({_ANCHOR})", match[1], re.I):
+            hour = float(timed[1])
+            value = (_words(timed[2]), hour, hour)
+        return (StudyCoordinate("time_zero", value),)
+    if re.match(r"^(?:the )?(?:prediction |analysis )?landmark (?:was|occurred)", prose, re.I):
+        return (StudyCoordinate("landmark"),)
+    if match := _ROSTER.fullmatch(prose):
+        value = None if re.search(r"\b(?:such as|including|prespecified|relevant|selected)\b", match[1], re.I) else _names(match[1])
+        return (StudyCoordinate("covariates", value),)
+    if match := _PRIMARY_MODEL.fullmatch(prose):
+        model = _model(match[1])
+        if model or re.search(r"\b(?:regression|model|estimator|classifier)\b", prose, re.I):
+            return (StudyCoordinate("model", model),)
+    if match := _POPULATION.fullmatch(prose):
+        kind = "exclusion" if match["verb"].lower() == "excluded" else "inclusion"
+        closed = bool(match["only"]) or match["verb"].lower().startswith("was ")
+        value = _names(match["value"]) if closed else None
+        return (StudyCoordinate(kind, value),)
+    if match := _OUTCOME.fullmatch(prose):
+        value = match[1].strip("“”\"")
+        kind = re.sub(r"^(?:an? )| (?:endpoint|outcome|variable)$", "", _words(value))
+        if kind in _OUTCOME_TYPES:
+            return (StudyCoordinate("outcome_type", _OUTCOME_TYPES[kind]),)
+        if not re.fullmatch(r"[\w -]+", value) or re.search(r"\b(?:recorded|registered|prespecified|measured)\b", value, re.I):
+            value = None
+        return (StudyCoordinate("outcome", _words(value) if value else None),)
+    if _SENSITIVITY.search(prose):
+        return (StudyCoordinate("sensitivity", _sensitivity_strategies(prose)),)
+    if _MISSING.search(prose):
+        return (StudyCoordinate("missing", _missing_strategy(prose)),)
+    if match := _DESIGN.fullmatch(prose):
+        design = match[1]
+        if family := canonical_analysis_family(design):
+            return (StudyCoordinate("design", family),)
+        if re.fullmatch(r"randomi[sz]ed (?:(?:controlled|clinical) )?trial", design, re.I):
+            return (StudyCoordinate("design", "randomized_trial"),)
+        if re.search(r"\b(?:study|trial|design|retrospective|prospective)\b", design, re.I):
+            return (StudyCoordinate("design"),)
+    return (StudyCoordinate("procedure"),) if _METHOD_PROCEDURE.search(prose) else ()
+
+
+def sentence_coordinates(text: str, section: str) -> tuple[StudyCoordinate, ...]:
+    prose = SENTENCE_CITATIONS_RE.sub("", text).strip().rstrip(".。!?").rstrip()
+    if (section == "conclusion" or _STUDY_INFERENCE.search(prose)) and (
+        _RECOMMENDATION.search(prose) and not _RESEARCH_ADVICE.search(prose)
+    ):
+        return (StudyCoordinate("clinical_recommendation"),)
+    if section not in {"title", "introduction", "methods", "abstract", "discussion", "limitations", "results", "conclusion"}:
+        return ()
+    if match := _SOURCE.fullmatch(prose):
+        return _source_coordinates(match[1])
+    if section in {"methods", "results", "discussion", "limitations"}:
+        facts = _method_coordinates(prose)
+        if section == "methods":
+            return facts
+        return tuple(fact for fact in facts if fact.kind not in {"procedure", "missing", "sensitivity"})
+    return ()
+
+
+@dataclass(frozen=True)
+class RegisteredSentenceDecision:
+    code: str
+    replacement: str = ""
+    subsection: str | None = None
+
+
+_EDITORIAL_UNSAFE = re.compile(
+    r"[\d%\[\]{}<>]|\b(?:significan\w*|associated|correlat\w*|caus\w*|effects?|"
+    r"estimate|odds|hazard|increas\w*|decreas\w*|reduc\w*|improv\w*|outperform\w*|"
+    r"higher|lower|showed|found|confirmed|demonstrated|percent|half|zero|one|two|three|"
+    r"four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+    r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|thousand|million)\b",
+    re.I,
+)
+_GENERIC_METHOD = re.compile(r"\b(?:recorded|registered|prespecified) (?:cohort|protocol|software|procedure)\b", re.I)
+_BACKGROUND = frozenset({"introduction", "discussion", "limitations"})
+
+
+def classify_registered_sentence(
+    text: str, section: str, facts: RegisteredSentenceFacts,
+) -> RegisteredSentenceDecision | None:
+    """Classify explicit coordinates before considering an editorial change."""
+    coordinates = sentence_coordinates(text, section)
+    for claimed in coordinates:
+        if claimed.kind == "clinical_recommendation":
+            return RegisteredSentenceDecision(CLINICAL_RECOMMENDATION)
+        if claimed.kind == "source":
+            if facts.source_names and claimed.value not in facts.source_names:
+                return RegisteredSentenceDecision(SOURCE_RECORD_CONTRADICTION)
+        elif claimed.kind == "version":
+            if facts.source_version and claimed.value != facts.source_version:
+                return RegisteredSentenceDecision(SOURCE_RECORD_CONTRADICTION)
+        elif facts.matches(claimed) is False:
+            if claimed.kind in {"inclusion", "exclusion"}:
+                return RegisteredSentenceDecision(COHORT_RECORD_CONTRADICTION)
+            if claimed.kind in {"outcome", "outcome_type"}:
+                return RegisteredSentenceDecision(OUTCOME_RECORD_CONTRADICTION)
+            return RegisteredSentenceDecision(METHOD_RECORD_CONTRADICTION)
+    nonnumeric_text = re.sub(r"\btime zero\b", "time origin", text, flags=re.I)
+    if (
+        not facts.registered or _EDITORIAL_UNSAFE.search(nonnumeric_text)
+        or _READER_CODE_EXCERPT.search(text) or _looks_qualitative_scientific_assertion(text)
+    ):
+        return None
+    if coordinates and section in {*_BACKGROUND, "methods"}:
+        claimed = coordinates[0]
+        if claimed.kind in {"source", "version"} or _GENERIC_METHOD.search(text) and claimed.kind == "procedure":
+            return None
+        record = facts.coordinates.get(claimed.kind)
+        if record and record.template:
+            return RegisteredSentenceDecision(METHOD_SENTENCE_REWRITTEN, record.template, record.subsection)
+        return RegisteredSentenceDecision(METHOD_SENTENCE_REMOVED)
+    if facts.registered and section in _BACKGROUND:
+        return RegisteredSentenceDecision(UNSUPPORTED_NONNUMERIC_PROSE_REMOVED)
+    return None
 
 
 def canonical_section_label(section: str | None) -> str:

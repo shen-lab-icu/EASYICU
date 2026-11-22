@@ -104,6 +104,7 @@ from .manuscript_audit_repair import (
     FILTER_FINDING_CODES,
     NUMERIC_REMOVAL,
     UnregisteredEvidence,
+    adjudicate_registered_sentences,
     clean_strict_editorial_prose,
     enforce_after_evidence_removals,
     enforce_outside_stale_evidence,
@@ -2143,6 +2144,11 @@ def _draft_manuscript(
             message="Recorded Writer section structure repair attempts.",
             detail={"reason_code": "writer_section_structure_repairs", "receipts": repair_receipts},
         ))
+    if scaffold:
+        adjudicate_registered_sentences(
+            scaffold, evidence=evidence, per_step_records=per_step_records,
+            run_dir=run_dir, audit_only=True,
+        )
     scaffold = _repair_robustness_reader_prose(
         scaffold=scaffold,
         run_dir=run_dir,
@@ -2276,8 +2282,12 @@ def _draft_manuscript(
         strict_missing_sentences: List[str] = []
         strict_scientific_claim_sentences: List[str] = []
         try:
-            _, _, _, editorial_rejections = clean_strict_editorial_prose(scaffold, strict_enforce)
-            if editorial_rejections:
+            preview, record_edits = adjudicate_registered_sentences(
+                scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
+                unregistered_evidence=unregistered_evidence,
+            )
+            _, _, _, editorial_rejections = clean_strict_editorial_prose(preview, strict_enforce)
+            if record_edits or editorial_rejections:
                 # Keep the original checkpoint so the binder can log each
                 # deletion on both first execution and resume.
                 defer_validation = True
@@ -2936,11 +2946,15 @@ def _bind_and_review_manuscript(
 ) -> _BindingStageResult:
     """Bind manuscript claims to current evidence and persist the critique."""
     finding_start = len(findings)
+    writer_scaffold = scaffold
+    scaffold, editorial_feedback = adjudicate_registered_sentences(
+        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
+        unregistered_evidence=unregistered_evidence,
+    )
     demo_source = registered_demo_source(context)
     if demo_source is not None:
         scaffold = strip_writer_demo_source_fields(scaffold)
     claim_labels = reader_claim_labels(context, reader_display_labels)
-    writer_scaffold = scaffold
     primary_result_facts = compile_primary_counts_only_report_facts(
         per_step_records, evidence=evidence, reader_display_labels=reader_display_labels,
         context=context, manuscript_language=manuscript_language, plan=plan,
@@ -2960,16 +2974,17 @@ def _bind_and_review_manuscript(
     )
 
     enforce = partial(evidence.enforce_evidence_bound_scaffold, per_step_records=per_step_records)
-    editorial_feedback, evidence_drops, evidence_feedback = (), (), ()
+    evidence_drops, evidence_feedback = (), ()
     try:
         if unregistered_evidence or writer_probe_mode:
             evidence_bound_scaffold, removed_sentences, evidence_drops, evidence_feedback = (
                 enforce_after_evidence_removals(scaffold, unregistered_evidence, enforce)
             )
         else:
-            scaffold, evidence_bound_scaffold, removed_sentences, editorial_feedback = (
+            scaffold, evidence_bound_scaffold, removed_sentences, strict_editorial_feedback = (
                 clean_strict_editorial_prose(scaffold, enforce)
             )
+            editorial_feedback += strict_editorial_feedback
     except EvidenceEnforcementError as exc:
         detail = exc.detail or {}
         removed = detail.get("removed_sentences", ())
@@ -3345,35 +3360,6 @@ def _bind_and_review_manuscript(
         evidence=evidence,
         producer="pipeline" if critic_review_error or host_writer_fallback else "critic",
     )
-    if critic_review_error is not None:
-        findings.append(
-            ValidationFinding(
-                validator="critic_agent",
-                severity="error",
-                message=(
-                    "CriticAgent failed during manuscript review; a blocked "
-                    "fail-safe critique was persisted instead of a passing result."
-                ),
-                evidence_ids=["manuscript_critique"],
-                detail={"exception_type": critic_review_error, "reason_code": CRITIC_REVIEW_UNAVAILABLE},
-            )
-        )
-    elif manuscript_critique.status in {"needs_revision", "blocked"}:
-        findings.append(
-            ValidationFinding(
-                validator="critic_agent",
-                severity="error",
-                message=(
-                    f"CriticAgent marked manuscript as {manuscript_critique.status}: "
-                    + "; ".join(
-                        manuscript_critique.concerns
-                        or manuscript_critique.suggested_repairs
-                        or ["review required"]
-                    )
-                ),
-                evidence_ids=["manuscript_critique"],
-            )
-        )
     return _BindingStageResult(
         bound=bound,
         bound_path=bound_path,

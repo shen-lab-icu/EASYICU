@@ -91,6 +91,7 @@ def is_method_fact_candidate(text: str) -> bool:
         or re.search(r"\bRecorded (?:event coding|baseline availability) for .+?\s*:", text, re.I)
         or re.search(r"\bTarget trial emulation assumptions\s*:", text, re.I)
         or re.search(r"^At the landmark, [\d.]+ hours after ICU admission, eligibility required\b", text, re.I)
+        or re.search(r"^The registered (?:sensitivity landmark|analysis window)\b", text, re.I)
     )
 
 
@@ -108,6 +109,9 @@ class ManuscriptMethodFact:
     #: Numeric values reproduced from typed source fields, never parsed from text.
     #: The binder may use them only on this exact fact line in its section.
     typed_values: tuple[float, ...] = ()
+    #: The validated owner receipt behind an executed design sentence.
+    executed_design: DataPreparationDesign | FixedWindowRepresentationDesign | LandmarkContinuousSurvivalDesign | LandmarkSurvivalDesign | LatentClassModelDesign | TargetTrialDesign | None = None
+    required: bool = True
 
     @property
     def scaffold(self) -> str:
@@ -735,6 +739,7 @@ def _executed_design_facts(
                 evidence_id=record.evidence_id,
                 executed_hour_spans=_executed_hour_spans(design),
                 typed_values=design.numeric_values() if isinstance(design, DataPreparationDesign) else (),
+                executed_design=design,
             )
         )
         if isinstance(design, TargetTrialDesign):
@@ -819,6 +824,7 @@ def _context_facts(
             )
             for rule in landmark_methods(context.user_preferences.sensitivity_specs, hours)
         )
+    facts.extend(_optional_context_timing_facts(context, source))
     selected = [
         (context.primary_exposure, "selected exposure"),
         (context.target_outcome, "primary outcome"),
@@ -897,6 +903,33 @@ def _context_facts(
                 "raw inputs during flag derivation unspecified")
     facts.extend(_grouping_facts(context.cohort.provenance, source_sha256=source.sha256))
     return tuple(facts)
+
+
+def _optional_context_timing_facts(context, source):
+    for index, window in enumerate(context.time_windows):
+        start, end = window.start_hours, window.end_hours
+        if math.isfinite(start) and math.isfinite(end) and start < end:
+            yield ManuscriptMethodFact(
+                source_field=f"time_windows[{index}]",
+                text=f"The registered analysis window spanned {start:g} to {end:g} hours relative to "
+                     f"{_reader_anchor(window.anchor)}",
+                source_sha256=source.sha256,
+                typed_values=(start, end),
+                section="cohort",
+                required=False,
+            )
+    specs = getattr(context.user_preferences, "sensitivity_specs", ())
+    candidates = [(index, spec) for index, spec in enumerate(specs) if spec.landmark_hours is not None]
+    if len(candidates) == 1:
+        (index, spec), = candidates
+        yield ManuscriptMethodFact(
+            source_field=f"user_preferences.sensitivity_specs[{index}].landmark_hours",
+            text=f"The registered sensitivity landmark was {spec.landmark_hours:g} hours after ICU admission",
+            source_sha256=source.sha256,
+            typed_values=(spec.landmark_hours,),
+            section="cohort",
+            required=False,
+        )
 
 
 def _grouping_facts(
