@@ -94,7 +94,7 @@ function safeArtifactName(value) {
 
 function safeResearchDocumentName(value) {
   const name = boundedText(value, 80).trim();
-  return /^manuscript_scaffold\.(pdf|tex|bib)$/.test(name) ? name : "";
+  return /^(manuscript_scaffold\.(pdf|tex|bib)|manuscript_audit_appendix\.md)$/.test(name) ? name : "";
 }
 
 function safeSystemValidationDocumentName(value) {

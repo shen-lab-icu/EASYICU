@@ -247,7 +247,7 @@
       const files = visibleArtifactRefs(latestRun)
         .filter(row => row && row.run_id === latestRun.run_id
           && (/^[A-Za-z0-9_.-]+\.json$/.test(String(row.artifact || ''))
-            || ['manuscript_revision.pdf', 'manuscript_scaffold.pdf', 'manuscript_scaffold.bib'].includes(row.artifact)))
+            || ['manuscript_revision.pdf', 'manuscript_scaffold.pdf', 'manuscript_scaffold.bib', 'manuscript_audit_appendix.md'].includes(row.artifact)))
         .filter(row => row.artifact !== 'manuscript_scaffold.pdf'
           || latestRun.report_revision_ready !== true)
         .filter(row => row.artifact !== 'manuscript_revision.pdf'
@@ -273,6 +273,7 @@
         if (row.artifact === 'manuscript_scaffold.bib' && emptyBibliography(latestRun)) {
           return tr('Empty BibTeX file', '空的 BibTeX 文件');
         }
+        if (row.artifact === 'manuscript_audit_appendix.md') return tr('Audit & Provenance Appendix (.md)', '审计与数值溯源附录 (.md)');
         const render = window.AGENT_RENDER;
         return render && typeof render.artifactTitle === 'function' ? String(render.artifactTitle(row.artifact) || row.artifact) : row.artifact;
       };
@@ -286,14 +287,16 @@
         const client = typeof api === 'function' ? api() : null;
         if (!client || typeof projectId !== 'function') return '';
         const isPdf = row.artifact.endsWith('.pdf');
-        const isBibliography = row.artifact === 'manuscript_scaffold.bib';
+        const isBibliography = row.artifact === 'manuscript_scaffold.bib' || row.artifact === 'manuscript_audit_appendix.md';
         const url = (isPdf || isBibliography) && client.piCopilotResearchDocumentUrl
           ? client.piCopilotResearchDocumentUrl(projectId(), row.run_id, row.artifact, row.sha256)
           : row.artifact.endsWith('.json') && client.piCopilotResearchArtifactDownloadUrl
             ? client.piCopilotResearchArtifactDownloadUrl(projectId(), row.run_id, row.artifact, row.sha256) : '';
         const name = isPdf || isBibliography ? row.artifact : row.artifact.replace(/\.json$/, '.review.json');
         const title = isPdf ? tr('Download PDF', '下载 PDF')
-          : isBibliography ? tr('Download', '下载') : tr('Download safe review copy', '下载脱敏审阅副本');
+          : row.artifact === 'manuscript_audit_appendix.md'
+            ? tr('Download relocated audit notes, SHA-256 digests, and numeric provenance footnotes', '下载从正文 PDF 移出的审计记录、SHA-256 校验摘要与数值溯源脚注')
+            : isBibliography ? tr('Download', '下载') : tr('Download safe review copy', '下载脱敏审阅副本');
         return url ? `<a class="gpi-result-download" href="${esc(url)}" download="${esc(name)}" aria-label="${esc(title + ' ' + row.artifact)}" title="${title}">${iconHtml('download', 14)}</a>` : '';
       };
       const contracts = window.EU_GUIDED_CONTRACTS || {};

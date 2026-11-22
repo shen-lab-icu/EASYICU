@@ -214,11 +214,11 @@
       if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) return null;
       if (validationDocument
         ? !/^system_validation_report\.(html|pdf)$/.test(artifact)
-        : !/^(manuscript_scaffold\.(pdf|tex|bib)|manuscript_revision\.pdf)$/.test(artifact)) return null;
+        : !/^(manuscript_scaffold\.(pdf|tex|bib)|manuscript_revision\.pdf|manuscript_audit_appendix\.md)$/.test(artifact)) return null;
       return {
         kind: validationDocument ? 'system_validation_document' : 'research_document', run_id: runId, artifact, sha256,
         label: String(value.label || artifact).slice(0, 160),
-        media_type: String(value.media_type || (artifact.endsWith('.pdf') ? 'application/pdf' : (artifact.endsWith('.html') ? 'text/html' : 'text/plain'))).slice(0, 120),
+        media_type: String(value.media_type || (artifact.endsWith('.pdf') ? 'application/pdf' : (artifact.endsWith('.html') ? 'text/html' : (artifact.endsWith('.md') ? 'text/markdown' : 'text/plain')))).slice(0, 120),
       };
     }
     if (value.kind === 'data_package_review') {
