@@ -30,6 +30,7 @@ from ..planning.cohort_contract import (
     sealed_cohort_concept_ids,
 )
 from .manuscript_reader import build_manuscript_reader
+from .manuscript_tables import ManuscriptTableProjectionError, validate_manuscript_exposure_labels
 from .manuscript_labels import (
     normalize_paper_language,
     paper_language_display_labels,
@@ -150,6 +151,12 @@ def _registered_plan_and_context(
     )
     with cohort_concept_id_scope(sealed_cohort_concept_ids(context)):
         plan = AnalysisPlan.model_validate_json(plan_bytes)
+    try:
+        validate_manuscript_exposure_labels(plan, context)
+    except ManuscriptTableProjectionError as exc:
+        raise WriterOnlyMigrationError(
+            code="WRITER_ONLY_EXPOSURE_DEFINITION_UNRESOLVED", detail=str(exc),
+        ) from exc
     return plan, context
 
 

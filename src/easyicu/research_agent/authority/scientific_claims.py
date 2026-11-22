@@ -160,8 +160,10 @@ _READER_ANALYSIS_SET_POPULATIONS = {
         "rows with observed exposure in the analysis cohort"
     ),
     "the source aware analysis set": "the analysis set",
+    # Legacy absolute-risk receipts use this key for the primary model's
+    # actual rows, including primary fits that retained missing categories.
     "the primary model complete-case records": (
-        "the primary model's complete-case records"
+        "the primary model's analysis sample"
     ),
     "the bound analysis records with an observed outcome": (
         "the analysis records with an observed outcome"

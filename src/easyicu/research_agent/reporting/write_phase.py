@@ -66,6 +66,7 @@ from .manuscript_tables import (
     declared_table_callouts,
     extract_primary_analysis_n,
     reader_table_digest,
+    validate_manuscript_exposure_labels,
 )
 from .manuscript_figures import (
     ManuscriptFigureProjectionError,
@@ -4566,6 +4567,22 @@ def run_write_phase(
                 "Manuscript review was not run because the analysis execution "
                 "gate did not pass.",
             )
+
+    if not stop_after_analysis:
+        try:
+            validate_manuscript_exposure_labels(execute_result.plan, context)
+        except ManuscriptTableProjectionError as exc:
+            reason = "manuscript_exposure_definition_unresolved"
+            findings.append(ValidationFinding(
+                validator="manuscript_gate", severity="error", message=str(exc),
+                detail={"reason_code": reason},
+            ))
+            bound_path = run_dir / "manuscript_scaffold_bound.md"
+            bound_path.write_text(
+                render_not_generated(ManuscriptState.blocked(reason), str(exc)),
+                encoding="utf-8",
+            )
+            return blocked_write_result(bound_path, str(exc))
 
     _activate_publication_figure(
         pipeline,

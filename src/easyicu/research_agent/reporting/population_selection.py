@@ -334,7 +334,9 @@ _NAME_RULE = (
 )
 
 
-def writer_population_block(population: AnalyzedPopulation | None) -> str:
+def writer_population_block(
+    population: AnalyzedPopulation | None, *, downstream_landmark: bool = False,
+) -> str:
     """The ANALYZED POPULATION block every Writer section receives."""
 
     lines = ["ANALYZED POPULATION (host-stated; the only population this study analyzed):"]
@@ -351,7 +353,14 @@ def writer_population_block(population: AnalyzedPopulation | None) -> str:
             "criterion as applied."
         )
     else:
-        lines.append("- Rows analyzed: " + _SCOPE_TEXT[population.source_scope])
+        if downstream_landmark:
+            lines.append(
+                "- Study input: the source export. Use the registered eligibility ledger "
+                "and model denominators for the landmark study's analyzed population. "
+                "Describe these separately from the source export and plan-level predicates."
+            )
+        else:
+            lines.append("- Rows analyzed: " + _SCOPE_TEXT[population.source_scope])
         if population.source_database_label is not None:
             lines.append(f"- Source database: {population.source_database_label}.")
         if name is not None:

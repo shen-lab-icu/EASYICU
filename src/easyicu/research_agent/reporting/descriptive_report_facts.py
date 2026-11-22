@@ -1085,6 +1085,7 @@ def place_primary_result_summaries(manuscript: str, facts: Sequence[DescriptiveR
     )
     if not abstract_facts:
         return manuscript
+    landmark_facts = tuple(fact for fact in abstract_facts if fact.product_id == "table:cohort_flow")
     owned = {fact.scaffold for fact in abstract_facts}
     for section, start, end in reversed(tuple(_primary_result_regions(manuscript))):
         if section == "Results":  # The existing subsection owner handles Results.
@@ -1099,9 +1100,14 @@ def place_primary_result_summaries(manuscript: str, facts: Sequence[DescriptiveR
                 seen.add(line.strip())
             lines.append(line)
         body = "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+        missing_landmark = list(dict.fromkeys(
+            fact.scaffold for fact in landmark_facts if not _fact_present(body, fact)
+        ))
+        if missing_landmark:
+            body = " " + " ".join(missing_landmark) + "\n\n" + body.lstrip()
         missing = list(dict.fromkeys(
             fact.scaffold for fact in abstract_facts
-            if not _fact_present(body, fact)
+            if fact.product_id != "table:cohort_flow" and not _fact_present(body, fact)
         ))
         if missing:
             body = "\n\n" + "\n\n".join(missing) + "\n\n" + body.lstrip()
@@ -1116,7 +1122,13 @@ def render_descriptive_report_claims(manuscript: str, facts: Sequence[Descriptiv
     tokens during Writer repair, where they are the semantic authority.
     """
     from .manuscript_surface import deduplicate_claim_paragraphs
+    from .cohort_and_diagnostic_facts import remove_unfiltered_landmark_population_prose
 
+    if any(
+        fact.product_id == "table:cohort_flow" and "Abstract" in fact.required_result_sections
+        for fact in facts
+    ):
+        manuscript = remove_unfiltered_landmark_population_prose(manuscript)
     manuscript = deduplicate_claim_paragraphs(manuscript)
     # Compress only a consecutive set of complete claims from one verified
     # endpoint/source in interpretive sections. Keep each group and percentage, without
