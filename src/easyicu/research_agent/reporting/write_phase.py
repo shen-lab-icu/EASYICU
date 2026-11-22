@@ -155,6 +155,7 @@ from .manuscript_post import (
     _remove_unregistered_evidence_placeholders,
     _repair_common_writer_citation_omissions,
     _repair_common_writer_placeholders,
+    rebind_prediction_metric_citations,
     repair_miscited_numeric_citations,
     repair_single_variant_robustness_metric_prose,
 )
@@ -2791,6 +2792,33 @@ def _audit_bound_reader_labels(
     return label_findings
 
 
+def _register_bound_scaffold(
+    bound: str, *, evidence: Any, run_dir: Path, context: ResearchContext | None,
+    writer_probe_mode: bool, writer_probe_failed_steps: Sequence[str],
+) -> tuple[str, Path, str]:
+    evidence_id = "manuscript_scaffold_writer_probe" if writer_probe_mode else "manuscript_scaffold_bound"
+    path = run_dir / f"{evidence_id}.md"
+    bound = write_report(path, bound, context.cohort.provenance if context is not None else None)
+    record = evidence.register_file(
+        kind="log",
+        description=(
+            "Diagnostic writer-probe manuscript scaffold forced past a failed execution gate."
+            if writer_probe_mode
+            else "Manuscript scaffold with evidence ids resolved to file links + sha256."
+        ),
+        source_path=path,
+        evidence_id=evidence_id,
+        producer="pipeline",
+        generation_mode="system",
+        metadata={
+            "writer_probe_mode": True,
+            "writer_probe_failed_steps": list(writer_probe_failed_steps),
+        } if writer_probe_mode else None,
+        on_sha_change="new_id",
+    )
+    return bound, path, record.evidence_id
+
+
 def _bind_and_review_manuscript(
     pipeline: Any,
     *,
@@ -2886,6 +2914,10 @@ def _bind_and_review_manuscript(
         host_refill_sections=host_refill_sections, current_evidence_names=current_evidence_names,
         reader_tables=reader_tables, reader_figures=reader_figures,
     )
+    evidence_bound_scaffold, metric_citation_findings = rebind_prediction_metric_citations(
+        evidence_bound_scaffold, evidence=evidence, per_step_records=per_step_records,
+    )
+    findings.extend(metric_citation_findings)
     bound_unfiltered = evidence.bind_manuscript(
         evidence_bound_scaffold,
         per_step_records=per_step_records,
@@ -3035,16 +3067,6 @@ def _bind_and_review_manuscript(
             )
         )
         findings.extend(numeric_binding_findings)
-    bound_evidence_id = (
-        "manuscript_scaffold_writer_probe"
-        if writer_probe_mode
-        else "manuscript_scaffold_bound"
-    )
-    bound_path = run_dir / (
-        "manuscript_scaffold_writer_probe.md"
-        if writer_probe_mode
-        else "manuscript_scaffold_bound.md"
-    )
     if writer_probe_mode:
         bound = _writer_probe_banner(writer_probe_failed_steps) + "\n\n" + bound
     from .manuscript_sections import disclose_executed_models
@@ -3062,30 +3084,10 @@ def _bind_and_review_manuscript(
         bound, _ = ensure_registered_source_database_facts(
             bound, database=context.cohort.database, language=manuscript_language, context=context,
         )
-    bound = write_report(bound_path, bound, context.cohort.provenance if context is not None else None)
-    bound_record = evidence.register_file(
-        kind="log",
-        description=(
-            "Diagnostic writer-probe manuscript scaffold forced past "
-            "a failed execution gate."
-            if writer_probe_mode
-            else "Manuscript scaffold with evidence ids resolved to file links + sha256."
-        ),
-        source_path=bound_path,
-        evidence_id=bound_evidence_id,
-        producer="pipeline",
-        generation_mode="system",
-        metadata=(
-            {
-                "writer_probe_mode": bool(writer_probe_mode),
-                "writer_probe_failed_steps": list(writer_probe_failed_steps),
-            }
-            if writer_probe_mode
-            else None
-        ),
-        on_sha_change="new_id",
+    bound, bound_path, bound_evidence_id = _register_bound_scaffold(
+        bound, evidence=evidence, run_dir=run_dir, context=context,
+        writer_probe_mode=writer_probe_mode, writer_probe_failed_steps=writer_probe_failed_steps,
     )
-    bound_evidence_id = bound_record.evidence_id
     if not writer_probe_mode:
         record_result_facts(
             bound, primary_result_facts, run_dir=run_dir, evidence=evidence
@@ -3136,6 +3138,7 @@ def _bind_and_review_manuscript(
     findings.extend(manuscript_value_findings)
     manuscript_numeric_findings = [
         *numeric_binding_findings,
+        *(finding for finding in metric_citation_findings if finding.severity == "error"),
         *manuscript_value_findings,
     ]
 

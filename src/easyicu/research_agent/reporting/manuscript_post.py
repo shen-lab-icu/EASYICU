@@ -43,7 +43,7 @@ from ..authority.numeric_claim_identity import (
     quantity_kind_refuses_claim,
     unnamed_fact_identity,
 )
-from ..schema import ResearchContext
+from ..schema import ResearchContext, ValidationFinding
 from .manuscript_audit_repair import (
     LOSS_STOP, SentenceSpan, sentence_deletion_edits, sentence_spans,
 )
@@ -2011,6 +2011,120 @@ def _extend_through_trailing_citations(text: str, context_end: int) -> int:
         cursor = match.end()
 
 
+_PREDICTION_METRIC_FIELDS = {
+    "auroc": ("auroc", "auc", "held_out_auroc", "cv_auroc", "cv_auroc_mean", "mean_auroc", "auroc_mean"),
+    "brier_score": ("brier_score", "held_out_brier", "cv_brier_mean", "brier_mean"),
+    "average_precision": ("average_precision",),
+    "calibration_intercept": ("calibration_intercept",),
+    "calibration_slope": ("calibration_slope",),
+}
+_PREDICTION_METRIC_VALUE_RE = re.compile(
+    r"\b(?:(?P<auroc>AUROC|AUC)|(?P<brier_score>Brier(?: score)?)|"
+    r"(?P<average_precision>average precision)|(?P<calibration_intercept>calibration intercept)|"
+    r"(?P<calibration_slope>calibration slope))\b"
+    r"(?:[ \t]+estimate)?(?:[ \t]+(?:was|of))?[ \t]*[=:]?[ \t]*"
+    r"(?P<value>[-+]?(?:\d+\.\d+|\.\d+))(?![\deE]|\.\d|[ \t]*%)",
+    re.I,
+)
+_METRIC_REBOUND = "evidence_token_rebound_to_registered_source"
+
+
+def rebind_prediction_metric_citations(
+    scaffold: str, *, evidence: EvidenceStore, per_step_records: Sequence[Mapping[str, Any]],
+) -> tuple[str, list[ValidationFinding]]:
+    """Replace a wrong local token only with a unique verified metric-and-value owner."""
+    skip_spans = _spans_to_skip(scaffold)
+    sentences: dict[tuple[int, int], list[tuple[str, str]]] = {}
+    for match in _PREDICTION_METRIC_VALUE_RE.finditer(scaffold):
+        if _position_is_inside(match.start(), skip_spans):
+            continue
+        start, end = match.span("value")
+        metric = next(key for key in _PREDICTION_METRIC_FIELDS if match[key] is not None)
+        bounds = _numeric_sentence_bounds(scaffold, start=start, end=end)
+        sentences.setdefault(bounds, []).append((metric, match["value"]))
+    if not sentences:
+        return scaffold, []
+
+    from .descriptive_report_facts import descriptive_table_numeric_claims
+
+    claims = (
+        *evidence.authoritative_numeric_claims(per_step_records),
+        *descriptive_table_numeric_claims(evidence, per_step_records),
+    )
+    resolvable = set(evidence.current_resolvable_names(per_step_records))
+    aliases = evidence.aliases()
+    edits = []
+    findings = []
+    for (start, end), metrics in sentences.items():
+        sentence = scaffold[start:end]
+        # Leading citations may terminate the previous sentence.
+        local_start = 0
+        while leading := _LEADING_CITATION_RE.match(sentence, local_start):
+            local_start = leading.end()
+        tokens = list(_CITED_EVIDENCE_RE.finditer(sentence, local_start))
+        if not tokens or any(token["id"].strip() not in resolvable for token in tokens):
+            continue
+        cited = {token["id"].strip() for token in tokens}
+        in_scope = {aliases.get(name, name) for name in cited}
+        required_owners = set()
+        needs_rebind = False
+        for metric, literal in metrics:
+            places = _display_decimal_places(literal)
+            printed = float(literal)
+            owners = {
+                claim.evidence_id for claim in claims
+                if claim.evidence_id in resolvable
+                and claim.source_field.rsplit(".", 1)[-1].removeprefix("statistic:") in _PREDICTION_METRIC_FIELDS[metric]
+                and round(claim.canonical, places) == printed
+            }
+            if scoped := owners & in_scope:
+                required_owners.update(scoped)
+                continue
+            if not owners and not _candidate_claims_for_value(evidence, literal, authoritative_claims=claims):
+                # The ordinary strict filter already owns untraceable values
+                # and records their removal. This check catches false binds.
+                break
+            if not owners or len(owners) > 1:
+                findings.append(ValidationFinding(
+                    validator="manuscript_numeric_auditor", severity="error",
+                    message="The cited prediction metric has no unique verified source for the printed value.",
+                    detail={
+                        "metric": metric,
+                        "reason_code": "ambiguous_registered_metric_owner" if owners else "no_registered_metric_value",
+                    },
+                ))
+                break
+            required_owners.add(min(owners))
+            needs_rebind = True
+        else:
+            if not needs_rebind:
+                continue
+            if len(tokens) != 1 or len(required_owners) != 1:
+                findings.append(ValidationFinding(
+                    validator="manuscript_numeric_auditor", severity="error",
+                    message="The prediction metrics do not resolve to a single replacement citation.",
+                    detail={"reason_code": "prediction_metric_citation_scope_ambiguous"},
+                ))
+                continue
+            token = tokens[0]
+            owner = next(iter(required_owners))
+            edits.append((start + token.start(), start + token.end(), f"{{evidence:{owner}}}"))
+            findings.append(ValidationFinding(
+                validator="manuscript_numeric_auditor", severity="warning",
+                message="Rebound a prediction metric citation to its unique verified source.",
+                detail={
+                    "reason_code": _METRIC_REBOUND,
+                    "editorial_open_items": [{
+                        "code": _METRIC_REBOUND,
+                        "instruction": "Review the corrected attribution against the registered prediction result.",
+                    }],
+                },
+            ))
+    for start, end, token in sorted(edits, reverse=True):
+        scaffold = scaffold[:start] + token + scaffold[end:]
+    return scaffold, findings
+
+
 def repair_miscited_numeric_citations(
     scaffold: str,
     *,
@@ -2060,9 +2174,10 @@ def repair_miscited_numeric_citations(
     )
     repairs: List[Dict[str, str]] = []
     insertions: List[tuple[int, str]] = []
+    metric_values = {match.start("value") for match in _PREDICTION_METRIC_VALUE_RE.finditer(scaffold)}
     for match in definition_number_matches(scaffold, definitions, extra_occurrences=extra_occurrences):
         start, end = match.start("value"), match.end("value")
-        if _position_is_inside(start, skip_spans) or any(
+        if start in metric_values or _position_is_inside(start, skip_spans) or any(
             span.start <= start and end <= span.end for span in definitions
         ):
             continue
