@@ -137,7 +137,7 @@ def test_frequency_is_sealed_idempotent_and_usable_by_strict_writer(tmp_path):
     assert len(store.scientific_claims()) == 1
     assert claim.render_reader_text() == (
         "The observed frequency (absolute risk) of death was 12.50% (18 of 144 records) in the "
-        "primary model's complete-case records; this was a descriptive, "
+        "primary model's analysis sample; this was a descriptive, "
         "unadjusted, noncausal frequency."
     )
     assert "no confidence interval" in claim.estimand
