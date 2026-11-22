@@ -144,6 +144,8 @@ _EDIT_CODES = frozenset(
         *CAPABILITY_APPROVAL_CODES,
         # Unbound measurement summaries need a new explicit design choice.
         *WINDOWED_SUMMARY_STOP_MESSAGES,
+        "planning_repair_prompt_over_budget",
+        "prompt_transport_budget_exceeded",
         # A kind of a concept the analysis data do not separate needs the
         # question asked without it (question_named_levels).
         "question_named_level_undistinguished",
@@ -331,6 +333,7 @@ _EDIT_CODES = frozenset(
 
 # Regeneration on an unchanged question replays these refusals.
 _QUESTION_EDIT_CODES = frozenset({
+    "planning_repair_prompt_over_budget",
     "study_coordinate_unrecognized",
     *WINDOWED_SUMMARY_STOP_MESSAGES,
     "question_named_level_undistinguished",

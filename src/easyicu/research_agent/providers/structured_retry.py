@@ -58,6 +58,11 @@ from .protocol import LLMMessage
 
 from .clients import safe_provider_http_status_code
 from .factory import authorized_complete
+from .prompt_budget import (
+    PlanningRepairPromptBudgetError,
+    PromptTransportBudgetError,
+    prompt_request_bytes,
+)
 from .transport_retry import planning_transport_scope
 from .llm import (
     clear_provider_call_receipt,
@@ -313,6 +318,31 @@ class StructuredAttempt:
     #: Where a response that failed to decode as JSON stood at its end
     #: (:func:`json_eof_state`); ``None`` for any other failure.
     json_eof: Optional[Dict[str, Any]] = None
+
+
+def _compact_repair_feedback(attempts: Sequence[StructuredAttempt], error: Exception) -> str:
+    """Preserve validator codes and coordinates without copying retry contracts."""
+
+    findings = []
+    for attempt in attempts:
+        if attempt.reason_code == TRUNCATED_RESPONSE_RESEND_REASON:
+            continue
+        finding = {
+            "reason_code": attempt.reason_code or "invalid_repair_response",
+            "issues": attempt.validation_issues or [],
+            "message": (attempt.error_message or "").partition("\n")[0][:160],
+        }
+        if attempt is attempts[-1] and isinstance(coordinates := getattr(error, "easyicu_safe_diagnostic", None), Mapping):
+            for key in ("cause_code", "step_id", "step_index"):
+                value = coordinates.get(key)
+                if type(value) is int or (isinstance(value, str) and len(value) <= 128):
+                    finding[key] = value
+        if finding not in findings:
+            findings.append(finding)
+    return (
+        "Correct these validator findings using the original request and output contract.\n"
+        + json.dumps(findings, ensure_ascii=False, separators=(",", ":"))
+    )
 
 
 def _safe_declared_reason_code(exc: BaseException) -> Optional[str]:
@@ -707,6 +737,8 @@ def call_llm_with_structured_retry(
     progress_callback: Optional[Callable[[StructuredRetryProgress], None]] = None,
     structured_output: Any = None,
     retryable_parse_error: Optional[Callable[[Exception], bool]] = None,
+    repair_prompt_byte_limit: Optional[int] = None,
+    repair_attempt: Optional[int] = None,
 ) -> T:
     """Call ``llm.complete`` and parse the result; retry with feedback on parse failure.
 
@@ -755,6 +787,11 @@ def call_llm_with_structured_retry(
     feedback_preamble, feedback_instructions:
         Override the default natural-language feedback wrapping if a
         role needs different phrasing.
+    repair_prompt_byte_limit:
+        When set, replace over-limit retry additions with compact validator
+        feedback while keeping the original messages and schema intact.
+    repair_attempt:
+        Attempt number when the initial request is already a planning repair.
 
     Returns
     -------
@@ -811,13 +848,27 @@ def call_llm_with_structured_retry(
                 receipt_transport_attempts,
                 exception_transport_attempts,
             )
-            terminal_reason_code = str(getattr(exc, "reason_code", "") or "").strip()
+            failure = exc
+            if isinstance(exc, PromptTransportBudgetError) and (
+                repair_attempt is not None or (i > 0 and repair_prompt_byte_limit is not None)
+            ):
+                failure = PlanningRepairPromptBudgetError(
+                    exc, attempt=(repair_attempt if repair_attempt is not None else 1) + call_index,
+                )
+            terminal_reason_code = str(getattr(failure, "reason_code", "") or "").strip()
             receipt = current_provider_call_receipt()
+            if isinstance(failure, PromptTransportBudgetError):
+                reason_code = failure.reason_code
+            else:
+                reason_code = (
+                    receipt.transport_retry_reasons[-1]
+                    if receipt is not None and receipt.transport_retry_reasons else None
+                )
             terminal_attempt = StructuredAttempt(
                 attempt=call_index,
                 raw_head="",
                 raw_chars=0,
-                error_class=type(exc).__name__,
+                error_class=type(failure).__name__,
                 error_message=(
                     terminal_reason_code
                     or "transport failed before a structured response"
@@ -825,10 +876,7 @@ def call_llm_with_structured_retry(
                 finish_reason=finish_reason,
                 usage_summary=usage_summary,
                 transport_attempts=transport_attempts,
-                reason_code=(
-                    receipt.transport_retry_reasons[-1]
-                    if receipt is not None and receipt.transport_retry_reasons else None
-                ),
+                reason_code=reason_code,
             )
             all_attempts = [*attempts, terminal_attempt]
             # Keep the human note's established meaning: when parser failures
@@ -836,11 +884,13 @@ def call_llm_with_structured_retry(
             # than counting a no-response event as another parser rejection.
             # The machine-readable projection still includes the terminal
             # transport failure so the Web artifact has the complete sequence.
-            annotate_with_attempt_history(exc, attempts or [terminal_attempt], role=role)
+            annotate_with_attempt_history(failure, attempts or [terminal_attempt], role=role)
             try:
-                exc.easyicu_structured_attempt_metadata = safe_structured_attempt_metadata(all_attempts)
+                failure.easyicu_structured_attempt_metadata = safe_structured_attempt_metadata(all_attempts)
             except Exception:
                 pass
+            if failure is not exc:
+                raise failure from exc
             raise
         head = (raw or "").strip().replace("\n", " ⏎ ")[:400]
         finish_reason, usage_summary, transport_attempts = _safe_provider_call_metadata(
@@ -1005,6 +1055,12 @@ def call_llm_with_structured_retry(
                     )
             retry_messages.append(LLMMessage(role="user", content=feedback_message))
             current = base_messages + retry_messages
+            if repair_prompt_byte_limit is not None and (
+                prompt_request_bytes(current, structured_output) > repair_prompt_byte_limit
+            ):
+                current = [*base_messages, LLMMessage(
+                    role="user", content=_compact_repair_feedback(attempts, exc),
+                )]
             i += 1
             continue
         else:

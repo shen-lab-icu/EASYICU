@@ -10,6 +10,11 @@ from pathlib import Path
 import re
 import sys
 
+from easyicu.research_agent.providers.prompt_budget import (
+    PlanningRepairPromptBudgetError,
+    PromptTransportBudgetError,
+)
+
 
 _PHASES = {"planning": "plan", "plan": "plan", "execute": "execute", "execution": "execute",
            "step": "execute", "runner": "execute",
@@ -222,7 +227,40 @@ def execution_failure_diagnostic(chain, *, observed_coordinates_only=False):
         "owner": PIPELINE_FAILURE_OWNER,
         "reason_code": "execution_step_raised" if step_raised else "pipeline_operation_raised",
         **coordinates,
-        "exception_type": _EXCEPTIONS.get(type(error if step_raised else innermost), "UnclassifiedError"),
+        "exception_type": (
+            PromptTransportBudgetError.__name__ if isinstance(innermost, PromptTransportBudgetError)
+            else _EXCEPTIONS.get(type(error if step_raised else innermost), "UnclassifiedError")
+        ),
         "exception_class": safe_easyicu_exception_class(chain[-1]) or safe_easyicu_exception_class(innermost),
         "raised_at": raised_at,
     }
+
+
+def prompt_transport_budget_diagnostic(chain: list[BaseException]) -> dict:
+    """Project measured sizes from the transport refusal and any repair owner."""
+
+    error = next((item for item in chain if isinstance(item, PromptTransportBudgetError)), None)
+    if error is None:
+        return {}
+    diagnostic = execution_failure_diagnostic(chain)
+    metrics = {
+        "actual_bytes": error.actual_bytes,
+        "actual_tokens": error.actual_tokens,
+        "limit_tokens": error.limit_tokens,
+    }
+    if error.message_chars is not None:
+        metrics["message_chars"] = error.message_chars
+    diagnostic.update(
+        owner="easyicu.providers.prompt_transport_budget_v1",
+        reason_code=PromptTransportBudgetError.reason_code,
+        exception_type=PromptTransportBudgetError.__name__,
+        exception_class=PromptTransportBudgetError.__name__,
+        metrics=metrics,
+    )
+    if isinstance(error, PlanningRepairPromptBudgetError):
+        metrics["attempt"] = error.attempt
+        diagnostic.update(
+            reason_code=error.reason_code, cause_code=error.cause_code,
+            phase="plan", step_id="plan", runner_kind="not_started",
+        )
+    return diagnostic

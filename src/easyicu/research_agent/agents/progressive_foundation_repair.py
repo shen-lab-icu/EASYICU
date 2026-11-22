@@ -154,8 +154,7 @@ def repair_foundation_display_labels(
         "Do not mechanically humanize identifiers. Binary levels must have distinct meanings. "
         "All accepted steps, the current candidate, the outline, cohort, robustness intents, "
         "know-how decisions, and all other labels remain fixed.\n"
-        + json.dumps({"required_display_label_keys": keys, "sealed_variables": metadata,
-                      "compiler_observation": finding.details}, ensure_ascii=False)
+        + json.dumps({"required_display_label_keys": keys, "sealed_variables": metadata}, ensure_ascii=False)
     )
 
     def parse(raw: str) -> ProgressivePlanFoundation:
@@ -188,7 +187,7 @@ def repair_foundation_display_labels(
     required = RepairFeedback(finding.reason_code, "display_labels", {"keys": list(keys)})
     feedback = (required,)
     while repair.available:
-        repair.begin(feedback)
+        attempt = repair.begin(feedback)["attempt"]
         messages = [LLMMessage(
             role="user", content=prompt + "\n" + json.dumps([item.as_dict() for item in feedback]),
         )]
@@ -207,13 +206,14 @@ def repair_foundation_display_labels(
                     max_retries=0, max_tokens=1_024, temperature=0.2,
                     structured_output=schema if llm_supports_strict_json_schema(llm) else None,
                     progress_callback=progress_callback, include_failed_response_on_retry=False,
+                    repair_attempt=attempt,
                 )
         except StructuredResponseFailure as exc:
             last_failure = exc
             cause = exc.__cause__
             refusal = RepairFeedback(
                 getattr(cause, "reason_code", "progressive_foundation_label_invalid_response"),
-                "display_labels", {"message": str(cause)},
+                "display_labels", {"message": str(cause)[:160]},
             )
             repair.finish("rejected", findings=(refusal,))
             feedback = (required, refusal)
