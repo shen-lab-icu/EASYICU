@@ -293,11 +293,44 @@ def compile_web_scientific_runtime_projection(
                 details={"field": "sensitivity_specs", "spec_ids": routed},
             )
         return projection
+    def _with_host_derived_bindings(
+        compiled: WebScientificRuntimeProjection | None,
+    ) -> WebScientificRuntimeProjection | None:
+        if compiled is None or compiled.host_derived_covariate_bindings or compiled.bound_target_trial is not None:
+            return compiled
+        study_obj = coordinates.get("study")
+        declared = coordinates.get("declared_covariates")
+        universe = coordinates.get("universe_path")
+        if (
+            not isinstance(study_obj, Mapping)
+            or str(study_obj.get("covariate_selection") or "") != "exact"
+            or not declared
+            or not isinstance(universe, Path)
+            or not universe.is_file()
+        ):
+            return compiled
+        resolution = resolve_operational_covariates(
+            universe,
+            declared_covariates=tuple(declared),
+            operationalizations=coordinates.get("covariate_operationalizations") or {},
+        )
+        if not resolution.host_derived_bindings:
+            return compiled
+        return WebScientificRuntimeProjection(
+            authority=compiled.authority,
+            projection_sha256=compiled.projection_sha256,
+            analysis_only_execution=compiled.analysis_only_execution,
+            bound_target_trial=compiled.bound_target_trial,
+            host_derived_covariate_bindings=tuple(
+                binding.to_dict() for binding in resolution.host_derived_bindings
+            ),
+        )
+
     from .time_varying_runtime_projection import compile_time_varying_runtime_projection
 
     projection = compile_time_varying_runtime_projection(**coordinates)
     if projection is not None:
-        return projection
+        return _with_host_derived_bindings(projection)
     from .landmark_survival_runtime_projection import (
         compile_landmark_survival_runtime_projection,
     )
@@ -306,12 +339,12 @@ def compile_web_scientific_runtime_projection(
     # suite; the association adapters below never re-model a survival design.
     projection = compile_landmark_survival_runtime_projection(**coordinates)
     if projection is not None:
-        return projection
+        return _with_host_derived_bindings(projection)
     from .rmst_runtime_projection import compile_rmst_runtime_projection
 
     projection = compile_rmst_runtime_projection(**coordinates)
     if projection is not None:
-        return projection
+        return _with_host_derived_bindings(projection)
     landmark_coordinates = dict(coordinates)
     landmark_coordinates.pop("literature_citation_keys", None)
     landmark_coordinates.pop("direct_comparator_literature_keys", None)
@@ -321,7 +354,11 @@ def compile_web_scientific_runtime_projection(
     if landmark is None:
         from .baseline_association_runtime_projection import compile_baseline_association_runtime_projection
 
-        return compile_baseline_association_runtime_projection(exposure_groupings=exposure_groupings, **landmark_coordinates)
+        return _with_host_derived_bindings(
+            compile_baseline_association_runtime_projection(
+                exposure_groupings=exposure_groupings, **landmark_coordinates
+            )
+        )
     exposure_kind, _levels = primary_exposure_kind(
         universe_path=landmark_coordinates["universe_path"],
         primary_exposure=landmark_coordinates.get("primary_exposure"),

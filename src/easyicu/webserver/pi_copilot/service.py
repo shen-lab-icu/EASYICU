@@ -4202,6 +4202,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         preplan_card_codes = {
             DECISION_CODE,
             plan_decisions.CAPABILITY_GAP_CONFIRMATION_DECISION_CODE,
+            plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION,
         }
         record = self._scoped_record(session_id, project_id=project_id)
         stale = self._stale_details(record)
@@ -4269,13 +4270,22 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             pending_survival_decision(context, payloads, wrapper_dir=Path(row["project_dir"]))
             or plan_decisions.pending_capability_gap_decision(context, payloads)
         )
+        roster_question = plan_decisions.pending_roster_arrangement_card(context, payloads)
+        covariate_question = plan_decisions.pending_covariate_operationalization_card(context, payloads)
         manifest = payloads.get("source_run_manifest.json")
-        if pending_decision is None and isinstance(manifest, Mapping) and manifest.get("status") == "plan_decision_pending":
+        if (
+            pending_decision is None
+            and covariate_question is None
+            and isinstance(manifest, Mapping)
+            and manifest.get("status") == "plan_decision_pending"
+        ):
             raise PiCopilotError(
                 "plan_decision_source_superseded",
                 (
                     "The capability-gap decision changed; reload its current card before choosing it."
                     if clean_code == plan_decisions.CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
+                    else "The covariate operationalization decision changed; reload its current card before choosing it."
+                    if clean_code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
                     else "The landmark decision changed; reload its current card before choosing it."
                 ),
                 status_code=409,
@@ -4294,6 +4304,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         }
         if pending_decision is not None:
             authorized_codes.add(pending_decision.decision_code)
+        if roster_question is not None:
+            authorized_codes.add(plan_decisions.ROSTER_ARRANGEMENT_DECISION)
+        if covariate_question is not None:
+            authorized_codes.add(plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION)
         reviewed_plan = payloads.get("agent_plan.json")
         timing_question = (
             plan_decisions.landmark_unavailable_timing_question(
@@ -4305,7 +4319,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if timing_question is not None:
             # The host hands this timing gap to the researcher (B2).
             authorized_codes.add(timing_question["code"])
-        if clean_code not in authorized_codes or plan_decisions.decision_is_resolved(context, clean_code):
+        unresolved_covariate_choice = (
+            clean_code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
+            and covariate_question is not None
+        )
+        if clean_code not in authorized_codes or (
+            not unresolved_covariate_choice
+            and plan_decisions.decision_is_resolved(context, clean_code)
+        ):
             raise PiCopilotError(
                 "plan_decision_not_required_by_review",
                 "The selected decision is not an unresolved human choice in this review.",
@@ -4313,7 +4334,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 details={"decision_code": clean_code},
             )
         agent_plan = payloads.get("agent_plan.json")
-        if pending_decision is not None:
+        if pending_decision is not None or unresolved_covariate_choice:
             agent_plan = {}
         if not isinstance(agent_plan, Mapping):
             raise PiCopilotError(
@@ -4321,6 +4342,20 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "The reviewed plan payload is unavailable.",
                 status_code=409,
             )
+        selected_decision_card = (
+            pending_decision.model_dump(mode="json")
+            if pending_decision is not None
+            else (
+                covariate_question.get("decision_context")
+                if unresolved_covariate_choice and isinstance(covariate_question, Mapping)
+                else (
+                    roster_question.get("decision_context")
+                    if clean_code == plan_decisions.ROSTER_ARRANGEMENT_DECISION
+                    and isinstance(roster_question, Mapping)
+                    else None
+                )
+            )
+        )
         try:
             plan_review_progress.validate_choice_source(context, row)
             compiled = plan_decisions.compile_plan_decision(
@@ -4328,7 +4363,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 option_id=option_id,
                 study=context,
                 agent_plan=agent_plan,
-                decision_card=(pending_decision.model_dump(mode="json") if pending_decision else None),
+                decision_card=selected_decision_card,
                 card_sha256=card_sha256,
                 wrapper_dir=Path(row["project_dir"]),
             )
@@ -4361,7 +4396,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         remaining_decisions = [
             code
             for code in authorized_codes
-            if not plan_decisions.decision_is_resolved(updated, code)
+            if (
+                plan_decisions.pending_covariate_operationalization_card(updated, payloads) is not None
+                if code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
+                else not plan_decisions.decision_is_resolved(updated, code)
+            )
         ]
         next_action = (
             "continue_review" if remaining_decisions else compiled.next_action

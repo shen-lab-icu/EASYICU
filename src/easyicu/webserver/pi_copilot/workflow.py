@@ -798,6 +798,12 @@ def build_research_workflow_snapshot(
     population_preparation = current_population_preparation(study_row, review_authority)
     population_acceptance = current_population_acceptance(study_row, review_authority)
     source_adjustments = current_source_adjustments(review_authority)
+    raw_host_bindings = review_authority.get("host_derived_covariate_bindings")
+    host_derived_bindings = (
+        plan_decisions.host_derived_covariate_bindings_for_card(raw_host_bindings)
+        if isinstance(raw_host_bindings, (list, tuple))
+        else []
+    )
     plan_review_summary = (
         {
             "run_id": str(review_authority.get("run_id") or "")[:160],
@@ -877,6 +883,7 @@ def build_research_workflow_snapshot(
                and study_row["confirmations"].get(UNSOURCED_FIRST_STAY_DROPPED) is True else {}),
             # How the selected database changes the study (db capability review).
             **({"source_adjustments": source_adjustments} if source_adjustments is not None else {}),
+            **({"host_derived_covariate_bindings": host_derived_bindings} if host_derived_bindings else {}),
         }
         if raw_scientific_review or isinstance(review_authority.get("deliverables"), Mapping)
         else None
@@ -1683,6 +1690,11 @@ def _enrich_plan_review(
         if decision is None
         else None
     )
+    covariate_question = (
+        plan_decisions.pending_covariate_operationalization_card(study, payloads)
+        if decision is None and gap_decision is None
+        else None
+    )
     pending_card = decision or gap_decision
     if pending_card is not None and snapshot.next_action_code == "failed_pipeline_requires_fresh_plan":
         return snapshot.model_copy(update={
@@ -1700,6 +1712,19 @@ def _enrich_plan_review(
                 "code": pending_card.decision_code, "requires_user_authorization": True,
                 "decision_context": pending_card.model_dump(mode="json"),
             }]},
+        })
+    if covariate_question is not None and snapshot.next_action_code == "failed_pipeline_requires_fresh_plan":
+        return snapshot.model_copy(update={
+            "next_action_code": "plan_scientific_changes_required",
+            "next_actions": [],
+            "plan_execution_ready": False,
+            "stages": [
+                stage.model_copy(update={
+                    "status": "review_required", "reason_code": "plan_scientific_changes_required",
+                }) if stage.id == "plan" else stage
+                for stage in snapshot.stages
+            ],
+            "plan_review_summary": {"authorization_questions": [covariate_question]},
         })
     agent_plan = payloads.get("agent_plan.json")
     review_summary = snapshot.plan_review_summary
@@ -1778,6 +1803,76 @@ def _enrich_plan_review(
         })
     elif isinstance(summary_view.get("authorization_questions"), (list, tuple)):
         snapshot = snapshot.model_copy(update={"plan_review_summary": {**dict(summary_view), "authorization_questions": asked}})
+    if isinstance(snapshot.plan_review_summary, Mapping):
+        summary_cur = dict(snapshot.plan_review_summary)
+        cur_questions = [
+            dict(item)
+            for item in (summary_cur.get("authorization_questions") or ())
+            if isinstance(item, Mapping)
+        ]
+        summary_changed = False
+        roster_resolved = plan_decisions.decision_is_resolved(
+            study, plan_decisions.ROSTER_ARRANGEMENT_DECISION
+        )
+        if roster_resolved:
+            filtered = [
+                item
+                for item in cur_questions
+                if str(item.get("code") or "").strip() != plan_decisions.ROSTER_ARRANGEMENT_DECISION
+            ]
+            if len(filtered) != len(cur_questions):
+                cur_questions = filtered
+                summary_changed = True
+            if "exposure_arrangement" in summary_cur:
+                summary_cur.pop("exposure_arrangement", None)
+                summary_changed = True
+        elif snapshot.next_action_code in {
+            "plan_scientific_changes_required",
+            "question_requirement_not_covered",
+            "agent_plan_revision_nonconvergent",
+        }:
+            roster_card = plan_decisions.pending_roster_arrangement_card(
+                study, payloads, review_summary=summary_cur,
+            )
+            if roster_card is not None:
+                replaced = False
+                for idx, item in enumerate(cur_questions):
+                    if str(item.get("code") or "").strip() == plan_decisions.ROSTER_ARRANGEMENT_DECISION:
+                        cur_questions[idx] = roster_card
+                        replaced = True
+                        break
+                if not replaced:
+                    cur_questions.append(roster_card)
+                summary_changed = True
+        if (
+            covariate_question is not None
+            and snapshot.next_action_code in {
+                "plan_scientific_changes_required",
+                "agent_plan_revision_nonconvergent",
+            }
+        ):
+            replaced = False
+            for idx, item in enumerate(cur_questions):
+                if str(item.get("code") or "").strip() == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION:
+                    cur_questions[idx] = covariate_question
+                    replaced = True
+                    break
+            if not replaced:
+                cur_questions.append(covariate_question)
+            summary_changed = True
+        elif covariate_question is None and any(
+            str(item.get("code") or "").strip() == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
+            for item in cur_questions
+        ):
+            cur_questions = [
+                item
+                for item in cur_questions
+                if str(item.get("code") or "").strip() != plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
+            ]
+            summary_changed = True
+        if summary_changed:
+            summary_cur["authorization_questions"] = cur_questions
+            snapshot = snapshot.model_copy(update={"plan_review_summary": summary_cur})
     current_summary = snapshot.plan_review_summary
     remediation = (
         current_summary.get("remediation_buckets")
@@ -2010,6 +2105,32 @@ def _enrich_plan_review(
                 ),
             }}
         )
+    summary = snapshot.plan_review_summary
+    if isinstance(summary, Mapping) and not summary.get("host_derived_covariate_bindings"):
+        manifest_payload = payloads.get("source_run_manifest.json")
+        run_context_payload = payloads.get("run_context.json")
+        raw_bindings = (
+            manifest_payload.get("host_derived_covariate_bindings")
+            if isinstance(manifest_payload, Mapping)
+            and isinstance(manifest_payload.get("host_derived_covariate_bindings"), (list, tuple))
+            else (
+                run_context_payload.get("host_derived_covariate_bindings")
+                if isinstance(run_context_payload, Mapping)
+                and isinstance(run_context_payload.get("host_derived_covariate_bindings"), (list, tuple))
+                else None
+            )
+        )
+        if raw_bindings:
+            projected_bindings = plan_decisions.host_derived_covariate_bindings_for_card(raw_bindings)
+            if projected_bindings:
+                snapshot = snapshot.model_copy(
+                    update={
+                        "plan_review_summary": {
+                            **dict(summary),
+                            "host_derived_covariate_bindings": projected_bindings,
+                        }
+                    }
+                )
     return snapshot
 
 
@@ -2242,7 +2363,11 @@ def build_project_workflow_projection(
             ),
         )
     review_summary = snapshot.plan_review_summary or {}
-    arrangement = exposure_arrangement_offer(snapshot.next_action_code, review_summary)
+    arrangement = (
+        None
+        if plan_decisions.decision_is_resolved(study, plan_decisions.ROSTER_ARRANGEMENT_DECISION)
+        else exposure_arrangement_offer(snapshot.next_action_code, review_summary)
+    )
     if arrangement is not None:
         snapshot = snapshot.model_copy(update={
             "plan_review_summary": {**review_summary, "exposure_arrangement": arrangement}
