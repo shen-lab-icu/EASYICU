@@ -20,14 +20,19 @@ QUESTION_QUOTE_RULE = (
 _PUNCTUATION = str.maketrans({
     **dict.fromkeys("“”「」『』", '"'),
     **dict.fromkeys("‘’", "'"),
+    **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2212\ufe63\uff0d", "-"),
     "。": ".",
+    "、": ",",
 })
 _QUOTE_PARTS = re.compile(r"\s+|\S")
 _CJK_NAMES = ("CJK ", "HIRAGANA ", "KATAKANA ", "HANGUL ", "BOPOMOFO ")
+_OPTIONAL_SPACE_CHARS = frozenset("<>=≤≥-/,;:()[]")
+_SENTENCE_SPLIT = re.compile(r"(?<=[。！？.?!;；])\s+|\n+")
 
 
 def _optional_space_next_to(char: str) -> bool:
-    return char in "<>=≤≥" or unicodedata.name(char, "").startswith(_CJK_NAMES)
+    translated = char.translate(_PUNCTUATION)
+    return translated in _OPTIONAL_SPACE_CHARS or unicodedata.name(char, "").startswith(_CJK_NAMES)
 
 
 def _quote_parts(text: str) -> Iterator[tuple[str, int, int]]:
@@ -133,3 +138,50 @@ class QuestionQuoteMatcher:
                     return QuestionQuoteSpan(start, end, text)
             position = self.normalized.find(needle, position + 1)
         return None
+
+
+def question_sentence_spans(
+    question: str,
+    *,
+    max_spans: int = 8,
+    max_span_chars: int = 240,
+    max_total_chars: int = 1200,
+) -> tuple[str, ...]:
+    """Bounded verbatim sentence/clause spans of ``question`` for quote repair."""
+
+    raw = str(question or "").strip()
+    if not raw:
+        return ()
+    matcher = QuestionQuoteMatcher(raw)
+    candidates: list[str] = []
+    for part in _SENTENCE_SPLIT.split(raw):
+        cleaned = part.strip()
+        if cleaned:
+            candidates.append(cleaned)
+    if len(candidates) <= 1 and len(raw) > max_span_chars:
+        for part in re.split(r"(?<=[，,;；])\s*", raw):
+            cleaned = part.strip()
+            if cleaned:
+                candidates.append(cleaned)
+    spans: list[str] = []
+    seen: set[str] = set()
+    used = 0
+    for candidate in candidates:
+        if len(spans) >= max_spans:
+            break
+        trimmed = candidate[:max_span_chars].strip()
+        if len(trimmed) < 2:
+            continue
+        matched = matcher.find(trimmed)
+        if matched is None:
+            continue
+        text = matched.text
+        key = normalize_question_quote(text)
+        if not key or key in seen:
+            continue
+        if spans and used + len(text) + 4 > max_total_chars:
+            break
+        seen.add(key)
+        spans.append(text)
+        used += len(text) + 4
+    return tuple(spans)

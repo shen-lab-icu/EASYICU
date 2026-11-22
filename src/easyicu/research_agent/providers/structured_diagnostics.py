@@ -223,6 +223,14 @@ _SAFE_VALIDATION_FIELDS = frozenset(
         "question_requirements",
         "kind",
         "concepts",
+        "coverage",
+        "gap",
+        "requirement",
+        "element",
+        "detail",
+        "note",
+        "deliverable_kinds",
+        "analysis_exposures",
         "effect_measure",
         "clauses",
         # Owned outcome definitions and the compact external-validation field.
@@ -515,6 +523,9 @@ def _validation_record_reason_code(record: Mapping[str, Any]) -> Optional[str]:
     return safe_declared_reason_code(error) if isinstance(error, BaseException) else None
 
 
+_SAFE_UNKNOWN_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
 def safe_validation_issues(exc: BaseException) -> List[Dict[str, Any]]:
     """Project schema coordinates and shape without prose or rejected values."""
 
@@ -533,10 +544,19 @@ def safe_validation_issues(exc: BaseException) -> List[Dict[str, Any]]:
                     location.append(str(part))
                 else:
                     location.append("<other>")
-        issue = {
+        issue_type = _safe_validation_issue_type(record.get("type"))
+        issue: Dict[str, Any] = {
             "location": location or ["<root>"],
-            "issue_type": _safe_validation_issue_type(record.get("type")),
+            "issue_type": issue_type,
         }
+        if (
+            issue_type == "extra_forbidden"
+            and isinstance(raw_location, (list, tuple))
+            and raw_location
+            and isinstance(raw_location[-1], str)
+            and _SAFE_UNKNOWN_KEY_RE.fullmatch(raw_location[-1])
+        ):
+            issue["unknown_key"] = raw_location[-1]
         reason_code = _validation_record_reason_code(record)
         if reason_code is not None:
             issue["reason_code"] = reason_code
@@ -563,10 +583,18 @@ def safe_projected_validation_issues(value: Any) -> List[Dict[str, Any]]:
                 location.append(str(part))
             else:
                 location.append("<other>")
-        issue = {
+        issue_type = _safe_validation_issue_type(record.get("issue_type"))
+        issue: Dict[str, Any] = {
             "location": location or ["<root>"],
-            "issue_type": _safe_validation_issue_type(record.get("issue_type")),
+            "issue_type": issue_type,
         }
+        unknown_key = record.get("unknown_key")
+        if (
+            issue_type == "extra_forbidden"
+            and isinstance(unknown_key, str)
+            and _SAFE_UNKNOWN_KEY_RE.fullmatch(unknown_key)
+        ):
+            issue["unknown_key"] = unknown_key
         reason_code = record.get("reason_code")
         if isinstance(reason_code, str) and re.fullmatch(r"[a-z][a-z0-9_]{2,79}", reason_code):
             issue["reason_code"] = reason_code

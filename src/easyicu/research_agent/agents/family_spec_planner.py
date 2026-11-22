@@ -82,7 +82,14 @@ from ..planning.family_spec.contract import (
 )
 from ..bounded_repair import RepairFeedback
 from ..planning.capability_gap import (
-    CapabilityGapRepair, capability_gap_feedback, check_capability_gap,
+    CAPABILITY_GAP_CONFIRMATION_REQUIRED,
+    CapabilityGapCheck,
+    CapabilityGapDiagnostic,
+    CapabilityGapRepair,
+    capability_gap_confirmed_in_context,
+    capability_gap_feedback,
+    capability_gap_next_action,
+    check_capability_gap,
 )
 from ..planning.family_spec.landmark_categorical_template import reconcile_population_grouping
 from ..planning.question_requirements import (
@@ -1064,7 +1071,14 @@ def _question_requirement_schema_feedback(
             keys = properties
         else:
             continue
-        record["msg"] = f"Remove the extra key. Allowed keys: {', '.join(sorted(keys))}."
+        offending = str(record["loc"][-1])[:64] if record["loc"] else ""
+        hint = (
+            " Use 'concepts' (list) on the row, or 'gap.concept' inside gap."
+            if not parent and offending == "concept"
+            else ""
+        )
+        suffix = f" Offending key: {offending!r}.{hint}" if offending else ""
+        record["msg"] = f"Remove the extra key. Allowed keys: {', '.join(sorted(keys))}.{suffix}"
     return records
 
 
@@ -1073,6 +1087,7 @@ def question_requirement_gap_feedback(
     planning_contract_context: str, offered_families: Sequence[str],
 ) -> tuple[RepairFeedback, ...]:
     """Reconsider scientific gaps that lack host verification."""
+    confirmed = capability_gap_confirmed_in_context(context)
     feedback = []
     for index, item in enumerate(spec.question_requirements):
         if item.gap is None or requirement_delivery_kinds(item):
@@ -1087,6 +1102,8 @@ def question_requirement_gap_feedback(
         check = check_capability_gap(
             item.gap, context=context, planning_contract_context=planning_contract_context,
         )
+        if check.verification == "unverifiable" and confirmed:
+            continue
         if check.verification != "verified":
             feedback.append(capability_gap_feedback(
                 item.gap, check, offered_families=offered_families,
@@ -1103,19 +1120,37 @@ def check_question_requirement_gaps(
     try:
         repair.check(feedback, regressions=regressions)
     except ProgressivePlanCompileError as error:
-        if error.reason_code == "progressive_capability_gap_claim_unverified":
+        if error.reason_code in {
+            "progressive_capability_gap_claim_unverified",
+            CAPABILITY_GAP_CONFIRMATION_REQUIRED,
+        }:
             for index, item in enumerate(spec.question_requirements):
                 if error.path != f"question_requirements[{index}].gap" or item.gap is None:
                     continue
                 facts = next(entry.facts for entry in feedback if entry.path == error.path)
-                error.easyicu_question_requirement_gap = {
-                    "requirement_id": item.id, "quote": item.quote, "kind": item.kind,
-                    "deliverable_kinds": tuple(requirement_delivery_kinds(item, ignore_gap_concept=True)),
-                    "clause_quotes": tuple(item.clauses),
-                    **({"effect_measure": item.effect_measure} if item.effect_measure else {}),
-                    "gap": item.gap.model_dump(mode="json"),
-                    "host_verdict": facts["verification"], "host_fact": facts["verified_fact"],
-                }
+                if error.reason_code == "progressive_capability_gap_claim_unverified":
+                    error.easyicu_question_requirement_gap = {
+                        "requirement_id": item.id, "quote": item.quote, "kind": item.kind,
+                        "deliverable_kinds": tuple(requirement_delivery_kinds(item, ignore_gap_concept=True)),
+                        "clause_quotes": tuple(item.clauses),
+                        **({"effect_measure": item.effect_measure} if item.effect_measure else {}),
+                        "gap": item.gap.model_dump(mode="json"),
+                        "host_verdict": facts["verification"], "host_fact": facts["verified_fact"],
+                    }
+                else:
+                    check = CapabilityGapCheck(facts["verification"], facts["verified_fact"])
+                    rationale = str(item.gap.detail or facts["verified_fact"] or "").strip()
+                    if len(rationale) < 8:
+                        rationale = f"Capability gap requires confirmation ({item.gap.requirement})."
+                    error.easyicu_planning_capability_gap = CapabilityGapDiagnostic(
+                        requirement=item.gap.requirement,
+                        concept=item.gap.concept,
+                        verification=check.verification,
+                        fact=check.fact,
+                        rationale=rationale[:1_200],
+                        next_action=capability_gap_next_action(item.gap, check),
+                    )
+                    error.easyicu_capability_gap_confirmation_required = True
                 break
         raise
 
@@ -1647,7 +1682,6 @@ def run_family_spec_attempt(
                 "progressive_population_quote_not_verbatim",
                 "progressive_population_first_stay_scope_conflict",
                 "progressive_capability_gap_claim_unverified",
-                "progressive_capability_gap_confirmation_required",
                 "progressive_question_requirement_repair_regression",
                 "progressive_distribution_spec_invalid",
                 "progressive_distribution_missingness_authority_invalid",

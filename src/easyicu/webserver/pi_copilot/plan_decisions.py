@@ -9,9 +9,14 @@ system-owned and never become extra instructions the researcher must write.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import hmac
+import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Mapping, Sequence
+from typing import Any, Dict, Literal, Mapping, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from easyicu.research_agent.contracts.trajectory_design import (
     TrajectoryDesignError,
@@ -307,6 +312,12 @@ def proposed_adjustment_set(plan: Mapping[str, Any]) -> list[str]:
 def decision_is_resolved(study: Mapping[str, Any], decision_code: str) -> bool:
     """Return whether the StudyContext already carries a typed human choice."""
 
+    if decision_code == CAPABILITY_GAP_CONFIRMATION_DECISION_CODE:
+        confirmations = study.get("confirmations")
+        return (
+            isinstance(confirmations, Mapping)
+            and confirmations.get(CAPABILITY_GAP_CONFIRMATION_KEY) is True
+        )
     if decision_code == _SURVIVAL_OWNER_FINDING:
         from easyicu.webserver.landmark_survival_runtime_projection import validate_landmark_survival_declaration
 
@@ -761,9 +772,78 @@ def _planned_window_for_agent_landmark(
 
 
 _ENDPOINT_DECISION = "OUTCOME_DEFINITION_UNRESOLVED"
+CAPABILITY_GAP_CONFIRMATION_DECISION_CODE = "CAPABILITY_GAP_CONFIRMATION_REQUIRED"
+CAPABILITY_GAP_CONFIRMATION_KEY = "plan_capability_gap_confirmed"
 
 
 _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
+    CAPABILITY_GAP_CONFIRMATION_DECISION_CODE: {
+        "options": (
+            {
+                "option_id": "confirm_capability_gap_continue",
+                "kind": "decision",
+                "confirmation_key": CAPABILITY_GAP_CONFIRMATION_KEY,
+                "label_en": "Confirm capability gap and continue without that analysis",
+                "label_zh": "确认能力缺口并继续不含该项分析的计划",
+                "effect_en": (
+                    "Record that you confirmed this capability gap and regenerate the "
+                    "plan without that unsupported analysis."
+                ),
+                "effect_zh": (
+                    "记录您已确认该能力缺口，并重新生成不包含该项不受支持分析的研究计划。"
+                ),
+                "requirement_en": "The final report will explicitly record the omitted analysis as a limitation.",
+                "requirement_zh": "最终报告将明确说明该项省略分析的局限。",
+                "display_label_en": "Capability gap confirmed (continue without that analysis)",
+                "display_label_zh": "已确认能力缺口（继续不含该项分析的计划）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "change_research_question",
+                "kind": "prefill",
+                "label_en": "Change the research question",
+                "label_zh": "修改研究问题",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise the research "
+                    "question around supported analyses."
+                ),
+                "effect_zh": (
+                    "在输入框填入修订研究问题的请求，核对后发送以调整为受支持的分析。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review and edit the request first.",
+                "requirement_zh": "不会自动发送，请先核对并编辑后发送。",
+                "draft_en": (
+                    "Please revise the research question to remove or reframe the "
+                    "unsupported analysis requirement, then generate a fresh plan: "
+                ),
+                "draft_zh": (
+                    "请按以下内容修改研究问题，去掉或调整当前不支持的分析要求，然后重新生成计划："
+                ),
+            },
+            {
+                "option_id": "regenerate_plan",
+                "kind": "prefill",
+                "label_en": "Regenerate the plan",
+                "label_zh": "重新生成计划",
+                "effect_en": (
+                    "Put a prefilled request in the message box to generate a fresh "
+                    "candidate plan for this study."
+                ),
+                "effect_zh": (
+                    "在输入框填入重新生成候选研究计划的请求，核对后发送。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review before sending.",
+                "requirement_zh": "不会自动发送，请核对后发送。",
+                "draft_en": (
+                    "Generate a fresh candidate plan for this study and verify whether "
+                    "every question requirement can be answered by the available families."
+                ),
+                "draft_zh": (
+                    "请为本研究重新生成一份候选计划，并核对各项问题要求是否可由当前分析模板回答。"
+                ),
+            },
+        ),
+    },
     "ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE": {
         "options": (
             {
@@ -1306,6 +1386,158 @@ def _projected_authorization_options(decision_code: str) -> list[Dict[str, Any]]
             row["draft_zh"] = str(raw.get("draft_zh") or "")
         projected.append(row)
     return projected
+
+
+class CapabilityGapConfirmationDecision(BaseModel):
+    """Typed pre-plan confirmation card when a reported capability gap is unverifiable."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    decision_code: Literal["CAPABILITY_GAP_CONFIRMATION_REQUIRED"] = (
+        CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
+    )
+    scientific_configuration_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    requirement: str = Field(pattern=r"^[a-z][a-z0-9_]{2,79}$")
+    concept: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    element: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,79}$")
+    verification: Literal["unverifiable", "verified"] = "unverifiable"
+    options: tuple[Dict[str, Any], ...] = Field(min_length=1, max_length=6)
+    card_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def _capability_gap_card_digest(body: Mapping[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            body,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def capability_gap_stop_decision(
+    study: Mapping[str, Any],
+    *,
+    code: str,
+    typed_failure: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Build a signed user-facing decision card for an unverifiable capability-gap stop."""
+
+    if (
+        code != "research_pipeline_progressive_compile_failed"
+        or typed_failure.get("reason_code") != "progressive_capability_gap_confirmation_required"
+        or decision_is_resolved(study, CAPABILITY_GAP_CONFIRMATION_DECISION_CODE)
+    ):
+        return None
+    from easyicu.webserver import study_contexts
+
+    raw_requirement = str(typed_failure.get("cause_code") or "").strip()
+    requirement = (
+        raw_requirement
+        if re.fullmatch(r"[a-z][a-z0-9_]{2,79}", raw_requirement)
+        else "design_element_unsupported"
+    )
+    raw_concepts = typed_failure.get("concepts")
+    first_concept = (
+        str(raw_concepts[0]).strip()
+        if isinstance(raw_concepts, Sequence)
+        and not isinstance(raw_concepts, (str, bytes))
+        and raw_concepts
+        else ""
+    )
+    concept = (
+        first_concept
+        if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", first_concept)
+        else None
+    )
+    raw_element = str(typed_failure.get("element") or "").strip()
+    element = (
+        raw_element
+        if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", raw_element)
+        else None
+    )
+    body: Dict[str, Any] = {
+        "decision_code": CAPABILITY_GAP_CONFIRMATION_DECISION_CODE,
+        "scientific_configuration_sha256": study_contexts.scientific_configuration_sha256(
+            dict(study)
+        ),
+        "requirement": requirement,
+        "concept": concept,
+        "element": element,
+        "verification": "unverifiable",
+        "options": _projected_authorization_options(
+            CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
+        ),
+    }
+    card = CapabilityGapConfirmationDecision(
+        **body, card_sha256=_capability_gap_card_digest(body)
+    )
+    return card.model_dump(mode="json")
+
+
+def pending_capability_gap_decision(
+    study: Mapping[str, Any], payloads: Mapping[str, Any]
+) -> CapabilityGapConfirmationDecision | None:
+    """Validate a persisted capability-gap confirmation card against the current study."""
+
+    if decision_is_resolved(study, CAPABILITY_GAP_CONFIRMATION_DECISION_CODE):
+        return None
+    manifest = payloads.get("source_run_manifest.json")
+    if not isinstance(manifest, Mapping) or manifest.get("status") != "plan_decision_pending":
+        return None
+    try:
+        card = CapabilityGapConfirmationDecision.model_validate(
+            manifest.get("plan_decision")
+        )
+    except ValidationError:
+        return None
+    from easyicu.webserver import study_contexts
+
+    if card.scientific_configuration_sha256 != study_contexts.scientific_configuration_sha256(
+        dict(study)
+    ):
+        return None
+    if list(card.options) != _projected_authorization_options(
+        CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
+    ):
+        return None
+    expected_digest = _capability_gap_card_digest(
+        card.model_dump(mode="json", exclude={"card_sha256"})
+    )
+    if not hmac.compare_digest(card.card_sha256, expected_digest):
+        return None
+    return card
+
+
+def capability_gap_stop_result(wrapper_dir: Path) -> dict[str, Any] | None:
+    """Return a persisted capability-gap decision as a completed plan-only job result."""
+
+    try:
+        manifest = json.loads(
+            (wrapper_dir / "source_run_manifest.json").read_text(encoding="utf-8")
+        )
+        if not isinstance(manifest, dict) or manifest.get("status") != "plan_decision_pending":
+            return None
+        card = CapabilityGapConfirmationDecision.model_validate(
+            manifest.get("plan_decision")
+        )
+        gate = json.loads((wrapper_dir / "quality_gate.json").read_text(encoding="utf-8"))[
+            "gate"
+        ]
+    except (OSError, ValueError, KeyError):
+        return None
+    return {
+        "run_id": manifest["run_id"],
+        "project_dir": str(wrapper_dir),
+        "status": "plan_decision_pending",
+        "gate": gate,
+        "plan_decision": card.model_dump(mode="json"),
+        "human_review_pending": False,
+        "analysis_started": False,
+        "uploads": 0,
+    }
 
 
 def _requested_endpoint_coordinates(study: Mapping[str, Any]) -> Dict[str, Any]:
@@ -2756,6 +2988,17 @@ def compile_plan_decision(
         )
 
     if code in _AUTHORIZATION_DECISION_SPECS:
+        if code == CAPABILITY_GAP_CONFIRMATION_DECISION_CODE and decision_card is not None:
+            expected_sha = str(decision_card.get("card_sha256") or "")
+            if (
+                len(expected_sha) != 64
+                or not hmac.compare_digest(str(card_sha256 or ""), expected_sha)
+            ):
+                raise PlanDecisionError(
+                    "plan_decision_source_superseded",
+                    "The capability-gap decision changed; reload its current card before choosing it.",
+                    details={"decision_code": code},
+                )
         spec = _AUTHORIZATION_DECISION_SPECS[code]
         decision_options = [
             row for row in (spec.get("options") or ()) if row.get("kind") == "decision"
@@ -3040,17 +3283,23 @@ def compile_plan_decision(
 
 __all__ = [
     "AGENT_POST_BASELINE_LANDMARK_SPEC_ID",
+    "CAPABILITY_GAP_CONFIRMATION_DECISION_CODE",
+    "CAPABILITY_GAP_CONFIRMATION_KEY",
+    "CapabilityGapConfirmationDecision",
     "CompiledAgentPlanConfiguration",
     "CompiledPlanDecision",
     "PlanDecisionError",
     "REPEATED_STAYS_SYSTEM_DEFAULT",
     "repeated_stays_planning_default",
     "agent_plan_configuration_available",
+    "capability_gap_stop_decision",
+    "capability_gap_stop_result",
     "compile_agent_plan_configuration",
     "compile_plan_decision",
     "decision_is_resolved",
     "endpoint_decision_options",
     "pending_authorization_questions",
+    "pending_capability_gap_decision",
     "landmark_unavailable_timing_question",
     "plan_decision_context",
     "proposed_adjustment_set",

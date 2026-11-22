@@ -732,7 +732,17 @@ class ProgressiveCapabilityGap(BaseModel):
     @model_validator(mode="after")
     def _variable_gaps_name_a_concept(self) -> "ProgressiveCapabilityGap":
         if not _names_its_concept(self.requirement, self.concept):
-            raise ValueError(_CONCEPT_RULE)
+            fix = (
+                f"received requirement={self.requirement!r} with concept=null; "
+                "set concept to the non-empty variable name"
+                if self.requirement == "levels_from_thresholds_unavailable"
+                else f"received requirement={self.requirement!r} with non-null concept; "
+                "set concept=null, or use requirement='design_element_unsupported'"
+            )
+            raise _OutlineContractError(
+                "capability_gap_concept_rule",
+                f"{_CONCEPT_RULE} ({fix})",
+            )
         return self
 
 
@@ -1603,6 +1613,19 @@ class ProgressivePlanCompileError(ValueError):
         if path:
             coordinate += f" path={path}"
         super().__init__(f"{reason_code}:{coordinate} {message}".strip())
+
+    @property
+    def easyicu_structured_validation_issues(self) -> list[dict[str, Any]]:
+        if not self.path:
+            return []
+        return [{
+            "location": [
+                int(part) if part.isdecimal() else part
+                for part in re.split(r"[.\[\]]", self.path) if part
+            ],
+            "issue_type": "value_error",
+            "reason_code": self.reason_code,
+        }]
 
 
 def validate_progressive_module_action_compatibility(
