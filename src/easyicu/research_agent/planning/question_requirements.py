@@ -115,6 +115,10 @@ from ..contracts.product_files import (
     HOST_DELIVERY_REASON, MANUSCRIPT_DOCUMENT_KINDS, RUN_DELIVERABLES, manuscript_request_only,
     neutral_delivery_kinds,
 )
+from ..research_context.question_abbreviations import (
+    ph_diagnostics_requested,
+    statistical_only_clinical_alias,
+)
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
 from .progressive_contract import (
     CapabilityGapElement,
@@ -1019,10 +1023,7 @@ _DEFAULT_CLAIM = re.compile(r"\b(?:host|system)(?:'s)?\s+defaults?\b|(?:宿主|�
 _PREDICTION_CLAUSE_RE = re.compile(
     r"\bprediction\s+model\b|\bpredict(?:ive|ion)\b|预测模型|风险预测", re.IGNORECASE
 )
-_PH_DIAGNOSTIC_CLAUSE_RE = re.compile(
-    r"\b(?:ph|proportional\s+hazards?)\b|\bconstant\s+(?:hr|hazard\s+ratio)\b|比例风险|恒定\s*hr",
-    re.IGNORECASE,
-)
+_PH_DIAGNOSTIC_EVIDENCE = "Sealed survival suite declares PH diagnostics, RMST, and time-varying summaries."
 _MEASUREMENT_AUDIT_CLAUSE_RE = re.compile(
     r"\b(?:missing(?:ness)?|measurement)\s+audit\b|\baudit\s+missing(?:ness)?\b|缺失审计|审计缺失|测量审计",
     re.IGNORECASE,
@@ -1287,11 +1288,6 @@ def _typed_clause_owner_evidence(
             "Typed static prediction primary step covers the requested model and inputs.",
         ),
         (
-            _PH_DIAGNOSTIC_CLAUSE_RE,
-            lambda: survival_ph_diagnostics_owner_steps(plan, denoted),
-            "Sealed survival suite declares PH diagnostics, RMST, and time-varying summaries.",
-        ),
-        (
             _MEASUREMENT_AUDIT_CLAUSE_RE,
             lambda: measurement_audit_owner_steps(plan, denoted),
             "Typed measurement-audit step covers the requested missingness/measurement audit.",
@@ -1328,9 +1324,34 @@ def _typed_clause_owner_evidence(
     return None
 
 
+def _ph_diagnostics_owners(
+    quote: str,
+    *,
+    matcher: QuestionQuoteMatcher,
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]],
+    offset: int = 0,
+) -> tuple[str, ...] | None:
+    """Return the PH owners, or None when the quote requests a different analysis."""
+
+    span = matcher.find(quote, offset=offset)
+    if span is None:
+        requested = ph_diagnostics_requested(quote)
+    else:
+        requested = ph_diagnostics_requested(matcher.question, start=span.start, end=span.end)
+    if not requested:
+        return None
+    # Older requirements can carry an abbreviation as a clinical column.
+    # Keep every input with clinical or unresolved evidence in the question.
+    statistical_alias = statistical_only_clinical_alias(matcher.question, "proportional_hazards")
+    inputs = [columns for columns in denoted if statistical_alias not in columns]
+    return survival_ph_diagnostics_owner_steps(plan, inputs)
+
+
 def _judge_clauses(
     item: QuestionRequirement, *, requirements: Sequence[QuestionRequirement],
     plan: AnalysisPlan, host_facts: Sequence[Mapping[str, Any]],
+    matcher: QuestionQuoteMatcher,
     relatives: Callable[[str], frozenset[str]] | None = None,
     sealed_owner_concepts: Mapping[str, Collection[str]] | None = None,
     compiled_plan_sha256: str | None = None,
@@ -1348,7 +1369,24 @@ def _judge_clauses(
         relatives(concept) if relatives is not None else frozenset({concept})
         for concept in item.concepts
     ]
+    quote_span = matcher.find(item.quote)
     for index, clause in enumerate(clauses):
+        ph_owners = _ph_diagnostics_owners(
+            clause, matcher=matcher, plan=plan, denoted=denoted,
+            offset=quote_span.start if quote_span else 0,
+        )
+        if ph_owners is not None:
+            rows.append({
+                "quote": clause,
+                "disposition": "covered" if ph_owners else "not_covered",
+                "evidence": {
+                    "source": "host_verified",
+                    "source_ref": f"analysis_plan.json.steps[{ph_owners[0]}]",
+                    "owner_step_ids": list(ph_owners),
+                    "statement": _PH_DIAGNOSTIC_EVIDENCE,
+                } if ph_owners else None,
+            })
+            continue
         planned = requested_plan_deliverables(clause) if not item.concepts else ()
         if planned:
             delivery = planned_delivery_evidence(planned, plan=plan)
@@ -1743,6 +1781,7 @@ def judge_question_requirements(
     """
 
     requirements = tuple(requirements)
+    matcher = QuestionQuoteMatcher(question if question is not None else plan.research_question)
     judged = tuple(
         _judge(
             item,
@@ -1755,11 +1794,11 @@ def judge_question_requirements(
             decisions=decisions,
             compiled_plan_sha256=compiled_plan_sha256,
             named=named,
+            matcher=matcher,
         )
         for item in requirements
     )
     if question is not None and judged:
-        matcher = QuestionQuoteMatcher(question)
         judged = tuple(
             replace(entry, quote_span=matcher.find(entry.requirement.quote)) for entry in judged
         )
@@ -1779,6 +1818,7 @@ def _judge(
     requirements: Sequence[QuestionRequirement],
     host_facts: Sequence[Mapping[str, Any]],
     sealed: Sequence[str],
+    matcher: QuestionQuoteMatcher,
     decisions: Sequence[ExposureArrangementDecision] = (),
     compiled_plan_sha256: str | None = None,
     named: Sequence[NamedQuestionConcept] = (),
@@ -1865,6 +1905,7 @@ def _judge(
         requirements=requirements,
         plan=plan,
         host_facts=host_facts,
+        matcher=matcher,
         relatives=relatives,
         sealed_owner_concepts=sealed_owner_concepts,
         compiled_plan_sha256=compiled_plan_sha256,
@@ -1881,6 +1922,15 @@ def _judge(
             item, "not_covered", QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], host_judged=True,
         )
     denoted = [relatives(concept) for concept in item.concepts]
+    if item.kind == "analysis" and item.gap is None:
+        ph_owners = _ph_diagnostics_owners(item.quote, matcher=matcher, plan=plan, denoted=denoted)
+        if ph_owners is not None:
+            return JudgedRequirement(
+                item, "covered" if ph_owners else "not_covered",
+                "typed_plan_owner_present" if ph_owners else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+                owner_step_ids=ph_owners, reading_step_ids=ph_owners, host_judged=True,
+                fact=_PH_DIAGNOSTIC_EVIDENCE if ph_owners else None,
+            )
     analysing = [
         step for step in plan.steps if step.planned_analysis_role in ANALYSIS_ROLES
     ]
