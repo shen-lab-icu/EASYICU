@@ -1073,6 +1073,7 @@
     "src/easyicu/research_agent/reporting/pdf_render.py",
     "src/easyicu/research_agent/reporting/plan_review_limitations.py",
     "src/easyicu/research_agent/reporting/population_selection.py",
+    "src/easyicu/research_agent/reporting/prediction_report_facts.py",
     "src/easyicu/research_agent/reporting/publication_bundles.py",
     "src/easyicu/research_agent/reporting/publication_disclosure_review.py",
     "src/easyicu/research_agent/reporting/publication_filesystem.py",
@@ -1369,6 +1370,7 @@
     "src/easyicu/webserver/metadata_provider_concurrency.py",
     "src/easyicu/webserver/metadata_provider_shared_scope.py",
     "src/easyicu/webserver/metadata_provider_worker.py",
+    "src/easyicu/webserver/model_recommendation.py",
     "src/easyicu/webserver/model_request_records.py",
     "src/easyicu/webserver/multitable_guarded_worker.py",
     "src/easyicu/webserver/non_executable_proposal_view.py",
@@ -1622,7 +1624,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "7e307a9a9b5b34657c71bcf7f161df194ea687de507348d69ecf8c297fa4a796",
+  "scorer_tree_sha256": "9e55e5642face49f0ddb7a89f322c860ed8355be009094253155c04ce25f15e5",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
