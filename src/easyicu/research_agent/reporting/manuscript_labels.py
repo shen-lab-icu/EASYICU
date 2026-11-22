@@ -125,8 +125,9 @@ def paper_language_display_labels(
     )
     if include_unlabeled:
         for name, var in variables.items():
-            if name not in resolved and not _is_row_identity(var) and has_cjk(var.description):
-                resolved[name] = var.description
+            description = getattr(var, "description", None)
+            if name not in resolved and not _is_row_identity(var) and has_cjk(description):
+                resolved[name] = description
     cleaned: dict[str, str] = {}
     for key, val in resolved.items():
         label = " ".join(str(val or "").split())
@@ -206,8 +207,9 @@ def paper_display_text_projector(
     supplied = labels or {}
     aliases = [(key, label) for key, label in supplied.items() if has_cjk(label)]
     for var in (getattr(context, "variables", ()) or ()):
-        if not _is_row_identity(var) and has_cjk(var.description) and (lang == "en" or var.name not in supplied):
-            aliases.append((var.name, var.description))
+        description = getattr(var, "description", None)
+        if not _is_row_identity(var) and has_cjk(description) and (lang == "en" or var.name not in supplied):
+            aliases.append((var.name, description))
     english_labels = paper_language_display_labels(
         context, {key: supplied.get(key) or label for key, label in aliases},
     )
@@ -276,11 +278,11 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
     for name, variable in variables.items():
         if not include_unlabeled and name not in result:
             continue
-        if name in result:
+        if name in result and str(result[name]).strip().casefold() != name.casefold():
             continue
         if _is_row_identity(variable):
             continue
-        description = str(variable.description or "").strip()
+        description = str(getattr(variable, "description", None) or "").strip()
         if not description or description.casefold() == name.casefold():
             description = _dictionary_concept_label(name, language="en") or ""
             concept = str(getattr(variable, "source_concept", "") or "").strip()
@@ -307,7 +309,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
         variable = variables.get(name)
         if variable is None or _is_row_identity(variable):
             continue
-        description = str(variable.description or "").strip()
+        description = str(getattr(variable, "description", None) or "").strip()
         if not separator:
             if description and not has_cjk(description):
                 term = _recorded_term(variable)
