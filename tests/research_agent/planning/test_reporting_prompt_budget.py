@@ -9,10 +9,10 @@ from easyicu.research_agent.agents.core import (
     ReportingPromptBudgetError,
     WriterAgent,
 )
-from easyicu.research_agent.agents.reporting import (
+from easyicu.research_agent.agents.writer_digest_projection import (
+    _group_writer_numeric_citations,
     _project_writer_evidence_digest,
     _project_writer_literature_digest,
-    _group_writer_numeric_citations,
 )
 from easyicu.research_agent.research_context.outbound import format_outbound_safe_context
 from easyicu.research_agent.providers.mocks import PatternScriptedMockLLMClient
