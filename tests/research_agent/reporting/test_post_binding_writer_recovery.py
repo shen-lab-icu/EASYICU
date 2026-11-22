@@ -556,7 +556,7 @@ def test_structural_and_filter_failures_spend_the_same_three_attempts(tmp_path, 
     from easyicu.research_agent.reporting.manuscript_audit_repair import NUMERIC_REMOVAL
 
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, "")
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, "")
     incomplete = "## Results\n\n" + _section(initial, "Results")
     reinsert = "## Results\n\n" + _section(_STRICT_GOOD.replace(_OUTCOME, _UNBOUND), "Results")
     _, binding = run(initial, [incomplete, reinsert])
@@ -573,7 +573,7 @@ def test_structural_and_filter_failures_spend_the_same_three_attempts(tmp_path, 
 
 def test_binding_filter_removes_prose_citing_a_registered_alias(strict_writer_run):
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND.replace("renal_summary", "renal_result"))
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND.replace("renal_summary", "renal_result"))
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
     _, binding = run(initial, [response])
     assert binding.manuscript_critique.status == "pass"
@@ -588,7 +588,7 @@ def test_comparison_counts_as_one_binding_filter_removal(tmp_path, strict_writer
     opener = "Serum potassium measurements can inform the design of prognostic research."
     prefix = "{evidence:renal_summary} " if citation == "renal_summary" else ""
     comparison = f"Enrollment was 812 {prefix}vs. 913 across wards {{evidence:{citation}}}."
-    initial = _STRICT_GOOD.replace(opener, f"{comparison} {opener}")
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(opener, f"{comparison} {opener}")
     response = f"## Introduction\n\n{_section(_STRICT_GOOD, 'Introduction')} Enrollment records informed the sampling protocol."
     _, binding = run(initial, [response])
     assert len(client.calls) == 1
@@ -630,7 +630,7 @@ def test_numeric_filter_removes_rejected_markdown_from_the_repair_source(
 ):
     run, client, _, _ = strict_writer_run
     opener = "Serum potassium measurements can inform the design of prognostic research."
-    initial = _STRICT_GOOD.replace(opener, f"{opener}\n\n{before}{rejected}\n{after}")
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(opener, f"{opener}\n\n{before}{rejected}\n{after}")
     response = f"## Introduction\n\n{_section(_STRICT_GOOD, 'Introduction')}\n\n{before}{after}"
     _, binding = run(initial, [response])
     assert binding.manuscript_critique.status == "pass"
@@ -771,7 +771,7 @@ def test_rejected_second_level_heading_without_a_section_owner_stops(strict_writ
 def test_numeric_filter_maps_rewritten_opener_back_to_the_repair_source(strict_writer_run):
     run, client, _, _ = strict_writer_run
     opener = _section(_STRICT_GOOD, "Discussion")
-    initial = _STRICT_GOOD.replace(opener, (
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(opener, (
         "The validation sample comprised 711 admissions {evidence:retired_enrollment}.\n\n"
         "The screening total was therefore 867 {evidence:renal_result}.\n\n"
         "Sampling was prespecified. "
@@ -789,7 +789,7 @@ def test_numeric_filter_maps_rewritten_opener_back_to_the_repair_source(strict_w
 @pytest.mark.parametrize("heading", ["结果", "Findings"])
 def test_binding_filter_routes_recognized_results_headings_to_the_writer(strict_writer_run, heading):
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace("## Results\n", f"## {heading}\n").replace(
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace("## Results\n", f"## {heading}\n").replace(
         _OUTCOME, "The event count was 867 {evidence:renal_summary}."
     )
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
@@ -818,7 +818,7 @@ def test_binding_repair_revalidates_sections_outside_the_rewrite(tmp_path, stric
     from dataclasses import replace
 
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND)
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND)
     response = "## Results\n\n" + _section(_STRICT_GOOD, "Results")
     real_bind = write_phase._bind_and_review_manuscript
     calls = []
@@ -888,7 +888,7 @@ def test_dh4_shape_repairs_numeric_and_stale_evidence_removals_with_repeated_sen
     run, client, findings, _ = strict_writer_run
     repeated = "Serum potassium measurements can inform the design of prognostic research."
     stale = "The outcome count was 777 {evidence:retired_summary}."
-    initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND).replace(
+    initial = _complete_prediction_abstract(_STRICT_GOOD).replace(_OUTCOME, _UNBOUND).replace(
         "## Discussion\n\n", f"## Discussion\n\n{repeated}\n\n",
     ).replace(
         "The AUROC was 0.74 {evidence:renal_summary}.",
