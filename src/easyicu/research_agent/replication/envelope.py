@@ -45,12 +45,15 @@ import hashlib
 import json
 import os
 import platform
+import re
 import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+
+from ..authority.secret_redaction import redact_text_secrets
 
 ENVELOPE_SCHEMA_VERSION = "easyicu.reproducibility_envelope/4"
 
@@ -271,6 +274,13 @@ class ReproEnvelope:
     # Summary / persistence
     # ------------------------------------------------------------------
 
+    def executed_models(self) -> list[str]:
+        return sorted({
+            model for call in self.calls if (model := call.actual_model)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", model)
+            and redact_text_secrets(model) == model
+        })
+
     def to_manifest_summary(self) -> Dict[str, Any]:
         """Compact summary suitable for ``AnalysisManifest.reproducibility``."""
         by_role: Dict[str, Dict[str, Any]] = {}
@@ -319,6 +329,9 @@ class ReproEnvelope:
             "by_model": by_model,
             "env_snapshot": dict(self.env_snapshot),
         }
+        models = self.executed_models()
+        if models:
+            summary["executed_models"] = models
         return summary
 
     def to_disk(self, path: Path) -> Path:

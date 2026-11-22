@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +62,29 @@ _CODEX_TRANSIENT_REASONS = frozenset(
 )
 CODEX_TRANSIENT_BACKOFF_SECONDS = (2.0, 6.0)
 _SAFE_CODEX_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+
+
+def codex_executed_model(
+    started_model: object,
+    notifications: Iterable[Mapping[str, Any]],
+    *,
+    thread_id: str,
+    turn_id: str,
+) -> str | None:
+    """Resolve the model reported for this turn, including any provider reroute."""
+    model = started_model
+    for event in notifications:
+        params = event.get("params")
+        if (
+            event.get("method") == "model/rerouted"
+            and isinstance(params, Mapping)
+            and params.get("threadId") == thread_id
+            and params.get("turnId") == turn_id
+        ):
+            model = params.get("toModel")
+    if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", model):
+        return model if redact_text_secrets(model) == model else None
+    return None
 
 
 def codex_turn_failure(error: Any, status: str) -> Exception:

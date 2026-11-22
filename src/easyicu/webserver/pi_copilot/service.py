@@ -22,6 +22,7 @@ from easyicu.extensions import (
 )
 
 from easyicu.webserver import state_paths
+from easyicu.webserver.model_recommendation import ModelRecommendation, ModelSelection
 from easyicu.webserver import (
     agent_runs,
     guided_sessions,
@@ -86,6 +87,7 @@ from .provider_config import (
     declaration_error,
     discover_provider_models,
     is_conversation_model,
+    recommend_provider_model,
 )
 from .resource_lifecycle import WebMemoryAdmission
 from .registered_source_offer import bind_offered_registered_source, registered_source_offer
@@ -807,7 +809,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         provider: str,
         api_key: str,
         base_url: str,
-        model: str,
+        model: str | None,
         api_transport: str,
         enable_ai: bool,
         remember_key: bool | None = None,
@@ -900,37 +902,45 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             api_transport=api_transport,
         )
         models = [model for model in discover_provider_models(config) if is_conversation_model(model)]
-        default_model = PROVIDER_DEFAULT_MODELS.get(config.provider)
-        recommended = (
-            stored.model
-            if stored and stored.model in models
-            else next((model for model in models if model == default_model), None)
-        )
+        selection = ModelSelection()
+        if stored and stored.conversation_connection_sha256() == config.conversation_connection_sha256():
+            selection = ModelSelection(stored.model, stored.model_source)
+        preset_model = PROVIDER_DEFAULT_MODELS.get(config.provider)
+        if preset_model and selection.source != "user":
+            recommendation = ModelRecommendation(selection, preset_model if preset_model in models else None)
+        else:
+            recommendation = recommend_provider_model(config, models, selection)
         return {
             "ok": True,
             "schema_version": "easyicu.provider-model-catalog/1",
             "catalog_status": "endpoint_reported",
             "models": models,
             "models_reported": len(models),
-            "recommended": recommended,
+            **recommendation.public_fields(),
             "secrets_returned": False,
         }
 
     def research_provider_models(self) -> Dict[str, Any]:
-        """List what the stored API connection reports, without saving anything.
-
-        Verification already refuses a model the endpoint does not report, but
-        that only surfaces the catalog after a failed save.  A model chooser
-        needs the catalog up front.
-        """
-
-        models = [model for model in self.provider_store.discover_models() if is_conversation_model(model)]
+        """List models and refresh the stored default while the gateway is idle."""
+        with self._lock:
+            apply_config = getattr(self.gateway, "apply_provider_config", None)
+            ai_enabled = settings.load_settings().get("ai_enabled")
+            if self._busy_sessions or not callable(apply_config) or not ai_enabled:
+                models = self.provider_store.discover_models()
+                current = self.provider_store.resolved_config()
+                recommendation = ModelRecommendation(ModelSelection(current.model, current.model_source))
+            else:
+                models, recommendation, replacement = self.provider_store.refresh_model_catalog()
+                if replacement is not None:
+                    apply_config(replacement)
+        models = [model for model in models if is_conversation_model(model)]
         return {
             "schema_version": "easyicu.provider-model-catalog/1",
             "provider": "openai",
             "catalog_status": "endpoint_reported",
             "models_reported": len(models),
             "models": [{"id": row, "name": row} for row in models[:100]],
+            **recommendation.public_fields(),
         }
 
     def switch_research_model(self, model: str) -> Dict[str, Any]:

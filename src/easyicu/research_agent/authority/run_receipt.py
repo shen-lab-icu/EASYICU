@@ -177,6 +177,9 @@ def build_receipt(run_dir: Path) -> Dict[str, Any]:
         ),
         "artifacts": inventory,
     }
+    reproducibility = manifest.get("reproducibility")
+    if isinstance(reproducibility, dict) and "executed_models" in reproducibility:
+        receipt["executed_models"] = reproducibility["executed_models"]
     if inventory != _inventory(run_dir):
         raise ReceiptError(
             RUN_RECEIPT_SOURCE_CHANGED, "run changed while its receipt was read"

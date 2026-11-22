@@ -2687,6 +2687,7 @@ def _bind_and_review_manuscript(
     run_dir: Path,
     reader_display_labels: Mapping[str, str],
     manuscript_language: str,
+    executed_models: Sequence[str] = (),
     context: ResearchContext | None = None,
     plan: AnalysisPlan | None = None,
     reader_tables: Sequence[ReaderTableCallout] = (),
@@ -2954,6 +2955,9 @@ def _bind_and_review_manuscript(
     )
     if writer_probe_mode:
         bound = _writer_probe_banner(writer_probe_failed_steps) + "\n\n" + bound
+    from .manuscript_sections import disclose_executed_models
+
+    bound = disclose_executed_models(bound, executed_models, language=manuscript_language)
     bound = write_report(bound_path, bound, context.cohort.provenance if context is not None else None)
     bound_record = evidence.register_file(
         kind="log",
@@ -4319,6 +4323,7 @@ def _draft_bind_and_repair_manuscript(
             run_dir=run_dir,
             reader_display_labels=dict(execute_result.plan.display_labels or {}),
             manuscript_language=run_language,
+            executed_models=plan_result.repro_envelope.executed_models() if plan_result.repro_envelope else (),
             context=context,
             plan=execute_result.plan,
             reader_tables=draft.reader_tables,

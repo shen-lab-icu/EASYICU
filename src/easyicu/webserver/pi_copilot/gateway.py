@@ -63,6 +63,7 @@ _CHILD_ENV_KEYS = frozenset(
         "EASYICU_PI_API_KEY",
         "EASYICU_PI_PROVIDER",
         "EASYICU_PI_MODEL",
+        "EASYICU_PI_MODEL_SOURCE",
         "EASYICU_PI_BASE_URL",
         "EASYICU_PI_API",
         "EASYICU_PI_DATA_HANDLING",
@@ -224,6 +225,8 @@ class PiGatewayClient:
             for key, value in source_environment.items()
             if key in _CHILD_ENV_KEYS or key.startswith("LC_")
         }
+        if not str(self.environ.get("EASYICU_PI_MODEL") or "").strip():
+            self.environ.pop("EASYICU_PI_API_KEY", None)
         if self.account_binding_sha256:
             # One immutable credential authority per child: account-backed Pi
             # must never inherit a previously configured API secret.
@@ -239,6 +242,7 @@ class PiGatewayClient:
                 or self.environ.get("EASYICU_PI_PROVIDER") != "openai-codex"
                 or self.environ.get("EASYICU_PI_API")
                 != "openai-codex-responses"
+                or not str(self.environ.get("EASYICU_PI_MODEL") or "").strip()
                 or not auth_file.is_absolute()
                 or auth_file.is_symlink()
                 or not auth_file.is_file()
@@ -358,9 +362,7 @@ class PiGatewayClient:
         if account_configured:
             provider_configuration: Dict[str, Any] = {
                 "provider": "openai-codex",
-                "model": str(
-                    self.environ.get("EASYICU_PI_MODEL") or "gpt-5.6-luna"
-                ),
+                "model": str(self.environ["EASYICU_PI_MODEL"]),
                 "api_transport": "openai-codex-responses",
                 "credential_present": True,
                 "connection_verified": True,
@@ -394,7 +396,7 @@ class PiGatewayClient:
             "provider": str(
                 self.environ.get("EASYICU_PI_PROVIDER") or "easyicu-local"
             ),
-            "model": str(self.environ.get("EASYICU_PI_MODEL") or "gpt-5.6-luna"),
+            "model": str(self.environ.get("EASYICU_PI_MODEL") or ""),
             "base_url_configured": bool(
                 str(
                     self.environ.get("EASYICU_PI_BASE_URL")

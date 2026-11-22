@@ -714,6 +714,19 @@ def _ensure_section_heading(spec: ManuscriptSectionSpec, text: str) -> str:
     return f"{expected}\n\n{stripped}"
 
 
+def disclose_executed_models(manuscript: str, models: Sequence[str], *, language: str = "en") -> str:
+    """Place run-owned model identities inside the existing Methods section."""
+    methods = re.search(r"^##[ \t]+(?:Methods|方法)[ \t]*$", manuscript, flags=re.MULTILINE | re.IGNORECASE)
+    if not methods or not models:
+        return manuscript
+    identities = ", ".join(f"`{model}`" for model in models)
+    disclosure = (
+        f"本次运行记录的语言模型为 {identities}。" if language == "zh"
+        else f"The language model identities recorded for this EasyICU run were {identities}."
+    )
+    return f"{manuscript[:methods.end()]}\n\n{disclosure}{manuscript[methods.end():]}"
+
+
 def _missing_required_subsections(
     spec: ManuscriptSectionSpec,
     text: str,
