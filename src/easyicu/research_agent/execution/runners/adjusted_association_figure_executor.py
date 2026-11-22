@@ -66,6 +66,7 @@ from ...figures.publication import (
     save_publication_figure,
     style_category_axis,
     style_value_axis,
+    wrap_figure_label,
 )
 from ...schema import AnalysisStep
 from ...numeric_scalars import coerce_optional_finite_float as _finite
@@ -786,9 +787,23 @@ def run_association_overview_figure(
         )
         for value in groups["exposure_level"]
     ]
+    count_suffixes = [
+        f"({int(events)}/{int(denominator)})"
+        for events, denominator in zip(
+            groups["outcome_events"], groups["outcome_denominator"], strict=True
+        )
+    ]
+    ax.set_xlim(-0.55, len(groups) - 0.45)
+    max_bar_top = max(
+        float(groups["exposure_ci_high_pct"].max()),
+        float(groups["ci_high_pct"].max()),
+    )
+    ax.set_ylim(0, min(max(max_bar_top * 1.28, 15.0), 125.0))
+    if ax.get_ylim()[1] > 100.0:
+        ax.set_yticks([t for t in ax.get_yticks() if 0.0 <= t <= 100.0])
     ax.set_xticks(positions, [
-        f"{label}\n({int(events)}/{int(denominator)})"
-        for label, events, denominator in zip(group_labels, groups["outcome_events"], groups["outcome_denominator"], strict=True)
+        f"{label}\n{suffix}"
+        for label, suffix in zip(group_labels, count_suffixes, strict=True)
     ])
     ax.set_xlabel(display_label(exposure))
     ax.set_ylabel("Percent")
@@ -808,7 +823,8 @@ def run_association_overview_figure(
         configure_ratio_axis(
             ax, lows=lows, highs=highs, null_value=scale.null_value
         )
-    ax.set_yticks(y, [_reader_label(rows["__label"].iloc[index]) for index in drawable])
+    raw_forest_labels = [_reader_label(rows["__label"].iloc[index]) for index in drawable]
+    ax.set_yticks(y, raw_forest_labels)
     ax.set_ylim(len(y) - 0.5, -0.5)
     style_category_axis(ax)
     style_value_axis(ax, grid=True, palette=palette)
@@ -819,6 +835,71 @@ def run_association_overview_figure(
     ax.set_xlabel(f"{effect_measure_label(scale.name)} (95% CI)")
     ax.set_title("Adjusted association", loc="left", pad=8)
     add_panel_label(ax, "B", x=-0.13, y=1.04)
+
+    # Pixel-width wrapping for Panel B contrast labels and Panel A group ticks
+    # so long clinical labels neither crush sibling panels nor overlap.
+    from matplotlib.font_manager import FontProperties
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    forest_fs = 6.2 if any(len(lbl) > 28 for lbl in raw_forest_labels) else 6.5
+    forest_font = FontProperties(size=forest_fs)
+    max_forest_px = float(fig.bbox.width) * 0.22
+    wrapped_forest = [
+        wrap_figure_label(lbl, renderer=renderer, font=forest_font, width=max_forest_px)
+        for lbl in raw_forest_labels
+    ]
+    ax.set_yticks(y, wrapped_forest, fontsize=forest_fs)
+    max_forest_lines = max((len(lbl.splitlines()) for lbl in wrapped_forest), default=1)
+    if presentation is None and max_forest_lines > 1:
+        cur_w, cur_h = fig.get_size_inches()
+        needed_h = max(cur_h, 1.35 + 0.42 * len(y) * max_forest_lines)
+        if needed_h > cur_h:
+            fig.set_size_inches(cur_w, needed_h, forward=False)
+
+    ax_a = axes[0]
+    tick_fs = 6.5
+    for _pass in range(4):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        pitch_px = float(ax_a.get_window_extent(renderer).width) / max(len(groups) + 0.10, 1.0)
+        slot_px = pitch_px * 0.78
+        tick_fs = 6.5
+        wrapped_a: list[str] = []
+        fits = False
+        while True:
+            tfont = FontProperties(size=tick_fs)
+            candidate = [
+                wrap_figure_label(lbl, renderer=renderer, font=tfont, width=max(slot_px, 18.0))
+                + f"\n{suffix}"
+                for lbl, suffix in zip(group_labels, count_suffixes, strict=True)
+            ]
+            too_tall = any(len(c.splitlines()) > 4 for c in candidate)
+            split_word = any(
+                any(w not in set(c.split()) for w in orig.split() if len(w) <= 22)
+                for orig, c in zip(group_labels, candidate)
+            )
+            wide_line = any(
+                float(renderer.get_text_width_height_descent(line, tfont, False)[0]) > pitch_px * 0.84
+                for c in candidate
+                for line in c.splitlines()
+            )
+            wrapped_a = candidate
+            if not too_tall and not split_word and not wide_line:
+                fits = True
+                break
+            if tick_fs - 0.25 >= 5.5 - 1e-6:
+                tick_fs = round(tick_fs - 0.25, 2)
+            else:
+                break
+        if fits or presentation is not None:
+            break
+        cur_w, cur_h = fig.get_size_inches()
+        if cur_w >= 12.5:
+            break
+        fig.set_size_inches(min(cur_w + 1.15, 12.5), cur_h, forward=False)
+    ax_a.set_xticks(positions, wrapped_a, fontsize=tick_fs)
+
     adjustment = _adjustment_note(estimates["covariates"].iloc[0])
     if presentation is not None:
         finish_presented_figure(fig, presentation, base_font_size=7.0)
@@ -881,6 +962,7 @@ def run_association_overview_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.08,
     )
     plt.close(fig)
     summary = {
@@ -1014,10 +1096,11 @@ def run_adjusted_association_figure(
 
     # The number the paper quotes, printed beside the interval it came from, so
     # a reader never has to infer a value off the axis.
-    label_rows(ax, [
+    value_texts = [
         f"{estimate:.2f} ({low:.2f}–{high:.2f})"
         for estimate, low, high in zip(estimates, lows, highs)
-    ], drawn, palette=palette)
+    ]
+    label_rows(ax, value_texts, drawn, palette=palette)
     for index, ok in enumerate(rows["__drawable"]):
         if ok:
             continue
@@ -1051,8 +1134,48 @@ def run_adjusted_association_figure(
         raise ValueError("unsupported_planned_figure_design: chart adjustment declaration disagrees with the source")
     model_note = f"{adjustment} {estimator[:1].upper()}{estimator[1:]} model."
     if presentation is None:
+        from matplotlib.font_manager import FontProperties
+
+        raw_row_labels = [_reader_label(label) for label in rows["__label"]]
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        tick_font = FontProperties(size=6.5)
+        widest_raw = max(
+            (float(renderer.get_text_width_height_descent(lbl, tick_font, False)[0]) for lbl in raw_row_labels),
+            default=0.0,
+        )
+        width_mm = 120.0
+        if widest_raw > fig.bbox.width * 0.28:
+            width_mm = min(183.0, max(148.0, 120.0 + (widest_raw - fig.bbox.width * 0.28) / fig.dpi * 25.4 * 0.55))
+            fig.set_size_inches(width_mm / 25.4, height_mm / 25.4, forward=False)
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+        max_label_px = float(fig.bbox.width) * 0.36
+        wrapped_row_labels = [
+            wrap_figure_label(lbl, renderer=renderer, font=tick_font, width=max_label_px)
+            for lbl in raw_row_labels
+        ]
+        ax.set_yticklabels(wrapped_row_labels, fontsize=6.5)
+        max_lines = max((len(lbl.splitlines()) for lbl in wrapped_row_labels), default=1)
+        if max_lines > 1:
+            row_pitch_mm = max(6.0, 3.6 * max_lines + 2.6)
+            height_mm = max(height_mm, 24.0 + row_pitch_mm * len(rows))
+            fig.set_size_inches(width_mm / 25.4, height_mm / 25.4, forward=False)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        widest_left = max(
+            (float(lbl.get_window_extent(renderer).width) for lbl in ax.get_yticklabels()),
+            default=0.0,
+        )
+        val_font = FontProperties(size=6.5)
+        widest_right = max(
+            (float(renderer.get_text_width_height_descent(txt, val_font, False)[0]) for txt in value_texts),
+            default=0.0,
+        )
+        left_frac = min(0.46, max(0.30, (widest_left + 14.0) / float(fig.bbox.width)))
+        right_frac = max(0.68, min(0.76, 1.0 - (widest_right + 16.0) / float(fig.bbox.width)))
         fig.subplots_adjust(
-            left=0.30, right=0.72, bottom=11.0 / height_mm, top=1.0 - 8.0 / height_mm,
+            left=left_frac, right=right_frac, bottom=11.0 / height_mm, top=1.0 - 8.0 / height_mm,
         )
     if presentation is not None:
         finish_presented_figure(fig, presentation, base_font_size=7.0)
@@ -1112,6 +1235,7 @@ def run_adjusted_association_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.08,
     )
     plt.close(fig)
     figure_files = [path.name for key, path in outputs.items() if key != "contract"]

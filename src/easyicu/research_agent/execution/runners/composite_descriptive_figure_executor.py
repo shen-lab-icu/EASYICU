@@ -31,6 +31,7 @@ from ...figures.publication import (
     make_figure_contract,
     save_publication_figure,
     style_category_axis,
+    wrap_figure_label,
 )
 from ...schema import AnalysisStep
 from ...figures.display_labels import figure_language_labels
@@ -489,6 +490,209 @@ def _cohort_flow_labels(flow: pd.DataFrame) -> list[str]:
     return labels
 
 
+def _qa_line_width_pt(text: str, font_size: float) -> float:
+    """Conservative SVG text-width estimate aligned with visual_qa."""
+    width = 0.0
+    for ch in text:
+        if ch.isspace():
+            width += 0.32
+        elif ord(ch) > 127:
+            width += 0.95
+        elif ch in ".,:;|!ilI[]()'`":
+            width += 0.28
+        elif ch in "MW@%#":
+            width += 0.82
+        else:
+            width += 0.56
+    return max(width * font_size, font_size * 0.5)
+
+
+def _effective_line_px(text: str, *, renderer: Any, font: Any, dpi: float) -> float:
+    measured, _, _ = renderer.get_text_width_height_descent(text, font, False)
+    qa_px = _qa_line_width_pt(text, float(font.get_size_in_points())) * dpi / 72.0
+    return max(float(measured), qa_px)
+
+
+def _wrap_label_pixel_width(
+    text: str,
+    *,
+    renderer: Any,
+    font: Any,
+    max_px: float,
+    dpi: float,
+) -> str:
+    """Wrap ``text`` by rendered/QA pixel width; return short text untouched."""
+    if not text or max_px <= 0:
+        return text
+    if "\n" not in text and _effective_line_px(text, renderer=renderer, font=font, dpi=dpi) <= max_px:
+        return text
+    target = max(max_px, 16.0)
+    wrapped = wrap_figure_label(text, renderer=renderer, font=font, width=target)
+    for factor in (0.90, 0.82, 0.74):
+        if all(
+            _effective_line_px(line, renderer=renderer, font=font, dpi=dpi) <= max_px
+            for line in wrapped.splitlines()
+        ):
+            return wrapped
+        wrapped = wrap_figure_label(
+            text, renderer=renderer, font=font, width=max(target * factor, 16.0)
+        )
+    return wrapped
+
+
+def _has_midword_split(original: str, wrapped: str) -> bool:
+    orig_words = [token for token in original.split() if len(token) <= 22]
+    wrapped_words = set(wrapped.split())
+    return any(token not in wrapped_words for token in orig_words)
+
+
+def _fit_horizontal_category_labels(
+    *,
+    fig: Any,
+    axes_list: list[Any],
+    raw_labels: list[str],
+    annotation_texts: list[str],
+    grid: Any | None = None,
+    left_in: float | None = None,
+    base_tick_fs: float = 6.5,
+    min_tick_fs: float = 5.5,
+    base_ann_fs: float = 5.8,
+    min_ann_fs: float = 5.0,
+    max_lines: int = 3,
+) -> tuple[list[str], float, float]:
+    """Fit horizontal category ticks & bar annotations via pixel-wrap, shrink, then widen."""
+    from matplotlib.font_manager import FontProperties
+
+    n_levels = max(len(raw_labels), 1)
+    tick_fs = base_tick_fs
+    ann_fs = base_ann_fs
+    wrapped = list(raw_labels)
+
+    for _attempt in range(5):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        dpi = float(fig.dpi)
+        ax_w_px = min(float(ax.get_window_extent(renderer).width) for ax in axes_list)
+        # Axes span (-0.55, n_levels - 0.45) => data span is n_levels + 0.10.
+        pitch_px = ax_w_px / max(n_levels + 0.10, 1.0)
+        # Keep >=20% inter-slot whitespace so even conservative SVG QA estimates never overlap.
+        slot_px = pitch_px * 0.80
+
+        ann_fs = base_ann_fs
+        ann_fits = True
+        if annotation_texts:
+            while True:
+                ann_font = FontProperties(size=ann_fs)
+                max_ann_px = max(
+                    _effective_line_px(t, renderer=renderer, font=ann_font, dpi=dpi)
+                    for t in annotation_texts
+                )
+                if max_ann_px <= slot_px:
+                    ann_fits = True
+                    break
+                if ann_fs - 0.2 >= min_ann_fs - 1e-6:
+                    ann_fs = round(ann_fs - 0.2, 2)
+                else:
+                    ann_fits = False
+                    break
+
+        tick_fs = base_tick_fs
+        tick_fits = False
+        while True:
+            tick_font = FontProperties(size=tick_fs)
+            candidate = [
+                _wrap_label_pixel_width(
+                    lbl, renderer=renderer, font=tick_font, max_px=slot_px, dpi=dpi
+                )
+                for lbl in raw_labels
+            ]
+            too_tall = any(len(c.splitlines()) > max_lines for c in candidate)
+            split_word = any(
+                _has_midword_split(orig, c) for orig, c in zip(raw_labels, candidate)
+            )
+            wide_line = any(
+                _effective_line_px(line, renderer=renderer, font=tick_font, dpi=dpi)
+                > pitch_px * 0.86
+                for c in candidate
+                for line in c.splitlines()
+            )
+            wrapped = candidate
+            if not too_tall and not split_word and not wide_line:
+                tick_fits = True
+                break
+            if tick_fs - 0.25 >= min_tick_fs - 1e-6:
+                tick_fs = round(tick_fs - 0.25, 2)
+            else:
+                break
+
+        if ann_fits and tick_fits:
+            break
+
+        # Worst-case guard: widen the figure (and right column when grid is given).
+        cur_w, cur_h = fig.get_size_inches()
+        needed_slot_px = slot_px * 1.28
+        if annotation_texts and not ann_fits:
+            ann_font = FontProperties(size=min_ann_fs)
+            max_ann_px = max(
+                _effective_line_px(t, renderer=renderer, font=ann_font, dpi=dpi)
+                for t in annotation_texts
+            )
+            needed_slot_px = max(needed_slot_px, max_ann_px * 1.08)
+        if not tick_fits:
+            tick_font = FontProperties(size=min_tick_fs)
+            max_word_px = max(
+                (
+                    _effective_line_px(w, renderer=renderer, font=tick_font, dpi=dpi)
+                    for lbl in raw_labels
+                    for w in lbl.split()
+                    if len(w) <= 22
+                ),
+                default=0.0,
+            )
+            max_lbl_px = max(
+                _effective_line_px(lbl, renderer=renderer, font=tick_font, dpi=dpi)
+                for lbl in raw_labels
+            )
+            needed_slot_px = max(
+                needed_slot_px,
+                max_word_px * 1.08,
+                (max_lbl_px / max(max_lines - 0.25, 1.0)) * 1.08,
+            )
+        extra_ax_in = max(
+            0.65,
+            ((needed_slot_px / 0.80) * (n_levels + 0.10) - ax_w_px) / dpi,
+        )
+        new_w = min(cur_w + extra_ax_in, 14.5)
+        if new_w <= cur_w + 1e-3:
+            break
+        fig.set_size_inches(new_w, cur_h, forward=False)
+        if grid is not None and left_in is not None:
+            right_in = max(new_w - left_in, 3.0)
+            grid.set_width_ratios([left_in, right_in])
+
+    for ax in axes_list:
+        ax.set_xticks(np.arange(len(wrapped)), wrapped, fontsize=tick_fs)
+    return wrapped, tick_fs, ann_fs
+
+
+def _wrap_y_axis_labels(ax: Any, *, max_px: float, fontsize: float = 5.8) -> int:
+    """Wrap horizontal-bar y-tick labels by pixel width; returns max line count."""
+    from matplotlib.font_manager import FontProperties
+
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    dpi = float(fig.dpi)
+    font = FontProperties(size=fontsize)
+    ticks = [tick.get_text() for tick in ax.get_yticklabels()]
+    wrapped = [
+        _wrap_label_pixel_width(lbl, renderer=renderer, font=font, max_px=max_px, dpi=dpi)
+        for lbl in ticks
+    ]
+    ax.set_yticks(ax.get_yticks(), wrapped, fontsize=fontsize)
+    return max((len(lbl.splitlines()) for lbl in wrapped), default=1)
+
+
 def _render_cohort_distribution_figure(
     *,
     bound: Mapping[str, BoundTypedInput],
@@ -521,43 +725,117 @@ def _render_cohort_distribution_figure(
     ]
     evidence = {key: str(item.evidence_id or "") for key, item in bound.items()}
 
-    palette = apply_publication_style(font_size=7.0)
-    fig = plt.figure(figsize=(7.2, 4.6), constrained_layout=True)
-    grid = fig.add_gridspec(2, 2, width_ratios=[1.15, 1.0])
+    flow_labels = _cohort_flow_labels(flow)
+    n_levels = len(levels)
+    max_label_chars = max((len(lbl) for lbl in labels), default=0)
+    max_flow_chars = max((len(lbl) for lbl in flow_labels), default=0)
+    exp_ann_texts = [f"n={int(count)}" for count in levels["n_rows"]]
+    out_ann_texts = [
+        f"{int(events)}/{int(total)}"
+        for events, total in zip(levels["outcome_events"], levels["outcome_denominator"])
+    ]
 
-    ax = fig.add_subplot(grid[:, 0])
-    render_cohort_flow_axis(ax, flow, _cohort_flow_labels(flow), compact=True)
-    ax.set_title("Cohort accounting", loc="left", pad=12)
-    add_panel_label(ax, "A", x=-0.12, y=1.04)
-
-    positions = np.arange(len(levels))
-    ax = fig.add_subplot(grid[0, 1])
-    ax.bar(positions, levels["exposure_pct"], 0.6, color=palette["blue"])
-    for x, pct, count in zip(positions, levels["exposure_pct"], levels["n_rows"]):
-        ax.text(x, pct, f"n={int(count)}", ha="center", va="bottom", fontsize=5.8)
-    ax.set_xticks(positions, labels)
-    ax.set_ylim(0, 112)
-    ax.set_ylabel("Cohort share (%)")
-    ax.set_title("Exposure distribution", loc="left", pad=12)
-    add_panel_label(ax, "B", x=-0.2, y=1.04)
-
-    ax = fig.add_subplot(grid[1, 1])
-    ax.bar(positions, levels["outcome_rate_pct"], 0.6, color=palette["orange"])
-    ceiling = max(float(levels["outcome_rate_pct"].max()) * 1.35, 5.0)
-    for x, pct, events, total in zip(
-        positions,
-        levels["outcome_rate_pct"],
-        levels["outcome_events"],
-        levels["outcome_denominator"],
-    ):
-        ax.text(
-            x, pct, f"{int(events)}/{int(total)}", ha="center", va="bottom", fontsize=5.8
+    # Dynamic figure dimensions and panel ratios from label lengths, level count,
+    # and cohort-ledger length rather than fixed dimensions.
+    if n_levels <= 2 and max_label_chars <= 18 and max_flow_chars <= 30:
+        left_in = 3.85
+        right_in = 3.35
+        fig_w = 7.2
+        fig_h = 4.6
+    else:
+        left_in = 3.45 if max_flow_chars <= 36 else 3.70
+        slot_target_in = max(
+            0.88,
+            min(1.65, 0.036 * max_label_chars + 0.35),
         )
-    ax.set_xticks(positions, labels)
-    ax.set_ylim(0, min(ceiling, 112.0))
-    ax.set_ylabel("Observed outcome (%)")
-    ax.set_title("Observed outcome by exposure", loc="left", pad=12)
-    add_panel_label(ax, "C", x=-0.2, y=1.04)
+        right_in = max(3.65, min(6.6, n_levels * slot_target_in + 0.72))
+        fig_w = max(7.2, left_in + right_in)
+        extra_lines_est = 1 if max_label_chars > 18 or n_levels >= 3 else 0
+        if max_label_chars > 30 or n_levels >= 4:
+            extra_lines_est = 2
+        fig_h = max(4.8, 4.4 + 0.45 * extra_lines_est + max(0, len(flow) - 4) * 0.25)
+
+    palette = apply_publication_style(font_size=7.0)
+    fig = plt.figure(figsize=(fig_w, fig_h), constrained_layout=True)
+    grid = fig.add_gridspec(2, 2, width_ratios=[left_in, right_in])
+
+    ax_flow = fig.add_subplot(grid[:, 0])
+    ax_flow.set_axis_off()
+    ax_flow.set_title("Cohort accounting", loc="left", pad=12)
+    add_panel_label(ax_flow, "A", x=-0.12, y=1.04)
+
+    positions = np.arange(n_levels)
+    ax_b = fig.add_subplot(grid[0, 1])
+    ax_b.bar(positions, levels["exposure_pct"], 0.6, color=palette["blue"])
+    ax_b.set_xlim(-0.55, n_levels - 0.45)
+    ax_b.set_xticks(positions, labels)
+    max_exp_pct = float(levels["exposure_pct"].max())
+    exp_ylim = max(114.0, min(max_exp_pct * 1.18, 122.0))
+    ax_b.set_ylim(0, exp_ylim)
+    ax_b.set_yticks([0, 20, 40, 60, 80, 100])
+    ax_b.set_ylabel("Cohort share (%)")
+    ax_b.set_title("Exposure distribution", loc="left", pad=12)
+    add_panel_label(ax_b, "B", x=-0.2, y=1.04)
+
+    ax_c = fig.add_subplot(grid[1, 1])
+    ax_c.bar(positions, levels["outcome_rate_pct"], 0.6, color=palette["orange"])
+    ax_c.set_xlim(-0.55, n_levels - 0.45)
+    ax_c.set_xticks(positions, labels)
+    max_out_pct = float(levels["outcome_rate_pct"].max())
+    ceiling = max(max_out_pct * 1.35, 6.0)
+    if max_out_pct > 80.0:
+        ceiling = max(ceiling, max_out_pct * 1.18)
+    out_ylim = min(ceiling, 122.0)
+    ax_c.set_ylim(0, out_ylim)
+    if out_ylim > 100.0:
+        ax_c.set_yticks([t for t in ax_c.get_yticks() if 0.0 <= t <= 100.0])
+    ax_c.set_ylabel("Observed outcome (%)")
+    ax_c.set_title("Observed outcome by exposure", loc="left", pad=12)
+    add_panel_label(ax_c, "C", x=-0.2, y=1.04)
+
+    wrapped_labels, _tick_fs, ann_fs = _fit_horizontal_category_labels(
+        fig=fig,
+        axes_list=[ax_b, ax_c],
+        raw_labels=labels,
+        annotation_texts=[*exp_ann_texts, *out_ann_texts],
+        grid=grid,
+        left_in=left_in,
+    )
+    max_wrapped_lines = max((len(lbl.splitlines()) for lbl in wrapped_labels), default=1)
+    if max_wrapped_lines >= 2:
+        cur_w, cur_h = fig.get_size_inches()
+        min_h = 4.6 + 0.38 * (max_wrapped_lines - 1)
+        if cur_h < min_h:
+            fig.set_size_inches(cur_w, min_h, forward=False)
+
+    # Place bar annotations strictly outside bars with a minimum point offset.
+    for x, pct, text in zip(positions, levels["exposure_pct"], exp_ann_texts):
+        ax_b.annotate(
+            text,
+            xy=(float(x), float(pct)),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=ann_fs,
+            annotation_clip=False,
+        )
+    for x, pct, text in zip(positions, levels["outcome_rate_pct"], out_ann_texts):
+        ax_c.annotate(
+            text,
+            xy=(float(x), float(pct)),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=ann_fs,
+            annotation_clip=False,
+        )
+
+    # Settle constrained_layout before drawing cohort flow so Panel A measures
+    # its true post-layout box dimensions.
+    fig.canvas.draw()
+    render_cohort_flow_axis(ax_flow, flow, flow_labels, compact=True)
 
     flow_key, distribution_key = input_keys
     panel_specs = [
@@ -597,7 +875,7 @@ def _render_cohort_distribution_figure(
             "the observed outcome in each exposure level."
         ),
         archetype="quantitative_grid",
-        width_mm=183.0,
+        width_mm=float(fig.get_figwidth()) * 25.4,
         height_mm=float(fig.get_figheight()) * 25.4,
         panels=[
             {
@@ -637,6 +915,7 @@ def _render_cohort_distribution_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.12,
     )
     plt.close(fig)
 
@@ -818,67 +1097,75 @@ def run_composite_descriptive_figure(
     palette = apply_publication_style(font_size=7.0)
     fig, axes = plt.subplots(2, 2, figsize=(7.2, 7.0), constrained_layout=True)
 
-    ax = axes[0, 0]
+    ax_flow = axes[0, 0]
     remaining = _integer_series(flow, "n_remaining")
     if (remaining < 0).any():
         raise ValueError("cohort-flow counts must be non-negative")
     flow_labels = _cohort_flow_labels(flow)
-    render_cohort_flow_axis(ax, flow, flow_labels, compact=True)
-    ax.set_title("Cohort accounting", loc="left", pad=12)
-    add_panel_label(ax, "A", x=-0.12, y=1.04)
+    ax_flow.set_axis_off()
+    ax_flow.set_title("Cohort accounting", loc="left", pad=12)
+    add_panel_label(ax_flow, "A", x=-0.12, y=1.04)
 
-    ax = axes[0, 1]
+    ax_b = axes[0, 1]
     positions = np.arange(len(levels))
     width = 0.36
-    ax.bar(
+    ax_b.bar(
         positions - width / 2,
         levels["exposure_pct"],
         width,
         label="Cohort share",
         color=palette["blue"],
     )
-    ax.bar(
+    ax_b.bar(
         positions + width / 2,
         levels["outcome_rate_pct"],
         width,
         label="Outcome rate",
         color=palette["orange"],
     )
-    ax.set_xticks(positions, labels)
-    ax.set_ylabel("Percent")
-    ax.set_title("Exposure and observed outcome", loc="left", pad=12)
-    ax.legend(frameon=False, fontsize=6.2)
-    add_panel_label(ax, "B", x=-0.12, y=1.04)
+    ax_b.set_xlim(-0.55, len(levels) - 0.45)
+    ax_b.set_xticks(positions, labels)
+    max_bar = max(
+        float(levels["exposure_pct"].max()),
+        float(levels["outcome_rate_pct"].max()),
+    )
+    ax_b.set_ylim(0, min(max(max_bar * 1.28, 15.0), 122.0))
+    if ax_b.get_ylim()[1] > 100.0:
+        ax_b.set_yticks([t for t in ax_b.get_yticks() if 0.0 <= t <= 100.0])
+    ax_b.set_ylabel("Percent")
+    ax_b.set_title("Exposure and observed outcome", loc="left", pad=12)
+    ax_b.legend(frameon=False, fontsize=6.2)
+    add_panel_label(ax_b, "B", x=-0.12, y=1.04)
 
     missing_order = missingness.sort_values("missing_pct", ascending=True)
     missing_label_column = "label" if "label" in missing_order.columns else "variable"
-    ax = axes[1, 0]
+    ax_c = axes[1, 0]
     positions = np.arange(len(missing_order))
-    ax.barh(positions, missing_order["missing_pct"], color=palette["orange"])
-    ax.set_yticks(
+    ax_c.barh(positions, missing_order["missing_pct"], color=palette["orange"])
+    ax_c.set_yticks(
         positions,
         [_reader_label(value) for value in missing_order[missing_label_column]],
         fontsize=5.8,
     )
-    ax.set_xlim(0, 100)
-    ax.set_xlabel("Missing (%)")
-    ax.set_title("Measurement missingness", loc="left", pad=12)
-    add_panel_label(ax, "C", x=-0.12, y=1.04)
+    ax_c.set_xlim(0, 100)
+    ax_c.set_xlabel("Missing (%)")
+    ax_c.set_title("Measurement missingness", loc="left", pad=12)
+    add_panel_label(ax_c, "C", x=-0.12, y=1.04)
 
-    ax = axes[1, 1]
+    ax_d = axes[1, 1]
     if process is not None and process_display_pct is not None:
         process_order = process.assign(_display_pct=process_display_pct).sort_values(
             "_display_pct", ascending=True
         )
         positions = np.arange(len(process_order))
-        ax.barh(positions, process_order["_display_pct"], color=palette["blue_soft"])
-        ax.set_yticks(
+        ax_d.barh(positions, process_order["_display_pct"], color=palette["blue_soft"])
+        ax_d.set_yticks(
             positions,
             [_reader_label(value) for value in process_order["concept"]],
             fontsize=5.8,
         )
-        ax.set_xlim(0, 100)
-        ax.set_xlabel("Measured at least once (%)")
+        ax_d.set_xlim(0, 100)
+        ax_d.set_xlabel("Measured at least once (%)")
         panel_d_title = "Measurement process"
         panel_d_role = "data_quality"
         panel_d_input = "table:measurement_process_audit"
@@ -886,11 +1173,11 @@ def run_composite_descriptive_figure(
         positions = np.arange(len(robustness))
         centres = (robustness["range_low"] + robustness["range_high"]) / 2.0
         draw_interval_rows(
-            ax, centres, robustness["range_low"], robustness["range_high"], positions,
+            ax_d, centres, robustness["range_low"], robustness["range_high"], positions,
             palette=palette, color="blue",
         )
-        style_category_axis(ax)
-        ax.set_yticks(
+        style_category_axis(ax_d)
+        ax_d.set_yticks(
             positions,
             [
                 f"{_reader_label(row.axis)} ({int(row.converged_specs)}/{int(row.total_specs)})"
@@ -898,14 +1185,35 @@ def run_composite_descriptive_figure(
             ],
             fontsize=5.8,
         )
-        ax.set_xlabel("Estimate range")
+        ax_d.set_xlabel("Estimate range")
         panel_d_title = "Robustness range"
         panel_d_role = "robustness"
         panel_d_input = "table:robustness_summary"
     else:  # pragma: no cover - guarded by the typed profile
         raise ValueError("unsupported composite descriptive input profile")
-    ax.set_title(panel_d_title, loc="left", pad=12)
-    add_panel_label(ax, "D", x=-0.12, y=1.04)
+    ax_d.set_title(panel_d_title, loc="left", pad=12)
+    add_panel_label(ax_d, "D", x=-0.12, y=1.04)
+
+    # Wrap long horizontal-bar y-labels before fitting Panel B x-ticks so
+    # sibling columns do not crush Panel A or Panel B.
+    max_y_px = min(float(fig.bbox.width) * 0.19, float(fig.dpi) * 1.40)
+    c_lines = _wrap_y_axis_labels(ax_c, max_px=max_y_px, fontsize=5.8)
+    d_lines = _wrap_y_axis_labels(ax_d, max_px=max_y_px, fontsize=5.8)
+    _fit_horizontal_category_labels(
+        fig=fig,
+        axes_list=[ax_b],
+        raw_labels=labels,
+        annotation_texts=[],
+    )
+    if max(c_lines, d_lines) > 1:
+        cur_w, cur_h = fig.get_size_inches()
+        row_count = max(len(missing_order), len(ax_d.get_yticks()))
+        min_bottom_h = 3.5 + 0.16 * row_count * max(c_lines, d_lines)
+        if cur_h < 3.5 + min_bottom_h:
+            fig.set_size_inches(cur_w, 3.5 + min_bottom_h, forward=False)
+
+    fig.canvas.draw()
+    render_cohort_flow_axis(ax_flow, flow, flow_labels, compact=True)
 
     panel_specs = [
         (
@@ -936,7 +1244,7 @@ def run_composite_descriptive_figure(
             "analysed population and its observability."
         ),
         archetype="quantitative_grid",
-        width_mm=183.0,
+        width_mm=float(fig.get_figwidth()) * 25.4,
         height_mm=float(fig.get_figheight()) * 25.4,
         panels=[
             {
@@ -985,6 +1293,7 @@ def run_composite_descriptive_figure(
         contract=contract,
         formats=("png", "svg", "pdf", "tiff"),
         dpi=300,
+        pad_inches=0.12,
     )
     plt.close(fig)
 

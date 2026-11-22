@@ -49,6 +49,7 @@ class _TextBox(NamedTuple):
     bbox: Tuple[float, float, float, float]
     area: float
     group_id: str
+    corners: Optional[Tuple[Tuple[float, float], ...]] = None
 
 
 class VisualQAAuditor:
@@ -288,7 +289,7 @@ def _audit_svg_text_layout(
                 # Tick-label fragments and multiline labels from the same
                 # matplotlib text group can share a conservative estimate.
                 continue
-            inter = _intersection_area(left.bbox, right.bbox)
+            inter = _box_intersection_area(left, right)
             if inter <= 0:
                 continue
             denom = max(min(left.area, right.area), 1e-6)
@@ -456,15 +457,15 @@ def _svg_text_boxes(root: ET.Element) -> Iterable[_TextBox]:
             text = "".join(node.itertext()).strip()
             if text:
                 counter += 1
-                bbox = _estimate_svg_text_bbox(node, text)
-                if bbox is not None:
-                    x0, y0, x1, y1 = bbox
-                    area = max((x1 - x0) * (y1 - y0), 0.0)
+                geom = _estimate_svg_text_geometry(node, text)
+                if geom is not None:
+                    bbox, area, corners = geom
                     yield _TextBox(
                         text=text,
                         bbox=bbox,
                         area=area,
                         group_id=group_id or f"text_{counter}",
+                        corners=corners,
                     )
         for child in list(node):
             yield from visit(child, group_id)
@@ -476,10 +477,35 @@ def _estimate_svg_text_bbox(
     node: ET.Element,
     text: str,
 ) -> Optional[Tuple[float, float, float, float]]:
-    x = _to_float(node.attrib.get("x", ""))
-    y = _to_float(node.attrib.get("y", ""))
-    if x is None or y is None:
-        return None
+    geom = _estimate_svg_text_geometry(node, text)
+    return geom[0] if geom is not None else None
+
+
+def _estimate_svg_text_geometry(
+    node: ET.Element,
+    text: str,
+) -> Optional[
+    Tuple[
+        Tuple[float, float, float, float],
+        float,
+        Optional[Tuple[Tuple[float, float], ...]],
+    ]
+]:
+    x_attr = _to_float(node.attrib.get("x", ""))
+    y_attr = _to_float(node.attrib.get("y", ""))
+    transform = node.attrib.get("transform", "")
+    ops = _parse_svg_transforms(transform)
+    has_translate = any(op[0] == "translate" for op in ops)
+    if x_attr is None or y_attr is None:
+        # Matplotlib exports multiline and angled text lines using
+        # ``transform="translate(tx ty)[ rotate(ang)]"`` without x/y attributes.
+        if not has_translate:
+            return None
+        x = x_attr if x_attr is not None else 0.0
+        y = y_attr if y_attr is not None else 0.0
+    else:
+        x = x_attr
+        y = y_attr
 
     style = node.attrib.get("style", "")
     font_size = (
@@ -490,6 +516,7 @@ def _estimate_svg_text_bbox(
     anchor = _style_value(style, "text-anchor") or node.attrib.get("text-anchor", "start")
     width = max(_estimated_text_width(text, font_size), font_size * 0.5)
     height = max(font_size * 1.15, 1.0)
+    area = max(width * height, 0.0)
 
     if anchor == "middle":
         left = x - width / 2.0
@@ -503,19 +530,57 @@ def _estimate_svg_text_bbox(
     right = left + width
     bottom = top + height
 
-    angle, cx, cy = _rotation(node.attrib.get("transform", ""), x, y)
-    if abs(angle) < 1e-6:
-        return (left, top, right, bottom)
-
-    corners = [
-        _rotate_point(left, top, angle, cx, cy),
-        _rotate_point(right, top, angle, cx, cy),
-        _rotate_point(right, bottom, angle, cx, cy),
-        _rotate_point(left, bottom, angle, cx, cy),
+    corners: List[Tuple[float, float]] = [
+        (left, top),
+        (right, top),
+        (right, bottom),
+        (left, bottom),
     ]
+    is_oblique = False
+    # SVG transform lists apply right-to-left (outermost transform last).
+    for op in reversed(ops):
+        kind = op[0]
+        if kind == "translate":
+            tx, ty = op[1], op[2]
+            corners = [(px + tx, py + ty) for px, py in corners]
+        elif kind == "rotate":
+            angle = op[1]
+            if abs(angle) < 1e-6:
+                continue
+            cx = op[2] if op[2] is not None else x
+            cy = op[3] if op[3] is not None else y
+            corners = [_rotate_point(px, py, angle, cx, cy) for px, py in corners]
+            if abs(angle % 90.0) > 1e-3 and abs(90.0 - (angle % 90.0)) > 1e-3:
+                is_oblique = True
+
     xs = [p[0] for p in corners]
     ys = [p[1] for p in corners]
-    return (min(xs), min(ys), max(xs), max(ys))
+    bbox = (min(xs), min(ys), max(xs), max(ys))
+    return (bbox, area, tuple(corners) if is_oblique else None)
+
+
+_SVG_TRANSFORM_RE = re.compile(
+    r"(translate|rotate)\s*\(\s*([^)]*)\)",
+    re.IGNORECASE,
+)
+_SVG_NUM_RE = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
+
+
+def _parse_svg_transforms(transform: str) -> List[Tuple[Any, ...]]:
+    ops: List[Tuple[Any, ...]] = []
+    for match in _SVG_TRANSFORM_RE.finditer(transform or ""):
+        kind = match.group(1).lower()
+        nums = [float(token) for token in _SVG_NUM_RE.findall(match.group(2))]
+        if kind == "translate" and nums:
+            tx = nums[0]
+            ty = nums[1] if len(nums) >= 2 else 0.0
+            ops.append(("translate", tx, ty))
+        elif kind == "rotate" and nums:
+            angle = nums[0]
+            cx = nums[1] if len(nums) >= 3 else None
+            cy = nums[2] if len(nums) >= 3 else None
+            ops.append(("rotate", angle, cx, cy))
+    return ops
 
 
 def _estimated_text_width(text: str, font_size: float) -> float:
@@ -590,6 +655,95 @@ def _intersection_area(
     if x1 <= x0 or y1 <= y0:
         return 0.0
     return (x1 - x0) * (y1 - y0)
+
+
+def _box_intersection_area(left: _TextBox, right: _TextBox) -> float:
+    aabb_inter = _intersection_area(left.bbox, right.bbox)
+    if aabb_inter <= 0.0:
+        return 0.0
+    if left.corners is None and right.corners is None:
+        return aabb_inter
+    poly_a = left.corners if left.corners is not None else _bbox_corners(left.bbox)
+    poly_b = right.corners if right.corners is not None else _bbox_corners(right.bbox)
+    return _polygon_intersection_area(poly_a, poly_b)
+
+
+def _bbox_corners(
+    bbox: Tuple[float, float, float, float],
+) -> Tuple[Tuple[float, float], ...]:
+    x0, y0, x1, y1 = bbox
+    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+def _polygon_intersection_area(
+    subject: Sequence[Tuple[float, float]],
+    clip: Sequence[Tuple[float, float]],
+) -> float:
+    """Exact intersection area of two convex polygons (Sutherland-Hodgman)."""
+    output: List[Tuple[float, float]] = list(subject)
+    if len(output) < 3 or len(clip) < 3:
+        return 0.0
+    # Ensure clip polygon has positive signed area so cross >= 0 is interior.
+    clip_pts = list(clip)
+    if _signed_polygon_area(clip_pts) < 0.0:
+        clip_pts.reverse()
+
+    for idx in range(len(clip_pts)):
+        cp1 = clip_pts[idx]
+        cp2 = clip_pts[(idx + 1) % len(clip_pts)]
+        input_list = output
+        output = []
+        if not input_list:
+            return 0.0
+        s = input_list[-1]
+        for e in input_list:
+            e_in = _edge_cross(cp1, cp2, e) >= -1e-9
+            s_in = _edge_cross(cp1, cp2, s) >= -1e-9
+            if e_in:
+                if not s_in:
+                    output.append(_segment_line_intersection(s, e, cp1, cp2))
+                output.append(e)
+            elif s_in:
+                output.append(_segment_line_intersection(s, e, cp1, cp2))
+            s = e
+
+    if len(output) < 3:
+        return 0.0
+    return abs(_signed_polygon_area(output))
+
+
+def _edge_cross(
+    a: Tuple[float, float],
+    b: Tuple[float, float],
+    p: Tuple[float, float],
+) -> float:
+    return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+
+def _segment_line_intersection(
+    s: Tuple[float, float],
+    e: Tuple[float, float],
+    cp1: Tuple[float, float],
+    cp2: Tuple[float, float],
+) -> Tuple[float, float]:
+    dcx, dcy = cp1[0] - cp2[0], cp1[1] - cp2[1]
+    dpx, dpy = s[0] - e[0], s[1] - e[1]
+    denom = dcx * dpy - dcy * dpx
+    if abs(denom) < 1e-12:
+        return e
+    n1 = cp1[0] * cp2[1] - cp1[1] * cp2[0]
+    n2 = s[0] * e[1] - s[1] * e[0]
+    return ((n1 * dpx - n2 * dcx) / denom, (n1 * dpy - n2 * dcy) / denom)
+
+
+def _signed_polygon_area(points: Sequence[Tuple[float, float]]) -> float:
+    total = 0.0
+    n = len(points)
+    for idx in range(n):
+        x0, y0 = points[idx]
+        x1, y1 = points[(idx + 1) % n]
+        total += x0 * y1 - x1 * y0
+    return 0.5 * total
 
 
 def _style_value(style: str, key: str) -> Optional[str]:
