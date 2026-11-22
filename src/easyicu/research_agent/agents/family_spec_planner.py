@@ -163,6 +163,12 @@ FAMILY_SPEC_STRATEGY = "family_spec_v1"
 FAMILY_SPEC_ROLE = "family_spec_planner"
 FAMILY_SPEC_MAX_OUTPUT_TOKENS = 6000
 
+PLAN_REVISION_REQUIREMENTS_PRESERVATION_RULE = (
+    "Plan revision requirement invariant: preserve and re-emit the full question_requirements "
+    "list verbatim from the previous draft without dropping previously covered or attested "
+    "requirements; update an entry only when its citing steps or scientific scope changed."
+)
+
 FAMILY_SPEC_GUIDE = (
     """You are the EasyICU study statistician completing one typed planning spec.
 
@@ -184,6 +190,9 @@ For a population restriction expressed by a typed kind, use population.populatio
 4. Population, only when the request offers population concepts (otherwise omit it or return null): the host applies only the typed cohort bounds and the source export's own population. A population that the research question or the study's own cohort wording names beyond them (for example an age group, a diagnosis or syndrome, or a treatment received) is applied only by the population you state. List each restriction in population.criteria in the words that state it, with the offered concepts that express it, and apply every criterion that has concepts with at least one inclusion or exclusion predicate over one of them, anchored at icu_admission and decided by time zero (end_offset_hours at most the time zero shown). Every predicate applies a listed criterion. Give a criterion no concepts only when no offered concept expresses it over the window the criterion states. Return population null when the study includes every row the typed bounds keep. When population_required is true, the caller has bound a filtered cohort that no typed bound filters: state the population with at least one inclusion or exclusion predicate (a phenotyping plan may restrict by its membership flag instead). A restriction already_applied states (a typed bound, the source concept population, or a source inclusion or exclusion contract) is applied already: do not state it again. When source_selection_recorded is true, already_applied is everything that selected the input rows, and no other condition, treatment or age restriction has.
 5. """
     + QUESTION_REQUIREMENTS_GUIDE
+    + " When revising an earlier plan or repairing a failed check, preserve and re-emit the "
+    "full question_requirements list verbatim without dropping previously covered or attested "
+    "requirements."
     + """
 
 Return exactly one JSON object and nothing else, in the response contract attached to the request: the provided schema, or the written response shape when no schema is attached. Never invent variables, citations, results, or significance.
@@ -591,15 +600,23 @@ def family_spec_user_prompt(
     if know_how_context:
         sections.append("Know-how context:\n" + know_how_context, block="know_how")
     if planning_contract_context:
+        contract_upper = planning_contract_context.upper()
+        revision_suffix = (
+            "\n" + PLAN_REVISION_REQUIREMENTS_PRESERVATION_RULE
+            if ("PLAN REVISION" in contract_upper or "REVISION SCOPE" in contract_upper)
+            and PLAN_REVISION_REQUIREMENTS_PRESERVATION_RULE not in planning_contract_context
+            else ""
+        )
         sections.append(
-            "Planning contract context:\n" + planning_contract_context,
+            "Planning contract context:\n" + planning_contract_context + revision_suffix,
             block="planning_contract",
             projections=(
                 (
                     (
                         "ancestor_replan_superseded",
                         "Planning contract context:\n"
-                        + elided_planning_contract_context,
+                        + elided_planning_contract_context
+                        + revision_suffix,
                     ),
                 )
                 if elided_planning_contract_context is not None
