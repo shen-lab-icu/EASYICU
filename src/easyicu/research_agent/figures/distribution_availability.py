@@ -527,6 +527,16 @@ def distribution_availability_parent_contract_issue(
     }
 
 
+def _reader_status_label(status: Any) -> str:
+    """Give recognized audit states a reader-facing figure label."""
+    role = _normalise(status)
+    if role == "source_present_but_summary_missing":
+        return "source present but\nsummary missing from audit"
+    if role == "measured_source_present_but_summary_missing":
+        return "Source recorded; summary unavailable"
+    return str(status).strip()
+
+
 def prepare_distribution_availability_inputs(
     *,
     parent_out: Path,
@@ -1019,7 +1029,7 @@ def render_distribution_availability_bundle_from_prior_outputs(
     bars = ax_b.barh(positions, percentages, color=palette["blue_soft"], height=0.58)
     ax_b.set_yticks(list(positions))
     ax_b.set_yticklabels(
-        [str(status).strip() for status in prepared.status_schema], fontsize=6.0
+        [_reader_status_label(status) for status in prepared.status_schema], fontsize=6.0
     )
     ax_b.invert_yaxis()
     ax_b.set_xlim(0, 100)

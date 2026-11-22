@@ -1076,7 +1076,9 @@ def run_measurement_missingness_figure(
         ),
         default=0.0,
     )
-    left_px_need = widest_left + fig.dpi * 0.14
+    # Include the publication layout's tick padding as well as its measured
+    # gap, so a label that already fits is not wrapped a second time.
+    left_px_need = widest_left + fig.dpi * 0.26
     right_px_need = widest_right + fig.dpi * 0.16
     min_bar_px = float(fig.bbox.width) * 0.36
     if left_px_need + right_px_need + min_bar_px > float(fig.bbox.width):
