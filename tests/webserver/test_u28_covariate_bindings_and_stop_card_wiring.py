@@ -6,8 +6,8 @@ Synthetic variable names only (no benchmark names or private data):
       as user-reviewable rows (unreviewed bindings remain visible).
 - (c) Absent or ambiguous exact covariates fail closed with a typed plan_decision_pending
       card projected into plan_review_summary.authorization_questions with executable
-      options; after a typed choice via button (PiCopilotService.confirm_plan_decision)
-      or chat tool (easyicu_confirm_plan_decision), the card clears and the runtime
+      options; after a user selects on the card (PiCopilotService.confirm_plan_decision),
+      the card clears and the runtime
       projection succeeds so a plan can be produced.
 """
 
@@ -44,6 +44,7 @@ from easyicu.webserver.scientific_runtime_projection import (
     WebScientificRuntimeProjectionError,
     compile_web_scientific_runtime_projection,
 )
+from tests.support.covariate_decisions import assert_covariate_omission_option
 
 
 def _landmark_specs() -> tuple[PrespecifiedSensitivitySpec, ...]:
@@ -395,7 +396,7 @@ def test_ambiguous_covariate_stop_projects_card_and_typed_button_enables_plan(
     option_ids = [opt["option_id"] for opt in q["decision_context"]["options"]]
     assert "bind_column__syn_panel__syn_panel_first" in option_ids
     assert "bind_column__syn_panel__syn_panel_max" in option_ids
-    assert "drop_covariate__syn_panel" in option_ids
+    assert_covariate_omission_option(q["decision_context"]["options"], ["syn_panel"])
 
     # User clicks typed bind option via PiCopilotService.confirm_plan_decision.
     receipt = service.confirm_plan_decision(
@@ -453,7 +454,7 @@ def test_ambiguous_covariate_stop_projects_card_and_typed_button_enables_plan(
     ]
 
 
-def test_absent_covariate_stop_drop_via_chat_tool_clears_card_and_enables_plan(
+def test_absent_covariate_omission_blocks_chat_and_typed_click_enables_plan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state_root = tmp_path / "state"
@@ -523,7 +524,7 @@ def test_absent_covariate_stop_drop_via_chat_tool_clears_card_and_enables_plan(
     (q,) = (enriched.plan_review_summary or {}).get("authorization_questions") or ()
     option_ids = [opt["option_id"] for opt in q["decision_context"]["options"]]
     assert not any(oid.startswith("bind_column__") for oid in option_ids)
-    assert "drop_covariate__syn_absent_cov" in option_ids
+    omission = assert_covariate_omission_option(q["decision_context"]["options"], ["syn_absent_cov"])
 
     tool_ctx = ToolExecutionContext(
         session=record,
@@ -537,20 +538,31 @@ def test_absent_covariate_stop_drop_via_chat_tool_clears_card_and_enables_plan(
             **kw,
         ),
     )
-    res = tools.execute_tool(
-        "easyicu_confirm_plan_decision",
-        {
-            "decision_code": plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION,
-            "option_id": "drop_covariate__syn_absent_cov",
-            "card_sha256": q["decision_context"]["card_sha256"],
-        },
-        tool_ctx,
+    choice = {
+        "decision_code": plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION,
+        "option_id": omission,
+        "card_sha256": q["decision_context"]["card_sha256"],
+    }
+    res = tools.execute_tool("easyicu_confirm_plan_decision", choice, tool_ctx)
+    assert res["status"] == "blocked"
+    assert res["code"] == "plan_decision_card_click_required"
+    assert study_contexts.get_context(study["id"]) == study
+
+    receipt = service.confirm_plan_decision(
+        record.session_id,
+        project_id=record.project_id,
+        expected_revision=int(study["revision"]),
+        run_id=run_dir.name,
+        **choice,
     )
-    assert res["status"] == "ok"
+    assert receipt["code"] == "plan_decision_confirmed"
+    assert receipt["next_action"] == "replan"
     updated = study_contexts.get_context(study["id"])
     assert updated is not None
     assert updated["covariates"] == ["syn_age"]
     assert updated["confirmations"][plan_decisions.COVARIATE_DROPPED_LIMITATION_KEY] is True
+    assert updated["covariate_operationalization_omissions"] == {"syn_absent_cov": "absent"}
+    assert plan_decisions.pending_covariate_operationalization_question(updated, payloads) is None
 
     next_projection = compile_web_scientific_runtime_projection(
         study=updated,

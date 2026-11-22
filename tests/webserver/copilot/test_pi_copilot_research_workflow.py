@@ -2998,30 +2998,22 @@ def test_nonconvergent_plan_revision_remains_blocked_without_another_action() ->
 
 def test_agent_selected_runtime_gap_routes_to_host_compiler() -> None:
     from easyicu.webserver.pi_copilot import workflow as workflow_owner
+    from tests.support.reviewed_candidate import runtime_scientific_review
 
     study = {
         **_complete_study(),
         "time_window": {"hours": 24, "anchor": "ICU admission"},
     }
     run_id = "run-agent-runtime"
-    review_payload = {
-        "status": "changes_required",
-        "approval_allowed": False,
-        "findings": [],
-        "facts": {
-            "remediation_buckets": {
-                "agent_plan_revision": ["ROBUSTNESS_AXES_TOO_NARROW"],
-                "runtime_capability": [
-                    "PRIMARY_POPULATION_EXECUTION_OWNER_MISSING",
-                    "POST_BASELINE_EXPOSURE_TIMING_NOT_CLOSED",
-                    "REPEATED_STAY_IDENTITY_UNAVAILABLE",
-                ],
-                "study_authority_change": [],
-                "external_evidence": [],
-                "independent_review": [],
-            }
-        },
-    }
+    review_payload = runtime_scientific_review(
+        [
+            "PRIMARY_POPULATION_EXECUTION_OWNER_MISSING",
+            "POST_BASELINE_EXPOSURE_TIMING_NOT_CLOSED",
+            "REPEATED_STAY_IDENTITY_UNAVAILABLE",
+        ],
+        approval_allowed=False,
+        revision_codes=("ROBUSTNESS_AXES_TOO_NARROW",),
+    )
     snapshot = build_research_workflow_snapshot(
         study=study,
         active_export_present=True,
@@ -3082,10 +3074,19 @@ def test_agent_selected_runtime_gap_routes_to_host_compiler() -> None:
         ],
     }
 
-    enriched = workflow_owner._enrich_plan_review(
+    unpublished = workflow_owner._enrich_plan_review(
         snapshot,
         study=study,
         review={"artifact_payloads": {"agent_plan.json": plan}},
+    )
+    assert unpublished.next_action_code == "agent_plan_revision_nonconvergent"
+    enriched = workflow_owner._enrich_plan_review(
+        snapshot,
+        study=study,
+        review={"artifact_payloads": {
+            "agent_plan.json": plan,
+            "scientific_plan_review.json": review_payload,
+        }},
     )
 
     assert enriched.next_action_code == "agent_plan_configuration_required"

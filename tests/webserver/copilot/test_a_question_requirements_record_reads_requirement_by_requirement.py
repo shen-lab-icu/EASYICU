@@ -118,13 +118,21 @@ REQUIREMENTS = [
 
 
 def _judged(*, family_template: bool = True) -> tuple[JudgedRequirement, ...]:
-    return judge_question_requirements(
+    question = "; ".join(requirement.quote for requirement in REQUIREMENTS)
+    plan = SimpleNamespace(**vars(PLAN), research_question=question)
+    judged = judge_question_requirements(
         REQUIREMENTS,
-        plan=PLAN,
+        plan=plan,
         family_template=family_template,
         relatives=lambda concept: frozenset({concept}),
         check_gap=lambda gap: ("unverifiable", UNCHECKABLE),
+        question=plan.research_question,
     )
+    for entry in judged:
+        span = entry.quote_span
+        assert span is not None
+        assert question[span.start:span.end] == entry.requirement.quote
+    return judged
 
 
 def _record(

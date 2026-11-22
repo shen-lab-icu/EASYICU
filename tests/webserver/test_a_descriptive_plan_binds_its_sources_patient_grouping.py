@@ -21,6 +21,7 @@ from tests.research_agent.planning.descriptive_interval_fixtures import (
     descriptive_context,
     descriptive_plan,
 )
+from tests.support.patient_grouping_launch import patient_dependence_assignments
 
 
 @pytest.fixture
@@ -69,12 +70,11 @@ def test_runtime_reads_the_study_family_beside_the_validated_variance(grouping):
     validated = research_launch_scientific.validate_analysis_design_for_execution(study)
     assert validated == {"analysis_unit": "icu_stay", "variance_estimator": "model_based"}
     tree = ast.parse(Path(agent_pipeline_runs.__file__).read_text())
-    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
-             and ast.unparse(node.func) == "run_patient_grouping.runtime_patient_dependence"]
-    assert len(calls) == 1
-    assert {kw.arg: ast.unparse(kw.value) for kw in calls[0].keywords} == {
-        "study": "candidate_planning_study",
-    }
+    pre_acquisition, _ = patient_dependence_assignments(tree)
+    (column_spec,) = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                      and ast.unparse(node.func) == "_landmark_runtime_column_spec"]
+    (dependence_arg,) = [kw.value for kw in column_spec.keywords if kw.arg == "dependence"]
+    assert ast.unparse(dependence_arg) == pre_acquisition
     dependence = run_patient_grouping.runtime_patient_dependence(grouping, validated, study=study)
     assert dependence is not None
     assert dependence.group_source == grouping.output_identity_column
@@ -97,7 +97,15 @@ def test_the_launch_declares_the_grouping_it_bound_after_preparation(grouping, m
     calls = [node for node in ast.walk(launch) if isinstance(node, ast.Call)
              and ast.unparse(node.func) == "research_context_declarations"]
     assert len(calls) == 1
-    assert ast.unparse(calls[0].args[0]) == "replace(scientific, patient_grouping=patient_grouping)"
+    (launch_arg,) = calls[0].args
+    assert isinstance(launch_arg, ast.Call)
+    assert ast.unparse(launch_arg.func) == "replace"
+    assert [ast.unparse(arg) for arg in launch_arg.args] == ["scientific"]
+    assert {kw.arg: ast.unparse(kw.value) for kw in launch_arg.keywords} == {
+        "patient_grouping": "patient_grouping",
+        "covariates": "covariates",
+        "materialization_study": "candidate_planning_study",
+    }
     declarations = agent_pipeline_runs.research_context_declarations(
         replace(scientific, patient_grouping=grouping), export_path="/synthetic-metadata",
     )

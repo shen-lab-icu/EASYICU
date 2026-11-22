@@ -67,6 +67,7 @@ from easyicu.webserver import (
 )
 from easyicu.webserver import study_contexts as study_context_owner
 from tests.support.node import run_node
+from tests.support.patient_grouping_launch import patient_dependence_assignments
 from tests.webserver.copilot.research_workflow_fixtures import (
     _acquisition_receipt,
     complete_study,
@@ -590,22 +591,7 @@ def test_the_launch_hands_its_runtime_projection_the_owners_dependence() -> None
     # Both projections share the owner's dependence, so a patient bootstrap
     # resamples patients and a grouping bound only for a split states none.
     tree = ast.parse(Path(agent_pipeline_runs.__file__).read_text(encoding="utf-8"))
-    assignments = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and isinstance(node.value, ast.Call)
-        and ast.unparse(node.value.func)
-        == "run_patient_grouping.runtime_patient_dependence"
-    ]
-    assert len(assignments) == 1
-    (assignment,) = assignments
-    (target,) = assignment.targets
-    assert isinstance(target, ast.Name)
-    assert ast.unparse(assignment.value) == (
-        "run_patient_grouping.runtime_patient_dependence("
-        "patient_grouping, validated_analysis_design, study=candidate_planning_study)"
-    )
+    _, runtime_dependence = patient_dependence_assignments(tree)
     for projection in (
         "compile_web_scientific_runtime_projection",
         "compile_web_trajectory_runtime_projection",
@@ -618,7 +604,7 @@ def test_the_launch_hands_its_runtime_projection_the_owners_dependence() -> None
         assert len(calls) == 1
         (dependence,) = [kw.value for kw in calls[0].keywords if kw.arg == "dependence"]
         assert isinstance(dependence, ast.Name)
-        assert dependence.id == target.id
+        assert dependence.id == runtime_dependence
 
 
 # --- the accepted candidate carries the steps -------------------------------------

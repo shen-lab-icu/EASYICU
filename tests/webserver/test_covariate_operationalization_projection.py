@@ -30,6 +30,7 @@ from easyicu.webserver.scientific_runtime_projection import (
     operational_covariates,
     resolve_operational_covariates,
 )
+from tests.support.covariate_decisions import assert_covariate_omission_option
 
 
 def _landmark_specs(*, include_spline: bool = False):
@@ -215,12 +216,12 @@ def test_ambiguous_covariate_stops_with_typed_card_and_executable_forward_option
     options = {row["option_id"]: row for row in card["options"]}
     assert "bind_column__syn_panel__syn_panel_first" in options
     assert "bind_column__syn_panel__syn_panel_max" in options
-    assert "drop_covariate__syn_panel" in options
+    assert_covariate_omission_option(card["options"], ["syn_panel"])
     assert "regenerate_plan_revise_covariates" in options
     assert options["bind_column__syn_panel__syn_panel_first"]["kind"] == "decision"
     assert options["bind_column__syn_panel__syn_panel_max"]["kind"] == "decision"
-    assert options["drop_covariate__syn_panel"]["kind"] == "decision"
-    assert options["regenerate_plan_revise_covariates"]["kind"] == "prefill"
+    assert options["regenerate_plan_revise_covariates"]["kind"] == "decision"
+    assert options["regenerate_plan_revise_covariates"]["action"] == "revise_study"
     # Non-value metadata columns must never be offered as covariate bindings.
     assert not any("syn_panel_n" in oid or "syn_panel_measured" in oid or "first_time" in oid for oid in options)
 
@@ -307,7 +308,7 @@ def test_absent_covariate_stops_with_drop_and_regenerate_options_and_never_inven
     card = details["decision_card"]
     option_ids = [row["option_id"] for row in card["options"]]
     assert not any(oid.startswith("bind_column__") for oid in option_ids)
-    assert "drop_covariate__syn_absent_cov" in option_ids
+    omission = assert_covariate_omission_option(card["options"], ["syn_absent_cov"])
     assert "regenerate_plan_revise_covariates" in option_ids
 
     saved = study_contexts.upsert_context(
@@ -337,23 +338,29 @@ def test_absent_covariate_stops_with_drop_and_regenerate_options_and_never_inven
 
     compiled_drop = plan_decisions.compile_plan_decision(
         decision_code=card["decision_code"],
-        option_id="drop_covariate__syn_absent_cov",
+        option_id=omission,
         study=saved,
         agent_plan={},
         decision_card=card,
         card_sha256=card["card_sha256"],
     )
+    patch = {"id": saved["id"], **compiled_drop.patch}
+    with pytest.raises(study_contexts.StudyContextError) as blocked:
+        study_contexts.upsert_context(patch, expected_revision=int(saved["revision"]))
+    assert blocked.value.detail["error"] == "study_covariate_omissions_server_owned"
     updated = study_contexts.upsert_context(
-        {"id": saved["id"], **compiled_drop.patch},
+        patch,
         expected_revision=int(saved["revision"]),
         require_revision=True,
         lifecycle_write=False,
+        _server_covariate_omissions_write=True,
     )
     assert updated["covariates"] == ["syn_age"]
     assert updated["execution_concepts"]["covariates"] == ["syn_age"]
     assert "syn_absent_cov" not in updated["covariate_rationales"]
     assert "syn_absent_cov" not in updated["covariate_temporal_roles"]
     assert updated["confirmations"][plan_decisions.COVARIATE_DROPPED_LIMITATION_KEY] is True
+    assert updated["covariate_operationalization_omissions"] == {"syn_absent_cov": "absent"}
     assert plan_decisions.decision_is_resolved(updated, card["decision_code"]) is True
 
     projection = compile_landmark_categorical_runtime_projection(

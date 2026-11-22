@@ -211,15 +211,21 @@ def test_no_mutating_requirement_offer_when_nothing_is_pending(bound_review, sta
 
 def test_preplan_gap_names_the_typed_requirement_and_keeps_the_signed_choice(bound_review):
     study, payloads, project, post = bound_review
+    failure = {
+        "reason_code": "progressive_capability_gap_confirmation_required",
+        "cause_code": "estimand_unsupported",
+        "element": "comparison",
+    }
+    compile_failure = "research_pipeline_progressive_compile_failed"
+    assert plan_decisions.capability_gap_stop_decision(
+        study, code=compile_failure, typed_failure=failure,
+    ) is None
     card = plan_decisions.capability_gap_stop_decision(
         study,
-        code="research_pipeline_progressive_compile_failed",
-        typed_failure={
-            "reason_code": "progressive_capability_gap_confirmation_required",
-            "cause_code": "estimand_unsupported",
-            "element": "comparison",
-        },
+        code=compile_failure,
+        typed_failure={**failure, "question_required": True},
     )
+    assert card is not None
     payloads["source_run_manifest.json"] = {"status": "plan_decision_pending", "plan_decision": card}
     snapshot = project("failed_pipeline_requires_fresh_plan")
     summary = snapshot.plan_review_summary

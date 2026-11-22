@@ -8,6 +8,10 @@ class ContinuationGateway(FakeGateway):
     ready = False
     blocked_reason = ""
 
+    def __init__(self):
+        super().__init__()
+        self.environ["EASYICU_PI_MODEL"] = "synthetic-model"
+
     def request(self, method, params, **kwargs):
         state = super().request(method, params, **kwargs)
         if self.ready:
