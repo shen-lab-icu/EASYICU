@@ -1903,6 +1903,27 @@ def _build_and_register_writer_evidence_digest(
     return writer_evidence_digest
 
 
+def _audit_registered_sentences(scaffold, evidence, per_step_records, run_dir) -> None:
+    """Record the registered-sentence audit of a raw Writer scaffold (no edits)."""
+    if scaffold:
+        adjudicate_registered_sentences(
+            scaffold, evidence=evidence, per_step_records=per_step_records,
+            run_dir=run_dir, audit_only=True,
+        )
+
+
+def _registered_edits_or_rejections(
+    scaffold, evidence, per_step_records, run_dir, unregistered_evidence, strict_enforce,
+) -> bool:
+    """True when registered-sentence adjudication or strict editorial cleaning would edit the scaffold."""
+    preview, record_edits = adjudicate_registered_sentences(
+        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
+        unregistered_evidence=unregistered_evidence,
+    )
+    _, _, _, editorial_rejections = clean_strict_editorial_prose(preview, strict_enforce)
+    return bool(record_edits or editorial_rejections)
+
+
 def _draft_manuscript(
     pipeline: Any,
     *,
@@ -2144,11 +2165,7 @@ def _draft_manuscript(
             message="Recorded Writer section structure repair attempts.",
             detail={"reason_code": "writer_section_structure_repairs", "receipts": repair_receipts},
         ))
-    if scaffold:
-        adjudicate_registered_sentences(
-            scaffold, evidence=evidence, per_step_records=per_step_records,
-            run_dir=run_dir, audit_only=True,
-        )
+    _audit_registered_sentences(scaffold, evidence, per_step_records, run_dir)
     scaffold = _repair_robustness_reader_prose(
         scaffold=scaffold,
         run_dir=run_dir,
@@ -2282,12 +2299,9 @@ def _draft_manuscript(
         strict_missing_sentences: List[str] = []
         strict_scientific_claim_sentences: List[str] = []
         try:
-            preview, record_edits = adjudicate_registered_sentences(
-                scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
-                unregistered_evidence=unregistered_evidence,
-            )
-            _, _, _, editorial_rejections = clean_strict_editorial_prose(preview, strict_enforce)
-            if record_edits or editorial_rejections:
+            if _registered_edits_or_rejections(
+                scaffold, evidence, per_step_records, run_dir, unregistered_evidence, strict_enforce,
+            ):
                 # Keep the original checkpoint so the binder can log each
                 # deletion on both first execution and resume.
                 defer_validation = True
