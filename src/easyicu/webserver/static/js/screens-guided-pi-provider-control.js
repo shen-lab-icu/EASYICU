@@ -44,7 +44,15 @@
         state.codexModels = Array.isArray(payload && payload.models) ? payload.models : [];
         // The conversation runtime can load only some account models; default to one it can start.
         const usable = state.codexModels.filter(row => row.conversation_supported !== false);
-        if (!state.researchModel || !usable.some(row => row.id === state.researchModel)) {
+        // The server owns the selection: a deliberate choice is kept, and the
+        // recommended default tracks the newest callable model of its tier.
+        const selection = payload && payload.model_selection;
+        state.codexRecommended = String((payload && payload.recommended) || '');
+        state.codexRecommendationReason = String((payload && payload.recommendation_reason_code) || '');
+        const chosen = selection && selection.model && usable.some(row => row.id === selection.model) ? String(selection.model) : '';
+        if (chosen) {
+          state.researchModel = chosen;
+        } else if (!state.researchModel || !usable.some(row => row.id === state.researchModel)) {
           const preferred = usable.find(row => row.is_default) || usable[0] || state.codexModels[0];
           state.researchModel = preferred ? String(preferred.id || '') : '';
         }
@@ -436,8 +444,23 @@
       }
     }
 
+    // A deliberate account-model choice is stored as the researcher's own, so a
+    // later catalog refresh never replaces it with the recommendation.
+    async function saveCodexModel(model) {
+      if (!api().setPiCopilotCodexModel || !model) return;
+      try {
+        const payload = await api().setPiCopilotCodexModel(String(model));
+        const chosen = payload && payload.model_selection && payload.model_selection.model;
+        if (chosen) state.researchModel = String(chosen);
+      } catch (error) {
+        state.error = errorText(error);
+      }
+      render();
+    }
+
     return Object.freeze({
       stopCodexPoll,
+      saveCodexModel,
       loadCodexModels,
       loadCodexResearchStatus,
       startCodexLogin,

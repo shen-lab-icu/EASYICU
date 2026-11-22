@@ -781,7 +781,9 @@
         })) return;
         if (event.target.matches('[data-gpi-codex-model]')) {
           state.researchModel = String(event.target.value || '');
-          state.error = ''; render(); return;
+          state.error = ''; render();
+          if (PROVIDER_CONTROL) PROVIDER_CONTROL.saveCodexModel(state.researchModel);
+          return;
         }
         if (PROVIDER_CONTROL && PROVIDER_CONTROL.handleChange(event)) return;
       });

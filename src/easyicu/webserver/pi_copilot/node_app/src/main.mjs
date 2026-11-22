@@ -475,7 +475,7 @@ function modelConfig() {
   const accountBacked = Boolean(codexAuthFile);
   const apiKey = String(process.env.EASYICU_PI_API_KEY || "").trim();
   const baseUrl = String(process.env.EASYICU_PI_BASE_URL || (accountBacked ? "https://chatgpt.com/backend-api" : "http://127.0.0.1:8317/v1")).trim();
-  const model = String(process.env.EASYICU_PI_MODEL || "gpt-5.6-luna").trim();
+  const model = String(process.env.EASYICU_PI_MODEL || "").trim();
   const provider = accountBacked
     ? CODEX_PROVIDER
     : String(process.env.EASYICU_PI_PROVIDER || "easyicu-local").trim();
@@ -1777,10 +1777,13 @@ async function handleRequest(request) {
         pi_package_version: "0.84.1",
         pi_source_commit: "9dd90a49711d088b86fdd9b4aea575913a8328a8",
         model_configured: Boolean(
-          String(process.env.EASYICU_PI_API_KEY || "").trim()
-          || String(process.env.EASYICU_PI_CODEX_AUTH_FILE || "").trim()
+          String(process.env.EASYICU_PI_MODEL || "").trim()
+          && (
+            String(process.env.EASYICU_PI_API_KEY || "").trim()
+            || String(process.env.EASYICU_PI_CODEX_AUTH_FILE || "").trim()
+          )
         ),
-        model: String(process.env.EASYICU_PI_MODEL || "gpt-5.6-luna"),
+        model: String(process.env.EASYICU_PI_MODEL || ""),
         provider: String(process.env.EASYICU_PI_PROVIDER || "easyicu-local"),
         built_in_tools_enabled: [],
         custom_tools: [...RESEARCH_TOOL_NAMES],
