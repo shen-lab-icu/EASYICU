@@ -447,7 +447,7 @@ def planned_outcome_owners(
 
 
 def _ordered_outcomes(step: AnalysisStep, plan: AnalysisPlan) -> tuple[str, ...]:
-    from ..execution.runners.ordered_stratified_executor import ordered_stratified_spec_for_step
+    from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
 
     spec = ordered_stratified_spec_for_step(step, plan=plan)
     return tuple(filter(None, (spec.binary_outcome, spec.continuous_outcome))) if spec else ()

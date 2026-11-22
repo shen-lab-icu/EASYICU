@@ -351,6 +351,7 @@
     "src/easyicu/research_agent/authority/manuscript_method_facts.py",
     "src/easyicu/research_agent/authority/model_contrast_scientific_claims.py",
     "src/easyicu/research_agent/authority/numeric_claim_identity.py",
+    "src/easyicu/research_agent/authority/ordered_stratified_step_spec.py",
     "src/easyicu/research_agent/authority/ordered_trend_scientific_claims.py",
     "src/easyicu/research_agent/authority/parent_artifact.py",
     "src/easyicu/research_agent/authority/pipeline_cache.py",
@@ -893,6 +894,7 @@
     "src/easyicu/research_agent/planning/novelty_contract.py",
     "src/easyicu/research_agent/planning/official_database_resources.py",
     "src/easyicu/research_agent/planning/ordinal_multi_outcome.py",
+    "src/easyicu/research_agent/planning/outcome_requirements.py",
     "src/easyicu/research_agent/planning/outline_action_menu.py",
     "src/easyicu/research_agent/planning/outline_action_rules.py",
     "src/easyicu/research_agent/planning/outline_design_selection.py",
@@ -1114,6 +1116,7 @@
     "src/easyicu/research_agent/research_context/outbound.py",
     "src/easyicu/research_agent/research_context/prompt_scope.py",
     "src/easyicu/research_agent/research_context/prompt_variables.py",
+    "src/easyicu/research_agent/research_context/question_abbreviations.py",
     "src/easyicu/research_agent/research_context/repair_prompt.py",
     "src/easyicu/research_agent/research_context/representation_semantics.py",
     "src/easyicu/research_agent/research_context/stay_events.py",
@@ -1624,7 +1627,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "6c01d3c593cfe71fc4ea757a11a230e2b4fa0ff8f670047aecbc84dbe2b26a5d",
+  "scorer_tree_sha256": "fbef03358b2d7a0ccd54fe2a05d0066ef9c35cc8a7beb3eebb4552edcaebcad6",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
