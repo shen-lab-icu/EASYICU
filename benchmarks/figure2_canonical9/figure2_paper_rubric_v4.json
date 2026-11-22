@@ -346,6 +346,7 @@
     "src/easyicu/research_agent/authority/figure_renderer.py",
     "src/easyicu/research_agent/authority/filesystem.py",
     "src/easyicu/research_agent/authority/landmark_continuous_survival_runtime.py",
+    "src/easyicu/research_agent/authority/landmark_manuscript_methods.py",
     "src/easyicu/research_agent/authority/lock_contract.py",
     "src/easyicu/research_agent/authority/manuscript_claim_policy.py",
     "src/easyicu/research_agent/authority/manuscript_method_facts.py",
@@ -1629,8 +1630,7 @@
     "src/easyicu/webserver/trajectory_runtime_projection.py",
     "src/easyicu/webserver/unread_stated_variables.py",
     "src/easyicu/webserver/update_check.py",
-    "src/easyicu/webserver/zotero_probe.py",
-    "src/easyicu/research_agent/authority/landmark_manuscript_methods.py"
+    "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
   "scorer_tree_sha256": "90f0fd387979524d19cfdf1a1789acafaf5de720b5e03fc033367888aaf96314",
