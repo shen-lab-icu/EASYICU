@@ -1145,8 +1145,15 @@ def extract_recorded_definitions(
             windows=combined_constructs.windows,
         )
 
-        # Build human-readable label and matching aliases.
-        if clin_def_text and len(clin_def_text) <= 60 and not re.search(r"[<>=≤≥]", clin_def_text):
+        # The host names the variable with its registered display label while
+        # quoting the recorded definition verbatim.
+        if (
+            plan_label and not has_cjk(plan_label)
+            and not _UNSAFE_READER_NAME_RE.search(plan_label)
+            and not re.search(r"[\d%]", plan_label)
+        ):
+            reader_label = in_sentence_label(plan_label)
+        elif clin_def_text and len(clin_def_text) <= 60 and not re.search(r"[<>=≤≥]", clin_def_text):
             reader_label = clin_def_text
         elif name:
             reader_label = name.replace("_", " ")
