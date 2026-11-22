@@ -420,11 +420,18 @@ def test_capability_gap_and_unknown_kind_do_not_offer_adopt_default() -> None:
     )
     assert unknown_notes is not None
     assert unknown_notes["items"][0].get("reason_code") == UNKNOWN_KIND_REASON
-    assert "forward_decision" not in unknown_notes
+    # Every blocking card has a forward action; an unknown kind only gets the
+    # non-waiving plan revision, never adopt-default.
+    unknown_forward = unknown_notes.get("forward_decision")
+    assert isinstance(unknown_forward, dict)
+    assert unknown_forward["decision_context"]["options"]
+    assert DEFAULT_HANDLING_OPTION_ID not in {
+        opt["option_id"] for opt in unknown_forward["decision_context"]["options"]
+    }
     unknown_html = _render_card(
         unknown_notes, QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], lang="en"
     )
-    assert "data-gpi-plan-decision-option=" not in unknown_html
+    assert f'data-gpi-plan-decision-option="{DEFAULT_HANDLING_OPTION_ID}"' not in unknown_html
 
 
 def test_typed_adopt_default_decision_persists_limitation_and_unlocks_approval(
