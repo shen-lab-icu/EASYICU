@@ -179,6 +179,7 @@ RequirementKind = Literal[
     "phenotyping",
     "definition",
     "delivery",
+    "claim_boundary_statement",
     "design_rationale",
     "data_description",
     "reproducibility",
@@ -281,6 +282,11 @@ QUESTION_REQUIREMENTS_GUIDE = (
     "Quote only the requested outputs, keeping scientific requirements "
     "separate. For PDF, online preview and bibliography, the host binds owners to the "
     "confirmed Deliverables field on the plan review card. "
+    "Quote a standalone instruction to reserve or withhold conclusions the evidence "
+    "cannot support as kind claim_boundary_statement (concepts=[], coverage=plan). "
+    "The manuscript Limitations and evidence claim policy carry that instruction. "
+    "Quote generic diagnostics and sensitivity analyses as analysis; the host "
+    "checks for both typed owners when both are requested. "
     "For other requirements use deliverable_kinds=[]. Quote generic requests for study design, "
     "methods and reporting separately from named scientific methods or data. Use the closed "
     "generic kinds when a clause states study character or default manuscript sections rather "
@@ -592,7 +598,9 @@ class QuestionRequirement(BaseModel):
             raise ValueError("only a delivery requirement names distinct deliverable kinds")
         if self.kind == "delivery" and (concepts or (self.gap and self.gap.concept)):
             raise ValueError("a delivery requirement names outputs, not scientific concepts")
-        if self.kind in DEFAULT_SECTION_BY_KIND and (concepts or (self.gap and self.gap.concept)):
+        if (self.kind in DEFAULT_SECTION_BY_KIND or self.kind == "claim_boundary_statement") and (
+            concepts or (self.gap and self.gap.concept)
+        ):
             raise ValueError(
                 "a default-section requirement names no clinical concepts; "
                 "use a verifiable scientific requirement kind for clinical concepts"
@@ -1052,6 +1060,28 @@ _EXPOSURE_SUFFIXES = (
     "_duration", "_status", "_flag", "_ind", "_24h", "_48h",
 )
 
+# These are whole editorial instructions. A scientific method, named claim,
+# or additional command in the same clause leaves it outside this policy.
+_CLAIM_BOUNDARY_STATEMENT = re.compile(
+    r"(?:(?:请|并|但)\s*)?(?:"
+    r"(?:对|对于)\s*(?:证据)?(?:无法|不能|不足以)支持的(?:结论|主张|推断)"
+    r"\s*(?:应|须|必须)?\s*(?:明确|显式)?\s*(?:保留(?:意见)?|搁置|不作(?:出)?)"
+    r"|(?:应|须|必须)?\s*(?:明确|显式)?\s*(?:保留|搁置|不作(?:出)?)"
+    r"\s*(?:证据)?(?:无法|不能|不足以)支持的(?:结论|主张|推断)"
+    r")"
+    r"|(?:(?:please|and|but)\s+)?(?:explicitly\s+)?"
+    r"(?:reserve|withhold|omit|flag|qualify|avoid|do not (?:draw|make|state))\s+"
+    r"(?:any\s+)?(?:unsupported\s+(?:conclusions?|claims?|inferences?)"
+    r"|(?:conclusions?|claims?|inferences?)\s+(?:unsupported|not supported)\s+by\s+(?:the\s+)?evidence)"
+    r"(?:\s+in\s+(?:the\s+)?limitations(?:\s+section)?)?"
+)
+
+
+def _states_claim_boundary(quote: str) -> bool:
+    return _CLAIM_BOUNDARY_STATEMENT.fullmatch(
+        normalize_question_quote(quote).rstrip(".。?!？！")
+    ) is not None
+
 
 def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
     """Read explicit clause spans; conservatively support older methods lists.
@@ -1061,7 +1091,21 @@ def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
     hide an unanswered one. A single-element clause list that merely repeats
     an atomic non-methods quote is treated as atomic rather than compound.
     """
-    if item.kind != "analysis" or item.gap or item.analysis_exposures:
+    if item.kind not in {"analysis", "delivery"} or item.gap or item.analysis_exposures:
+        return ()
+    if not item.clauses and not item.concepts:
+        # Older records can quote an entire delivery list and editorial policy
+        # as one item. Keep every sentence or semicolon-delimited span, including
+        # an unrecognized clause that still needs an answer.
+        fragments = tuple(
+            clause for part in re.split(r"[;；。?!？！]|\.(?=\s|$)", item.quote)
+            if (clause := part.strip())
+        )
+        if len(fragments) > 1 and not neutral_delivery_kinds(item.quote):
+            deliveries = {kind for clause in fragments for kind in neutral_delivery_kinds(clause)}
+            if deliveries and (not item.deliverable_kinds or deliveries == set(item.deliverable_kinds)):
+                return fragments
+    if item.kind != "analysis":
         return ()
     match = _METHOD_REQUEST.match(item.quote)
     if not match or not any(re.search(p, item.quote, re.IGNORECASE) for p in _METHOD_FACETS.values()):
@@ -1349,13 +1393,34 @@ def _judge_clauses(
         for concept in item.concepts
     ]
     for index, clause in enumerate(clauses):
-        planned = requested_plan_deliverables(clause) if not item.concepts else ()
+        if not item.concepts:
+            atom = item.model_copy(update={"quote": clause, "clauses": [], "deliverable_kinds": []})
+            judgment = _judge_claim_boundary(atom) or _judge_run_delivery(atom, plan=plan)
+            if judgment is not None:
+                rows.append({
+                    "quote": clause, "disposition": judgment.disposition,
+                    "reason_code": judgment.reason_code,
+                    "evidence": (
+                        {**judgment.delivery, "source_ref": "analysis_plan.json"}
+                        if judgment.delivery else None
+                    ),
+                    **({"default_section": judgment.default_section} if judgment.default_section else {}),
+                    **({"fact": judgment.fact} if judgment.fact else {}),
+                })
+                continue
+        # Exact, subject-free checks name no clinical inputs. The concepts the
+        # Planner attached to their parent do not narrow their stated scope.
+        planned = requested_plan_deliverables(clause, checks_only=bool(item.concepts))
         if planned:
             delivery = planned_delivery_evidence(planned, plan=plan)
             rows.append({
                 "quote": clause, "disposition": "covered" if delivery else "not_covered",
                 "evidence": {**delivery, "source_ref": "analysis_plan.json"} if delivery else None,
+                **({"reason_code": HOST_DELIVERY_REASON} if delivery and item.kind == "delivery" else {}),
             })
+            continue
+        if item.kind == "delivery":
+            rows.append({"quote": clause, "disposition": "not_covered", "evidence": None})
             continue
         # A bare "units" inherits the previous window's subject; another
         # variable's unit statement must not accidentally answer this clause.
@@ -1768,6 +1833,74 @@ def judge_question_requirements(
     return judged
 
 
+def _judge_claim_boundary(item: QuestionRequirement) -> JudgedRequirement | None:
+    if (
+        item.kind in {"claim_boundary_statement", "analysis", "delivery"}
+        and not (item.concepts or item.analysis_exposures or item.deliverable_kinds or item.gap)
+        and _states_claim_boundary(item.quote)
+    ):
+        # The Writer states evidence-backed limits in Limitations, and the
+        # manuscript claim policy checks unsupported scientific statements.
+        return JudgedRequirement(
+            item,
+            "covered_by_default_section",
+            DEFAULT_SECTION_REASON,
+            host_judged=True,
+            fact="The manuscript states evidence-backed claim boundaries in Limitations.",
+            default_section="Limitations",
+        )
+    return None
+
+
+def _judge_run_delivery(item: QuestionRequirement, *, plan: AnalysisPlan) -> JudgedRequirement | None:
+    stated_deliveries = requirement_delivery_kinds(item)
+    if (
+        not stated_deliveries and item.kind in {"analysis", "delivery"}
+        and not (item.concepts or item.analysis_exposures or item.clauses or item.gap)
+        and manuscript_request_only(item.quote)
+    ):
+        # 「写成论文」 alone asks for the paper: the card's manuscript documents answer it.
+        stated_deliveries = MANUSCRIPT_DOCUMENT_KINDS
+    selection = getattr(plan, "deliverables", None)
+    host_kinds = set(stated_deliveries).intersection(HOST_DELIVERY_KINDS)
+    needs_document_choice = bool(selection and host_kinds and not selection.confirmed)
+    needs_result_choice = (
+        item.kind in {"analysis", "delivery"} and not item.gap and not item.concepts and not item.clauses
+        and has_source_alternatives(item.quote)
+        and set(neutral_delivery_kinds(item.quote)) == {"figures", "result_tables"}
+    )
+    if needs_document_choice or needs_result_choice:
+        return JudgedRequirement(
+            item, "needs_clarification", HOST_DELIVERY_CLARIFICATION, host_judged=True,
+            gap=item.gap, verification="unverified" if item.gap else None,
+            fact=HOST_DELIVERY_CLARIFICATION_MESSAGE if needs_document_choice else
+            "Choose which result products to include in the conversation.",
+        )
+    delivery_kinds = tuple(
+        kind for kind in stated_deliveries
+        if kind not in host_kinds or selection is None or kind in selection.requested
+    )
+    if not stated_deliveries:
+        return None
+    if not delivery_kinds:
+        return JudgedRequirement(
+            item, "not_requested", "question_deliverable_explicitly_excluded", host_judged=True,
+            gap=item.gap, verification="unverified" if item.gap else None,
+        )
+    delivery = planned_run_delivery_evidence(delivery_kinds, plan=plan)
+    if delivery is not None:
+        return JudgedRequirement(
+            item, "covered", HOST_DELIVERY_REASON, host_judged=True,
+            gap=item.gap, verification="unverified" if item.gap else None,
+            fact=str(delivery["reason"]), delivery=delivery,
+        )
+    return JudgedRequirement(
+        item, "not_covered", QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], host_judged=True,
+        gap=item.gap, verification="unverified" if item.gap else None,
+        fact="The plan lacks a typed owner for at least one requested deliverable.",
+    )
+
+
 def _judge(
     item: QuestionRequirement,
     *,
@@ -1801,56 +1934,23 @@ def _judge(
             fact=f"Covered by default report section: {default_section}.",
             default_section=default_section,
         )
+    judgment = _judge_claim_boundary(item) or _judge_run_delivery(item, plan=plan)
+    if judgment is not None:
+        return judgment
+    # A generic checks quote cannot name competing exposures. Some saved
+    # drafts attached the primary coordinates anyway; the complete quote
+    # must match the closed checks grammar before that metadata is set aside.
     planned = (
-        requested_plan_deliverables(item.quote)
-        if item.kind in {"analysis", "delivery"} and not item.concepts and not item.analysis_exposures
-        and not (item.gap and item.gap.concept) else ()
+        requested_plan_deliverables(item.quote, checks_only=bool(item.concepts))
+        if item.kind in {"analysis", "delivery"}
+        and (item.gap is None or (not item.concepts and item.gap.concept is None)) else ()
     )
-    stated_deliveries = requirement_delivery_kinds(item)
-    if (not stated_deliveries and planned == () and item.kind in {"analysis", "delivery"}
-            and not item.concepts and not item.analysis_exposures and not item.clauses and item.gap is None
-            and manuscript_request_only(item.quote)):
-        # 「写成论文」 alone asks for the paper: the card's manuscript documents answer it.
-        stated_deliveries = MANUSCRIPT_DOCUMENT_KINDS
-    selection = getattr(plan, "deliverables", None)
-    host_kinds = set(stated_deliveries).intersection(HOST_DELIVERY_KINDS)
-    needs_document_choice = bool(selection and host_kinds and not selection.confirmed)
-    needs_result_choice = (
-        item.kind in {"analysis", "delivery"} and not item.gap and not item.concepts and not item.clauses
-        and has_source_alternatives(item.quote)
-        and set(neutral_delivery_kinds(item.quote)) == {"figures", "result_tables"}
-    )
-    if needs_document_choice or needs_result_choice:
-        return JudgedRequirement(
-            item, "needs_clarification", HOST_DELIVERY_CLARIFICATION, host_judged=True,
-            gap=item.gap, verification="unverified" if item.gap else None,
-            fact=HOST_DELIVERY_CLARIFICATION_MESSAGE if needs_document_choice else
-            "Choose which result products to include in the conversation.",
-        )
-    delivery_kinds = tuple(
-        kind for kind in stated_deliveries
-        if kind not in host_kinds or selection is None or kind in selection.requested
-    )
-    if stated_deliveries and not delivery_kinds:
-        return JudgedRequirement(
-            item, "not_requested", "question_deliverable_explicitly_excluded", host_judged=True,
-            gap=item.gap, verification="unverified" if item.gap else None,
-        )
-    delivery = (
-        planned_run_delivery_evidence(delivery_kinds, plan=plan) if delivery_kinds
-        else planned_delivery_evidence(planned, plan=plan)
-    )
+    delivery = planned_delivery_evidence(planned, plan=plan) if planned else None
     if delivery is not None:
         return JudgedRequirement(
             item, "covered", HOST_DELIVERY_REASON, host_judged=True,
             gap=item.gap, verification="unverified" if item.gap else None,
             fact=str(delivery["reason"]), delivery=delivery,
-        )
-    if delivery_kinds:
-        return JudgedRequirement(
-            item, "not_covered", QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], host_judged=True,
-            gap=item.gap, verification="unverified" if item.gap else None,
-            fact="The plan lacks a typed owner for at least one requested deliverable.",
         )
     exposures = question_analysis_exposures(
         item, requirements, sealed=sealed, plan=plan, named=named,
@@ -1870,10 +1970,19 @@ def _judge(
         compiled_plan_sha256=compiled_plan_sha256,
     )
     if clauses:
-        complete = all(row["disposition"] == "covered" for row in clauses)
+        pending = next((row for row in clauses if row["disposition"] == "needs_clarification"), None)
+        if pending is not None:
+            return JudgedRequirement(
+                item, "needs_clarification", HOST_DELIVERY_CLARIFICATION,
+                host_judged=True, clauses=clauses, fact=pending["fact"],
+            )
+        if any(row["disposition"] == "not_covered" for row in clauses):
+            return JudgedRequirement(
+                item, "not_covered", QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+                host_judged=True, clauses=clauses,
+            )
         return JudgedRequirement(
-            item, "covered" if complete else "not_covered",
-            "question_methods_clauses_covered" if complete else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+            item, "covered", "question_methods_clauses_covered",
             host_judged=True, clauses=clauses,
         )
     if planned and item.gap is None:
@@ -2008,7 +2117,7 @@ def _judge(
         item,
         "not_covered",
         QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
-        reading_step_ids=reading, host_judged=item.kind == "delivery",
+        reading_step_ids=reading, host_judged=item.kind in {"delivery", "claim_boundary_statement"},
     )
 
 
@@ -2330,15 +2439,34 @@ def _coverage(
         item = entry.requirement
         if entry.clauses:
             for index, clause in enumerate(entry.clauses, 1):
+                disposition = clause["disposition"]
+                if disposition not in status:
+                    continue
+                identity = f"{item.id}:clause:{index}"
                 evidence = clause["evidence"]
+                reason = clause.get("reason_code")
+                if reason == HOST_DELIVERY_REASON and evidence:
+                    records.extend(
+                        PlanRequirementCoverageRecord(
+                            requirement_id=f"question:{identity}:{kind}",
+                            kind="question", question_kind=item.kind, concept_identity=kind,
+                            source_ref="research_context.json.research_question",
+                            status="covered", owner_step_ids=tuple(owners),
+                            reason_code=reason, delivery_kind=kind,
+                        )
+                        for kind, owners in evidence["owner_step_ids_by_kind"].items()
+                    )
+                    continue
                 records.append(PlanRequirementCoverageRecord(
-                    requirement_id=f"question:{item.id}:clause:{index}",
+                    requirement_id=f"question:{identity}",
                     kind="question", question_kind=item.kind,
-                    concept_identity=f"{item.id}:clause:{index}",
+                    concept_identity=identity,
                     source_ref="research_context.json.research_question",
-                    status=status[clause["disposition"]],
+                    status=status[disposition],
                     statement_ref=str(evidence["source_ref"]) if evidence else None,
-                    reason_code="question_method_clause_stated" if evidence else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+                    reason_code=reason or (
+                        "question_method_clause_stated" if evidence else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"]
+                    ),
                 ))
             continue
         delivery_owners = entry.delivery["owner_step_ids_by_kind"] if entry.delivery else {}
@@ -2606,7 +2734,7 @@ def _stated(entry: JudgedRequirement) -> str:
     if entry.clauses:
         return " ".join(
             f"{item.id} {clause['quote']!r}: no recorded statement or host default answers this clause."
-            for clause in entry.clauses if clause["disposition"] != "covered"
+            for clause in entry.clauses if clause["disposition"] == "not_covered"
         )
     if entry.exposure_choice:
         choice = entry.exposure_choice
@@ -2656,7 +2784,7 @@ def _unanswered_rows(entry: JudgedRequirement | EffectMeasureJudgment) -> list[d
             row["parent_quote_span"] = row.pop("quote_span")
         return [
             {**row, "quote": clause["quote"], "parent_quote": entry.quoted_text}
-            for clause in entry.clauses if clause["disposition"] != "covered"
+            for clause in entry.clauses if clause["disposition"] == "not_covered"
         ]
     return [row]
 
@@ -3124,6 +3252,8 @@ def question_requirements_shape(
         "or subgroup answered by the plan names its concept; default-section generic kinds "
         "(design_rationale, data_description, reproducibility, data_handling_statement, "
         "data_source_statement) use concepts=[] and coverage=plan. "
+        "A standalone instruction to reserve evidence-unsupported conclusions uses "
+        "kind claim_boundary_statement with concepts=[] and coverage=plan. "
         "Only kind=analysis may carry non-empty clauses; otherwise clauses=[]. "
         "Clauses tile the complete quote in order, with only whitespace or CJK/ASCII punctuation between or after them."
     )
