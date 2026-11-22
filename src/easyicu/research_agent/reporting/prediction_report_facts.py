@@ -227,6 +227,41 @@ def _auc_interpretation(row, has_interval):
     )
 
 
+def prediction_conclusion(evidence, records, plan, reported, claim_labels):
+    """Interpret only primary metrics already carried into Results."""
+    if getattr(plan, "analysis_type", None) != "prediction_model" or not reported:
+        return ""
+    output = _primary_output(evidence, records, plan)
+    if output is None:
+        return ""
+    fields = {field for fact in reported if fact.evidence_id == output.table.evidence_id
+              for field in fact.source_fields}
+    if not fields & _METRICS.keys():
+        return ""
+
+    name = getattr(plan.endpoint, "name", "")
+    label = claim_labels.get(name, name.replace("_", " "))
+    outcome = label if re.fullmatch(r"[A-Za-z][A-Za-z '\-]*", label) else "the prespecified outcome"
+    row = output.row
+    observations = [f"The model predicted {outcome} in a held-out evaluation within the study cohort"]
+    if "auroc" in fields:
+        observations.append(_auc_interpretation(row, {"auroc_ci_low", "auroc_ci_high"} <= fields))
+    elif "average_precision" in fields:
+        observations.append("Average precision summarized how the model ranked stays with the outcome")
+    if "calibration_slope" in fields:
+        slope = float(_format_reader_number(_value(row, "calibration_slope")).replace(",", ""))
+        relation = "below" if slope < 1 else "above" if slope > 1 else "at"
+        observations.append(f"The calibration slope was {relation} the ideal")
+    if "calibration_intercept" in fields:
+        intercept = float(_format_reader_number(_value(row, "calibration_intercept")).replace(",", ""))
+        direction = "negative" if intercept < 0 else "positive" if intercept > 0 else "zero"
+        observations.append(f"The calibration intercept was {direction} at the reported precision")
+    if "brier_score" in fields:
+        observations.append("The Brier score summarized prediction error in the same evaluation")
+    citation = f"{{evidence:{output.table.evidence_id}}}"
+    return " ".join(f"{sentence} {citation}." for sentence in observations) + " Independent validation is required."
+
+
 def _case_results(output):
     results = output.summary.get("prediction_robustness_results") or ()
     has_explicit_refit = False

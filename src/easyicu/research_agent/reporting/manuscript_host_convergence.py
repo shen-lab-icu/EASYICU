@@ -76,7 +76,7 @@ from .manuscript_result_structure import (
     primary_result_heading,
     required_result_subsections,
 )
-from .prediction_report_facts import prediction_performance_report_facts
+from .prediction_report_facts import prediction_conclusion, prediction_performance_report_facts
 from .manuscript_text_primitives import _replace_section_body_safe, _section_bounds  # noqa: F401
 
 _METHODS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -206,8 +206,8 @@ def refill_registered_result_sections(
         if set(_DEDUP_NUMBER_RE.findall(claim.render_reader_text(include_estimate=False, labels=claim_labels)))
         <= set(_DEDUP_NUMBER_RE.findall(claim.render_reader_text(labels=claim_labels)))
     ]
-    if not statements and performance:
-        reported = [fact for fact in performance if fact_sentence_in_results(scaffold, fact.text)]
+    reported = [fact for fact in performance if fact_sentence_in_results(scaffold, fact.text)]
+    if not statements:
         if reported:
             fields = {field for fact in reported for field in fact.source_fields}
             topics = []
@@ -222,9 +222,15 @@ def refill_registered_result_sections(
                 f"The held-out evaluation characterizes model {_format_english_list(topics)} "
                 f"within the study cohort {citations}."
             )
-    if "conclusion" in sections and statements and not _carries_numeric_or_claim(conclusion):
-        scaffold = _ensure_report_section(scaffold, "Conclusion")
-        scaffold = _replace_section_body_safe(scaffold, "Conclusion", "\n\n".join(dict.fromkeys(statements)))
+    if "conclusion" in sections:
+        interpretation = prediction_conclusion(evidence, records, plan, reported, claim_labels)
+        protected = _carries_numeric_or_claim(conclusion)
+        if interpretation or (statements and not protected):
+            scaffold = _ensure_report_section(scaffold, "Conclusion")
+            body = interpretation or "\n\n".join(dict.fromkeys(statements))
+            if interpretation and protected:
+                body += "\n\n" + conclusion
+            scaffold = _replace_section_body_safe(scaffold, "Conclusion", body)
     return _refill_abstract_findings(scaffold, reported_claims, statements)
 
 
