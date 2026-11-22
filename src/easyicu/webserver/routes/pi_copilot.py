@@ -122,7 +122,7 @@ ResearchDocumentNameText = Annotated[
         max_length=64,
         pattern=(
             r"^(?:manuscript_scaffold\.(?:pdf|tex|bib)|manuscript_revision\.pdf|"
-            r"system_validation_report\.(?:html|pdf))$"
+            r"manuscript_audit_appendix\.md|system_validation_report\.(?:html|pdf))$"
         ),
     ),
 ]

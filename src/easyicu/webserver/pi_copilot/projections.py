@@ -747,6 +747,7 @@ def _project_job(
                         "manuscript_revision.pdf",
                         "manuscript_scaffold.tex",
                         "manuscript_scaffold.bib",
+                        "manuscript_audit_appendix.md",
                     }
                     else "research_artifact"
                 ),

@@ -3040,6 +3040,31 @@ def _bind_and_review_manuscript(
     )
 
 
+def _audit_appendix_receipt_entry(run_dir: Path) -> Optional[Dict[str, str]]:
+    """Return a digest-bound receipt row for ``manuscript_audit_appendix.md`` if safely present."""
+    import stat as _stat
+    from ..contracts.product_files import RUN_DOCUMENT_SPECS
+
+    appendix_path = run_dir / "manuscript_audit_appendix.md"
+    try:
+        info = appendix_path.lstat()
+    except OSError:
+        return None
+    max_bytes = int(RUN_DOCUMENT_SPECS["manuscript_audit_appendix.md"]["max_bytes"])
+    if _stat.S_ISLNK(info.st_mode) or not _stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+        return None
+    try:
+        raw = appendix_path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) > max_bytes:
+        return None
+    return {
+        "name": appendix_path.name,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
 def _bind_pdf_receipt_to_bound_manuscript(*, receipt_path: Path, bound_path: Path,
                                           bound: str, run_dir: Path) -> None:
     """Bind a newly rendered PDF receipt to the exact current draft."""
@@ -3052,6 +3077,31 @@ def _bind_pdf_receipt_to_bound_manuscript(*, receipt_path: Path, bound_path: Pat
     if not isinstance(receipt, dict) or receipt.get("schema_version") != "easyicu.manuscript_pdf_receipt.v1":
         raise ValueError("manuscript_pdf_receipt_invalid")
     receipt["bound_manuscript_sha256"] = hashlib.sha256(expected).hexdigest()
+    appendix_entry = _audit_appendix_receipt_entry(run_dir)
+    if appendix_entry is not None:
+        receipt["audit_appendix"] = appendix_entry
+    _atomic_write_text(receipt_path, json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n", expected_root=run_dir)
+
+
+def _bind_audit_appendix_to_pdf_receipt(*, run_dir: Path) -> None:
+    """Bind an optional ``manuscript_audit_appendix.md`` digest into an existing PDF receipt."""
+    from ..authority.evidence_store import _atomic_write_text
+
+    appendix_entry = _audit_appendix_receipt_entry(run_dir)
+    if appendix_entry is None:
+        return
+    receipt_path = run_dir / "manuscript_pdf_receipt.json"
+    if not receipt_path.is_file():
+        return
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(receipt, dict) or receipt.get("schema_version") != "easyicu.manuscript_pdf_receipt.v1":
+        return
+    if receipt.get("audit_appendix") == appendix_entry:
+        return
+    receipt["audit_appendix"] = appendix_entry
     _atomic_write_text(receipt_path, json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n", expected_root=run_dir)
 
 
@@ -3704,6 +3754,8 @@ def _publish_and_audit_manuscript(
             evidence=evidence, findings=findings, bound=bound,
             repro_envelope=repro_envelope, run_dir=run_dir, context=context,
         )
+    if "manuscript_pdf_receipt.json" in written:
+        _bind_audit_appendix_to_pdf_receipt(run_dir=run_dir)
     if requested:
         _record_host_deliveries(plan=plan, run_dir=run_dir, bound=bound, published=written)
 
