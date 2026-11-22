@@ -247,9 +247,9 @@ def test_a_ratio_forest_is_logarithmic_and_prints_each_estimate() -> None:
 
 
 @pytest.mark.parametrize(("low", "high", "first_tick", "last_tick"), [
-    (0.4, 1.2, 0.5, 1.1),
-    (0.8, 3.1, 0.8, 3.0),
-    (1.1, 12.0, 1.0, 10.0),
+    (0.4, 1.2, 0.4, 1.25),
+    (0.8, 3.1, 0.8, 4.0),
+    (1.1, 12.0, 1.0, 12.5),
 ])
 def test_ratio_forest_ticks_span_the_intervals_without_changing_marks(
     low, high, first_tick, last_tick,
@@ -272,12 +272,14 @@ def test_ratio_forest_ticks_span_the_intervals_without_changing_marks(
         assert 3 <= len(ticks) <= 5
         assert ticks[0] == first_tick
         assert ticks[-1] == last_tick
-        assert all(min(low, 1.0) * 0.97 <= tick <= max(high, 1.0) * 1.03 for tick in ticks)
+        # The axis is data-driven (U39): ticks reach the intervals and the null.
+        assert ticks[0] <= min(low, 1.0) * 1.03 and ticks[-1] >= max(high, 1.0) * 0.97
         texts = ax.get_xticklabels()
         assert [text.get_text() for text in texts] == [f"{tick:g}" for tick in ticks]
         boxes = [text.get_window_extent() for text in texts]
         assert all(left.x1 < right.x0 for left, right in zip(boxes, boxes[1:]))
-        assert ax.get_xlim() == pytest.approx((min(low, 1.0) / 1.3, max(high, 1.0) * 1.3))
+        left, right = ax.get_xlim()
+        assert left <= min(low, 1.0, *ticks) and right >= max(high, 1.0, *ticks)
         # The shared interval mark is a square (figures.publication).
         markers = [line for line in ax.lines if line.get_marker() == "s"]
         assert len(markers) == 1

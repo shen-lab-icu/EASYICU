@@ -376,7 +376,8 @@ def test_pipeline_holds_the_sealed_contract_for_the_reviewed_plan(tmp_path):
         dependence=None,
     )
     unsealed = load_current_case_scientific_runtime_authority(projection.authority)
-    draft = _draft_plan()
+    # The association menu binds the available comorbidity index by default (U34).
+    draft = _draft_plan(["age", "sex", "charlson"])
     primary = draft.steps[1]
     requirement = primary.model_requirements[0].model_copy(update={"dependence": None})
     draft = draft.model_copy(
@@ -443,7 +444,7 @@ def test_pipeline_holds_the_sealed_contract_for_the_reviewed_plan(tmp_path):
     sealed = pipeline._scientific_runtime_authorities.current_case
     assert isinstance(sealed, LandmarkCategoricalAssociationRuntimeAuthority)
     assert sealed.adjustment_roster_sealed is True
-    assert sealed.required_adjustment_columns == ("age", "sex")
+    assert sealed.required_adjustment_columns == ("age", "sex", "charlson")
     assert sealed.execution_contract_sha256 != unsealed.execution_contract_sha256
     saved = json.loads(
         (Path(outcome.run_dir) / "analysis_plan.json").read_text(encoding="utf-8")
@@ -451,7 +452,7 @@ def test_pipeline_holds_the_sealed_contract_for_the_reviewed_plan(tmp_path):
     signed_primary = next(
         step for step in saved["steps"] if step["method"] == unsealed.primary_method
     )
-    assert signed_primary["model_requirements"][0]["covariates"] == ["age", "sex"]
+    assert signed_primary["model_requirements"][0]["covariates"] == ["age", "sex", "charlson"]
     assert signed_primary["icu_rule_refs"] == [sealed.plan_rule_ref]
     assert unsealed.plan_rule_ref not in signed_primary["icu_rule_refs"]
     sealed.validate_plan(AnalysisPlan.model_validate(saved))
