@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.reporting.readiness import write_readiness_artifacts
@@ -22,6 +21,7 @@ from easyicu.webserver.scientific_readiness_projection import (
     build_scientific_readiness_projection,
 )
 from tests.support.manuscript_delivery import record_synthetic_audit_appendix
+from tests.support.node import run_node
 
 
 def _setup_synthetic_run_dir(
@@ -431,7 +431,7 @@ console.log(JSON.stringify({{
   html: widget.render(latestRun, wf),
 }}));
 """
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    proc = run_node("node", script, check=True)
     rendered = json.loads(proc.stdout)
     assert "manuscript_scaffold.pdf" in rendered["col"]
     assert "manuscript_scaffold.bib" in rendered["col"]

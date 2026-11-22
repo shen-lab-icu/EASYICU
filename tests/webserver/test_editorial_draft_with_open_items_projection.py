@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 
 from easyicu.webserver import agent_pipeline_runs, problem_bundle, run_record
 from easyicu.webserver.pi_copilot.projections import project_job, project_run_outcome, project_run_row
 from easyicu.webserver.pi_copilot.workflow import build_research_workflow_snapshot
 from easyicu.webserver.run_file_guide import first_report_state, run_file_guide
 from easyicu.webserver.scientific_readiness_projection import build_scientific_readiness_projection
+from tests.support.node import run_node
 
 
 def _write_editorial_draft_run_dir(run_dir: Path, *, critique_status: str = "needs_revision") -> str:
@@ -351,7 +351,7 @@ const col = widget.collection(latestRun, workflow).map(r => r.artifact);
 const html = widget.render(latestRun, workflow);
 console.log(JSON.stringify({{ col, html }}));
 """
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    proc = run_node("node", script, check=True)
     data = json.loads(proc.stdout)
     assert "manuscript_scaffold.pdf" in data["col"]
     assert "manuscript_scaffold.bib" in data["col"]
