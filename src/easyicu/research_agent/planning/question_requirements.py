@@ -1061,6 +1061,7 @@ _SURVIVAL_DESIGN_CLAUSES = {
         rf"|(?:(?:distinguish|separate) and )?exclude prevalent (?:exposure|cases)"
         rf"(?: (?:with )?exposure (?:already )?(?:present|occurring) before (?:{_FOLLOWUP_START})s?"
         rf"| before (?:{_FOLLOWUP_START})s?)?"
+        rf"|exclude exposures? (?:(?:that|which) (?:occurred|arose|was present)|occurring|present) before (?:the )?(?:{_FOLLOWUP_START})s?(?:\s*\(prevalent exposure\))?"
     ),
     "risk_set": (
         r"排除(?:在)?(?:地标|界标)(?:时点|时间)?(?:及以前|时或之前|前)(?:发生的)?(?:事件|结局)(?:或|及|和|与)删失"
@@ -1074,6 +1075,7 @@ _SURVIVAL_DESIGN_CLAUSES = {
 }
 _SURVIVAL_DESIGN_FACT = "landmark_survival_runtime"
 _SURVIVAL_DESIGN_REASON = "typed_survival_design_present"
+DESIGN_CLAUSE_UNSATISFIABLE = "design_clause_unsatisfiable_under_design"
 _SOURCE_ICU_POPULATION_FACT = "source_icu_population"
 _SOURCE_ICU_POPULATION = re.compile(
     r"(?:(?:study )?population\s*:?\s*|研究人群[:：]?)?"
@@ -1432,6 +1434,46 @@ def _survival_clause_evidence(
     return design
 
 
+def _survival_design_gap(facet: str, clause: str, design: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Explain only the mismatch proved by the signed landmark owner."""
+    if facet != "prevalence" or design is None or not re.search(_FOLLOWUP_START, clause, re.IGNORECASE):
+        return None
+    statement = design["statement"]
+    if not statement.get("exposure_onset_column"):
+        return None
+    cutoff = statement.get("prevalent_exposure_cutoff_hours")
+    start = statement.get("followup_start_hours")
+    if cutoff is None or start is None or cutoff >= start:
+        return None
+    return {
+        "reason_code": DESIGN_CLAUSE_UNSATISFIABLE,
+        "clause": clause,
+        "design_family": "landmark_survival",
+        "prevalent_exposure_cutoff_hours": cutoff,
+        "followup_start_hours": start,
+        "explanation": (f"The landmark design retains exposure occurring between the prevalent-exposure "
+                        f"cutoff ({cutoff} hours) and the landmark ({start} hours), where follow-up starts."),
+        "alternatives": [
+            {"design": "time_varying_exposure", "label": "time-varying exposure analysis", "executable": True,
+             "qualification": "Requires a separately reviewed signed owner and suitable longitudinal inputs."},
+            {"design": "clone_censor_weight", "label": "clone-censor-weight target-trial emulation", "executable": True,
+             "qualification": "Requires a separately reviewed signed trial and eligible treatment and endpoint inputs."},
+            {"design": "sequential_trial", "label": "sequential-trial emulation", "executable": False,
+             "qualification": "Suggested, not executable here."},
+        ],
+    }
+
+
+def _survival_clause_row(facet: str, clause: str, design: Mapping[str, Any] | None) -> dict[str, Any]:
+    evidence = _survival_clause_evidence(facet, clause, design=design)
+    gap = _survival_design_gap(facet, clause, design) if evidence is None else None
+    return {
+        "quote": clause, "disposition": "covered" if evidence else "not_covered", "evidence": evidence,
+        **({"reason_code": _SURVIVAL_DESIGN_REASON} if evidence else {}),
+        **({"reason_code": DESIGN_CLAUSE_UNSATISFIABLE, "design_gap": gap} if gap else {}),
+    }
+
+
 def _fact_matches_clause(fact: Mapping[str, Any], clause: str, facet: str) -> bool:
     """A generic default does not override a value or restriction the user stated."""
     statement = json.dumps(fact["statement"], ensure_ascii=False).casefold()
@@ -1553,13 +1595,7 @@ def _judge_clauses(
     quote_span = matcher.find(item.quote)
     for index, clause in enumerate(clauses):
         if item.kind == "analysis" and (survival_facet := _survival_design_facet(clause)):
-            evidence = _survival_clause_evidence(survival_facet, clause, design=survival_design)
-            rows.append({
-                "quote": clause,
-                "disposition": "covered" if evidence else "not_covered",
-                "evidence": evidence,
-                **({"reason_code": _SURVIVAL_DESIGN_REASON} if evidence else {}),
-            })
+            rows.append(_survival_clause_row(survival_facet, clause, survival_design))
             continue
         ph_owners = _ph_diagnostics_owners(
             clause, matcher=matcher, plan=plan, denoted=denoted,
@@ -2204,12 +2240,7 @@ def _judge(
                 host_judged=True,
                 owner_step_ids=tuple(evidence["owner_step_ids"]) if evidence else (),
                 fact="Signed landmark survival authority declares this design." if evidence else None,
-                clauses=({
-                    "quote": item.quote,
-                    "disposition": "covered" if evidence else "not_covered",
-                    "evidence": evidence,
-                    **({"reason_code": _SURVIVAL_DESIGN_REASON} if evidence else {}),
-                },),
+                clauses=(_survival_clause_row(survival_facet, item.quote, survival_design),),
             )
         ph_owners = _ph_diagnostics_owners(item.quote, matcher=matcher, plan=plan, denoted=denoted)
         if ph_owners is not None:
@@ -3031,7 +3062,9 @@ def _unanswered_rows(entry: JudgedRequirement | EffectMeasureJudgment) -> list[d
         if "quote_span" in row:
             row["parent_quote_span"] = row.pop("quote_span")
         return [
-            {**row, "quote": clause["quote"], "parent_quote": entry.quoted_text}
+            {**row, "quote": clause["quote"], "parent_quote": entry.quoted_text,
+             **({"reason_code": clause["reason_code"], "design_gap": clause["design_gap"]}
+                if clause.get("design_gap") else {})}
             for clause in entry.clauses if clause["disposition"] == "not_covered"
         ]
     return [row]
@@ -3123,7 +3156,7 @@ class RecordedJudgment:
 
 def recorded_requirement_omissions(
     run_dir: Path, plan: AnalysisPlan, *, accepted_outcomes: Collection[str] = (),
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     """Answer scope to bind into the scientific review before approval."""
     source = run_dir / QUESTION_REQUIREMENTS_FILENAME
     if not source.is_file():
@@ -3136,13 +3169,14 @@ def recorded_requirement_omissions(
         # The question approval gate refuses an unreadable planning record.
         return []
     return [
-        {"id": entry.requirement.id, "quote": quote, "disposition": entry.disposition}
+        {"id": entry.requirement.id, "quote": clause["quote"], "disposition": entry.disposition,
+         **({"design_gap": clause["design_gap"]} if clause.get("design_gap") else {})}
         for entry in judgment.judged
         if entry.disposition in {"not_covered", "capability_gap", "adopted_default_with_limitation"}
         and not _confirmed_outcome_gap(entry, accepted_outcomes)
-        for quote in (
-            tuple(clause["quote"] for clause in entry.clauses if clause["disposition"] == "not_covered")
-            or (entry.quoted_text,)
+        for clause in (
+            tuple(clause for clause in entry.clauses if clause["disposition"] == "not_covered")
+            or ({"quote": entry.quoted_text},)
         )
     ]
 

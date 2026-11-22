@@ -1995,6 +1995,7 @@ def _draft_manuscript(
     writer_error_message: Optional[str] = None
     review_limitations, review_finding = writer_plan_review_limitations(evidence)
     omitted_outcomes = [item.text for item in review_limitations if item.omitted_outcome_aliases]
+    unmet_design_clauses = [item.text for item in review_limitations if item.design_clause_unmet]
     try:
         extra_digests = tuple(
             block
@@ -2003,11 +2004,11 @@ def _draft_manuscript(
                 reader_figure_digest(reader_figures) if reader_figures else "",
                 (
                     "## Scope approved at plan review\n"
-                    "In the Abstract, describe only the outcomes that were analysed. "
+                    "In the Abstract, describe only the outcomes that were analysed and do not claim an unmet design clause was met. "
                     "State the research objective within the analysed scope. "
                     "The host supplies the partial-answer statements in Limitations.\n"
-                    + "\n".join(omitted_outcomes)
-                ) if omitted_outcomes else "",
+                    + "\n".join([*omitted_outcomes, *unmet_design_clauses])
+                ) if omitted_outcomes or unmet_design_clauses else "",
             )
             if block
         )
