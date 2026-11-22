@@ -217,15 +217,7 @@ from ..replication.notebook import (
     build_requirements_lockfile,
     write_notebook,
 )
-from .reporting_checklist import (
-    build_internal_phenotype_checklist,
-    build_record_checklist,
-    build_strobe_checklist,
-    build_target_checklist,
-    build_tripod_ai_checklist,
-    choose_checklist,
-    plan_has_target_trial,
-)
+from .reporting_checklist import persist_reporting_checklists
 from .reviewer import derive_reviewer_primary_result_bindings, run_reviewer_round
 from ..schema import AnalysisPlan, CritiqueReport, EvidenceRef, ManuscriptDraftPacket, ResearchContext
 from .side_findings import collect_side_findings
@@ -3611,49 +3603,42 @@ def _record_host_deliveries(
 
 def _run_post_binding_causal_audit(
     *,
-    bound_path: Path,
-    current_verified_evidence_records: Sequence[Any],
+    enabled: bool,
+    bound_manuscript: str,
+    evidence_records: Sequence[Any],
     evidence: Any,
-    findings: List[ValidationFinding],
+    findings: list[ValidationFinding],
     run_dir: Path,
 ) -> None:
-    """Run the post-binding O18 causal-claim audit and register its outputs."""
-    try:
-        bound_text = bound_path.read_text(encoding="utf-8")
-    except Exception:
-        bound_text = ""
-    causal_report = run_causal_audit(
-        evidence_records=current_verified_evidence_records,
-        run_dir=run_dir,
-        bound_manuscript=bound_text,
-    )
+    """Audit verified effect records and any manuscript available after binding."""
     causal_json = run_dir / "causal_audit_report.json"
     causal_md = run_dir / "causal_audit_report.md"
-    causal_report.write_json(causal_json)
-    causal_report.write_markdown(causal_md)
-    if evidence.get("causal_audit_report") is None:
-        evidence.register_file(
-            kind="statistic",
-            description=(
-                "Causal-claim audit (O18): effect labels "
-                "(associational / causal_explicit / "
-                "causal_overclaimed) and causal-language hits."
-            ),
-            source_path=causal_json,
-            evidence_id="causal_audit_report",
-            producer="pipeline",
-            generation_mode="system",
-        )
-    if evidence.get("causal_audit_summary") is None:
-        evidence.register_file(
-            kind="log",
-            description="Human-readable causal-audit summary (O18).",
-            source_path=causal_md,
-            evidence_id="causal_audit_summary",
-            producer="pipeline",
-            generation_mode="system",
-        )
-    summary = causal_report.summary()
+    if not enabled:
+        causal_json.unlink(missing_ok=True)
+        causal_md.unlink(missing_ok=True)
+        return
+
+    report = run_causal_audit(
+        evidence_records=evidence_records, run_dir=run_dir, bound_manuscript=bound_manuscript,
+    )
+    report.write_json(causal_json)
+    report.write_markdown(causal_md)
+    audit_record = evidence.register_file(
+        kind="statistic",
+        description=(
+            "Causal-claim audit (O18): effect labels "
+            "(associational / causal_explicit / causal_overclaimed) and causal-language hits."
+        ),
+        source_path=causal_json, evidence_id="causal_audit_report",
+        producer="pipeline", generation_mode="system", on_sha_change="new_id",
+    )
+    evidence.register_file(
+        kind="log", description="Human-readable causal-audit summary (O18).",
+        source_path=causal_md, evidence_id="causal_audit_summary",
+        producer="pipeline", generation_mode="system", on_sha_change="new_id",
+    )
+    audit_id = audit_record.evidence_id
+    summary = report.summary()
     if summary["n_effects_labelled"] > 0 or summary["n_language_errors"] > 0:
         findings.append(
             ValidationFinding(
@@ -3665,11 +3650,11 @@ def _run_post_binding_causal_audit(
                     f"{summary['n_causal_explicit']} causal_explicit, "
                     f"{summary['n_causal_overclaimed']} causal_overclaimed."
                 ),
-                evidence_ids=["causal_audit_report"],
+                evidence_ids=[audit_id],
                 detail=summary,
             )
         )
-    for hit in causal_report.language_hits:
+    for hit in report.language_hits:
         findings.append(
             ValidationFinding(
                 validator="causal_audit",
@@ -3679,8 +3664,7 @@ def _run_post_binding_causal_audit(
                     f"`{hit.pattern}` cited "
                     f"{hit.linked_effect_labels or 'no labelled effect'}."
                 ),
-                evidence_ids=list(hit.linked_evidence_ids)
-                + ["causal_audit_report"],
+                evidence_ids=[*hit.linked_evidence_ids, audit_id],
                 detail={"sentence": hit.sentence[:280]},
             )
         )
@@ -3944,19 +3928,14 @@ def _publish_and_audit_manuscript(
                 )
             )
 
-    # O18 — Causal audit. Run last in the write phase so the
-    # bound manuscript (post binding, post filtering) is what gets
-    # scanned. Associational-effect-with-causal-language is a
-    # warning; causal_overclaimed-with-causal-language is an
-    # error.
-    if pipeline._enable_causal_audit:
-        _run_post_binding_causal_audit(
-            bound_path=bound_path,
-            current_verified_evidence_records=current_verified_evidence_records,
-            evidence=evidence,
-            findings=findings,
-            run_dir=run_dir,
-        )
+    _run_post_binding_causal_audit(
+        enabled=pipeline._enable_causal_audit,
+        bound_manuscript=bound,
+        evidence_records=current_verified_evidence_records,
+        evidence=evidence,
+        findings=findings,
+        run_dir=run_dir,
+    )
 
     # Methodological-rigor gate: does the analysis METHOD match the locked
     # study-design family? Catches a survival question answered with a static
@@ -4009,151 +3988,10 @@ def _publish_and_audit_manuscript(
             )
         )
 
-    # O16 — Report the primary study-design guideline and the applicable
-    # routinely collected data / target-trial extensions.
-    if pipeline._enable_reporting_checklist:
-        try:
-            bound_text = bound_path.read_text(encoding="utf-8")
-        except Exception:
-            bound_text = ""
-        # The checklist is a coverage report over what this run PRODUCED, not
-        # an analysis-facing writer consumer, so it takes its own view here
-        # rather than reading the one frozen near the top of this function.
-        # Everything the checklist asks about -- the bound scaffold, the causal
-        # audit -- is registered by this phase AFTER that freeze, so the frozen
-        # view made it report artefacts as "awaiting" that the same run had
-        # already bound, and cost a fully executed run its reporting-coverage
-        # score. Same digest-verified call, so an old or superseded record still
-        # cannot leak in; only the moment it is taken differs.
-        checklist_evidence_records = evidence.current_verified_records(per_step_records)
-        preferences = getattr(context, "user_preferences", None)
-        analysis_family = (
-            getattr(plan, "analysis_type", None)
-            or getattr(preferences, "inferred_analysis_family", None)
-            or getattr(pipeline, "_benchmark_task_kind", None)
-        )
-        wanted = choose_checklist(
-            analysis_family,
-            database=getattr(getattr(context, "cohort", None), "database", None),
-            requested_names=pipeline._reporting_checklist_names,
-            target_trial=plan_has_target_trial(plan),
-        )
-        checklist_reports = []
-        if "strobe" in wanted:
-            checklist_reports.append(
-                (
-                    "strobe",
-                    build_strobe_checklist(
-                        evidence_records=checklist_evidence_records,
-                        bound_manuscript=bound_text,
-                        task_kind=getattr(pipeline, "_benchmark_task_kind", None),
-                    ),
-                )
-            )
-        if "tripod_ai" in wanted or "tripod+ai" in wanted:
-            checklist_reports.append(
-                (
-                    "tripod_ai",
-                    build_tripod_ai_checklist(
-                        evidence_records=checklist_evidence_records,
-                        bound_manuscript=bound_text,
-                    ),
-                )
-            )
-        if "target" in wanted:
-            checklist_reports.append(
-                (
-                    "target",
-                    build_target_checklist(
-                        evidence_records=checklist_evidence_records,
-                        bound_manuscript=bound_text,
-                    ),
-                )
-            )
-        if "record" in wanted:
-            checklist_reports.append(
-                (
-                    "record",
-                    build_record_checklist(
-                        evidence_records=checklist_evidence_records,
-                        bound_manuscript=bound_text,
-                    ),
-                )
-            )
-        if "internal_phenotype" in wanted:
-            checklist_reports.append(
-                (
-                    "internal_phenotype",
-                    build_internal_phenotype_checklist(
-                        evidence_records=checklist_evidence_records,
-                        bound_manuscript=bound_text,
-                        task_kind=getattr(pipeline, "_benchmark_task_kind", None),
-                    ),
-                )
-            )
-        for key, report in checklist_reports:
-            md_path = run_dir / f"reporting_checklist_{key}.md"
-            json_path = run_dir / f"reporting_checklist_{key}.json"
-            md_path.write_text(report.to_markdown(), encoding="utf-8")
-            json_path.write_text(
-                json.dumps(report.to_json(), indent=2, default=str),
-                encoding="utf-8",
-            )
-            md_evid_id = f"reporting_checklist_{key}"
-            json_evid_id = f"reporting_checklist_{key}_json"
-            if evidence.get(md_evid_id) is None:
-                evidence.register_file(
-                    kind="log",
-                    description=(
-                        f"Auto-filled {report.name} reporting checklist (O16)."
-                    ),
-                    source_path=md_path,
-                    evidence_id=md_evid_id,
-                    producer="pipeline",
-                    generation_mode="system",
-                )
-            if evidence.get(json_evid_id) is None:
-                evidence.register_file(
-                    kind="log",
-                    description=(
-                        f"Structured {report.name} reporting checklist (O16)."
-                    ),
-                    source_path=json_path,
-                    evidence_id=json_evid_id,
-                    producer="pipeline",
-                    generation_mode="system",
-                )
-            summary = report.summary()
-            findings.append(
-                ValidationFinding(
-                    validator="reporting_checklist",
-                    severity="info",
-                    message=(
-                        f"{report.name} coverage {summary['coverage']:.0%} "
-                        f"({summary['n_addressed']} addressed, "
-                        f"{summary['n_partial']} partial, "
-                        f"{summary['n_open']} open, "
-                        f"{summary['n_not_applicable']} n/a)."
-                    ),
-                    evidence_ids=[md_evid_id],
-                    detail=summary,
-                )
-            )
-            # Promote to warning only if coverage < 50 %; reviewers
-            # care about Methods completeness, not every cell.
-            if summary["coverage"] < 0.5:
-                findings.append(
-                    ValidationFinding(
-                        validator="reporting_checklist",
-                        severity="warning",
-                        message=(
-                            f"{report.name} reporting coverage below 50 %; "
-                            "expect reviewer pushback on Methods completeness."
-                        ),
-                        evidence_ids=[md_evid_id],
-                        detail=summary,
-                    )
-                )
+    _write_reporting_checklists(
+        pipeline, bound_manuscript=bound, plan=plan, context=context, evidence=evidence,
+        findings=findings, per_step_records=per_step_records, run_dir=run_dir,
+    )
 
     if pipeline._enable_reviewer_round:
         _run_drafting_reviewer_round(
@@ -4313,6 +4151,7 @@ def _write_reproducibility_artifacts(
     findings: List[ValidationFinding],
     current_verified_evidence_records: Sequence[Any],
     run_dir: Path,
+    plan: AnalysisPlan | None = None,
 ) -> None:
     """Persist the notebook, dependency lock, and development lineage."""
     # O26 — Notebook + lockfile. Concatenates every per-step
@@ -4363,7 +4202,7 @@ def _write_reproducibility_artifacts(
                 )
             )
         notebook_steps: List[NotebookStep] = []
-        intent_by_id = {s.step_id: s.intent for s in plan_result.plan.steps}
+        plan = plan if plan is not None else plan_result.plan
         # Preserve plan order: iterate plan, pick first 'code'
         # evidence per step.
         code_records_by_step: Dict[str, Any] = {}
@@ -4373,7 +4212,7 @@ def _write_reproducibility_artifacts(
             step_id = rec.produced_by_step or ""
             if step_id and step_id not in code_records_by_step:
                 code_records_by_step[step_id] = rec
-        for step in plan_result.plan.steps:
+        for step in plan.steps:
             rec = code_records_by_step.get(step.step_id)
             if rec is None:
                 continue
@@ -4391,30 +4230,25 @@ def _write_reproducibility_artifacts(
             notebook_steps.append(
                 NotebookStep(
                     step_id=step.step_id,
-                    intent=intent_by_id.get(step.step_id, step.intent),
+                    intent=step.intent,
                     code=code_text,
                 )
             )
+        nb_path = run_dir / "run.ipynb"
         if notebook_steps:
             notebook = build_notebook(
                 research_question=plan_result.context.research_question,
                 cohort_relative_path="cohort.parquet",
                 steps=notebook_steps,
             )
-            nb_path = run_dir / "run.ipynb"
             write_notebook(nb_path, notebook)
-            if evidence.get("run_notebook") is None:
-                evidence.register_file(
-                    kind="code",
-                    description=(
-                        "Auto-generated Jupyter notebook re-running "
-                        "every plan step top-to-bottom (O26)."
-                    ),
-                    source_path=nb_path,
-                    evidence_id="run_notebook",
-                    producer="pipeline",
-                    generation_mode="system",
-                )
+            evidence.register_file(
+                kind="code", description="Auto-generated Jupyter notebook re-running every plan step top-to-bottom (O26).",
+                source_path=nb_path, evidence_id="run_notebook",
+                producer="pipeline", generation_mode="system", on_sha_change="new_id",
+            )
+        else:
+            nb_path.unlink(missing_ok=True)
         lockfile_path = run_dir / "requirements.lock.txt"
         lockfile_path.write_text(
             build_requirements_lockfile(captured_runtime_lock), encoding="utf-8"
@@ -4675,25 +4509,46 @@ def _prepare_manuscript_delivery(
     return binding, None
 
 
+def _write_reporting_checklists(
+    pipeline: Any, *, bound_manuscript: str, plan: AnalysisPlan, context: ResearchContext | None,
+    evidence: Any, findings: list[ValidationFinding], per_step_records: Sequence[Mapping[str, Any]],
+    run_dir: Path,
+) -> None:
+    persist_reporting_checklists(
+        enabled=getattr(pipeline, "_enable_reporting_checklist", False),
+        causal_audit_enabled=getattr(pipeline, "_enable_causal_audit", False),
+        requested_names=getattr(pipeline, "_reporting_checklist_names", None),
+        task_kind=getattr(pipeline, "_benchmark_task_kind", None),
+        bound_manuscript=bound_manuscript, plan=plan, context=context, evidence=evidence,
+        findings=findings, per_step_records=per_step_records, run_dir=run_dir,
+    )
+
+
 def _persist_analysis_audits_for_blocked_manuscript(
     pipeline: Any,
     plan_result: PlanPhaseResult,
     execute_result: ExecutePhaseResult,
-    bound_path: Path,
     run_dir: Path,
+    *,
+    bound_manuscript: str = "",
 ) -> None:
-    """Keep the verified analysis auditable when manuscript review blocks delivery."""
+    """Keep verified analysis outputs available when article delivery stops."""
     evidence = plan_result.evidence
     findings = plan_result.findings
     records = evidence.current_verified_records(execute_result.per_step_records)
-    if pipeline._enable_causal_audit:
-        _run_post_binding_causal_audit(
-            bound_path=bound_path,
-            current_verified_evidence_records=records,
-            evidence=evidence,
-            findings=findings,
-            run_dir=run_dir,
-        )
+    _run_post_binding_causal_audit(
+        enabled=getattr(pipeline, "_enable_causal_audit", False),
+        bound_manuscript=bound_manuscript,
+        evidence_records=records,
+        evidence=evidence,
+        findings=findings,
+        run_dir=run_dir,
+    )
+    _write_reporting_checklists(
+        pipeline, bound_manuscript=bound_manuscript, plan=execute_result.plan,
+        context=plan_result.context, evidence=evidence, findings=findings,
+        per_step_records=execute_result.per_step_records, run_dir=run_dir,
+    )
     _write_reproducibility_artifacts(
         pipeline,
         plan_result=plan_result,
@@ -4701,8 +4556,48 @@ def _persist_analysis_audits_for_blocked_manuscript(
         findings=findings,
         current_verified_evidence_records=records,
         run_dir=run_dir,
+        plan=execute_result.plan,
     )
 
+
+def _write_analysis_only_result(
+    pipeline: Any,
+    plan_result: PlanPhaseResult,
+    execute_result: ExecutePhaseResult,
+    run_dir: Path,
+) -> WritePhaseResult:
+    # Typed tables/figures and results_report are the desktop deliverable.
+    # Return before figure publication, Writer/Critic, BibTeX or LaTeX.
+    bound_path = run_dir / "manuscript_scaffold_bound.md"
+    bound_path.write_text(
+        render_not_generated(
+            ManuscriptState.paused("desktop_first_result"),
+            "Typed analysis results are available in results_report.md and the step outputs.",
+        ), encoding="utf-8",
+    )
+    records = getattr(execute_result, "per_step_records", None)
+    if records is not None and execution_gate_status(
+        plan=execute_result.plan, per_step_records=records, context=plan_result.context,
+    )["execution_complete"]:
+        _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, run_dir)
+    return WritePhaseResult(literature=None, bound_path=bound_path)
+
+
+def _blocked_write_result(
+    bound_path: Path, reason: str, *, run_dir: Path, evidence: Any,
+) -> WritePhaseResult:
+    critique = _blocked_manuscript_critique(reason)
+    _persist_manuscript_critique(
+        critique=critique,
+        run_dir=run_dir,
+        evidence=evidence,
+        producer="pipeline",
+    )
+    return WritePhaseResult(
+        literature=None,
+        bound_path=bound_path,
+        manuscript_critique=critique,
+    )
 
 def run_write_phase(
     pipeline,
@@ -4728,16 +4623,7 @@ def run_write_phase(
     if delivery_plan is not None and any(step.host_delivery_kind is not None for step in delivery_plan.steps):
         (run_dir / HOST_DELIVERY_RECEIPT).unlink(missing_ok=True)
     if manuscript_disabled(pipeline, plan_result, execute_result):
-        # Typed tables/figures and results_report are the desktop deliverable.
-        # Return before figure publication, Writer/Critic, BibTeX or LaTeX.
-        bound_path = run_dir / "manuscript_scaffold_bound.md"
-        bound_path.write_text(
-            render_not_generated(
-                ManuscriptState.paused("desktop_first_result"),
-                "Typed analysis results are available in results_report.md and the step outputs.",
-            ), encoding="utf-8",
-        )
-        return WritePhaseResult(literature=None, bound_path=bound_path)
+        return _write_analysis_only_result(pipeline, plan_result, execute_result, run_dir)
     context = plan_result.context
     agent_context = plan_result.agent_context
     evidence = plan_result.evidence
@@ -4770,19 +4656,7 @@ def run_write_phase(
             },
         )
 
-    def blocked_write_result(bound_path: Path, reason: str) -> WritePhaseResult:
-        critique = _blocked_manuscript_critique(reason)
-        _persist_manuscript_critique(
-            critique=critique,
-            run_dir=run_dir,
-            evidence=evidence,
-            producer="pipeline",
-        )
-        return WritePhaseResult(
-            literature=None,
-            bound_path=bound_path,
-            manuscript_critique=critique,
-        )
+    blocked_write_result = partial(_blocked_write_result, run_dir=run_dir, evidence=evidence)
 
     execution_gate = execution_gate_status(
         plan=execute_result.plan,
@@ -4882,6 +4756,8 @@ def run_write_phase(
         try:
             validate_manuscript_exposure_labels(execute_result.plan, context)
         except ManuscriptTableProjectionError as exc:
+            if execution_gate["execution_complete"]:
+                _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, run_dir)
             reason = MANUSCRIPT_TABLE_PROJECTION_BLOCKED
             findings.append(ValidationFinding(
                 validator="manuscript_gate", severity="error", message=str(exc),
@@ -4910,6 +4786,8 @@ def run_write_phase(
     )
 
     if stop_after_analysis:
+        if execution_gate["execution_complete"]:
+            _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, run_dir)
         emit_progress(
             "pause",
             "Analysis phase complete; manuscript generation skipped by user setting.",
@@ -4933,33 +4811,47 @@ def run_write_phase(
             "explicitly paused after analysis.",
         )
 
-    literature = _activate_publication_inputs(
-        pipeline,
-        plan_result=plan_result,
-        agent_context=agent_context,
-        evidence=evidence,
-        findings=findings,
-        role_resolver=role_resolver,
-        prompt_version=prompt_version,
-        run_dir=run_dir,
-        run_id=run_id,
-        emit_progress=emit_progress,
-    )
-    draft, binding = _draft_bind_and_repair_manuscript(
-        pipeline, context=context, agent_context=agent_context, evidence=evidence,
-        findings=findings, literature=literature, per_step_records=per_step_records,
-        plan_result=plan_result, execute_result=execute_result, critic=critic,
-        role_resolver=role_resolver, prompt_version=prompt_version, runtime_state=runtime_state,
-        run_dir=run_dir, run_id=run_id, run_language=run_language,
-        writer_probe_mode=writer_probe_mode, writer_probe_failed_steps=writer_probe_failed_steps,
-        emit_progress=emit_progress,
-    )
-    delivery, blocker = _prepare_manuscript_delivery(
-        pipeline, binding=binding, draft=draft, context=context, plan=execute_result.plan,
-        evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
-        per_step_records=per_step_records, language=run_language,
-    )
+    try:
+        literature = _activate_publication_inputs(
+            pipeline,
+            plan_result=plan_result,
+            agent_context=agent_context,
+            evidence=evidence,
+            findings=findings,
+            role_resolver=role_resolver,
+            prompt_version=prompt_version,
+            run_dir=run_dir,
+            run_id=run_id,
+            emit_progress=emit_progress,
+        )
+        draft, binding = _draft_bind_and_repair_manuscript(
+            pipeline, context=context, agent_context=agent_context, evidence=evidence,
+            findings=findings, literature=literature, per_step_records=per_step_records,
+            plan_result=plan_result, execute_result=execute_result, critic=critic,
+            role_resolver=role_resolver, prompt_version=prompt_version, runtime_state=runtime_state,
+            run_dir=run_dir, run_id=run_id, run_language=run_language,
+            writer_probe_mode=writer_probe_mode, writer_probe_failed_steps=writer_probe_failed_steps,
+            emit_progress=emit_progress,
+        )
+        delivery, blocker = _prepare_manuscript_delivery(
+            pipeline, binding=binding, draft=draft, context=context, plan=execute_result.plan,
+            evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
+            per_step_records=per_step_records, language=run_language,
+        )
+    except EvidenceEnforcementError:
+        if execution_gate["execution_complete"]:
+            try:
+                _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, run_dir)
+            except Exception as exc:
+                findings.append(ValidationFinding(
+                    validator="analysis_artifacts", severity="error",
+                    message="Failed to persist completed-analysis diagnostics after a manuscript integrity stop.",
+                    detail={"error_type": type(exc).__name__},
+                ))
+        raise
     if blocker is not None:
+        if execution_gate["execution_complete"]:
+            _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, run_dir)
         return blocked_write_result(delivery.bound_path, blocker)
     result = WritePhaseResult(
         literature=literature,
@@ -4970,7 +4862,10 @@ def run_write_phase(
         writer_probe_failed_steps=tuple(writer_probe_failed_steps),
     )
     if delivery.manuscript_critique.status == "blocked":
-        _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, delivery.bound_path, run_dir)
+        if execution_gate["execution_complete"]:
+            _persist_analysis_audits_for_blocked_manuscript(
+                pipeline, plan_result, execute_result, run_dir, bound_manuscript=delivery.bound,
+            )
         return result
     current_verified_evidence_records = (
         evidence.current_verified_records(per_step_records)
