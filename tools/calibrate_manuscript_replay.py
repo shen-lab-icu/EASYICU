@@ -49,15 +49,18 @@ def _child_environment(tree, scratch):
     )
 
 
-def _run_replay(tree, scratch, name, sources, proof_root):
+def _run_replay(tree, scratch, name, sources, proof_root, *, explain=False):
     selection = scratch / f'{name}-selection.json'
     output = scratch / f'{name}-result.json'
     selection.write_text(json.dumps([
         {'path': str(source), 'original_outcome': outcome} for source, outcome in sources.items()
     ]), encoding='utf-8')
+    command = [sys.executable, str(_REPO / 'tools/replay_manuscript_gates.py'), '--corpus', str(selection),
+               '--proof-root', str(proof_root), '--scratch', str(scratch), '--output', str(output)]
+    if explain:
+        command.append('--explain')
     result = subprocess.run(
-        [sys.executable, str(_REPO / 'tools/replay_manuscript_gates.py'), '--corpus', str(selection),
-         '--proof-root', str(proof_root), '--scratch', str(scratch), '--output', str(output)],
+        command,
         cwd=tree, env=_child_environment(tree, scratch), stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
     )
@@ -94,6 +97,7 @@ def _write_report(path, payload):
     with tempfile.TemporaryDirectory(prefix='replay-report-', dir=directory) as private:
         staged = Path(private) / 'report.json'
         staged.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        staged.chmod(0o600)
         os.replace(staged, path)
 
 
@@ -106,7 +110,7 @@ def prepare_corpus(corpus, pilot_root, proof_root):
         build_proofs(source, proof_directory(proof_root, source))
 
 
-def calibrate(corpus, pilot_root, proof_root, scratch, output, *, compare=None, diagnostics=None):
+def calibrate(corpus, pilot_root, proof_root, scratch, output, *, compare=None, diagnostics=None, explain=False):
     sources = _resolved_corpus(corpus, pilot_root)
     for path in (proof_root, scratch, output, diagnostics):
         if path is not None:
@@ -127,16 +131,19 @@ def calibrate(corpus, pilot_root, proof_root, scratch, output, *, compare=None, 
             if not group:
                 continue
             with _worktree(session / tip, commit) as tree:
-                result = _run_replay(tree, session, tip, group, proof_root)
+                result = _run_replay(tree, session, tip, group, proof_root, explain=explain)
             own_tip.update({row['run_id']: {
                 'tip': commit, 'outcome': row['outcome'], 'blocking_reasons': row['blocking_reasons'],
+                **({'explanation': row['explanation']} if 'explanation' in row else {}),
             } for row in result['runs']})
 
         if any(item['outcome'] != 'passed' for item in own_tip.values()):
             if diagnostics is not None:
                 _write_report(diagnostics, {'schema_version': _SCHEMA, 'calibration_passed': False, 'runs': own_tip})
             raise ReplayError('replay_same_tip_calibration_failed')
-        current = _run_replay(_REPO, session, 'current', {source: key[0] for source, key in sources.items()}, proof_root)
+        current = _run_replay(
+            _REPO, session, 'current', {source: key[0] for source, key in sources.items()}, proof_root, explain=explain,
+        )
         current['calibration_passed'] = True
         current['tested_base_tip'] = _git('rev-parse', 'HEAD')
         for row in current['runs']:
@@ -161,16 +168,19 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--compare', type=Path)
     parser.add_argument('--diagnostics', type=Path, help='Path-hashed same-tip failures if calibration stops.')
+    parser.add_argument('--explain', action='store_true', help='Include typed binding diagnostics in private JSON.')
     args = parser.parse_args()
     if not args.prepare_proofs and (args.output is None or args.scratch is None):
         parser.error('calibration requires --output and a private --scratch or TMPDIR')
+    if args.explain and (args.prepare_proofs or args.diagnostics is None):
+        parser.error('--explain requires calibration with --diagnostics')
     try:
         if args.prepare_proofs:
             prepare_corpus(args.corpus, args.pilot_root.resolve(), args.proof_root)
         else:
             result = calibrate(
                 args.corpus, args.pilot_root.resolve(), args.proof_root.resolve(), args.scratch, args.output,
-                compare=args.compare, diagnostics=args.diagnostics,
+                compare=args.compare, diagnostics=args.diagnostics, explain=args.explain,
             )
             print(' '.join(f'{outcome}={_public_count(count)}' for outcome, count in result['totals'].items()))
     except ReplayError as exc:
