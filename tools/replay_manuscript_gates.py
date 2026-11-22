@@ -278,7 +278,9 @@ def _aggregate_csv_header(stream, *, figure_source: bool, cohort_flow: bool = Fa
         # Renderers index rows of an already aggregated source table.
         normalized.discard("source_row_index")
     if cohort_flow and (
-        len(fields) != len(set(fields)) or not _FLOW_REQUIRED <= set(fields) <= _FLOW_REQUIRED | _FLOW_OPTIONAL
+        len(fields) != len(set(fields)) or not (
+            set(fields) == {"stage", "n"} or _FLOW_REQUIRED <= set(fields) <= _FLOW_REQUIRED | _FLOW_OPTIONAL
+        )
     ):
         raise ReplayError("replay_unsafe_archive_file")
     if not fields or len(header) > _MAX_HEADER or any(_ROW_FIELD.search(field) for field in normalized):
