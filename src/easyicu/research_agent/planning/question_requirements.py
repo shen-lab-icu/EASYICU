@@ -134,10 +134,16 @@ from .requirement_coverage import (
     PlanRequirementCoverage,
     PlanRequirementCoverageRecord,
     RequirementCoverageStatus,
+    cohort_accounting_owner_steps,
     concept_relatives,
+    measurement_audit_owner_steps,
+    phenotyping_owner_steps,
     planned_delivery_evidence,
     planned_run_delivery_evidence,
+    prediction_model_owner_steps,
     requested_plan_deliverables,
+    sensitivity_analysis_owner_steps,
+    survival_ph_diagnostics_owner_steps,
 )
 from .requirement_typing.source import has_source_alternatives
 
@@ -167,6 +173,10 @@ RequirementKind = Literal[
     "estimand",
     "analysis",
     "cohort_accounting",
+    "measurement_audit",
+    "sensitivity_analysis",
+    "prediction_model",
+    "phenotyping",
     "definition",
     "delivery",
     "design_rationale",
@@ -227,6 +237,7 @@ DEFAULT_HANDLING_LIMITATION_REASON = (
 )
 UNKNOWN_KIND_REASON = "question_requirement_kind_unknown"
 QUESTION_REQUIREMENT_NOT_COVERED_DECISION = "QUESTION_REQUIREMENT_NOT_COVERED"
+QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION = "QUESTION_REQUIREMENT_CAPABILITY_GAP"
 DEFAULT_HANDLING_OPTION_ID = "adopt_default_record_limitation"
 DEFAULT_HANDLING_CONFIRMATION_KEY = "plan_question_requirement_default_adopted"
 UNSTATED_REASON = "question_named_concept_unstated"
@@ -251,7 +262,10 @@ QUESTION_REQUIREMENTS_GUIDE = (
     "question's own words: a comparison of the model or estimate with an existing score, "
     "model or estimate (benchmark), a named subgroup (subgroup), a named estimand or "
     "performance measure (estimand), counts of included/excluded rows by eligibility "
-    "reason (cohort_accounting), or any other named analysis (analysis). Cohort "
+    "reason (cohort_accounting), a missingness or measurement audit (measurement_audit), "
+    "a complete-case or missing-data sensitivity variant (sensitivity_analysis), "
+    "a static prediction model (prediction_model), clinical subtype or trajectory "
+    "clustering (phenotyping), or any other named analysis (analysis). Cohort "
     "accounting is an explicit count-reporting requirement, not definition_only; "
     "it is answered by the typed cohort/attrition owner, not an outcome model. Name the "
     "concepts each one reads. Set coverage to plan when the plan answers it, to "
@@ -283,8 +297,10 @@ QUESTION_REQUIREMENTS_GUIDE = (
     "the requirement's quote; use clauses=[] for an atomic requirement. "
     "Only kind=analysis may carry non-empty clauses; all other kinds use clauses=[]. "
     "Non-empty clauses tile the complete quote in order, with only whitespace or CJK/ASCII punctuation between or after them. "
-    "For an analysis of multiple question-named exposures, list every exposure "
-    "in analysis_exposures and concepts, including the primary. A definition "
+    "For an analysis whose quote explicitly names two or more competing exposures, list every "
+    "exposure in analysis_exposures and concepts, including the primary. Never set "
+    "analysis_exposures or coverage needs_choice on design, alignment, missingness, stability, "
+    "or methods requirements that do not name competing exposures. A definition "
     "does not replace an exposure analysis. If this family cannot carry them "
     "together, use coverage needs_choice: the review will ask whether to analyse "
     "both, keep the current primary with the other secondary, or keep only the "
@@ -990,13 +1006,51 @@ _METHOD_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _METHOD_FACETS = {
-    "window": r"时间窗|测量窗|观察窗|\bwindow\b|\btime zero\b",
+    "window": (
+        r"时间窗|测量窗|观察窗|前\s*\d+\s*小时|"
+        r"\bwindow\b|\btime zero\b|\bfirst[- ]?\d+[- ]?h(?:our)?s?\b|\b0\s*[-–—]\s*\d+\s*h(?:our)?s?\b"
+    ),
     "unit": r"单位|\bunits?\b",
     "grading": r"分级|评分规则|\bgrading\b|\bthresholds?\b",
     "covariates": r"协变量|调整集|\bcovariates?\b|\badjustment set\b",
     "repeated_stays": r"重复入住|重复入院|\brepeat(?:ed)?[ -](?:icu[ -])?(?:stay|admission)s?\b",
 }
 _DEFAULT_CLAIM = re.compile(r"\b(?:host|system)(?:'s)?\s+defaults?\b|(?:宿主|系统)(?:默认|缺省)", re.IGNORECASE)
+_PREDICTION_CLAUSE_RE = re.compile(
+    r"\bprediction\s+model\b|\bpredict(?:ive|ion)\b|预测模型|风险预测", re.IGNORECASE
+)
+_PH_DIAGNOSTIC_CLAUSE_RE = re.compile(
+    r"\b(?:ph|proportional\s+hazards?)\b|\bconstant\s+(?:hr|hazard\s+ratio)\b|比例风险|恒定\s*hr",
+    re.IGNORECASE,
+)
+_MEASUREMENT_AUDIT_CLAUSE_RE = re.compile(
+    r"\b(?:missing(?:ness)?|measurement)\s+audit\b|\baudit\s+missing(?:ness)?\b|缺失审计|审计缺失|测量审计",
+    re.IGNORECASE,
+)
+_SENSITIVITY_CLAUSE_RE = re.compile(
+    r"\b(?:complete[- ]case|missing[- ]data)\s+sensitivity\b|\bsensitivity\s+analy(?:sis|ses)\b|缺失(?:处理|值)?敏感性|完整病例敏感性",
+    re.IGNORECASE,
+)
+_COHORT_ATTRITION_CLAUSE_RE = re.compile(
+    r"\b(?:sample\s+shrinkage|cohort\s+(?:flow|attrition)|excluded\s+(?:rows|counts|stays))\b|样本缩减|排除人数|队列流程",
+    re.IGNORECASE,
+)
+_PHENOTYPING_CLAUSE_RE = re.compile(
+    r"\b(?:clinical\s+)?(?:subtypes?|phenotypes?|clusters?)\b|临床亚型|表型|聚类分型",
+    re.IGNORECASE,
+)
+_ALTERNATIVE_CONJUNCTION_RE = re.compile(
+    r"\b(?:or|vs\.?|versus)\b|或者|还是|或", re.IGNORECASE
+)
+_MULTI_EXPOSURE_PHRASE_RE = re.compile(
+    r"\b(?:two|both|multiple)\s+(?:\w+\s+){0,2}(?:exposures?|signals?|markers?|treatments?|interventions?|measures?)\b"
+    r"|两种暴露|两个暴露|双重暴露|两者(?:均|都)",
+    re.IGNORECASE,
+)
+_EXPOSURE_SUFFIXES = (
+    "_first", "_last", "_min", "_max", "_mean", "_sum",
+    "_duration", "_status", "_flag", "_ind", "_24h", "_48h",
+)
 
 
 def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
@@ -1004,12 +1058,18 @@ def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
 
     Scientific conjunctions are never inferred to be methods statements. An
     unknown member of a methods list is retained, so a familiar clause cannot
-    hide an unanswered one.
+    hide an unanswered one. A single-element clause list that merely repeats
+    an atomic non-methods quote is treated as atomic rather than compound.
     """
     if item.kind != "analysis" or item.gap or item.analysis_exposures:
         return ()
     match = _METHOD_REQUEST.match(item.quote)
     if not match or not any(re.search(p, item.quote, re.IGNORECASE) for p in _METHOD_FACETS.values()):
+        if (
+            len(item.clauses) == 1
+            and normalize_question_quote(item.clauses[0]) == normalize_question_quote(item.quote)
+        ):
+            return ()
         return tuple(item.clauses)
     text = item.quote[match.end():]
     return tuple(
@@ -1211,15 +1271,83 @@ def _fact_matches_clause(fact: Mapping[str, Any], clause: str, facet: str) -> bo
     return True
 
 
+def _typed_clause_owner_evidence(
+    clause: str,
+    *,
+    plan: AnalysisPlan,
+    denoted: Sequence[frozenset[str]],
+    sealed_owner_concepts: Mapping[str, Collection[str]],
+) -> dict[str, Any] | None:
+    """Verify a clause only when a typed host owner on ``plan`` actually produces it."""
+
+    checks: tuple[tuple[re.Pattern[str], Callable[[], tuple[str, ...]], str], ...] = (
+        (
+            _PREDICTION_CLAUSE_RE,
+            lambda: prediction_model_owner_steps(plan, denoted),
+            "Typed static prediction primary step covers the requested model and inputs.",
+        ),
+        (
+            _PH_DIAGNOSTIC_CLAUSE_RE,
+            lambda: survival_ph_diagnostics_owner_steps(plan, denoted),
+            "Sealed survival suite declares PH diagnostics, RMST, and time-varying summaries.",
+        ),
+        (
+            _MEASUREMENT_AUDIT_CLAUSE_RE,
+            lambda: measurement_audit_owner_steps(plan, denoted),
+            "Typed measurement-audit step covers the requested missingness/measurement audit.",
+        ),
+        (
+            _SENSITIVITY_CLAUSE_RE,
+            lambda: sensitivity_analysis_owner_steps(plan, denoted),
+            "Typed sensitivity/robustness step covers the requested sensitivity variant.",
+        ),
+        (
+            _COHORT_ATTRITION_CLAUSE_RE,
+            lambda: cohort_accounting_owner_steps(plan, denoted),
+            "Typed cohort-definition step covers cohort attrition accounting.",
+        ),
+        (
+            _PHENOTYPING_CLAUSE_RE,
+            lambda: phenotyping_owner_steps(
+                plan, denoted, sealed_owner_concepts=sealed_owner_concepts
+            ),
+            "Typed phenotyping/trajectory primary step covers subtype identification.",
+        ),
+    )
+    for pattern, finder, statement in checks:
+        if not pattern.search(clause):
+            continue
+        owners = finder()
+        if owners:
+            return {
+                "source": "host_verified",
+                "source_ref": f"analysis_plan.json.steps[{owners[0]}]",
+                "owner_step_ids": list(owners),
+                "statement": statement,
+            }
+    return None
+
+
 def _judge_clauses(
     item: QuestionRequirement, *, requirements: Sequence[QuestionRequirement],
     plan: AnalysisPlan, host_facts: Sequence[Mapping[str, Any]],
+    relatives: Callable[[str], frozenset[str]] | None = None,
+    sealed_owner_concepts: Mapping[str, Collection[str]] | None = None,
+    compiled_plan_sha256: str | None = None,
 ) -> tuple[dict[str, Any], ...]:
     clauses = requirement_clauses(item)
     if not clauses:
         return ()
     rows = []
     digest = analysis_plan_sha256(plan) if host_facts else ""
+    valid_digests = {value for value in (digest, compiled_plan_sha256) if value}
+    step_ids = {step.step_id for step in plan.steps}
+    proposal = getattr(plan, "adjustment_proposal", None)
+    proposal_present = bool(proposal and proposal.source_step_id in step_ids)
+    denoted = [
+        relatives(concept) if relatives is not None else frozenset({concept})
+        for concept in item.concepts
+    ]
     for index, clause in enumerate(clauses):
         planned = requested_plan_deliverables(clause) if not item.concepts else ()
         if planned:
@@ -1246,7 +1374,12 @@ def _judge_clauses(
         candidates = [dict(value) for value in host_facts if (
             facet is not None and value.get("facet") == facet
             and isinstance(value.get("source_ref"), str) and value["source_ref"].strip()
-            and value.get("statement") and value.get("plan_sha256") == digest
+            and value.get("statement") and value.get("plan_sha256") in valid_digests
+            and (
+                facet != "covariates"
+                or value.get("plan_sha256") == digest
+                or proposal_present
+            )
             and (not value.get("concepts") or concepts.intersection(value["concepts"]))
             and _fact_matches_clause(value, clause, facet)
         )]
@@ -1261,10 +1394,24 @@ def _judge_clauses(
             )]
         fact = next(iter(candidates), None)
         stated = next((source for source in sources if not _DEFAULT_CLAIM.search(source.note or "")), None)
-        evidence = fact or ({
-            "source": "plan_declared", "source_ref": f"question_requirements.json.stated[{stated.id}]",
-            "statement": stated.note,
-        } if stated else _plan_clause_statement(plan, clause))
+        evidence = (
+            fact
+            or (
+                {
+                    "source": "plan_declared",
+                    "source_ref": f"question_requirements.json.stated[{stated.id}]",
+                    "statement": stated.note,
+                }
+                if stated
+                else _plan_clause_statement(plan, clause)
+            )
+            or _typed_clause_owner_evidence(
+                clause,
+                plan=plan,
+                denoted=denoted,
+                sealed_owner_concepts=sealed_owner_concepts or {},
+            )
+        )
         rows.append({
             "quote": clause, "disposition": "covered" if evidence else "not_covered",
             "evidence": evidence,
@@ -1290,28 +1437,214 @@ def _plan_clause_statement(plan: AnalysisPlan, clause: str) -> dict[str, str] | 
     return None
 
 
+def _strip_exposure_suffix(name: str) -> str:
+    lowered = name.casefold()
+    for suffix in _EXPOSURE_SUFFIXES:
+        if lowered.endswith(suffix) and len(lowered) > len(suffix) + 1:
+            return lowered[:-len(suffix)]
+    return lowered
+
+
+_CJK_LEADING_QUALIFIERS = ("总", "血浆", "血清", "动脉", "静脉", "血", "尿")
+_CJK_TRAILING_QUALIFIERS = (
+    "时间窗", "评分", "分项", "指标", "模式", "状态", "水平", "浓度",
+    "计数", "测定", "检查", "数值", "值", "量",
+)
+_EN_QUALIFIER_WORDS = re.compile(
+    r"^(?:total|serum|plasma|blood|arterial|venous)\s+|"
+    r"\s+(?:score|subscore|component|level|concentration|count|status|mode|windows?|duration)$",
+    re.IGNORECASE,
+)
+
+
+def _compact_cjk(text: str) -> str:
+    """Remove whitespace adjacent to CJK characters so 'X 肝脏' matches 'X肝脏'."""
+    collapsed = _words(text).casefold()
+    collapsed = re.sub(r"(?<=[\u3400-\u9fff])\s+|\s+(?=[\u3400-\u9fff])", "", collapsed)
+    return collapsed
+
+
+def _term_variants(raw: str) -> set[str]:
+    clean = _words(raw).strip(" ()（）[]【】")
+    if not clean:
+        return set()
+    variants: set[str] = {clean}
+    if re.search(r"[\u3400-\u9fff]", clean):
+        compact = _compact_cjk(clean)
+        variants.add(compact)
+        frontier = {compact}
+        while frontier:
+            next_frontier: set[str] = set()
+            for candidate in frontier:
+                for suffix in _CJK_TRAILING_QUALIFIERS:
+                    if candidate.endswith(suffix) and len(candidate) - len(suffix) >= 2:
+                        stem = candidate[:-len(suffix)]
+                        if stem not in variants:
+                            variants.add(stem)
+                            next_frontier.add(stem)
+                for prefix in _CJK_LEADING_QUALIFIERS:
+                    if candidate.startswith(prefix) and len(candidate) - len(prefix) >= 2:
+                        stem = candidate[len(prefix):]
+                        if stem not in variants:
+                            variants.add(stem)
+                            next_frontier.add(stem)
+            frontier = next_frontier
+    else:
+        trimmed = _EN_QUALIFIER_WORDS.sub("", clean).strip()
+        if trimmed and trimmed != clean:
+            variants.add(trimmed)
+    return variants
+
+
+def _term_matches_quote(term: str, quote_folded: str, quote_compact: str) -> bool:
+    clean = _words(term).casefold().strip(" ()（）[]【】")
+    if len(clean) < 2:
+        return False
+    if re.search(r"[\u3400-\u9fff]", clean):
+        return _compact_cjk(clean) in quote_compact
+    if len(clean) < 3 and not re.search(r"[_0-9]", clean):
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(clean)}(?![a-z0-9])", quote_folded))
+
+
+def _exposure_surface_terms(
+    exposure: str,
+    *,
+    requirements: Sequence[QuestionRequirement],
+    plan: AnalysisPlan | None,
+    named: Sequence[NamedQuestionConcept],
+) -> set[str]:
+    raw_terms: set[str] = {exposure, exposure.replace("_", " ")}
+    base = _strip_exposure_suffix(exposure)
+    if base:
+        raw_terms.add(base)
+        raw_terms.add(base.replace("_", " "))
+        prefix = base.split("_", 1)[0]
+        if len(prefix) >= 4:
+            raw_terms.add(prefix)
+    if plan is not None:
+        labels = getattr(plan, "display_labels", None)
+        if isinstance(labels, Mapping):
+            label = labels.get(exposure)
+            if isinstance(label, str) and label.strip():
+                raw_terms.add(label.strip())
+    for item in named:
+        if exposure in item.concepts or base in item.concepts:
+            if item.evidence:
+                raw_terms.add(item.evidence)
+    for other in requirements:
+        if len(other.concepts) == 1 and other.concepts[0] == exposure and other.quote:
+            raw_terms.add(other.quote)
+    try:
+        from easyicu.concept.catalog import CONCEPT_DICTIONARY
+    except Exception:
+        CONCEPT_DICTIONARY = {}
+    for key in (exposure, base):
+        entry = CONCEPT_DICTIONARY.get(key)
+        if not entry:
+            continue
+        for label in entry[:2]:
+            text = str(label or "").strip()
+            if not text:
+                continue
+            raw_terms.add(text)
+            for part in re.split(r"[/()（）—:,，、]+", text):
+                piece = part.strip()
+                if len(piece) >= 2:
+                    raw_terms.add(piece)
+    expanded: set[str] = set()
+    for term in raw_terms:
+        expanded.update(_term_variants(term))
+    return expanded
+
+
+def quote_names_competing_exposures(
+    quote: str,
+    exposures: Sequence[str],
+    *,
+    requirements: Sequence[QuestionRequirement] = (),
+    plan: AnalysisPlan | None = None,
+    named: Sequence[NamedQuestionConcept] = (),
+) -> bool:
+    """Whether ``quote`` explicitly names two or more competing exposures to arrange.
+
+    Design, alignment, missingness, stability, and methods requirements that do
+    not name competing exposures return ``False`` even when multiple clinical
+    concepts are attached to the requirement.
+    """
+    unique = tuple(dict.fromkeys(str(value).strip() for value in exposures if str(value or "").strip()))
+    if len(unique) < 2:
+        return False
+    text = _words(quote)
+    if not text or _METHOD_REQUEST.match(text):
+        return False
+    folded = text.casefold()
+    compact = _compact_cjk(text)
+    if _MULTI_EXPOSURE_PHRASE_RE.search(text):
+        return True
+    matched_by_exposure: dict[str, set[str]] = {}
+    for exposure in unique:
+        terms = _exposure_surface_terms(
+            exposure, requirements=requirements, plan=plan, named=named
+        )
+        hits = {
+            _compact_cjk(term) if re.search(r"[\u3400-\u9fff]", term) else _words(term).casefold()
+            for term in terms
+            if _term_matches_quote(term, folded, compact)
+        }
+        if hits:
+            matched_by_exposure[exposure] = hits
+    if len(matched_by_exposure) < 2:
+        return False
+    # Distinct surface mentions (e.g. "sig_alpha and sig_beta") always name
+    # competing exposures. When two exposure columns share the same stem
+    # (e.g. status vs duration of one intervention), require an explicit
+    # alternative operationalization conjunction ("or" / "vs" / "或").
+    distinct_terms = set().union(*matched_by_exposure.values())
+    if len(distinct_terms) >= 2 and any(
+        len(left - right) > 0 and len(right - left) > 0
+        for index, left in enumerate(matched_by_exposure.values())
+        for right in list(matched_by_exposure.values())[index + 1:]
+    ):
+        return True
+    return bool(_ALTERNATIVE_CONJUNCTION_RE.search(text))
+
+
 def question_analysis_exposures(
     item: QuestionRequirement, requirements: Sequence[QuestionRequirement],
     *, sealed: Sequence[str],
+    plan: AnalysisPlan | None = None,
+    named: Sequence[NamedQuestionConcept] = (),
 ) -> tuple[str, ...]:
     """The exposures this analysis asks to study, retaining old definition demotions.
 
-    New specs name their exposure roles explicitly. The legacy reader requires
-    a joint association requirement with both sealed coordinates, plus a
-    separate definition-only demotion; it never treats every covariate as an
-    exposure merely because a model reads it.
+    New specs name their exposure roles explicitly. Only requirements whose own
+    quote names two or more competing exposure candidates trigger an exposure
+    arrangement choice; design/methods/single-exposure requirements never do.
     """
     if item.kind != "analysis" or item.gap:
         return ()
     if len(item.analysis_exposures) > 1:
-        return tuple(item.analysis_exposures)
+        candidates = tuple(item.analysis_exposures)
+        if quote_names_competing_exposures(
+            item.quote, candidates, requirements=requirements, plan=plan, named=named,
+        ):
+            return candidates
+        return ()
     if len(sealed) != 2 or not set(sealed) <= set(item.concepts):
         return ()
     if not re.search(r"association|relationship|against|关联|关系", item.quote, re.IGNORECASE):
         return ()
     defined = {concept for other in requirements if other.kind == "definition" for concept in other.concepts}
     additional = [concept for concept in item.concepts if concept in defined and concept not in sealed]
-    return (sealed[0], *additional) if additional else ()
+    if not additional:
+        return ()
+    candidates = (sealed[0], *additional)
+    if quote_names_competing_exposures(
+        item.quote, candidates, requirements=requirements, plan=plan, named=named,
+    ):
+        return candidates
+    return ()
 
 
 def _judge_exposures(
@@ -1398,6 +1731,8 @@ def judge_question_requirements(
     question: str | None = None,
     decisions: Sequence[ExposureArrangementDecision] = (),
     adopt_default_limitation: bool = False,
+    compiled_plan_sha256: str | None = None,
+    named: Sequence[NamedQuestionConcept] = (),
 ) -> tuple[JudgedRequirement, ...]:
     """Decide how the compiled plan answers each stated requirement.
 
@@ -1418,6 +1753,8 @@ def judge_question_requirements(
             sealed_owner_concepts=sealed_owner_concepts or {},
             requirements=requirements, host_facts=host_facts, sealed=sealed,
             decisions=decisions,
+            compiled_plan_sha256=compiled_plan_sha256,
+            named=named,
         )
         for item in requirements
     )
@@ -1443,6 +1780,8 @@ def _judge(
     host_facts: Sequence[Mapping[str, Any]],
     sealed: Sequence[str],
     decisions: Sequence[ExposureArrangementDecision] = (),
+    compiled_plan_sha256: str | None = None,
+    named: Sequence[NamedQuestionConcept] = (),
 ) -> JudgedRequirement:
     if item.kind not in KNOWN_REQUIREMENT_KINDS:
         return JudgedRequirement(
@@ -1513,13 +1852,23 @@ def _judge(
             gap=item.gap, verification="unverified" if item.gap else None,
             fact="The plan lacks a typed owner for at least one requested deliverable.",
         )
-    exposures = question_analysis_exposures(item, requirements, sealed=sealed)
+    exposures = question_analysis_exposures(
+        item, requirements, sealed=sealed, plan=plan, named=named,
+    )
     if exposures:
         decision = next((row for row in decisions if row.answers(exposures)), None)
         return _judge_exposures(
             item, exposures, plan=plan, sealed=sealed, relatives=relatives, decision=decision,
         )
-    clauses = _judge_clauses(item, requirements=requirements, plan=plan, host_facts=host_facts)
+    clauses = _judge_clauses(
+        item,
+        requirements=requirements,
+        plan=plan,
+        host_facts=host_facts,
+        relatives=relatives,
+        sealed_owner_concepts=sealed_owner_concepts,
+        compiled_plan_sha256=compiled_plan_sha256,
+    )
     if clauses:
         complete = all(row["disposition"] == "covered" for row in clauses)
         return JudgedRequirement(
@@ -1564,26 +1913,35 @@ def _judge(
             check_gap=check_gap, reading=reading,
         )
     if item.kind == "cohort_accounting" and item.gap is None:
-        from ..contracts.primary_cohort import primary_analysis_cohort_producer_uses_universe
-
         # Attrition is produced by the unique typed cohort owner, often an
         # auxiliary step. Keep ordinary auxiliary reads, models and figures
         # outside this authority; neither prose nor an input alone grants it.
         # Its typed row identity is also a consumed concept: accounting does
         # not require treating the identity as an ordinary clinical variable.
-        owners = tuple(
-            step.step_id for step in plan.steps
-            if denoted and step.cohort_definition_spec is not None
-            and primary_analysis_cohort_producer_uses_universe(step=step, plan=plan)
-            and all(
-                columns & (set(step.inputs) | {step.cohort_definition_spec.identity_column})
-                for columns in denoted
-            )
-        )
+        owners = cohort_accounting_owner_steps(plan, denoted) if denoted else ()
         return JudgedRequirement(
             item, "covered" if owners else "not_covered",
             "typed_plan_owner_present" if owners else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
             owner_step_ids=owners, host_judged=bool(owners), reading_step_ids=owners,
+        )
+    if item.kind in {"measurement_audit", "sensitivity_analysis", "prediction_model", "phenotyping"} and item.gap is None:
+        if item.kind == "measurement_audit":
+            owners = measurement_audit_owner_steps(plan, denoted)
+        elif item.kind == "sensitivity_analysis":
+            owners = sensitivity_analysis_owner_steps(plan, denoted)
+        elif item.kind == "prediction_model":
+            owners = prediction_model_owner_steps(plan, denoted)
+        else:
+            owners = phenotyping_owner_steps(
+                plan, denoted, sealed_owner_concepts=sealed_owner_concepts
+            )
+        return JudgedRequirement(
+            item,
+            "covered" if owners else "not_covered",
+            "typed_plan_owner_present" if owners else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+            owner_step_ids=owners,
+            host_judged=True,
+            reading_step_ids=owners,
         )
     actions = _METHOD_SETS.get(item.kind)
     if actions is not None:
@@ -1638,7 +1996,7 @@ def _judge(
                 reading_step_ids=reading,
             )
     if item.gap is not None:
-        return _declared_gap_verdict(item, check_gap=check_gap, reading=reading)
+        return _declared_gap_verdict(item, check_gap=check_gap, reading=reading, plan=plan)
     if item.kind in {"analysis", "estimand"} and actions is None and all(
         any(columns & reads(step) for step in analysing) for columns in denoted
     ):
@@ -1655,10 +2013,31 @@ def _judge(
 
 
 def _declared_gap_verdict(
-    item: QuestionRequirement, *, check_gap: GapCheck, reading: tuple[str, ...],
+    item: QuestionRequirement,
+    *,
+    check_gap: GapCheck,
+    reading: tuple[str, ...],
+    plan: AnalysisPlan | None = None,
 ) -> JudgedRequirement:
     assert item.gap is not None
     verification, fact = check_gap(item.gap)
+    if (
+        verification == "unverifiable"
+        and plan is not None
+        and item.gap.requirement == "estimand_unsupported"
+        and item.gap.element == "outcome"
+        and getattr(plan, "endpoint", None) is None
+        and not any(
+            step.scientific_action_id == "phenotyping.outcome_by_cluster"
+            or any(req.outcome for req in step.model_requirements)
+            for step in plan.steps
+        )
+    ):
+        verification = "verified"
+        fact = (
+            "This plan binds no endpoint and includes no outcome-association step, "
+            "confirming the declared outcome-estimand capability gap."
+        )
     verified = verification == "verified"
     return JudgedRequirement(
         item,
@@ -2254,6 +2633,14 @@ def _stated(entry: JudgedRequirement) -> str:
             else (
                 f"no subgroup step reads {', '.join(item.concepts)}"
                 if item.kind == "subgroup"
+                else f"no typed measurement-audit owner covers {', '.join(item.concepts) or 'this audit'}"
+                if item.kind == "measurement_audit"
+                else f"no typed sensitivity-analysis owner covers {', '.join(item.concepts) or 'this variant'}"
+                if item.kind == "sensitivity_analysis"
+                else f"no typed prediction-model primary owns {', '.join(item.concepts) or 'this model'}"
+                if item.kind == "prediction_model"
+                else f"no typed phenotyping primary owns {', '.join(item.concepts) or 'this clustering'}"
+                if item.kind == "phenotyping"
                 else f"no analysis step reads {', '.join(item.concepts)}"
             )
         )
@@ -2471,6 +2858,12 @@ def judge_recorded_requirements(
         raise QuestionRequirementsError(
             UNREADABLE_REASON, f"the planning record cannot be read: {exc}"
         ) from exc
+    raw_compiled_sha = record.get("compiled_plan_sha256")
+    compiled_plan_sha256 = (
+        raw_compiled_sha
+        if isinstance(raw_compiled_sha, str) and re.fullmatch(r"[0-9a-f]{64}", raw_compiled_sha)
+        else None
+    )
     # Only reading the record is refused as unreadable: a defect in judging
     # is not the record's, and a fresh plan would meet it again.
     judged = judge_question_requirements(
@@ -2484,6 +2877,8 @@ def judge_recorded_requirements(
         question=recorded_question or question or plan.research_question,
         decisions=decisions,
         adopt_default_limitation=adopt_default_limitation,
+        compiled_plan_sha256=compiled_plan_sha256,
+        named=named,
     )
     judged = tuple(
         replace(entry, quote_span=quote_spans.get(entry.requirement.id)) for entry in judged
@@ -2762,6 +3157,7 @@ __all__ = [
     "QUESTION_REQUIREMENTS_REVIEW_SCHEMA_VERSION",
     "QUESTION_REQUIREMENTS_SCHEMA_VERSION",
     "QUESTION_REQUIREMENT_APPROVAL_STOPS",
+    "QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION",
     "QUESTION_REQUIREMENT_NOT_COVERED_DECISION",
     "QUESTION_REQUIREMENT_STOP_CODES",
     "EFFECT_MEASURE_NOT_REPORTED_REASON",
@@ -2806,6 +3202,7 @@ __all__ = [
     "question_requirements_record",
     "question_requirements_schema",
     "question_requirements_shape",
+    "quote_names_competing_exposures",
     "recorded_exposure_decisions",
     "requirement_delivery_kinds",
     "unaccounted_named_concepts",

@@ -26,6 +26,7 @@ from easyicu.research_agent.contracts.trajectory_design import (
 from easyicu.research_agent.planning.question_requirements import (
     DEFAULT_HANDLING_CONFIRMATION_KEY,
     DEFAULT_HANDLING_OPTION_ID,
+    QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
     QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
 )
 from easyicu.research_agent.research_context.concept_hints import classify_variable
@@ -345,6 +346,12 @@ def decision_is_resolved(study: Mapping[str, Any], decision_code: str) -> bool:
         return (
             isinstance(confirmations, Mapping)
             and confirmations.get(DEFAULT_HANDLING_CONFIRMATION_KEY) is True
+        )
+    if decision_code == QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION:
+        confirmations = study.get("confirmations")
+        return isinstance(confirmations, Mapping) and (
+            confirmations.get(CAPABILITY_GAP_CONFIRMATION_KEY) is True
+            or confirmations.get("plan_capability_analysis_only") is True
         )
     return ScientificConfiguration.inspect(study).decision_is_resolved(decision_code)
 
@@ -1482,6 +1489,80 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
             },
         ),
     },
+    QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION: {
+        "options": (
+            {
+                "option_id": "confirm_capability_gap_continue",
+                "kind": "decision",
+                "confirmation_key": CAPABILITY_GAP_CONFIRMATION_KEY,
+                "label_en": "Confirm capability gap and continue with recorded limitation",
+                "label_zh": "确认能力缺口并记录局限后继续",
+                "effect_en": (
+                    "Record your confirmation of this host capability gap and regenerate "
+                    "an approvable plan on the supported analyses with the omitted "
+                    "requirement stated as a study limitation."
+                ),
+                "effect_zh": (
+                    "记录您已确认这项宿主能力缺口，保留受支持的分析重新生成可批准计划，"
+                    "并在报告中明确写明无法执行的题面要求作为研究局限。"
+                ),
+                "requirement_en": "The plan review and final report will explicitly record the capability gap.",
+                "requirement_zh": "计划审阅与最终报告将明确记录该项能力缺口。",
+                "display_label_en": "Capability gap confirmed (limitation recorded)",
+                "display_label_zh": "已确认能力缺口（已记录局限）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "downgrade_to_analysis_results_only",
+                "kind": "decision",
+                "confirmation_key": "plan_capability_analysis_only",
+                "target_execution_tier": "first_result",
+                "label_en": "Downgrade to analysis results only",
+                "label_zh": "降级为只要分析结果",
+                "effect_en": (
+                    "Switch this run to the analysis-only execution tier, record the "
+                    "capability downgrade limitation, and generate an approvable "
+                    "analysis-only plan without manuscript delivery."
+                ),
+                "effect_zh": (
+                    "将本次运行降级为仅输出分析结果的执行层级，记录科学能力降级局限，"
+                    "并生成可批准的仅分析计划（不生成论文）。"
+                ),
+                "requirement_en": (
+                    "Counts toward analysis completion only; manuscript authority stays "
+                    "withheld and the report states the capability gap."
+                ),
+                "requirement_zh": (
+                    "仅计入分析完成，不授予成稿/发表授权，且报告会明确说明该能力缺口。"
+                ),
+                "display_label_en": "Downgrade to analysis results only (capability gap recorded)",
+                "display_label_zh": "降级为只要分析结果（已记录能力缺口）",
+                "next_action": "replan",
+            },
+            {
+                "option_id": "change_research_question",
+                "kind": "prefill",
+                "label_en": "Revise the research question around supported analyses",
+                "label_zh": "按当前支持的能力修改研究问题",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise or narrow "
+                    "the research question around supported host capabilities."
+                ),
+                "effect_zh": (
+                    "在输入框填入调整或收窄研究问题以适配当前受支持分析能力的请求。"
+                ),
+                "requirement_en": "Nothing is sent automatically; review and edit before sending.",
+                "requirement_zh": "不会自动发送，请先核对并补充所需修改。",
+                "draft_en": (
+                    "Please revise the research question to remove or reframe the "
+                    "unsupported capability requirement, then generate a fresh plan: "
+                ),
+                "draft_zh": (
+                    "请修订研究问题，移除或改写当前宿主不支持的分析要求，然后重新生成计划："
+                ),
+            },
+        ),
+    },
     QUESTION_REQUIREMENT_NOT_COVERED_DECISION: {
         "options": (
             {
@@ -1943,6 +2024,113 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
             },
         ),
     },
+    "unsealed_survival_owner": {
+        "question_en": (
+            "The landmark survival analysis owner is not yet sealed for this study. "
+            "Supply the fixed-horizon survival coordinates or switch to a supported binary design."
+        ),
+        "options": (
+            {
+                "option_id": "supply_survival_landmark_coordinates",
+                "kind": "prefill",
+                "label_en": "Specify survival horizon, landmark and covariates",
+                "label_zh": "指定生存随访时限、landmark 与协变量",
+                "effect_en": (
+                    "Put a prefilled request in the message box to supply the fixed-horizon "
+                    "mortality endpoint, landmark hour and baseline covariates."
+                ),
+                "effect_zh": (
+                    "在输入框填入固定时限死亡结局、landmark 起点和基线协变量的请求。"
+                ),
+                "requirement_en": "Seals the survival landmark coordinates before regenerating the plan.",
+                "requirement_zh": "补齐生存分析坐标后再重新生成计划。",
+                "draft_en": (
+                    "For the survival analysis, specify the fixed-horizon mortality outcome, "
+                    "landmark hour, follow-up duration, and baseline covariates as follows: "
+                ),
+                "draft_zh": (
+                    "生存分析请按以下固定时限死亡结局、landmark 小时数、随访时长和基线协变量设置："
+                ),
+            },
+            {
+                "option_id": "use_alternative_outcome_design",
+                "kind": "prefill",
+                "label_en": "Switch to a supported binary outcome association design",
+                "label_zh": "改用支持的二分类结局关联设计",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise the plan to a "
+                    "binary mortality association design instead of survival."
+                ),
+                "effect_zh": (
+                    "在输入框填入改为二分类结局关联分析的请求。"
+                ),
+                "requirement_en": "Replaces the unsealed survival suite with a supported estimator.",
+                "requirement_zh": "用当前可直接执行的关联分析替代未封存的生存组件。",
+                "draft_en": (
+                    "Revise the study design to evaluate the binary mortality association "
+                    "instead of a landmark survival model, and regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究设计改为二分类死亡结局的关联分析（不使用生存模型），并重新生成计划。"
+                ),
+            },
+        ),
+    },
+    "unsealed_trajectory_owner": {
+        "question_en": (
+            "The longitudinal trajectory owner is not yet sealed for this study. "
+            "Declare fixed-window longitudinal trajectory coordinates or switch to a supported design."
+        ),
+        "options": (
+            {
+                "option_id": "seal_fixed_window_trajectory_design",
+                "kind": "prefill",
+                "label_en": "Specify fixed-window longitudinal trajectory coordinates",
+                "label_zh": "指定固定时间窗纵向轨迹变量与窗口",
+                "effect_en": (
+                    "Put a prefilled request in the message box to declare the longitudinal "
+                    "trajectory variables, fixed observation window, and grid width so the "
+                    "host can seal the longitudinal trajectory owner."
+                ),
+                "effect_zh": (
+                    "在输入框填入纵向轨迹变量、固定观察窗与网格步长的设置请求，以便宿主封存纵向轨迹组件。"
+                ),
+                "requirement_en": "Seals the fixed-window longitudinal trajectory owner before regenerating the plan.",
+                "requirement_zh": "封存固定时间窗纵向轨迹组件后再重新生成计划。",
+                "draft_en": (
+                    "For the longitudinal trajectory clustering design, seal the fixed-window "
+                    "trajectory coordinates, observation window, and grid step as follows: "
+                ),
+                "draft_zh": (
+                    "纵向轨迹聚类请按以下固定时间窗轨迹变量、观察窗口与时间网格设置并重新生成计划："
+                ),
+            },
+            {
+                "option_id": "switch_to_cross_sectional_phenotyping_or_association",
+                "kind": "prefill",
+                "label_en": "Switch to cross-sectional phenotyping or a supported association design",
+                "label_zh": "改用横断面分型或受支持的关联设计",
+                "effect_en": (
+                    "Put a prefilled request in the message box to revise the study to "
+                    "cross-sectional phenotyping or a fixed-window association design."
+                ),
+                "effect_zh": (
+                    "在输入框填入改为横断面临床分型或固定窗口关联设计的请求。"
+                ),
+                "requirement_en": "Uses a verified runtime owner without relaxing scientific trajectory gates.",
+                "requirement_zh": "改用经核验的可执行组件，不放松纵向轨迹科学门槛。",
+                "draft_en": (
+                    "Revise the study design to use cross-sectional phenotyping on early-ICU "
+                    "summary measurements (or a fixed-window association design) instead of "
+                    "unsealed longitudinal trajectory clustering, then regenerate the plan."
+                ),
+                "draft_zh": (
+                    "请将研究设计改为基于 ICU 早期汇总指标的横断面临床分型（或固定窗口关联分析），"
+                    "不使用未封存的纵向轨迹聚类，然后重新生成计划。"
+                ),
+            },
+        ),
+    },
 }
 
 _CLASS_A_BLOCKER_PATTERN_BY_CODE: Mapping[str, str] = {
@@ -1973,6 +2161,9 @@ _CLASS_A_BLOCKER_PATTERN_BY_CODE: Mapping[str, str] = {
     "QUESTION_DESCRIPTIVE_UNCERTAINTY_NOT_MET": "descriptive_uncertainty_mismatch",
     # Known plan-revision gap fallback
     "REQUESTED_OCCURRENCE_COVERAGE_INCOMPLETE": "plan_revision_known_gap",
+    # Unsealed survival / longitudinal trajectory runtime owners
+    "SURVIVAL_LANDMARK_OWNER_NOT_SEALED": "unsealed_survival_owner",
+    "TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED": "unsealed_trajectory_owner",
 }
 
 _AUTHORIZATION_DECISION_SPECS = {

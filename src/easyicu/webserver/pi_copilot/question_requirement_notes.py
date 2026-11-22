@@ -23,6 +23,7 @@ from easyicu.research_agent.planning.question_requirements import (
     MAX_REQUIREMENT_CONCEPTS,
     QUESTION_REQUIREMENTS_FILENAME,
     QUESTION_REQUIREMENTS_REVIEW_FILENAME,
+    QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
     QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
     UNKNOWN_KIND_REASON,
 )
@@ -133,14 +134,18 @@ def question_requirement_forward_decision(
     *,
     judged_on_plan_under_review: bool,
 ) -> Optional[Dict[str, Any]]:
-    """Typed forward decision options for actionable uncovered requirements.
+    """Typed forward decision options for actionable uncovered or capability-gap rows.
 
-    Only actionable ``not_covered`` rows on the plan under review receive the
-    adopt-default / regenerate-plan decision; exposure-arrangement choices,
-    capability gaps, and unknown requirement kinds keep their own paths.
+    Actionable ``not_covered`` rows receive ``QUESTION_REQUIREMENT_NOT_COVERED``
+    (adopt default with limitation / regenerate).  ``capability_gap`` rows never
+    receive adopt-default; instead they receive ``QUESTION_REQUIREMENT_CAPABILITY_GAP``
+    (confirm capability gap with limitation / downgrade to analysis-only / revise
+    question).  Exposure-arrangement choices and unknown kinds keep their own paths.
     """
     if not judged_on_plan_under_review:
         return None
+    from .plan_decisions import plan_decision_context
+
     actionable_ids = [
         _text(row.get("id"), 8)
         for row in judged
@@ -149,18 +154,29 @@ def question_requirement_forward_decision(
         and row.get("reason_code") != UNKNOWN_KIND_REASON
     ]
     actionable_ids = [item_id for item_id in actionable_ids if item_id]
-    if not actionable_ids:
-        return None
-    from .plan_decisions import plan_decision_context
-
-    context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
-    if not context.get("options"):
-        return None
-    return {
-        "code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
-        "item_ids": actionable_ids[:6],
-        "decision_context": context,
-    }
+    if actionable_ids:
+        context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
+        if context.get("options"):
+            return {
+                "code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
+                "item_ids": actionable_ids[:6],
+                "decision_context": context,
+            }
+    gap_ids = [
+        _text(row.get("id"), 8)
+        for row in judged
+        if row.get("disposition") == "capability_gap"
+    ]
+    gap_ids = [item_id for item_id in gap_ids if item_id]
+    if gap_ids:
+        context = plan_decision_context({}, QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION)
+        if context.get("options"):
+            return {
+                "code": QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
+                "item_ids": gap_ids[:6],
+                "decision_context": context,
+            }
+    return None
 
 
 def project_question_requirement_notes(
@@ -282,7 +298,9 @@ def exposure_arrangement_offer(workflow_code: str, review: Mapping[str, Any]) ->
         "primary": primary,
         "additional": others,
         "default_option": "analyse_both" if re.search(
-            r"co[- ]?primary|equally primary|共同主要|同等主要", str(item.get("quote") or ""), re.I
+            r"co[- ]?primary|equally primary|\b(?:assess|evaluate|analy[sz]e|study|examine)\s+both\b|共同主要|同等主要|同时评估|共同评估|两者都|同时分析",
+            str(item.get("quote") or ""),
+            re.I,
         ) else "primary_and_secondary",
         "options": {
             key: {
