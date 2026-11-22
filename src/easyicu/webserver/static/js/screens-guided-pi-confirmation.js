@@ -1114,7 +1114,7 @@
       // Forward actions of the review (typed options for further findings, and the
       // blockers a revision cannot close) so a stopped plan card never ends without a way on.
       const planDecisionsOwner = window.EasyICU.guidedPi.optional('planDecisions');
-      const forwardActions = planDecisionsOwner && typeof planDecisionsOwner.forwardActionsHtml === 'function'
+      const forwardActions = !timingAlternatives && planDecisionsOwner && typeof planDecisionsOwner.forwardActionsHtml === 'function'
         && ['plan_scientific_changes_required', 'agent_plan_revision_nonconvergent'].includes(confirmation.code)
         ? planDecisionsOwner.forwardActionsHtml(review, { tr, esc, disabled: host.busy() })
         : '';
