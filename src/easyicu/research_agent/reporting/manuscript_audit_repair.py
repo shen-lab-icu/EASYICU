@@ -28,11 +28,18 @@ from .descriptive_report_facts import (
     insert_question_fact_tokens,
 )
 from .manuscript_baseline import (
+    apply_host_recorded_definition_repairs,
     baseline_reporting_mentions,
     extract_baseline_mentions_from_feedback,
     fill_missing_baseline_methods_statement,
 )
-from .manuscript_labels import recorded_definition_section_errors
+from .manuscript_labels import (
+    DEFINITION_ABSENT_FROM_DICTIONARY,
+    DEFINITION_NOT_FROM_DICTIONARY,
+    audit_recorded_definitions,
+    format_definition_repair_instruction,
+    recorded_definition_section_errors,
+)
 from .manuscript_quality import (
     fill_descriptive_baseline_conclusion,
     fill_missing_abstract_labels_from_bound_sections,
@@ -194,7 +201,23 @@ def _sentence_numeric_occurrences(
     return occurrences
 
 
-def _numeric_authority_changed(before_binding: Any, after_binding: Any) -> bool:
+def _is_definition_authority_payload(payload_json: str) -> bool:
+    try:
+        payload = json.loads(payload_json)
+    except (ValueError, TypeError):
+        return False
+    eid = str(payload.get("evidence_id") or "")
+    return eid in {"research_context", "analysis_plan"} or eid.startswith(
+        "approved_executable_plan_revision_"
+    )
+
+
+def _numeric_authority_changed(
+    before_binding: Any,
+    after_binding: Any,
+    *,
+    ignore_definition_claims: bool = False,
+) -> bool:
     """Return True if any bound literal or source changed beyond a cross-step tie-break shift.
 
     Inserting a verified host fact (such as an exposure-distribution sentence)
@@ -207,6 +230,15 @@ def _numeric_authority_changed(before_binding: Any, after_binding: Any) -> bool:
     """
     before_exact = _numeric_authority(before_binding)
     after_exact = _numeric_authority(after_binding)
+    if ignore_definition_claims:
+        before_exact = Counter({
+            key: count for key, count in before_exact.items()
+            if not _is_definition_authority_payload(key[2])
+        })
+        after_exact = Counter({
+            key: count for key, count in after_exact.items()
+            if not _is_definition_authority_payload(key[2])
+        })
     missing = before_exact - after_exact
     if not missing:
         return False
@@ -373,17 +405,43 @@ def _remaining_codes(errors, binding, rejection=()):
     )
 
 
-def _check_candidate(candidate, bind, findings, start, before_binding, context):
+def _check_candidate(
+    candidate,
+    bind,
+    findings,
+    start,
+    before_binding,
+    context,
+    *,
+    evidence: Any = None,
+    allow_definition_numeric_shift: bool = False,
+):
     binding = bind(candidate)
-    if definition_errors := recorded_definition_section_errors(binding.bound, context):
+    if definition_errors := recorded_definition_section_errors(
+        binding.bound,
+        context,
+        evidence=evidence,
+        allowed_evidence_ids=_verified_evidence_ids(candidate, evidence),
+    ):
         raise EvidenceEnforcementError(
-            "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY: prose changes the sealed definition.",
-            detail={"sections": sorted(definition_errors)},
+            f"{DEFINITION_NOT_FROM_DICTIONARY}: prose changes the sealed definition.",
+            detail={
+                "sections": sorted(definition_errors),
+                "section_errors": {key: list(msgs) for key, msgs in definition_errors.items()},
+            },
         )
     _filter_stop(binding)
     if _binding_invariant_failed(findings[start:], binding):
         raise EvidenceEnforcementError("MANUSCRIPT_AUDIT_NON_REPAIRABLE: repaired evidence or numeric checks failed.")
-    if not getattr(binding, "filter_feedback", ()) and _numeric_authority_changed(before_binding, binding):
+    if (
+        before_binding is not None
+        and not getattr(binding, "filter_feedback", ())
+        and _numeric_authority_changed(
+            before_binding,
+            binding,
+            ignore_definition_claims=allow_definition_numeric_shift,
+        )
+    ):
         raise EvidenceEnforcementError("MANUSCRIPT_REPAIR_AUTHORITY_CHANGED: an existing bound number or source changed.")
     return binding
 
@@ -700,6 +758,140 @@ def _host_question_repair(current, binding, bind, section_errors, findings, cont
     return candidate, checked, errors
 
 
+def _host_recorded_definition_fallback(
+    source_scaffold: str,
+    current: Any,
+    binding: Any,
+    bind: Callable[[Any], Any],
+    section_errors: Callable[[Any, Any], Mapping[str, tuple[str, ...]]],
+    findings: list[Any],
+    context: Any,
+    evidence: Any,
+    prior_feedback: Sequence[RepairFeedback],
+    receipt: dict[str, Any],
+) -> tuple[Any, Any, dict[str, tuple[str, ...]], tuple[RepairFeedback, ...]] | None:
+    """Replace flagged definition paraphrases or contradictions with host dictionary prose."""
+
+    if context is None:
+        return None
+    verified_ids = _verified_evidence_ids(current, evidence)
+    def_findings = tuple(
+        item
+        for item in audit_recorded_definitions(
+            source_scaffold,
+            context,
+            evidence=evidence,
+            allowed_evidence_ids=verified_ids,
+        )
+        if item.code == DEFINITION_NOT_FROM_DICTIONARY
+    )
+    if not def_findings:
+        return None
+    updated_scaffold, fills, _changed_sections = apply_host_recorded_definition_repairs(
+        source_scaffold,
+        context=context,
+        findings=def_findings,
+        allowed_evidence_ids=verified_ids,
+        evidence=evidence,
+        only_kinds=("paraphrase", "contradiction", "positive_only_diagnosis"),
+    )
+    if not fills or updated_scaffold == source_scaffold:
+        return None
+
+    prior_row = receipt.get("host_fallback")
+    row = dict(prior_row) if isinstance(prior_row, Mapping) else {}
+    existing_fills = list(row.get("fills") or ())
+    existing_fills.extend(dict(item) for item in fills)
+    row["fills"] = existing_fills
+    receipt["host_fallback"] = row
+
+    start = len(findings)
+    candidate = replace(current, scaffold=updated_scaffold)
+    try:
+        checked = _check_candidate(
+            candidate,
+            bind,
+            findings,
+            start,
+            binding,
+            context,
+            evidence=evidence,
+            allow_definition_numeric_shift=True,
+        )
+        next_errors, next_feedback = _repair_targets(candidate, checked, section_errors)
+    except EvidenceEnforcementError as exc:
+        row.update(
+            status="rejected",
+            codes=_codes({"manuscript": (str(exc),)}) or [DEFINITION_NOT_FROM_DICTIONARY],
+        )
+        _discard_candidate_findings(findings, start)
+        return None
+
+    non_filter_prior = tuple(
+        item
+        for item in prior_feedback
+        if item.code not in FILTER_FINDING_CODES and item.code != DEFINITION_NOT_FROM_DICTIONARY
+    )
+    non_filter_next = tuple(item for item in next_feedback if item.code not in FILTER_FINDING_CODES)
+    regressions = manuscript_repair_regressions(non_filter_prior, non_filter_next)
+    if getattr(checked, "filter_feedback", ()) or regressions:
+        row.update(status="rejected", regressions=[item.as_dict() for item in regressions])
+        _discard_candidate_findings(findings, start)
+        return None
+
+    row.update(
+        status="pass",
+        numeric_checks="pass",
+        evidence_checks="pass",
+        output_sha256=hashlib.sha256(updated_scaffold.encode()).hexdigest(),
+        output_bound_sha256=hashlib.sha256(checked.bound.encode()).hexdigest(),
+    )
+    if next_feedback:
+        row["remaining_findings"] = [item.as_dict() for item in next_feedback]
+    else:
+        row.pop("remaining_findings", None)
+    return candidate, checked, next_errors, next_feedback
+
+
+def _exc_matches_definition_findings(
+    exc: EvidenceEnforcementError,
+    def_findings: Sequence[Any],
+) -> bool:
+    detail = exc.detail if isinstance(exc.detail, Mapping) else {}
+    raw_rejected = (
+        *(detail.get("removed_sentences") or ()),
+        *(detail.get("unsupported_scientific_claim_sentences") or ()),
+    )
+    if not raw_rejected or not def_findings:
+        return False
+    finding_keys = {sentence_key(f.offending_sentence) for f in def_findings}
+    return any(sentence_key(str(sentence)) in finding_keys for sentence in raw_rejected)
+
+
+def _merge_definition_errors(
+    errors: dict[str, tuple[str, ...]],
+    prior_feedback: tuple[RepairFeedback, ...],
+    def_findings: Sequence[Any],
+) -> tuple[dict[str, tuple[str, ...]], tuple[RepairFeedback, ...]]:
+    merged_errors = dict(errors)
+    merged_feedback = list(prior_feedback)
+    for finding in def_findings:
+        if finding.code != DEFINITION_NOT_FROM_DICTIONARY:
+            continue
+        msg = format_definition_repair_instruction(finding)
+        existing = merged_errors.get(finding.section, ())
+        if msg not in existing:
+            merged_errors[finding.section] = (*existing, msg)
+        fb = RepairFeedback(
+            DEFINITION_NOT_FROM_DICTIONARY,
+            finding.section,
+            {"reason": finding.reason, "concept": finding.concept_name},
+        )
+        if fb not in merged_feedback:
+            merged_feedback.append(fb)
+    return merged_errors, tuple(merged_feedback)
+
+
 def run_manuscript_audit_repair(
     *, draft: Callable[[Any], Any], bind: Callable[[Any], Any],
     section_errors: Callable[[Any, Any], Mapping[str, tuple[str, ...]]],
@@ -712,7 +904,118 @@ def run_manuscript_audit_repair(
     receipt = repair.receipt
     receipt.update(schema_version="easyicu.manuscript_audit_repair/1", status="not_needed")
     current = draft(None)
-    binding = bind(current)
+
+    absent_open_feedback: tuple[RepairFeedback, ...] = ()
+    initial_dict_findings: tuple[Any, ...] = ()
+    if not skip_repair and context is not None and not getattr(current, "writer_error_message", None):
+        initial_verified_ids = _verified_evidence_ids(current, evidence)
+        initial_def_findings = audit_recorded_definitions(
+            current.scaffold,
+            context,
+            evidence=evidence,
+            allowed_evidence_ids=initial_verified_ids,
+        )
+        absent_findings = tuple(f for f in initial_def_findings if f.kind == "absent_from_dictionary")
+        initial_dict_findings = tuple(f for f in initial_def_findings if f.kind != "absent_from_dictionary")
+        if absent_findings:
+            cleaned_scaffold, absent_receipts, _ = apply_host_recorded_definition_repairs(
+                current.scaffold,
+                context=context,
+                findings=absent_findings,
+                allowed_evidence_ids=initial_verified_ids,
+                evidence=evidence,
+                only_kinds=("absent_from_dictionary",),
+            )
+            if absent_receipts and cleaned_scaffold != current.scaffold:
+                current = replace(current, scaffold=cleaned_scaffold)
+                absent_open_feedback = tuple(
+                    RepairFeedback(
+                        DEFINITION_ABSENT_FROM_DICTIONARY,
+                        f.section,
+                        {"concept": f.concept_name, "placeholder_inserted": True},
+                    )
+                    for f in absent_findings
+                )
+                receipt["host_definition_actions"] = [dict(item) for item in absent_receipts]
+
+    pre_filter_scaffold = current.scaffold
+    binding = None
+    try:
+        binding = bind(current)
+    except EvidenceEnforcementError as initial_bind_exc:
+        repairable_initial = tuple(f for f in initial_dict_findings if f.required_sentence)
+        if (
+            skip_repair
+            or not repairable_initial
+            or not _exc_matches_definition_findings(initial_bind_exc, repairable_initial)
+        ):
+            raise
+        # Initial STRICT binding rejected a writer paraphrase/contradiction in Methods;
+        # offer bounded repair naming the required host sentence, then fall back to host replacement.
+        def_errors, def_feedback = _merge_definition_errors({}, (), repairable_initial)
+        while binding is None and repair.available:
+            row = repair.begin(
+                def_feedback,
+                section_keys=list(def_errors),
+                audit_codes=_codes(def_errors),
+                input_sha256=hashlib.sha256(current.scaffold.encode()).hexdigest(),
+                numeric_checks="pending",
+                evidence_checks="pending",
+            )
+            receipt["status"] = "running"
+            _persist(run_dir, evidence, receipt)
+            attempt_start = len(findings)
+            try:
+                candidate = draft((current.scaffold, dict(def_errors)))
+                if candidate.writer_error_message:
+                    repair.finish("rejected", findings=(RepairFeedback("MANUSCRIPT_AUDIT_REPAIR_FAILED", "manuscript"),))
+                else:
+                    spliced, keys = splice_manuscript_sections(current.scaffold, candidate.scaffold, tuple(def_errors))
+                    row["spliced_section_keys"] = keys
+                    if spliced != candidate.scaffold:
+                        candidate = replace(candidate, scaffold=spliced)
+                    checked = _check_candidate(
+                        candidate, bind, findings, attempt_start, None, context,
+                        evidence=evidence, allow_definition_numeric_shift=True,
+                    )
+                    repair.finish(
+                        "resolved",
+                        findings=(),
+                        numeric_checks="pass",
+                        evidence_checks="pass",
+                        output_sha256=hashlib.sha256(candidate.scaffold.encode()).hexdigest(),
+                        output_bound_sha256=hashlib.sha256(checked.bound.encode()).hexdigest(),
+                    )
+                    current, binding = candidate, checked
+                    pre_filter_scaffold = current.scaffold
+                    row["status"] = "pass"
+                    receipt.update(status="pass", remaining_codes=[])
+            except EvidenceEnforcementError as exc:
+                _discard_candidate_findings(findings, attempt_start)
+                codes = _CODE.findall(str(exc)) or [DEFINITION_NOT_FROM_DICTIONARY]
+                repair.finish(
+                    "rejected",
+                    findings=tuple(RepairFeedback(code, "methods", {"message": str(exc)}) for code in codes),
+                    error_type=type(exc).__name__,
+                )
+            _persist(run_dir, evidence, receipt)
+        if binding is None:
+            fallback = _host_recorded_definition_fallback(
+                current.scaffold, current, None, bind, section_errors, findings,
+                context, evidence, def_feedback, receipt,
+            )
+            if fallback is None:
+                receipt.update(status="non_repairable", remaining_codes=[DEFINITION_NOT_FROM_DICTIONARY])
+                _persist(run_dir, evidence, receipt)
+                raise EvidenceEnforcementError(
+                    f"{DEFINITION_NOT_FROM_DICTIONARY}: prose changes the sealed definition.",
+                    detail={"sections": sorted(def_errors)},
+                ) from initial_bind_exc
+            current, binding, _next_errs, _next_fb = fallback
+            pre_filter_scaffold = current.scaffold
+            receipt.update(status="pass" if not _next_errs else "exhausted",
+                           remaining_codes=_remaining_codes(_next_errs, binding))
+
     if filter_feedback := getattr(binding, "filter_feedback", ()):
         receipt["binding_filter_removals"] = [item.as_dict() for item in filter_feedback]
     if skip_repair:
@@ -720,37 +1023,107 @@ def run_manuscript_audit_repair(
         _persist(run_dir, evidence, receipt)
         return current, binding
     errors, prior_feedback = _repair_targets(current, binding, section_errors)
-    definition_errors = recorded_definition_section_errors(binding.bound, context)
-    if definition_errors:
-        receipt.update(status="non_repairable", remaining_codes=["MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY"])
-        _record_unresolved_coverage(receipt, binding)
-        _persist(run_dir, evidence, receipt)
-        raise EvidenceEnforcementError(
-            "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY: prose changes the sealed definition.",
-            detail={"sections": sorted(definition_errors)},
+
+    verified_ids = _verified_evidence_ids(current, evidence)
+    bound_def_findings = (
+        audit_recorded_definitions(
+            binding.bound,
+            context,
+            evidence=evidence,
+            allowed_evidence_ids=verified_ids,
         )
-    try:
-        _filter_stop(binding)
-    except EvidenceEnforcementError as exc:
-        receipt.update(status="non_repairable", remaining_codes=sorted({LOSS_STOP, *_codes(errors)}),
-                       binding_filter_stop=exc.detail)
-        _record_unresolved_coverage(receipt, binding)
-        _persist(run_dir, evidence, receipt)
-        raise
+        if context is not None
+        else ()
+    )
+    # Catch any absent-dictionary finding that appeared only after binding/label projection.
+    late_absent = tuple(f for f in bound_def_findings if f.kind == "absent_from_dictionary")
+    if late_absent:
+        cleaned_late, late_receipts, _ = apply_host_recorded_definition_repairs(
+            current.scaffold,
+            context=context,
+            findings=late_absent,
+            allowed_evidence_ids=verified_ids,
+            evidence=evidence,
+            only_kinds=("absent_from_dictionary",),
+        )
+        if late_receipts and cleaned_late != current.scaffold:
+            candidate = replace(current, scaffold=cleaned_late)
+            late_start = len(findings)
+            checked = _check_candidate(
+                candidate, bind, findings, late_start, binding, context,
+                evidence=evidence, allow_definition_numeric_shift=True,
+            )
+            _accept_binding(findings, checked)
+            current, binding = candidate, checked
+            pre_filter_scaffold = current.scaffold
+            absent_open_feedback = (
+                *absent_open_feedback,
+                *(
+                    RepairFeedback(
+                        DEFINITION_ABSENT_FROM_DICTIONARY,
+                        f.section,
+                        {"concept": f.concept_name, "placeholder_inserted": True},
+                    )
+                    for f in late_absent
+                ),
+            )
+            receipt.setdefault("host_definition_actions", []).extend(dict(item) for item in late_receipts)
+            errors, prior_feedback = _repair_targets(current, binding, section_errors)
+            bound_def_findings = audit_recorded_definitions(
+                binding.bound, context, evidence=evidence, allowed_evidence_ids=verified_ids,
+            )
+
+    active_dict_findings = tuple(
+        f for f in bound_def_findings if f.code == DEFINITION_NOT_FROM_DICTIONARY
+    )
+    if not active_dict_findings and getattr(binding, "filter_feedback", ()) and initial_dict_findings:
+        active_dict_findings = tuple(
+            f for f in initial_dict_findings if f.code == DEFINITION_NOT_FROM_DICTIONARY
+        )
+    definition_repair_sections: set[str] = set()
+    if active_dict_findings:
+        repairable_def = tuple(f for f in active_dict_findings if f.required_sentence)
+        if not repairable_def:
+            receipt.update(status="non_repairable", remaining_codes=[DEFINITION_NOT_FROM_DICTIONARY])
+            _record_unresolved_coverage(receipt, binding)
+            _persist(run_dir, evidence, receipt)
+            raise EvidenceEnforcementError(
+                f"{DEFINITION_NOT_FROM_DICTIONARY}: prose changes the sealed definition.",
+                detail={"sections": sorted({f.section for f in active_dict_findings})},
+            )
+        errors, prior_feedback = _merge_definition_errors(errors, prior_feedback, repairable_def)
+        definition_repair_sections.update(f.section for f in repairable_def)
+    if absent_open_feedback:
+        prior_feedback = (*prior_feedback, *absent_open_feedback)
+
+    filter_only_in_def_sections = bool(
+        definition_repair_sections
+        and getattr(binding, "filter_feedback", ())
+        and all(item.path in definition_repair_sections for item in getattr(binding, "filter_feedback", ()))
+    )
+    if not filter_only_in_def_sections:
+        try:
+            _filter_stop(binding)
+        except EvidenceEnforcementError as exc:
+            receipt.update(status="non_repairable", remaining_codes=sorted({LOSS_STOP, *_codes(errors)}),
+                           binding_filter_stop=exc.detail)
+            _record_unresolved_coverage(receipt, binding)
+            _persist(run_dir, evidence, receipt)
+            raise
     if errors and _binding_invariant_failed(findings[start:], binding):
         receipt.update(status="non_repairable", remaining_codes=["MANUSCRIPT_AUDIT_NON_REPAIRABLE", *_codes(errors)])
         _record_unresolved_coverage(receipt, binding)
         _persist(run_dir, evidence, receipt)
         raise EvidenceEnforcementError("MANUSCRIPT_AUDIT_NON_REPAIRABLE: numeric or evidence checks failed.")
     _accept_binding(findings, binding)
-    if not errors:
+    if not errors and not absent_open_feedback:
         if _coverage_findings(binding):
             receipt.update(status="non_repairable", remaining_codes=_remaining_codes(errors, binding))
             _record_unresolved_coverage(receipt, binding)
         _persist(run_dir, evidence, receipt)
         return current, binding
 
-    if (repair_scaffold := getattr(binding, "repair_scaffold", None)) is not None:
+    if (repair_scaffold := getattr(binding, "repair_scaffold", None)) is not None and not definition_repair_sections:
         current = replace(current, scaffold=repair_scaffold)
     last_rejection: tuple[RepairFeedback, ...] = ()
     while errors and repair.available:
@@ -799,10 +1172,16 @@ def run_manuscript_audit_repair(
             else:
                 spliced, keys = splice_manuscript_sections(current.scaffold, candidate.scaffold, tuple(errors))
                 row["spliced_section_keys"] = keys
-                require_preserved_section_tokens(current.scaffold, spliced, tuple(errors))
+                non_def_keys = tuple(key for key in errors if key not in definition_repair_sections)
+                if non_def_keys:
+                    require_preserved_section_tokens(current.scaffold, spliced, non_def_keys)
                 if spliced != candidate.scaffold:
                     candidate = replace(candidate, scaffold=spliced)
-                checked = _check_candidate(candidate, bind, findings, candidate_start, binding, context)
+                checked = _check_candidate(
+                    candidate, bind, findings, candidate_start, binding, context,
+                    evidence=evidence,
+                    allow_definition_numeric_shift=bool(definition_repair_sections),
+                )
                 next_errors, next_feedback = _repair_targets(candidate, checked, section_errors)
                 candidate_removals = getattr(checked, "filter_feedback", ())
                 regressions = manuscript_repair_regressions(
@@ -820,6 +1199,8 @@ def run_manuscript_audit_repair(
                 ):
                     _accept_binding(findings, checked)
                     current, binding, errors, prior_feedback = candidate, checked, next_errors, next_feedback
+                    if absent_open_feedback:
+                        prior_feedback = (*prior_feedback, *absent_open_feedback)
         except ManuscriptSectionTruncatedError as exc:
             last_rejection = (RepairFeedback(
                 "MANUSCRIPT_SECTION_TRUNCATED",
@@ -844,19 +1225,39 @@ def run_manuscript_audit_repair(
             codes = _CODE.findall(str(exc)) or ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"]
             if detail:
                 row["authority_failure"] = detail
-            last_rejection = _scope_evidence_enforcement_rejections(
-                candidate.scaffold if "candidate" in locals() and getattr(candidate, "scaffold", None) else current.scaffold,
-                codes,
-                detail,
-                str(exc),
-            )
+            if isinstance(detail.get("section_errors"), Mapping) and detail["section_errors"]:
+                last_rejection = tuple(
+                    RepairFeedback(
+                        DEFINITION_NOT_FROM_DICTIONARY,
+                        sec,
+                        {"message": " ".join(str(m) for m in msgs)},
+                    )
+                    for sec, msgs in detail["section_errors"].items()
+                )
+            else:
+                last_rejection = _scope_evidence_enforcement_rejections(
+                    candidate.scaffold if "candidate" in locals() and getattr(candidate, "scaffold", None) else current.scaffold,
+                    codes,
+                    detail,
+                    str(exc),
+                )
             if detail.get("code") == LOSS_STOP:
-                repair.finish("hard_stop", findings=last_rejection, error_type=type(exc).__name__)
-                _discard_candidate_findings(findings, candidate_start)
-                receipt.update(status="non_repairable", remaining_codes=codes, binding_filter_stop=detail)
-                _record_unresolved_coverage(receipt, binding)
-                _persist(run_dir, evidence, receipt)
-                raise
+                loss_removals = detail.get("removals") or ()
+                loss_only_in_def_sections = bool(
+                    definition_repair_sections
+                    and loss_removals
+                    and all(
+                        isinstance(item, Mapping) and item.get("path") in definition_repair_sections
+                        for item in loss_removals
+                    )
+                )
+                if not loss_only_in_def_sections:
+                    repair.finish("hard_stop", findings=last_rejection, error_type=type(exc).__name__)
+                    _discard_candidate_findings(findings, candidate_start)
+                    receipt.update(status="non_repairable", remaining_codes=codes, binding_filter_stop=detail)
+                    _record_unresolved_coverage(receipt, binding)
+                    _persist(run_dir, evidence, receipt)
+                    raise
             if detail.get("check") == "section_tokens":
                 repair.finish("hard_stop", findings=last_rejection, error_type=type(exc).__name__)
                 row.update(status="rejected", invariant_stop=True)
@@ -905,6 +1306,29 @@ def run_manuscript_audit_repair(
         _persist(run_dir, evidence, receipt)
     host_fallback_error: EvidenceEnforcementError | None = None
     filter_unresolved = any(item.code in FILTER_FINDING_CODES for item in (*prior_feedback, *last_rejection))
+    if errors and not repair.available and definition_repair_sections:
+        def_fallback = _host_recorded_definition_fallback(
+            pre_filter_scaffold if filter_unresolved else current.scaffold,
+            current,
+            binding,
+            bind,
+            section_errors,
+            findings,
+            context,
+            evidence,
+            prior_feedback,
+            receipt,
+        )
+        if def_fallback:
+            current, binding, errors, next_feedback = def_fallback
+            _accept_binding(findings, binding)
+            prior_feedback = (*next_feedback, *absent_open_feedback) if absent_open_feedback else next_feedback
+            if not getattr(binding, "filter_feedback", ()):
+                filter_unresolved = False
+            if not errors:
+                last_rejection = ()
+            remaining = _remaining_codes(errors, binding, last_rejection)
+            receipt.update(status="exhausted" if remaining else "pass", remaining_codes=remaining)
     if errors and not repair.available and _coverage_findings(binding) and not filter_unresolved:
         try:
             fallback = _host_question_repair(
@@ -953,7 +1377,7 @@ def run_manuscript_audit_repair(
             remaining = _remaining_codes(errors, binding, last_rejection)
             receipt.update(status="exhausted" if remaining else "pass", remaining_codes=remaining)
     _record_unresolved_coverage(receipt, binding)
-    if (errors or last_rejection or host_fallback_error is not None) and not filter_unresolved:
+    if (errors or last_rejection or host_fallback_error is not None or absent_open_feedback) and not filter_unresolved:
         from .manuscript_draft_delivery import maybe_deliver_editorial_draft
 
         delivered, binding = maybe_deliver_editorial_draft(
