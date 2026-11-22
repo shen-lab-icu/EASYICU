@@ -429,8 +429,12 @@ def _unverifiable_family_row() -> dict[str, Any]:
 
 def test_unverifiable_outline_gap_receives_feedback_and_revises_to_valid_outline() -> None:
     context = _outline_context()
+    gap = {
+        **_gap_outline("design_element_unsupported"),
+        "capability_gap_quote": "adjusted for age_yrs and sex_bin",
+    }
     llm = ScriptedMockLLMClient(
-        [json.dumps(_gap_outline("design_element_unsupported")), json.dumps(_valid_outline())]
+        [json.dumps(gap), json.dumps(_valid_outline())]
     )
     llm.supports_strict_json_schema = True
     checkpoints: list[Any] = []
@@ -459,8 +463,10 @@ def test_unverifiable_outline_gap_receives_feedback_and_revises_to_valid_outline
 def test_unverifiable_outline_gap_exhaustion_yields_confirmation_stop_and_signed_card_while_verified_stops_immediately(
     tmp_path: Path,
 ) -> None:
-    context = _outline_context()
-    unverifiable = json.dumps(_gap_outline("estimand_unsupported"))
+    clause = "Estimate an indirect effect through ward transfer"
+    question = f"{clause}."
+    context = _outline_context().model_copy(update={"research_question": question})
+    unverifiable = json.dumps({**_gap_outline("estimand_unsupported"), "capability_gap_quote": clause})
     llm = ScriptedMockLLMClient([unverifiable] * 4)
     llm.supports_strict_json_schema = True
     checkpoints: list[Any] = []
@@ -511,19 +517,26 @@ def test_unverifiable_outline_gap_exhaustion_yields_confirmation_stop_and_signed
     confirmed_llm.supports_strict_json_schema = True
     with pytest.raises(ProgressivePlanCompileError) as confirmed_stop:
         ProgressivePlannerAgent(confirmed_llm).run(
-            _outline_context(confirmations={"plan_capability_gap_confirmed": True}),
+            _outline_context(confirmations={"plan_capability_gap_confirmed": True}).model_copy(
+                update={"research_question": question},
+            ),
             stop_after_outline=True,
         )
     assert len(confirmed_llm.calls) == 1
     assert confirmed_stop.value.reason_code == "progressive_capability_gap"
 
     # Verified capability gap still stops immediately in 1 call (never relaxed).
+    threshold_clause = "Group age_yrs by prespecified thresholds"
+    threshold_context = context.model_copy(update={"research_question": f"{threshold_clause}."})
     verified_llm = ScriptedMockLLMClient(
-        [json.dumps(_gap_outline("levels_from_thresholds_unavailable", "age_yrs"))]
+        [json.dumps({
+            **_gap_outline("levels_from_thresholds_unavailable", "age_yrs"),
+            "capability_gap_quote": threshold_clause,
+        })]
     )
     verified_llm.supports_strict_json_schema = True
     with pytest.raises(ProgressivePlanCompileError) as verified_stop:
-        ProgressivePlannerAgent(verified_llm).run(context, stop_after_outline=True)
+        ProgressivePlannerAgent(verified_llm).run(threshold_context, stop_after_outline=True)
     assert len(verified_llm.calls) == 1
     assert verified_stop.value.reason_code == "progressive_capability_gap"
     assert verified_stop.value.easyicu_planning_capability_gap.verification == "verified"

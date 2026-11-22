@@ -556,7 +556,7 @@ def test_family_spec_planner_validate_foundation_uses_final_family(
             max_compile_revisions=0,
             prompt_byte_limit=120_000,
             bind_outline=lambda o: o,
-            validate_outline=lambda _o, _a: None,
+            validate_outline=lambda _outline, _anchors, _variables: None,
             materialize_and_accept=lambda _d: (sentinel_plan, sentinel_receipt, None),
             capture_efficiency_metrics=lambda: None,
             outline_replan=OutlineReplan(enabled=False, checkpoint_callback=None),

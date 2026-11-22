@@ -186,6 +186,7 @@ from .manuscript_state import (
 )
 from .manuscript_state import ManuscriptState, render_not_generated
 from .manuscript_repair_pass import ManuscriptRepairPass
+from .manuscript_draft_delivery import apply_deterministic_critique_blockers
 from .manuscript_method_facts import (
     audit_bound_source_method_facts,
     method_fact_binding,
@@ -582,26 +583,6 @@ def _blocked_manuscript_critique(
         suggested_repairs=list(suggested_repairs)
         or ["Resolve the blocking condition and rerun manuscript review."],
     )
-
-
-def _blocked_critique(
-    critique: CritiqueReport,
-    *,
-    unsupported_claims: Sequence[str] | None = None,
-    concerns: Sequence[str] | None = None,
-    suggested_repairs: Sequence[str] | None = None,
-) -> CritiqueReport:
-    """Block a critique and append the deterministic reasons to the named lists."""
-
-    update: dict[str, Any] = {"status": "blocked"}
-    for field, extra in (
-        ("unsupported_claims", unsupported_claims),
-        ("concerns", concerns),
-        ("suggested_repairs", suggested_repairs),
-    ):
-        if extra is not None:
-            update[field] = list(getattr(critique, field)) + list(extra)
-    return critique.model_copy(update=update)
 
 
 def _review_manuscript_with_fail_safe(
@@ -3314,57 +3295,15 @@ def _bind_and_review_manuscript(
 
     if demoted_missing_ids or caveat_finding:
         critique_integrity_codes += (UNVERIFIED_EVIDENCE,)
-    if manuscript_output_blockers:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            unsupported_claims=manuscript_output_blockers,
-            concerns=[
-                "The writer did not produce a usable evidence-bound manuscript; "
-                "the run must remain analysis-only until writer output is regenerated."
-            ],
-        )
-    if caveat_finding is not None:
-        manifest_comment_counts = caveat_finding.detail["manifest_comment_counts"]
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            unsupported_claims=[
-                "Bound manuscript contains unresolved manifest caveat comments "
-                f"({manifest_comment_counts['error']} error, "
-                f"{manifest_comment_counts['warning']} warning)."
-            ],
-            concerns=[
-                "Manuscript cites records that are not manuscript-facing clean "
-                "because their evidence records carry active warning/error caveats."
-            ],
-        )
-    if manuscript_numeric_findings:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            unsupported_claims=[finding.message for finding in manuscript_numeric_findings],
-            concerns=["Manuscript numeric claims disagree with registered step_summary values."],
-        )
-    if reader_label_blocked:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            concerns=["Replace internal codes with their registered display labels before delivery."],
-        )
-    if manuscript_quality_errors:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            concerns=[
-                "The deterministic manuscript quality audit found structural, "
-                "terminology, or cross-section consistency errors."
-            ],
-            suggested_repairs=[
-                item.message for item in manuscript_quality_errors[:8]
-            ],
-        )
-    if question_coverage_findings:
-        manuscript_critique = _blocked_critique(
-            manuscript_critique,
-            concerns=["writer_question_coverage found unanswered planned result parts."],
-            suggested_repairs=[item.message for item in question_coverage_findings[:8]],
-        )
+    manuscript_critique = apply_deterministic_critique_blockers(
+        manuscript_critique,
+        manuscript_output_blockers=manuscript_output_blockers,
+        caveat_finding=caveat_finding,
+        manuscript_numeric_findings=manuscript_numeric_findings,
+        reader_label_blocked=reader_label_blocked,
+        manuscript_quality_errors=manuscript_quality_errors,
+        question_coverage_findings=question_coverage_findings,
+    )
     _persist_manuscript_critique(
         critique=manuscript_critique,
         run_dir=run_dir,
@@ -4701,6 +4640,35 @@ def _prepare_manuscript_delivery(
     return binding, None
 
 
+def _persist_analysis_audits_for_blocked_manuscript(
+    pipeline: Any,
+    plan_result: PlanPhaseResult,
+    execute_result: ExecutePhaseResult,
+    bound_path: Path,
+    run_dir: Path,
+) -> None:
+    """Keep the verified analysis auditable when manuscript review blocks delivery."""
+    evidence = plan_result.evidence
+    findings = plan_result.findings
+    records = evidence.current_verified_records(execute_result.per_step_records)
+    if pipeline._enable_causal_audit:
+        _run_post_binding_causal_audit(
+            bound_path=bound_path,
+            current_verified_evidence_records=records,
+            evidence=evidence,
+            findings=findings,
+            run_dir=run_dir,
+        )
+    _write_reproducibility_artifacts(
+        pipeline,
+        plan_result=plan_result,
+        evidence=evidence,
+        findings=findings,
+        current_verified_evidence_records=records,
+        run_dir=run_dir,
+    )
+
+
 def run_write_phase(
     pipeline,
     *,
@@ -4967,6 +4935,7 @@ def run_write_phase(
         writer_probe_failed_steps=tuple(writer_probe_failed_steps),
     )
     if delivery.manuscript_critique.status == "blocked":
+        _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, delivery.bound_path, run_dir)
         return result
     current_verified_evidence_records = (
         evidence.current_verified_records(per_step_records)

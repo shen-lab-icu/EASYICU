@@ -260,8 +260,10 @@ def test_replay_rebuilds_the_bounded_capability_gap_repair(tmp_path, monkeypatch
     inner = ScriptedMockLLMClient([])
     inner.supports_strict_json_schema = True
     calls = []
+    clause = "Estimate the indirect effect through ward transfer"
     response = {**_outline_payload(), "steps": [], "capability_gap": "design_element_unsupported",
                 "capability_gap_concept": None,
+                "capability_gap_quote": clause,
                 "rationale": "The synthetic question requires a design beyond the offered families."}
     def fake(_inner, messages, **_kwargs):
         calls.append([m.content for m in messages])
@@ -276,7 +278,7 @@ def test_replay_rebuilds_the_bounded_capability_gap_repair(tmp_path, monkeypatch
         return json.dumps(response)
     monkeypatch.setattr(owner, "authorized_complete", fake)
     dependencies = {"cohort_file_sha256": "b" * 64, "llm_signature": "synthetic", "prompt_version": "v1"}
-    context = _context()
+    context = _context().model_copy(update={"research_question": f"{clause}."})
     with pytest.raises(KeyboardInterrupt):
         ProgressivePlannerAgent(inner).run(context, stop_after_outline=True,
             resume_dependency_context=dependencies,

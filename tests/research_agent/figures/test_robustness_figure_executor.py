@@ -775,8 +775,8 @@ def test_the_specification_table_states_its_own_reader_legend(tmp_path):
     assert "says so on its own line" in caption
     assert "declared contrast and effect unit" not in caption
     assert "Not estimable" in caption
-    assert f"{len(_REAL_ROWS)} locked specifications" in caption
-    assert "without recomputation" in caption
+    assert f"{len(_REAL_ROWS)} prespecified analyses" in caption
+    assert "locked specifications" not in caption
     # And nothing about furniture a table never drew.
     assert "logarithmic" not in caption
     assert "dashed vertical line" not in caption

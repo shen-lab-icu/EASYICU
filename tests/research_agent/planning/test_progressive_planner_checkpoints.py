@@ -59,8 +59,15 @@ def test_a_stopped_gap_persists_planning_evidence_and_private_diagnostics(
 ):
     from easyicu.webserver import agent_pipeline_runs
 
+    clause = {
+        "levels_from_thresholds_unavailable": "Group age_years by prespecified thresholds",
+        "estimand_unsupported": "Estimate the indirect effect through ward transfer",
+        "design_element_unsupported": "Use a competing-risks design for mutually exclusive outcomes",
+    }[requirement]
+    question = f"{clause}."
     outline = {**_outline_payload(), "steps": [], "capability_gap": requirement,
                "capability_gap_concept": concept,
+               "capability_gap_quote": clause,
                "rationale": "The synthetic question requires a design beyond the offered families."}
     responses = [outline] * calls
     llm = ScriptedMockLLMClient([json.dumps(item) for item in responses])
@@ -71,7 +78,9 @@ def test_a_stopped_gap_persists_planning_evidence_and_private_diagnostics(
     with pytest.raises(ProgressivePlanCompileError) as caught:
         run_progressive_planner(
             planner=ProgressivePlannerAgent(llm),
-            context=_context().model_copy(update={"notes": "PRIVATE_CONTEXT_SENTINEL"}),
+            context=_context().model_copy(update={
+                "research_question": question, "notes": "PRIVATE_CONTEXT_SENTINEL",
+            }),
             run_dir=tmp_path, evidence=evidence, prompt_pack_version="test-v1",
             resume_checkpoint_path=None, resume_checkpoint_sha256=None, cohort_path=cohort_path,
             llm_signature="mock:test", planner_kwargs={}, know_how_binding=PlannerKnowHowBinding(),
@@ -85,6 +94,7 @@ def test_a_stopped_gap_persists_planning_evidence_and_private_diagnostics(
         "requirement": requirement, "concept": concept, "verification": verification,
         "fact": caught.value.details["findings"][0]["fact"], "rationale": outline["rationale"],
         "next_action": caught.value.easyicu_planning_capability_gap.next_action.model_dump(mode="json"),
+        "question_source": {"kind": "question_clause", "start": 0, "end": len(clause), "quote": clause},
     }
     assert checkpoint.outline.rationale == outline["rationale"]
     assert checkpoint.outline.steps == []
@@ -109,7 +119,7 @@ def test_a_stopped_gap_persists_planning_evidence_and_private_diagnostics(
     )
     assert gate["reason_code"] == expected_reason
     assert gate["cause_code"] == requirement
-    assert not {"rationale", "fact", "capability_gap"}.intersection(gate)
+    assert not {"rationale", "fact", "capability_gap", "question_source"}.intersection(gate)
     assert outline["rationale"] not in json.dumps(agent_pipeline_runs._safe_pipeline_typed_failure(caught.value))
 
 
@@ -759,10 +769,12 @@ def test_an_old_unverified_gap_checkpoint_replans_without_importing_it_as_an_app
     continued.mkdir()
     cohort_path = tmp_path / "synthetic-cohort.parquet"
     cohort_path.write_bytes(b"metadata-only synthetic fixture")
+    clause = "associated with a recorded ward outcome"
     context = _context().model_copy(update={
-        "research_question": "Are admission signs associated with a recorded ward outcome?",
+        "research_question": f"Are admission signs {clause}?",
     })
-    gap = {**_outline_payload(), "steps": [], "capability_gap": "estimand_unsupported"}
+    gap = {**_outline_payload(), "steps": [], "capability_gap": "estimand_unsupported",
+           "capability_gap_quote": clause}
     shared = {
         "context": context, "prompt_pack_version": "test-v1", "cohort_path": cohort_path,
         "llm_signature": "mock:test", "planner_kwargs": {}, "know_how_binding": PlannerKnowHowBinding(),
@@ -789,12 +801,14 @@ def test_an_old_unverified_gap_checkpoint_replans_without_importing_it_as_an_app
 
 @pytest.fixture
 def gap_resume_case(tmp_path):
+    clause = "mediated by ward transfer"
     gap = {
         **_outline_payload(), "steps": [], "capability_gap": "design_element_unsupported",
+        "capability_gap_quote": clause,
         "rationale": "The requested interventional indirect effect requires a mediation design.",
     }
     context = _context().model_copy(update={
-        "research_question": "How much of the admission marker's association is mediated by ward transfer?",
+        "research_question": f"How much of the admission marker's association is {clause}?",
     })
     cohort_path = tmp_path / "synthetic.parquet"
     cohort_path.write_bytes(b"metadata-only fixture")

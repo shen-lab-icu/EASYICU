@@ -1241,8 +1241,19 @@ def _authority_rows(
     return tuple(rows)
 
 
-def _closed_request(*, name: str, schema: dict[str, Any]) -> StructuredOutputRequest:
+def _closed_request(
+    *, name: str, schema: dict[str, Any], intern_repeated_shapes: bool = False,
+) -> StructuredOutputRequest:
     strictify_json_schema(schema)
+    if intern_repeated_shapes:
+        # Keep the roster enums and bounds of nonempty lists visible to callers
+        # that read the named outline definitions.
+        schema = intern_schema_shapes(
+            schema,
+            keep_inline=lambda node: (
+                "enum" in node or (node.get("type") == "array" and node.get("maxItems") != 0)
+            ),
+        )
     try:
         assert_closed_json_schema(schema)
     except StrictJsonSchemaError as exc:
@@ -1325,6 +1336,7 @@ def progressive_outline_structured_output_request(
     return _closed_request(
         name="easyicu_progressive_plan_outline_v1",
         schema=schema,
+        intern_repeated_shapes=True,
     )
 
 
