@@ -258,7 +258,7 @@ def test_exhausted_writer_refills_results_and_conclusion_from_registered_table(t
     assert re.search(r"\[\^claim_\d+\]:", appendix)
 
 
-def test_full_pass_is_unchanged_and_required_section_floors_are_blocking(tmp_path, monkeypatch):
+def test_full_pass_is_unchanged_and_required_section_floors_remain_editorial_errors(tmp_path, monkeypatch):
     complete = SCAFFOLD[:SCAFFOLD.index("The AUROC")] + COMPLETE_RESULTS + (
         "\n\n## Discussion\n\n"
         "The evaluation design limits reuse of the observations that informed model development [@synthetic_methods]."
@@ -293,17 +293,24 @@ def test_full_pass_is_unchanged_and_required_section_floors_are_blocking(tmp_pat
     typed = {
         finding.section for finding in audit_errors
         if finding.code == "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
-        and classify_finding_code(finding.code) == "integrity"
+        and classify_finding_code(finding.code) == "editorial"
     }
     assert typed == {"Abstract", "Methods", "Results", "Discussion", "Conclusion"}
 
 
-def test_numeric_audit_still_rejects_unregistered_values_and_missing_sources_block(tmp_path, monkeypatch):
+def test_unregistered_values_are_rejected_and_unfilled_sections_remain_open(tmp_path, monkeypatch):
     store = EvidenceStore(tmp_path, enforcement_mode=EvidenceEnforcementMode.STRICT)
     with pytest.raises(EvidenceEnforcementError):
         bind_numeric_values("The AUROC was 0.999.", evidence=store)
 
     no_table = tmp_path / "no-table"
     no_table.mkdir()
-    with pytest.raises(EvidenceEnforcementError, match="MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"):
-        _run_scaffold(no_table, monkeypatch, SCAFFOLD, register_table=False)
+    _, binding, *_ = _run_scaffold(no_table, monkeypatch, SCAFFOLD, register_table=False)
+    receipt = json.loads((no_table / "manuscript_audit_repair.json").read_text())
+    assert receipt["status"] == "delivered_with_open_items"
+    assert is_delivered_with_open_items(no_table, binding.bound)
+    assert {"Results", "Conclusion"} <= {
+        item["section"] for item in receipt["delivered_with_open_items"]["items"]
+        if item["code"] == "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
+    }
+    assert binding.untraced_numerics == ()

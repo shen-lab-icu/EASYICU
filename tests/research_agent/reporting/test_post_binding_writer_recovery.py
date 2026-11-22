@@ -12,6 +12,7 @@ from easyicu.research_agent.authority.evidence_store import (
     EvidenceEnforcementError, EvidenceEnforcementMode, EvidenceStore, sha256_of_file,
 )
 from easyicu.research_agent.authority.manuscript_claim_policy import filter_evidence_bound_scaffold
+from easyicu.research_agent.literature import CitationRecord, LiteratureBundle, LiteratureScreeningDecision
 from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
 from easyicu.research_agent.reporting.administrative_authority import render_manuscript_administrative_sections
 from easyicu.research_agent.reporting.manuscript_audit_repair import (
@@ -394,6 +395,20 @@ def test_real_draft_reports_spliced_section_when_writer_loses_token(tmp_path):
     assert stop.value.detail["spliced_section_keys"] == ["results"]
 
 
+def _synthetic_protocol(research_question):
+    return LiteratureBundle(
+        research_question=research_question,
+        citations=[CitationRecord(
+            key="synthetic_protocol", title="Synthetic follow-up protocol", authors=["Synthetic, A."],
+            year="2025", venue="Synthetic Methods", doi="10.1000/synthetic",
+        )],
+        screening_decisions=[LiteratureScreeningDecision(
+            citation_key="synthetic_protocol", source="synthetic_search", disposition="include",
+            evidence_role="related_context", rationale="Synthetic methodological context.",
+        )],
+    )
+
+
 @pytest.fixture
 def strict_writer_run(tmp_path, monkeypatch):
     from easyicu.research_agent.audits.envelope_consumers import RegisteredOutputEnvelopeConsumer
@@ -405,6 +420,7 @@ def strict_writer_run(tmp_path, monkeypatch):
         AnalysisStep(step_id="renal_events", intent="Describe the endpoint", method="descriptive",
                      expected_outputs=["table:events"], planned_analysis_role="secondary"),
     ])
+    literature = _synthetic_protocol(context.research_question)
     store = EvidenceStore(tmp_path, enforcement_mode=EvidenceEnforcementMode.STRICT)
     summary = {"cohort_n": 120, "auroc": 0.74, "events": 15}
     store.register_json(kind="statistic", description="Synthetic summary", payload=summary,
@@ -423,7 +439,7 @@ def strict_writer_run(tmp_path, monkeypatch):
             write_phase._store_raw_scaffold(tmp_path, scaffold, evidence=store, prompt_version="test")
         return write_phase._draft_bind_and_repair_manuscript(
             _strict_pipeline(), context=context, agent_context=context, evidence=store,
-            findings=findings, literature=None, per_step_records=records,
+            findings=findings, literature=literature, per_step_records=records,
             plan_result=SimpleNamespace(resume_state={"per_step_records": records}),
             execute_result=SimpleNamespace(plan=plan), critic=SimpleNamespace(
                 review_manuscript=lambda **_: CritiqueReport(reviewer="scripted", status="pass"),
@@ -437,12 +453,26 @@ def strict_writer_run(tmp_path, monkeypatch):
 
 _OUTCOME = "The outcome count was 15 {evidence:renal_summary}."
 _UNBOUND = "The outcome count was 991 {evidence:renal_summary}."
+_RESULTS_OPENER = (
+    "The following findings describe the study cohort and its observed outcome. "
+    "The evaluation estimates discrimination within this sample using the registered analysis."
+)
+_RESULTS_ORGANIZATION = "This section explains the prespecified study design.\n\nContext for the analysis is described here."
 _STRICT_GOOD = GOOD.replace(
     "These estimates describe predictive discrimination within the study population.",
     "This study describes baseline characteristics.",
 ).replace(
     "The evaluation addresses discrimination for renal readmission within the study population.",
-    "The prespecified analysis was performed within the observed study cohort.",
+    "The prespecified analysis was performed.\n\nIndependent validation is required.",
+).replace(_RESULTS_OPENER, _RESULTS_ORGANIZATION).replace(
+    "## Introduction\n\n",
+    "## Introduction\n\nPrior work documents cohort selection for prognostic studies [@synthetic_protocol].\n\n",
+).replace(
+    "## Methods\n\n",
+    "## Methods\n\nThe protocol describes cohort selection and follow-up [@synthetic_protocol].\n\n",
+).replace(
+    "Interpretation is limited to the studied population. The evaluation does not establish generalizability beyond this cohort.",
+    "The protocol informs interpretation of the records available in this retrospective sample [@synthetic_protocol].",
 )
 
 
@@ -453,17 +483,16 @@ def test_strict_numeric_removal_uses_typed_feedback_and_shared_budget(tmp_path, 
     run, client, findings, _ = strict_writer_run
     initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND)
     response = "## Results\n\n" + _section(initial if reinsert else _STRICT_GOOD, "Results")
+    draft, binding = run(initial, [response])
+    assert "991" not in draft.scaffold and "991" not in binding.bound
+    assert binding.untraced_numerics == ()
+    assert binding.bound_path.read_text() == binding.bound
     if reinsert:
-        with pytest.raises(EvidenceEnforcementError, match="MANUSCRIPT_BINDING_FILTER_REPAIR_EXHAUSTED"):
-            run(initial, [response])
+        assert binding.manuscript_critique.status == "needs_revision"
         expected_calls, expected_removals = 3, 4
     else:
-        draft, binding = run(initial, [response])
         assert binding.manuscript_critique.status == "pass"
-        assert "991" not in draft.scaffold
-        assert "991" not in binding.bound
         assert _section(binding.bound, "Audit") == "1 sentence(s) were removed for unbindable values."
-        assert binding.bound_path.read_text() == binding.bound
         expected_calls = expected_removals = 1
 
     assert len(client.calls) == expected_calls
@@ -475,7 +504,7 @@ def test_strict_numeric_removal_uses_typed_feedback_and_shared_budget(tmp_path, 
         assert "Rewrite the section without that claim, or cite only bound values." in prompt
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
     assert receipt["max_attempts"] == 3
-    assert receipt["status"] == ("exhausted" if reinsert else "pass")
+    assert receipt["status"] == ("delivered_with_open_items" if reinsert else "pass")
     assert len(receipt["attempts"]) == expected_calls
     assert "991" not in json.dumps([(row["feedback"], row["findings"]) for row in receipt["attempts"]])
     assert sum((f.detail or {}).get("removed_sentence_count", 0) for f in findings) == expected_removals
@@ -484,6 +513,10 @@ def test_strict_numeric_removal_uses_typed_feedback_and_shared_budget(tmp_path, 
     if reinsert:
         assert all(row["numeric_checks"] == "filtered" and row["status"] == "rejected"
                    for row in receipt["attempts"])
+        assert any(
+            item["code"] == "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE" and item["section"] == "Results"
+            for item in receipt["delivered_with_open_items"]["items"]
+        )
 
 
 def test_structural_and_filter_failures_spend_the_same_three_attempts(tmp_path, strict_writer_run):
@@ -493,9 +526,10 @@ def test_structural_and_filter_failures_spend_the_same_three_attempts(tmp_path, 
     initial = _STRICT_GOOD.replace(_OUTCOME, "")
     incomplete = "## Results\n\n" + _section(initial, "Results")
     reinsert = "## Results\n\n" + _section(_STRICT_GOOD.replace(_OUTCOME, _UNBOUND), "Results")
-    with pytest.raises(EvidenceEnforcementError, match="MANUSCRIPT_BINDING_FILTER_REPAIR_EXHAUSTED"):
-        run(initial, [incomplete, reinsert])
+    _, binding = run(initial, [incomplete, reinsert])
+    assert "991" not in binding.bound and binding.untraced_numerics == ()
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
+    assert receipt["status"] == "delivered_with_open_items"
     first, second, third = receipt["attempts"]
     assert len(client.calls) == 3
     assert first["numeric_checks"] == "pending"
@@ -522,7 +556,7 @@ def test_comparison_counts_as_one_binding_filter_removal(tmp_path, strict_writer
     prefix = "{evidence:renal_summary} " if citation == "renal_summary" else ""
     comparison = f"Enrollment was 812 {prefix}vs. 913 across wards {{evidence:{citation}}}."
     initial = _STRICT_GOOD.replace(opener, f"{comparison} {opener}")
-    response = f"## Introduction\n\n{opener} Enrollment records informed the sampling protocol."
+    response = f"## Introduction\n\n{_section(_STRICT_GOOD, 'Introduction')} Enrollment records informed the sampling protocol."
     _, binding = run(initial, [response])
     assert len(client.calls) == 1
     assert "Enrollment was" not in "\n".join(message.content for message in client.calls[0][0])
@@ -564,7 +598,7 @@ def test_numeric_filter_removes_rejected_markdown_from_the_repair_source(
     run, client, _, _ = strict_writer_run
     opener = "Potassium measurements can inform the design of prognostic research."
     initial = _STRICT_GOOD.replace(opener, f"{opener}\n\n{before}{rejected}\n{after}")
-    response = f"## Introduction\n\n{opener}\n\n{before}{after}"
+    response = f"## Introduction\n\n{_section(_STRICT_GOOD, 'Introduction')}\n\n{before}{after}"
     _, binding = run(initial, [response])
     assert binding.manuscript_critique.status == "pass"
     assert len(client.calls) == 1
@@ -703,7 +737,7 @@ def test_rejected_second_level_heading_without_a_section_owner_stops(strict_writ
 
 def test_numeric_filter_maps_rewritten_opener_back_to_the_repair_source(strict_writer_run):
     run, client, _, _ = strict_writer_run
-    opener = "Interpretation is limited to the studied population."
+    opener = _section(_STRICT_GOOD, "Discussion")
     initial = _STRICT_GOOD.replace(opener, (
         "The validation sample comprised 711 admissions {evidence:retired_enrollment}.\n\n"
         "The screening total was therefore 867 {evidence:renal_result}.\n\n"
@@ -798,7 +832,7 @@ def test_resume_retains_the_stale_evidence_loss_guard(tmp_path, strict_writer_ru
     from easyicu.research_agent.reporting.manuscript_audit_repair import LOSS_STOP
 
     run, client, _, _ = strict_writer_run
-    initial = _STRICT_GOOD.replace(
+    initial = _STRICT_GOOD.replace(_RESULTS_ORGANIZATION, "").replace(
         "The cohort comprised 120 ICU stays {evidence:renal_summary}.\n\n### Model performance",
         "The cohort comprised 992 ICU stays {evidence:retired_summary}.\n\n### Model performance",
     ).replace(_OUTCOME, "The outcome count was 991 {evidence:retired_summary}.")
@@ -862,7 +896,7 @@ def test_binding_filter_loss_stops_before_writer(tmp_path, strict_writer_run, mo
             "The AUROC was 0.74 and calibration slope was 991 {evidence:renal_summary}.",
         )
     else:
-        initial = _STRICT_GOOD.replace(_OUTCOME, _UNBOUND).replace(
+        initial = _STRICT_GOOD.replace(_RESULTS_ORGANIZATION, "").replace(_OUTCOME, _UNBOUND).replace(
             "The cohort comprised 120 ICU stays {evidence:renal_summary}.\n\n### Model performance",
             "The cohort comprised 992 ICU stays {evidence:renal_summary}.\n\n### Model performance",
         )
@@ -877,7 +911,7 @@ def test_binding_filter_loss_stops_before_writer(tmp_path, strict_writer_run, mo
     assert receipt["status"] == "non_repairable" and receipt["attempts"] == []
 
 
-def _exercise(tmp_path, monkeypatch, bad, responses, *, changed_bindings=False, initial_findings=(), baseline_mentions=None, definition_labels=None, grouping=None, full_draft=None):
+def _exercise(tmp_path, monkeypatch, bad, responses, *, changed_bindings=False, initial_findings=(), baseline_mentions=None, definition_labels=None, grouping=None, full_draft=None, persist_bound=False):
     context = _renal_context()
     plan = AnalysisPlan(research_question=context.research_question, analysis_type="prediction_model", steps=[
         AnalysisStep(step_id="renal_model", intent="Assess discrimination", method="descriptive", expected_outputs=["table:performance"], planned_analysis_role="primary"),
@@ -951,7 +985,10 @@ def _exercise(tmp_path, monkeypatch, bad, responses, *, changed_bindings=False, 
                 if claim.source_field == "cohort_n":
                     claim.source_field = "another_count"
         audit = audit_manuscript_quality(bound, analysis_plan=plan, expected_baseline_mentions=baseline_mentions)
-        return write_phase._BindingStageResult(bound, tmp_path / "bound.md",
+        path = tmp_path / "bound.md"
+        if persist_bound:
+            path.write_text(bound, encoding="utf-8")
+        return write_phase._BindingStageResult(bound, path,
                     CritiqueReport(status="pass" if audit.status == "pass" else "blocked", reviewer="scripted"),
                     numeric_binding_map=values, untraced_numerics=tuple(unknown))
 
@@ -1023,7 +1060,8 @@ def test_repeated_sentence_joins_callout_repair_and_must_keep_its_citation(
     assert receipt["status"] == ("pass" if keep_citation else "rejected")
     assert receipt["max_attempts"] == 3 and len(receipt["attempts"]) == 1
     assert receipt["attempts"][0]["audit_codes"] == [
-        "MANUSCRIPT_REPEATED_SENTENCE", "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
+        "MANUSCRIPT_REPEATED_SENTENCE", "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE",
+        "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
     ]
 
 
@@ -1057,7 +1095,9 @@ def test_previously_unlisted_editorial_error_gets_the_same_bounded_repair(tmp_pa
     if severity == "warning":
         assert len(drafts) == len(bindings) == 2 and len(client.calls) == 1
         assert len(receipt["attempts"]) == 1
-        assert receipt["attempts"][0]["audit_codes"] == ["MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY"]
+        assert receipt["attempts"][0]["audit_codes"] == [
+            "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE", "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
+        ]
     else:
         assert len(drafts) == len(bindings) == 4 and len(client.calls) == 4
         assert len(receipt["attempts"]) == 3
@@ -1077,11 +1117,14 @@ def test_repeated_sentence_warning_alone_does_not_spend_a_writer_attempt(tmp_pat
 def test_final_audit_repair_is_bounded_and_retains_typed_codes(tmp_path, monkeypatch):
     bad = GOOD.replace("### Model performance\nThe AUROC was 0.74 {evidence:renal_summary}.",
                        "### Model performance\nSee Figure 1 {evidence:renal_summary}.")
-    _, client, drafts, _, _ = _exercise(tmp_path, monkeypatch, bad, ["## Results\n\n" + _section(bad, "Results")])
+    _, client, drafts, _, _ = _exercise(
+        tmp_path, monkeypatch, bad, ["## Results\n\n" + _section(bad, "Results")], persist_bound=True,
+    )
     assert len(client.calls) == 3 and len(drafts) == 4
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
-    assert receipt["status"] == "exhausted"
+    assert receipt["status"] == "delivered_with_open_items"
     assert "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY" in receipt["remaining_codes"]
+    assert "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE" in receipt["remaining_codes"]
 
 
 @pytest.mark.parametrize("change", ["number", "display", "evidence", "binding"])
@@ -1097,7 +1140,10 @@ def test_section_repair_cannot_change_an_existing_bound_fact(tmp_path, monkeypat
     with pytest.raises(EvidenceEnforcementError, match="MANUSCRIPT_REPAIR_AUTHORITY_CHANGED"):
         _exercise(tmp_path, monkeypatch, bad, [replacement], changed_bindings=change == "binding")
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
-    assert receipt["status"] == ("rejected" if change == "evidence" else "exhausted")
+    assert receipt["status"] == ("rejected" if change in {"evidence", "binding"} else "exhausted")
+    assert "delivered_with_open_items" not in receipt
+    if change == "binding":
+        assert receipt["stop_reason"] == "repair_authority_changed"
     assert len(receipt["attempts"]) == (1 if change == "evidence" else 3)
     assert all(row["status"] == "rejected" for row in receipt["attempts"])
 
@@ -1211,14 +1257,17 @@ def test_a_routine_filter_warning_without_audit_findings_keeps_the_draft(tmp_pat
     assert calls == [None] and result[0].scaffold == GOOD and len(findings) == 1
 
 
-def test_incomplete_repair_exhausts_with_typed_codes_and_a_receipt(tmp_path, monkeypatch):
+def test_incomplete_repair_delivers_original_draft_with_typed_codes_and_a_receipt(tmp_path, monkeypatch):
     bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
-    with pytest.raises(EvidenceEnforcementError, match="MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY"):
-        _exercise(tmp_path, monkeypatch, bad, ["## Results\nIncomplete response."])
+    _exercise(tmp_path, monkeypatch, bad, ["## Results\nIncomplete response."], persist_bound=True)
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
-    assert receipt["status"] == "exhausted" and len(receipt["attempts"]) == 3
+    assert receipt["status"] == "delivered_with_open_items" and len(receipt["attempts"]) == 3
     assert "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY" in receipt["remaining_codes"]
-    assert "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY" in receipt["remaining_codes"]
+    assert all(
+        attempt["status"] == "rejected"
+        and any(item["code"] == "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY" for item in attempt["findings"])
+        for attempt in receipt["attempts"]
+    )
 
 
 
@@ -1495,15 +1544,15 @@ def test_final_repair_covers_the_distribution_question(
     )
     claims = store.scientific_claims()
     tokens = "\n\n".join(claim.placeholder for claim in claims)
-    initial = (GOOD.replace("The cohort comprised 120 ICU stays", "The analysis cohort comprised 200 ICU stays")
+    initial = (_STRICT_GOOD
+               .replace("The cohort comprised 120 ICU stays", "The analysis cohort comprised 200 ICU stays")
                .replace("renal_summary", source_id)
-               .replace("These estimates describe predictive discrimination within the study population.",
-                        "\n\n" + claims[-1].placeholder)
+               .replace("**Conclusions:** This study describes baseline characteristics.",
+                        "**Conclusions:**\n\n" + claims[-1].placeholder)
                .replace("### Model performance\nThe AUROC was 0.74 {evidence:distribution_summary}.",
                         "### Descriptive results\n" + tokens)
                .replace("\n### Secondary analyses\nThe outcome count was 15 {evidence:distribution_summary}.\n", "")
-               .replace("The evaluation addresses discrimination for renal readmission within the study population.",
-                        claims[-1].placeholder))
+               .replace(_section(_STRICT_GOOD, "Conclusion"), claims[-1].placeholder))
     try:
         store.enforce_evidence_bound_scaffold(initial, per_step_records=records)
     except EvidenceEnforcementError as exc:
@@ -1544,7 +1593,8 @@ def test_final_repair_covers_the_distribution_question(
     critique_pass = CritiqueReport(reviewer="scripted", status="pass")
     draft, binding = write_phase._draft_bind_and_repair_manuscript(
         SimpleNamespace(_evidence_enforcement_mode=EvidenceEnforcementMode.STRICT),
-        context=context, agent_context=context, evidence=store, findings=findings, literature=None,
+        context=context, agent_context=context, evidence=store, findings=findings,
+        literature=_synthetic_protocol(context.research_question),
         per_step_records=records, plan_result=SimpleNamespace(resume_state=None),
         execute_result=SimpleNamespace(plan=plan), critic=SimpleNamespace(review_manuscript=lambda **_: critique_pass),
         role_resolver=None, prompt_version="test", runtime_state=None, run_dir=tmp_path,

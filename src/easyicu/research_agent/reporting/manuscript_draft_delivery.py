@@ -32,6 +32,7 @@ from ..gates.visual_qa_classes import (
 from .completion import count_missing_evidence_markers
 from .manuscript_finding_classes import (
     EDITORIAL_FINDING_CODES,
+    REQUIRED_SECTION_INCOMPLETE,
     FindingClassification,
     canonical_section_label,
     classify_finding,
@@ -148,7 +149,7 @@ def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
     return OpenEditorialItem(
         code=normalized,
         section=canonical_section_label(section),
-        instruction=editorial_open_item_instruction(normalized),
+        instruction=editorial_open_item_instruction(normalized, section=section),
     )
 
 
@@ -388,7 +389,11 @@ def evaluate_editorial_draft_eligibility(
             blocking_findings=tuple(blocking),
         )
 
-    deduped = _dedupe_open_items(open_items or rejection_editorial_items)
+    # Keep every required-section gap visible within the bounded appendix.
+    deduped = _dedupe_open_items(sorted(
+        open_items or rejection_editorial_items,
+        key=lambda item: item.code != REQUIRED_SECTION_INCOMPLETE,
+    ))
     if not deduped:
         return _reject_delivery("no_open_editorial_items")
 
@@ -398,16 +403,7 @@ def evaluate_editorial_draft_eligibility(
 def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditorialItem:
     if isinstance(item, OpenEditorialItem):
         return item
-    code = str(item.get("code") or "").strip()
-    if code in LAYOUT_VISUAL_QA_CODES:
-        return OpenEditorialItem(
-            code=code,
-            section="Figures",
-            instruction=visual_qa_layout_open_item_instruction(code),
-        )
-    section = canonical_section_label(item.get("section"))
-    instruction = editorial_open_item_instruction(code)
-    return OpenEditorialItem(code=code, section=section, instruction=instruction)
+    return _bounded_open_item(item.get("code"), item.get("section"))
 
 
 def render_open_items_appendix(
