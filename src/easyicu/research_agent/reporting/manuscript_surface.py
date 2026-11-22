@@ -16,6 +16,9 @@ from ..contracts.manuscript_sentence_context import (
     AUDIT_MARKUP_RE,
     CLAIM_MARKER_PATTERN,
     EVIDENCE_LINK_PATTERN,
+    manuscript_regions,
+    prose_sentences,
+    sentence_deletion_bounds,
 )
 from .manuscript_finding_classes import RESEARCHER_COMPLETION_PLACEHOLDER_RE
 
@@ -67,6 +70,15 @@ _PDF_AUDIT_HEADING_LINE_RE = re.compile(
 )
 _CLAIM_OR_EVIDENCE_HIT_RE = re.compile(
     r"\[\^[^\]]+\]|\{evidence:[^}\n]+\}|\{claim:[^}\n]+\}"
+)
+READER_INTERNAL_TERMS = (
+    (r"locked[\s-]+specification(?:s|[\s-]+grid)", "prespecified sensitivity analyses"),
+    (r"locked[\s-]+specification", "prespecified sensitivity analysis"),
+    (r"model[\s-]+identity", "model specification"),
+)
+READER_INTERNAL_TERMS_RE = re.compile(
+    r"\b(?:" + "|".join(pattern for pattern, _ in READER_INTERNAL_TERMS) + r")\b",
+    re.I,
 )
 
 
@@ -329,6 +341,8 @@ def audit_reader_pdf_hygiene(text: str) -> tuple[dict[str, str], ...]:
             hits.append({"kind": "audit_heading", "match": match.group(0).strip()})
     for match in _CLAIM_OR_EVIDENCE_HIT_RE.finditer(content):
         hits.append({"kind": "claim_or_evidence_token", "match": match.group(0)})
+    for match in READER_INTERNAL_TERMS_RE.finditer(content):
+        hits.append({"kind": "internal_reader_term", "match": match.group(0)})
     return tuple(hits)
 
 
@@ -464,11 +478,38 @@ def repair_indefinite_articles(text: str) -> tuple[str, tuple[ReaderArticleRepai
     return "".join(pieces), tuple(repairs)
 
 
-def render_reader_manuscript(bound_text: str) -> str:
+def _deduplicate_reader_contrasts(text: str) -> str:
+    contrast = re.compile(r"\b(?:contrasts?|(?:odds|hazard|risk) ratio)\b", re.I)
+    seen: set[str] = set()
+    duplicates = []
+    section = None
+    for region in manuscript_regions(text):
+        if region.heading is not None:
+            section = region.heading
+        if region.kind != "prose" or section not in {"Results", "Discussion", "Conclusion"}:
+            continue
+        paragraph = text[region.start:region.end]
+        for sentence in prose_sentences(paragraph):
+            key = " ".join(paragraph[sentence.start:sentence.end].split())
+            if sentence.terminal is None or not contrast.search(key):
+                continue
+            if key in seen:
+                duplicates.append(sentence_deletion_bounds(
+                    text, region.start + sentence.start, region.start + sentence.end,
+                ))
+            seen.add(key)
+    for start, end in reversed(duplicates):
+        text = text[:start] + text[end:]
+    return text
+
+
+def render_reader_manuscript(bound_text: str, *, deduplicate_contrasts: bool = True) -> str:
     """Remove audit-only markup, audit sections, hashes, and provenance footnotes."""
 
     cleaned, _relocated = strip_audit_and_provenance_for_reader(str(bound_text or ""))
     cleaned = _strip_audit_markup(cleaned)
+    if deduplicate_contrasts:
+        cleaned = _deduplicate_reader_contrasts(cleaned)
     cleaned = re.sub(r"[ \t]+([,.;:])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n[ \t]+", "\n", cleaned)

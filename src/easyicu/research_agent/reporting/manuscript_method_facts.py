@@ -39,16 +39,16 @@ def _limitations_span(scaffold: str) -> tuple[int, int] | None:
     return limitations.end(), end
 
 
-def _variables_span(scaffold: str) -> tuple[int, int] | None:
+def _methods_subsection_span(scaffold: str, heading: str) -> tuple[int, int] | None:
     methods = re.search(r"^## Methods[ \t]*$", scaffold, re.M)
     if methods is None:
         return None
     following = re.search(r"^##\s+", scaffold[methods.end() :], re.M)
     end = methods.end() + following.start() if following else len(scaffold)
-    variables = re.search(r"^### Variables[ \t]*$", scaffold[methods.end() : end], re.M)
-    if variables is None:
+    subsection = re.search(rf"^### {heading}[ \t]*$", scaffold[methods.end() : end], re.M)
+    if subsection is None:
         return None
-    position = methods.end() + variables.end()
+    position = methods.end() + subsection.end()
     following_subsection = re.search(r"^###\s+", scaffold[position:end], re.M)
     return (
         position,
@@ -56,7 +56,11 @@ def _variables_span(scaffold: str) -> tuple[int, int] | None:
     )
 
 
-_SECTION_SPANS = {"variables": _variables_span, "limitations": _limitations_span}
+_SECTION_SPANS = {
+    "cohort": lambda scaffold: _methods_subsection_span(scaffold, "Study design and cohort"),
+    "variables": lambda scaffold: _methods_subsection_span(scaffold, "Variables"),
+    "limitations": _limitations_span,
+}
 
 
 def place_manuscript_method_facts(
@@ -165,6 +169,7 @@ def project_source_method_facts(
     restored = " and ".join(
         text
         for section, text in (
+            ("cohort", "registered landmark rules in Methods"),
             ("variables", "exact source definitions in Methods"),
             ("limitations", "exact source limitations in Limitations"),
         )

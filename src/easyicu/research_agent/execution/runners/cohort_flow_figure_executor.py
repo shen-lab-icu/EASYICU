@@ -63,7 +63,9 @@ _MODEL_FLOW_REQUIRED_COLUMNS = (
     "excluded_from_previous",
     "population_rule",
 )
-_LANDMARK_STAGES = {"alive_at_landmark", "observed_at_landmark"}
+_LANDMARK_STAGES = {
+    "alive_at_landmark", "observed_at_landmark", "alive_and_under_observation_at_landmark",
+}
 #: The trajectory representation owner's window-eligibility flow is ``metric,n``:
 #: the input cohort, the rows meeting the minimum of observed windows and the
 #: rows clustered are its stages, and one row counts the rows excluded for too
@@ -444,7 +446,7 @@ def _landmark_scope_caption(frame: pd.DataFrame, scope: str) -> str | None:
     hours = _landmark_hours(frame)
     timing = (
         f"Eligibility is assessed at the {hours:g} h landmark. "
-        if hours is not None else "The landmark time is not recorded. "
+        if hours is not None else ""
     )
     eligible = int(frame.loc[
         frame["predicate_kind"].astype(str).str.strip().isin(_LANDMARK_STAGES),
@@ -477,7 +479,7 @@ def _display_labels(frame: pd.DataFrame, *, complete: bool) -> list[str]:
     hours = _landmark_hours(frame)
     landmark = (
         f"the {hours:g} h landmark" if hours is not None
-        else "landmark (time not recorded)"
+        else "the landmark"
     )
     scope = _landmark_flow_scope(frame)
     if not complete:
@@ -499,11 +501,17 @@ def _display_labels(frame: pd.DataFrame, *, complete: bool) -> list[str]:
             else _humanize_token(kind)
         )
         if kind in _LANDMARK_STAGES:
-            state = "Alive" if kind == "alive_at_landmark" else "Observed"
+            state = {
+                "alive_at_landmark": "Alive",
+                "observed_at_landmark": "Observed",
+                "alive_and_under_observation_at_landmark": "Alive and under observation",
+            }[kind]
             if index == len(frame) - 1 and scope == "eligibility_only":
                 state = "Eligible"
             label = f"{state} at {landmark}"
-        elif index == len(frame) - 1 and scope == "analysis_selection":
+        elif kind == "valid_exposure_primary_population":
+            label = "Valid exposure"
+        elif kind == "complete_case_model_population":
             label = "Analyzed (complete cases)"
         labels.append(label)
     return labels

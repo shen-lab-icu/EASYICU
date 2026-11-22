@@ -2476,6 +2476,22 @@
       "easyicu.research_agent.schema"
     ],
     [
+      "easyicu.research_agent.authority.landmark_manuscript_methods",
+      "easyicu.research_agent.acquisition.hospital_mortality_followup"
+    ],
+    [
+      "easyicu.research_agent.authority.landmark_manuscript_methods",
+      "easyicu.research_agent.contracts.landmark_spline_validation"
+    ],
+    [
+      "easyicu.research_agent.authority.landmark_manuscript_methods",
+      "easyicu.research_agent.planning.sensitivity_authority"
+    ],
+    [
+      "easyicu.research_agent.authority.landmark_manuscript_methods",
+      "easyicu.research_agent.research_context.stay_events"
+    ],
+    [
       "easyicu.research_agent.authority.lock_contract",
       "easyicu.research_agent.authority.evidence_snapshot"
     ],
@@ -2506,6 +2522,10 @@
     [
       "easyicu.research_agent.authority.manuscript_claim_policy",
       "easyicu.research_agent.contracts.manuscript_sentence_context"
+    ],
+    [
+      "easyicu.research_agent.authority.manuscript_method_facts",
+      "easyicu.research_agent.authority.landmark_manuscript_methods"
     ],
     [
       "easyicu.research_agent.authority.manuscript_method_facts",
@@ -17041,6 +17061,10 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_tables",
+      "easyicu.research_agent.authority.landmark_manuscript_methods"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_tables",
       "easyicu.research_agent.authority.runtime_artifacts"
     ],
     [
@@ -19436,9 +19460,9 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4851,
+    "edge_count": 4857,
     "largest_scc_size": 0,
-    "module_count": 949,
+    "module_count": 950,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -19529,6 +19553,7 @@
     "easyicu.research_agent.authority.figure_renderer": "authority/figure_renderer.py",
     "easyicu.research_agent.authority.filesystem": "authority/filesystem.py",
     "easyicu.research_agent.authority.landmark_continuous_survival_runtime": "authority/landmark_continuous_survival_runtime.py",
+    "easyicu.research_agent.authority.landmark_manuscript_methods": "authority/landmark_manuscript_methods.py",
     "easyicu.research_agent.authority.lock_contract": "authority/lock_contract.py",
     "easyicu.research_agent.authority.manuscript_claim_policy": "authority/manuscript_claim_policy.py",
     "easyicu.research_agent.authority.manuscript_method_facts": "authority/manuscript_method_facts.py",

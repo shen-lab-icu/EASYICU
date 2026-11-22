@@ -764,7 +764,7 @@ def _declared_label(row, key, fallback):
 # The one panel this renderer owns. The contract panel title and the reader
 # legend lead from the same token, so the legend can never describe a panel
 # the figure stopped drawing.
-ROBUSTNESS_PANEL_TITLE = "Locked specification grid"
+ROBUSTNESS_PANEL_TITLE = "Prespecified sensitivity analyses"
 
 
 def _plain_legend(parts: Sequence[str]) -> str:
@@ -923,9 +923,7 @@ def _reader_legend(
         except (TypeError, ValueError):
             pass
     parts.append(
-        f"All {int(specification_count)} locked specifications are drawn, and "
-        "every value is reproduced from the bound robustness matrix without "
-        "recomputation."
+        f"The figure includes all {int(specification_count)} prespecified analyses."
     )
     parts.extend(_bound_identity_legend(rows))
     if primary_restatement_rows(rows).any():
