@@ -649,6 +649,7 @@ def test_u33_methods_named_registered_diagnostics_and_early_death_placed_in_resu
         evidence=store,
         reader_display_labels={},
         context=_synthetic_context(n_stays=800),
+        place=place_descriptive_report_facts,
     )
     assert placed_facts
     primary_section = _subsection(placed, "Primary association")

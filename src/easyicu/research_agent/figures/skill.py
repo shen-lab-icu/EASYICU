@@ -826,7 +826,7 @@ class PublicationFigureSkill:
         source_exposure = _sole_source_semantic(frame, "exposure")
         source_landmark_hours = _sole_source_landmark_hours(frame)
 
-        palette = apply_publication_style()
+        apply_publication_style()
         out_dir = run_dir / "publication_figures"
         out_dir.mkdir(parents=True, exist_ok=True)
         source_copy = out_dir / "publication_figure_source_primary_association.csv"
@@ -1353,7 +1353,7 @@ class PublicationFigureSkill:
         ).reset_index(drop=True)
         axis_summary["axis_label"] = axis_summary["axis"].map(_robustness_axis_label)
 
-        palette = apply_publication_style()
+        apply_publication_style()
         out_dir = run_dir / "publication_figures"
         out_dir.mkdir(parents=True, exist_ok=True)
         source_copy = out_dir / "publication_figure_source_robustness_panel.csv"
