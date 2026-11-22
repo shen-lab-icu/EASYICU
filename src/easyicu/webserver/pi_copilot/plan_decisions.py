@@ -2321,6 +2321,7 @@ def capability_gap_stop_decision(
     if (
         code != "research_pipeline_progressive_compile_failed"
         or typed_failure.get("reason_code") != "progressive_capability_gap_confirmation_required"
+        or typed_failure.get("question_required") is not True
         or decision_is_resolved(study, CAPABILITY_GAP_CONFIRMATION_DECISION_CODE)
     ):
         return None
@@ -4568,6 +4569,7 @@ def build_covariate_operationalization_decision_card(
     resolution_status: Mapping[str, str] | None = None,
     declared_covariates: Sequence[str] = (),
     operationalizations: Mapping[str, str] | None = None,
+    default_columns: Mapping[str, str] | None = None,
     unoperationalizable_primary_roles: Sequence[str] = (),
     column_collision: bool = False,
 ) -> Dict[str, Any]:
@@ -4604,17 +4606,29 @@ def build_covariate_operationalization_decision_card(
         normalized_status[cov] = status_val
 
     options: list[Dict[str, Any]] = []
+    defaults = {
+        cov: column for cov, column in (default_columns or {}).items()
+        if column in normalized_candidates.get(cov, ())
+    } if isinstance(default_columns, Mapping) and not (column_collision or blocked_roles) else {}
+    default_option_id = None
     if target in declared and not blocked_roles:
         for col in normalized_candidates.get(target, ()):
+            option_id = f"bind_column__{target}__{col}"
+            if col == defaults.get(target):
+                default_option_id = option_id
             options.append(
                 {
-                    "option_id": f"bind_column__{target}__{col}",
+                    "option_id": option_id,
                     "kind": "decision",
                     "action": "bind_column",
                     "covariate": target,
                     "column": col,
-                    "label_en": f"Bind {target} to {col}",
-                    "label_zh": f"将 {target} 绑定到列 {col}",
+                    "label_en": f"Bind {target} to {col}" + (
+                        " (registered default)" if option_id == default_option_id else ""
+                    ),
+                    "label_zh": f"将 {target} 绑定到列 {col}" + (
+                        "（已注册的默认操作）" if option_id == default_option_id else ""
+                    ),
                     "effect_en": (
                         f"Record user-reviewed binding {target} -> {col} in "
                         "covariate_operationalizations and regenerate the plan."
@@ -4688,6 +4702,8 @@ def build_covariate_operationalization_decision_card(
         "column_collision": column_collision,
         "question": question_text,
         "options": options,
+        **({"default_columns": defaults} if defaults else {}),
+        **({"default_option_id": default_option_id} if default_option_id else {}),
     }
     card["card_sha256"] = _canonical_card_sha256(card)
     return card
@@ -5022,6 +5038,7 @@ def pending_covariate_operationalization_question(
         resolution_status=resolution_status,
         declared_covariates=study_covs if exact else (),
         operationalizations=study_ops,
+        default_columns=(card_raw or {}).get("default_columns"),
         unoperationalizable_primary_roles=blocked_roles,
         column_collision=(
             (card_raw or detail).get("column_collision") is True

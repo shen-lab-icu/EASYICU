@@ -146,6 +146,7 @@ _SAFE_VALIDATION_FIELDS = frozenset(
         "cannot_prove",
         "capability_gap",
         "capability_gap_concept",
+        "capability_gap_quote",
         "card_id",
         "card_sha256",
         "card_version",

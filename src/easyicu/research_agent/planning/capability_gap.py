@@ -17,9 +17,11 @@ from .progressive_contract import (
     CapabilityGapRequirement, ProgressiveCapabilityGap, ProgressivePlanCompileError,
     ProgressivePlanOutline, ProgressivePlannerCheckpoint,
 )
+from .question_quote import QuestionQuoteMatcher
 
 CapabilityGapVerification = Literal["verified", "unverified", "unverifiable"]
 CAPABILITY_GAP_CONFIRMATION_REQUIRED = "progressive_capability_gap_confirmation_required"
+UNGROUNDED_CAPABILITY_GAP = "progressive_capability_gap_ungrounded"
 
 
 def capability_gap_confirmed_in_context(context: ResearchContext) -> bool:
@@ -52,6 +54,62 @@ class CapabilityGapNextAction(BaseModel):
     message: str
 
 
+class CapabilityGapQuestionSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["question_clause"] = "question_clause"
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    quote: str
+
+
+def outline_gap_question_source(
+    outline: ProgressivePlanOutline, context: ResearchContext,
+) -> CapabilityGapQuestionSource | None:
+    """Bind the Planner's reference to the original question, never its rationale."""
+    if not outline.capability_gap_quote:
+        return None
+    match = QuestionQuoteMatcher(context.research_question).find(outline.capability_gap_quote)
+    if match is None:
+        return None
+    return CapabilityGapQuestionSource(start=match.start, end=match.end, quote=match.text)
+
+
+def outline_gap_need_is_host_verified(
+    gap: ProgressiveCapabilityGap, context: ResearchContext,
+) -> bool:
+    """Prove that the study needs the capability independently of its availability."""
+    from .adjustment_authority import STATED_VARIABLE_FIELDS, context_stated_variables
+    from .analysis_types import longitudinal_trajectory_requested
+
+    if gap.requirement == "longitudinal_representation_unavailable":
+        return longitudinal_trajectory_requested(context)
+    return gap.requirement == "design_element_unsupported" and gap.concept is not None and any(
+        (item.concept or item.variable) == gap.concept
+        for field in STATED_VARIABLE_FIELDS
+        for item in context_stated_variables(context, field)
+    )
+
+
+def ground_outline_gap(
+    outline: ProgressivePlanOutline, context: ResearchContext, *prompt_metrics: dict[str, Any],
+) -> tuple[bool, CapabilityGapQuestionSource | None]:
+    """Discard a gap claim with no question authority and keep a typed receipt."""
+    gap = outline.declared_capability_gap()
+    assert gap is not None
+    source = outline_gap_question_source(outline, context)
+    if outline_gap_need_is_host_verified(gap, context) or (
+        source is not None and gap.requirement != "longitudinal_representation_unavailable"
+    ):
+        return True, source
+    note = {"requirement": gap.requirement, "reason_code": UNGROUNDED_CAPABILITY_GAP}
+    for metrics in prompt_metrics:
+        discarded = metrics.setdefault("discarded_capability_gaps", [])
+        if note not in discarded:
+            discarded.append(note)
+    return False, None
+
+
 class CapabilityGapDiagnostic(BaseModel):
     """Host-owned stopped-outline receipt, for private planning artifacts."""
 
@@ -63,6 +121,9 @@ class CapabilityGapDiagnostic(BaseModel):
     fact: str = Field(min_length=1, max_length=2_000)
     rationale: str = Field(min_length=8, max_length=1_200)
     next_action: CapabilityGapNextAction | None = None
+    question_source: CapabilityGapQuestionSource | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 def capability_gap_next_action(
@@ -97,6 +158,7 @@ def capability_gap_confirmation_stop(
     path: str = "capability_gap",
     rationale: str | None = None,
     findings: Sequence[dict[str, Any]] = (),
+    question_source: CapabilityGapQuestionSource | None = None,
 ) -> ProgressivePlanCompileError:
     """Surface an unverifiable capability gap as a user-confirmation stop after bounded reconsideration."""
 
@@ -110,16 +172,18 @@ def capability_gap_confirmation_stop(
         fact=check.fact,
         rationale=explanation[:1_200],
         next_action=capability_gap_next_action(gap, check),
+        question_source=question_source,
     )
     stop = ProgressivePlanCompileError(
         CAPABILITY_GAP_CONFIRMATION_REQUIRED,
-        f"the planner reported a capability gap whose necessity the host cannot verify "
-        f"and needs researcher confirmation "
+        f"the planner reported an unverified limitation for a question requirement "
+        f"that needs researcher confirmation "
         f"({gap.requirement}, {check.verification}): {diagnostic.next_action.message}",
         path=path,
         cause_code=gap.requirement,
         concepts=(gap.concept,) if gap.concept else (),
         element=gap.element or gap.requirement,
+        question_required=True,
         findings=list(findings) or [diagnostic.model_dump(mode="json", exclude={"rationale"})],
     )
     stop.easyicu_planning_capability_gap = diagnostic
@@ -168,9 +232,10 @@ class CapabilityGapRepair:
 
     def seed_saved_outline(
         self, checkpoint: ProgressivePlannerCheckpoint, check: CapabilityGapCheck,
+        *, grounded: bool = True,
     ) -> str | None:
         gap = checkpoint.outline.declared_capability_gap()
-        if gap is None or check.verification == "verified":
+        if gap is None or (grounded and check.verification == "verified"):
             return None
         previous = checkpoint.prompt_metrics.get("capability_gap_repair", {})
         attempts = list(previous.get("attempts", ()))
@@ -181,9 +246,9 @@ class CapabilityGapRepair:
         self._unrecorded_attempts = max(0, saved_count - len(attempts))
         if not self._remaining:
             return None
-        self.pending = (capability_gap_feedback(gap, check, offered_families=self.offered_families),)
+        self.pending = (self._outline_feedback(gap, check, grounded=grounded),)
         return (
-            _capability_gap_repair_message(gap.requirement) + "\n"
+            _capability_gap_repair_message(gap.requirement, self.pending[0].code) + "\n"
             + json.dumps([item.as_dict() for item in self.pending], ensure_ascii=False)
         )
 
@@ -192,11 +257,25 @@ class CapabilityGapRepair:
         journal_limit = getattr(client, "structured_retry_limit", None)
         return min(limit, journal_limit) if type(journal_limit) is int else limit
 
-    def check_outline(self, outline: ProgressivePlanOutline, check: CapabilityGapCheck) -> None:
+    def _outline_feedback(
+        self, gap: ProgressiveCapabilityGap, check: CapabilityGapCheck, *, grounded: bool,
+    ) -> RepairFeedback:
+        if grounded or check.verification == "unverified":
+            return capability_gap_feedback(gap, check, offered_families=self.offered_families)
+        return RepairFeedback(UNGROUNDED_CAPABILITY_GAP, "capability_gap", {
+            "requirement": gap.requirement,
+            "verification": "unverified",
+            "verified_fact": check.fact,
+            "offered_families": list(self.offered_families),
+        })
+
+    def check_outline(
+        self, outline: ProgressivePlanOutline, check: CapabilityGapCheck, *, grounded: bool = True,
+    ) -> None:
         gap = outline.declared_capability_gap()
-        if gap is not None and check.verification != "verified":
+        if gap is not None and (not grounded or check.verification != "verified"):
             try:
-                self.check((capability_gap_feedback(gap, check, offered_families=self.offered_families),))
+                self.check((self._outline_feedback(gap, check, grounded=grounded),))
             except ProgressivePlanCompileError as error:
                 if check.verification == "unverified":
                     error.easyicu_rejected_planning_capability_gap = _gap_diagnostic(outline, gap, check)
@@ -222,13 +301,18 @@ class CapabilityGapRepair:
             first = blocking[0]
         message = json.dumps([item.as_dict() for item in issues], ensure_ascii=False)
         raise ProgressivePlanCompileError(
-            first.code, _capability_gap_repair_message(first.facts.get("requirement")) + "\n" + message,
+            first.code, _capability_gap_repair_message(first.facts.get("requirement"), first.code) + "\n" + message,
             path=first.path, cause_code=first.facts.get("requirement"),
             findings=[item.as_dict() for item in issues],
         )
 
 
-def _capability_gap_repair_message(requirement: str | None) -> str:
+def _capability_gap_repair_message(requirement: str | None, reason_code: str) -> str:
+    if reason_code == UNGROUNDED_CAPABILITY_GAP:
+        return (
+            "Discard the unsupported gap and draft executable steps for the original question. "
+            "For a genuine gap, cite the verbatim requirement in capability_gap_quote."
+        )
     if requirement == "longitudinal_representation_unavailable":
         return (
             "The host cannot establish that an outer window or allowed aggregation supplies "
@@ -255,13 +339,16 @@ def _gap_diagnostic(
 
 def capability_gap_stop(
     outline: ProgressivePlanOutline, check: CapabilityGapCheck,
+    *, question_source: CapabilityGapQuestionSource | None = None,
 ) -> ProgressivePlanCompileError:
     """Bind the typed stop to its private, validated planning receipt."""
 
     gap = outline.declared_capability_gap()
     if gap is None:
         raise ValueError("a capability-gap stop requires a declared gap")
-    diagnostic = _gap_diagnostic(outline, gap, check)
+    diagnostic = _gap_diagnostic(outline, gap, check).model_copy(
+        update={"question_source": question_source},
+    )
     if check.verification == "unverified":
         # A saved outline bypasses response parsing. It must still never turn
         # a contradicted claim into a terminal capability-gap receipt.
@@ -276,7 +363,7 @@ def capability_gap_stop(
     message = (
         "the question needs something no offered family can express"
         if check.verification == "verified"
-        else "the planner reported a capability gap whose necessity the host cannot verify"
+        else "the planner reported an unverified limitation for a question requirement"
     )
     stop = ProgressivePlanCompileError(
         "progressive_capability_gap",

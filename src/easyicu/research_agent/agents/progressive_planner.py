@@ -200,6 +200,7 @@ from ..planning.capability_gap import (
     capability_gap_confirmed_in_context,
     capability_gap_stop,
     check_capability_gap,
+    ground_outline_gap,
 )
 from .family_spec_planner import (
     FAMILY_SPEC_STRATEGY,
@@ -4393,6 +4394,9 @@ class ProgressivePlannerAgent:
                 planning_contract_context=planning_contract_context,
             )
 
+        def ground_gap(candidate: ProgressivePlanOutline):
+            return ground_outline_gap(candidate, context, self._attempt.prompt_metrics, current_prompt_metrics)
+
         def unwritable_outline_family(
             candidate: ProgressivePlanOutline,
         ) -> tuple[str, ...]:
@@ -4432,12 +4436,13 @@ class ProgressivePlannerAgent:
             saved_gap_feedback = None
             if outline.capability_gap:
                 saved_check = capability_gap_check(outline)
+                grounded, _ = ground_gap(outline)
                 if not (
-                    saved_check.verification == "unverifiable"
+                    grounded and saved_check.verification == "unverifiable"
                     and capability_gap_confirmed_in_context(context)
                 ):
                     saved_gap_feedback = gap_repair.seed_saved_outline(
-                        resume_checkpoint, saved_check,
+                        resume_checkpoint, saved_check, grounded=grounded,
                     )
             if saved_gap_feedback:
                 current_prompt_metrics["superseded_gap_checkpoint_sha256"] = resume_checkpoint.checkpoint_sha256
@@ -4450,6 +4455,15 @@ class ProgressivePlannerAgent:
 
             def parse_outline(raw: str) -> ProgressivePlanOutline:
                 parsed = bind_outline(_parse_model(raw, ProgressivePlanOutline))
+                if parsed.capability_gap is not None:
+                    grounded, _ = ground_gap(parsed)
+                    check = capability_gap_check(parsed)
+                    if not (
+                        grounded and check.verification == "unverifiable"
+                        and capability_gap_confirmed_in_context(context)
+                    ):
+                        gap_repair.check_outline(parsed, check, grounded=grounded)
+                    return parsed
                 if (
                     unwritable_outline_family(parsed)
                     or template_only_outline_stop(parsed) is not None
@@ -4458,14 +4472,6 @@ class ProgressivePlannerAgent:
                     # prediction. A retry for any other violation would only
                     # ask the question again; the stop below needs no further
                     # validation.
-                    return parsed
-                if parsed.capability_gap is not None:
-                    check = capability_gap_check(parsed)
-                    if not (
-                        check.verification == "unverifiable"
-                        and capability_gap_confirmed_in_context(context)
-                    ):
-                        gap_repair.check_outline(parsed, check)
                     return parsed
                 self._validate_outline_authority(
                     parsed,
@@ -4581,15 +4587,19 @@ class ProgressivePlannerAgent:
         gap = outline.declared_capability_gap()
         if gap is not None:
             check = capability_gap_check(outline)
+            grounded, source = ground_gap(outline)
+            if not grounded:
+                gap_repair.check_outline(outline, check, grounded=False)
             if (
                 check.verification == "unverifiable"
                 and not capability_gap_confirmed_in_context(context)
             ):
                 stop = capability_gap_confirmation_stop(
                     gap, check, path="capability_gap", rationale=outline.rationale,
+                    question_source=source,
                 )
             else:
-                stop = capability_gap_stop(outline, check)
+                stop = capability_gap_stop(outline, check, question_source=source)
             self._attempt.outline = outline
             self._attempt.prompt_metrics.update(
                 outline_sha256=canonical_sha256(outline.model_dump(mode="json")),

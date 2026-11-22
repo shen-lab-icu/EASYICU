@@ -775,6 +775,10 @@ class ProgressivePlanOutline(BaseModel):
         max_length=128,
         exclude_if=lambda value: value is None,
     )
+    capability_gap_quote: Optional[str] = Field(
+        default=None, min_length=2, max_length=240,
+        exclude_if=lambda value: value is None,
+    )
 
     def declared_capability_gap(self) -> Optional[ProgressiveCapabilityGap]:
         """The gap this outline declares, in the form the host checks."""
@@ -787,6 +791,11 @@ class ProgressivePlanOutline(BaseModel):
 
     @model_validator(mode="after")
     def _closed_dag(self) -> "ProgressivePlanOutline":
+        if self.capability_gap is None and self.capability_gap_quote is not None:
+            raise self._contract_error(
+                "outline_capability_gap_quote",
+                "set capability_gap_quote=null for an executable outline",
+            )
         if (self.capability_gap is None) != bool(self.steps):
             raise self._contract_error(
                 "outline_steps_or_capability_gap",
