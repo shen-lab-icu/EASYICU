@@ -166,6 +166,7 @@ class FamilySpecError(ValueError):
         self.easyicu_safe_diagnostic = {
             "owner": "easyicu.planning.family_spec_v1",
             "reason_code": reason_code,
+            **({"stated_variable": stated_variable} if stated_variable is not None else {}),
         }
 
     @property
@@ -835,6 +836,9 @@ class FamilySpecRequest(BaseModel):
     functional_form_spec_ids: dict[str, str] = Field(default_factory=dict)
     measurement_audit_columns: list[str] = Field(default_factory=list)
     required_reader_label_keys: list[str] = Field(default_factory=list)
+    reader_label_defaults: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
     allowed_literature_citation_keys: list[str] = Field(default_factory=list)
     direct_comparator_literature_keys: list[str] = Field(default_factory=list)
     comparison_literature_keys: list[str] = Field(default_factory=list)
@@ -1646,6 +1650,20 @@ def _is_mechanical_label(key: str, value: str) -> bool:
     return normalized_value in {normalized_key, normalized_key.replace("_", " ")}
 
 
+def bind_family_spec_reader_labels(spec: FamilyPlanSpec, request: FamilySpecRequest) -> FamilyPlanSpec:
+    labels = spec.labels
+    defaults = {
+        key: label for key, label in request.reader_label_defaults.items()
+        if not labels.get(key) or _is_mechanical_label(key, labels[key])
+    }
+    if not defaults:
+        return spec
+    return spec.model_copy(update={"reader_display_labels": [
+        *(item for item in spec.reader_display_labels if item.key not in defaults),
+        *(SpecReaderLabel(key=key, value=value) for key, value in defaults.items()),
+    ]})
+
+
 def resolved_confounder_menu_roster(
     request: "FamilySpecRequest",
     spec: "FamilyPlanSpec",
@@ -2041,11 +2059,14 @@ def validate_family_plan_spec(spec: FamilyPlanSpec, request: FamilySpecRequest) 
     ]
     for key in dict.fromkeys(selected_label_keys):
         value = labels.get(key, "")
-        if not value or _is_mechanical_label(key, value):
+        if not value or (
+            _is_mechanical_label(key, value) and value != request.reader_label_defaults.get(key)
+        ):
             raise FamilySpecError(
                 "family_spec_reader_label_missing",
                 f"a concise clinical reader label is required for {key!r}",
                 path="reader_display_labels",
+                stated_variable=key,
             )
     if request.study_population_occurrence is not None and len(
         {" ".join(labels[key].split()).casefold() for key in request.level_label_keys}

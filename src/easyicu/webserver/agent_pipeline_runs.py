@@ -1321,6 +1321,10 @@ def _safe_pipeline_typed_failure(
         if not isinstance(raw, Mapping):
             continue
         owner = raw.get("owner")
+        if owner == "easyicu.planning.family_spec_v1" and raw.get("reason_code") == "family_spec_reader_label_missing":
+            names = _safe_column_identifiers([raw.get("stated_variable")])
+            return {"owner": owner, "reason_code": raw["reason_code"], "path": "reader_display_labels",
+                    **({"stated_variable": names[0]} if names else {})}
         if owner == "easyicu.planning.cohort_authority_v1" and raw.get("reason_code") == "caller_bound_population_mode_conflict":
             return {"owner": owner, "reason_code": raw["reason_code"]}
         if owner == "easyicu.execution.host_plan_v1" and raw.get("reason_code") == "research_pipeline_plan_step_needs_sandbox":
@@ -1688,6 +1692,46 @@ def _write_pipeline_failure_diagnostic(
     except OSError:
         return None
     return relative
+
+
+def _foundation_selection_failure(selection: Any, wrapper_dir: Path) -> dict[str, Any]:
+    from easyicu.research_agent.acquisition.foundation import ConceptSelectionFailure
+
+    failure = getattr(selection, "failure", None)
+    if not isinstance(failure, ConceptSelectionFailure):
+        return {}
+    typed = {
+        "stage": "data_foundation",
+        "reason_code": "concept_selection_failed",
+        "attempt_count": failure.attempt_count,
+        "provider_outcome": failure.provider_outcome,
+    }
+    payload = {
+        "schema_version": "easyicu.web-research-pipeline-failure/4",
+        "status": "failed",
+        "code": "data_foundation_blocked",
+        "failure_type": "concept_selection",
+        "typed_failure": typed,
+        "raw_model_output_recorded": False,
+        "prompt_recorded": False,
+        "patient_rows_recorded": False,
+        "secrets_recorded": False,
+    }
+    path = wrapper_dir / "diagnostics/research_pipeline_failure.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_json(path, payload)
+    except OSError:
+        diagnostic_available = False
+    else:
+        diagnostic_available = True
+    return {
+        "failure_code": payload["code"],
+        "failure_type": payload["failure_type"],
+        "diagnostic_available": diagnostic_available,
+        "analysis_started": False,
+        "typed_failure": typed,
+    }
 
 
 def _repairable_plan_check(exc: Exception) -> Mapping[str, Any]:
@@ -2513,7 +2557,19 @@ def _metadata_only_planning_acquisition(
         catalog=catalog,
         target_outcome=target_outcome,
         planning_context=plan_change_request.planner_context() if plan_change_request else "",
+        retry=True,
     )
+    if not selection.selection_succeeded:
+        return AcquisitionResult(
+            universe_path=None,
+            provenance_path=None,
+            selection=selection,
+            materialized_concepts=[],
+            coverage=selection.coverage or assess_coverage([], catalog),
+            blocked=True,
+            blocked_reason_code="concept_selection_failed",
+            note="Metadata-only concept selection failed before Planner launch; no patient data were read.",
+        )
     if plan_change_request is not None:
         # Widen only the schema menu, never the scientific execution roster.
         required_concepts = (*required_concepts, *plan_change_request.reference_concepts(set(catalog.ids())))
@@ -2524,7 +2580,7 @@ def _metadata_only_planning_acquisition(
     # covariate block the Planner before it could choose a supported design.
     # A malformed/empty selection still fails closed below.
     unavailable_model_concepts: list[str] = []
-    if selection.selection_succeeded and selection.selected_concepts:
+    if selection.selected_concepts:
         from easyicu.research_agent.concept_catalog import load_concept_catalog
 
         dictionary_catalog = load_concept_catalog(restrict_to=catalog.ids())
@@ -2631,9 +2687,7 @@ def _metadata_only_planning_acquisition(
         if value and value not in selected and value not in carried_columns
     ]
     blocked_reason_code = (
-        "concept_selection_failed"
-        if not selection.selection_succeeded
-        else "no_available_concepts"
+        "no_available_concepts"
         if not selected or not coverage.sufficient
         else "required_concepts_unavailable"
         if unavailable_coordinates
@@ -5301,6 +5355,7 @@ def _write_projection(
     selection = getattr(acquisition, "selection", None)
     selected_concepts = list(getattr(selection, "selected_concepts", []) or [])
     coverage = getattr(acquisition, "coverage", None)
+    foundation_failure = {}
     # A blocked data foundation names its lower-layer cause as codes: the
     # acquisition owner's reason and the concept ids it could not source.
     # Concept ids are dictionary vocabulary, never patient values or paths;
@@ -5319,6 +5374,8 @@ def _write_projection(
                 )[:16]
             ],
         }
+        if gate["detail"]["reason_code"] == "concept_selection_failed":
+            foundation_failure = _foundation_selection_failure(selection, wrapper_dir)
     # Read after any blocked reason replaced the gate's own: a detail names
     # the cause of the reason it sits beside.
     if gate.get("reason") == "research_agent_pipeline_failed_closed":
@@ -5670,6 +5727,7 @@ def _write_projection(
         },
         "path_values_returned": False,
         "provider_usage": _provider_usage_projection(wrapper_dir),
+        **foundation_failure,
         **(
             {"host_derived_covariate_bindings": projected_host_bindings}
             if projected_host_bindings
@@ -8628,6 +8686,7 @@ def make_research_pipeline_run_runner(
                         )
                         else "agent_selectable"
                     ),
+                    retry_concept_selection=True,
                     cohort_window=window,
                     # The long panel spans the declared trajectory window,
                     # which the design owner reviewed; otherwise the outer

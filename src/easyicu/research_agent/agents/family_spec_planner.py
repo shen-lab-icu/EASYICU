@@ -75,6 +75,7 @@ from ..planning.family_spec.contract import (
     FamilyPlanSpec,
     MAX_FIT_FEATURES,
     FamilySpecRequest,
+    bind_family_spec_reader_labels,
     design_field_max_length,
     family_effect_measures,
     fit_roster_budget,
@@ -1111,6 +1112,7 @@ def parse_family_plan_spec(
             "request_sha256": request.request_sha256,
         }
     )
+    spec = bind_family_spec_reader_labels(spec, request)
     validate_family_plan_spec(spec, request)
     if shadow and capture_typings is not None:
         capture_typings(proposals)
@@ -1518,7 +1520,7 @@ def run_family_spec_attempt(
     max_compile_revisions: int,
     prompt_byte_limit: int,
     bind_outline: Callable[[ProgressivePlanOutline], ProgressivePlanOutline],
-    validate_outline: Callable[[ProgressivePlanOutline, Sequence[str] | None], None],
+    validate_outline: Callable[[ProgressivePlanOutline, Sequence[str] | None, Sequence[str]], None],
     materialize_and_accept: Callable[
         [FamilySkeletonDraft], tuple[AnalysisPlan, ProgressivePlanCompileReceipt, ProgressivePlanSkeleton]
     ],
@@ -1584,7 +1586,7 @@ def run_family_spec_attempt(
             )
             if part
         )
-        for name in effective_variables
+        for name in request.variable_roster
         if (descriptor := context.variable(name)) is not None
     }
     response_shape = family_spec_response_shape(request)
@@ -1909,7 +1911,7 @@ def run_family_spec_attempt(
             draft = project_spec(spec)
             if host_stated:
                 draft = _mark_host_stated(draft, host_stated)
-            validate_outline(draft.outline, question_anchors)
+            validate_outline(draft.outline, question_anchors, request.variable_roster)
             try:
                 compile_draft_prefixes(draft)
             except ProgressivePlanCompileError as exc:
