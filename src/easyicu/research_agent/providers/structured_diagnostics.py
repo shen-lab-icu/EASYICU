@@ -1,4 +1,4 @@
-"""Response-free diagnostics for structured model validation failures.
+"""Response-free diagnostics for model requests and structured validation.
 
 This owner is deliberately independent of Planner, Web, and artifact modules.
 It turns an exception into a small closed projection: contract stage, schema
@@ -13,6 +13,56 @@ import hashlib
 import json
 import re
 from typing import Any, Dict, List, Mapping, Optional
+
+from .clients import safe_provider_http_status_code, transient_transport_failure
+
+
+def safe_provider_error_category(value: Any) -> Optional[str]:
+    """Map an exception/type label onto a closed, non-secret category set."""
+
+    if value is None:
+        return None
+    name = type(value).__name__ if isinstance(value, BaseException) else str(value)
+    folded = name.strip().casefold()
+    if not folded:
+        return "error"
+    if "providerhardstop" in folded or "budget" in folded:
+        return "provider_budget"
+    if "providerrefusal" in folded or "provider_refusal" in folded:
+        return "provider_refusal"
+    if "structuredresponse" in folded:
+        return "structured_response"
+    if "validation" in folded or folded in {"valueerror", "assertionerror"}:
+        return "validation"
+    if "json" in folded or "decode" in folded or "parse" in folded:
+        return "parse"
+    if "timeout" in folded:
+        return "timeout"
+    if "ratelimit" in folded or "rate_limit" in folded:
+        return "rate_limit"
+    if any(token in folded for token in ("connection", "connect", "protocol")):
+        return "connection"
+    if any(token in folded for token in ("permission", "authorization", "configuration")):
+        return "authorization"
+    if any(token in folded for token in ("http", "apierror", "status")):
+        return "provider_http"
+    if isinstance(value, BaseException) and safe_provider_http_status_code(value) is not None:
+        return "provider_http"
+    return "error"
+
+
+def safe_provider_request_error_category(exc: BaseException) -> str:
+    """Classify a request failure using typed transport facts before type labels."""
+    transient = transient_transport_failure(exc)
+    if transient is not None:
+        return {
+            "provider_timeout": "timeout",
+            "provider_connection_failure": "connection",
+        }.get(transient["reason_code"], "server_error")
+    if safe_provider_http_status_code(exc) == 429:
+        return "rate_limit"
+    return safe_provider_error_category(exc) or "error"
+
 
 _SAFE_VALIDATION_STAGES = frozenset(
     {

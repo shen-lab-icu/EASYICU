@@ -5,8 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, Mapping, Optional, Sequence, get_args
 
+from ..contracts.control_signals import (
+    RETRYABLE_WRITER_OUTCOMES,
+    WriterEmptyOutput as WriterEmptyOutput,
+)
 from ..providers.clients import safe_provider_http_status_code, transient_transport_failure
-from ..providers.structured_retry import safe_provider_error_category
+from ..providers.structured_diagnostics import (
+    safe_provider_request_error_category as writer_provider_outcome,
+)
 from ..providers.transport_retry import RETRY_STOP_REASONS
 from .host_delivery_receipt import write_pipeline_failure_receipt
 
@@ -14,28 +20,10 @@ WRITER_PROVIDER_TRANSPORT_UNAVAILABLE = "writer_provider_transport_unavailable"
 WriterFailureCode = Literal["writer_provider_failed", "writer_empty_output", "writer_validation_failed"]
 WRITER_FAILURE_CODES = frozenset(get_args(WriterFailureCode))
 WRITER_REWRITE_ACTION = "Write the report again"
-RETRYABLE_WRITER_OUTCOMES = frozenset({"timeout", "connection", "server_error", "rate_limit", "error", "empty_output"})
 _PROVIDER_OUTCOMES = RETRYABLE_WRITER_OUTCOMES | {
     "authorization", "provider_budget", "provider_refusal", "provider_http",
     "structured_response", "validation", "parse", "section_validation", "output_limit",
 }
-
-
-class WriterEmptyOutput(RuntimeError):
-    """The provider returned no usable text for the requested section."""
-
-    writer_provider_outcome = "empty_output"
-
-
-def writer_provider_outcome(exc: BaseException) -> str:
-    transient = writer_transport_stop(exc)
-    if transient:
-        return {
-            "provider_timeout": "timeout", "provider_connection_failure": "connection",
-        }.get(transient.get("provider_failure_code"), "server_error")
-    if safe_provider_http_status_code(exc) == 429:
-        return "rate_limit"
-    return safe_provider_error_category(exc) or "error"
 
 
 def typed_writer_failure(exc: BaseException, *, validation: bool = False) -> dict[str, Any]:
