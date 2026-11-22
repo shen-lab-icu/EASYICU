@@ -334,6 +334,7 @@ CONTRACTS: dict[str, list[str]] = {
     "guided_pi_study_family_pin_note.test.js": ["screens-guided-pi-study-readings.js"],
     "guided_pi_robustness_variant_stop_copy.test.js": [],
     "guided_pi_restored_requirement_line.test.js": ["screens-guided-pi-question-requirements.js"],
+    "guided_pi_design_gap_requirement_line.test.js": ["screens-guided-pi-question-requirements.js"],
     # Requires the module registry, the data-binding and host-jobs owners,
     # and the StudyContext store they write through.
     "guided_pi_study_switch.test.js": [

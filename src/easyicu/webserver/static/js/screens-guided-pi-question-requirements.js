@@ -42,6 +42,14 @@
           `题面要求分析 ${primary} 及 ${others}。修改后的计划应如何安排：两者都分析；保留 ${primary} 为主要暴露、${others} 为次要暴露；还是只分析 ${primary}？请在对话中选择后再批准。`,
         );
       }
+      const gap = item.design_gap && typeof item.design_gap === 'object' ? item.design_gap : null;
+      if (gap) {
+        const why = clip(gap.explanation, NOTE_LIMIT);
+        return tr(
+          `This design cannot meet the requirement “${quote}”${why ? `: ${why}` : ''} Revise the study design with an offered alternative, or confirm a partial answer.`,
+          `当前设计无法满足这一要求「${quote}」（地标设计会保留排除截止点到地标之间发生的暴露）。可改用所列替代设计，或确认作为部分回答。`,
+        );
+      }
       return tr(`Not answered by this plan: “${quote}”`, `这份计划没有回答：「${quote}」`);
     }
     if (item.disposition === 'covered_by_default_section') {
