@@ -1031,6 +1031,13 @@ def _bound_disk_is_stale(run_dir: Path | None, binding: Any) -> bool:
         return False
 
 
+def _required_refill_sections(errors: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
+    return tuple(
+        section for section in ("results", "conclusion")
+        if REQUIRED_SECTION_INCOMPLETE in _codes({section: errors.get(section, ())})
+    )
+
+
 def _host_post_exhaustion_convergence(
     *,
     current: Any,
@@ -1090,11 +1097,8 @@ def _host_post_exhaustion_convergence(
     definition_repaired = False
     deduped_sections: set[str] = set()
 
-    refill_sections = tuple(
-        section for section in ("results", "conclusion")
-        if hasattr(current, "host_refill_sections")
-        and REQUIRED_SECTION_INCOMPLETE in _codes({section: errors.get(section, ())})
-    )
+    can_refill = hasattr(current, "host_refill_sections")
+    refill_sections = _required_refill_sections(errors) if can_refill else ()
     for section in refill_sections:
         actions.append({"step": "d_fill_required_slot", "section": section, "action": "rebind_registered_results"})
     if had_filter_removals:
@@ -1207,8 +1211,8 @@ def _host_post_exhaustion_convergence(
     if not needs_rebind:
         return None
 
-    # Step (e): Full unchanged re-audit (bounded to at most 4 passes when removing
-    # unsupported claims reveals unbindable numbers or vice versa).
+    # Step (e): Full unchanged re-audit. Bound repeated cleanup independently of
+    # the one-time refill attempt for each section with a newly exposed gap.
     conv_row: dict[str, Any] = {"actions": actions}
     receipt["host_convergence"] = conv_row
 
@@ -1217,8 +1221,8 @@ def _host_post_exhaustion_convergence(
         *placeholder_feedback,
         *convergence_open_feedback,
     ]
-    max_conv_passes = 4
-    for _pass in range(max_conv_passes):
+    cleanup_retries = 3
+    while True:
         conv_start = len(findings)
         candidate = _with_scaffold(current, candidate_scaffold)
         if refill_sections:
@@ -1265,7 +1269,7 @@ def _host_post_exhaustion_convergence(
                 *(detail.get("removed_sentences") or ()),
                 *(detail.get("unsupported_scientific_claim_sentences") or ()),
             )
-            if rejected_sentences and _pass < max_conv_passes - 1:
+            if rejected_sentences and cleanup_retries:
                 pruned, del_actions = delete_failed_binding_sentences(
                     candidate_scaffold,
                     [str(s) for s in rejected_sentences],
@@ -1293,11 +1297,12 @@ def _host_post_exhaustion_convergence(
                     actions.extend(dict(item) for item in extra_fills)
                     all_placeholder_feedback.extend(extra_ph)
                     candidate_scaffold = pruned
+                    cleanup_retries -= 1
                     continue
             if (
                 DEFINITION_NOT_FROM_DICTIONARY in codes
                 and context is not None
-                and _pass < max_conv_passes - 1
+                and cleanup_retries
             ):
                 repaired_def, def_actions, def_open = repair_non_dictionary_definitions(
                     candidate_scaffold,
@@ -1311,6 +1316,7 @@ def _host_post_exhaustion_convergence(
                     actions.extend(dict(item) for item in def_actions)
                     all_placeholder_feedback.extend(def_open)
                     candidate_scaffold = repaired_def
+                    cleanup_retries -= 1
                     continue
             reason = (
                 "definition_not_from_dictionary"
@@ -1328,7 +1334,7 @@ def _host_post_exhaustion_convergence(
         if getattr(checked, "filter_feedback", ()):
             _discard_candidate_findings(findings, conv_start)
             next_repair = getattr(checked, "repair_scaffold", None)
-            if next_repair and next_repair != candidate_scaffold and _pass < max_conv_passes - 1:
+            if next_repair and next_repair != candidate_scaffold and cleanup_retries:
                 actions.append(
                     {"step": "a_delete_failed_binding", "action": "deleted_remaining_unbindable_sentences"}
                 )
@@ -1368,6 +1374,7 @@ def _host_post_exhaustion_convergence(
                 actions.extend(dict(item) for item in extra_fills)
                 all_placeholder_feedback.extend(extra_ph)
                 candidate_scaffold = next_repair
+                cleanup_retries -= 1
                 continue
             conv_row.update(
                 status="rejected",
@@ -1386,7 +1393,7 @@ def _host_post_exhaustion_convergence(
             return None
 
         next_errors, next_feedback = _repair_targets(candidate, checked, section_errors)
-        if _pass < max_conv_passes - 1 and "MANUSCRIPT_REPEATED_SENTENCE" in _codes(next_errors):
+        if cleanup_retries and "MANUSCRIPT_REPEATED_SENTENCE" in _codes(next_errors):
             re_deduped, extra_dedup = deduplicate_repeated_sentences(
                 candidate_scaffold, ops=_SENTENCE_EDITING
             )
@@ -1404,7 +1411,21 @@ def _host_post_exhaustion_convergence(
                         )
                     )
                 candidate_scaffold = re_deduped
+                cleanup_retries -= 1
                 continue
+
+        # A clean bind after sentence removal can expose a gap for the first time.
+        remaining_refill_sections = _required_refill_sections(next_errors) if can_refill else ()
+        new_refill_sections = tuple(section for section in remaining_refill_sections if section not in refill_sections)
+        if new_refill_sections:
+            _discard_candidate_findings(findings, conv_start)
+            binding = checked
+            refill_sections += new_refill_sections
+            actions.extend(
+                {"step": "d_fill_required_slot", "section": section, "action": "rebind_registered_results"}
+                for section in new_refill_sections
+            )
+            continue
 
         _prune_superseded_findings(findings, start, conv_start)
         _accept_binding(findings, checked)
@@ -1431,8 +1452,6 @@ def _host_post_exhaustion_convergence(
             next_feedback,
             tuple(deduped_placeholders),
         )
-
-    return None
 
 
 def _exc_matches_definition_findings(
@@ -2257,26 +2276,6 @@ def run_manuscript_audit_repair(
     if host_fallback_error is not None:
         _persist(run_dir, evidence, receipt)
         raise host_fallback_error
-    if REQUIRED_SECTION_INCOMPLETE in _codes(errors) and not _has_hard_authority_rejection(last_rejection):
-        incomplete_sections = [
-            section for section, messages in errors.items()
-            if REQUIRED_SECTION_INCOMPLETE in _codes({section: messages})
-        ]
-        remaining_codes = _remaining_codes(errors, binding, last_rejection)
-        receipt.update(
-            status="exhausted", stop_code=REQUIRED_SECTION_INCOMPLETE,
-            stop_reason="required_section_incomplete", remaining_codes=remaining_codes,
-        )
-        _persist(run_dir, evidence, receipt)
-        raise EvidenceEnforcementError(
-            f"{REQUIRED_SECTION_INCOMPLETE}: " + ", ".join(incomplete_sections),
-            detail={
-                "code": REQUIRED_SECTION_INCOMPLETE,
-                "stop_reason": "required_section_incomplete",
-                "sections": incomplete_sections,
-                "audit_codes": remaining_codes,
-            },
-        )
     if not errors and not last_rejection and _coverage_findings(binding):
         receipt["status"] = "non_repairable"
     if delivered_authority_changed:
@@ -2315,9 +2314,10 @@ def run_manuscript_audit_repair(
         receipt["status"] = "rejected"
         _persist(run_dir, evidence, receipt)
         raise section_tokens_exc
-    if last_rejection:
+    if last_rejection or REQUIRED_SECTION_INCOMPLETE in _codes(errors):
         from .manuscript_draft_delivery import forward_action_for_delivery_stop
 
+        receipt["remaining_codes"] = _remaining_codes(errors, binding, last_rejection)
         filter_stop = filter_unresolved or had_filter_unresolved
         code = "MANUSCRIPT_BINDING_FILTER_REPAIR_EXHAUSTED" if filter_stop else "MANUSCRIPT_AUDIT_REPAIR_FAILED"
         if filter_stop:

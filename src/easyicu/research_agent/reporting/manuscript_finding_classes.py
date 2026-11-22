@@ -18,6 +18,8 @@ from ..authority.evidence_store import _NUMERIC_IN_PROSE_RE
 
 FindingClass = Literal["integrity", "editorial"]
 
+REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
+
 # Quality/prose findings that a researcher can complete in a delivered DRAFT
 # provided the draft passes every unchanged numeric and evidence check and the
 # finding facts contain no integrity breach.
@@ -27,6 +29,7 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_KEYWORDS_MISSING",
         "MANUSCRIPT_SECTION_MISSING",
         "MANUSCRIPT_SECTION_EMPTY",
+        REQUIRED_SECTION_INCOMPLETE,
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY",
         "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
         "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
@@ -54,13 +57,10 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
     }
 )
 
-REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
-
 # Findings representing scientific, numeric, citation, or authority breaches.
 # Any code not present in EDITORIAL_FINDING_CODES also defaults to "integrity".
 INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
     {
-        REQUIRED_SECTION_INCOMPLETE,
         "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE",
         "MANUSCRIPT_UNREGISTERED_EVIDENCE_PLACEHOLDER_REMOVED",
         "MANUSCRIPT_BINDING_DEPENDENT_SENTENCE_REMOVED",
@@ -127,6 +127,7 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         "MANUSCRIPT_KEYWORDS_MISSING": "Add a Keywords line naming the clinical concepts and study design.",
         "MANUSCRIPT_SECTION_MISSING": "Add the missing manuscript section using only registered study evidence.",
         "MANUSCRIPT_SECTION_EMPTY": "Complete the empty section using only registered study evidence.",
+        REQUIRED_SECTION_INCOMPLETE: "Section {section} needs researcher completion.",
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY": "Complete the missing or empty subsection using only registered study evidence.",
         "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY": "Add a brief evidence-bound summary sentence beside the table or figure callout.",
         "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY": "Complete every required structured Abstract label using verified study results.",
@@ -268,13 +269,13 @@ def canonical_section_label(section: str | None) -> str:
     return "Manuscript"
 
 
-def editorial_open_item_instruction(code: str) -> str:
+def editorial_open_item_instruction(code: str, *, section: str | None = None) -> str:
     """Return the bounded one-line researcher instruction for an editorial code."""
 
     normalized = str(code or "").strip()
     if normalized not in EDITORIAL_OPEN_ITEM_INSTRUCTIONS:
         raise KeyError(f"not_an_editorial_finding_code: {normalized!r}")
-    return EDITORIAL_OPEN_ITEM_INSTRUCTIONS[normalized]
+    return EDITORIAL_OPEN_ITEM_INSTRUCTIONS[normalized].format(section=canonical_section_label(section))
 
 
 def _normalize_numeric_tokens(literal: str) -> set[str]:
