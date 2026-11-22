@@ -22,13 +22,97 @@ from easyicu.research_agent.contracts.exposure_group_rules import (
 from easyicu.research_agent.orchestration.exposure_group_labels import exposure_group_label_rows
 from easyicu.research_agent.reporting import write_phase
 from easyicu.research_agent.reporting.descriptive_report_facts import DescriptiveReportFactError
-from easyicu.research_agent.reporting.manuscript_method_facts import project_source_method_facts
+from easyicu.research_agent.reporting.manuscript_audit_repair import sentence_spans
+from easyicu.research_agent.reporting.manuscript_finding_classes import (
+    METHOD_RECORD_CONTRADICTION,
+    canonical_section_label,
+    classify_registered_sentence,
+    sentence_coordinates,
+)
+from easyicu.research_agent.reporting.manuscript_method_facts import project_source_method_facts, registered_sentence_facts
+from easyicu.research_agent.reporting.prediction_manuscript_methods import prediction_cohort_methods
 from easyicu.research_agent.reporting.registered_plan_sources import _registered_context, _registered_plan
 from easyicu.research_agent.research_context.builder import _exposure_group_projections
+from easyicu.research_agent.schema import AnalysisPlan
 
 GROUP_LABELS_FIELD = f"cohort.provenance.{EXPOSURE_GROUP_LABELS_KEY}"
 LLM_REQUIRED = "replay_llm_call_required"
 LEGACY_INCOMPATIBLE = "legacy_evidence_incompatible"
+
+
+def _plan_method_fields(plan_source):
+    if plan_source is None:
+        return {}
+    _, payload, prefix = plan_source
+    plan = AnalysisPlan.model_validate(payload)
+    fields = {"design": "analysis_type"}
+    primary = next(((index, step) for index, step in enumerate(plan.steps)
+                    if step.planned_analysis_role == "primary"), None)
+    if plan.design_selection:
+        fields["model"] = "design_selection.selected.primary_method"
+    if plan.adjustment_proposal:
+        fields["covariates"] = "adjustment_proposal.covariates"
+    if primary is not None:
+        index, step = primary
+        requirements = [i for i, req in enumerate(step.model_requirements) if req.analysis_role == "primary"]
+        if len(requirements) == 1:
+            requirement = f"steps[{index}].model_requirements[{requirements[0]}]"
+            fields.update(model=f"{requirement}.method_family", missing=f"{requirement}.analysis_set",
+                          covariates=f"{requirement}.covariates")
+        elif step.family_primary_result_requirement:
+            requirement = f"steps[{index}].family_primary_result_requirement"
+            fields.update(model=f"{requirement}.estimator", missing=f"{requirement}.missing_data_policy")
+            fields.setdefault("covariates", f"{requirement}.covariates")
+    return {key: prefix + field for key, field in fields.items()}
+
+
+def _method_source_fields(kind, template, method_facts, plan_source, context_source, prediction_rules):
+    if not template:
+        return []
+    fields = {fact.source_field for fact in method_facts if fact.scaffold == template}
+    fields.update(rule.field for rule in prediction_rules if rule.scaffold == template)
+    if fields:
+        return sorted(fields)
+    if plan_source and f"{{evidence:{plan_source[0].evidence_id}}}" in template:
+        field = _plan_method_fields(plan_source).get(kind)
+        return [field] if field else []
+    context_record, context = context_source
+    if context_record and f"{{evidence:{context_record.evidence_id}}}" in template:
+        if kind == "sensitivity":
+            return [f"user_preferences.sensitivity_specs[{i}].strategy"
+                    for i, _ in enumerate(context.user_preferences.sensitivity_specs)]
+        if kind == "time_zero":
+            if context.endpoint and context.endpoint.time_origin:
+                return ["endpoint.time_origin"]
+            return [f"time_windows[{i}].anchor" for i, _ in enumerate(context.time_windows)]
+    if kind == "covariates" and template.startswith("The executed primary model used these predictors:"):
+        return ["predictor_roster"]
+    return sorted({fact.source_field for fact in method_facts
+                   if fact.executed_design is not None and f"{{evidence:{fact.evidence_id}}}" in template})
+
+
+def _explain_method_contradictions(text, evidence, steps):
+    facts = registered_sentence_facts(evidence, steps)
+    method_facts = evidence.manuscript_method_facts(steps)
+    verified = evidence.current_verified_records(steps)
+    plan_source, context_source = _registered_plan(evidence, verified), _registered_context(evidence, verified)
+    prediction_rules, _ = prediction_cohort_methods(plan_source, context_source)
+    explanations = []
+    for span in sentence_spans(text, inline_sections=True):
+        raw = text[span.start:span.end]
+        decision = classify_registered_sentence(raw, span.section, facts)
+        if decision is None or decision.code != METHOD_RECORD_CONTRADICTION:
+            continue
+        coordinate = next(item for item in sentence_coordinates(raw, span.section) if facts.matches(item) is False)
+        explanations.append({
+            "section": canonical_section_label(span.section), "kind": coordinate.kind,
+            "source_fields": _method_source_fields(
+                coordinate.kind, facts.coordinates[coordinate.kind].template, method_facts,
+                plan_source, context_source, prediction_rules,
+            ),
+            "sentence": raw.strip()[:400],
+        })
+    return explanations
 
 
 def _compiled_columns(evidence, plan):
@@ -130,7 +214,7 @@ class OfflineRoles:
             return replace(initial, writer_error_message="WriterAgent failed before producing a manuscript scaffold.")
 
 
-def run_host_repair(root, scaffold, *, evidence, steps, plan, context, literature, language, roles):
+def run_host_repair(root, scaffold, *, evidence, steps, plan, context, literature, language, roles, explanation=None):
     """Supply the archived writer output at the draft callback in the live owner."""
     records = evidence.current_verified_records(steps)
     pipeline = SimpleNamespace(_evidence_enforcement_mode=EvidenceEnforcementMode.STRICT)
@@ -157,8 +241,22 @@ def run_host_repair(root, scaffold, *, evidence, steps, plan, context, literatur
     def saved_writer_output(*args, section_repair, **kwargs):
         return draft if section_repair is None else roles.repair_draft(draft)
 
+    adjudicate = write_phase.adjudicate_registered_sentences
+
+    def explain_adjudication(text, **kwargs):
+        try:
+            return adjudicate(text, **kwargs)
+        except EvidenceEnforcementError as exc:
+            if METHOD_RECORD_CONTRADICTION in exc.detail.get("reason_codes", ()):
+                explanation["method_record_contradictions"] = _explain_method_contradictions(text, evidence, steps)
+            raise
+
     try:
-        with patch.object(write_phase, "_draft_manuscript", saved_writer_output):
+        with (
+            patch.object(write_phase, "_draft_manuscript", saved_writer_output),
+            patch.object(write_phase, "adjudicate_registered_sentences",
+                         explain_adjudication if explanation is not None else adjudicate),
+        ):
             _, binding = write_phase._draft_bind_and_repair_manuscript(
                 pipeline, context=context, agent_context=None, evidence=evidence,
                 findings=findings, literature=literature, per_step_records=steps,
