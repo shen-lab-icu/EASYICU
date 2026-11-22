@@ -1100,8 +1100,33 @@
       }
     }
 
+    // A chosen outcome scope is saved by its own server route, not as a plan decision.
+    async function confirmPrimaryOutcome(selection) {
+      const session = host.session() || {};
+      const expectedRevision = Number((session.binding || {}).study_revision || 0);
+      const api = host.api();
+      if (!expectedRevision || typeof api.confirmPiCopilotPrimaryOutcome !== 'function') return;
+      setPending(true);
+      try {
+        await api.confirmPiCopilotPrimaryOutcome(session.session_id, {
+          project_id: host.projectId(), expected_revision: expectedRevision, option_id: selection.option_id,
+        });
+        if (typeof host.setDraft === 'function') host.setDraft('');
+        await host.refreshSession(true);
+        await host.loadWorkflow();
+        host.setBusy(false);
+        host.render();
+      } catch (error) {
+        await Promise.resolve().then(() => host.refreshSession(true)).then(() => host.loadWorkflow()).catch(() => null);
+        host.setBusy(false);
+        host.setError(host.errorText(error));
+        host.render();
+      }
+    }
+
     async function confirmDecision(selection) {
       if (!selection || unavailable()) return;
+      if (selection.decision_code === 'study_primary_outcome_scope_required') return confirmPrimaryOutcome(selection);
       if (selection.deliverables) return saveDeliverables(selection.deliverables);
       const session = host.session() || {};
       const binding = session.binding || {};

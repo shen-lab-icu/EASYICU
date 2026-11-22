@@ -246,10 +246,9 @@
         flowCurrent: tr('Current: waiting to generate the candidate plan', '当前：等待生成候选计划'),
         approve: tr('Generate candidate plan', '生成候选计划'),
       };
-      // The conversation proposed an outcome it may not save on its own: the
-      // researcher confirms that exact label (the message designates it, which
-      // study_context_update accepts) or names another in the conversation.
-      // The click is the one-time grant to save it to the study.
+      // A proposed outcome the conversation may not save itself: the researcher's click confirms that label (or names another).
+      const scopeCard = window.EasyICU.guidedPi.optional('outcomeScope')?.descriptor?.(workflow, tr);
+      if (scopeCard && scopeCard.code === code) return scopeCard;
       if (code === 'study_primary_outcome_confirmation_required') {
         const label = String(workflow.unconfirmed_outcome || '').trim();
         return {
@@ -1097,8 +1096,7 @@
       const populationAcceptance = populationAcceptanceHtml(((host.workflow() || {}).plan_review_summary || {}).population_acceptance);
       const reviewedPopulation = hostStatedPopulationHtml(review && review.host_stated_population, review && review.population_first_stay_dropped) + reviewedPopulationSpecHtml(review && review.reviewed_population_spec);
       const deferredInputScope = deferredInputScopeHtml(review && review.deferred_input_scope);
-      // index.html always loads this owner (static contract); harnesses that
-      // load the confirmation alone simply show no database card.
+      // index.html always loads this owner; harnesses loading the confirmation alone show no database card.
       const adjustmentOwner = window.EasyICU.guidedPi.optional('sourceAdjustments');
       const sourceAdjustments = adjustmentOwner
         ? adjustmentOwner.render(((host.workflow() || {}).plan_review_summary || {}).source_adjustments) : '';
@@ -1112,7 +1110,8 @@
         : '';
       const timingAlternatives = timingAlternativesHtml(firstDecisionCopy);
       // Plan-card extras owned by planDecisions: the review's forward actions and host-derived bindings.
-      const { forwardActions = '', bindings: hostBindings = '' } = window.EasyICU.guidedPi.optional('planDecisions')?.cardExtras?.(review, confirmation.code, { tr, esc, disabled: host.busy(), skipForward: Boolean(timingAlternatives) }) || {};
+      const { forwardActions: planForward = '', bindings: hostBindings = '' } = window.EasyICU.guidedPi.optional('planDecisions')?.cardExtras?.(review, confirmation.code, { tr, esc, disabled: host.busy(), skipForward: Boolean(timingAlternatives) }) || {};
+      const forwardActions = planForward + (window.EasyICU.guidedPi.optional('outcomeScope')?.optionsHtml?.(host.workflow(), { tr, esc, disabled: host.busy() }) || '');
       const { readiness, retryPlanRevision } = confirmation;
       const stopEdits = (confirmation.stopEdits || []).map(action => {
         const copy = stopActionCopy(action, tr);

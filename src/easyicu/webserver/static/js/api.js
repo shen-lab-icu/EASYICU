@@ -544,6 +544,9 @@
   function loadPiCopilotCodexModels() {
     return getJSON('/api/copilot/pi/research-provider/codex/models');
   }
+  function confirmPiCopilotPrimaryOutcome(sessionId, body) {
+    return postJSON(`/api/copilot/pi/sessions/${encodeURIComponent(sessionId)}/outcome-confirmation`, body);
+  }
   function setPiCopilotCodexModel(model) {
     return postJSON('/api/copilot/pi/research-provider/codex/model', { model });
   }
@@ -1074,6 +1077,7 @@
   window.EU_API.logoutPiCopilotCodex = logoutPiCopilotCodex;
   window.EU_API.loadPiCopilotCodexModels = loadPiCopilotCodexModels;
   window.EU_API.setPiCopilotCodexModel = setPiCopilotCodexModel;
+  window.EU_API.confirmPiCopilotPrimaryOutcome = confirmPiCopilotPrimaryOutcome;
   window.EU_API.loadPiCopilotApiModels = loadPiCopilotApiModels;
   window.EU_API.switchPiCopilotModel = switchPiCopilotModel;
   window.EU_API.loadPiCopilotConversationModels = loadPiCopilotConversationModels;
