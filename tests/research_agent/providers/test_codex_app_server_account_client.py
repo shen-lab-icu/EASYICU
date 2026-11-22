@@ -61,6 +61,7 @@ def test_codex_app_server_client_uses_chatgpt_account_and_strict_schema(
         "prompt_tokens": 11,
         "completion_tokens": 7,
         "total_tokens": 18,
+        "actual_model": "gpt-test",
     }
     runtime = _FakeRuntime.instances[0]
     assert runtime.kwargs["environment"]["CODEX_HOME"] == str(tmp_path / "codex")

@@ -90,6 +90,8 @@ def test_discovery_lists_sorted_models_without_saving_or_selecting(discovery, ca
         "models": ["alpha-model", "zeta-model"],
         "models_reported": 2,
         "recommended": None,
+        "model_selection": {"model": None, "source": "unset"},
+        "recommendation_reason_code": "model_recommendation_no_callable_candidate",
         "secrets_returned": False,
     }
     assert len(calls) == 1
@@ -245,8 +247,8 @@ def test_new_key_for_other_connection_does_not_replace_stored_credential(discove
 @pytest.mark.parametrize(
     ("provider", "default_model"),
     [
-        ("easyicu-local", provider_config.DEFAULT_MODEL),
-        ("openai", provider_config.DEFAULT_MODEL),
+        ("easyicu-local", "gpt-8.2-luna"),
+        ("openai", "gpt-8.2-luna"),
         ("deepseek", "deepseek-chat"),
         ("anthropic", "claude-sonnet-4-6"),
         ("google", "gemini-3.5-flash"),
@@ -262,7 +264,9 @@ def test_recommendation_uses_only_reported_preset_default(
     monkeypatch.setattr(
         provider_config,
         "_default_verification_transport",
-        lambda *_: (200, {"data": [{"id": row} for row in reversed(models)]}),
+        lambda method, *_: ((200, {"data": [{"id": row} for row in reversed(models)]})
+                            if method == "GET" else
+                            (200, {"choices": [{"message": {"content": "READY"}}]})),
     )
     response = client.post(ENDPOINT, json=_body(provider=provider))
     assert response.status_code == 200
@@ -271,12 +275,12 @@ def test_recommendation_uses_only_reported_preset_default(
 
 
 @pytest.mark.parametrize("stored_available", [False, True])
-def test_stored_model_precedes_preset_default_only_when_reported(
+def test_stored_user_model_is_preserved_even_when_absent_from_catalog(
     discovery, monkeypatch, stored_available
 ):
     client, store, _ = discovery
     _save(store)
-    default = provider_config.DEFAULT_MODEL
+    default = "gpt-8.2-luna"
     models = [default] + (["stored-model"] if stored_available else [])
     monkeypatch.setattr(
         provider_config,
@@ -285,9 +289,8 @@ def test_stored_model_precedes_preset_default_only_when_reported(
     )
     response = client.post(ENDPOINT, json=_body(api_key=""))
     assert response.status_code == 200
-    assert response.json()["recommended"] == (
-        "stored-model" if stored_available else default
-    )
+    assert response.json()["recommended"] is None
+    assert response.json()["model_selection"] == {"model": "stored-model", "source": "user"}
 
 
 @pytest.mark.parametrize(

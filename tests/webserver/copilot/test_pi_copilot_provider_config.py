@@ -13,7 +13,9 @@ from easyicu.webserver.pi_copilot.contracts import PiCopilotError
 from easyicu.provider_auth import OPENAI_AUTH_HEADER_ENV
 from easyicu.webserver.pi_copilot.provider_config import (
     DEFAULT_MODEL,
+    PiProviderConfig,
     PiProviderConfigStore,
+    recommend_provider_model,
 )
 
 
@@ -26,8 +28,26 @@ def test_pi_provider_owner_uses_shared_url_security_not_scientific_adapter() -> 
     assert "provider_adapter" not in source
 
 
-def test_cliproxyapi_default_uses_the_reported_model_identifier() -> None:
-    assert DEFAULT_MODEL == "gpt-5.6-luna"
+def test_cliproxyapi_recommends_a_callable_catalog_model_without_a_fixed_default() -> None:
+    from easyicu.webserver.model_recommendation import ModelSelection
+
+    assert DEFAULT_MODEL == ""
+    config = PiProviderConfig(provider="easyicu-local", api_key="synthetic",
+                              base_url="http://127.0.0.1:8317/v1", model="",
+                              api_transport="openai-completions")
+    catalog = ["gpt-8.2-luna", "gpt-8.1-luna"]
+    calls = []
+
+    def transport(method, url, headers, body, timeout):
+        calls.append(body["model"])
+        return 200, {"choices": [{"message": {"content": "READY"}}]}
+
+    result = recommend_provider_model(config, catalog, transport=transport)
+    assert result.recommended == catalog[0]
+    assert calls == [catalog[0]]
+    chosen = ModelSelection("explicit-choice", "user")
+    assert recommend_provider_model(config, catalog, chosen, transport=transport).selection == chosen
+    assert recommend_provider_model(config, [], transport=transport).selection == ModelSelection()
 
 
 @pytest.mark.parametrize("handling", ["on_device", "zero_retention_declared", "user_accepted_external", "unspecified"])

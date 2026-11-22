@@ -32,7 +32,7 @@ def test_final_quality_failure_revalidates_within_the_bound_without_analysis(
     tmp_path, monkeypatch, still_broken,
 ):
     good = _valid_manuscript()
-    bad = good.replace("## Results", "## Missing results", 1)
+    bad = good.replace("### Primary association", "### Missing association", 1)
     drafts, bindings, publications = [], [], []
     evidence = EvidenceStore(tmp_path)
     plan = AnalysisPlan(research_question="ICU cohort description", analysis_type="association_study", steps=[])
@@ -178,6 +178,8 @@ Analyses used registered software artifacts {evidence:renal_summary}.
 
 ## Results
 
+The following findings describe the study cohort and its observed outcome. The evaluation estimates discrimination within this sample using the registered analysis.
+
 ### Cohort characteristics
 The cohort comprised 120 ICU stays {evidence:renal_summary}.
 
@@ -189,7 +191,7 @@ The outcome count was 15 {evidence:renal_summary}.
 
 ## Discussion
 
-Interpretation is limited to the studied population.
+Interpretation is limited to the studied population. The evaluation does not establish generalizability beyond this cohort.
 
 ## Limitations
 
@@ -252,7 +254,11 @@ def test_repair_receipt_lists_unresolved_coverage(tmp_path, use_host_fallback):
     unrepairable = _uncovered("exposure_distribution")
     repairable = _uncovered("outcome_distribution", "Model performance")
     token = repairable.detail["repair_facts"][0]["claim_placeholder"]
-    bad = GOOD.replace("Interpretation is limited to the studied population.", "")
+    bad = GOOD.replace(
+        "Interpretation is limited to the studied population. "
+        "The evaluation does not establish generalizability beyond this cohort.",
+        "",
+    )
 
     def draft(request):
         scaffold = GOOD if use_host_fallback or request else bad
@@ -436,7 +442,7 @@ _STRICT_GOOD = GOOD.replace(
     "This study describes baseline characteristics.",
 ).replace(
     "The evaluation addresses discrimination for renal readmission within the study population.",
-    "The prespecified analysis was performed.",
+    "The prespecified analysis was performed within the observed study cohort.",
 )
 
 
@@ -878,7 +884,7 @@ def _exercise(tmp_path, monkeypatch, bad, responses, *, changed_bindings=False, 
         AnalysisStep(step_id="renal_events", intent="Describe endpoint", method="descriptive", expected_outputs=["table:events"], planned_analysis_role="secondary"),
     ])
     if baseline_mentions is not None:
-        monkeypatch.setattr(write_phase, "baseline_reporting_mentions", lambda *_args: baseline_mentions)
+        monkeypatch.setattr(write_phase, "baseline_reporting_mentions", lambda *_args, **_kwargs: baseline_mentions)
     store = EvidenceStore(tmp_path, enforcement_mode=EvidenceEnforcementMode.STRICT)
     if grouping:
         context = context.model_copy(update={"cohort": context.cohort.model_copy(update={
@@ -1110,8 +1116,10 @@ def test_numeric_failure_never_enters_editorial_repair(tmp_path, monkeypatch):
         _exercise(tmp_path, monkeypatch, bad, ["unused"], initial_findings=(finding,))
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
     assert receipt["status"] == "non_repairable" and receipt["attempts"] == []
+    # The callout-only performance section also fails the required prose floor.
     assert receipt["remaining_codes"] == [
-        "MANUSCRIPT_AUDIT_NON_REPAIRABLE", "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
+        "MANUSCRIPT_AUDIT_NON_REPAIRABLE", "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE",
+        "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
     ]
 
 
