@@ -38,6 +38,7 @@ from easyicu.webserver.execution_failure import (
     call_with_failure_location,
     execution_failure_diagnostic,
     pipeline_exception_chain as _pipeline_exception_chain,
+    prompt_transport_budget_diagnostic,
     safe_easyicu_exception_class,
     safe_execution_step_id,
     safe_qualified_exception_type,
@@ -803,6 +804,10 @@ def _pipeline_failure_code(
     if any(isinstance(item, MetadataProviderCoordinationUnavailable) for item in chain):
         return "research_pipeline_metadata_shared_scope_unavailable"
     typed_failure = _safe_pipeline_typed_failure(exc)
+    if typed_failure.get("owner") == "easyicu.providers.prompt_transport_budget_v1":
+        if typed_failure["reason_code"] == "planning_repair_prompt_over_budget":
+            return "research_pipeline_progressive_compile_failed"
+        return typed_failure["reason_code"]
     if typed_failure.get("owner") == "easyicu.databases.research_capabilities_v1":
         return typed_failure["reason_code"]
     if typed_failure.get("owner") == "easyicu.execution.host_plan_v1":
@@ -875,6 +880,10 @@ _TARGET_TRIAL_CONFIRMATION_OWNER = "easyicu.planning.target_trial_confirmation_v
 #: whose remedy is the researcher's.  Any other stop is described by what is
 #: true of it.
 _PLANNING_STOP_SENTENCES = {
+    "planning_repair_prompt_over_budget": (
+        "The planning repair exceeded the request size limit, so planning stopped. "
+        "Revise the research question and generate a fresh plan."
+    ),
     "progressive_analysis_module_unavailable": (
         "The candidate plan used an analysis step that EasyICU cannot run for this kind of study, "
         "so planning stopped and no analysis was run. Generate the plan again."
@@ -1212,6 +1221,9 @@ def _safe_pipeline_typed_failure(
             "reason_code": "provider_http_error",
             "status_code": outer_http_status,
         }
+
+    if prompt_budget := prompt_transport_budget_diagnostic(chain):
+        return prompt_budget
 
     for item in chain:
         if (
@@ -9649,6 +9661,8 @@ def make_research_pipeline_run_runner(
                 )
             elif code == "research_pipeline_progressive_compile_failed":
                 message = _progressive_compile_failure_message(exc)
+            elif code == "prompt_transport_budget_exceeded":
+                message = "The request exceeded the model transport size limit."
             elif code == "research_pipeline_execution_runtime_unavailable":
                 # A host-environment failure, not a scientific one. Saying so
                 # is the whole point: the generic wording sent the researcher

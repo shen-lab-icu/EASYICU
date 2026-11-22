@@ -156,6 +156,10 @@ from ..planning.prompt_projection import (
     retry_shape_reminder,
 )
 from ..providers.prompts import load_prompt_pack
+from ..providers.prompt_budget import (
+    PlanningRepairPromptBudgetError, PromptTransportBudgetError, estimate_prompt_tokens,
+    prompt_request_bytes,
+)
 from ..providers.protocol import LLMClient, LLMMessage, StructuredOutputRequest
 from ..providers.structured_retry import (
     StructuredResponseFailure, automatic_retry_limit, call_llm_with_structured_retry,
@@ -3583,40 +3587,54 @@ class ProgressivePlannerAgent:
                     if self._attempt.compile_failure_attempts
                     else None
                 )
-                materialization_prompt = self._materialization_prompt(
-                    context=context,
-                    outline=outline,
-                    outline_step=outline_step,
-                    outline_step_sha256=outline_step_sha256,
-                    variables=step_variables,
-                    action_rows=action_rows,
-                    allowed_literature_citation_keys=step_citations,
-                    know_how_context="",
-                    planning_contract_context=step_planning_contract_context,
-                    prefix_summary=prefix_state.prompt_summary,
-                    available_product_refs=visible_product_refs,
-                    compiler_observation=compiler_observation,
-                    prior_literature_bindings=(
-                        [
-                            item.model_dump(mode="json")
-                            for item in prior_materialization.step.literature_bindings
-                        ]
-                        if prior_materialization is not None
-                        else ()
-                    ),
-                )
-                step_messages = [
-                    LLMMessage(role="system", content=_GUIDE),
-                    LLMMessage(role="user", content=materialization_prompt),
-                ]
-                step_payload_bytes = sum(
-                    len(item.content.encode("utf-8")) for item in step_messages
-                ) + (step_schema.payload_bytes if step_schema is not None else 0)
-                if step_payload_bytes > planner_prompt_byte_limit(self.llm):
+                prior_literature_bindings = [
+                    item.model_dump(mode="json")
+                    for item in prior_materialization.step.literature_bindings
+                ] if prior_materialization is not None else []
+
+                def render_step_request(observation):
+                    prompt = self._materialization_prompt(
+                        context=context,
+                        outline=outline,
+                        outline_step=outline_step,
+                        outline_step_sha256=outline_step_sha256,
+                        variables=step_variables,
+                        action_rows=action_rows,
+                        allowed_literature_citation_keys=step_citations,
+                        know_how_context="",
+                        planning_contract_context=step_planning_contract_context,
+                        prefix_summary=prefix_state.prompt_summary,
+                        available_product_refs=visible_product_refs,
+                        compiler_observation=observation,
+                        prior_literature_bindings=prior_literature_bindings,
+                    )
+                    return [LLMMessage(role="system", content=_GUIDE), LLMMessage(role="user", content=prompt)]
+
+                step_messages = render_step_request(compiler_observation)
+                step_payload_bytes = prompt_request_bytes(step_messages, step_schema)
+                byte_limit = planner_prompt_byte_limit(self.llm)
+                if (
+                    step_payload_bytes > byte_limit
+                    and compiler_observation and "previous_materialization" in compiler_observation
+                ):
+                    step_messages = render_step_request({
+                        key: value for key, value in compiler_observation.items() if key != "previous_materialization"
+                    })
+                    step_payload_bytes = prompt_request_bytes(step_messages, step_schema)
+                if step_payload_bytes > byte_limit:
+                    if compiler_observation:
+                        cause = PromptTransportBudgetError(
+                            consumer="planner_plan_generation", role="planner",
+                            actual_bytes=step_payload_bytes, limit_tokens=estimate_prompt_tokens(byte_limit),
+                            message_chars=sum(len(message.content) for message in step_messages),
+                        )
+                        failure = PlanningRepairPromptBudgetError(cause, attempt=revision + 1)
+                        step_repair.finish("rejected")
+                        raise failure from cause
                     raise ProgressivePlanCompileError(
                         "progressive_step_prompt_budget_exceeded",
                         f"current-step request uses {step_payload_bytes} bytes; "
-                        f"limit={planner_prompt_byte_limit(self.llm)}",
+                        f"limit={byte_limit}",
                         step_id=outline_step.step_id,
                         step_index=step_index,
                         path="planner_request",
@@ -3650,6 +3668,8 @@ class ProgressivePlannerAgent:
                         include_failed_response_on_retry=False,
                         progress_callback=progress_callback,
                         structured_output=step_schema,
+                        repair_prompt_byte_limit=byte_limit,
+                        repair_attempt=revision + 1 if compiler_observation else None,
                         format_reminder=_step_materialization_shape_contract(
                             outline_step=outline_step,
                             outline_step_sha256=outline_step_sha256,
@@ -3657,6 +3677,9 @@ class ProgressivePlannerAgent:
                         + "\nReturn exactly one current-step materialization; never "
                         "return other steps or flatten step fields into the root.",
                     )
+                except PlanningRepairPromptBudgetError:
+                    step_repair.finish("rejected")
+                    raise
                 except StructuredResponseFailure as exc:
                     step_repair.finish("rejected")
                     failure = binding_repair_response_failure(
@@ -4535,6 +4558,7 @@ class ProgressivePlannerAgent:
                 include_failed_response_on_retry=False,
                 progress_callback=gap_repair.on_progress,
                 structured_output=outline_schema,
+                repair_prompt_byte_limit=planner_prompt_byte_limit(self.llm),
                 format_reminder=retry_shape_reminder(
                     messages,
                     _outline_shape_contract(
@@ -4836,6 +4860,7 @@ class ProgressivePlannerAgent:
                 include_failed_response_on_retry=False,
                 progress_callback=progress_callback,
                 structured_output=foundation_schema,
+                repair_prompt_byte_limit=planner_prompt_byte_limit(self.llm),
                 format_reminder=_foundation_shape_contract(
                     outline_sha256=outline_sha256,
                     host_cohort=host_cohort,

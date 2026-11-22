@@ -43,6 +43,7 @@ __all__ = [
     "PromptBudgetClient",
     "PromptConsumerBudget",
     "PromptTransportBudgetError",
+    "PlanningRepairPromptBudgetError",
     "UndeclaredPromptConsumerError",
     "active_prompt_consumer",
     "budgeted_client",
@@ -51,6 +52,7 @@ __all__ = [
     "budgeted_vlm_client",
     "estimate_prompt_tokens",
     "prompt_payload_bytes",
+    "prompt_request_bytes",
 ]
 
 
@@ -221,6 +223,8 @@ BUDGETED_ROLES = frozenset(budget.role for budget in PROMPT_TRANSPORT_BUDGETS.va
 class PromptTransportBudgetError(RuntimeError):
     """A lossless request exceeds the envelope declared for its consumer."""
 
+    reason_code = "prompt_transport_budget_exceeded"
+
     def __init__(
         self,
         *,
@@ -228,12 +232,14 @@ class PromptTransportBudgetError(RuntimeError):
         role: Optional[str],
         actual_bytes: int,
         limit_tokens: int,
+        message_chars: Optional[int] = None,
     ) -> None:
         self.consumer = str(consumer)
         self.role = str(role) if role else ""
         self.actual_bytes = int(actual_bytes)
         self.actual_tokens = estimate_prompt_tokens(actual_bytes)
         self.limit_tokens = int(limit_tokens)
+        self.message_chars = message_chars
         super().__init__(
             f"{self.consumer} prompt budget exceeded: about "
             f"{self.actual_tokens} tokens ({self.actual_bytes} bytes) against a "
@@ -246,6 +252,20 @@ class PromptTransportBudgetError(RuntimeError):
             "PipelineConfig.max_prompt_tokens_per_call if the payload is "
             "legitimately this large."
         )
+
+
+class PlanningRepairPromptBudgetError(PromptTransportBudgetError):
+    """A planning repair exceeds the transport limit after projection."""
+
+    reason_code = "planning_repair_prompt_over_budget"
+    cause_code = PromptTransportBudgetError.reason_code
+
+    def __init__(self, cause: PromptTransportBudgetError, *, attempt: int) -> None:
+        super().__init__(
+            consumer=cause.consumer, role=cause.role, actual_bytes=cause.actual_bytes,
+            limit_tokens=cause.limit_tokens, message_chars=cause.message_chars,
+        )
+        self.attempt = attempt
 
 
 class UndeclaredPromptConsumerError(RuntimeError):
@@ -263,16 +283,24 @@ class UndeclaredPromptConsumerError(RuntimeError):
         )
 
 
-def prompt_payload_bytes(messages: Sequence[Any]) -> int:
-    """Measure a request the way the transport receipt measures it."""
-
-    total = 0
+def _message_texts(messages: Sequence[Any]):
     for message in messages or ():
         content = getattr(message, "content", None)
         if content is None and isinstance(message, Mapping):
             content = message.get("content")
-        total += len(str(content or "").encode("utf-8"))
-    return total
+        yield str(content or "")
+
+
+def prompt_payload_bytes(messages: Sequence[Any]) -> int:
+    """Measure a request the way the transport receipt measures it."""
+
+    return sum(len(content.encode("utf-8")) for content in _message_texts(messages))
+
+
+def prompt_request_bytes(messages: Sequence[Any], structured_output: Any = None) -> int:
+    """Measure messages and their structured-output schema against the envelope."""
+
+    return prompt_payload_bytes(messages) + max(0, int(getattr(structured_output, "payload_bytes", 0)))
 
 
 # Set for the duration of one budgeted call so the transport receipt can record
@@ -332,15 +360,14 @@ class PromptBudgetClient:
         return self._inner
 
     def _enforce(self, messages: Sequence[Any], structured_output: Any = None) -> None:
-        actual_bytes = prompt_payload_bytes(messages)
-        if structured_output is not None:
-            actual_bytes += max(0, int(getattr(structured_output, "payload_bytes", 0)))
+        actual_bytes = prompt_request_bytes(messages, structured_output)
         if estimate_prompt_tokens(actual_bytes) > self._budget.limit_tokens:
             raise PromptTransportBudgetError(
                 consumer=self._budget.consumer,
                 role=self._budget.role,
                 actual_bytes=actual_bytes,
                 limit_tokens=self._budget.limit_tokens,
+                message_chars=sum(len(content) for content in _message_texts(messages)),
             )
 
     def _attributed(self, call: Callable[[], Any]) -> Any:
