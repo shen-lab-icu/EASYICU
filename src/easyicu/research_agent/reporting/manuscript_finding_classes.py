@@ -46,6 +46,10 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE",
         "MANUSCRIPT_NUMERIC_OVERPRECISION",
         "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED",
+        "MANUSCRIPT_HOST_REMOVED_UNSUPPORTED_CLAIM",
+        "MANUSCRIPT_HOST_REMOVED_UNBINDABLE_NUMERIC",
+        "MANUSCRIPT_HOST_REPLACED_RECORDED_DEFINITION",
+        "MANUSCRIPT_HOST_DEDUPLICATED_REPEATED_SENTENCE",
         "writer_question_part_uncovered",
     }
 )
@@ -139,6 +143,10 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE": "Verify and include the registered numeric estimate or remove the unsupported mention.",
         "MANUSCRIPT_NUMERIC_OVERPRECISION": "Round the reported decimal precision to match standard clinical reporting conventions.",
         "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED": "Either register statistics for the diagnostic or sensitivity analysis promised in Methods, remove the unexecuted promise from Methods, or note its absence in Limitations.",
+        "MANUSCRIPT_HOST_REMOVED_UNSUPPORTED_CLAIM": "Review the section where the host deleted an unsupported scientific-claim sentence and add verified prose if needed.",
+        "MANUSCRIPT_HOST_REMOVED_UNBINDABLE_NUMERIC": "Review the section where the host deleted an unbindable numeric sentence and cite registered outputs if needed.",
+        "MANUSCRIPT_HOST_REPLACED_RECORDED_DEFINITION": "Review the host-inserted dictionary definition or placeholder and confirm wording before external review.",
+        "MANUSCRIPT_HOST_DEDUPLICATED_REPEATED_SENTENCE": "Review the section where the host removed a verbatim repeated sentence to ensure smooth transitions.",
         "writer_question_part_uncovered": "Place the host-verified result statement for this planned question part in Results.",
     }
 )

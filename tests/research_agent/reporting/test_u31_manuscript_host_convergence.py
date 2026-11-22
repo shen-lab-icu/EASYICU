@@ -828,21 +828,38 @@ def test_u31_registered_authority_change_still_blocks_delivery(tmp_path: Path, m
         )
 
     # LLM repair tries to mutate a bound cohort number (240 -> 36) -> MANUSCRIPT_REPAIR_AUTHORITY_CHANGED.
+    # Under U40, a rejected LLM attempt is history (the delivered draft still has 240 intact),
+    # whereas a changed registered authority in the delivered text still blocks delivery.
     def mutates_authority(_n, scaffold, _errs, _init):
         return scaffold.replace(
             "The cohort comprised 240 stays {evidence:metric_summary}.",
             "The cohort comprised 36 stays {evidence:metric_summary}.",
         )
 
-    with pytest.raises(EvidenceEnforcementError, match="MANUSCRIPT_REPAIR_AUTHORITY_CHANGED"):
-        _run_write_repair(
-            tmp_path,
-            monkeypatch,
-            initial_scaffold_builder=build_initial,
-            repair_handler=mutates_authority,
-        )
+    _draft, binding, _findings, _store, _context, _plan = _run_write_repair(
+        tmp_path,
+        monkeypatch,
+        initial_scaffold_builder=build_initial,
+        repair_handler=mutates_authority,
+    )
 
+    assert "240" in binding.bound
+    assert "36 stays" not in binding.bound
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text(encoding="utf-8"))
-    assert receipt["status"] != EDITORIAL_DRAFT_RECEIPT_STATUS
-    assert receipt.get("stop_reason")
-    assert receipt.get("forward_action")
+    assert receipt["status"] == EDITORIAL_DRAFT_RECEIPT_STATUS
+    assert receipt["attempts"]
+    assert all(row["status"] == "rejected" for row in receipt["attempts"])
+    assert any(
+        any(f.get("code") == "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED" for f in row.get("findings", []))
+        for row in receipt["attempts"]
+    )
+    verdict = evaluate_editorial_draft_eligibility(
+        binding=binding,
+        prior_feedback=(),
+        findings=(),
+        run_dir=tmp_path,
+        delivered_authority_changed=True,
+    )
+    assert verdict.eligible is False
+    assert verdict.reason == "repair_authority_changed"
+    assert verdict.forward_action

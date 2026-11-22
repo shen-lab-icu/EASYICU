@@ -241,9 +241,12 @@ def evaluate_editorial_draft_eligibility(
     run_dir: Path | None = None,
     context: Any = None,
     cleaned_by_host_removal: bool = False,
+    delivered_authority_changed: bool = False,
 ) -> EditorialDraftEligibility:
     """Decide strictly whether the best accepted attempt may ship as an open-items draft."""
 
+    if delivered_authority_changed:
+        return _reject_delivery("repair_authority_changed")
     bound = str(getattr(binding, "bound", "") or "")
     if not bound.strip() or is_not_generated(bound):
         return _reject_delivery("manuscript_not_generated")
@@ -360,28 +363,21 @@ def evaluate_editorial_draft_eligibility(
         else:
             open_items.append(_bounded_open_item(code, "Results"))
 
+    # Rejected LLM repair candidates were discarded and never modified the
+    # delivered ``binding`` checked above. They remain attempt history and
+    # never block delivery on their own; editorial rejections can still surface
+    # as bounded open items if no other open items were collected.
     rejection_editorial_items: list[OpenEditorialItem] = []
     for item in last_rejection:
         code = str(getattr(item, "code", "") or "").strip()
-        facts = getattr(item, "facts", None)
-        facts_map: Mapping[str, Any] = facts if isinstance(facts, Mapping) else {}
-        if (
-            cleaned_by_host_removal
-            and code in _DISCARDED_ATTEMPT_HISTORY_CODES
-            and code not in _HARD_AUTHORITY_REJECTION_CODES
-            and not facts_map.get("authority_failure")
-            and not facts_map.get("missing_tokens")
-            and not facts_map.get("binding_filter_stop")
-        ):
+        if code not in EDITORIAL_FINDING_CODES:
             continue
         verdict = _classify_rejection_item(
             item,
             bound_literals=bound_literals,
             untraced_numerics=untraced,
         )
-        if verdict.blocking:
-            blocking.append(verdict)
-        elif code in EDITORIAL_FINDING_CODES:
+        if not verdict.blocking:
             rejection_editorial_items.append(
                 _bounded_open_item(code, getattr(item, "path", None))
             )
@@ -481,6 +477,7 @@ def maybe_deliver_editorial_draft(
     context: Any = None,
     cleaned_by_host_removal: bool = False,
     placeholder_open_feedback: Sequence[Any] = (),
+    delivered_authority_changed: bool = False,
 ) -> tuple[bool, Any]:
     """Deliver the best accepted draft with open editorial items when eligible."""
 
@@ -492,6 +489,7 @@ def maybe_deliver_editorial_draft(
         run_dir=run_dir,
         context=context,
         cleaned_by_host_removal=cleaned_by_host_removal,
+        delivered_authority_changed=delivered_authority_changed,
     )
     if not verdict.eligible:
         receipt["stop_reason"] = verdict.reason
@@ -525,7 +523,11 @@ def maybe_deliver_editorial_draft(
         str(getattr(item, "code", "") or "").strip()
         for item in (*placeholder_open_feedback, *prior_feedback)
         if isinstance(getattr(item, "facts", None), Mapping)
-        and getattr(item, "facts", {}).get("placeholder_inserted")
+        and (
+            getattr(item, "facts", {}).get("placeholder_inserted")
+            or getattr(item, "facts", {}).get("host_removed")
+            or getattr(item, "facts", {}).get("host_replaced")
+        )
     }
     missing_quality_items = [
         item
