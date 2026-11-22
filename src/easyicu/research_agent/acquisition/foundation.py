@@ -43,7 +43,9 @@ from .patient_grouping import PatientGroupingBinding
 from ..canonical_json import extract_json_object as _extract_json_object
 from ..contracts.trajectory_design import longitudinal_capability_note
 from ..providers.protocol import LLMClient, LLMMessage
-from ..providers.factory import authorized_complete
+from ..providers.structured_retry import (
+    StructuredResponseFailure, automatic_retry_scope, call_llm_with_structured_retry,
+)
 from ..contracts.endpoint import EndpointSpec
 from ..intake.materialized_metadata import (
     MaterializedCohortAuthorityRef,
@@ -74,6 +76,21 @@ _SELECTION_SYSTEM = (
 
 ConceptSelectionAuthority = Literal["agent_selectable", "host_exact"]
 _CONCEPT_SELECTION_AUTHORITIES = frozenset({"agent_selectable", "host_exact"})
+SelectionOutcome = Literal[
+    "concept_selection_invalid_json", "concept_selection_invalid_shape", "concept_selection_empty",
+]
+
+
+class _SelectionResponseError(ValueError):
+    def __init__(self, outcome: SelectionOutcome, message: str) -> None:
+        super().__init__(message)
+        self.outcome = outcome
+
+
+@dataclass(frozen=True)
+class ConceptSelectionFailure:
+    attempt_count: int
+    provider_outcome: SelectionOutcome
 
 
 def _extract_json(raw: str) -> Optional[dict]:
@@ -124,6 +141,7 @@ class ConceptSelection:
     raw_response: str = ""
     selection_error: str = ""
     selection_authority: ConceptSelectionAuthority = "agent_selectable"
+    failure: ConceptSelectionFailure | None = None
 
     @property
     def selection_succeeded(self) -> bool:
@@ -155,6 +173,7 @@ class DataFoundationAgent:
         catalog: AvailableCatalog,
         target_outcome: Optional[str] = None,
         planning_context: str = "",
+        retry: bool = False,
     ) -> ConceptSelection:
         # Only the SOFA-2 components carry the per-window receipts that the
         # signed trajectory owner counts; the aggregate and its receipt or
@@ -179,38 +198,55 @@ class DataFoundationAgent:
             '"rationale": "why these concepts"}. '
             "selected_concepts MUST be a subset of the catalog above."
         )
-        raw = authorized_complete(
-            self.llm,
-            [
-                LLMMessage(role="system", content=_SELECTION_SYSTEM),
-                LLMMessage(role="user", content=user),
-            ],
-            # Generous cap: some models are verbose (large rationale) and a
-            # truncated completion yields unparseable JSON -> empty selection.
-            max_tokens=4096,
-            temperature=0.1,
-        )
+        def parse(raw: str) -> ConceptSelection:
+            return self._parse_selection(raw, catalog)
+
+        try:
+            with automatic_retry_scope(disabled=not retry):
+                return call_llm_with_structured_retry(
+                    self.llm,
+                    [LLMMessage(role="system", content=_SELECTION_SYSTEM),
+                     LLMMessage(role="user", content=user)],
+                    parse,
+                    role="data_foundation",
+                    temperature=0.1,
+                    include_failed_response_on_retry=False,
+                    retryable_parse_error=lambda exc: isinstance(exc, _SelectionResponseError),
+                )
+        except StructuredResponseFailure as exc:
+            failure = exc.__cause__
+            if not isinstance(failure, _SelectionResponseError):
+                raise
+            return ConceptSelection(
+                selected_concepts=[], coverage=assess_coverage([], catalog),
+                selection_error=str(failure),
+                failure=ConceptSelectionFailure(len(exc.attempts), failure.outcome),
+            )
+
+    @staticmethod
+    def _parse_selection(raw: str, catalog: AvailableCatalog) -> ConceptSelection:
         data = _extract_json(raw)
-        selection_error = ""
         if not isinstance(data, dict):
-            selection_error = (
-                "Concept selection response was not a parseable JSON object."
+            raise _SelectionResponseError(
+                "concept_selection_invalid_json",
+                "Concept selection response was not a parseable JSON object.",
             )
-            data = {}
         raw_selected = data.get("selected_concepts")
-        if not selection_error and not isinstance(raw_selected, list):
-            selection_error = (
-                "Concept selection JSON must contain a selected_concepts list."
+        if not isinstance(raw_selected, list) or any(not isinstance(value, str) for value in raw_selected):
+            raise _SelectionResponseError(
+                "concept_selection_invalid_shape",
+                "Concept selection JSON must contain a selected_concepts list of catalog IDs.",
             )
-            raw_selected = []
-        selected = _canonicalize_catalog_selection(raw_selected or [], catalog)
+        selected = _canonicalize_catalog_selection(raw_selected, catalog)
+        if not selected:
+            raise _SelectionResponseError(
+                "concept_selection_empty", "Select at least one applicable concept from the catalog.",
+            )
         raw_inclusion = data.get("inclusion_exclusion") or []
         if not isinstance(raw_inclusion, list):
-            if not selection_error:
-                selection_error = (
-                    "Concept selection inclusion_exclusion must be a list."
-                )
-            raw_inclusion = []
+            raise _SelectionResponseError(
+                "concept_selection_invalid_shape", "Concept selection inclusion_exclusion must be a list.",
+            )
         incl = [str(x) for x in raw_inclusion if str(x).strip()]
         rationale = str(data.get("rationale") or "")
         coverage = assess_coverage(selected, catalog)
@@ -220,7 +256,6 @@ class DataFoundationAgent:
             rationale=rationale,
             coverage=coverage,
             raw_response=raw if isinstance(raw, str) else "",
-            selection_error=selection_error,
         )
 
 
@@ -369,6 +404,7 @@ def acquire_universe_for_question(
     first_observed_icu_coordinate: Optional[FirstObservedIcuCoordinate] = None,
     event_onset_windows: Optional[Mapping[str, Tuple[float, float]]] = None,
     source_time_axis=None,
+    retry_concept_selection: bool = False,
 ) -> AcquisitionResult:
     """Agent selects concepts, we check coverage, then materialise the universe.
 
@@ -460,7 +496,8 @@ def acquire_universe_for_question(
         sel_model = None
     else:
         selection = DataFoundationAgent(llm).select_concepts(
-            question=question, catalog=catalog, target_outcome=target_outcome
+            question=question, catalog=catalog, target_outcome=target_outcome,
+            retry=retry_concept_selection,
         )
         sel_usage, sel_cost, sel_model = _selection_cost(llm)
     coverage = selection.coverage

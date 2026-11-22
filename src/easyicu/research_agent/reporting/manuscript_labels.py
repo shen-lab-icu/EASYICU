@@ -34,6 +34,11 @@ def has_cjk(text: Any) -> bool:
     return bool(_CJK_RE.search(str(text or "")))
 
 
+def _humanized_english_key(key: str) -> str:
+    words = " ".join(re.sub(r"[_-]+", " ", key).split())
+    return words[:1].upper() + words[1:] if not has_cjk(words) else ""
+
+
 def _dictionary_concept_label(
     concept_id: str,
     *,
@@ -146,20 +151,46 @@ def paper_language_display_labels(
         if not registered and concept and not shared_concept:
             registered = _dictionary_concept_label(concept, language="en")
         fallback_key = name if shared_concept else concept
-        words = re.sub(r"[_-]+", " ", fallback_key).split()
-        humanized = " ".join(words)
-        fallback = humanized[:1].upper() + humanized[1:]
+        fallback = _humanized_english_key(fallback_key)
         replacement = (
             (english if var is not None and _recorded_term(var) else None)
             or registered
             or (english if shared_concept else None)
-            or (fallback if not has_cjk(fallback) else None)
+            or fallback
             or english
             or (name if not has_cjk(name) else None)
         )
         if replacement:
             cleaned[key] = replacement
     return cleaned
+
+
+def sealed_source_reader_labels(context: Any, keys: Collection[str]) -> dict[str, str]:
+    """English defaults for materialized columns with a source definition."""
+    if not keys:
+        return {}
+    resolved = paper_language_display_labels(context, {}, include_unlabeled=True)
+    result: dict[str, str] = {}
+    for variable in context.variables:
+        key = variable.name
+        if key not in keys or _is_row_identity(variable):
+            continue
+        description = str(variable.description or "").strip()
+        concept = str(getattr(variable, "source_concept", "") or "").strip()
+        registered = _dictionary_concept_label(key, language="en")
+        source_label = _dictionary_concept_label(concept, language="en")
+        if not (registered or (description and description.casefold() != key.casefold())
+                or source_label):
+            continue
+        label = resolved.get(key) if _recorded_term(variable) else registered or resolved.get(key)
+        if (getattr(variable.role, "value", variable.role) == "time" and source_label
+                and label and label.casefold() == source_label.casefold() and key != concept):
+            label = _humanized_english_key(key)
+        if not label or label.casefold() == key.casefold():
+            label = _humanized_english_key(key)
+        if label:
+            result[key] = " ".join(label.split())
+    return result
 
 
 def paper_display_text_projector(

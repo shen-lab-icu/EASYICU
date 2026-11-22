@@ -3873,13 +3873,16 @@ class ProgressivePlannerAgent:
                 continuous_domain_variables=continuous_domain_variables,
             )
 
-        def validate_outline(outline: ProgressivePlanOutline, question_anchors: Sequence[str] | None) -> None:
+        def validate_outline(
+            outline: ProgressivePlanOutline, question_anchors: Sequence[str] | None,
+            variable_roster: Sequence[str],
+        ) -> None:
             self._validate_outline_authority(
                 outline,
                 question_anchors=question_anchors,
                 execution_tier=tier_from_planning_contract(planning_contract_context),
                 analysis_types=analysis_types,
-                variable_names=variables,
+                variable_names=variable_roster,
                 allowed_literature_citation_keys=allowed_citations,
                 required_custom_products=required_custom_products,
                 required_visualization_step=required_visualization_step,

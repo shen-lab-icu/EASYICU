@@ -60,6 +60,13 @@ class RetryParams(BaseModel):
 
     route: Literal["retry"] = "retry"
     stage: Literal["planning", "execution"] = "planning"
+    operation: Literal["prepare_data"] | None = None
+
+    @model_validator(mode="after")
+    def _preparation_requires_planning(self) -> RetryParams:
+        if self.operation == "prepare_data" and self.stage != "planning":
+            raise ValueError("data preparation requires a fresh planning launch")
+        return self
 
 
 class DataExtractionParams(BaseModel):
@@ -670,6 +677,11 @@ def next_actions_for_stop(
     policies = {STOP_POLICIES.get(code) for code in codes}
     if "none" in policies:
         return []
+    if reason == "data_foundation_blocked" and detail.get("reason_code") == "concept_selection_failed":
+        return [
+            _action("retry", RetryParams(operation="prepare_data")),
+            _action("edit_plan", PlanEditParams(change_question=True)),
+        ]
     # A retry stop may also describe the work it interrupted. Keep its
     # recovery independent of that work's coordinates and intake details.
     if reason in _RETRY_CODES or _code(detail.get("reason_code")) in _RETRY_CODES:
@@ -793,7 +805,7 @@ def project_stop_next_actions(
     # Only the workflow's existing retry assessment can add this offer; a
     # persisted stop record or model suggestion cannot authorize a retry.
     if execution_retry_available and actions and all(
-        isinstance(action.params, RetryParams)
+        (isinstance(action.params, RetryParams) and action.params.operation is None)
         or (isinstance(action.params, PlanEditParams) and not action.params.change_question)
         and action.kind in {"edit_plan", "rerun_without_element"}
         for action in actions

@@ -104,6 +104,7 @@ from .dependence_authority import (
 )
 from ..contracts.continuous_outcome_summary import continuous_summary_columns
 from .exposure_group_reader_names import exposure_group_display_labels
+from ..reporting.manuscript_labels import sealed_source_reader_labels
 from .exposure_group_compile import ExposureGroupContrastError, validate_exposure_group_contrasts
 from .distribution_authority import distribution_policy_issues
 from .progressive_module_ids import descriptive_custom_module_allowed
@@ -1004,6 +1005,7 @@ def validate_progressive_foundation(
         if not value or (
             _is_mechanical_identifier_label(key, value)
             and not _sealed_description(context, key, value)
+            and sealed_source_reader_labels(context, {key}).get(key) != value
         ):
             raise _fail(
                 "progressive_required_reader_display_labels_missing",

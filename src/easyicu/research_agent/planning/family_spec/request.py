@@ -1395,6 +1395,16 @@ def build_family_spec_request(
         required_primary_cohort_selection_mode=required_primary_cohort_selection_mode,
         planning_contract_context=planning_contract_context,
     )
+    if request.sealed_suite is not None or request.sealed_continuous_suite is not None:
+        from ...reporting.manuscript_labels import sealed_source_reader_labels
+
+        # The reviewed suite owns these inputs. Optional retrieval may omit a
+        # source column, but the sealed request must still offer its label key.
+        required = request.required_reader_label_keys
+        request = request.model_copy(update={
+            "variable_roster": list(dict.fromkeys([*request.variable_roster, *required])),
+            "reader_label_defaults": sealed_source_reader_labels(context, set(required)),
+        })
     request = _bind_accepted_feature_groups(context, request)
     request = _bind_accepted_baseline_rows(context, request)
     request = _bind_literature_design_cards(request, literature_design_cards)
