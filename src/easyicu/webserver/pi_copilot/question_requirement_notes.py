@@ -19,10 +19,14 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.planning.progressive_contract import fit_explanatory_text
 from easyicu.research_agent.planning.question_requirements import (
+    MAX_QUESTION_REQUIREMENTS,
     MAX_REQUIREMENT_CONCEPTS,
     QUESTION_REQUIREMENTS_FILENAME,
     QUESTION_REQUIREMENTS_REVIEW_FILENAME,
+    QUESTION_REQUIREMENTS_REVIEW_SCHEMA_VERSION,
     QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
     QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
     UNKNOWN_KIND_REASON,
@@ -30,6 +34,7 @@ from easyicu.research_agent.planning.question_requirements import (
 
 UNREADABLE_REASON = "question_requirements_record_unreadable"
 _QUOTE_LIMIT = 240
+_INLINE_REQUIREMENT_LIMIT = 120
 _NOTE_LIMIT = 300
 _SHOWN_DISPOSITIONS = (
     "not_covered",
@@ -40,6 +45,10 @@ _SHOWN_DISPOSITIONS = (
     "covered_by_default_section",
 )
 _RECORD_FILES = (QUESTION_REQUIREMENTS_REVIEW_FILENAME, QUESTION_REQUIREMENTS_FILENAME)
+REQUIREMENT_REVIEW_DECISION_CODES = frozenset({
+    QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
+    QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
+})
 
 
 def _text(value: Any, limit: int) -> str:
@@ -135,6 +144,7 @@ def question_requirement_forward_decision(
     judged: Sequence[Mapping[str, Any]],
     *,
     judged_on_plan_under_review: bool,
+    study: Mapping[str, Any] | None = None,
 ) -> Optional[Dict[str, Any]]:
     """Typed forward decision options for actionable uncovered or capability-gap rows.
 
@@ -150,39 +160,30 @@ def question_requirement_forward_decision(
     if not judged_on_plan_under_review:
         return None
     judged = [row for row in judged if row.get("omission_accepted") is not True]
-    from .plan_decisions import plan_decision_context
+    from .plan_decisions import decision_is_resolved, plan_decision_context
 
-    gap_ids = [
-        _text(row.get("id"), 8)
-        for row in judged
-        if row.get("disposition") == "capability_gap"
-    ]
-    gap_ids = [item_id for item_id in gap_ids if item_id]
-    if gap_ids:
-        context = plan_decision_context({}, QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION)
-        if context.get("options"):
-            return {
-                "code": QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
-                "item_ids": gap_ids[:6],
-                "decision_context": context,
-            }
-    has_gap = any(row.get("disposition") == "capability_gap" for row in judged)
-    actionable_ids = [
-        _text(row.get("id"), 8)
+    gaps = [row for row in judged if row.get("disposition") == "capability_gap"]
+    actionable = gaps or [
+        row
         for row in judged
         if row.get("disposition") == "not_covered"
         and not isinstance(row.get("exposure_choice"), Mapping)
         and row.get("reason_code") != UNKNOWN_KIND_REASON
     ]
-    actionable_ids = [item_id for item_id in actionable_ids if item_id]
-    if actionable_ids and not has_gap:
-        context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
-        if context.get("options"):
-            return {
-                "code": QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
-                "item_ids": actionable_ids[:6],
-                "decision_context": context,
-            }
+    requirements = _card_requirements(actionable)
+    if requirements:
+        code = (
+            QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION
+            if gaps else QUESTION_REQUIREMENT_NOT_COVERED_DECISION
+        )
+        if study is not None and decision_is_resolved(study, code):
+            return None
+        return {
+            "code": code,
+            "item_ids": [item["id"] for item in requirements],
+            "requirements": requirements,
+            "decision_context": plan_decision_context({}, code),
+        }
     if any(row.get("disposition") in {"not_covered", "capability_gap"} for row in judged):
         context = plan_decision_context({}, QUESTION_REQUIREMENT_NOT_COVERED_DECISION)
         options = [option for option in context.get("options", ()) if option.get("kind") == "prefill"]
@@ -193,6 +194,59 @@ def question_requirement_forward_decision(
                 "decision_context": {**context, "options": options},
             }
     return None
+
+
+def _card_requirements(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep each requirement's inline wording and its expandable question quote."""
+    items = []
+    for row in rows:
+        item_id = _text(row.get("id"), 8)
+        if not item_id:
+            continue
+        raw_quote = row.get("quote")
+        quote, full_quote = (
+            fit_explanatory_text(raw_quote, _INLINE_REQUIREMENT_LIMIT)
+            if isinstance(raw_quote, str) else ("", None)
+        )
+        items.append({
+            "id": item_id,
+            "kind": _text(row.get("kind"), 40),
+            "quote": quote,
+            **({"full_quote": raw_quote} if full_quote else {}),
+        })
+    return items[:MAX_QUESTION_REQUIREMENTS]
+
+
+def reviewed_requirement_forward_decision(
+    study: Mapping[str, Any], payloads: Mapping[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Read the typed offer from the requirement judgment bound to this plan."""
+    manifest = payloads.get("source_run_manifest.json")
+    if not isinstance(manifest, Mapping) or manifest.get("status") != "human_review_pending":
+        return None
+    plan = payloads.get("agent_plan.json")
+    record = payloads.get(QUESTION_REQUIREMENTS_REVIEW_FILENAME)
+    if not isinstance(plan, Mapping) or not plan or not isinstance(record, Mapping):
+        return None
+    rows = record.get("judged")
+    if (
+        record.get("schema_version") != QUESTION_REQUIREMENTS_REVIEW_SCHEMA_VERSION
+        or not isinstance(rows, list)
+        or not all(isinstance(row, Mapping) for row in rows)
+    ):
+        return None
+    try:
+        matches_plan = record.get("plan_sha256") == canonical_sha256(dict(plan))
+    except (TypeError, ValueError):
+        return None
+    return question_requirement_forward_decision(
+        rows, judged_on_plan_under_review=matches_plan, study=study,
+    )
+
+
+def has_requirement_records(payloads: Mapping[str, Any]) -> bool:
+    """Tell modern requirement judgments apart from finding-only legacy reviews."""
+    return any(name in payloads for name in _RECORD_FILES)
 
 
 def project_question_requirement_notes(

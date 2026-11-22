@@ -3104,18 +3104,7 @@ def _confirm_plan_decision(
                 pending_survival_decision(study, payloads, wrapper_dir=Path(row["project_dir"]))
                 or plan_decisions.pending_capability_gap_decision(study, payloads)
             )
-            scientific_review = payloads.get("scientific_plan_review.json")
-            findings = (
-                scientific_review.get("findings")
-                if isinstance(scientific_review, Mapping)
-                else None
-            )
-            authorized_codes = {
-                str(item.get("code") or "")
-                for item in findings or []
-                if isinstance(item, Mapping)
-                and item.get("requires_user_authorization") is True
-            }
+            authorized_codes = plan_decisions.review_finding_decision_codes(study, payloads)
             if pending_decision is not None:
                 authorized_codes.add(pending_decision.decision_code)
             if decision_code not in authorized_codes or plan_decisions.decision_is_resolved(
