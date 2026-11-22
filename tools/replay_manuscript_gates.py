@@ -1,0 +1,834 @@
+#!/usr/bin/env python3
+"""Replay saved manuscript gates locally without invoking a Writer or a provider."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+from types import SimpleNamespace
+
+from easyicu.research_agent.audits.envelope_consumers import RegisteredOutputAuthorityError
+from easyicu.research_agent.audits.manuscript_claims import audit_manuscript_numeric_claims
+from easyicu.research_agent.authority.evidence_snapshot import (
+    EVIDENCE_AUTHORITY_FILENAME,
+    EVIDENCE_AUTHORITY_HEAD_FILENAME,
+    EVIDENCE_AUTHORITY_MARKER_FILENAME,
+    EVIDENCE_AUTHORITY_PREVIOUS_FILENAME,
+    EVIDENCE_AUTHORITY_ROOT_MARKER_FILENAME,
+    EVIDENCE_AUTHORITY_TRANSACTION_FILENAME,
+    EvidenceAuthorityIntegrityError,
+    load_current_evidence_snapshot,
+)
+from easyicu.research_agent.authority.evidence_store import EvidenceEnforcementError, EvidenceStore
+from easyicu.research_agent.authority.manuscript_method_facts import MethodFactAuthorityError
+from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.contracts.product_files import (
+    HOST_DELIVERY_RECEIPT,
+    HOST_DELIVERY_SOURCES,
+    confirmed_host_delivery_kinds,
+    host_delivery_failure_code,
+    host_delivery_owners,
+    verified_host_deliveries,
+)
+from easyicu.research_agent.literature import LiteratureBundle
+from easyicu.research_agent.reporting.cohort_and_diagnostic_facts import registered_diagnostic_kinds_from_records
+from easyicu.research_agent.reporting.completion import (
+    ManuscriptOutcome,
+    blocked_manuscript_critique_detail,
+    completion_outcomes,
+    count_missing_evidence_markers,
+    host_delivery_checks_apply,
+)
+from easyicu.research_agent.reporting.descriptive_report_facts import (
+    DescriptiveReportFactError,
+    compile_primary_counts_only_report_facts,
+)
+from easyicu.research_agent.reporting.manuscript_baseline import baseline_reporting_mentions
+from easyicu.research_agent.reporting.manuscript_draft_delivery import (
+    evaluate_editorial_draft_eligibility,
+    readiness_editorial_draft_state,
+)
+from easyicu.research_agent.reporting.manuscript_figures import (
+    ManuscriptFigureProjectionError,
+    declared_figure_callouts,
+)
+from easyicu.research_agent.reporting.manuscript_finding_classes import (
+    classify_finding,
+    classify_finding_code,
+    extract_bound_numeric_literals,
+)
+from easyicu.research_agent.reporting.manuscript_labels import (
+    audit_reader_display_labels,
+    paper_language_display_labels,
+    reader_claim_labels,
+)
+from easyicu.research_agent.reporting.manuscript_method_facts import method_fact_binding
+from easyicu.research_agent.reporting.manuscript_post import bind_numeric_values
+from easyicu.research_agent.reporting.manuscript_quality import (
+    audit_manuscript_quality,
+    expected_manuscript_display_labels,
+)
+from easyicu.research_agent.reporting.manuscript_reader import project_and_audit_reader_displays
+from easyicu.research_agent.reporting.manuscript_sections import quality_repair_section_errors
+from easyicu.research_agent.reporting.manuscript_state import MANIFEST_COMMENT_RE, is_not_generated
+from easyicu.research_agent.reporting.manuscript_surface import (
+    EDITORIAL_APPENDIX_TITLE,
+    is_audit_section_title,
+)
+from easyicu.research_agent.reporting.manuscript_tables import (
+    ManuscriptTableProjectionError,
+    declared_table_callouts,
+)
+from easyicu.research_agent.reporting.write_phase import _causal_delivery_blockers
+from easyicu.research_agent.research_context.typed import parse_research_context_json
+from easyicu.research_agent.schema import AnalysisPlan, ValidationFinding
+from easyicu.runtime.platform_compat import SecureDirectory
+
+_SCHEMA = "easyicu.manuscript_gate_replay/1"
+_BOUND = "manuscript_scaffold_bound.md"
+_SCAFFOLDS = ("manuscript_scaffold.md", "manuscript_scaffold_numeric_filtered.md")
+_ROOT_FILES = {
+    _BOUND, *_SCAFFOLDS, "manuscript_draft.json", "manuscript_critique.json",
+    "analysis_plan.json", "research_context.json", "preplan_literature_bundle.json",
+    "manifest.json", "manifest_partial.json", "run_status.json", "quality_gate.json",
+    "manuscript_audit_repair.json",
+    HOST_DELIVERY_RECEIPT, *(name for sources in HOST_DELIVERY_SOURCES.values() for name in sources),
+    EVIDENCE_AUTHORITY_ROOT_MARKER_FILENAME, EVIDENCE_AUTHORITY_HEAD_FILENAME,
+    EVIDENCE_AUTHORITY_TRANSACTION_FILENAME,
+}
+_LEDGER_FILES = {
+    EVIDENCE_AUTHORITY_FILENAME, EVIDENCE_AUTHORITY_PREVIOUS_FILENAME, EVIDENCE_AUTHORITY_MARKER_FILENAME,
+    "evidence_index.json", "evidence_aliases.json", "numeric_claims.json",
+}
+# Only registered artifacts with an aggregate or report-metadata role are read.
+# Arbitrary JSON datasets and tabular interchange files stay out.
+_AGGREGATE_FILES = re.compile(
+    r"(?:step_summary|probe_summary|robustness_panel|research_context|analysis_plan|"
+    r"data_provenance|exposure_groupings|cohort_(?:locked|provenance|analysis_provenance)|"
+    r"provenance_sources|concept_dict_fingerprint|preplan_literature_bundle|"
+    r"article_(?:analysis_contract|contract_audit|figure_strategy|figure_strategy_audit)|"
+    r"scientific_plan_review|question_requirements(?:_review)?|plan_review_limitations|"
+    r"approved_executable_plan_revision_\d+|runner_provenance|"
+    r"result_envelope_sidecar__[\w.-]+|[\w.-]+\.figure_contract|"
+    r"figure_privacy_audit_[\w.-]+|"
+    r"publication_figure_skill_summary|manuscript_figure_projection|"
+    r"manuscript_(?:quality_audit|critique|literature_audit|provenance|result_facts)|"
+    r"reportable_scientific_claims|scientific_claims(?:_registry)?|"
+    r"table_one(?:_metadata|_spec)?|[\w.-]+\.table(?:_contract|_summary)|"
+    r"[\w.-]+\.scientific_claims)\.json",
+)
+# The standard Table 1 producers emit variable-level counts and statistics.
+# A CSV is admitted only under one of these registered output roles.
+_TABLE_ONE_FILES = {"table_one.csv", "landmark_table_one.csv", "continuous_landmark_table_one.csv"}
+_FOOTNOTE = re.compile(r"(?m)^\[\^(?P<id>claim_[\w.-]+)\]:[ \t]*(?P<definition>[^\n]*)\n?|\[\^(?P<ref>claim_[\w.-]+)\]")
+_EVIDENCE_LINK = re.compile(r'\[(?P<alias>[^\]\n]+)\]\((?P<path>evidence/[^\s)]+)(?:\s+"sha256=(?P<sha>[0-9a-fA-F]+)")?\)')
+_AUTHORITY_MARKUP = re.compile(r"\{(?:evidence|claim)\s*:|<!--\s*(?:UNTRACED|MISCITED|AMBIGUOUS|EVIDENCE MISSING):", re.I)
+_STATUS = {"passed": "passed", "draft_with_open_items": "draft_with_open_items", "not_passed": "blocked", "blocked": "blocked"}
+_MAX_BYTES = 64 * 1024 * 1024
+
+
+class ReplayError(ValueError):
+    """A replay stop that can be disclosed without any archive content."""
+
+
+@dataclass(frozen=True, order=True)
+class Reason:
+    code: str
+    module: str
+    finding_class: str
+
+    def public(self):
+        return {"code": self.code, "module": self.module, "class": self.finding_class}
+
+
+def _reason(code, module, finding_class=None):
+    return Reason(code, module, finding_class or classify_finding_code(code))
+
+
+def _archive_file_allowed(relative: Path) -> bool:
+    parts = relative.parts
+    if len(parts) == 1:
+        return relative.name in _ROOT_FILES
+    if len(parts) != 2 or parts[0] != "evidence":
+        return False
+    if relative.name in _LEDGER_FILES:
+        return True
+    prefix, sep, basename = relative.name.partition("__")
+    return bool(sep and prefix and _AGGREGATE_FILES.fullmatch(basename))
+
+
+def _read_archive_file(source: Path, relative: Path, *, figure=False, table_one=False) -> bytes | None:
+    # The only binary exceptions are the exact host-delivery PDF and a typed
+    # figure's rendered assets. No input path from prose is ever opened here.
+    if relative.suffix.lower() == ".parquet" or (
+        relative.suffix.lower() == ".csv" and relative.name.lower().split("__")[-1].startswith("cohort")
+    ):
+        raise ReplayError("replay_unsafe_archive_file")
+    if not (
+        _archive_file_allowed(relative) or (
+            len(relative.parts) == 2 and relative.parts[0] == "evidence" and (
+                (figure and relative.suffix in {".svg", ".png", ".pdf"})
+                or (table_one and relative.name.partition("__")[2] in _TABLE_ONE_FILES)
+            )
+        )
+    ):
+        raise ReplayError("replay_unsafe_archive_file")
+    try:
+        with SecureDirectory(source / relative.parent) as directory:
+            info = directory.stat(relative.name)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ReplayError("replay_unsafe_archive_file")
+            fd = directory.open(relative.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                    raise ReplayError("replay_unsafe_archive_file")
+                data = stream.read(_MAX_BYTES + 1)
+            if len(data) > _MAX_BYTES:
+                raise ReplayError("replay_archive_file_oversize")
+            return data
+    except FileNotFoundError:
+        return None
+
+
+def _copy_file(source, target, relative, *, figure=False, table_one=False):
+    data = _read_archive_file(source, relative, figure=figure, table_one=table_one)
+    if data is not None:
+        (target / relative).write_bytes(data)
+
+
+def _snapshot(source: Path, target: Path) -> EvidenceStore:
+    target.mkdir(mode=0o700)
+    (target / "evidence").mkdir(mode=0o700)
+    for name in sorted(_ROOT_FILES):
+        _copy_file(source, target, Path(name))
+    wrapper = source.parent.parent
+    if (
+        source.parent.name == "pipeline"
+        and not (target / "manuscript_draft.json").exists()
+        and _pipeline_runs(wrapper) == [source]
+    ):
+        _copy_file(wrapper, target, Path("manuscript_draft.json"))
+    for name in sorted(_LEDGER_FILES):
+        _copy_file(source, target, Path("evidence", name))
+
+    snapshot = load_current_evidence_snapshot(target)
+    for record in snapshot.records:
+        relative = Path(record.get("relative_path") or "")
+        if len(relative.parts) == 1:
+            relative = Path("evidence") / relative
+        figure = (
+            record.get("kind") == "figure" and len(relative.parts) == 2
+            and relative.parts[0] == "evidence" and relative.suffix in {".svg", ".png", ".pdf"}
+        )
+        table_one = (
+            len(relative.parts) == 2 and relative.parts[0] == "evidence"
+            and record.get("kind") == "table"
+            and record.get("generation_mode") == "deterministic_standard"
+            and relative.name == f"{record.get('evidence_id')}__{relative.name.partition('__')[2]}"
+            and relative.name.partition("__")[2] in _TABLE_ONE_FILES
+        )
+        if _archive_file_allowed(relative) or figure or table_one:
+            _copy_file(source, target, relative, figure=figure, table_one=table_one)
+    return EvidenceStore(target, enforcement_mode="strict")
+
+
+def _json_object(root, name):
+    path = root / name
+    if not path.is_file():
+        return {}
+    result = json.loads(path.read_bytes())
+    if not isinstance(result, dict):
+        raise ReplayError("replay_malformed_saved_metadata")
+    return result
+
+
+def _original_status(status, gate):
+    for source in (status, gate):
+        recorded = source.get("manuscript_outcome")
+        if isinstance(recorded, dict) and recorded.get("status") in _STATUS:
+            return _STATUS[recorded["status"]]
+    return None
+
+
+def _bound_input(root, evidence, steps, labels):
+    if (root / _BOUND).is_file():
+        text = (root / _BOUND).read_text(encoding="utf-8")
+        if text.strip() and not is_not_generated(text):
+            return text, "bound"
+    for name in _SCAFFOLDS:
+        if (root / name).is_file():
+            text = (root / name).read_text(encoding="utf-8")
+            if text.strip() and not is_not_generated(text):
+                break
+    else:
+        draft = _json_object(root, "manuscript_draft.json")
+        text = draft.get("markdown") or draft.get("markdown_preview") or ""
+        if (
+            isinstance(text, str) and text.strip() and not is_not_generated(text)
+            and draft.get("source") == "research_agent_manuscript_scaffold_bound"
+        ):
+            return text, "draft_json_bound"
+    if not isinstance(text, str) or not text.strip() or is_not_generated(text):
+        raise ReplayError("manuscript_not_generated")
+    evidence.enforce_evidence_bound_scaffold(text, per_step_records=steps)
+    return evidence.bind_manuscript(text, per_step_records=steps, reader_labels=labels), "scaffold"
+
+
+def _scientific_body(text):
+    # Existing numeric definitions may follow an Audit or open-items section.
+    # Extract them first, then remove those sections from the numeric scan.
+    return re.sub(
+        r"(?ms)^##[ \t]+([^\n]+)\n.*?(?=^##[ \t]+|\Z)",
+        lambda part: "" if (
+            is_audit_section_title(part[1]) or part[1].strip() == EDITORIAL_APPENDIX_TITLE
+        ) else part[0],
+        text,
+    )
+
+
+def _numeric_coordinates(text):
+    """Identify each saved binding by the text offset of its inline marker."""
+    definitions, references = {}, {}
+    removed = 0
+    for match in _FOOTNOTE.finditer(text):
+        ref = match["ref"]
+        if ref is not None:
+            references[match.start() - removed] = ref
+        else:
+            fid = match["id"]
+            if fid in definitions:
+                raise ReplayError("replay_numeric_binding_mismatch")
+            definitions[fid] = dict(
+                part.split("=", 1) for part in match["definition"].split("; ") if "=" in part
+            )
+        removed += len(match[0])
+    return references, definitions
+
+
+def _binding_mismatch(saved, rebound, binding):
+    saved_refs, saved_definitions = _numeric_coordinates(saved)
+    current_refs, current_definitions = _numeric_coordinates(rebound)
+    fields = ("value", "step", "field", "evidence", "sha256", "authority", "display")
+    for offset, ref in saved_refs.items():
+        current = current_refs.get(offset)
+        declared = saved_definitions.get(ref)
+        if current not in binding or declared is None:
+            return True
+        if any(declared.get(field) != current_definitions[current].get(field) for field in fields):
+            return True
+    return False
+
+
+def _verify_bound_evidence(text, evidence, steps, verified):
+    statuses = set()
+    records = {record.relative_path: record for record in verified}
+    archived = {record.relative_path: record for record in evidence.records()}
+    clean = _scientific_body(text)
+    for match in _EVIDENCE_LINK.finditer(clean):
+        record = records.get(match["path"])
+        if record is None:
+            prior = archived.get(match["path"])
+            relative = Path(match["path"])
+            if prior is not None and not (evidence.root / relative).exists():
+                statuses.add("replay_evidence_source_unavailable")
+            else:
+                statuses.add("replay_evidence_link_unverified")
+        elif not match["sha"] or not record.sha256.startswith(match["sha"].lower()):
+            statuses.add("replay_evidence_link_unverified")
+    if re.search(r"\]\(evidence/", _EVIDENCE_LINK.sub("", clean)):
+        statuses.add("replay_evidence_link_unverified")
+    if count_missing_evidence_markers(text) or _AUTHORITY_MARKUP.search(clean):
+        statuses.add("missing_evidence_markers")
+    if not records or not steps:
+        statuses.add("replay_evidence_or_steps_unavailable")
+    return statuses
+
+
+def _numeric_replay(text, origin, *, evidence, steps, literature):
+    saved = _scientific_body(_FOOTNOTE.sub(
+        lambda match: match[0] if match["ref"] else "", text,
+    ))
+    raw = _FOOTNOTE.sub("", saved)
+    try:
+        rebound, binding, _ = bind_numeric_values(
+            raw, evidence=evidence, per_step_records=steps, literature=literature,
+            **method_fact_binding(evidence, steps),
+        )
+    except MethodFactAuthorityError:
+        return text, {}, {"replay_method_fact_authority_unavailable"}
+    except DescriptiveReportFactError:
+        return text, {}, {"replay_numeric_table_authority_unavailable"}
+    except EvidenceEnforcementError as exc:
+        codes = {"untraced_numerics_present"}
+        for key, code in (
+            ("miscited", "replay_numeric_evidence_miscited"),
+            ("unnamed_fact_identity", "numeric_fact_identity_not_named"),
+        ):
+            if exc.detail.get(key):
+                codes.add(code)
+        return text, {}, codes
+
+    # Put saved definitions back after removing the audit sections. Definition
+    # offsets are immaterial, but inline markers must still bind at their site.
+    saved += "\n" + "".join(match[0] for match in _FOOTNOTE.finditer(text) if match["id"])
+    if origin == "scaffold":
+        return rebound, binding, set()
+    if _binding_mismatch(saved, rebound, binding):
+        return text, {}, {"replay_numeric_binding_mismatch"}
+    saved_refs, _ = _numeric_coordinates(saved)
+    replay_refs, _ = _numeric_coordinates(rebound)
+    return text, {ref: binding[replay_refs[offset]] for offset, ref in saved_refs.items()
+                  if offset in replay_refs and replay_refs[offset] in binding}, set()
+
+
+def _audit_candidate(root, text, origin, evidence, steps, plan, context, literature, language, reasons):
+    labels = dict(plan.display_labels or {}) if plan is not None else {}
+    verified = evidence.current_verified_records(steps)
+    verified_ids = {record.evidence_id for record in verified}
+    evidence_codes = _verify_bound_evidence(text, evidence, steps, verified)
+    reasons.update(_reason(code, "evidence_store") for code in evidence_codes)
+    text, binding, numeric_codes = _numeric_replay(
+        text, origin, evidence=evidence, steps=steps, literature=literature,
+    )
+    numeric_owners = {
+        "replay_method_fact_authority_unavailable": "manuscript_method_facts",
+        "replay_numeric_table_authority_unavailable": "descriptive_report_facts",
+    }
+    reasons.update(_reason(code, numeric_owners.get(code, "manuscript_post")) for code in numeric_codes)
+    metric_findings = audit_manuscript_numeric_claims(text, per_step_records=steps)
+    if metric_findings:
+        reasons.add(_reason("manuscript_numeric_claim_mismatch", "manuscript_claims"))
+    if MANIFEST_COMMENT_RE.search(text):
+        reasons.add(_reason("unresolved_manifest_caveats", "manuscript_state"))
+    if _causal_delivery_blockers(
+        bound=text, evidence_records=verified, run_dir=root, numeric_binding_map=binding,
+    ):
+        reasons.add(_reason("causal_delivery_gate", "write_phase"))
+
+    try:
+        _, _, label_findings = project_and_audit_reader_displays(
+            text, plan=plan, context=context, records=verified, run_dir=root, language=language,
+        )
+    except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError) as exc:
+        module = "manuscript_tables" if isinstance(exc, ManuscriptTableProjectionError) else "manuscript_figures"
+        reasons.add(_reason(f"{module}_projection_unverified", module))
+        # Exhibit verification can fail independently of a leak in the prose.
+        label_findings = audit_reader_display_labels(
+            text, paper_language_display_labels(context, labels, language=language),
+            context=context, language=language,
+        )
+    for finding in label_findings:
+        if finding.blocking:
+            reasons.add(_reason(finding.code, "manuscript_labels"))
+
+    baseline_vars = tuple(item.name for step in plan.steps if step.table_one_spec is not None
+                          for item in step.table_one_spec.variables) if plan else ()
+    try:
+        primary_facts = compile_primary_counts_only_report_facts(
+            steps, evidence=evidence, reader_display_labels=labels, context=context,
+            manuscript_language=language, plan=plan,
+        )
+    except (RegisteredOutputAuthorityError, DescriptiveReportFactError, MethodFactAuthorityError):
+        reasons.add(_reason("replay_primary_result_authority_unavailable", "envelope_consumers"))
+        primary_facts = ()
+    quality_inputs = {
+        "analysis_plan": plan,
+        "require_section_completeness": True,
+        "reader_display_labels": labels,
+        "expected_baseline_mentions": baseline_reporting_mentions(
+            context, labels, table_one_variables=baseline_vars or None,
+        ),
+        "expected_display_labels": expected_manuscript_display_labels(
+            tuple(verified_ids),
+            declared_table_callouts(
+                plan=plan, evidence_records=verified, run_dir=root, context=context, language=language,
+            ) if plan else (),
+            reader_figures=declared_figure_callouts(
+                analysis_plan=plan, evidence_records=verified, run_dir=root, context=context, language=language,
+            ),
+        ),
+        "expected_primary_result_facts": primary_facts,
+        "registered_diagnostic_kinds": registered_diagnostic_kinds_from_records(steps, evidence=evidence),
+    }
+    audit = audit_manuscript_quality(text, context=context, **quality_inputs)
+    section_errors = quality_repair_section_errors(text, **quality_inputs)
+    literals = extract_bound_numeric_literals(text, binding)
+    section_codes = {
+        line[2:].partition(":")[0]
+        for entries in section_errors.values() for message in entries
+        for line in message.splitlines() if line.startswith("- MANUSCRIPT_")
+    }
+    quality_codes = {entry.code for entry in audit.findings if entry.severity == "error"}
+    for code in section_codes - quality_codes:
+        reasons.add(_reason(code, "manuscript_sections"))
+    for entry in audit.findings:
+        if entry.severity == "error":
+            verdict = classify_finding(entry.code, asdict(entry), bound_literals=literals)
+            if verdict.blocking:
+                reasons.add(_reason(entry.code, "manuscript_quality", verdict.finding_class))
+    open_items = 0
+    editorial_labels = [finding for finding in label_findings if not finding.blocking]
+    saved_appendix = origin != "scaffold" and bool(re.search(
+        rf"(?m)^##[ \t]+{re.escape(EDITORIAL_APPENDIX_TITLE)}[ \t]*$", text,
+    ))
+    if saved_appendix and not reasons:
+        receipt_state = readiness_editorial_draft_state(
+            run_dir=root, manuscript_text=text, active_findings=(),
+            execution_complete=True, analysis_validated=True, plan_truncated=False,
+            manuscript_generated=True, numeric_verified=True, missing_evidence_count=0,
+            manuscript_ready=False, stop_after_analysis=False, writer_probe_mode=False,
+            force_diagnostic_only=False, evidence_complete=True,
+        )
+        open_items = receipt_state["manuscript_open_editorial_item_count"]
+        if not open_items:
+            reasons.add(_reason("replay_editorial_draft_receipt_unverified", "manuscript_draft_delivery"))
+    elif (audit.status != "pass" or editorial_labels) and not reasons:
+        findings = [ValidationFinding(
+            validator="manuscript_quality", severity="error", message="Replay audit",
+            detail=audit.to_dict(),
+        )]
+        findings.extend(ValidationFinding(
+            validator="manuscript_reader_labels", severity="warning", message="Replay audit",
+            detail={"reason_code": finding.code},
+        ) for finding in editorial_labels)
+        eligibility = evaluate_editorial_draft_eligibility(
+            binding=SimpleNamespace(bound=text, numeric_binding_map=binding),
+            prior_feedback=(), findings=findings, context=context,
+        )
+        if eligibility.eligible:
+            open_items = len(eligibility.open_items)
+        else:
+            reasons.add(_reason(eligibility.reason, "manuscript_draft_delivery"))
+    return (
+        audit.status == "pass" and not editorial_labels and not saved_appendix and not reasons,
+        not numeric_codes and not metric_findings,
+        not evidence_codes,
+        open_items,
+    )
+
+
+def _host_failures(root, plan, reasons):
+    if plan is None:
+        return []
+    payload = plan.model_dump(mode="json")
+    owners = host_delivery_owners(payload)
+    wanted = confirmed_host_delivery_kinds(payload) if plan.deliverables is not None else tuple(owners)
+    verified = verified_host_deliveries(
+        root, run_id=root.name, plan_sha256=canonical_sha256(payload), owners=owners,
+    )
+    failures = [host_delivery_failure_code(kind) for kind in wanted if kind not in verified]
+    reasons.update(_reason(code, "product_files") for code in failures)
+    return failures
+
+
+def _replay_snapshot(root, evidence, reasons, result):
+    saved_status = _json_object(root, "run_status.json")
+    saved_gate = _json_object(root, "quality_gate.json")
+    gate = saved_gate.get("gate") or saved_gate
+    if not isinstance(gate, dict):
+        raise ReplayError("replay_malformed_saved_metadata")
+    result["original_outcome"] = _original_status(saved_status, gate)
+    gates = saved_status.get("gates") or gate.get("gates") or gate
+    if not isinstance(gates, dict):
+        raise ReplayError("replay_malformed_saved_metadata")
+    manifest = _json_object(root, "manifest.json") or _json_object(root, "manifest_partial.json")
+    steps = manifest.get("per_step_records") or []
+    if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
+        raise ReplayError("replay_malformed_saved_metadata")
+    plan_data = _json_object(root, "analysis_plan.json")
+    plan = AnalysisPlan.model_validate(plan_data) if plan_data else None
+    context_path = root / "research_context.json"
+    context = parse_research_context_json(context_path.read_bytes()) if context_path.is_file() else None
+    literature_data = _json_object(root, "preplan_literature_bundle.json")
+    literature = LiteratureBundle.model_validate(literature_data) if literature_data else None
+    language = getattr(getattr(context, "user_preferences", None), "manuscript_language", None) or "en"
+    labels = reader_claim_labels(context, dict(plan.display_labels or {}) if plan else {})
+    if plan is None:
+        reasons.add(_reason("replay_analysis_plan_unavailable", "replay_manuscript_gates"))
+
+    axes = {key: gates.get(key) for key in (
+        "execution_complete", "analysis_validated", "plan_truncated", "manuscript_requested",
+    )}
+    if blocked_manuscript_critique_detail(root):
+        reasons.add(_reason("manuscript_critique_blocked", "completion"))
+    elif _json_object(root, "manuscript_critique.json").get("unsupported_claims"):
+        reasons.add(_reason("critique_unsupported_claims", "manuscript_draft_delivery"))
+    host_failures = _host_failures(root, plan, reasons) if host_delivery_checks_apply(axes) else []
+    try:
+        text, origin = _bound_input(root, evidence, steps, labels)
+        result["input"] = origin
+        ready, numeric, complete, count = _audit_candidate(
+            root, text, origin, evidence, steps, plan, context, literature, language, reasons,
+        )
+    except EvidenceEnforcementError:
+        reasons.add(_reason("strict_evidence_enforcement_failed", "evidence_store"))
+        ready, numeric, complete, count = False, False, False, 0
+    except ReplayError as exc:
+        reasons.add(_reason(str(exc), "replay_manuscript_gates"))
+        ready, numeric, complete, count = False, False, False, 0
+
+    for axis in ("execution_complete", "analysis_validated"):
+        if axes[axis] is not True:
+            reasons.add(_reason(f"{axis}_not_satisfied", "completion"))
+    if axes["plan_truncated"] is True:
+        reasons.add(_reason("planned_products_missing", "completion"))
+    axes.update(
+        manuscript_ready=ready and not reasons,
+        numeric_verified=numeric,
+        evidence_complete=complete,
+        manuscript_draft_with_open_items=bool(count) and not reasons,
+        missing_evidence_count=0 if complete else None,
+        host_delivery_failure=host_failures[0] if host_failures else None,
+    )
+    verdict = ManuscriptOutcome.model_validate(completion_outcomes(axes)["manuscript_outcome"])
+    if verdict.reason_code and not reasons:
+        reasons.add(_reason(verdict.reason_code, "completion"))
+    result["outcome"] = _STATUS.get(verdict.status, "blocked")
+    result["open_items"] = count if result["outcome"] == "draft_with_open_items" else 0
+
+
+def _run_id(path):
+    return hashlib.sha256(os.fsencode(path)).hexdigest()
+
+
+def _pipeline_runs(path):
+    pipeline = path / "pipeline"
+    if not (path / _BOUND).is_file() and pipeline.is_dir() and not pipeline.is_symlink():
+        runs = sorted(
+            child for child in pipeline.iterdir() if child.is_dir() and not child.is_symlink()
+            and any((child / name).is_file() for name in (_BOUND, *_SCAFFOLDS, "run_status.json"))
+        )
+        if runs:
+            return runs
+    return [path]
+
+
+def _private_directory(scratch):
+    scratch = Path(scratch).expanduser().resolve()
+    if any(scratch.is_relative_to(Path(path)) for path in ("/tmp", "/var/tmp", "/dev/shm")):
+        raise ReplayError("replay_private_scratch_required")
+    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return scratch
+
+
+def replay_run(run_dir: Path, *, scratch: Path) -> dict:
+    """Replay one resolved pipeline run using a private, short-lived snapshot."""
+    source = Path(run_dir).expanduser().absolute()
+    scratch = _private_directory(scratch)
+    if scratch.is_relative_to(source):
+        raise ReplayError("replay_scratch_inside_archive")
+    reasons = set()
+    result = {
+        "run_id": _run_id(source.resolve()),
+        "outcome": "blocked",
+        "original_outcome": None,
+        "input": None,
+        "open_items": 0,
+    }
+    try:
+        with tempfile.TemporaryDirectory(prefix="manuscript-replay-", dir=scratch) as temporary:
+            target = Path(temporary) / source.name
+            evidence = _snapshot(source, target)
+            _replay_snapshot(target, evidence, reasons, result)
+    except EvidenceAuthorityIntegrityError:
+        reasons.add(_reason("replay_evidence_authority_unverified", "evidence_snapshot"))
+    except ReplayError as exc:
+        reasons.add(_reason(str(exc), "replay_manuscript_gates"))
+    except (OSError, ValueError):
+        reasons.add(_reason("replay_saved_input_unreadable_or_invalid", "replay_manuscript_gates"))
+    result["blocking_reasons"] = [reason.public() for reason in sorted(reasons)]
+    return result
+
+
+def _attributed_run(entry, pilot_root):
+    """Match a run-driver summary to one pipeline archive by question and time."""
+
+    pilot = entry["pilot"]
+    item_path = Path(entry["item_json"]).expanduser().absolute()
+    driver_root = pilot_root.parent / "demo_drive"
+    if (
+        not re.fullmatch(r"pilot[0-9]+", pilot)
+        or not item_path.is_relative_to(driver_root)
+        or item_path.resolve() != item_path
+        or not re.fullmatch(r"[\w.-]+\.json(?:\.try[\w.-]+)?", item_path.name)
+    ):
+        raise ReplayError("replay_invalid_corpus_attribution")
+    driver = json.loads(item_path.read_bytes())
+    finish = item_path.stat().st_mtime
+    start = finish - float(driver.get("elapsed_s") or entry["elapsed_s"])
+    question = str(driver.get("question") or "").strip()
+    projects = pilot_root / pilot / "home/.easyicu/pi-agent/workspace/projects"
+    by_question, by_project, in_window = [], [], []
+    for manifest in projects.glob("*/*/*/pipeline/*/manifest.json"):
+        match = re.match(r"run_(\d{8}T\d{6})_", manifest.parent.name)
+        if match is None:
+            continue
+        timestamp = datetime.strptime(match[1], "%Y%m%dT%H%M%S").replace(
+            tzinfo=timezone.utc,
+        ).timestamp()
+        if not start - 30 <= timestamp <= finish + 30:
+            continue
+        data = _read_archive_file(manifest.parent, Path("manifest.json"))
+        if data is None:
+            continue
+        run = manifest.parent
+        in_window.append(run)
+        archive_question = str(json.loads(data).get("research_question") or "").strip()
+        if question and question in archive_question:
+            by_question.append(run)
+        if driver.get("project") in run.parts:
+            by_project.append(run)
+    candidates = by_question or by_project or in_window
+    if len(candidates) != 1:
+        raise ReplayError("replay_corpus_attribution_missing_or_ambiguous")
+    return candidates[0]
+
+
+def _read_corpus(path, pilot_root):
+    data = json.loads(path.read_bytes())
+    if isinstance(data, dict):
+        data = data["runs"]
+    if not isinstance(data, list) or not data:
+        raise ReplayError("replay_empty_or_invalid_corpus")
+    paths = {}
+    for entry in data:
+        if isinstance(entry, str):
+            paths[path.parent / Path(entry).expanduser()] = None
+        elif "path" in entry:
+            paths[path.parent / Path(entry["path"]).expanduser()] = _STATUS.get(entry.get("original_outcome"))
+        elif entry.get("original_outcome") == "passed" or entry.get("should_have_delivered_draft") is True:
+            paths[_attributed_run(entry, pilot_root)] = _STATUS.get(entry.get("original_outcome"))
+    if not paths:
+        raise ReplayError("replay_empty_or_invalid_corpus")
+    return paths
+
+
+def compare_replays(base, current):
+    previous = {row["run_id"]: row for row in base["runs"]}
+    replayed = {row["run_id"]: row for row in current["runs"]}
+    diff = {
+        "newly_blocked": [],
+        "newly_delivered": [],
+        "reason_changes": [],
+        "only_in_base": sorted(previous.keys() - replayed.keys()),
+        "only_in_current": sorted(replayed.keys() - previous.keys()),
+    }
+    for run_id in sorted(previous.keys() & replayed.keys()):
+        before, after = previous[run_id], replayed[run_id]
+        if before["outcome"] != "blocked" and after["outcome"] == "blocked":
+            diff["newly_blocked"].append(run_id)
+        if before["outcome"] == "blocked" and after["outcome"] != "blocked":
+            diff["newly_delivered"].append(run_id)
+        before_reasons = sorted(before["blocking_reasons"], key=lambda reason: tuple(sorted(reason.items())))
+        after_reasons = sorted(after["blocking_reasons"], key=lambda reason: tuple(sorted(reason.items())))
+        if before_reasons != after_reasons:
+            diff["reason_changes"].append({
+                "run_id": run_id, "before": before_reasons, "after": after_reasons,
+            })
+    return diff
+
+
+def _table(rows):
+    lines = [
+        "| Path hash | Original | Replay | Open items | Blocking reasons (module · class) |",
+        "|---|---|---|---:|---|",
+    ]
+    for row in rows:
+        reasons = ", ".join(
+            f"{item['code']} ({item['module']} · {item['class']})" for item in row["blocking_reasons"]
+        ) or "—"
+        count = row["open_items"]
+        display_count = "suppressed" if count < 10 else str((count + 5) // 10 * 10)
+        lines.append(
+            f"| {row['run_id']} | {row['original_outcome'] or 'unknown'} | {row['outcome']} "
+            f"| {display_count} | {reasons} |"
+        )
+    return "\n".join(lines)
+
+
+def _offline(event, args):
+    if event.startswith("socket.") or event in {
+        "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.fork", "os.forkpty",
+    }:
+        raise ReplayError("replay_external_execution_refused")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "Provide pipeline run directories or --corpus with a JSON list of paths "
+            "(also accepts an object with a runs list of path objects). Relative paths "
+            "resolve beside the corpus file. Pilot attribution manifests resolve from "
+            "--pilot-root using their saved driver summaries. Use the same archive paths "
+            "for --compare. "
+            "JSON contains exact open-item counts. The terminal table suppresses small counts."
+        ),
+    )
+    parser.add_argument("runs", nargs="*", type=Path)
+    parser.add_argument("--corpus", type=Path)
+    parser.add_argument("--pilot-root", type=Path, default=Path.home() / "easyicu_dev9/users")
+    parser.add_argument("--scratch", type=Path, default=os.environ.get("TMPDIR"))
+    parser.add_argument("--output", type=Path, required=True, help="Write the path-hashed JSON result here.")
+    parser.add_argument("--compare", type=Path, help="Base replay JSON to compare with the current replays.")
+    args = parser.parse_args()
+    if not (args.runs or args.corpus) or args.runs and args.corpus or args.scratch is None:
+        parser.error("supply run directories or --corpus and a private --scratch or TMPDIR")
+
+    sys.addaudithook(_offline)
+    try:
+        paths = _read_corpus(args.corpus, args.pilot_root.resolve()) if args.corpus else dict.fromkeys(args.runs)
+        sources = {child.absolute(): original for path, original in paths.items()
+                   for child in _pipeline_runs(path.expanduser())}
+        output = args.output.expanduser().resolve()
+        if any(output.is_relative_to(source.resolve()) for source in (*paths, *sources)):
+            raise ReplayError("replay_output_inside_archive")
+        _private_directory(output.parent)
+        rows = sorted(
+            (replay_run(source, scratch=args.scratch) for source in sources),
+            key=lambda row: row["run_id"],
+        )
+        original_by_hash = {_run_id(path.resolve()): status for path, status in sources.items() if status}
+        for row in rows:
+            row["original_outcome"] = original_by_hash.get(row["run_id"], row["original_outcome"])
+        totals = {
+            outcome: sum(row["outcome"] == outcome for row in rows)
+            for outcome in ("passed", "draft_with_open_items", "blocked")
+        }
+        payload = {
+            "schema_version": _SCHEMA,
+            "totals": totals,
+            "original_deliveries_now_blocked": sum(
+                row["original_outcome"] in {"passed", "draft_with_open_items"} and row["outcome"] == "blocked"
+                for row in rows
+            ),
+            "runs": rows,
+        }
+        if args.compare:
+            base = json.loads(args.compare.read_bytes())
+            if base.get("schema_version") != _SCHEMA:
+                raise ReplayError("replay_invalid_comparison_schema")
+            payload["comparison"] = compare_replays(base, payload)
+        output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(_table(rows))
+    except ReplayError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except (OSError, TypeError, ValueError, KeyError):
+        print("replay_invocation_failed", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

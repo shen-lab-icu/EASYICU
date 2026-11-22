@@ -1,0 +1,579 @@
+{
+  "original_deliveries_now_blocked": 4,
+  "runs": [
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "manuscript_critique_blocked",
+          "module": "completion"
+        },
+        {
+          "class": "integrity",
+          "code": "manuscript_figures_projection_unverified",
+          "module": "manuscript_figures"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_evidence_source_unavailable",
+          "module": "evidence_store"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "untraced_numerics_present",
+          "module": "manuscript_post"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "04da80560cbdd8f0ccc1cade3df55c979c7e2887e5b1283fa698f55786cd90c6"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "manuscript_tables_projection_unverified",
+          "module": "manuscript_tables"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_evidence_source_unavailable",
+          "module": "evidence_store"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        },
+        {
+          "class": "integrity",
+          "code": "untraced_numerics_present",
+          "module": "manuscript_post"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "passed",
+      "outcome": "blocked",
+      "run_id": "333c622adb5e0cbabe0dba0825cd9ea311d5e63271859fb3d0046c99d556aa58"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "6691af0f288dc693e03874adde48752dad061bf9e22adb9e2ac0b5c78eabe914"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "MANUSCRIPT_REGISTERED_LABEL_LEAK",
+          "module": "manuscript_labels"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_evidence_source_unavailable",
+          "module": "evidence_store"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_method_fact_authority_unavailable",
+          "module": "manuscript_method_facts"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "passed",
+      "outcome": "blocked",
+      "run_id": "70a312c36f55a233be616e4e4c73152c9e0f15aea878e39830a2ecdb87fcc5b5"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "MANUSCRIPT_REGISTERED_LABEL_LEAK",
+          "module": "manuscript_labels"
+        },
+        {
+          "class": "integrity",
+          "code": "manuscript_critique_blocked",
+          "module": "completion"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "745afee6d2f6c000f5cf876776b6a7bccd40fa7d7dd1bdf631b479621bb6f51e"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH",
+          "module": "manuscript_labels"
+        },
+        {
+          "class": "integrity",
+          "code": "MANUSCRIPT_REGISTERED_LABEL_LEAK",
+          "module": "manuscript_labels"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_evidence_source_unavailable",
+          "module": "evidence_store"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "passed",
+      "outcome": "blocked",
+      "run_id": "7768ec9c193c511d37935459bf2d3fbc33fd719bf9311d164e65f3cfa6c45e7a"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "critique_unsupported_claims",
+          "module": "manuscript_draft_delivery"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "904626bb320af8dcfbc11b993958dbb39b03f9a396e99a608bd33dc0ad1698b6"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "manuscript_tables_projection_unverified",
+          "module": "manuscript_tables"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_evidence_source_unavailable",
+          "module": "evidence_store"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "passed",
+      "outcome": "blocked",
+      "run_id": "90bd8d2a991ba18752a90563dbd9cfd9c34b49e4d8d381a1541960b619ae8dd1"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "9ee3ed2e6c168e6672df6058a70d6c05771c4246b63acd713e6e1c8089710667"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "analysis_validated_not_satisfied",
+          "module": "completion"
+        },
+        {
+          "class": "integrity",
+          "code": "manuscript_critique_blocked",
+          "module": "completion"
+        },
+        {
+          "class": "integrity",
+          "code": "manuscript_not_generated",
+          "module": "replay_manuscript_gates"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "a18fc0bbc6b51ff677abd333547e3d386a2e3d103dd3ad904e2ba3ef6df67478"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "b950956e03881385570017e76a92f22b9d8c3c57251f42f3c561740698375251"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "c3f8bfb9bfa8994ba2c1d06409d6923a6925f6e138b2571468899ea8784f9add"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "MANUSCRIPT_REGISTERED_LABEL_LEAK",
+          "module": "manuscript_labels"
+        },
+        {
+          "class": "integrity",
+          "code": "manuscript_critique_blocked",
+          "module": "completion"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_evidence_source_unavailable",
+          "module": "evidence_store"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_method_fact_authority_unavailable",
+          "module": "manuscript_method_facts"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "cd02df03d97211c0e5a745043ee7af3befb2c5852d0c30494e2b147724610632"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "critique_unsupported_claims",
+          "module": "manuscript_draft_delivery"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "d5195611e6a58988489edefcbcfad9d2d040328a01412957af5e32c01f1cca24"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "MANUSCRIPT_REGISTERED_LABEL_LEAK",
+          "module": "manuscript_labels"
+        },
+        {
+          "class": "integrity",
+          "code": "manuscript_critique_blocked",
+          "module": "completion"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_evidence_source_unavailable",
+          "module": "evidence_store"
+        },
+        {
+          "class": "integrity",
+          "code": "replay_primary_result_authority_unavailable",
+          "module": "envelope_consumers"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        }
+      ],
+      "input": "bound",
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "dcfd4b85fde00694a6e52423364ce95dc2daec16bc27b271bdc22e6a6d426e97"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "critique_unsupported_claims",
+          "module": "manuscript_draft_delivery"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "e34fafb7b16cf71347a9ba51df06be792d8b626a28f28838f6eeddc7e1b65793"
+    },
+    {
+      "blocking_reasons": [
+        {
+          "class": "integrity",
+          "code": "critique_unsupported_claims",
+          "module": "manuscript_draft_delivery"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_article_preview_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_manuscript_pdf_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "research_pipeline_references_delivery_unverified",
+          "module": "product_files"
+        },
+        {
+          "class": "integrity",
+          "code": "strict_evidence_enforcement_failed",
+          "module": "evidence_store"
+        }
+      ],
+      "input": null,
+      "open_items": 0,
+      "original_outcome": "blocked",
+      "outcome": "blocked",
+      "run_id": "f8597a5f3806eecd91296929e6a121dd63cb1b1c8944be88f8f54cd2af6e227f"
+    }
+  ],
+  "schema_version": "easyicu.manuscript_gate_replay/1",
+  "totals": {
+    "blocked": 17,
+    "draft_with_open_items": 0,
+    "passed": 0
+  }
+}
