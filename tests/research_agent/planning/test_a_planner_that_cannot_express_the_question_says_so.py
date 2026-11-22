@@ -57,22 +57,25 @@ def _claim(requirement: str, concept: str | None = None) -> ProgressiveCapabilit
     return ProgressiveCapabilityGap(requirement=requirement, concept=concept)
 
 
-def _gap_outline(requirement: str, concept: str | None = None) -> dict:
-    return {
+def _gap_outline(requirement: str, concept: str | None = None, *, quote: str | None = None) -> dict:
+    outline = {
         **_outline_payload(),
         "steps": [],
         "capability_gap": requirement,
         "capability_gap_concept": concept,
         "rationale": "The question groups the exposure by clinical thresholds.",
     }
+    if quote is not None:
+        outline["capability_gap_quote"] = quote
+    return outline
 
 
-def _run(responses: list[dict], checkpoints: list | None = None):
+def _run(responses: list[dict], checkpoints: list | None = None, *, context=None):
     llm = ScriptedMockLLMClient([json.dumps(item) for item in responses])
     llm.supports_strict_json_schema = True
     agent = ProgressivePlannerAgent(llm)
     return llm, agent.run(
-        _context(),
+        _context() if context is None else context,
         checkpoint_callback=(checkpoints.append if checkpoints is not None else None),
     )
 
@@ -142,8 +145,9 @@ def test_the_synthetic_typed_association_compiles_without_a_gap():
 
 
 def test_an_unnamed_design_gap_gets_host_facts_then_compiles():
-    """HEAD refuses on call one even though all the stated elements are typed."""
-    responses = [_gap_outline("design_element_unsupported"), *_typed_association_responses()]
+    """A gap about a quoted design element can omit the concept name."""
+    gap = _gap_outline("design_element_unsupported", quote="first ICU day's maximum synthetic signal")
+    responses = [gap, *_typed_association_responses()]
     llm = ScriptedMockLLMClient([json.dumps(item) for item in responses])
     llm.supports_strict_json_schema = True
     checkpoints = []
@@ -165,7 +169,7 @@ def test_an_unnamed_design_gap_gets_host_facts_then_compiles():
 
 @pytest.mark.parametrize("needed", ["mediation", "instrumental-variable identification", "competing risks"])
 def test_an_unexpressible_design_kept_after_confirmation_still_stops(needed):
-    outline = _gap_outline("design_element_unsupported")
+    outline = _gap_outline("design_element_unsupported", quote=needed)
     outline["rationale"] = f"The question requires {needed}, which none of the offered families expresses."
     llm = ScriptedMockLLMClient([json.dumps(outline)] * 4)
     llm.supports_strict_json_schema = True
@@ -184,7 +188,7 @@ def test_an_unexpressible_design_kept_after_confirmation_still_stops(needed):
 
 @pytest.mark.parametrize("earlier_rejections", [0, 1, 2, 3])
 def test_confirmation_uses_only_the_remaining_outline_retry_budget(earlier_rejections):
-    claim = json.dumps(_gap_outline("design_element_unsupported"))
+    claim = json.dumps(_gap_outline("design_element_unsupported", quote="first ICU day's maximum synthetic signal"))
     llm = ScriptedMockLLMClient(["{}"] * earlier_rejections + [claim] * (4 - earlier_rejections))
     llm.supports_strict_json_schema = True
     progress = []
@@ -239,8 +243,8 @@ def test_exhausted_confirmation_reports_the_blocking_finding(blocking, limit):
 
 def test_parse_retry_after_a_rejected_confirmation_does_not_spend_another_gap_attempt():
     gap = {
-        **_gap_outline("design_element_unsupported"),
-        "rationale": "The proposed mediation contrast needs a ward-level intermediate outcome.",
+        **_gap_outline("design_element_unsupported", quote="recorded ward outcome"),
+        "rationale": "The proposed contrast needs a definition of the recorded ward outcome.",
     }
     context = _context().model_copy(update={
         "research_question": "Is the admission marker associated with the recorded ward outcome?",
@@ -306,7 +310,7 @@ def test_long_stated_requirements_are_not_clipped_out_of_confirmation():
     context = context.model_copy(update={"user_preferences": context.user_preferences.model_copy(update={
         "data_constraints": json.dumps({"stated_subgroups": requirements}),
     })})
-    claim = json.dumps(_gap_outline("design_element_unsupported"))
+    claim = json.dumps(_gap_outline("design_element_unsupported", quote="first ICU day's maximum synthetic signal"))
     llm = ScriptedMockLLMClient([claim] * 4)
     llm.supports_strict_json_schema = True
     with pytest.raises(ProgressivePlanCompileError):
@@ -422,11 +426,14 @@ def test_a_longitudinal_claim_does_not_hold_for_a_study_with_a_trajectory() -> N
 
 def test_a_checked_gap_stops_planning_with_its_cause_and_outline_checkpoint() -> None:
     checkpoints: list = []
+    clause = "group age_years using prespecified thresholds"
+    context = _context().model_copy(update={"research_question": f"Compare outcomes after we {clause}."})
 
     with pytest.raises(ProgressivePlanCompileError) as caught:
         _run(
-            [_gap_outline("levels_from_thresholds_unavailable", "age_years")],
+            [_gap_outline("levels_from_thresholds_unavailable", "age_years", quote=clause)],
             checkpoints,
+            context=context,
         )
 
     stop = caught.value
@@ -450,9 +457,12 @@ def test_a_checked_gap_stops_planning_with_its_cause_and_outline_checkpoint() ->
 
 
 def test_a_gap_the_host_cannot_check_stops_as_unverifiable() -> None:
+    clause = "Estimate an indirect effect through ward transfer"
+    context = _context().model_copy(update={"research_question": f"{clause}."})
     with pytest.raises(ProgressivePlanCompileError) as caught:
-        _run([_gap_outline("estimand_unsupported")] * 4)
+        _run([_gap_outline("estimand_unsupported", quote=clause)] * 4, context=context)
 
+    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
     assert caught.value.details["findings"][0]["verification"] == "unverifiable"
 
 
@@ -540,8 +550,10 @@ def test_an_unverified_estimand_gets_typed_feedback_until_the_original_question_
 
 
 def test_a_verified_gap_names_the_user_action_without_spending_a_repair():
+    clause = "Group age_years using clinical thresholds"
+    context = _context().model_copy(update={"research_question": f"{clause} and compare outcomes."})
     with pytest.raises(ProgressivePlanCompileError) as caught:
-        _run([_gap_outline("levels_from_thresholds_unavailable", "age_years")])
+        _run([_gap_outline("levels_from_thresholds_unavailable", "age_years", quote=clause)], context=context)
     diagnostic = caught.value.easyicu_planning_capability_gap
     assert diagnostic.next_action.kind == "request_user"
     assert "age_years" in diagnostic.next_action.message

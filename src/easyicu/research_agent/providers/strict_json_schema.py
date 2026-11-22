@@ -14,7 +14,7 @@ import copy
 import hashlib
 import json
 from collections import Counter
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import unquote
 
 from pydantic import BaseModel
@@ -180,13 +180,18 @@ def compact_schema_definition_names(schema: dict) -> dict:
     return rewrite(schema)
 
 
-def intern_schema_shapes(schema: dict) -> dict:
+def intern_schema_shapes(
+    schema: dict,
+    *,
+    keep_inline: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> dict:
     """Reference repeated schema shapes when doing so reduces wire bytes.
 
     Each extraction replaces identical schema nodes with a local reference.
     Property names, enum values, required lists and validation constraints are
     preserved. Fresh definitions are inserted after replacement, avoiding a
-    self reference. The input schema is never mutated.
+    self reference. Callers can keep standalone contract nodes inline while
+    sharing repeated constraints inside them. The input schema is never mutated.
     """
     result = copy.deepcopy(schema)
     single = {"additionalItems", "additionalProperties", "contains", "contentSchema",
@@ -245,6 +250,8 @@ def intern_schema_shapes(schema: dict) -> dict:
     while True:
         counts = Counter()
         def count(node):
+            if keep_inline is not None and keep_inline(node):
+                return node
             if isinstance(node.get("type"), str) or isinstance(node.get("anyOf"), list):
                 counts[encode(node)] += 1
             return node

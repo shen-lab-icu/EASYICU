@@ -4693,6 +4693,35 @@ def _prepare_manuscript_delivery(
     return binding, None
 
 
+def _persist_analysis_audits_for_blocked_manuscript(
+    pipeline: Any,
+    plan_result: PlanPhaseResult,
+    execute_result: ExecutePhaseResult,
+    bound_path: Path,
+    run_dir: Path,
+) -> None:
+    """Keep the verified analysis auditable when manuscript review blocks delivery."""
+    evidence = plan_result.evidence
+    findings = plan_result.findings
+    records = evidence.current_verified_records(execute_result.per_step_records)
+    if pipeline._enable_causal_audit:
+        _run_post_binding_causal_audit(
+            bound_path=bound_path,
+            current_verified_evidence_records=records,
+            evidence=evidence,
+            findings=findings,
+            run_dir=run_dir,
+        )
+    _write_reproducibility_artifacts(
+        pipeline,
+        plan_result=plan_result,
+        evidence=evidence,
+        findings=findings,
+        current_verified_evidence_records=records,
+        run_dir=run_dir,
+    )
+
+
 def run_write_phase(
     pipeline,
     *,
@@ -4959,6 +4988,7 @@ def run_write_phase(
         writer_probe_failed_steps=tuple(writer_probe_failed_steps),
     )
     if delivery.manuscript_critique.status == "blocked":
+        _persist_analysis_audits_for_blocked_manuscript(pipeline, plan_result, execute_result, delivery.bound_path, run_dir)
         return result
     current_verified_evidence_records = (
         evidence.current_verified_records(per_step_records)

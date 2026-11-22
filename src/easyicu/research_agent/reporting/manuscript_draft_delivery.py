@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 import re
 import stat
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..gates.visual_qa_classes import (
     LAYOUT_VISUAL_QA_CODES,
@@ -61,6 +61,9 @@ from .manuscript_labels import (
 )
 from .manuscript_state import is_not_generated
 from .manuscript_surface import EDITORIAL_APPENDIX_TITLE, _EVIDENCE_LINK_RE, render_reader_manuscript
+
+if TYPE_CHECKING:
+    from ..schema import CritiqueReport
 
 EDITORIAL_DRAFT_SCHEMA_VERSION = "easyicu.manuscript_editorial_draft/1"
 EDITORIAL_DRAFT_OUTCOME_STATUS = "draft_with_open_items"
@@ -184,6 +187,26 @@ def stop_for_integrity_codes(
         "Manuscript integrity checks blocked delivery: " + ", ".join(reasons),
         detail=details,
     )
+
+
+def _blocked_critique(
+    critique: CritiqueReport,
+    *,
+    unsupported_claims: Sequence[str] | None = None,
+    concerns: Sequence[str] | None = None,
+    suggested_repairs: Sequence[str] | None = None,
+) -> CritiqueReport:
+    """Block a critique and append the deterministic reasons to the named lists."""
+
+    update: dict[str, Any] = {"status": "blocked"}
+    for field, extra in (
+        ("unsupported_claims", unsupported_claims),
+        ("concerns", concerns),
+        ("suggested_repairs", suggested_repairs),
+    ):
+        if extra is not None:
+            update[field] = list(getattr(critique, field)) + list(extra)
+    return critique.model_copy(update=update)
 
 
 def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:

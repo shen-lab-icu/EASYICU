@@ -300,8 +300,9 @@ def test_outline_owned_module_refusal_replans_before_any_plan_approval(monkeypat
 def test_failed_outline_replan_does_not_inherit_the_previous_foundation_or_steps(monkeypatch, replacement):
     from easyicu.research_agent.agents import progressive_planner as owner
 
+    clause = "the competing ward outcomes"
     context = _context().model_copy(update={
-        "research_question": "Does an admission marker explain the competing ward outcomes?",
+        "research_question": f"Does an admission marker explain {clause}?",
     })
     compile_prefix = owner.compile_progressive_prefix
 
@@ -320,6 +321,7 @@ def test_failed_outline_replan_does_not_inherit_the_previous_foundation_or_steps
     outline = _outline_payload()
     gap = {
         **outline, "steps": [], "capability_gap": "design_element_unsupported",
+        "capability_gap_quote": clause,
         "rationale": "The two mutually exclusive ward endpoints require a competing-risks design.",
     }
     responses = [json.dumps(item) for item in (outline, _foundation_payload(), *_materialization_payloads()[:2])]

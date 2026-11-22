@@ -180,27 +180,23 @@ def test_an_unverifiable_longitudinal_gap_uses_the_remaining_repair_budget(earli
     checkpoints, progress = [], []
 
     assert check_capability_gap(ProgressiveCapabilityGap(requirement=GAP), context=context).verification == "unverifiable"
-    with pytest.raises(ProgressivePlanCompileError) as caught:
+    with pytest.raises(StructuredResponseFailure) as caught:
         ProgressivePlannerAgent(llm).run(
             context, checkpoint_callback=checkpoints.append,
             progress_callback=progress.append, stop_after_outline=True,
         )
 
-    assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
-    assert caught.value.easyicu_safe_diagnostic["cause_code"] == GAP
-    assert caught.value.details["findings"][0]["verification"] == "unverifiable"
-    assert "question_required" not in caught.value.easyicu_safe_diagnostic
-    assert "question_required" not in caught.value.details
-    assert "whose necessity the host cannot verify" in str(caught.value)
+    cause = caught.value.__cause__
+    assert cause.reason_code == "progressive_capability_gap_ungrounded"
+    assert cause.easyicu_safe_diagnostic["cause_code"] == GAP
+    assert not hasattr(cause, "easyicu_planning_capability_gap")
+    assert not checkpoints
     assert len(llm.calls) == 4
-    confirmations = [event for event in progress if event.reason_code == "progressive_capability_gap_confirmation_required"]
-    assert len(confirmations) == 3 - earlier_rejections
-    assert checkpoints[0].prompt_metrics.get("capability_gap_confirmation_count", 0) == len(confirmations)
-    if confirmations:
+    assert all(event.reason_code != "progressive_capability_gap_confirmation_required" for event in progress)
+    if earlier_rejections < 3:
         feedback = llm.calls[earlier_rejections + 1][0][-1].content
         for phrase in (
-            "cannot establish", "outer window", "allowed aggregation", "not patient data",
-            "eligibility", "exposure alignment", "time origin", "keep an appropriate capability gap",
+            "Discard the unsupported gap", "original question", "verbatim requirement",
             '"stay_level_representation":null', '"fixed_window_association":null',
         ):
             assert phrase in feedback
@@ -209,12 +205,14 @@ def test_an_unverifiable_longitudinal_gap_uses_the_remaining_repair_budget(earli
 def test_confirmation_does_not_hide_a_different_unsupported_design():
     context = _unbound_window_study()
     revised = {**_claim(context), "capability_gap": "design_element_unsupported",
+               "capability_gap_quote": "the first ICU day's lactate level",
                "rationale": "The proposed time alignment cannot be established from the declared source facts."}
     llm = ScriptedMockLLMClient([json.dumps(_claim(context)), *[json.dumps(revised)] * 3])
     llm.supports_strict_json_schema = True
     with pytest.raises(ProgressivePlanCompileError) as caught:
         ProgressivePlannerAgent(llm).run(context, stop_after_outline=True)
     assert len(llm.calls) == 4
+    assert "progressive_capability_gap_ungrounded" in llm.calls[1][0][-1].content
     assert caught.value.reason_code == "progressive_capability_gap_confirmation_required"
     assert caught.value.easyicu_safe_diagnostic["cause_code"] == "design_element_unsupported"
     assert caught.value.details["findings"][0]["verification"] == "unverifiable"
@@ -238,6 +236,9 @@ def test_the_planner_can_revise_an_unverifiable_gap_to_a_valid_outline():
     assert corrected.capability_gap is None
     assert corrected.steps
     assert checkpoints[0].prompt_metrics["capability_gap_confirmation_count"] == 1
+    assert checkpoints[0].prompt_metrics["discarded_capability_gaps"] == [{
+        "requirement": GAP, "reason_code": "progressive_capability_gap_ungrounded",
+    }]
 
 
 @pytest.mark.parametrize("kind", ["description", "window_description", "association", "prediction"])

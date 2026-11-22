@@ -828,9 +828,15 @@ def test_typed_sensitivity_analysis_owner_recognizes_complete_case_variant_and_r
         concepts=["sig_alpha", "outcome_y"],
         coverage="plan",
     )
+    unbacked_plan = _association_plan(with_sensitivity=True)
+    plan = unbacked_plan.model_copy(deep=True)
+    replay = next(step for step in plan.steps if step.step_id == "robustness_replay")
+    replay.robustness_replay_spec.products.append(
+        RobustnessReplayProduct(product_id="complete_case_n", output="complete_case_n")
+    )
     covered = judge_question_requirements(
         [req],
-        plan=_association_plan(with_sensitivity=True),
+        plan=plan,
         family_template=True,
         relatives=_relatives,
         check_gap=_unverified_gap,
@@ -838,6 +844,12 @@ def test_typed_sensitivity_analysis_owner_recognizes_complete_case_variant_and_r
     assert covered.disposition == "covered"
     assert covered.verified_by_host is True
     assert covered.owner_step_ids == ("robustness_replay",)
+
+    unbacked = judge_question_requirements(
+        [req], plan=unbacked_plan, family_template=True,
+        relatives=_relatives, check_gap=_unverified_gap,
+    )[0]
+    assert unbacked.disposition == "not_covered"
 
     # Without sensitivity step -> not_covered
     no_sens = judge_question_requirements(
@@ -859,7 +871,7 @@ def test_typed_sensitivity_analysis_owner_recognizes_complete_case_variant_and_r
     )
     rejected = judge_question_requirements(
         [unmodeled],
-        plan=_association_plan(with_sensitivity=True),
+        plan=plan,
         family_template=True,
         relatives=_relatives,
         check_gap=_unverified_gap,

@@ -379,15 +379,17 @@ def test_capability_gap_confirmation_consumes_no_attempt_on_outline_route() -> N
     reconsideration across the retry budget, then stops with the U26
     confirmation stop and signed-card diagnostic on the final allowed attempt.
     """
-    context = _synthetic_context()
+    clause = "Estimate the indirect effect through ward transfer"
+    context = _synthetic_context().model_copy(update={"research_question": f"{clause}."})
     gap_outline = {
         "schema_version": "easyicu.progressive_plan_outline/1",
         "analysis_type": "descriptive_epidemiology",
         "cohort_objective": "Evaluate adult ward stays with derived clinical grade.",
         "steps": [],
-        "rationale": "The question requests multi-site causal mediation not offered by any family.",
+        "rationale": "The question requests causal mediation not offered by any family.",
         "capability_gap": "design_element_unsupported",
         "capability_gap_concept": None,
+        "capability_gap_quote": clause,
     }
     llm = ScriptedMockLLMClient([json.dumps(gap_outline)] * 4)
     llm.supports_strict_json_schema = True
