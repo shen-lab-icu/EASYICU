@@ -31,7 +31,11 @@ from .manuscript_finding_classes import (
     extract_bound_numeric_literals,
     has_unbound_prose_numbers,
 )
-from .manuscript_labels import recorded_definition_section_errors
+from .manuscript_labels import (
+    DEFINITION_ABSENT_FROM_DICTIONARY,
+    audit_recorded_definitions,
+    recorded_definition_section_errors,
+)
 from .manuscript_state import is_not_generated
 from .manuscript_surface import _EVIDENCE_LINK_RE, render_reader_manuscript
 
@@ -203,7 +207,10 @@ def evaluate_editorial_draft_eligibility(
     if critique is not None and getattr(critique, "unsupported_claims", ()):
         return EditorialDraftEligibility(False, "critique_unsupported_claims")
 
-    if context is not None and recorded_definition_section_errors(bound, context):
+    if context is not None and (
+        recorded_definition_section_errors(bound, context)
+        or audit_recorded_definitions(bound, context)
+    ):
         return EditorialDraftEligibility(False, "definition_not_from_dictionary")
 
     for finding in findings:
@@ -394,8 +401,86 @@ def maybe_deliver_editorial_draft(
     bound_sha = hashlib.sha256(updated_bound.encode("utf-8")).hexdigest()
 
     updated_critique = getattr(binding, "manuscript_critique", None)
-    if updated_critique is not None and getattr(updated_critique, "status", None) == "blocked":
-        updated_critique = updated_critique.model_copy(update={"status": "needs_revision"})
+    if updated_critique is not None and getattr(updated_critique, "status", None) != "needs_revision":
+        concerns = list(getattr(updated_critique, "concerns", ()) or ())
+        if not concerns:
+            concerns = ["Open editorial items remain for researcher completion before review."]
+        updated_critique = updated_critique.model_copy(
+            update={"status": "needs_revision", "concerns": concerns}
+        )
+
+    open_item_dicts = [item.as_dict() for item in verdict.open_items]
+    quality_error_codes = {
+        str(entry.get("code") or "").strip()
+        for entry in _active_quality_error_entries(findings[start:])
+    }
+    missing_quality_items = [
+        item
+        for item in verdict.open_items
+        if item.code == DEFINITION_ABSENT_FROM_DICTIONARY and item.code not in quality_error_codes
+    ]
+    if missing_quality_items:
+        from ..schema import ValidationFinding
+
+        synthesized_entries = [
+            {
+                "code": item.code,
+                "severity": "error",
+                "section": item.section,
+                "message": item.instruction,
+                "excerpts": [],
+            }
+            for item in missing_quality_items
+        ]
+        findings.append(
+            ValidationFinding(
+                validator="manuscript_quality",
+                severity="error",
+                message=(
+                    "Deterministic manuscript quality audit requires changes before review "
+                    "(open editorial items remain for researcher completion)."
+                ),
+                detail={"findings": synthesized_entries},
+            )
+        )
+        if run_dir is not None:
+            qa_path = run_dir / "manuscript_quality_audit.json"
+            existing_qa = _read_regular_json(qa_path) or {}
+            existing_rows = existing_qa.get("findings")
+            merged_rows = (
+                list(existing_rows)
+                if isinstance(existing_rows, list)
+                else []
+            )
+            existing_pairs = {
+                (str(row.get("code") or ""), str(row.get("section") or ""))
+                for row in merged_rows
+                if isinstance(row, Mapping)
+            }
+            for row in synthesized_entries:
+                pair = (row["code"], row["section"])
+                if pair not in existing_pairs:
+                    merged_rows.append(row)
+                    existing_pairs.add(pair)
+            qa_payload = {
+                **existing_qa,
+                "status": "changes_required",
+                "findings": merged_rows,
+            }
+            qa_path.write_text(
+                json.dumps(qa_payload, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            if evidence is not None:
+                evidence.register_file(
+                    kind="log",
+                    description="Deterministic manuscript quality audit (open editorial items remain).",
+                    source_path=qa_path,
+                    evidence_id="manuscript_quality_audit",
+                    producer="pipeline",
+                    generation_mode="system",
+                    on_sha_change="new_id",
+                )
 
     bound_path = getattr(binding, "bound_path", None)
     if run_dir is not None:
@@ -455,7 +540,6 @@ def maybe_deliver_editorial_draft(
                 }
             )
 
-    open_item_dicts = [item.as_dict() for item in verdict.open_items]
     receipt["status"] = EDITORIAL_DRAFT_RECEIPT_STATUS
     receipt["delivered_with_open_items"] = {
         "schema_version": EDITORIAL_DRAFT_SCHEMA_VERSION,

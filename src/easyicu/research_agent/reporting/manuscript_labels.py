@@ -1,7 +1,15 @@
 """Language-aware display of sealed variable definitions, without translation guesses."""
 
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+import hashlib
+import html
+import json
+import math
 import re
-from typing import Mapping
+from typing import Any, Literal
 
 from ..authority.evidence_store import prose_requires_numeric_provenance
 from .manuscript_surface import in_sentence_label
@@ -120,25 +128,1151 @@ def reader_claim_labels(context, labels: Mapping[str, str]) -> dict[str, str]:
     return result
 
 
-def recorded_definition_section_errors(manuscript: str, context) -> dict[str, tuple[str, ...]]:
-    """Positive-only record membership must not become confirmed diagnosis."""
-    if context is None or not any(
-        getattr(getattr(variable, "observation_semantics", None), "kind", None) == "positive_only_event"
-        for variable in context.variables
-    ):
-        return {}
-    errors = {}
-    for match in re.finditer(r"(?ms)^## (Introduction|Discussion)\s*\n(.*?)(?=^## |\Z)", manuscript):
-        for sentence in re.split(r"(?<=[.!?])\s+", match.group(2)):
-            if re.search(r"diagnosis status|anchored to (?:that|the) clinical definition", sentence, re.I) and not re.search(
-                r"\brecorded\b|\boperational\b|\bproxy\b|not (?:a |an )?(?:independent|confirmed)", sentence, re.I,
-            ):
-                errors[match.group(1).lower()] = (
-                    "This section treats a positive-only source record as a clinical diagnosis. "
-                    "Make a limited correction using the existing source definitions: the executed grouping is recorded status, "
-                    "and no positive record does not establish clinical absence. Do not claim independent clinical confirmation. "
-                    "Retain the existing citations and other supported prose; do not add new analyses or literature. "
-                    "Describe source operationalization separately from the clinical definition used in background literature.",
+DEFINITION_NOT_FROM_DICTIONARY = "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY"
+DEFINITION_ABSENT_FROM_DICTIONARY = "MANUSCRIPT_DEFINITION_ABSENT_FROM_DICTIONARY"
+RESEARCHER_DEFINITION_PLACEHOLDER_PREFIX = (
+    "[Researcher to complete: supply the verified clinical definition for "
+)
+
+DefinitionFindingKind = Literal[
+    "paraphrase",
+    "contradiction",
+    "absent_from_dictionary",
+    "positive_only_diagnosis",
+]
+
+
+@dataclass(frozen=True)
+class DefinitionThreshold:
+    """One normalized quantitative threshold from a definition or prose sentence."""
+
+    operator: str | None
+    value: float
+    unit: str | None = None
+
+
+@dataclass(frozen=True)
+class DefinitionWindow:
+    """One normalized time-window duration in canonical hours."""
+
+    hours: float
+
+
+@dataclass(frozen=True)
+class DefinitionConstructs:
+    """Structured thresholds and windows extracted from a definition or sentence."""
+
+    thresholds: tuple[DefinitionThreshold, ...] = ()
+    windows: tuple[DefinitionWindow, ...] = ()
+
+
+@dataclass(frozen=True)
+class RecordedConceptDefinition:
+    """Sealed dictionary/plan definition view for one concept in a ResearchContext."""
+
+    variable_name: str
+    reader_label: str
+    aliases: tuple[str, ...]
+    role: str | None
+    definition_text: str | None
+    source_kind: Literal["clinical_definition", "description", "grouping", "plan", "absent"]
+    positive_only_event: bool = False
+    clinical_definition_name: str | None = None
+    unit: str | None = None
+    analysis_window: str | None = None
+    constructs: DefinitionConstructs = field(default_factory=DefinitionConstructs)
+    method_fact_scaffold: str | None = None
+
+
+@dataclass(frozen=True)
+class DefinitionAuditFinding:
+    """One audited definitional-prose finding against the variable dictionary."""
+
+    kind: DefinitionFindingKind
+    section: str
+    concept_name: str
+    reader_label: str
+    offending_sentence: str
+    recorded_definition: str | None
+    required_sentence: str | None
+    code: str
+    reason: str
+    detail: Mapping[str, Any] = field(default_factory=dict)
+
+
+def researcher_definition_placeholder(reader_label: str) -> str:
+    """Build a visible, number-free, STRICT-safe placeholder for a researcher-to-complete definition."""
+
+    cleaned = re.sub(r"[\d%_{}\[\]<>`\\*#|]+", " ", str(reader_label or "").replace("_", " "))
+    cleaned = " ".join(cleaned.split()).strip(" .,:;")
+    if not cleaned:
+        cleaned = "the study concept"
+    return f"{RESEARCHER_DEFINITION_PLACEHOLDER_PREFIX}{cleaned} from the variable dictionary.]"
+
+
+_SECTION_SCAN_RE = re.compile(
+    r"(?ms)^##[ \t]+(Abstract|Introduction|Methods|Discussion)\s*\n(.*?)(?=^##[ \t]+|\Z)"
+)
+_INLINE_EVIDENCE_OR_MARKUP_RE = re.compile(
+    r"<!--.*?-->"
+    r"|\{evidence:[^{}\n]+\}"
+    r"|\{claim:[^{}\n]+\}"
+    r"|\[[^\]\n]*\]\(evidence/[^)\s]+(?:\s+\"[^\"\n]*\")?\)"
+    r"|\[\^claim_\d+\]"
+    r"|\[@[^\]\n]+\]",
+    re.S,
+)
+_LEADING_BOLD_LABEL_RE = re.compile(r"^\s*\*\*[^*\n]+:\*\*\s*")
+_POSITIVE_ONLY_DIAGNOSIS_RE = re.compile(
+    r"diagnosis status|anchored to (?:that|the) clinical definition",
+    re.I,
+)
+_OPERATIONAL_QUALIFIER_RE = re.compile(
+    r"\brecorded\b|\boperational(?:ized|ization)?\b|\bproxy\b|not (?:a |an )?(?:independent|confirmed)",
+    re.I,
+)
+_HOST_DEFINITION_MARKER_RE = re.compile(
+    r"(?:^Recorded\s+[^:\n]{1,100}\s+for\s+the\s+(?:selected exposure|primary outcome|grouped exposure)\s*:)"
+    r"|(?:^Executed\s+(?:time design|class model|survival design|target trial design|data preparation)\s*:)"
+    r"|recorded dictionary definition"
+    r"|source-recorded operational criteria rather than an independent clinical diagnosis"
+    r"|operational status from source records rather than confirmed clinical diagnosis"
+    r"|\[Researcher to complete:\s+supply the verified clinical definition for\b",
+    re.I,
+)
+_LITERATURE_ONLY_RE = re.compile(
+    r"^(?:Prior|Previous|Published|Earlier|Existing)\s+(?:studies|work|research|guidelines?|reports?|criteria)\b",
+    re.I,
+)
+_CURRENT_STUDY_MARKER_RE = re.compile(
+    r"\b(?:we|our|this study|present study|in this cohort|in this analysis|here)\b",
+    re.I,
+)
+_DEFINITIONAL_VERB_RE = re.compile(
+    r"\b(?:"
+    r"(?:was|were|is|are)\s+(?:defined|operationalized|classified|categorized|"
+    r"dichotomized|stratified|ascertained|identified|specified)\s+(?:as|by|at|using|with|into)\b"
+    r"|(?:we|this study|the study)\s+(?:defined|operationalized|classified|"
+    r"categorized|dichotomized|stratified|ascertained)\b"
+    r"|defined\s+(?:as|by)\b"
+    r"|operationalized\s+(?:as|by)\b"
+    r"|(?:cut[- ]?off|cut\s+point|threshold|boundary|criteria|criterion|definition)\s*"
+    r"(?:of|for|was|were|is|are|at|=|:)\b"
+    r"|(?:was|were|is|are)\s+(?:represented|determined|diagnosed)\s+as\b"
+    r")",
+    re.I,
+)
+_STATISTIC_PROSE_RE = re.compile(
+    r"\b(?:[ac]?(?:OR|HR|RR)|CI|SD|IQR|AUROC|AUPRC)\b"
+    r"|\b(?i:odds ratio|hazard ratio|risk ratio|relative risk|confidence interval|"
+    r"mean|median|standard deviation|interquartile range|p[\s-]*value|prevalence|"
+    r"incidence|mortality\s+was|rate\s+was|proportion\s+was)\b"
+    r"|\b(?i:[pn])\s*[<>=≤≥:]"
+    r"|\d+(?:\.\d+)?\s*%",
+)
+
+_UNIT_ALIASES: Mapping[str, str] = {
+    "point": "points",
+    "points": "points",
+    "pt": "points",
+    "pts": "points",
+    "hour": "hours",
+    "hours": "hours",
+    "hr": "hours",
+    "hrs": "hours",
+    "h": "hours",
+    "day": "days",
+    "days": "days",
+    "d": "days",
+    "week": "weeks",
+    "weeks": "weeks",
+    "wk": "weeks",
+    "wks": "weeks",
+    "month": "months",
+    "months": "months",
+    "mo": "months",
+    "mos": "months",
+    "year": "years",
+    "years": "years",
+    "yr": "years",
+    "yrs": "years",
+    "y": "years",
+    "minute": "minutes",
+    "minutes": "minutes",
+    "min": "minutes",
+    "mins": "minutes",
+    "mg/dl": "mg/dl",
+    "mmol/l": "mmol/l",
+    "umol/l": "umol/l",
+    "mmhg": "mmhg",
+    "kpa": "kpa",
+    "g/dl": "g/dl",
+    "g/l": "g/l",
+    "u/l": "u/l",
+    "iu/l": "iu/l",
+    "meq/l": "meq/l",
+    "cells/ul": "cells/ul",
+    "ml/kg/h": "ml/kg/h",
+    "ml/kg/hr": "ml/kg/h",
+    "ng/ml": "ng/ml",
+    "pg/ml": "pg/ml",
+    "ug/l": "ug/l",
+    "ug/dl": "ug/dl",
+    "bpm": "bpm",
+    "kg": "kg",
+    "%": "%",
+}
+_UNIT_TOKEN_PATTERN = (
+    r"(?:ml/kg/hrs?|ml/kg/h|cells/[µμu]l|mg/dL|mmol/L|[µμu]mol/L|mmHg|kPa|g/dL|g/L|"
+    r"IU/L|U/L|mEq/L|ng/mL|pg/mL|[µμu]g/L|[µμu]g/dL|points?|pts?|years?|yrs?|"
+    r"months?|mos?|weeks?|wks?|days?|hours?|hrs?|minutes?|mins?|bpm|kg|%)"
+)
+_WINDOW_RANGE_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(?:to|[-–—])\s*(\d+(?:\.\d+)?)\s*"
+    r"(minutes?|mins?|hours?|hrs?|h|days?|d|weeks?|wks?)\b",
+    re.I,
+)
+_WINDOW_PREP_RE = re.compile(
+    r"\b(?:within|in|during|over|across|for)\s+(?:the\s+)?"
+    r"(?:(?:first|initial|prior|preceding|past|rolling)\s+)?"
+    r"(\d+(?:\.\d+)?)\s*-?\s*(minutes?|mins?|hours?|hrs?|h|days?|d|weeks?|wks?)\b",
+    re.I,
+)
+_WINDOW_ADJECTIVE_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*-\s*(minute|min|hour|hr|h|day|d|week|wk)\s+"
+    r"(?:window|period|interval|observation|horizon)\b",
+    re.I,
+)
+_WINDOW_WORD_RE = re.compile(
+    r"\b(?:within|in|during)\s+(?:the\s+)?first\s+"
+    r"(?:(?P<one_day>(?:one\s+)?day)|(?P<two_days>(?:two|2)\s+days)|"
+    r"(?P<three_days>(?:three|3)\s+days)|(?P<one_week>(?:one\s+)?week))\b",
+    re.I,
+)
+_ANALYSIS_WINDOW_RE = re.compile(
+    r"\[(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\](h|d|m)\b",
+    re.I,
+)
+_PREFIX_THRESHOLD_RE = re.compile(
+    r"(?:(?P<ge>>=|≥|\bat\s+least\b|\bno\s+less\s+than\b|\bgreater\s+than\s+or\s+equal\s+to\b|\bat\s+or\s+above\b)"
+    r"|(?P<le><=|≤|\bat\s+most\b|\bno\s+more\s+than\b|\bless\s+than\s+or\s+equal\s+to\b|\bat\s+or\s+below\b)"
+    r"|(?P<ne>!=|≠|\bnot\s+equal\s+to\b)"
+    r"|(?P<gt>>|\bgreater\s+than\b|\bmore\s+than\b|\babove\b|\bover\b|\bhigher\s+than\b|\bexceed(?:s|ing)?\b|\bolder\s+than\b)"
+    r"|(?P<lt><|\bless\s+than\b|\bbelow\b|\bunder\b|\blower\s+than\b|\bfewer\s+than\b|\byounger\s+than\b)"
+    r"|(?P<eq>==|=(?!=)|\bequal\s+to\b|\bexactly\b))"
+    r"\s*(?:of\s+)?(?P<value>\d+(?:\.\d+)?)"
+    rf"(?:\s*-?\s*(?P<unit>{_UNIT_TOKEN_PATTERN})(?![A-Za-z/]))?",
+    re.I,
+)
+_SUFFIX_THRESHOLD_RE = re.compile(
+    r"(?<![\w.])(?P<value>\d+(?:\.\d+)?)"
+    rf"(?:\s*-?\s*(?P<unit>{_UNIT_TOKEN_PATTERN})(?![A-Za-z/]))?"
+    r"\s+(?:or|and)\s+(?:(?P<ge>higher|greater|more|above|older)|(?P<le>lower|less|fewer|below|younger))\b",
+    re.I,
+)
+_BARE_CUTOFF_RE = re.compile(
+    r"\b(?:cut[- ]?off|cut\s+point|threshold|boundary)\s*(?:of|at|was|is|=|:)\s*"
+    r"(?P<value>\d+(?:\.\d+)?)"
+    rf"(?:\s*-?\s*(?P<unit>{_UNIT_TOKEN_PATTERN})(?![A-Za-z/]))?",
+    re.I,
+)
+_OP_GROUP_MAP = {"ge": ">=", "le": "<=", "ne": "!=", "gt": ">", "lt": "<", "eq": "=="}
+
+
+def _normalize_unit(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip().replace("µ", "u").replace("μ", "u").casefold()
+    return _UNIT_ALIASES.get(cleaned, cleaned or None)
+
+
+def _to_hours(value: float, unit_raw: str) -> float:
+    unit = _normalize_unit(unit_raw) or "hours"
+    if unit == "minutes":
+        return value / 60.0
+    if unit == "days":
+        return value * 24.0
+    if unit == "weeks":
+        return value * 168.0
+    return value
+
+
+def _strip_markup(text: str) -> str:
+    cleaned = html.unescape(str(text or ""))
+    cleaned = _INLINE_EVIDENCE_OR_MARKUP_RE.sub("", cleaned)
+    cleaned = _LEADING_BOLD_LABEL_RE.sub("", cleaned)
+    return " ".join(cleaned.split()).strip()
+
+
+def extract_definition_constructs(
+    text: str,
+    *,
+    default_unit: str | None = None,
+    analysis_window: str | None = None,
+) -> DefinitionConstructs:
+    """Extract normalized thresholds, inequalities, units, and time windows."""
+
+    prose = _strip_markup(text)
+    windows: list[DefinitionWindow] = []
+    window_spans: list[tuple[int, int]] = []
+
+    def _add_window(hours: float, span: tuple[int, int] | None = None) -> None:
+        if hours > 0 and not any(math.isclose(w.hours, hours, rel_tol=1e-6, abs_tol=1e-6) for w in windows):
+            windows.append(DefinitionWindow(hours=round(hours, 6)))
+        if span is not None:
+            window_spans.append(span)
+
+    if analysis_window:
+        for match in _ANALYSIS_WINDOW_RE.finditer(str(analysis_window)):
+            start_v, end_v, unit_c = float(match.group(1)), float(match.group(2)), match.group(3)
+            span_val = abs(end_v - start_v)
+            unit_name = {"h": "hours", "d": "days", "m": "minutes"}.get(unit_c.lower(), "hours")
+            _add_window(_to_hours(span_val, unit_name))
+
+    for match in _WINDOW_RANGE_RE.finditer(prose):
+        start_v, end_v = float(match.group(1)), float(match.group(2))
+        if end_v > start_v:
+            _add_window(_to_hours(end_v - start_v, match.group(3)), match.span())
+    for match in _WINDOW_PREP_RE.finditer(prose):
+        if not any(s <= match.start() < e for s, e in window_spans):
+            _add_window(_to_hours(float(match.group(1)), match.group(2)), match.span())
+    for match in _WINDOW_ADJECTIVE_RE.finditer(prose):
+        if not any(s <= match.start() < e for s, e in window_spans):
+            _add_window(_to_hours(float(match.group(1)), match.group(2)), match.span())
+    for match in _WINDOW_WORD_RE.finditer(prose):
+        if match.group("one_day"):
+            _add_window(24.0, match.span())
+        elif match.group("two_days"):
+            _add_window(48.0, match.span())
+        elif match.group("three_days"):
+            _add_window(72.0, match.span())
+        elif match.group("one_week"):
+            _add_window(168.0, match.span())
+
+    def _in_window(start: int, end: int) -> bool:
+        return any(s <= start and end <= e for s, e in window_spans)
+
+    thresholds: list[DefinitionThreshold] = []
+    threshold_spans: list[tuple[int, int]] = []
+    norm_default = _normalize_unit(default_unit)
+
+    def _add_threshold(op: str | None, value: float, unit_raw: str | None, span: tuple[int, int]) -> None:
+        unit = _normalize_unit(unit_raw) or norm_default
+        # Skip plain p-values ("p < 0.05") or sample counts ("n = 240")
+        prefix = prose[max(0, span[0] - 8) : span[0]]
+        if re.search(r"\b[pn]\s*$", prefix, re.I):
+            return
+        if unit in {"hours", "days", "weeks", "minutes"} and _in_window(span[0], span[1]):
+            return
+        item = DefinitionThreshold(operator=op, value=value, unit=unit)
+        if item not in thresholds:
+            thresholds.append(item)
+        threshold_spans.append(span)
+
+    for match in _PREFIX_THRESHOLD_RE.finditer(prose):
+        if _in_window(match.start("value"), match.end("value")):
+            continue
+        op = next(
+            (_OP_GROUP_MAP[name] for name in _OP_GROUP_MAP if match.group(name)),
+            None,
+        )
+        _add_threshold(op, float(match.group("value")), match.group("unit"), match.span())
+
+    for match in _SUFFIX_THRESHOLD_RE.finditer(prose):
+        if _in_window(match.start("value"), match.end("value")):
+            continue
+        if any(s <= match.start("value") < e for s, e in threshold_spans):
+            continue
+        op = ">=" if match.group("ge") else "<="
+        _add_threshold(op, float(match.group("value")), match.group("unit"), match.span())
+
+    for match in _BARE_CUTOFF_RE.finditer(prose):
+        if _in_window(match.start("value"), match.end("value")):
+            continue
+        if any(s <= match.start("value") < e for s, e in threshold_spans):
+            continue
+        _add_threshold(None, float(match.group("value")), match.group("unit"), match.span())
+
+    return DefinitionConstructs(thresholds=tuple(thresholds), windows=tuple(windows))
+
+
+def _compare_constructs(
+    sealed: DefinitionConstructs,
+    prose: DefinitionConstructs,
+    *,
+    has_recorded_definition: bool,
+) -> str | None:
+    """Return a contradiction reason if prose constructs conflict with sealed constructs."""
+
+    if sealed.thresholds and prose.thresholds:
+        for pt in prose.thresholds:
+            matched = any(
+                math.isclose(st.value, pt.value, rel_tol=1e-6, abs_tol=1e-9)
+                and (pt.operator is None or st.operator is None or st.operator == pt.operator)
+                and (pt.unit is None or st.unit is None or st.unit == pt.unit)
+                for st in sealed.thresholds
+            )
+            if not matched:
+                same_val_unit = any(
+                    math.isclose(st.value, pt.value, rel_tol=1e-6, abs_tol=1e-9)
+                    and (pt.unit is None or st.unit is None or st.unit == pt.unit)
+                    for st in sealed.thresholds
                 )
-                break
-    return errors
+                if same_val_unit:
+                    return "operator_mismatch"
+                same_val_op = any(
+                    math.isclose(st.value, pt.value, rel_tol=1e-6, abs_tol=1e-9)
+                    and (pt.operator is None or st.operator is None or st.operator == pt.operator)
+                    for st in sealed.thresholds
+                )
+                if same_val_op:
+                    return "unit_mismatch"
+                return "threshold_mismatch"
+    elif has_recorded_definition and not sealed.thresholds and prose.thresholds:
+        return "criterion_mismatch"
+
+    if sealed.windows and prose.windows:
+        for pw in prose.windows:
+            if not any(math.isclose(sw.hours, pw.hours, rel_tol=1e-6, abs_tol=1e-6) for sw in sealed.windows):
+                return "window_mismatch"
+    return None
+
+
+def _load_verified_plan_payload(evidence: Any, plan: Any) -> dict[str, Any]:
+    if plan is not None:
+        if hasattr(plan, "model_dump"):
+            return plan.model_dump(mode="json")
+        if isinstance(plan, Mapping):
+            return dict(plan)
+    if evidence is None or not callable(getattr(evidence, "records", None)):
+        return {}
+    root = getattr(evidence, "root", None)
+    if root is None:
+        return {}
+    candidates: list[tuple[tuple[int, int], Any]] = []
+    for record in evidence.records():
+        eid = str(getattr(record, "evidence_id", "") or "")
+        approved = re.fullmatch(r"approved_executable_plan_revision_(\d+)", eid)
+        if approved and (
+            getattr(record, "producer", None),
+            getattr(record, "generation_mode", None),
+        ) == ("plan_lifecycle_authority", "human_confirmed"):
+            candidates.append(((1, int(approved.group(1))), record))
+        elif eid == "analysis_plan" and getattr(record, "kind", None) == "log":
+            candidates.append(((0, 0), record))
+    if not candidates:
+        return {}
+    latest_key, record = max(candidates, key=lambda item: item[0])
+    rel = getattr(record, "relative_path", None)
+    sha = getattr(record, "sha256", None)
+    if not rel or not sha:
+        return {}
+    path = root / rel
+    try:
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha:
+            return {}
+        payload = json.loads(raw)
+    except (OSError, ValueError, TypeError):
+        return {}
+    if latest_key[0] and isinstance(payload, Mapping) and isinstance(payload.get("plan_payload"), Mapping):
+        return dict(payload["plan_payload"])
+    return dict(payload) if isinstance(payload, Mapping) else {}
+
+
+def _method_fact_scaffolds_by_role(evidence: Any) -> dict[tuple[str, str], str]:
+    if evidence is None or not callable(getattr(evidence, "manuscript_method_facts", None)):
+        return {}
+    try:
+        facts = evidence.manuscript_method_facts()
+    except Exception:
+        return {}
+    mapping: dict[tuple[str, str], str] = {}
+    for fact in facts or ():
+        if getattr(fact, "section", None) != "variables":
+            continue
+        source_field = str(getattr(fact, "source_field", "") or "")
+        text = str(getattr(fact, "text", "") or "")
+        scaffold = str(getattr(fact, "scaffold", "") or "")
+        if source_field.endswith(".description") and scaffold:
+            if "for the selected exposure:" in text:
+                mapping[("selected exposure", "description")] = scaffold
+            elif "for the primary outcome:" in text:
+                mapping[("primary outcome", "description")] = scaffold
+    return mapping
+
+
+def _plan_exact_phrases(plan_payload: Mapping[str, Any]) -> frozenset[str]:
+    phrases: set[str] = set()
+    for value in (plan_payload.get("display_labels") or {}).values():
+        if isinstance(value, str) and value.strip():
+            phrases.add(value.strip())
+    for step in plan_payload.get("steps") or ():
+        if not isinstance(step, Mapping):
+            continue
+        spec = step.get("cohort_definition_spec") or {}
+        for criterion in spec.get("eligibility_criteria") or ():
+            if isinstance(criterion, Mapping) and isinstance(criterion.get("description"), str):
+                text = criterion["description"].strip()
+                if text:
+                    phrases.add(text)
+    return frozenset(phrases)
+
+
+def extract_recorded_definitions(
+    context: Any,
+    *,
+    evidence: Any = None,
+    plan: Any = None,
+) -> tuple[RecordedConceptDefinition, ...]:
+    """Collect sealed dictionary and plan definitions (and absent-definition concepts)."""
+
+    if context is None:
+        return ()
+    variables = tuple(getattr(context, "variables", ()) or ())
+    if not variables:
+        return ()
+
+    primary_exposure = getattr(context, "primary_exposure", None)
+    target_outcome = getattr(context, "target_outcome", None)
+    plan_payload = _load_verified_plan_payload(evidence, plan)
+    display_labels = (
+        plan_payload.get("display_labels")
+        if isinstance(plan_payload.get("display_labels"), Mapping)
+        else {}
+    )
+    method_scaffolds = _method_fact_scaffolds_by_role(evidence)
+
+    # Index typed grouping thresholds from cohort provenance when present.
+    cohort = getattr(context, "cohort", None)
+    provenance = getattr(cohort, "provenance", None) or {}
+    grouping_by_key: dict[str, list[DefinitionThreshold]] = {}
+    if isinstance(provenance, Mapping):
+        raw_groups = provenance.get("exposure_group_labels")
+        if isinstance(raw_groups, list):
+            for row in raw_groups:
+                if not isinstance(row, Mapping):
+                    continue
+                params = row.get("parameters")
+                if not isinstance(params, Mapping):
+                    continue
+                keys = {
+                    str(k).strip().casefold()
+                    for k in (row.get("variable"), row.get("concept"))
+                    if isinstance(k, str) and k.strip()
+                }
+                for group in params.get("groups") or ():
+                    if not isinstance(group, Mapping):
+                        continue
+                    rule = group.get("rule")
+                    if not isinstance(rule, Mapping):
+                        continue
+                    val = rule.get("value")
+                    op = rule.get("op")
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and isinstance(op, str):
+                        t = DefinitionThreshold(
+                            operator=op,
+                            value=float(val),
+                            unit=_normalize_unit(rule.get("unit")),
+                        )
+                        for key in keys:
+                            grouping_by_key.setdefault(key, []).append(t)
+
+    # Index plan inclusion/exclusion predicates by concept_id.
+    plan_thresholds_by_concept: dict[str, list[DefinitionThreshold]] = {}
+    plan_cohort = plan_payload.get("cohort") if isinstance(plan_payload.get("cohort"), Mapping) else {}
+    for side in ("inclusion", "exclusion"):
+        for pred in plan_cohort.get(side) or ():
+            if not isinstance(pred, Mapping):
+                continue
+            cid = str(pred.get("concept_id") or "").strip().casefold()
+            op = pred.get("op")
+            val = pred.get("value")
+            if cid and isinstance(op, str) and isinstance(val, (int, float)) and not isinstance(val, bool):
+                plan_thresholds_by_concept.setdefault(cid, []).append(
+                    DefinitionThreshold(operator=op, value=float(val), unit=None)
+                )
+
+    results: list[RecordedConceptDefinition] = []
+    for variable in variables:
+        if _is_row_identity(variable):
+            continue
+        name = str(getattr(variable, "name", "") or "").strip()
+        source_concept = str(getattr(variable, "source_concept", "") or "").strip()
+        description = " ".join(str(getattr(variable, "description", "") or "").split()).strip()
+        clin_def = getattr(variable, "clinical_definition", None)
+        clin_def_text = (
+            " ".join(str(getattr(clin_def, "definition", "") or "").split()).strip()
+            if clin_def is not None
+            else ""
+        )
+        semantics = getattr(variable, "observation_semantics", None)
+        is_positive_only = getattr(semantics, "kind", None) == "positive_only_event"
+        unit = str(getattr(variable, "unit", "") or "").strip() or None
+        analysis_window = str(getattr(variable, "analysis_window", "") or "").strip() or None
+        degraded = bool(getattr(variable, "concept_enrichment_degraded", False))
+
+        role: str | None = None
+        if name and name == primary_exposure:
+            role = "selected exposure"
+        elif name and name == target_outcome:
+            role = "primary outcome"
+
+        # Gather structured thresholds from grouping / plan / dictionary text.
+        extra_thresholds: list[DefinitionThreshold] = []
+        for lookup in (name.casefold(), source_concept.casefold()):
+            if lookup:
+                extra_thresholds.extend(grouping_by_key.get(lookup, ()))
+                for t in plan_thresholds_by_concept.get(lookup, ()):
+                    extra_thresholds.append(
+                        DefinitionThreshold(t.operator, t.value, t.unit or _normalize_unit(unit))
+                    )
+
+        plan_label = ""
+        plan_level_labels: list[str] = []
+        if name and isinstance(display_labels.get(name), str):
+            plan_label = " ".join(display_labels[name].split()).strip()
+        for dl_key, dl_val in display_labels.items():
+            if not isinstance(dl_key, str) or not isinstance(dl_val, str):
+                continue
+            base_key, sep, _level = dl_key.partition("=")
+            if sep and base_key.strip().casefold() in {
+                k.casefold() for k in (name, source_concept) if k
+            }:
+                cleaned_dl = " ".join(dl_val.split()).strip()
+                if cleaned_dl and cleaned_dl not in plan_level_labels:
+                    plan_level_labels.append(cleaned_dl)
+
+        bare_names = {
+            item.casefold()
+            for item in (name, name.replace("_", " "), source_concept, source_concept.replace("_", " "))
+            if item
+        }
+        has_substantive_desc = bool(description) and (
+            description.casefold() not in bare_names or bool(clin_def_text) or bool(extra_thresholds)
+        )
+
+        definition_text: str | None = None
+        source_kind: Literal["clinical_definition", "description", "grouping", "plan", "absent"] = "absent"
+        if clin_def_text and has_substantive_desc:
+            desc_constructs = extract_definition_constructs(description, default_unit=unit, analysis_window=analysis_window)
+            clin_constructs = extract_definition_constructs(clin_def_text, default_unit=unit, analysis_window=analysis_window)
+            if (desc_constructs.thresholds or desc_constructs.windows) and not (
+                clin_constructs.thresholds or clin_constructs.windows
+            ):
+                definition_text = description
+                source_kind = "description"
+            else:
+                definition_text = clin_def_text
+                source_kind = "clinical_definition"
+        elif clin_def_text:
+            definition_text = clin_def_text
+            source_kind = "clinical_definition"
+        elif has_substantive_desc and not (degraded and not description):
+            definition_text = description
+            source_kind = "description"
+        elif extra_thresholds:
+            definition_text = plan_label or description or None
+            source_kind = "grouping" if grouping_by_key.get(name.casefold()) else "plan"
+        elif plan_label and plan_label.casefold() not in bare_names:
+            definition_text = plan_label
+            source_kind = "plan"
+        else:
+            definition_text = None
+            source_kind = "absent"
+
+        # Merge constructs from all sealed dictionary/plan text fields.
+        text_parts = [
+            part
+            for part in (definition_text, description, clin_def_text, plan_label, *plan_level_labels)
+            if part
+        ]
+        combined_constructs = extract_definition_constructs(
+            " ; ".join(dict.fromkeys(text_parts)),
+            default_unit=unit,
+            analysis_window=analysis_window,
+        )
+        all_thresholds = list(combined_constructs.thresholds)
+        for t in extra_thresholds:
+            if t not in all_thresholds:
+                all_thresholds.append(t)
+        constructs = DefinitionConstructs(
+            thresholds=tuple(all_thresholds),
+            windows=combined_constructs.windows,
+        )
+
+        # Build human-readable label and matching aliases.
+        if clin_def_text and len(clin_def_text) <= 60 and not re.search(r"[<>=≤≥]", clin_def_text):
+            reader_label = clin_def_text
+        elif name:
+            reader_label = name.replace("_", " ")
+        elif source_concept:
+            reader_label = source_concept.replace("_", " ")
+        else:
+            reader_label = ""
+
+        alias_candidates: list[str] = []
+        for raw_alias in (
+            name,
+            name.replace("_", " ") if name else "",
+            source_concept,
+            source_concept.replace("_", " ") if source_concept else "",
+            clin_def_text if len(clin_def_text) <= 60 else "",
+            plan_label if len(plan_label) <= 60 else "",
+            description if len(description) <= 45 and not re.search(r"[<>=≤≥]", description) else "",
+        ):
+            cleaned = " ".join(str(raw_alias or "").split()).strip()
+            if cleaned and len(cleaned) >= 3 and cleaned.casefold() not in {a.casefold() for a in alias_candidates}:
+                alias_candidates.append(cleaned)
+
+        method_scaffold = method_scaffolds.get((role, "description")) if role else None
+        results.append(
+            RecordedConceptDefinition(
+                variable_name=name,
+                reader_label=reader_label,
+                aliases=tuple(sorted(alias_candidates, key=lambda a: (-len(a), a.casefold()))),
+                role=role,
+                definition_text=definition_text,
+                source_kind=source_kind,
+                positive_only_event=is_positive_only,
+                clinical_definition_name=clin_def_text or None,
+                unit=unit,
+                analysis_window=analysis_window,
+                constructs=constructs,
+                method_fact_scaffold=method_scaffold,
+            )
+        )
+    return tuple(results)
+
+
+def select_definition_evidence_id(
+    allowed_evidence_ids: Sequence[str],
+    *,
+    preferred_ids: Sequence[str] = (),
+    require_definition_owner: bool = False,
+) -> str | None:
+    """Choose a verified registered evidence ID that may cite a recorded definition."""
+
+    allowed = tuple(dict.fromkeys(str(eid).strip() for eid in allowed_evidence_ids if str(eid).strip()))
+    if not allowed:
+        return None
+    for candidate in preferred_ids:
+        if candidate in allowed:
+            return candidate
+    if "research_context" in allowed:
+        return "research_context"
+    approved = sorted(
+        (eid for eid in allowed if re.fullmatch(r"approved_executable_plan_revision_\d+", eid)),
+        key=lambda eid: int(eid.rsplit("_", 1)[1]),
+        reverse=True,
+    )
+    if approved:
+        return approved[0]
+    if "analysis_plan" in allowed:
+        return "analysis_plan"
+    if require_definition_owner:
+        return None
+    for exact in ("table_one",):
+        if exact in allowed:
+            return exact
+    return allowed[0]
+
+
+def host_recorded_definition_sentence(
+    concept: RecordedConceptDefinition,
+    *,
+    section: str,
+    evidence_id: str | None,
+    plan_exact_phrases: Collection[str] = (),
+) -> str | None:
+    """Render the deterministic, evidence-bound host sentence for a recorded definition.
+
+    Returns ``None`` (fail closed) when the dictionary lacks a definition, when
+    no verified ``evidence_id`` is available, or when verbatim numeric content
+    cannot be bound safely in ``section`` under STRICT rules.
+    """
+
+    defn = str(concept.definition_text or "").strip()
+    eid = str(evidence_id or "").strip()
+    if not defn or not eid:
+        return None
+    sec = str(section or "").strip().casefold()
+    label = concept.reader_label or concept.variable_name.replace("_", " ") or "the study exposure"
+    safe_label = re.sub(r"[\d%_{}\[\]<>`\\*#|]+", " ", label)
+    safe_label = " ".join(safe_label.split()).strip() or "the study exposure"
+    has_digits = bool(re.search(r"\d|%", defn))
+    needs_numeric_bind = prose_requires_numeric_provenance(defn)
+    released_in_plan = defn in plan_exact_phrases
+
+    if sec == "methods" and concept.method_fact_scaffold:
+        return concept.method_fact_scaffold
+
+    if concept.positive_only_event:
+        term = concept.clinical_definition_name or defn
+        term_has_digits = bool(re.search(r"\d|%", term))
+        if sec == "discussion":
+            if not prose_requires_numeric_provenance(term):
+                return (
+                    f"Throughout this discussion, findings pertain to recorded {term} operational status "
+                    "from source records rather than confirmed clinical diagnosis; lack of a positive record "
+                    f"does not establish clinical absence {{evidence:{eid}}}."
+                )
+        elif sec == "methods":
+            if not term_has_digits:
+                return (
+                    f"For this analysis, {safe_label} was operationalized strictly as recorded {term} status "
+                    "rather than an independent clinical diagnosis; absence of a positive record does not "
+                    f"establish clinical absence {{evidence:{eid}}}."
+                )
+            return (
+                f"For this analysis, {safe_label} was operationalized strictly as recorded source status "
+                "rather than an independent clinical diagnosis; absence of a positive record does not "
+                f"establish clinical absence {{evidence:{eid}}}."
+            )
+        else:
+            if not prose_requires_numeric_provenance(term):
+                return (
+                    f"In this study, recorded {term} status reflects source-recorded operational criteria "
+                    "rather than an independent clinical diagnosis; absence of a positive record does not "
+                    f"establish clinical absence {{evidence:{eid}}}."
+                )
+        return (
+            f"In this study, {safe_label} reflects source-recorded operational status from the variable "
+            "dictionary rather than an independent clinical diagnosis; absence of a positive record does "
+            f"not establish clinical absence {{evidence:{eid}}}."
+        )
+
+    if sec == "methods":
+        if has_digits and not released_in_plan:
+            return None
+        return (
+            f"For this analysis, {safe_label} followed the recorded dictionary definition: "
+            f"“{defn}” {{evidence:{eid}}}."
+        )
+
+    if not needs_numeric_bind or released_in_plan:
+        if sec == "abstract":
+            return (
+                f"In this cohort, {safe_label} was operationalized using the recorded dictionary "
+                f"definition: “{defn}” {{evidence:{eid}}}."
+            )
+        if sec == "discussion":
+            return (
+                f"Interpretation reflects {safe_label} operationalized by the recorded dictionary "
+                f"definition: “{defn}” {{evidence:{eid}}}."
+            )
+        return (
+            f"In this study, {safe_label} was operationalized according to the recorded dictionary "
+            f"definition: “{defn}” {{evidence:{eid}}}."
+        )
+
+    if sec == "abstract":
+        return (
+            f"In this cohort, {safe_label} was operationalized strictly using the recorded dictionary "
+            f"definition specified in Methods {{evidence:{eid}}}."
+        )
+    if sec == "discussion":
+        return (
+            f"Interpretation reflects {safe_label} operationalized strictly by the recorded dictionary "
+            f"definition stated in Methods rather than an altered criterion {{evidence:{eid}}}."
+        )
+    return (
+        f"In this study, {safe_label} was operationalized strictly according to the recorded dictionary "
+        f"definition detailed in Methods {{evidence:{eid}}}."
+    )
+
+
+def _split_section_sentences(body: str) -> list[str]:
+    sentences: list[str] = []
+    for paragraph in re.split(r"\n\s*\n", body):
+        for line in paragraph.splitlines():
+            clean_line = line.strip()
+            if not clean_line or clean_line.startswith("#"):
+                continue
+            for piece in re.split(r"(?<=[.!?])\s+", clean_line):
+                piece_clean = piece.strip()
+                if piece_clean:
+                    sentences.append(piece_clean)
+    return sentences
+
+
+def _evidence_ids_from_store(evidence: Any) -> tuple[str, ...]:
+    if evidence is None or not callable(getattr(evidence, "records", None)):
+        return ()
+    ids: list[str] = []
+    for rec in evidence.records():
+        eid = str(getattr(rec, "evidence_id", "") or "").strip()
+        if eid and eid not in ids:
+            ids.append(eid)
+    return tuple(ids)
+
+
+def _alias_matches(prose: str, aliases: Sequence[str]) -> bool:
+    for alias in aliases:
+        if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", prose, re.I):
+            return True
+    return False
+
+
+def _verbatim_definition_present(prose: str, definition_text: str) -> bool:
+    norm_prose = " ".join(prose.split())
+    norm_def = " ".join(definition_text.split())
+    if not norm_def:
+        return False
+    if norm_def in norm_prose:
+        return True
+    if norm_def[0].isalpha():
+        swapped = norm_def[0].swapcase() + norm_def[1:]
+        if swapped in norm_prose:
+            return True
+    return False
+
+
+def _is_substantive_recorded_definition(concept: RecordedConceptDefinition) -> bool:
+    if concept.definition_text is None:
+        return False
+    if concept.constructs.thresholds or concept.constructs.windows:
+        return True
+    if concept.clinical_definition_name or concept.positive_only_event:
+        return True
+    return len(concept.definition_text.split()) >= 4
+
+
+def audit_recorded_definitions(
+    manuscript: str,
+    context: Any,
+    *,
+    evidence: Any = None,
+    plan: Any = None,
+    allowed_evidence_ids: Sequence[str] = (),
+) -> tuple[DefinitionAuditFinding, ...]:
+    """Audit manuscript sections against sealed dictionary and plan definitions."""
+
+    if context is None or not manuscript:
+        return ()
+    variables = tuple(getattr(context, "variables", ()) or ())
+    if not variables:
+        return ()
+
+    concepts = extract_recorded_definitions(context, evidence=evidence, plan=plan)
+    has_positive_only = any(
+        getattr(getattr(variable, "observation_semantics", None), "kind", None) == "positive_only_event"
+        for variable in variables
+    )
+    positive_concepts = tuple(c for c in concepts if c.positive_only_event)
+    plan_payload = _load_verified_plan_payload(evidence, plan)
+    exact_phrases = _plan_exact_phrases(plan_payload)
+
+    verified_ids = tuple(
+        dict.fromkeys((*allowed_evidence_ids, *_evidence_ids_from_store(evidence)))
+    )
+    findings: list[DefinitionAuditFinding] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    for match in _SECTION_SCAN_RE.finditer(manuscript):
+        section = match.group(1).strip().casefold()
+        body = match.group(2)
+        for raw_sentence in _split_section_sentences(body):
+            prose = _strip_markup(raw_sentence)
+            if not prose or _HOST_DEFINITION_MARKER_RE.search(prose):
+                continue
+            if (
+                _LITERATURE_ONLY_RE.match(prose)
+                and "[@" in raw_sentence
+                and not _CURRENT_STUDY_MARKER_RE.search(prose)
+            ):
+                continue
+
+            # 1. Positive-only event diagnosis conflation check.
+            if (
+                has_positive_only
+                and _POSITIVE_ONLY_DIAGNOSIS_RE.search(prose)
+                and not _OPERATIONAL_QUALIFIER_RE.search(prose)
+            ):
+                matched_pos = next(
+                    (c for c in positive_concepts if c.aliases and _alias_matches(prose, c.aliases)),
+                    positive_concepts[0] if len(positive_concepts) == 1 else None,
+                )
+                eid = select_definition_evidence_id(verified_ids)
+                required = (
+                    host_recorded_definition_sentence(
+                        matched_pos,
+                        section=section,
+                        evidence_id=eid,
+                        plan_exact_phrases=exact_phrases,
+                    )
+                    if matched_pos is not None and matched_pos.definition_text
+                    else None
+                )
+                key = (section, raw_sentence, "positive_only_diagnosis")
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    findings.append(
+                        DefinitionAuditFinding(
+                            kind="positive_only_diagnosis",
+                            section=section,
+                            concept_name=matched_pos.variable_name if matched_pos else "",
+                            reader_label=matched_pos.reader_label if matched_pos else "",
+                            offending_sentence=raw_sentence,
+                            recorded_definition=matched_pos.definition_text if matched_pos else None,
+                            required_sentence=required,
+                            code=DEFINITION_NOT_FROM_DICTIONARY,
+                            reason="positive_only_as_diagnosis",
+                        )
+                    )
+                continue
+
+            # 2. Concept-linked definitional prose check.
+            has_def_verb = bool(_DEFINITIONAL_VERB_RE.search(prose))
+            prose_constructs = extract_definition_constructs(prose)
+            has_non_stat_threshold = bool(prose_constructs.thresholds) and not bool(
+                _STATISTIC_PROSE_RE.search(prose)
+            )
+            if not (has_def_verb or has_non_stat_threshold):
+                continue
+
+            matched_concept = next(
+                (c for c in concepts if c.aliases and _alias_matches(prose, c.aliases)),
+                None,
+            )
+            if matched_concept is None:
+                continue
+
+            # 2A. Dictionary (and plan) has NO definition for this concept.
+            if matched_concept.source_kind == "absent":
+                if not has_def_verb:
+                    continue
+                key = (section, raw_sentence, "absent_from_dictionary")
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    findings.append(
+                        DefinitionAuditFinding(
+                            kind="absent_from_dictionary",
+                            section=section,
+                            concept_name=matched_concept.variable_name,
+                            reader_label=matched_concept.reader_label,
+                            offending_sentence=raw_sentence,
+                            recorded_definition=None,
+                            required_sentence=None,
+                            code=DEFINITION_ABSENT_FROM_DICTIONARY,
+                            reason="dictionary_definition_absent",
+                        )
+                    )
+                continue
+
+            # 2B. Dictionary HAS a recorded definition: compare verbatim & constructs.
+            defn = matched_concept.definition_text or ""
+            # A sentence quoting an exact registered plan display label or eligibility
+            # criterion for this concept verbatim is already dictionary/plan-authorized.
+            if exact_phrases and any(
+                _verbatim_definition_present(prose, phrase)
+                and _alias_matches(phrase, matched_concept.aliases)
+                for phrase in exact_phrases
+            ):
+                continue
+            contradiction = _compare_constructs(
+                matched_concept.constructs,
+                prose_constructs,
+                has_recorded_definition=True,
+            )
+            verbatim_ok = _verbatim_definition_present(prose, defn)
+            if verbatim_ok and contradiction is None:
+                continue
+            if contradiction is None and not _is_substantive_recorded_definition(matched_concept):
+                continue
+
+            finding_kind: DefinitionFindingKind = (
+                "contradiction" if contradiction is not None else "paraphrase"
+            )
+            reason = contradiction or "paraphrase_of_recorded_definition"
+            needs_def_owner = bool(re.search(r"\d|%", defn)) and not matched_concept.positive_only_event
+            eid = select_definition_evidence_id(
+                verified_ids,
+                require_definition_owner=needs_def_owner and section == "methods",
+            )
+            required = host_recorded_definition_sentence(
+                matched_concept,
+                section=section,
+                evidence_id=eid,
+                plan_exact_phrases=exact_phrases,
+            )
+            key = (section, raw_sentence, finding_kind)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                findings.append(
+                    DefinitionAuditFinding(
+                        kind=finding_kind,
+                        section=section,
+                        concept_name=matched_concept.variable_name,
+                        reader_label=matched_concept.reader_label,
+                        offending_sentence=raw_sentence,
+                        recorded_definition=defn,
+                        required_sentence=required,
+                        code=DEFINITION_NOT_FROM_DICTIONARY,
+                        reason=reason,
+                    )
+                )
+
+    return tuple(findings)
+
+
+def format_definition_repair_instruction(finding: DefinitionAuditFinding) -> str:
+    """Format a bounded repair instruction naming the sealed wording and required host sentence."""
+
+    if finding.kind == "positive_only_diagnosis":
+        base = (
+            f"{DEFINITION_NOT_FROM_DICTIONARY}: This section treats a positive-only source record "
+            "as a clinical diagnosis. Make a limited correction using the existing source definitions: "
+            "the executed grouping is recorded status, and no positive record does not establish "
+            "clinical absence. Do not claim independent clinical confirmation. Retain the existing "
+            "citations and other supported prose; do not add new analyses or literature. Describe "
+            "source operationalization separately from the clinical definition used in background literature."
+        )
+    elif finding.kind == "contradiction":
+        base = (
+            f"{DEFINITION_NOT_FROM_DICTIONARY}: Prose contradicts the sealed variable-dictionary "
+            f"definition ({finding.reason}). Replace the contradicting prose with the verbatim "
+            "recorded dictionary definition without altering thresholds, inequalities, windows, or units."
+        )
+    else:
+        base = (
+            f"{DEFINITION_NOT_FROM_DICTIONARY}: Prose paraphrases the sealed variable-dictionary "
+            "definition in the writer's own words. Replace the paraphrase with the required "
+            "host-owned recorded definition sentence verbatim."
+        )
+    parts = [base]
+    if finding.recorded_definition:
+        bounded_def = " ".join(finding.recorded_definition.split())[:260]
+        parts.append(f'Sealed dictionary definition: "{bounded_def}".')
+    if finding.required_sentence:
+        bounded_req = " ".join(finding.required_sentence.split())[:400]
+        parts.append(f'Required sentence: "{bounded_req}"')
+    return " ".join(parts)
+
+
+def recorded_definition_section_errors(
+    manuscript: str,
+    context: Any,
+    *,
+    evidence: Any = None,
+    plan: Any = None,
+    allowed_evidence_ids: Sequence[str] = (),
+) -> dict[str, tuple[str, ...]]:
+    """Flag sections whose prose alters, paraphrases, or contradicts sealed definitions."""
+
+    findings = audit_recorded_definitions(
+        manuscript,
+        context,
+        evidence=evidence,
+        plan=plan,
+        allowed_evidence_ids=allowed_evidence_ids,
+    )
+    grouped: dict[str, list[str]] = {}
+    for finding in findings:
+        if finding.code != DEFINITION_NOT_FROM_DICTIONARY:
+            continue
+        msg = format_definition_repair_instruction(finding)
+        bucket = grouped.setdefault(finding.section, [])
+        if msg not in bucket:
+            bucket.append(msg)
+    return {section: tuple(messages) for section, messages in grouped.items()}
