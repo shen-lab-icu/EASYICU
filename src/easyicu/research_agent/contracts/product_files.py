@@ -450,6 +450,24 @@ def host_delivery_source_digests(sources: Mapping[str, bytes]) -> dict[str, str]
     return {name: hashlib.sha256(raw).hexdigest() for name, raw in sources.items()}
 
 
+def write_host_delivery_receipt(
+    run_dir: Path, *, plan_sha256: str, owners: Mapping[HostDeliveryKind, str],
+    deliveries: Mapping[HostDeliveryKind, dict],
+    failures: Mapping[HostDeliveryKind, dict] | None = None,
+) -> None:
+    from ..authority.evidence_store import _atomic_write_text
+
+    payload = {
+        "schema_version": HOST_DELIVERY_RECEIPT_SCHEMA,
+        "run_id": run_dir.name, "plan_sha256": plan_sha256,
+        "planned_owners": dict(owners),
+        "deliveries": dict(deliveries),
+    }
+    if failures:
+        payload["failures"] = dict(failures)
+    _atomic_write_text(run_dir / HOST_DELIVERY_RECEIPT, json.dumps(payload, sort_keys=True), expected_root=run_dir)
+
+
 def _host_delivery_receipt(run_dir: Path, run_id: str) -> dict:
     try:
         receipt = json.loads(read_host_delivery_source(run_dir, HOST_DELIVERY_RECEIPT))

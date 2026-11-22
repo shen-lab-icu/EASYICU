@@ -3388,11 +3388,11 @@ def _record_host_deliveries(
     *, plan: AnalysisPlan, run_dir: Path, bound: str, published: set[str],
 ) -> None:
     """Record this producer's outputs under the persisted run directory's identity."""
-    from ..authority.evidence_store import _atomic_write_text
     from ..canonical_json import canonical_sha256
     from ..contracts.product_files import (
-        HOST_DELIVERY_RECEIPT, HOST_DELIVERY_RECEIPT_SCHEMA, HOST_DELIVERY_SOURCES,
+        HOST_DELIVERY_SOURCES,
         host_delivery_owners, host_delivery_source_digests, read_host_delivery_source,
+        write_host_delivery_receipt,
     )
 
     plan_payload = plan.model_dump(mode="json")
@@ -3432,13 +3432,7 @@ def _record_host_deliveries(
         except (OSError, ValueError):
             continue
         deliveries[kind] = {"step_id": step_id, "sha256_by_artifact": digests}
-    payload = {
-        "schema_version": HOST_DELIVERY_RECEIPT_SCHEMA,
-        "run_id": run_dir.name, "plan_sha256": plan_sha256,
-        "planned_owners": owners,
-        "deliveries": deliveries,
-    }
-    _atomic_write_text(run_dir / HOST_DELIVERY_RECEIPT, json.dumps(payload, sort_keys=True), expected_root=run_dir)
+    write_host_delivery_receipt(run_dir, plan_sha256=plan_sha256, owners=owners, deliveries=deliveries)
 
 
 def _run_post_binding_causal_audit(
