@@ -138,12 +138,16 @@ def test_execution_kernel_planning_and_agents_allowlist() -> None:
     allowed = {
         "research_agent/planning/__init__.py",
         "research_agent/planning/adjustment_authority.py",
+        # Leaf modules the kernel's adjustment authority already imports: the
+        # shared stated-variable/landmark context and the association menu.
+        "research_agent/planning/adjustment_context.py",
         "research_agent/planning/analysis_method_suite.py",
         "research_agent/planning/analysis_types.py",
         "research_agent/planning/baseline_requirements.py",
         "research_agent/planning/benchmark_comparator.py",
         "research_agent/planning/capability_registry.py",
         "research_agent/planning/cohort_contract.py",
+        "research_agent/planning/confounder_menu.py",
         "research_agent/planning/dependence_authority.py",
         "research_agent/planning/design_selection.py",
         "research_agent/planning/exposure_group_reader_names.py",
