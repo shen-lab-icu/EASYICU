@@ -222,6 +222,8 @@ _MODEL_DISCLOSURE = re.compile(
     rf"|本次运行记录的语言模型为 {_MODEL_IDS}。)(?=\n[ \t]*\n|\n?\Z)"
 )
 _STATUS = {"passed": "passed", "draft_with_open_items": "draft_with_open_items", "not_passed": "blocked", "blocked": "blocked"}
+_DELIVERED = ("passed", "draft_with_open_items")
+_REPLAY_LIMITS = ("legacy_evidence_incompatible", "replay_llm_call_required")
 _MAX_BYTES = 64 * 1024 * 1024
 _READER_LABEL_AUDIT = getattr(manuscript_reader, "project_and_audit_reader_displays", None)
 
@@ -823,15 +825,20 @@ def _reader_findings(text, *, plan, context, records, root, language):
 
 
 def _audit_candidate(root, text, origin, evidence, steps, plan, context, literature, language, reasons, *,
-                     proofs, explanation=None):
+                     proofs, explanation=None, host_binding=None, missing_group_labels=False):
     labels = dict(plan.display_labels or {}) if plan is not None else {}
     verified = evidence.current_verified_records(steps)
     verified_ids = {record.evidence_id for record in verified}
     evidence_codes = _verify_bound_evidence(text, evidence, steps, verified, proofs=proofs)
     reasons.update(_reason(code, "evidence_store") for code in evidence_codes)
-    text, binding, numeric_codes = _numeric_replay(
-        text, origin, evidence=evidence, steps=steps, literature=literature, explanation=explanation,
-    )
+    if host_binding is None:
+        text, binding, numeric_codes = _numeric_replay(
+            text, origin, evidence=evidence, steps=steps, literature=literature, explanation=explanation,
+        )
+    else:
+        binding = host_binding.numeric_binding_map
+        numeric_codes = {"untraced_numerics_present"} if host_binding.untraced_numerics else set()
+        reasons.update(_reason(code, "write_phase") for code in host_binding.integrity_codes)
     numeric_owners = {
         "replay_method_fact_authority_unavailable": "manuscript_method_facts",
         "replay_numeric_table_authority_unavailable": "descriptive_report_facts",
@@ -853,7 +860,13 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
         )
     except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError) as exc:
         module = "manuscript_tables" if isinstance(exc, ManuscriptTableProjectionError) else "manuscript_figures"
-        reasons.add(_reason(f"{module}_projection_unverified", module))
+        if missing_group_labels and module == "manuscript_tables" and str(exc) in {
+            "Grouping has no registered exposure definition",
+            "Grouping label does not match the registered exposure definition",
+        }:
+            reasons.add(_reason("replay_group_labels_unavailable", module, "replay_limit"))
+        else:
+            reasons.add(_reason(f"{module}_projection_unverified", module))
         # Exhibit verification can fail independently of a leak in the prose.
         label_findings = manuscript_labels.audit_reader_display_labels(
             text, paper_language_display_labels(context, labels, language=language),
@@ -934,7 +947,7 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
         open_items = receipt_state["manuscript_open_editorial_item_count"]
         if not open_items:
             reasons.add(_reason("replay_editorial_draft_receipt_unverified", "manuscript_draft_delivery"))
-    elif (audit.status != "pass" or editorial_labels) and not reasons:
+    elif host_binding is None and (audit.status != "pass" or editorial_labels) and not reasons:
         findings = [ValidationFinding(
             validator="manuscript_quality", severity="error", message="Replay audit",
             detail=audit.to_dict(),
@@ -973,7 +986,86 @@ def _host_failures(root, plan, reasons):
     return failures
 
 
-def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explanation=None):
+def _writer_input(text, origin, verified):
+    if origin == "scaffold":
+        return text
+    records = {record.relative_path: record for record in verified}
+
+    def restore_token(match):
+        record = records.get(match["path"])
+        return f"{{evidence:{record.evidence_id}}}" if record is not None else match[0]
+
+    return _EVIDENCE_LINK.sub(
+        restore_token, _scientific_body(_FOOTNOTE.sub("", _without_model_disclosure(text))),
+    )
+
+
+def _registered_writer_input(root, evidence):
+    record = evidence.get("manuscript_scaffold_raw")
+    path = root / _SCAFFOLDS[0]
+    if (
+        record is None or record.kind != "log"
+        or (record.producer, record.generation_mode, record.produced_by_step) != ("writer", "llm", None)
+        or not path.is_file()
+    ):
+        return None
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != record.sha256:
+        return None
+    scaffold = raw.decode("utf-8")
+    return scaffold if scaffold.strip() and not is_not_generated(scaffold) else None
+
+
+def _try_host_repair(root, text, origin, evidence, steps, plan, context, literature, language, saved_reasons,
+                     result, *, proofs, explanation):
+    from tools.replay_manuscript_repair import LLM_REQUIRED, OfflineRoles, run_host_repair
+
+    roles = OfflineRoles()
+    repaired_reasons = set()
+    records = evidence.current_verified_records(steps)
+    scaffold = _registered_writer_input(root, evidence)
+    if explanation is not None:
+        explanation["writer_input"] = "registered_scaffold" if scaffold else origin
+    if scaffold is None:
+        scaffold = _writer_input(text, origin, records)
+    ready, numeric, complete, count = False, False, False, 0
+    try:
+        with protected_cohort_authority(root, proofs):
+            binding = run_host_repair(
+                root, scaffold, evidence=evidence, steps=steps, plan=plan, context=context,
+                literature=literature, language=language, roles=roles,
+            )
+        ready, numeric, complete, count = _audit_candidate(
+            root, binding.bound, "host_repair", evidence, steps, plan, context, literature, language,
+            repaired_reasons, proofs=proofs, explanation=explanation, host_binding=binding,
+        )
+        ready = ready and binding.manuscript_critique.status == "pass"
+    except EvidenceEnforcementError as exc:
+        detail = exc.detail or {}
+        codes = detail.get("reason_codes") or detail.get("audit_codes") or [detail.get("code")]
+        repaired_reasons.update(
+            _reason(code, "write_phase") for code in codes
+            if isinstance(code, str) and (
+                re.fullmatch(r"MANUSCRIPT_[A-Z0-9_]+", code) or code == "replay_primary_result_authority_unavailable"
+            ) and classify_finding_code(code) != "editorial"
+        )
+        if not repaired_reasons and (not roles.requested or not any(
+            classify_finding_code(code) == "editorial" for code in codes if isinstance(code, str)
+        )):
+            repaired_reasons.add(_reason("strict_evidence_enforcement_failed", "evidence_store"))
+    finally:
+        if roles.requested:
+            result["replay_limitations"] = [{"code": LLM_REQUIRED, "role": role} for role in sorted(roles.requested)]
+    if ready or count:
+        result["input"] = "host_repair"
+    elif roles.requested and not repaired_reasons:
+        result["outcome"] = LLM_REQUIRED
+    elif not repaired_reasons:
+        repaired_reasons.update(saved_reasons)
+    return ready, numeric, complete, count, repaired_reasons
+
+
+def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explanation=None, repair=False):
     saved_status = _json_object(root, "run_status.json")
     saved_gate = _json_object(root, "quality_gate.json")
     gate = saved_gate.get("gate") or saved_gate
@@ -994,6 +1086,13 @@ def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explana
     context_path = root / "research_context.json"
     context = parse_research_context_json(context_path.read_bytes()) if context_path.is_file() else None
     literature = _snapshot_literature(evidence)
+    grouping_gap = None
+    if repair:
+        from tools.replay_manuscript_repair import GROUP_LABELS_FIELD, LEGACY_INCOMPATIBLE, backfill_group_labels
+
+        context, grouping_gap = backfill_group_labels(evidence, steps, context)
+        if grouping_gap == GROUP_LABELS_FIELD and explanation is not None:
+            explanation["backfilled"] = [GROUP_LABELS_FIELD]
     language = getattr(getattr(context, "user_preferences", None), "manuscript_language", None) or "en"
     labels = reader_claim_labels(context, dict(plan.display_labels or {}) if plan else {})
     if plan is None:
@@ -1002,6 +1101,12 @@ def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explana
     axes = {key: gates.get(key) for key in (
         "execution_complete", "analysis_validated", "plan_truncated", "manuscript_requested",
     )}
+    if repair:
+        for axis in ("execution_complete", "analysis_validated"):
+            if axes[axis] is not True:
+                reasons.add(_reason(f"{axis}_not_satisfied", "completion"))
+        if axes["plan_truncated"] is True:
+            reasons.add(_reason("planned_products_missing", "completion"))
     critique = _json_object(root, "manuscript_critique.json")
     critique_check = getattr(completion, "blocked_manuscript_critique_detail", None)
     critique_blocked = critique_check(root) if critique_check else critique.get("status") == "blocked"
@@ -1013,10 +1118,29 @@ def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explana
     try:
         text, origin = _bound_input(root, evidence, steps, labels)
         result["input"] = origin
+        candidate_reasons = set() if repair else reasons
         ready, numeric, complete, count = _audit_candidate(
-            root, text, origin, evidence, steps, plan, context, literature, language, reasons, proofs=proofs,
-            explanation=explanation,
+            root, text, origin, evidence, steps, plan, context, literature, language, candidate_reasons, proofs=proofs,
+            explanation=explanation, missing_group_labels=repair and grouping_gap == LEGACY_INCOMPATIBLE,
         )
+        # The saved draft's provenance is checked before the host can replace
+        # sentences or regenerate footnotes. Archived review and delivery
+        # failures still apply to any repaired candidate.
+        causal_block = any(reason.code == "causal_delivery_gate" for reason in candidate_reasons)
+        independent_blocks = any(
+            reason.finding_class == "integrity" and reason.code != "MANUSCRIPT_REGISTERED_LABEL_LEAK"
+            for reason in candidate_reasons
+        )
+        if repair and grouping_gap == LEGACY_INCOMPATIBLE and not reasons and not independent_blocks:
+            result["outcome"] = LEGACY_INCOMPATIBLE
+            result["missing_fields"] = [{"field": GROUP_LABELS_FIELD, "registered_object": "research_context"}]
+            return
+        if repair and plan is not None and not reasons and not (ready or count) and numeric and complete and not causal_block:
+            ready, numeric, complete, count, candidate_reasons = _try_host_repair(
+                root, text, origin, evidence, steps, plan, context, literature, language, candidate_reasons,
+                result, proofs=proofs, explanation=explanation,
+            )
+        reasons.update(candidate_reasons)
     except EvidenceEnforcementError:
         reasons.add(_reason("strict_evidence_enforcement_failed", "evidence_store"))
         ready, numeric, complete, count = False, False, False, 0
@@ -1038,6 +1162,8 @@ def _replay_snapshot(source, root, evidence, reasons, result, *, proofs, explana
         host_delivery_failure=host_failures[0] if host_failures else None,
     )
     verdict = ManuscriptOutcome.model_validate(completion_outcomes(axes)["manuscript_outcome"])
+    if result.get("outcome") == "replay_llm_call_required" and not reasons:
+        return
     if verdict.reason_code and not reasons:
         reasons.add(_reason(verdict.reason_code, "completion"))
     result["outcome"] = _STATUS.get(verdict.status, "blocked")
@@ -1072,8 +1198,9 @@ def _private_directory(scratch):
     return scratch
 
 
-def replay_run(run_dir: Path, *, scratch: Path, proofs: Path | None = None, explain: bool = False) -> dict:
-    """Replay one resolved pipeline run using a private, short-lived snapshot."""
+def replay_run(run_dir: Path, *, scratch: Path, proofs: Path | None = None, explain: bool = False,
+               repair: bool = False) -> dict:
+    """Audit one private snapshot, optionally applying the current-tip host repairs."""
     source = Path(run_dir).expanduser().absolute()
     scratch = _private_directory(scratch)
     if scratch.is_relative_to(source):
@@ -1093,15 +1220,21 @@ def replay_run(run_dir: Path, *, scratch: Path, proofs: Path | None = None, expl
         with tempfile.TemporaryDirectory(prefix="manuscript-replay-", dir=scratch) as temporary:
             target = Path(temporary) / source.name
             evidence = _snapshot(source, target)
-            _replay_snapshot(source, target, evidence, reasons, result, proofs=proofs, explanation=explanation)
+            _replay_snapshot(
+                source, target, evidence, reasons, result, proofs=proofs, explanation=explanation, repair=repair,
+            )
     except EvidenceAuthorityIntegrityError:
         reasons.add(_reason("replay_evidence_authority_unverified", "evidence_snapshot"))
+    except EvidenceEnforcementError:
+        reasons.add(_reason("strict_evidence_enforcement_failed", "evidence_store"))
     except (ReplayError, CohortProofError) as exc:
         reasons.add(_reason(str(exc), "replay_manuscript_gates"))
     except (OSError, ValueError):
         reasons.add(_reason("replay_saved_input_unreadable_or_invalid", "replay_manuscript_gates"))
     result["blocking_reasons"] = [reason.public() for reason in sorted(reasons)]
-    if explain and result["outcome"] == "blocked":
+    if explain and (explanation or result["outcome"] == "blocked" or result["outcome"] in _REPLAY_LIMITS):
+        if "missing_fields" in result:
+            explanation["missing_fields"] = result["missing_fields"]
         result["explanation"] = explanation
     return result
 
@@ -1182,12 +1315,15 @@ def compare_replays(base, current):
         "reason_changes": [],
         "only_in_base": sorted(previous.keys() - replayed.keys()),
         "only_in_current": sorted(replayed.keys() - previous.keys()),
+        **{outcome: sorted(key for key, row in replayed.items() if row["outcome"] == outcome)
+           for outcome in _REPLAY_LIMITS},
     }
+    diff["replay_limit_counts"] = {outcome: len(diff[outcome]) for outcome in _REPLAY_LIMITS}
     for run_id in sorted(previous.keys() & replayed.keys()):
         before, after = previous[run_id], replayed[run_id]
-        if before["outcome"] != "blocked" and after["outcome"] == "blocked":
+        if before["outcome"] in _DELIVERED and after["outcome"] == "blocked":
             diff["newly_blocked"].append(run_id)
-        if before["outcome"] == "blocked" and after["outcome"] != "blocked":
+        if before["outcome"] not in _DELIVERED and after["outcome"] in _DELIVERED:
             diff["newly_delivered"].append(run_id)
         before_reasons = sorted(before["blocking_reasons"], key=lambda reason: tuple(sorted(reason.items())))
         after_reasons = sorted(after["blocking_reasons"], key=lambda reason: tuple(sorted(reason.items())))
@@ -1228,6 +1364,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="Write the path-hashed JSON result here.")
     parser.add_argument("--compare", type=Path, help="Base replay JSON to compare with the current replays.")
     parser.add_argument("--explain", action="store_true", help="Write typed binding diagnostics to the private JSON report.")
+    parser.add_argument("--audit-only", action="store_true", help="Audit with the producing tip's gate modules.")
     args = parser.parse_args()
     if not (args.runs or args.corpus) or args.runs and args.corpus or args.scratch is None:
         parser.error("supply run directories or --corpus and a private --scratch or TMPDIR")
@@ -1242,7 +1379,8 @@ def main():
             raise ReplayError("replay_output_inside_archive")
         _private_directory(output.parent)
         rows = sorted(
-            (replay_run(source, scratch=args.scratch, proofs=proof_directory(args.proof_root, source), explain=args.explain)
+            (replay_run(source, scratch=args.scratch, proofs=proof_directory(args.proof_root, source),
+                        explain=args.explain, repair=not args.audit_only)
              for source in sources),
             key=lambda row: row["run_id"],
         )
@@ -1251,15 +1389,20 @@ def main():
             row["original_outcome"] = original_by_hash.get(row["run_id"], row["original_outcome"])
         totals = {
             outcome: sum(row["outcome"] == outcome for row in rows)
-            for outcome in ("passed", "draft_with_open_items", "blocked")
+            for outcome in (*_DELIVERED, "blocked", *_REPLAY_LIMITS)
         }
         payload = {
             "schema_version": _SCHEMA,
             "totals": totals,
             "original_deliveries_now_blocked": sum(
-                row["original_outcome"] in {"passed", "draft_with_open_items"} and row["outcome"] == "blocked"
+                row["original_outcome"] in _DELIVERED and row["outcome"] == "blocked"
                 for row in rows
             ),
+            "original_deliveries_with_replay_limits": {
+                outcome: [row["run_id"] for row in rows
+                          if row["original_outcome"] in _DELIVERED and row["outcome"] == outcome]
+                for outcome in _REPLAY_LIMITS
+            },
             "runs": rows,
         }
         if args.compare:
