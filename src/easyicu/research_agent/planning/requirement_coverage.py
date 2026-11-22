@@ -26,7 +26,11 @@ from ..contracts.claim_ceiling import first_result
 from ..contracts.descriptive_execution import exposure_outcome_distribution_execution_verdict
 from ..contracts.model_terms import PreparationRefusal, preparation_for_step
 from ..contracts.prediction_subgroup import prediction_subgroup_step_matches
-from ..contracts.primary_cohort import primary_analysis_cohort_producer_uses_universe
+from ..contracts.primary_cohort import (
+    is_host_bound_cohort_publisher,
+    primary_analysis_cohort_producer_uses_universe,
+    sole_typed_cohort_input,
+)
 from ..contracts.product_files import (
     DeliverableKind,
     DeliveryRequest,
@@ -661,6 +665,28 @@ def cohort_accounting_owner_steps(
     return tuple(owners)
 
 
+def source_population_owner_steps(plan: AnalysisPlan, stay_id_column: str) -> tuple[str, ...]:
+    """Owners of the locked ICU-stay input consumed by the plan's primary steps."""
+
+    if plan.cohort is None:
+        return ()
+    primaries = [step for step in plan.steps if step.planned_analysis_role == "primary"]
+    inputs = {sole_typed_cohort_input(step) for step in primaries}
+    if len(inputs) != 1 or None in inputs:
+        return ()
+    owners = [step for step in plan.steps if inputs.intersection(step.expected_outputs)]
+    if len(owners) != 1:
+        return ()
+    owner = owners[0]
+    spec = owner.cohort_definition_spec
+    if is_host_bound_cohort_publisher(owner) or (
+        spec is not None and spec.identity_column == stay_id_column
+        and primary_analysis_cohort_producer_uses_universe(step=owner, plan=plan)
+    ):
+        return (owner.step_id,)
+    return ()
+
+
 def _robustness_spec_variables(plan: AnalysisPlan) -> set[str]:
     variables: set[str] = set()
     for spec in getattr(plan, "robustness_specs", None) or ():
@@ -803,6 +829,80 @@ def survival_ph_diagnostics_owner_steps(
             continue
         owners.append(step.step_id)
     return tuple(owners)
+
+
+def landmark_survival_design_evidence(
+    plan: AnalysisPlan, contract: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Read design coordinates from the signed survival executor bound to this plan."""
+
+    from easyicu.outcome_availability import fixed_horizon_mortality_endpoint
+
+    from ..authority.current_case_scientific_runtime import (
+        LandmarkSurvivalRuntimeAuthority,
+        load_current_case_scientific_runtime_authority,
+    )
+    from ..authority.landmark_continuous_survival_runtime import LandmarkContinuousSurvivalRuntimeAuthority
+
+    try:
+        authority = load_current_case_scientific_runtime_authority(contract)
+        if not isinstance(authority, (LandmarkSurvivalRuntimeAuthority, LandmarkContinuousSurvivalRuntimeAuthority)):
+            return None
+        if plan.endpoint != authority.research_context_endpoint():
+            return None
+        step = authority.governed_step(plan)
+    except (ValueError, TypeError):
+        return None
+    outcome = step.runtime_outcome_contract
+    if outcome is None or outcome.owner_ref != authority.plan_rule_ref or outcome.outcomes != (authority.event_column,):
+        return None
+
+    statement = {
+        "time_zero": authority.endpoint_time_origin,
+        "strategy": "fixed_landmark",
+        "landmark_hours": authority.landmark_hours,
+        "followup_start_hours": authority.landmark_hours,
+        "exposure_window_hours": list(authority.exposure_window_hours),
+        "exclude_event_or_censoring_at_or_before_landmark": True,
+        "event_column": authority.event_column,
+        "followup_time_column": authority.followup_time_column,
+        "followup_time_unit": "days",
+        "endpoint_horizon_days": authority.endpoint_horizon_days,
+        "event_code": 1,
+        "censor_code": 0,
+        "censoring_rule": authority.endpoint_censoring_rule,
+    }
+    fixed = fixed_horizon_mortality_endpoint(authority.event_column)
+    if fixed is not None and (
+        authority.followup_time_column == fixed.followup_concept
+        and re.sub(r"[\s_-]+", "_", authority.endpoint_time_origin.strip().casefold()) == fixed.time_origin
+        and authority.endpoint_horizon_days == fixed.horizon_days
+        and authority.endpoint_censoring_rule == fixed.censoring_rule
+    ):
+        statement["discharge_policy"] = "discharge_alone_does_not_censor; horizon_support_required"
+    if isinstance(authority, LandmarkSurvivalRuntimeAuthority):
+        statement["exposure_column"] = authority.exposure_status_column
+        # Older authorities timed the first record of any value. This does
+        # not establish when exposure first occurred.
+        if authority.exposure_onset_representation == "first_truthy_event_time":
+            statement.update(
+                exposure_onset_column=authority.exposure_onset_column,
+                exposure_onset_representation=authority.exposure_onset_representation,
+                exposure_window_end_inclusive=False,
+                prevalent_exposure_action=authority.prevalent_exposure_action,
+                prevalent_exposure_cutoff_hours=authority.prevalent_exposure_cutoff_hours,
+            )
+    else:
+        statement.update(
+            exposure_column=authority.exposure_column,
+            exposure_window_summary=authority.exposure_window_summary,
+        )
+    return {
+        "source": "host_verified",
+        "source_ref": f"analysis_plan.json.steps[{step.step_id}].runtime_outcome_contract",
+        "owner_step_ids": [step.step_id],
+        "statement": statement,
+    }
 
 
 def prefill_plan_deliverables(
