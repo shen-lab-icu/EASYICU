@@ -896,7 +896,7 @@ def _fail(reason):
     (out_dir / "step_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False)
     )
-    print(json.dumps(summary))
+    print("Measurement audit blocked. See step_summary.json.")
 
 if n_total == 0:
     _fail("Analysis cohort is empty; nothing to audit.")
@@ -911,6 +911,13 @@ if not concepts:
 # --- per-concept measurement audit -------------------------------------
 rows = []
 semantic_complete_masks = {}
+event_present_masks = {}
+event_status_columns = {
+    semantics.get("event_status_column")
+    for semantics in observation_semantics_by_column.values()
+    if semantics.get("kind") == "conditional_event_time"
+    and isinstance(semantics.get("event_status_column"), str)
+}
 observation_semantics_audit = {}
 temporal_semantics_findings = []
 unverified_partition_concepts = []
@@ -1015,13 +1022,8 @@ for base in concepts:
         event_present_n = eligible_n
         event_absent_n = not_applicable_n
         before_origin_n = int(event_audit["before_origin_n"])
-        semantic_complete_masks[value_col] = (
-            df[value_col].notna()
-            | pd.to_numeric(
-                df[event_status_column],
-                errors="raise",
-            ).eq(0)
-        )
+        event_present_masks[value_col] = pd.to_numeric(df[event_status_column], errors="raise").eq(1)
+        semantic_complete_masks[value_col] = measured_mask | ~event_present_masks[value_col]
         observation_semantics_audit[value_col] = dict(event_audit)
         if before_origin_n:
             temporal_semantics_findings.append(
@@ -1030,6 +1032,14 @@ for base in concepts:
                 + ":"
                 + str(before_origin_n)
             )
+    elif value_col in event_status_columns:
+        event_status = pd.to_numeric(df[value_col], errors="raise")
+        if not bool(event_status.isin([0, 1]).all()):
+            raise ValueError("conditional event-time status must be a complete binary column")
+        indicator_semantics = "binary_event_presence"
+        measured_mask = value_present
+        event_present_n = int(event_status.eq(1).sum())
+        event_absent_n = int(event_status.eq(0).sum())
     # Legacy complete 0/1 event-status exports remain accepted when no
     # typed context is available. Positive-only shapes require the
     # typed contract above and the shared reconciliation helper.
@@ -1086,16 +1096,22 @@ for base in concepts:
         present_but_zero = 0
         measured_but_missing = 0
 
-    if structural_no_source:
-        kind = "structural_no_source"
-    elif indicator_semantics == "conditional_event_time":
+    conditional_time = indicator_semantics == "conditional_event_time"
+    binary_status = indicator_semantics == "binary_event_presence"
+    if conditional_time:
         kind = "conditional_event_time"
-    elif indicator_semantics == "binary_event_presence":
+        observation_label = "Timestamp observed among events"
+    elif binary_status:
         kind = "binary_event_status_complete"
-    elif present_but_zero or measured_but_missing:
-        kind = "measurement_flag_conflict"
+        observation_label = "Event status known"
     else:
-        kind = "measurement_missing"
+        observation_label = "Measurement observed"
+        if structural_no_source:
+            kind = "structural_no_source"
+        elif present_but_zero or measured_but_missing:
+            kind = "measurement_flag_conflict"
+        else:
+            kind = "measurement_missing"
     # A row carries several count columns whose mutual exclusivity depends on
     # ``indicator_semantics``: for a conditional event time ``event_present_n``
     # duplicates ``eligible_n`` and ``event_absent_n`` duplicates
@@ -1141,8 +1157,11 @@ for base in concepts:
             "concept": base,
             "variable": base,
             "label": base.replace("_", " "),
+            "observation_label": observation_label,
             "value_column": value_col or "",
             "n_total": n_total,
+            "event_status_known_n": n_total if conditional_time or binary_status else None,
+            "timestamp_observed_n": measured_one_n if conditional_time else None,
             "measured_one_n": measured_one_n,
             "measured_one_pct": 100.0 * measured_one_n / n_total,
             "value_missing_n": value_missing_n,
@@ -1195,8 +1214,11 @@ missingness_audit = audit[
     [
         "concept",
         "variable",
+        "observation_label",
         "value_column",
         "n_total",
+        "event_status_known_n",
+        "timestamp_observed_n",
         "measured_one_n",
         "value_missing_n",
         "eligible_n",
@@ -1220,8 +1242,11 @@ source_audit = audit[
     [
         "concept",
         "variable",
+        "observation_label",
         "value_column",
         "n_total",
+        "event_status_known_n",
+        "timestamp_observed_n",
         "measured_one_n",
         "value_missing_n",
         "eligible_n",
@@ -1294,10 +1319,12 @@ event_timing_audit["qualifier_counts"] = [
     (
         f"before_origin_within_present={int(before)}"
         f"; missing_event_time_within_present={int(missing)}"
+        if semantics == "conditional_event_time" else "Timestamp not audited"
     )
-    for before, missing in zip(
+    for before, missing, semantics in zip(
         event_timing_audit["before_origin_n"].to_numpy(dtype=int),
         event_timing_audit["value_missing_n"].to_numpy(dtype=int),
+        event_timing_audit["indicator_semantics"],
     )
 ]
 # The wide table's statement names columns this view no longer carries, so the
@@ -1311,6 +1338,7 @@ event_timing_audit = event_timing_audit[
     [
         "concept",
         "variable",
+        "observation_label",
         "value_column",
         "n_total",
         "event_present_n",
@@ -1348,9 +1376,12 @@ for record in rows:
         {
             "concept": base,
             "variable": record["variable"],
+            "observation_label": record["observation_label"],
             "value_column": record["value_column"],
             "measurement_count_column": count_col or "",
             "n_total": n_total,
+            "event_status_known_n": record["event_status_known_n"],
+            "timestamp_observed_n": record["timestamp_observed_n"],
             "measured_one_n": record["measured_one_n"],
             "measurement_total_n": (
                 int(counts.fillna(0).sum()) if len(counts) else 0
@@ -1413,11 +1444,10 @@ completeness_rows = []
 for record in rows:
     base = record["concept"]
     value_col = record["value_column"] or None
-    mask = (
-        semantic_complete_masks.get(value_col)
-        if value_col is not None
-        else None
-    )
+    event_positive = event_present_masks.get(value_col)
+    mask = semantic_complete_masks.get(value_col)
+    if event_positive is not None:
+        mask = df[value_col].notna()
     if mask is None:
         flag_col = base + "_measured"
         resolved_flag = (
@@ -1428,12 +1458,8 @@ for record in rows:
             if resolved_flag is not None
             else pd.Series(False, index=df.index)
         )
-    # Semantic completeness and the raw indicator are BOTH reported.
-    # For an event concept the declared ICU rule makes an absent row a
-    # complete negative observation, so semantic completeness is 100 %
-    # in every stratum — which is exactly where a differential
-    # observation process would hide.  The raw indicator rate is what
-    # lets a reader judge whether that rule is safe here.
+    # The raw indicator remains separate from observed values and known
+    # event status. Non-events contribute only to the status count.
     raw_flag_col = base + "_measured"
     resolved_raw_flag = (
         raw_flag_col
@@ -1454,11 +1480,16 @@ for record in rows:
     for label, selector in strata:
         stratum_n = int(selector.sum())
         measured_n = int((mask & selector).sum())
+        eligible_in_stratum = (
+            int((event_positive & selector).sum()) if event_positive is not None else stratum_n
+        )
+        missing_n = eligible_in_stratum - measured_n
         raw_indicator_n = int((raw_mask & selector).sum())
         completeness_rows.append(
             {
                 "concept": base,
                 "variable": record["variable"],
+                "observation_label": record["observation_label"],
                 "value_column": record["value_column"],
                 "exposure_variable": exposure_column or "",
                 "exposure_category": label,
@@ -1479,15 +1510,19 @@ for record in rows:
                     "overall" if label == "__all__" else "exposure_level"
                 ),
                 "n_stratum": stratum_n,
+                "eligible_n": eligible_in_stratum,
+                "not_applicable_n": stratum_n - eligible_in_stratum,
+                "event_status_known_n": stratum_n if record["event_status_known_n"] is not None else None,
+                "timestamp_observed_n": measured_n if event_positive is not None else None,
                 "measured_n": measured_n,
                 "measured_pct": (
                     100.0 * measured_n / stratum_n
                     if stratum_n
                     else float("nan")
                 ),
-                "value_missing_n": stratum_n - measured_n,
+                "value_missing_n": missing_n,
                 "value_missing_pct": (
-                    100.0 * (stratum_n - measured_n) / stratum_n
+                    100.0 * missing_n / stratum_n
                     if stratum_n
                     else float("nan")
                 ),
@@ -1536,20 +1571,32 @@ for requested in requested_inputs:
         resolved_inputs.append(resolved)
 
 denominator_rows = []
+audited_by_column = {row["value_column"]: row for row in rows}
 for column in resolved_inputs:
     complete_mask = semantic_complete_masks.get(
         column,
         df[column].notna(),
     )
-    observed_n = int(complete_mask.sum())
+    complete_n = int(complete_mask.sum())
+    observation = audited_by_column.get(column, {})
+    conditional_time = column in event_present_masks
     denominator_rows.append(
         {
+            # Keep the legacy coordinate used by clients to locate this row.
+            # The display label states what counted toward n_complete.
             "analysis_set": "observed:" + column,
+            "analysis_set_label": (
+                "Complete where applicable" if conditional_time
+                else observation.get("observation_label", "Value observed")
+            ),
             "required_variables": column,
             "n_total": n_total,
-            "n_complete": observed_n,
-            "n_excluded_missing": int(n_total - observed_n),
-            "complete_pct": 100.0 * observed_n / n_total,
+            "n_complete": complete_n,
+            "n_excluded_missing": n_total - complete_n,
+            "complete_pct": 100.0 * complete_n / n_total,
+            "event_status_known_n": observation.get("event_status_known_n"),
+            "timestamp_observed_n": observation.get("timestamp_observed_n"),
+            "timestamp_applicable_n": observation.get("eligible_n") if conditional_time else None,
         }
     )
 expects_analytic_denominator = any(
@@ -1581,6 +1628,7 @@ denominator_rows.insert(
     0,
     {
         "analysis_set": "all_requested_inputs",
+        "analysis_set_label": "All requested inputs complete where applicable",
         "required_variables": "|".join(requested_inputs),
         "n_total": n_total,
         "n_complete": complete_n,
@@ -1695,6 +1743,9 @@ summary = {
         "measured_one_n uses the '<concept>_measured' availability indicator "
         "when present, except for an exact complete-binary event-status "
         "encoding; otherwise a non-null value counts as measured.",
+        "Event status known counts positive and negative records. A timestamp "
+        "is observed only among events with a recorded time. Analytic completeness "
+        "includes stays where the timestamp does not apply.",
         "Labs/vitals are NEVER imputed to 0; missing means unmeasured.",
         "structural_no_source = concept sourced for no stay in this cohort; "
         "measurement_missing = sourced but unmeasured for a given stay.",
@@ -1715,15 +1766,7 @@ summary = {
 (out_dir / "step_summary.json").write_text(
     json.dumps(summary, indent=2, ensure_ascii=False, default=str)
 )
-print(
-    json.dumps(
-        {
-            "n_total": n_total,
-            "n_concepts_audited": int(len(audit)),
-            "n_structural_no_source": n_structural,
-        }
-    )
-)
+print("Measurement audit finished. See step_summary.json for status.")
 """
 ).strip()
 

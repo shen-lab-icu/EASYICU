@@ -40,7 +40,7 @@ from .manuscript_surface import (
     _strip_audit_markup,
     render_reader_manuscript,
 )
-from ..schema import AnalysisPlan
+from ..schema import AnalysisPlan, ResearchContext
 
 if TYPE_CHECKING:
     from ..authority.scientific_claims import ScientificClaim
@@ -1732,6 +1732,7 @@ def audit_manuscript_quality(
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
     table_one_variables: Sequence[str] | None = None,
     require_section_completeness: bool = False,
+    context: ResearchContext | None = None,
 ) -> ManuscriptQualityAudit:
     """Audit structure, terminology, and one high-confidence consistency rule."""
 
@@ -1740,6 +1741,7 @@ def audit_manuscript_quality(
     section_map = _sections(text)
     findings: list[ManuscriptQualityFinding] = []
     from .descriptive_report_facts import missing_primary_result_facts
+    from .manuscript_source_name import DEMO_SOURCE_MISSING, missing_demo_source_sections
     from .manuscript_surface import (
         estimates_without_values,
         repeated_reader_paragraphs,
@@ -1747,6 +1749,11 @@ def audit_manuscript_quality(
     )
 
     reader_sections = _sections(reader)
+    for section in missing_demo_source_sections(reader, context):
+        findings.append(ManuscriptQualityFinding(
+            code=DEMO_SOURCE_MISSING, severity="error", section=section,
+            message="The registered demo release identifier is missing from the data source statement.",
+        ))
     if require_section_completeness:
         findings.extend(_section_completeness_findings(section_map, reader_sections, analysis_plan))
     for section, body in reader_sections.items():
