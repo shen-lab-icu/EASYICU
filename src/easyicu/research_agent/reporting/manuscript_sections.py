@@ -974,8 +974,13 @@ def _leading_with_analyzed_population(
     each bounded repair read the same population.
     """
 
+    plan = common.get("analysis_plan")
     block = writer_population_block(
-        analyzed_population(plan=common.get("analysis_plan"), context=common.get("context"))
+        analyzed_population(plan=plan, context=common.get("context")),
+        downstream_landmark=any(
+            step.method == "signed_landmark_analysis_cohort"
+            for step in getattr(plan, "steps", ())
+        ),
     )
 
     def call(*, instruction: str, **kwargs: Any) -> str:

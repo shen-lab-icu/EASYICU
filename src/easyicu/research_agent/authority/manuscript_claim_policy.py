@@ -106,6 +106,14 @@ _QUALITATIVE_SCIENTIFIC_ASSERTION_RE = re.compile(
     r"\badversely\s+affect(?:ed|s|ing)\s+(?:the\s+)?outcomes?\b",
     re.I,
 )
+# An effect estimate needs a scientific claim even in discussion or a
+# methods paragraph. A generic statistic citation cannot identify a contrast.
+_NUMERIC_EFFECT_ASSERTION_RE = re.compile(
+    r"\b(?:(?:odds|hazard|risk)\s+ratios?|(?-i:a?(?:OR|HR|RR)s?))\b"
+    r"(?:\s+|[^.!?\n]{0,100}?(?:\b(?:was|were|of|is|are|equal(?:s|ed)?)\s+|[=:,]\s*))"
+    r"(?:\*{1,2})?[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?![\d-]|\.\d|\s*%)",
+    re.I,
+)
 _MANUSCRIPT_METADATA_PREFIX_RE = re.compile(
     r"^\s*(?:\*\*)?"
     r"(?:keywords?|key words|funding|conflicts?\s+of\s+interest|"
@@ -366,6 +374,10 @@ def _looks_qualitative_scientific_assertion(sentence: str) -> bool:
     if _looks_manuscript_metadata_sentence(sentence):
         return False
     return bool(_QUALITATIVE_SCIENTIFIC_ASSERTION_RE.search(sentence))
+
+
+def _reports_numeric_effect(sentence: str) -> bool:
+    return bool(_NUMERIC_EFFECT_ASSERTION_RE.search(_without_citation_identifiers(sentence)))
 
 
 def _without_citation_identifiers(sentence: str) -> str:
@@ -1029,6 +1041,7 @@ def filter_evidence_bound_scaffold(
                     and not heading_requires_claim
                     and not _looks_result_like_sentence(sentence)
                     and not _looks_qualitative_scientific_assertion(sentence)
+                    and not _reports_numeric_effect(sentence)
                     and not _contains_malformed_authority_placeholder(sentence)
                     and _SCIENTIFIC_CLAIM_TOKEN_RE.search(sentence) is None
                     and (not restricted_line or _neutral_findings_text(sentence))
@@ -1070,7 +1083,7 @@ def filter_evidence_bound_scaffold(
                     unsupported_scientific_claims.append(rejected)
                     filtered_claims.append(rejected)
                     continue
-                if _SCIENTIFIC_CLAIM_TOKEN_RE.search(
+                if _reports_numeric_effect(sentence) or _SCIENTIFIC_CLAIM_TOKEN_RE.search(
                     sentence
                 ) or (
                     _looks_qualitative_scientific_assertion(sentence)

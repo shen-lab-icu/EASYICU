@@ -26,9 +26,17 @@ from ..authority.numeric_claim_identity import (
     NumericEstimand,
 )
 from ..authority.manuscript_claim_policy import fact_sentence_visible
+from ..authority.manuscript_method_facts import read_registered_landmark_cohort_flow
 from ..authority.runtime_artifacts import (
     current_successful_step_records,
     verified_run_evidence_path,
+)
+from ..contracts.manuscript_sentence_context import (
+    coalesced_sentence_deletions,
+    manuscript_regions,
+    prose_label_end,
+    prose_sentences,
+    sentence_deletion_bounds,
 )
 from ..research_context.export_selection import export_selection_counts
 from ..authority.reader_numeric_display import round_reader_numeric_display
@@ -181,6 +189,43 @@ _EXCLUDED_KEYS = (
     "excluded",
 )
 _REMAINING_KEYS = ("n_remaining", "remaining", "n_after", "count", "n")
+_LANDMARK_STAGE_LABELS = {
+    "nonnegative_event_time": "the nonnegative event time requirement",
+    "alive_at_landmark": "the requirement to survive past the landmark",
+    "observed_at_landmark": "the requirement for observation through the landmark",
+}
+_UNFILTERED_ANALYSIS_RE = re.compile(
+    r"\b(?:all|every)\s+(?:(?:input|export(?:ed)?|source|cohort)\s+)?"
+    r"(?:rows?|stays?|records?)\b"
+    r"|\b(?:rows?|stays?|records?|cohort)\b.{0,55}\b(?:was|were)\s+not\s+filtered\b"
+    r"|\bno\s+(?:rows?|stays?|records?)\s+(?:were\s+)?excluded\b",
+    re.I,
+)
+
+
+def remove_unfiltered_landmark_population_prose(manuscript: str) -> str:
+    """Remove all-input analysis assertions where the signed flow owns eligibility."""
+
+    deletions = []
+    for region in manuscript_regions(manuscript):
+        if region.kind != "prose":
+            continue
+        block = manuscript[region.start:region.end]
+        body_start = prose_label_end(block)
+        for sentence in prose_sentences(block[body_start:]):
+            start = region.start + body_start + sentence.start
+            end = region.start + body_start + sentence.end
+            text = manuscript[start:end]
+            if _UNFILTERED_ANALYSIS_RE.search(text) and re.search(
+                r"\b(?:analy[sz](?:e[ds]?|is)|filtered|exclud(?:e[ds]?|ing)|included)\b", text, re.I
+            ):
+                deletions.append((start, end))
+    for start, end, _ in reversed(tuple(coalesced_sentence_deletions(manuscript, deletions))):
+        start, end = sentence_deletion_bounds(manuscript, start, end)
+        if start > 0 and manuscript[start - 1] in " \t":
+            end += len(manuscript[end:]) - len(manuscript[end:].lstrip(" \t"))
+        manuscript = manuscript[:start] + manuscript[end:]
+    return manuscript
 _SELECTION_CRITERION_LABELS = {
     "age": "the age selection rule",
     "los": "the length of stay selection rule",
@@ -235,6 +280,27 @@ def _iter_verified_cohort_flow_tables(
         summary = row.get("step_summary") or {}
         if not step_id or not isinstance(summary, Mapping):
             continue
+        if summary.get("deterministic_standard_analysis") == "signed_landmark_analysis_cohort":
+            source_id = str(row.get("step_summary_evidence_id") or "")
+            summary_record = evidence.get(source_id)
+            registered = _verified_json(evidence, source_id)
+            if (
+                summary_record is None or summary_record.produced_by_step != step_id
+                or registered is None
+            ):
+                raise ValueError("landmark eligibility summary is unavailable")
+            flow = read_registered_landmark_cohort_flow(
+                evidence.root, evidence.current_verified_records(records), summary_record, registered,
+            )
+            if flow is None:
+                raise ValueError("registered landmark eligibility summary has the wrong owner")
+            entries = [
+                (index, entry["predicate_kind"], "n_excluded", int(entry["n_excluded"]),
+                 "n_remaining", int(entry["n_remaining"]))
+                for index, entry in enumerate(flow.rows)
+            ]
+            yield step_id, flow.table, entries, True
+            continue
         outputs = summary.get("output_files")
         filename = outputs.get("table:cohort_flow") if isinstance(outputs, Mapping) else None
         table_rec = _find_step_table_record(
@@ -253,7 +319,7 @@ def _iter_verified_cohort_flow_tables(
         if not any(n_excl > 0 for _, _, _, n_excl, _, _ in entries):
             continue
         seen_records.add(table_rec.evidence_id)
-        yield step_id, table_rec, entries
+        yield step_id, table_rec, entries, False
 
 
 def cohort_flow_table_numeric_claims(
@@ -262,7 +328,7 @@ def cohort_flow_table_numeric_claims(
     """Verified numeric claims for registered ``table:cohort_flow`` CSV rows."""
 
     claims: list[NumericClaim] = []
-    for step_id, table_rec, entries in _iter_verified_cohort_flow_tables(
+    for step_id, table_rec, entries, _signed in _iter_verified_cohort_flow_tables(
         records or (), evidence
     ):
         for idx, _stage, excl_key, n_excluded, rem_key, n_remaining in entries:
@@ -301,14 +367,28 @@ def compile_cohort_attrition_report_facts(
     covered_steps: set[str] = set()
 
     # Source 1: Verified table:cohort_flow CSVs.
-    for step_id, table_rec, entries in _iter_verified_cohort_flow_tables(
+    for step_id, table_rec, entries, signed in _iter_verified_cohort_flow_tables(
         projected, evidence
     ):
         covered_steps.add(step_id)
+        if signed:
+            start, *_, last = entries
+            facts.append(DescriptiveReportFact(
+                subsection="Cohort characteristics",
+                text=f"Of {start[-1]:,} source {unit}, {last[-1]:,} were eligible at the landmark",
+                evidence_id=table_rec.evidence_id,
+                source_sha256=table_rec.sha256,
+                source_fields=tuple(
+                    f"cohort_flow.rows[{entry[0]}].n_remaining" for entry in (start, last)
+                ),
+                step_id=step_id,
+                product_id="table:cohort_flow",
+            ))
         for idx, stage, excl_key, n_excluded, rem_key, n_remaining in entries:
             if n_excluded <= 0:
                 continue
-            label = _humanize_label(stage, reader_display_labels)
+            label = _LANDMARK_STAGE_LABELS.get(stage) if signed else None
+            label = label or _humanize_label(stage, reader_display_labels)
             facts.append(
                 DescriptiveReportFact(
                     subsection="Cohort characteristics",
@@ -420,7 +500,70 @@ def compile_cohort_attrition_report_facts(
                     )
                 )
 
-    return tuple(facts)
+    return (*facts, *_compile_landmark_model_denominators(projected, evidence, unit))
+
+
+def _compile_landmark_model_denominators(projected, evidence: EvidenceStore, unit: str):
+    current = current_successful_step_records(projected)
+    primary_models = {}
+    facts = []
+    for row in current:
+        summary = row.get("step_summary") or {}
+        receipt = summary.get("landmark_runtime_receipt") or {}
+        if (
+            receipt.get("schema_version") != "easyicu.landmark_categorical_association_runtime_receipt/1"
+            or summary.get("analysis_role") != "primary"
+        ):
+            continue
+        source_id = str(row.get("step_summary_evidence_id") or "")
+        record = evidence.get(source_id)
+        source = _verified_json(evidence, source_id)
+        if record is None or record.produced_by_step != row["step_id"] or source is None:
+            raise ValueError("registered primary landmark model summary is unavailable")
+        recorded = source.get("landmark_runtime_receipt") or {}
+        n = source.get("n_total")
+        eligible = recorded.get("n_eligible")
+        if (
+            recorded.get("schema_version") != receipt["schema_version"]
+            or source.get("status") != "ok"
+            or source.get("analysis_role") != "primary"
+            or type(n) is not int or type(eligible) is not int
+            or not 0 < n <= eligible or recorded.get("n_analyzed") != n
+        ):
+            raise ValueError("registered primary landmark model denominator is inconsistent")
+        facts.append(DescriptiveReportFact(
+            subsection="Cohort characteristics",
+            text=f"The primary categorical-contrast model analyzed {n:,} {unit}",
+            evidence_id=source_id, source_sha256=record.sha256, source_fields=("n_total",),
+            step_id=row["step_id"], required_result_sections=("Results",),
+        ))
+        for model in source.get("model_contracts", []):
+            if model.get("analysis_role") == "primary" and model.get("model_id"):
+                primary_models[model["model_id"]] = eligible
+    for row in current:
+        summary = row.get("step_summary") or {}
+        if summary.get("analysis_family") != "robustness_sensitivity" or not primary_models:
+            continue
+        source_id = str(row.get("step_summary_evidence_id") or "")
+        record = evidence.get(source_id)
+        source = _verified_json(evidence, source_id)
+        if record is None or record.produced_by_step != row["step_id"] or source is None:
+            continue
+        if source.get("status") != "ok" or source.get("analysis_family") != "robustness_sensitivity":
+            continue
+        eligible = primary_models.get(source.get("primary_model_id"))
+        n = source.get("complete_case_n")
+        if eligible is None or n is None:
+            continue
+        if type(n) is not int or not 0 < n <= eligible:
+            raise ValueError("registered covariate-complete-case sensitivity denominator is inconsistent")
+        facts.append(DescriptiveReportFact(
+            subsection="Cohort characteristics",
+            text=f"The covariate-complete-case sensitivity analysis used {n:,} {unit}",
+            evidence_id=source_id, source_sha256=record.sha256, source_fields=("complete_case_n",),
+            step_id=row["step_id"], required_result_sections=("Results",),
+        ))
+    return facts
 
 
 # ---------------------------------------------------------------------------

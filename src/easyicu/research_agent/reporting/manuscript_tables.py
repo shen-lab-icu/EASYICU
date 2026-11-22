@@ -363,6 +363,7 @@ def _projected_tables(
     language: str = "en",
     primary_analysis_n: int | None = None,
 ) -> list[tuple[ManuscriptTable, _PrintedCounts, EvidenceRecord]]:
+    validate_manuscript_exposure_labels(plan, context)
     tables = _table_one_tables(
         plan=plan, evidence_records=evidence_records, run_dir=run_dir,
         context=context, language=language, primary_analysis_n=primary_analysis_n,
@@ -477,6 +478,7 @@ def _table_one_tables(
         spec = step.table_one_spec
         if spec is None:
             continue
+        labels = _registered_event_group_labels(context, labels, spec.group_by)
         records = [
             record for record in evidence_records
             if record.kind == "table" and record.produced_by_step == step.step_id
@@ -554,6 +556,66 @@ def _table_one_tables(
             source_sha256=record.sha256,
         ), printed, record))
     return tables
+
+
+def validate_manuscript_exposure_labels(plan: AnalysisPlan, context: ResearchContext | None) -> None:
+    """Check signed source definitions before publication of planned displays."""
+
+    names = set()
+    for step in plan.steps:
+        if step.table_one_spec is not None:
+            names.add(step.table_one_spec.group_by)
+        distribution = getattr(step, "exposure_outcome_distribution_spec", None)
+        if distribution is not None:
+            names.add(distribution.exposure)
+    for name in sorted(names):
+        _registered_event_group_labels(context, plan.display_labels, name)
+
+
+def _registered_event_group_labels(
+    context: ResearchContext | None, labels: Mapping[str, str], group_by: str,
+) -> Mapping[str, str]:
+    """Check clinical level labels against the source-bound event definition."""
+
+    variable = next((v for v in getattr(context, "variables", ()) if v.name == group_by), None)
+    semantics = getattr(variable, "observation_semantics", None)
+    if (
+        semantics is None or semantics.kind != "positive_only_event"
+        or semantics.representative_column != group_by
+    ):
+        return labels
+    clinical = variable.clinical_definition
+    definition = (variable.description or "").strip()
+    term = (clinical.definition if clinical else "").strip()
+    if not definition or not term:
+        raise ManuscriptTableProjectionError("Grouping has no registered exposure definition")
+
+    registered = {
+        "0": f"No recorded {term} event",
+        "1": f"Recorded {term} event",
+    }
+    # Names already used by an executed caption must agree with the exact
+    # source. Keep opaque level codes legal and render them with the source term.
+    def normalized(text: str) -> str:
+        return " ".join(text.split()).rstrip(".").casefold()
+
+    for key, label in labels.items():
+        name, separator, level = key.partition("=")
+        if name != group_by:
+            continue
+        if separator:
+            code = _level_code(level)
+            allowed = (code, registered.get(code, ""), f"Group {code}")
+        else:
+            allowed = (definition, term, f"Recorded {term} status")
+        if not label or normalized(label) not in {normalized(value) for value in allowed if value}:
+            raise ManuscriptTableProjectionError(
+                "Grouping label does not match the registered exposure definition"
+            )
+    result = {**labels, group_by: definition}
+    for code, label in registered.items():
+        result[f"{group_by}={code}"] = label
+    return result
 
 
 def project_table_one_with_source_cohort_column(

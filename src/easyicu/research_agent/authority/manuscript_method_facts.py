@@ -13,15 +13,18 @@ rests on, which open the Limitations.
 
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 import hashlib
 import html
+import io
 import json
 import math
 from pathlib import Path
 import re
 from typing import Any, Literal, Mapping, Sequence
 
+from ..contracts.descriptive_execution import exposure_outcome_distribution_result_receipt_valid
 from ..contracts.executed_method_design import (
     EXECUTED_METHOD_DESIGN_KEY,
     EXPOSURE_INCREMENT_SPREAD_WORDS,
@@ -79,10 +82,12 @@ def is_method_fact_candidate(text: str) -> bool:
             re.I,
         )
         or re.search(
-            r"\bExecuted (?:time design|class model|survival design|target trial design|data preparation)\s*:",
+            r"\bExecuted (?:time design|class model|survival design|target trial design|"
+            r"data preparation|landmark eligibility|binary outcome counting)\s*:",
             text,
             re.I,
         )
+        or re.search(r"\bRecorded (?:event coding|baseline availability) for .+?\s*:", text, re.I)
         or re.search(r"\bTarget trial emulation assumptions\s*:", text, re.I)
     )
 
@@ -105,6 +110,131 @@ class ManuscriptMethodFact:
     @property
     def scaffold(self) -> str:
         return f"{self.text} {{evidence:{self.evidence_id}}}."
+
+
+LANDMARK_COHORT_RECEIPT = "easyicu.landmark_categorical_cohort_runtime_receipt/1"
+LANDMARK_COHORT_STAGES = (
+    "source_cohort",
+    "nonnegative_event_time",
+    "alive_at_landmark",
+    "observed_at_landmark",
+)
+
+
+@dataclass(frozen=True)
+class RegisteredLandmarkCohortFlow:
+    table: EvidenceRecord
+    hours: float
+    rows: tuple[dict[str, str], ...]
+
+
+def _registered_csv(root: Path, record: EvidenceRecord):
+    path = verified_run_evidence_path(root, record)
+    if path is None:
+        raise MethodFactAuthorityError("a registered Methods table has drifted")
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != record.sha256:
+        raise MethodFactAuthorityError("a registered Methods table changed while being read")
+    return tuple(csv.DictReader(io.StringIO(payload.decode("utf-8"), newline="")))
+
+
+def read_registered_landmark_cohort_flow(
+    root: Path,
+    records: Sequence[EvidenceRecord],
+    summary_record: EvidenceRecord,
+    summary: Mapping[str, Any],
+) -> RegisteredLandmarkCohortFlow | None:
+    """Read the ledger the signed cohort owner also supplies to its figure."""
+
+    if summary.get("deterministic_standard_analysis") != "signed_landmark_analysis_cohort":
+        return None
+    receipt = summary.get("landmark_runtime_receipt")
+    if (
+        summary.get("status") != "ok"
+        or summary_record.generation_mode != "deterministic_standard"
+        or not isinstance(receipt, Mapping)
+        or receipt.get("schema_version") != LANDMARK_COHORT_RECEIPT
+        or receipt.get("require_alive_at_landmark") is not True
+        or receipt.get("exclude_negative_event_times") is not True
+    ):
+        raise MethodFactAuthorityError("registered landmark eligibility receipt is invalid")
+    output = (summary.get("output_files") or {}).get("table:cohort_flow")
+    tables = [
+        record for record in records
+        if output and record.kind == "table"
+        and record.produced_by_step == summary_record.produced_by_step
+        and Path(record.relative_path).name == f"{record.evidence_id}__{output}"
+    ]
+    if len(tables) != 1:
+        raise MethodFactAuthorityError("registered landmark eligibility requires one cohort flow table")
+    table = tables[0]
+    rows = _registered_csv(root, table)
+    if tuple(row.get("predicate_kind") for row in rows) != LANDMARK_COHORT_STAGES:
+        raise MethodFactAuthorityError("registered landmark eligibility stages are invalid")
+    try:
+        hours = float(receipt["landmark_hours"])
+        if not math.isfinite(hours) or hours <= 0:
+            raise ValueError
+        remaining = summary["n_source"]
+        if type(remaining) is not int or remaining <= 0:
+            raise ValueError
+        for index, row in enumerate(rows):
+            before = int(row["n_before"])
+            excluded = int(row["n_excluded"])
+            if (
+                int(row["step_order"]) != index or before != remaining
+                or not 0 <= excluded <= before or (index == 0 and excluded)
+                or float(row["landmark_hours"]) != hours
+            ):
+                raise ValueError
+            remaining = int(row["n_remaining"])
+            if remaining != before - excluded:
+                raise ValueError
+        eligible = summary["n_eligible"]
+        if type(eligible) is not int or not remaining or remaining != eligible:
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise MethodFactAuthorityError("registered landmark cohort counts do not reconcile") from exc
+    return RegisteredLandmarkCohortFlow(table, hours, rows)
+
+
+def _baseline_availability_facts(root: Path, records: Sequence[EvidenceRecord]):
+    facts = []
+    for record in records:
+        if (
+            record.kind != "table" or not record.produced_by_step
+            or record.generation_mode != "deterministic_standard"
+            or not Path(record.relative_path).name.endswith("__table_one.csv")
+        ):
+            continue
+        by_variable: dict[str, set[tuple[int, int, int]]] = {}
+        for row in _registered_csv(root, record):
+            if row.get("group") != "Overall" or not row.get("variable"):
+                continue
+            if not {"denominator_n", "nonmissing_n", "missing_n"} <= row.keys():
+                continue
+            try:
+                counts = tuple(int(row[key]) for key in ("denominator_n", "nonmissing_n", "missing_n"))
+            except (TypeError, ValueError) as exc:
+                raise MethodFactAuthorityError("registered baseline availability counts are invalid") from exc
+            by_variable.setdefault(row["variable"], set()).add(counts)
+        for variable, values in by_variable.items():
+            if len(values) != 1:
+                raise MethodFactAuthorityError("registered baseline availability counts disagree")
+            (total, observed, missing), = values
+            if min(observed, missing) < 0 or observed + missing != total:
+                raise MethodFactAuthorityError("registered baseline availability counts do not reconcile")
+            if missing:
+                label = _quoted_source(variable.replace("_", " "))
+                facts.append(ManuscriptMethodFact(
+                    source_field=f"table_one.Overall.{variable}.nonmissing_n",
+                    text=(f"Recorded baseline availability for {label}: "
+                          f"{observed:,} of {total:,} records had a non-missing value"),
+                    source_sha256=record.sha256,
+                    evidence_id=record.evidence_id,
+                    typed_values=(observed, total),
+                ))
+    return facts
 
 
 def _quoted_source(value: str) -> str:
@@ -526,7 +656,7 @@ def _target_trial_assumptions_text(design: TargetTrialDesign) -> str:
 
 
 def _executed_design_facts(
-    root: Path, records: Sequence[EvidenceRecord],
+    root: Path, records: Sequence[EvidenceRecord], grouped_exposures: set[str],
 ) -> list[ManuscriptMethodFact]:
     facts: list[ManuscriptMethodFact] = []
     for record in records:
@@ -545,6 +675,46 @@ def _executed_design_facts(
             if hashlib.sha256(payload).hexdigest() != record.sha256:
                 raise MethodFactAuthorityError("executed design changed while being read")
             summary = json.loads(payload)
+            if isinstance(summary, dict):
+                if (
+                    summary.get("status") == "ok"
+                    and summary.get("analysis_family") == "grouped_table_one"
+                    and isinstance(summary.get("group_by"), str)
+                ):
+                    grouped_exposures.add(summary["group_by"])
+                flow = read_registered_landmark_cohort_flow(root, records, record, summary)
+                if flow is not None:
+                    facts.append(ManuscriptMethodFact(
+                        source_field="cohort_flow.landmark_hours",
+                        text=(
+                            f"Executed landmark eligibility: at {flow.hours:g} hours from the registered time "
+                            "origin, eligibility excluded negative event times, events at or before the "
+                            "landmark, observation ending before the landmark, and records with missing "
+                            "observation duration, while missing event times prevent eligibility assessment "
+                            "and stop the analysis if the event was recorded"
+                        ),
+                        source_sha256=flow.table.sha256,
+                        evidence_id=flow.table.evidence_id,
+                        executed_hour_spans=((0.0, flow.hours),),
+                        typed_values=(flow.hours,),
+                    ))
+                if (
+                    exposure_outcome_distribution_result_receipt_valid(summary)
+                    and summary.get("denominator_policy") == "all_declared_rows"
+                    and summary.get("missing_outcome_policy") == "fail_closed"
+                ):
+                    facts.append(ManuscriptMethodFact(
+                        source_field=f"{record.produced_by_step}.missing_outcome_policy",
+                        text=(
+                            "Executed binary outcome counting: the distribution used the recorded "
+                            "outcome status for every record in its bound cohort, including early events, "
+                            "short stays and records without event times when present, with outcome "
+                            "ascertainment ending at the registered binary endpoint and requiring a "
+                            "recorded outcome for each record"
+                        ),
+                        source_sha256=record.sha256,
+                        evidence_id=record.evidence_id,
+                    ))
             raw = summary.get(EXECUTED_METHOD_DESIGN_KEY) if isinstance(summary, dict) else None
             if raw is None:
                 continue
@@ -580,11 +750,17 @@ def load_manuscript_method_facts(
     root: Path,
     records: Sequence[EvidenceRecord],
 ) -> tuple[ManuscriptMethodFact, ...]:
-    return (*_context_facts(root, records), *_executed_design_facts(root, records))
+    grouped: set[str] = set()
+    executed = _executed_design_facts(root, records, grouped)
+    return (
+        *_context_facts(root, records, grouped),
+        *executed,
+        *_baseline_availability_facts(root, records),
+    )
 
 
 def _context_facts(
-    root: Path, records: Sequence[EvidenceRecord],
+    root: Path, records: Sequence[EvidenceRecord], grouped_exposures: set[str],
 ) -> tuple[ManuscriptMethodFact, ...]:
     sources = [record for record in records if record.evidence_id == "research_context"]
     if not sources:
@@ -627,9 +803,15 @@ def _context_facts(
         raise MethodFactAuthorityError("method context cannot be reproduced") from exc
 
     facts: list[ManuscriptMethodFact] = []
-    selected = (
+    selected = [
         (context.primary_exposure, "selected exposure"),
         (context.target_outcome, "primary outcome"),
+    ]
+    grouped = grouped_exposures - {name for name, _ in selected}
+    selected.extend(
+        (variable.name, "grouped exposure") for variable in context.variables
+        if variable.name in grouped
+        and getattr(variable.observation_semantics, "kind", None) == "positive_only_event"
     )
     for name, role in selected:
         if name is None:
@@ -656,6 +838,9 @@ def _context_facts(
                 )
 
         add("description", "source definition", variable.description)
+        if role == "primary outcome" and context.endpoint is not None:
+            if context.endpoint.name == name:
+                add("endpoint.censoring_rule", "follow-up end rule", context.endpoint.censoring_rule)
         if variable.analysis_window:
             window_role = (
                 variable.analysis_window_role or "observation_window"
@@ -683,6 +868,17 @@ def _context_facts(
                 "source-database conformance",
                 conformance.replace("_", " ") if conformance else None,
             )
+        semantics = variable.observation_semantics
+        if (
+            semantics is not None and semantics.kind == "positive_only_event"
+            and semantics.representative_column == variable.name
+        ):
+            label = definition.definition if definition else variable.name.replace("_", " ")
+            add("observation_semantics", "event coding",
+                f"For {label}, the reconciled binary representation counts concordant "
+                "event-negative records with zero or null flag values as no recorded event, "
+                "while the registered event representation leaves the treatment of missing "
+                "raw inputs during flag derivation unspecified")
     facts.extend(_grouping_facts(context.cohort.provenance, source_sha256=source.sha256))
     return tuple(facts)
 
