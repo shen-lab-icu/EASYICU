@@ -328,7 +328,11 @@ def persist_or_validate_scientific_plan_review(
             current_review
         ) or any(
             existing_review.facts.get(key) != current_review.facts.get(key)
-            for key in ("database_capability_review", "database_time_origin_review", "database_case_duration_review", "requested_descriptive_uncertainty")
+            for key in (
+                "database_capability_review", "database_time_origin_review",
+                "database_case_duration_review", "requested_descriptive_uncertainty",
+                "requested_outcome_requirements", "unanswered_question_requirements",
+            )
         ):
             raise ScientificPlanReviewArtifactError(
                 code="scientific_plan_review_binding_drift",
@@ -450,6 +454,22 @@ def prepare_scientific_plan_review_gate(
         model_retention=model_retention,
         bound_plan_revision_contract=bound_plan_revision_contract,
     )
+    from ..planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT
+    from ..planning.question_requirements import (
+        UNANSWERED_REQUIREMENTS_FACT, recorded_requirement_omissions,
+    )
+
+    omissions = recorded_requirement_omissions(
+        run_dir, plan, accepted_outcomes={
+            row["concept"]
+            for row in current_review.facts.get(OUTCOME_REQUIREMENTS_FACT, ())
+            if row["omission_accepted"]
+        },
+    )
+    if omissions:
+        current_review = current_review.model_copy(update={
+            "facts": {**current_review.facts, UNANSWERED_REQUIREMENTS_FACT: omissions},
+        })
     from easyicu.databases.research_approval import bind_database_capability_review
 
     current_review = bind_database_capability_review(

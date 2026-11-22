@@ -18,7 +18,7 @@ the population owner's stops are still judged on the compiled plan.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from ..contracts.claim_ceiling import first_result
 from ..contracts.product_files import (
@@ -28,6 +28,7 @@ from ..contracts.product_files import (
     HOST_DELIVERY_KINDS,
 )
 from ..schema import AnalysisPlan, ValidationFinding
+from .outcome_requirements import RequestedOutcomeRequirement
 from .population_compile import POPULATION_APPROVAL_STOPS
 from .question_requirements import (
     QUESTION_REQUIREMENT_APPROVAL_STOPS,
@@ -90,11 +91,14 @@ def judged_on_plan_under_review(
     plan: AnalysisPlan,
     run_dir: Path,
     question: str | None = None,
+    outcomes: Sequence[RequestedOutcomeRequirement] = (),
+    context_sha256: str | None = None,
 ) -> list[ValidationFinding]:
     """The plan phase's findings, with each owner's stops judged on the plan offered for review."""
 
     return question_requirements_on_plan_under_review(
         findings, plan=plan, run_dir=run_dir, question=question,
+        outcomes=outcomes, context_sha256=context_sha256,
     )
 
 

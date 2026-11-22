@@ -173,7 +173,9 @@ from .benchmark_report_facts import (
     benchmark_window_limitations,
 )
 from .plan_review_limitations import (
+    PLAN_REVIEW_OUTCOME_RESULT_MISSING,
     audit_bound_plan_review_limitations,
+    audit_reported_review_outcomes,
     writer_plan_review_limitations,
 )
 from .writer_evidence_repair import decide_writer_evidence_repairs
@@ -1948,12 +1950,21 @@ def _draft_manuscript(
             on_sha_change="new_id",
         )
     writer_error_message: Optional[str] = None
+    review_limitations, review_finding = writer_plan_review_limitations(evidence)
+    omitted_outcomes = [item.text for item in review_limitations if item.omitted_outcome_aliases]
     try:
         extra_digests = tuple(
             block
             for block in (
                 reader_table_digest(reader_tables) if reader_tables else "",
                 reader_figure_digest(reader_figures) if reader_figures else "",
+                (
+                    "## Scope approved at plan review\n"
+                    "In the Abstract, describe only the outcomes that were analysed. "
+                    "State the research objective within the analysed scope. "
+                    "The host supplies the partial-answer statements in Limitations.\n"
+                    + "\n".join(omitted_outcomes)
+                ) if omitted_outcomes else "",
             )
             if block
         )
@@ -2265,7 +2276,6 @@ def _draft_manuscript(
     # The limitations the approved plan review left to the study, then each
     # benchmark comparator's information window, follow the source facts at
     # the top of Limitations.
-    review_limitations, review_finding = writer_plan_review_limitations(evidence)
     if review_finding is not None:
         findings.append(review_finding)
     benchmark_limitations = benchmark_window_limitations(
@@ -3042,6 +3052,13 @@ def _bind_and_review_manuscript(
         bound, plan=plan, facts=primary_result_facts, evidence=evidence,
         claims=evidence.authoritative_scientific_claims(per_step_records), claim_labels=claim_labels,
     )
+    if not writer_error_message:
+        outcome_finding = audit_reported_review_outcomes(
+            bound, root=evidence.root, review_records=evidence.records(),
+            verified_result_records=lambda: evidence.current_verified_records(per_step_records),
+        )
+        if outcome_finding is not None:
+            question_coverage_findings.append(outcome_finding)
     findings.extend(question_coverage_findings)
     manuscript_quality_errors = _persist_manuscript_quality_artifacts(
         bound=bound,
@@ -4366,6 +4383,13 @@ def _draft_bind_and_repair_manuscript(
                 per_step_records, evidence=evidence
             ),
         )
+        for finding in binding.question_coverage_findings:
+            if finding.detail.get("reason_code") == PLAN_REVIEW_OUTCOME_RESULT_MISSING:
+                errors["results"] = (
+                    *errors.get("results", ()),
+                    "MANUSCRIPT_REQUESTED_OUTCOME_RESULT_MISSING: " + finding.message
+                    + " State the verified result for each named outcome and cite its own analysis evidence.",
+                )
         return with_absent_target_repairs(errors, draft.absent_owner_claim_targets)
 
     draft, binding = run_manuscript_audit_repair(

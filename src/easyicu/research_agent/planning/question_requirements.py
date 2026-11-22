@@ -116,6 +116,7 @@ from ..contracts.product_files import (
     neutral_delivery_kinds,
 )
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
+from .outcome_requirements import RequestedOutcomeRequirement
 from .progressive_contract import (
     CapabilityGapElement,
     CapabilityGapRequirement,
@@ -152,6 +153,7 @@ QUESTION_REQUIREMENTS_FILENAME = "question_requirements.json"
 #: The judgment of the plan a review request offers.
 QUESTION_REQUIREMENTS_REVIEW_SCHEMA_VERSION = "easyicu.question_requirements_review/1"
 QUESTION_REQUIREMENTS_REVIEW_FILENAME = "question_requirements_review.json"
+UNANSWERED_REQUIREMENTS_FACT = "unanswered_question_requirements"
 MAX_QUESTION_REQUIREMENTS = 6
 # One requirement can describe the whole selected design. Its roster can
 # include up to 24 variables (including fit coordinates and an endpoint).
@@ -2745,6 +2747,43 @@ class RecordedJudgment:
         )
 
 
+def recorded_requirement_omissions(
+    run_dir: Path, plan: AnalysisPlan, *, accepted_outcomes: Collection[str] = (),
+) -> list[dict[str, str]]:
+    """Answer scope to bind into the scientific review before approval."""
+    source = run_dir / QUESTION_REQUIREMENTS_FILENAME
+    if not source.is_file():
+        return []
+    try:
+        judgment = judge_recorded_requirements(
+            json.loads(source.read_text(encoding="utf-8")), plan=plan,
+        )
+    except (OSError, ValueError):
+        # The question approval gate refuses an unreadable planning record.
+        return []
+    return [
+        {"id": entry.requirement.id, "quote": quote, "disposition": entry.disposition}
+        for entry in judgment.judged
+        if entry.disposition in {"not_covered", "capability_gap", "adopted_default_with_limitation"}
+        and not _confirmed_outcome_gap(entry, accepted_outcomes)
+        for quote in (
+            tuple(clause["quote"] for clause in entry.clauses if clause["disposition"] == "not_covered")
+            or (entry.quoted_text,)
+        )
+    ]
+
+
+def _confirmed_outcome_gap(entry: JudgedRequirement, accepted: Collection[str]) -> bool:
+    """Only the matching outcome gap is superseded by the host's confirmed scope row."""
+    return (
+        entry.disposition in QUESTION_REQUIREMENT_APPROVAL_STOPS
+        and entry.gap is not None
+        and entry.gap.element == "outcome"
+        and entry.gap.concept in accepted
+        and all(concept in accepted for concept in entry.requirement.concepts)
+    )
+
+
 def _gap_key(gap: ProgressiveCapabilityGap) -> str:
     return json.dumps(gap.model_dump(mode="json"), sort_keys=True)
 
@@ -2924,6 +2963,8 @@ def question_requirements_on_plan_under_review(
     run_dir: Path,
     question: str | None = None,
     adopt_default_limitation: bool = False,
+    outcomes: Sequence[RequestedOutcomeRequirement] = (),
+    context_sha256: str | None = None,
 ) -> list[ValidationFinding]:
     """The plan phase's findings, with this owner's judged again on the plan offered for review.
 
@@ -2949,25 +2990,88 @@ def question_requirements_on_plan_under_review(
         # is gone cannot be made on this plan.
         if len(kept) < len(given):
             return [*kept, _unreadable_finding("the planning record is missing")]
-        return given
-    try:
-        record = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return [
-            *kept,
-            _unreadable_finding(f"the planning record cannot be read: {exc}"),
-        ]
-    try:
-        judgment = judge_recorded_requirements(
-            record,
-            plan=plan,
-            question=question,
-            adopt_default_limitation=adopt_default_limitation,
+        if not outcomes:
+            return given
+        review = {
+            "schema_version": QUESTION_REQUIREMENTS_REVIEW_SCHEMA_VERSION,
+            "plan_sha256": analysis_plan_sha256(plan),
+            "route": "outline",
+            "question": question or plan.research_question,
+            "judged": [],
+            "unstated": [],
+            "coverage": _coverage((), context_sha256=context_sha256, plan=plan).model_dump(mode="json"),
+        }
+    else:
+        try:
+            record = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return [*kept, _unreadable_finding(f"the planning record cannot be read: {exc}")]
+        try:
+            judgment = judge_recorded_requirements(
+                record,
+                plan=plan,
+                question=question,
+                adopt_default_limitation=adopt_default_limitation,
+            )
+        except QuestionRequirementsError as exc:
+            return [*kept, _unreadable_finding(str(exc))]
+        review = judgment.record
+        accepted = {outcome.concept for outcome in outcomes if outcome.omission_accepted}
+        remaining = tuple(
+            entry for entry in judgment.judged
+            if not _confirmed_outcome_gap(entry, accepted)
         )
-    except QuestionRequirementsError as exc:
-        return [*kept, _unreadable_finding(str(exc))]
-    _write_record(run_dir, QUESTION_REQUIREMENTS_REVIEW_FILENAME, judgment.record)
-    return [*kept, *judgment.findings()]
+        if remaining == judgment.judged:
+            kept.extend(judgment.findings())
+        else:
+            suppressed = {entry.requirement.id for entry in judgment.judged if entry not in remaining}
+            review["judged"] = [row for row in review["judged"] if row["id"] not in suppressed]
+            kept.extend(question_requirement_findings(
+                remaining, unstated=judgment.unstated, measures=judgment.measures,
+            ))
+    kept.extend(_project_outcome_requirements(review, outcomes))
+    _write_record(run_dir, QUESTION_REQUIREMENTS_REVIEW_FILENAME, review)
+    return kept
+
+
+def _project_outcome_requirements(
+    review: dict[str, Any], outcomes: Sequence[RequestedOutcomeRequirement],
+) -> list[ValidationFinding]:
+    """Add the host's endpoint rows to the plan-review card and approval stops."""
+    if not outcomes:
+        return []
+    rows = [outcome.question_row(index) for index, outcome in enumerate(outcomes, 1)]
+    review["judged"].extend(rows)
+    coverage = review["coverage"]
+    coverage["records"].extend(
+        PlanRequirementCoverageRecord(
+            requirement_id=f"outcome:{outcome.concept}",
+            kind="outcome",
+            concept_identity=outcome.concept,
+            source_ref="research_context.json.cohort.requested_outcome_columns",
+            status="covered" if outcome.owner_step_ids else "unsupported",
+            owner_step_ids=outcome.owner_step_ids,
+            reason_code=row["reason_code"],
+        ).model_dump(mode="json")
+        for outcome, row in zip(outcomes, rows)
+    )
+    pending = [row for row in rows if not row["owner_step_ids"] and not row.get("omission_accepted")]
+    coverage["complete"] = coverage["complete"] and all(outcome.owner_step_ids for outcome in outcomes)
+    if not pending:
+        return []
+    return [ValidationFinding(
+        validator="question_requirements",
+        severity="error",
+        message="The reviewed plan has no executable analysis owner for these requested outcomes: "
+                + ", ".join(row["quote"] for row in pending) + ".",
+        evidence_ids=["analysis_plan"],
+        detail={
+            "reason": QUESTION_REQUIREMENT_APPROVAL_STOPS["capability_gap"],
+            "human_review_required": True,
+            "approval_allowed": False,
+            "requirements": pending,
+        },
+    )]
 
 
 def _unreadable_finding(cause: str) -> ValidationFinding:

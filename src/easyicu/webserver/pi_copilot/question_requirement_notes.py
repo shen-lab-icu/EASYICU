@@ -73,6 +73,8 @@ def _item(row: Mapping[str, Any]) -> Dict[str, Any]:
     limitation = _text(row.get("limitation"), _NOTE_LIMIT)
     if limitation:
         item["limitation"] = limitation
+    if row.get("omission_accepted") is True:
+        item["omission_accepted"] = True
     if row.get("reason_code") == UNKNOWN_KIND_REASON:
         item["reason_code"] = UNKNOWN_KIND_REASON
     if row.get("restored_by_host") is True:
@@ -147,6 +149,7 @@ def question_requirement_forward_decision(
     """
     if not judged_on_plan_under_review:
         return None
+    judged = [row for row in judged if row.get("omission_accepted") is not True]
     from .plan_decisions import plan_decision_context
 
     gap_ids = [

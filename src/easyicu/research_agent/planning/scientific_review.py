@@ -25,6 +25,7 @@ from ..contracts.cohort_summary import (
     is_primary_descriptive_summary_step,
     primary_descriptive_summary_scope_error,
 )
+from ..contracts.claim_ceiling import first_result
 from ..contracts.continuous_outcome_summary import continuous_outcome_columns, continuous_outcome_summary_verdict
 from ..contracts.continuous_outcome_summary import continuous_summary_columns
 from ..authority.declared_levels import closed_planning_levels_for
@@ -139,6 +140,7 @@ from .analysis_types import (
     requested_dose_response_cues,
     requested_exposure_occurrence_cues,
 )
+from .outcome_requirements import OUTCOME_REQUIREMENTS_FACT, requested_outcome_requirements
 from .population_requirements import context_population_requirements
 from .prediction_timing import static_prediction_timing_facts
 from .baseline_requirements import (
@@ -164,6 +166,7 @@ from .publication_readiness import (
     DESCRIPTIVE_PRIMARY_SUMMARY_MISSING, bind_required_plan_shape, blocked_summary_distribution_grouping,
     build_publication_readiness_facts, required_plan_shape, requested_outcomes,
 )
+from .question_requirements import QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION
 from .study_design_playbook import family_requires_novelty_review
 from ..contracts.analysis_design import (
     CURRENT_SCIENTIFIC_REVIEW_SCHEMA_VERSION as CURRENT_SCIENTIFIC_REVIEW_SCHEMA_VERSION,
@@ -359,27 +362,24 @@ def model_covariates(plan: Optional[AnalysisPlan]) -> tuple[str, ...]:
     return tuple(values)
 
 
-def planned_model_outcomes(
+def planned_outcome_owners(
     plan: Optional[AnalysisPlan],
     context: Optional[ResearchContext] = None,
-) -> tuple[str, ...]:
-    """Return outcomes covered by exact executable analysis contracts.
+) -> dict[str, tuple[str, ...]]:
+    """Return the steps covering each outcome under its analysis contract.
 
     Most association owners declare their outcome in ``model_requirements``.
     The controlled ordered-stratified owner instead carries one fixed typed
     three-column contract and estimates both its binary and continuous outcome.
-    Count those context-declared outcome inputs as coverage rather than forcing
-    the Planner to invent a duplicate conventional model solely to satisfy the
-    review projection.
+    Credit it only when its runner can build the spec from the reviewed parent.
     Native owners publish their endpoint contract without conventional model
     requirements. Review consumes that projection, never a method-name guess.
     It is not signature verification or execution authority.
     """
 
-    if plan is None:
-        return ()
-    values: list[str] = []
+    owners: dict[str, list[str]] = {}
     for step in scientific_steps(plan):
+        values: list[str] = []
         for requirement in step.model_requirements or ():
             outcome = str(requirement.outcome or "").strip()
             if outcome and outcome not in values:
@@ -412,23 +412,18 @@ def planned_model_outcomes(
                 and canonical_analysis_family(plan.analysis_type) == "descriptive_epidemiology"
                 and continuous_outcome_summary_verdict(step).claimed):
             grouping, *outcomes = continuous_outcome_columns(step)
-            if grouped_continuous_question and grouping != context.primary_exposure:
-                continue
-            try:
-                continuous_summary_columns(grouping=grouping, raw_inputs=[grouping, *outcomes],
-                                           variables={v.name: v for v in context.variables},
-                                           planning_context=context)
-            except ValueError:
-                pass  # Invalid metadata cannot manufacture outcome coverage.
-            else:
-                values.extend(outcome for outcome in outcomes if outcome not in values)
+            if not grouped_continuous_question or grouping == context.primary_exposure:
+                try:
+                    continuous_summary_columns(
+                        grouping=grouping, raw_inputs=[grouping, *outcomes],
+                        variables={v.name: v for v in context.variables}, planning_context=context,
+                    )
+                except ValueError:
+                    pass  # Invalid metadata cannot manufacture outcome coverage.
+                else:
+                    values.extend(outcome for outcome in outcomes if outcome not in values)
         if context is not None and is_ordered_stratified_analysis_step(step):
-            for input_key in step.inputs:
-                descriptor = context.variable(str(input_key or "").strip())
-                if descriptor is None or str(descriptor.role.value) != "outcome":
-                    continue
-                if descriptor.name not in values:
-                    values.append(descriptor.name)
+            values.extend(outcome for outcome in _ordered_outcomes(step, plan) if outcome not in values)
         if context is not None and static_prediction_execution_verdict(step).claimed:
             # The host static prediction owner fits exactly the context target
             # outcome from the declared model-column prefix and, by contract,
@@ -446,7 +441,22 @@ def planned_model_outcomes(
                 descriptor = context.variable(outcome)
                 if descriptor is not None and descriptor.role.value == "outcome" and outcome not in values:
                     values.append(outcome)
-    return tuple(values)
+        for outcome in values:
+            owners.setdefault(outcome, []).append(step.step_id)
+    return {outcome: tuple(step_ids) for outcome, step_ids in owners.items()}
+
+
+def _ordered_outcomes(step: AnalysisStep, plan: AnalysisPlan) -> tuple[str, ...]:
+    from ..execution.runners.ordered_stratified_executor import ordered_stratified_spec_for_step
+
+    spec = ordered_stratified_spec_for_step(step, plan=plan)
+    return tuple(filter(None, (spec.binary_outcome, spec.continuous_outcome))) if spec else ()
+
+
+def planned_model_outcomes(
+    plan: Optional[AnalysisPlan], context: Optional[ResearchContext] = None,
+) -> tuple[str, ...]:
+    return tuple(planned_outcome_owners(plan, context))
 
 
 def requested_exposure_occurrence(
@@ -4247,7 +4257,7 @@ def build_plan_scientific_review(
     # The signed suite freezes its classes in the stability owner, and the
     # signed contract checks how a description of them is wired.
     signed_suite = signed_trajectory_plan_claimed(plan)
-    compared_outcomes: set[str] = set()
+    compared_outcome_owners: dict[str, list[str]] = {}
     for step in plan.steps:
         if step.scientific_action_id != COMPARISON_ACTION:
             continue
@@ -4263,7 +4273,8 @@ def build_plan_scientific_review(
             ):
                 # Frozen labels join the run cohort on this source's ICU stay only.
                 raise ValueError("phenotype_comparison_identity_invalid")
-            compared_outcomes.update(step.phenotype_comparison_spec.outcome_columns)
+            for outcome in step.phenotype_comparison_spec.outcome_columns:
+                compared_outcome_owners.setdefault(outcome, []).append(step.step_id)
         except ValueError as exc:
             findings.append(PlanScientificFinding(
                 code="PHENOTYPING_COMPARISON_CONTRACT_INVALID", severity="blocker", dimension="statistical_design",
@@ -4272,15 +4283,6 @@ def build_plan_scientific_review(
                              "frozen trajectory classes are described only through the signed suite's stability owner."),
                 remediation_route="agent_plan_revision",
             ))
-    missing_cluster_outcomes = set(requested_outcomes(context)) - compared_outcomes
-    if (primary_clusters or signed_suite) and missing_cluster_outcomes:
-        findings.append(PlanScientificFinding(
-            code="PHENOTYPING_OUTCOME_COMPARISON_INCOMPLETE", severity="blocker", dimension="statistical_design",
-            message="No executable post-clustering descriptive comparison covers the requested outcomes: " + ", ".join(sorted(missing_cluster_outcomes)),
-            evidence_refs=["research_context.json.cohort.requested_outcome_columns", "analysis_plan.json.steps"],
-            remediation="Add a secondary phenotyping.outcome_by_cluster step with an explicit summary roster for every requested outcome. Readable inputs, feature profiles and figures alone do not execute this comparison.",
-            remediation_route="agent_plan_revision",
-        ))
     for step in plan.steps:
         if step.scientific_action_id != PHENOTYPING_PRIMARY_ACTION:
             continue
@@ -4448,22 +4450,39 @@ def build_plan_scientific_review(
         plan=plan,
     )
     expected_outcomes = requested_outcomes(context)
-    covered_outcomes = planned_model_outcomes(plan, context)
+    outcome_owners = planned_outcome_owners(plan, context)
     if survival_suite is not None and survival_suite.get("executable"):
-        # The proposed suite's event column has its owner; compiling the
-        # design seals the suite that produces it.
-        covered_outcomes = (*covered_outcomes, str(survival_suite["event_column"]))
-    # A validated post-clustering comparison is the phenotyping owner's
-    # executable contract for an outcome the question asks about: it describes
-    # that outcome by cluster.  The owner's check above reports any requested
-    # outcome it does not cover, and an invalid comparison covers nothing.
-    covered_outcomes = (
-        *covered_outcomes,
-        *sorted(compared_outcomes - set(covered_outcomes)),
-    )
+        # The proposed suite seals its event analysis when compiled.
+        outcome = str(survival_suite["event_column"])
+        if outcome not in outcome_owners:
+            outcome_owners[outcome] = tuple(
+                step.step_id for step in plan.steps
+                if step.planned_analysis_role == "primary" and _method_head(step) in _LANDMARK_SURVIVAL_SUITE_METHODS
+            )
+    for outcome, owners in sorted(compared_outcome_owners.items()):
+        outcome_owners[outcome] = tuple(dict.fromkeys((*outcome_owners.get(outcome, ()), *owners)))
+    covered_outcomes = tuple(outcome_owners)
     missing_model_outcomes = tuple(
         outcome for outcome in expected_outcomes if outcome not in covered_outcomes
     )
+    outcome_requirements = requested_outcome_requirements(
+        context, plan, expected_outcomes, outcome_owners,
+        accept_omission=(
+            review_confirmations.get("plan_capability_gap_confirmed") is True
+            or (first_result(plan) and review_confirmations.get("plan_capability_analysis_only") is True)
+        ),
+    )
+    accepted_omissions = {row.concept for row in outcome_requirements if row.omission_accepted}
+    blocked_outcomes = tuple(outcome for outcome in missing_model_outcomes if outcome not in accepted_omissions)
+    missing_cluster_outcomes = set(expected_outcomes) - set(compared_outcome_owners) - accepted_omissions
+    if (primary_clusters or signed_suite) and missing_cluster_outcomes:
+        findings.append(PlanScientificFinding(
+            code="PHENOTYPING_OUTCOME_COMPARISON_INCOMPLETE", severity="blocker", dimension="statistical_design",
+            message="No executable post-clustering descriptive comparison covers the requested outcomes: " + ", ".join(sorted(missing_cluster_outcomes)),
+            evidence_refs=["research_context.json.cohort.requested_outcome_columns", "analysis_plan.json.steps"],
+            remediation="Add a secondary phenotyping.outcome_by_cluster step with an explicit summary roster for every requested outcome. Readable inputs, feature profiles and figures alone do not execute this comparison.",
+            remediation_route="agent_plan_revision",
+        ))
     occurrence_cues = requested_exposure_occurrence(context, plan)
     occurrence_step_ids = exposure_occurrence_steps(plan, context)
     selected_design = (
@@ -4787,7 +4806,7 @@ def build_plan_scientific_review(
             )
         )
     endpoint_result_required = plan_reports_endpoint_result(plan, context)
-    if endpoint_result_required and missing_model_outcomes:
+    if (endpoint_result_required or outcome_requirements) and blocked_outcomes:
         findings.append(
             PlanScientificFinding(
                 code="REQUESTED_OUTCOME_COVERAGE_INCOMPLETE",
@@ -4797,7 +4816,7 @@ def build_plan_scientific_review(
                     "The plan does not provide an outcome-appropriate executable "
                     "contract for every outcome identified from the research "
                     "question: "
-                    + ", ".join(missing_model_outcomes)
+                    + ", ".join(blocked_outcomes)
                     + "."
                 ),
                 evidence_refs=[
@@ -4816,6 +4835,20 @@ def build_plan_scientific_review(
                 remediation_route="agent_plan_revision",
             )
         )
+        if outcome_requirements and outcome_owners.get(context.target_outcome or ""):
+            findings.append(PlanScientificFinding(
+                code=QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
+                severity="minor",
+                dimension="content_completeness",
+                message="The reviewed plan cannot analyse every requested outcome.",
+                evidence_refs=["research_context.json.cohort.requested_outcome_columns", "analysis_plan.json.steps"],
+                remediation="Add a typed owner, or explicitly approve a narrower scope with the omitted outcomes recorded.",
+                requires_user_authorization=True,
+                authorization_question=(
+                    "Should the study proceed with the supported outcomes and explicitly record "
+                    "the others as unanalysed, deliver analysis results only, or revise the question?"
+                ),
+            ))
     if occurrence_cues and not occurrence_step_ids:
         findings.append(
             PlanScientificFinding(
@@ -5782,7 +5815,7 @@ def build_plan_scientific_review(
         ))
     findings.extend(_missing_primary_summary_findings(context, plan))
     findings, required_shape = bind_required_plan_shape(
-        context=context, plan=plan, findings=findings, missing_outcomes=missing_model_outcomes,
+        context=context, plan=plan, findings=findings, missing_outcomes=blocked_outcomes,
         missing_roles=content_roles["missing_roles"],
     )
     findings.extend(primary_model_retention_findings(model_retention))
@@ -5951,6 +5984,8 @@ def build_plan_scientific_review(
                 else {}
             ),
             "requested_outcomes": list(expected_outcomes),
+            **({OUTCOME_REQUIREMENTS_FACT: [row.model_dump(mode="json") for row in outcome_requirements]}
+               if outcome_requirements else {}),
             "required_plan_shape": [item.model_dump(mode="json") for item in required_shape],
             "requested_estimate_coverage": {
                 "schema_version": "easyicu.requested_estimate_coverage/1",
