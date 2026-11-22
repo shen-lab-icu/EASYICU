@@ -52,6 +52,7 @@ from .manuscript_finding_classes import (
     editorial_open_item_instruction,
     extract_bound_numeric_literals,
     has_unbound_prose_numbers,
+    is_writer_fallback_literature_pending,
 )
 from .manuscript_host_convergence import fill_empty_slots_for_delivered_draft
 from .manuscript_labels import (
@@ -233,11 +234,7 @@ def _writer_fallback_item(finding: Any) -> OpenEditorialItem | None:
         stop = writer_stop(detail.get("writer_failure"))
         if stop and stop.get("stage") == "write":
             return _bounded_open_item(stop["reason_code"], None)
-    if (
-        validator == "manuscript_literature"
-        and detail.get("reason_code") == WRITER_FALLBACK_LITERATURE_PENDING
-        and detail.get("unknown_keys") == []
-    ):
+    if validator == "manuscript_literature" and is_writer_fallback_literature_pending(detail):
         return _bounded_open_item(WRITER_FALLBACK_LITERATURE_PENDING, None)
     return None
 

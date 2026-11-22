@@ -170,6 +170,25 @@ def test_drafting_reviewer_sees_current_errors_and_preserves_recovered_history(t
     assert sha256_of_file(tmp_path / first_json.relative_path) == first_json.sha256
 
 
+_COMPLETE_ABSTRACT_RESULTS = (
+    "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}. "
+    "The prespecified analysis was performed."
+)
+_COMPLETE_ABSTRACT_CONCLUSIONS = (
+    "**Conclusions:** This study describes baseline characteristics. Independent validation is required."
+)
+
+
+def _complete_prediction_abstract(scaffold):
+    return scaffold.replace(
+        "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}.\n",
+        _COMPLETE_ABSTRACT_RESULTS + "\n",
+    ).replace(
+        "**Conclusions:** This study describes baseline characteristics.\n",
+        _COMPLETE_ABSTRACT_CONCLUSIONS + "\n",
+    )
+
+
 GOOD = """# Serum potassium and renal readmission in a retrospective ICU cohort
 
 **Keywords:** serum potassium, kidney, renal readmission, cohort, prediction
@@ -227,6 +246,9 @@ Independent validation will require a separate cohort.
 
 The evaluation addresses discrimination for renal readmission within the study population.
 """ + "\n\n" + render_manuscript_administrative_sections(None)
+
+
+_COMPLETE_GOOD = _complete_prediction_abstract(GOOD)
 
 
 def _section(text, name):
@@ -499,14 +521,6 @@ _STRICT_GOOD = GOOD.replace(
     "Interpretation is limited to the studied population. The evaluation does not establish generalizability beyond this cohort.",
     "The protocol informs interpretation of the records available in this retrospective sample [@synthetic_protocol].",
 )
-
-
-def _complete_prediction_abstract(scaffold):
-    result = "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}."
-    conclusion = "This study describes baseline characteristics."
-    return scaffold.replace(result, result + " The prespecified analysis was performed.").replace(
-        conclusion, conclusion + " Independent validation is required.",
-    )
 
 
 @pytest.mark.parametrize("reinsert", [False, True])
@@ -1067,16 +1081,16 @@ def test_repeated_sentence_joins_callout_repair_and_must_keep_its_citation(
     repeated = "The available records capture readmissions within the hospital network during follow-up"
     citation = "{evidence:renal_summary}"
     sentence = f"{repeated} {citation}."
-    bad = GOOD.replace(
+    bad = _COMPLETE_GOOD.replace(
         "The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.",
     )
     bad = bad.replace("## Discussion\n\n", f"## Discussion\n\n{sentence}\n\n")
     bad = bad.replace("## Conclusion\n\n", f"## Conclusion\n\n{sentence}\n\n")
-    conclusion = "## Conclusion\n\n" + _section(GOOD, "Conclusion")
+    conclusion = "## Conclusion\n\n" + _section(_COMPLETE_GOOD, "Conclusion")
     rephrased = f"The findings therefore apply to readmissions recorded by this network {citation}."
     if keep_citation:
         conclusion += "\n\n" + rephrased
-    responses = ["## Results\n\n" + _section(GOOD, "Results"), conclusion]
+    responses = ["## Results\n\n" + _section(_COMPLETE_GOOD, "Results"), conclusion]
     if keep_citation:
         (draft, binding), client, drafts, bindings, _ = _exercise(tmp_path, monkeypatch, bad, responses)
         assert len(drafts) == len(bindings) == 2 and len(client.calls) == 2
@@ -1118,14 +1132,14 @@ def test_previously_unlisted_editorial_error_gets_the_same_bounded_repair(tmp_pa
         return replace(audit, findings=(*audit.findings, finding))
 
     monkeypatch.setattr(manuscript_quality, "audit_manuscript_quality", audit_with_finding)
-    bad = GOOD.replace(
+    bad = _COMPLETE_GOOD.replace(
         "The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.",
     )
     _, client, drafts, bindings, _ = _exercise(
         tmp_path, monkeypatch, bad, [
-            "## Results\n\n" + _section(GOOD, "Results"),
-            "## Discussion\n\n" + _section(GOOD, "Discussion"),
-        ] + ["## Discussion\n\n" + _section(GOOD, "Discussion")] * 2,
+            "## Results\n\n" + _section(_COMPLETE_GOOD, "Results"),
+            "## Discussion\n\n" + _section(_COMPLETE_GOOD, "Discussion"),
+        ] + ["## Discussion\n\n" + _section(_COMPLETE_GOOD, "Discussion")] * 2,
     )
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
     assert receipt["status"] == status
@@ -1143,7 +1157,7 @@ def test_previously_unlisted_editorial_error_gets_the_same_bounded_repair(tmp_pa
 
 def test_repeated_sentence_warning_alone_does_not_spend_a_writer_attempt(tmp_path, monkeypatch):
     sentence = "The available records capture readmissions within the hospital network during follow-up."
-    bad = GOOD.replace("## Discussion\n\n", f"## Discussion\n\n{sentence}\n\n")
+    bad = _COMPLETE_GOOD.replace("## Discussion\n\n", f"## Discussion\n\n{sentence}\n\n")
     bad = bad.replace("## Conclusion\n\n", f"## Conclusion\n\n{sentence}\n\n")
     _, client, drafts, _, _ = _exercise(tmp_path, monkeypatch, bad, ["unused"])
     assert drafts == [None] and client.calls == []
@@ -1195,7 +1209,7 @@ def test_an_unregistered_number_fails_closed_before_any_section_repair(tmp_path,
 
 
 def test_numeric_failure_never_enters_editorial_repair(tmp_path, monkeypatch):
-    bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
+    bad = _COMPLETE_GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
     finding = ValidationFinding(validator="manuscript_numeric_auditor", severity="error",
                                 message="A numeric claim is fabricated.", detail={"code": "FABRICATED_NUMBER"})
     with pytest.raises(EvidenceEnforcementError, match="MANUSCRIPT_AUDIT_NON_REPAIRABLE"):
@@ -1210,7 +1224,7 @@ def test_numeric_failure_never_enters_editorial_repair(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("owner, before, after, code, baseline", [
-    ("Abstract", "**Results:** The cohort comprised 120 ICU stays {evidence:renal_summary}.",
+    ("Abstract", _COMPLETE_ABSTRACT_RESULTS,
      "**Results:**", "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY", None),
     ("Abstract", "**Conclusions:** These estimates describe predictive discrimination within the study population.",
      "**Conclusions:** Independent validation is required.", "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION", None),
@@ -1227,9 +1241,9 @@ def test_numeric_failure_never_enters_editorial_repair(tmp_path, monkeypatch):
 def test_each_final_structural_finding_returns_to_its_writer_owner(
     tmp_path, monkeypatch, owner, before, after, code, baseline,
 ):
-    bad = GOOD.replace(before, after)
+    bad = _COMPLETE_GOOD.replace(before, after)
     result, client, drafts, _, _ = _exercise(
-        tmp_path, monkeypatch, bad, [f"## {owner}\n\n" + _section(GOOD, owner)],
+        tmp_path, monkeypatch, bad, [f"## {owner}\n\n" + _section(_COMPLETE_GOOD, owner)],
         baseline_mentions=baseline,
     )
     assert result[1].manuscript_critique.status == "pass"
@@ -1314,7 +1328,7 @@ def test_incomplete_repair_delivers_original_draft_with_typed_codes_and_a_receip
 def test_repair_model_can_keep_opaque_values_without_receiving_or_changing_them(tmp_path, monkeypatch):
     from easyicu.research_agent.reporting.manuscript_sections import _masked_section_values
 
-    bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
+    bad = _COMPLETE_GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
     masked, _ = _masked_section_values("## Results\n\n" + _section(bad, "Results"))
     # A model receives the existing values as markers; it can repair the text
     # and add the missing metric from its independently authorized digest.
@@ -1349,7 +1363,7 @@ def test_structural_repair_remains_available_with_registered_numeric_labels(tmp_
 
 @pytest.mark.parametrize("binding_change", [None, "drop", "replace"])
 def test_adjustment_repair_keeps_methods_tokens_verbatim(tmp_path, monkeypatch, binding_change):
-    bad = GOOD.replace("The executed analysis assessed discrimination", "The adjustment set comprised age and severity")
+    bad = _COMPLETE_GOOD.replace("The executed analysis assessed discrimination", "The adjustment set comprised age and severity")
     bad = bad.replace("The AUROC was", "After adjustment for age and sex, the AUROC was")
     response = "## Methods\n\n" + _section(bad, "Methods").replace("age and severity", "age and sex")
     if binding_change:
@@ -1371,11 +1385,11 @@ def test_adjustment_repair_keeps_methods_tokens_verbatim(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("drop_token", [False, True])
 def test_final_repair_splices_results_into_the_original_scaffold(tmp_path, monkeypatch, drop_token):
-    original = GOOD.replace(
+    original = _COMPLETE_GOOD.replace(
         "Interpretation is limited to the studied population.",
         "Interpretation is limited to the studied population.  \n\nOriginal follow-up.",
     ).replace("The AUROC was 0.74", "See Figure 1")
-    candidate = GOOD.replace(
+    candidate = _COMPLETE_GOOD.replace(
         "Interpretation is limited to the studied population.",
         "There were 991 deaths {evidence:unverified}.",
     )
@@ -1398,8 +1412,8 @@ def test_final_repair_splices_results_into_the_original_scaffold(tmp_path, monke
 
 @pytest.mark.parametrize("recovers", [False, True])
 def test_a_repair_candidate_with_new_filter_removals_is_still_rejected(tmp_path, monkeypatch, recovers):
-    bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
-    good = "## Results\n\n" + _section(GOOD, "Results")
+    bad = _COMPLETE_GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
+    good = "## Results\n\n" + _section(_COMPLETE_GOOD, "Results")
     unsupported = good + "\n\nThere were 991 deaths {evidence:renal_summary}."
     options = {"definition_labels": {"age=older": "patients aged 65 years or older"}}
     if recovers:
@@ -1419,7 +1433,7 @@ def test_a_repair_candidate_with_new_filter_removals_is_still_rejected(tmp_path,
 
 def test_adjustment_repair_cannot_drop_a_definition_written_in_scientific_notation(tmp_path, monkeypatch):
     label = "potassium at least 1 × 10⁻³ mmol/L"
-    bad = GOOD.replace("The executed analysis assessed discrimination",
+    bad = _COMPLETE_GOOD.replace("The executed analysis assessed discrimination",
                        "The adjustment set comprised age and severity, using " + label)
     bad = bad.replace("The AUROC was", "After adjustment for age and sex, the AUROC was")
     response = "## Methods\n\n" + _section(bad, "Methods").replace("age and severity, using " + label, "age and sex")
@@ -1435,12 +1449,12 @@ def test_cited_paraphrases_do_not_block_repair_of_a_callout_only_subsection(tmp_
                   "{evidence:research_context}.")
     contrast = ("The contrast was serum potassium of 4.0 mmol/L or higher versus below 4.0 mmol/L, "
                 "with the under-4.0 group as the reference {evidence:research_context} {evidence:renal_summary}.")
-    bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
+    bad = _COMPLETE_GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
     bad = bad.replace("## Introduction\n\n", "## Introduction\n\n" + "For clinical context, " + definition[0].lower() + definition[1:] + "\n\n")
     bad = bad.replace("### Variables\n", "### Variables\n" + definition + "\n\n" + contrast + "\n\n")
     bad = bad.replace("## Limitations\n\n", "## Limitations\n\n" + "In this setting, " + definition[0].lower() + definition[1:] + "\n\n")
     result, client, drafts, bindings, findings = _exercise(
-        tmp_path, monkeypatch, bad, ["## Results\n\n" + _section(GOOD, "Results")],
+        tmp_path, monkeypatch, bad, ["## Results\n\n" + _section(_COMPLETE_GOOD, "Results")],
         grouping=_grouping("potassium", 4, "mmol/L"),
     )
     assert result[1].manuscript_critique.status == "pass"
@@ -1455,8 +1469,8 @@ def test_cited_paraphrases_do_not_block_repair_of_a_callout_only_subsection(tmp_
 
 
 def test_final_audit_retries_rejected_candidate_with_typed_feedback(tmp_path, monkeypatch):
-    bad = GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
-    results = "## Results\n\n" + _section(GOOD, "Results")
+    bad = _COMPLETE_GOOD.replace("The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.")
+    results = "## Results\n\n" + _section(_COMPLETE_GOOD, "Results")
     missing_heading = results.replace("### Secondary analyses", "### Extra detail")
 
     (draft, binding), client, _, _, _ = _exercise(
@@ -1464,7 +1478,7 @@ def test_final_audit_retries_rejected_candidate_with_typed_feedback(tmp_path, mo
     )
 
     assert binding.manuscript_critique.status == "pass"
-    assert _section(draft.scaffold, "Results") == _section(GOOD, "Results")
+    assert _section(draft.scaffold, "Results") == _section(_COMPLETE_GOOD, "Results")
     assert "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY" in client.calls[1][0][-1].content
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
     assert [row["status"] for row in receipt["attempts"]] == ["rejected", "pass"]
@@ -1583,11 +1597,16 @@ def test_final_repair_covers_the_distribution_question(
         )],
     )
     claims = store.scientific_claims()
-    tokens = "\n\n".join(claim.placeholder for claim in claims)
-    initial = (_STRICT_GOOD
+    # Verified exposure prevalence is automatically projected. Keep one
+    # registered outcome risk out of Results to exercise question repair.
+    omitted_claim = None if writer_action == "no_fact" else next(
+        claim for claim in reversed(claims) if claim.claim_type == "descriptive_absolute_risk"
+    )
+    tokens = "\n\n".join(claim.placeholder for claim in claims if claim != omitted_claim)
+    initial = (_complete_prediction_abstract(_STRICT_GOOD)
                .replace("The cohort comprised 120 ICU stays", "The analysis cohort comprised 200 ICU stays")
                .replace("renal_summary", source_id)
-               .replace("**Conclusions:** This study describes baseline characteristics.",
+               .replace(_COMPLETE_ABSTRACT_CONCLUSIONS,
                         "**Conclusions:**\n\n" + claims[-1].placeholder)
                .replace("### Model performance\nThe AUROC was 0.74 {evidence:distribution_summary}.",
                         "### Descriptive results\n" + tokens)
@@ -1631,10 +1650,11 @@ def test_final_repair_covers_the_distribution_question(
         detail={"step_id": "distribution", "reason_code": "writer_question_part_uncovered"},
     )]
     critique_pass = CritiqueReport(reviewer="scripted", status="pass")
+    literature = _synthetic_protocol(context.research_question)
     draft, binding = write_phase._draft_bind_and_repair_manuscript(
         SimpleNamespace(_evidence_enforcement_mode=EvidenceEnforcementMode.STRICT),
         context=context, agent_context=context, evidence=store, findings=findings,
-        literature=_synthetic_protocol(context.research_question),
+        literature=literature,
         per_step_records=records, plan_result=SimpleNamespace(resume_state=None),
         execute_result=SimpleNamespace(plan=plan), critic=SimpleNamespace(review_manuscript=lambda **_: critique_pass),
         role_resolver=None, prompt_version="test", runtime_state=None, run_dir=tmp_path,
@@ -1672,13 +1692,15 @@ def test_final_repair_covers_the_distribution_question(
     assert first["audit_codes"] == ["writer_question_part_uncovered"]
     feedback = first["feedback"][0]["facts"]
     assert (feedback["step_id"], feedback["product_id"], feedback["outcome"]) == (
-        "distribution", product, "exposure_distribution",
+        "distribution", product, outcome,
     )
     fact, = feedback["repair_facts"]
-    assert fact["claim_placeholder"] in draft.scaffold
-    assert group in fact["text"]
+    assert fact["claim_placeholder"] == omitted_claim.placeholder
+    assert omitted_claim.placeholder in _section(draft.scaffold, "Results")
+    assert group.casefold() in fact["text"].casefold()
     prompt = client.calls[0][0][-1].content
-    assert all(part in prompt for part in ("distribution", product, "exposure_distribution", group, fact["claim_placeholder"]))
+    assert all(part in prompt for part in ("distribution", product, outcome, fact["claim_placeholder"]))
+    assert group.casefold() in prompt.casefold()
     assert (tmp_path / "manuscript_scaffold.md").read_text() == draft.scaffold
     if writer_action == "omit":
         fallback = receipt["host_fallback"]
@@ -1689,7 +1711,7 @@ def test_final_repair_covers_the_distribution_question(
         resumed_findings = []
         resumed_draft = real_draft(
             _strict_pipeline(), context=context, agent_context=context, evidence=store,
-            findings=resumed_findings, literature=None, per_step_records=records,
+            findings=resumed_findings, literature=literature, per_step_records=records,
             resume_state={"per_step_records": records}, prompt_version="test",
             role_resolver=lambda _: client, runtime_state=SimpleNamespace(semantics=None),
             execute_result=SimpleNamespace(plan=plan), run_dir=tmp_path, run_id="synthetic",
@@ -1700,7 +1722,7 @@ def test_final_repair_covers_the_distribution_question(
         assert any(f.validator == "writer_resume" for f in resumed_findings)
         resumed_binding = write_phase._bind_and_review_manuscript(
             _strict_pipeline(), critic=SimpleNamespace(review_manuscript=lambda **_: critique_pass),
-            evidence=store, findings=resumed_findings, literature=None, per_step_records=records,
+            evidence=store, findings=resumed_findings, literature=literature, per_step_records=records,
             current_evidence_names=resumed_draft.current_evidence_names, scaffold=resumed_draft.scaffold,
             writer_error_message=resumed_draft.writer_error_message, writer_probe_mode=False,
             writer_probe_failed_steps=(), run_dir=tmp_path, reader_display_labels=plan.display_labels,
@@ -1715,7 +1737,7 @@ def test_final_repair_covers_the_distribution_question(
 @pytest.mark.parametrize("keep_protected_tokens", [False, True])
 def test_methods_adjustment_repair_checks_both_protected_sources(tmp_path, monkeypatch, keep_protected_tokens):
     repeated = "The hospital archive supplied the index forms for this retrospective assessment."
-    original = GOOD.replace("## Discussion\n\n", f"## Discussion\n\n{repeated}\n\n").replace(
+    original = _COMPLETE_GOOD.replace("## Discussion\n\n", f"## Discussion\n\n{repeated}\n\n").replace(
         "## Conclusion\n\n", f"## Conclusion\n\n{repeated}\n\n",
     ).replace(
         "The executed analysis assessed discrimination",
@@ -1725,7 +1747,7 @@ def test_methods_adjustment_repair_checks_both_protected_sources(tmp_path, monke
         "Analyses used registered software artifacts {evidence:other_summary}.",
     ).replace("The AUROC was", "After adjustment for age and sex, the AUROC was")
     methods = "## Methods\n\n" + _section(original, "Methods").replace("age and severity", "age and sex")
-    conclusion = "## Conclusion\n\n" + _section(GOOD, "Conclusion")
+    conclusion = "## Conclusion\n\n" + _section(_COMPLETE_GOOD, "Conclusion")
     if keep_protected_tokens:
         (_, binding), _, _, _, _ = _exercise(tmp_path, monkeypatch, original, [methods, conclusion])
         assert binding.manuscript_critique.status == "pass"
@@ -1753,7 +1775,7 @@ def test_callout_repair_keeps_methods_bytes_despite_whole_draft_rendering(tmp_pa
     from easyicu.research_agent.reporting.manuscript_quality import repair_reader_internal_phrases
 
     repeated = "The hospital archive supplied the index forms for this retrospective assessment."
-    original = GOOD.replace("## Discussion\n\n", f"## Discussion\n\n{repeated}\n\n").replace(
+    original = _COMPLETE_GOOD.replace("## Discussion\n\n", f"## Discussion\n\n{repeated}\n\n").replace(
         "## Conclusion\n\n", f"## Conclusion\n\n{repeated}\n\n",
     ).replace(
         "The AUROC was 0.74 {evidence:renal_summary}.", "See Figure 1 {evidence:renal_summary}.",
