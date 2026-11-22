@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
+from inspect import signature
 import json
 import os
 from pathlib import Path
@@ -30,6 +32,7 @@ from easyicu.research_agent.authority.evidence_snapshot import (
 )
 from easyicu.research_agent.authority.evidence_store import EvidenceEnforcementError, EvidenceStore
 from easyicu.research_agent.authority.manuscript_method_facts import MethodFactAuthorityError
+from easyicu.research_agent.authority.runtime_artifacts import current_evidence_records, load_run_artifact_authority
 from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.contracts.product_files import (
     HOST_DELIVERY_RECEIPT,
@@ -41,9 +44,9 @@ from easyicu.research_agent.contracts.product_files import (
 )
 from easyicu.research_agent.literature import LiteratureBundle
 from easyicu.research_agent.reporting.cohort_and_diagnostic_facts import registered_diagnostic_kinds_from_records
+from easyicu.research_agent.reporting import completion, manuscript_labels, manuscript_reader
 from easyicu.research_agent.reporting.completion import (
     ManuscriptOutcome,
-    blocked_manuscript_critique_detail,
     completion_outcomes,
     count_missing_evidence_markers,
     host_delivery_checks_apply,
@@ -54,11 +57,13 @@ from easyicu.research_agent.reporting.descriptive_report_facts import (
 )
 from easyicu.research_agent.reporting.manuscript_baseline import baseline_reporting_mentions
 from easyicu.research_agent.reporting.manuscript_draft_delivery import (
+    OPEN_ITEMS_APPENDIX_HEADING,
     evaluate_editorial_draft_eligibility,
     readiness_editorial_draft_state,
 )
 from easyicu.research_agent.reporting.manuscript_figures import (
     ManuscriptFigureProjectionError,
+    build_manuscript_figures,
     declared_figure_callouts,
 )
 from easyicu.research_agent.reporting.manuscript_finding_classes import (
@@ -67,7 +72,6 @@ from easyicu.research_agent.reporting.manuscript_finding_classes import (
     extract_bound_numeric_literals,
 )
 from easyicu.research_agent.reporting.manuscript_labels import (
-    audit_reader_display_labels,
     paper_language_display_labels,
     reader_claim_labels,
 )
@@ -77,15 +81,12 @@ from easyicu.research_agent.reporting.manuscript_quality import (
     audit_manuscript_quality,
     expected_manuscript_display_labels,
 )
-from easyicu.research_agent.reporting.manuscript_reader import project_and_audit_reader_displays
 from easyicu.research_agent.reporting.manuscript_sections import quality_repair_section_errors
 from easyicu.research_agent.reporting.manuscript_state import MANIFEST_COMMENT_RE, is_not_generated
-from easyicu.research_agent.reporting.manuscript_surface import (
-    EDITORIAL_APPENDIX_TITLE,
-    is_audit_section_title,
-)
+from easyicu.research_agent.reporting.manuscript_surface import is_audit_section_title
 from easyicu.research_agent.reporting.manuscript_tables import (
     ManuscriptTableProjectionError,
+    build_manuscript_tables,
     declared_table_callouts,
 )
 from easyicu.research_agent.reporting.write_phase import _causal_delivery_blockers
@@ -101,6 +102,7 @@ _ROOT_FILES = {
     "analysis_plan.json", "research_context.json", "preplan_literature_bundle.json",
     "manifest.json", "manifest_partial.json", "run_status.json", "quality_gate.json",
     "manuscript_audit_repair.json",
+    "cohort_locked.json", "execution_replay.json",
     HOST_DELIVERY_RECEIPT, *(name for sources in HOST_DELIVERY_SOURCES.values() for name in sources),
     EVIDENCE_AUTHORITY_ROOT_MARKER_FILENAME, EVIDENCE_AUTHORITY_HEAD_FILENAME,
     EVIDENCE_AUTHORITY_TRANSACTION_FILENAME,
@@ -114,6 +116,7 @@ _LEDGER_FILES = {
 _AGGREGATE_FILES = re.compile(
     r"(?:step_summary|probe_summary|robustness_panel|research_context|analysis_plan|"
     r"data_provenance|exposure_groupings|cohort_(?:locked|provenance|analysis_provenance)|"
+    r"clinical_semantics_resolution|"
     r"provenance_sources|concept_dict_fingerprint|preplan_literature_bundle|"
     r"article_(?:analysis_contract|contract_audit|figure_strategy|figure_strategy_audit)|"
     r"scientific_plan_review|question_requirements(?:_review)?|plan_review_limitations|"
@@ -121,19 +124,57 @@ _AGGREGATE_FILES = re.compile(
     r"result_envelope_sidecar__[\w.-]+|[\w.-]+\.figure_contract|"
     r"figure_privacy_audit_[\w.-]+|"
     r"publication_figure_skill_summary|manuscript_figure_projection|"
+    r"landmark_scientific_runtime_receipt|missingness_strategy_notes|model_replay_index|"
+    r"complete_case_n|primary_effect|primary_or|report\.receipt|"
     r"manuscript_(?:quality_audit|critique|literature_audit|provenance|result_facts)|"
     r"reportable_scientific_claims|scientific_claims(?:_registry)?|"
     r"table_one(?:_metadata|_spec)?|[\w.-]+\.table(?:_contract|_summary)|"
     r"[\w.-]+\.scientific_claims)\.json",
 )
-# The standard Table 1 producers emit variable-level counts and statistics.
-# A CSV is admitted only under one of these registered output roles.
-_TABLE_ONE_FILES = {"table_one.csv", "landmark_table_one.csv", "continuous_landmark_table_one.csv"}
+# Registered aggregate outputs of the runners, reporting and figure owners.
+_AGGREGATE_TABLES = {
+    "absolute_risk_context.csv", "absolute_risk_context_source_data.csv",
+    "adjusted_association_coefficients.csv", "adjusted_association_estimates.csv",
+    "adjusted_association_estimates_source_data.csv", "analytic_denominators.csv",
+    "coefficients.csv", "continuous_landmark_table_one.csv",
+    "data_quality_measurement_process_source_data.csv", "data_quality_missingness_source_data.csv",
+    "data_quality_source_missingness_panel_source_data.csv", "event_timing_audit.csv",
+    "exposure_component_completeness_audit.csv", "exposure_outcome_distribution.csv",
+    "exposure_outcome_distribution_source_data.csv", "landmark_adjusted_absolute_risk.csv",
+    "landmark_adjusted_absolute_risk_source_data.csv", "landmark_linear_sensitivity.csv",
+    "landmark_population_flow.csv", "landmark_rcs_contrasts.csv", "landmark_rcs_curve.csv",
+    "landmark_rcs_curve_source_data.csv", "landmark_table_one.csv",
+    "landmark_variable_opportunity_sensitivity.csv", "measurement_process_audit.csv",
+    "measurement_source_audit.csv", "membership_change_summary.csv", "missingness_audit.csv",
+    "missingness_measurement_audit.csv", "model_summaries.csv",
+    "ordered_stratified_outcomes.csv", "ordinal_trend.csv", "outcome_label_executability.csv",
+    "primary_result_input_source_data.csv", "primary_result_outcome_source_data.csv",
+    "primary_result_prevalence_source_data.csv", "primary_result_risk_difference_source_data.csv",
+    "probe_variable_profile.csv", "robustness_matrix.csv", "robustness_matrix_source_data.csv",
+    "robustness_plot_bound_statistics_source_data.csv",
+    "robustness_plot_robustness_summary_source_data.csv", "robustness_plot_source_data.csv",
+    "robustness_summary.csv", "robustness_summary_source_data.csv",
+    "robustness_variant_coefficients.csv", "sensitivity_comparison.csv",
+    "sensitivity_specification_grid.csv", "sensitivity_specification_matrix.csv", "table_one.csv",
+}
+_FUNCTIONAL_FORM_TABLE = re.compile(
+    r"[\w.-]+_functional_form_sensitivity(?:_exposure_(?:contrasts(?:_source_data)?|curve))?\.csv",
+)
+_AGGREGATE_REPORTS = {"report.md", "manuscript_provenance.json", "step_attempt_history.jsonl"}
+_FIGURE_SUFFIXES = {".svg", ".png", ".pdf", ".tiff"}
+_ROW_FIELD = re.compile(
+    r"(?:^|_)(?:patient|subject|person|stay|icu_?stay|hadm|admission|encounter|row|record)_?"
+    r"(?:id|identifier|key|index|hash)(?:_|$)|"
+    r"^(?:patient|subject|person|stay|hadm|icustay|patient[a-z]*stayid|uniquepid|mrn)$",
+)
+_ROW_NAME = re.compile(r"(?:^|_)(?:patient|subject|person|row)_(?:level|rows)(?:_|$)")
+_MAX_HEADER = 16 * 1024
 _FOOTNOTE = re.compile(r"(?m)^\[\^(?P<id>claim_[\w.-]+)\]:[ \t]*(?P<definition>[^\n]*)\n?|\[\^(?P<ref>claim_[\w.-]+)\]")
 _EVIDENCE_LINK = re.compile(r'\[(?P<alias>[^\]\n]+)\]\((?P<path>evidence/[^\s)]+)(?:\s+"sha256=(?P<sha>[0-9a-fA-F]+)")?\)')
 _AUTHORITY_MARKUP = re.compile(r"\{(?:evidence|claim)\s*:|<!--\s*(?:UNTRACED|MISCITED|AMBIGUOUS|EVIDENCE MISSING):", re.I)
 _STATUS = {"passed": "passed", "draft_with_open_items": "draft_with_open_items", "not_passed": "blocked", "blocked": "blocked"}
 _MAX_BYTES = 64 * 1024 * 1024
+_READER_LABEL_AUDIT = getattr(manuscript_reader, "project_and_audit_reader_displays", None)
 
 
 class ReplayError(ValueError):
@@ -154,56 +195,105 @@ def _reason(code, module, finding_class=None):
     return Reason(code, module, finding_class or classify_finding_code(code))
 
 
-def _archive_file_allowed(relative: Path) -> bool:
+def _archive_file_allowed(
+    relative: Path, *, product_name: str = "", figure: bool = False, table_one: bool = False,
+) -> bool:
     parts = relative.parts
+    if relative.is_absolute() or ".." in parts:
+        return False
     if len(parts) == 1:
         return relative.name in _ROOT_FILES
-    if len(parts) != 2 or parts[0] != "evidence":
+    if len(parts) == 2 and parts[0] == "evidence":
+        if relative.name in _LEDGER_FILES or _protected_digest_sidecar(relative):
+            return True
+        basename = product_name or relative.name.partition("__")[2]
+    elif len(parts) == 4 and parts[0] == "steps" and parts[2] == "outputs":
+        basename = relative.name
+    else:
         return False
-    if relative.name in _LEDGER_FILES:
-        return True
-    prefix, sep, basename = relative.name.partition("__")
-    return bool(sep and prefix and _AGGREGATE_FILES.fullmatch(basename))
+    return (
+        bool(_AGGREGATE_FILES.fullmatch(basename)) or basename in _AGGREGATE_REPORTS
+        or ((table_one or bool(product_name)) and (
+            basename in _AGGREGATE_TABLES or bool(_FUNCTIONAL_FORM_TABLE.fullmatch(basename))
+        ))
+        or (figure and relative.suffix in _FIGURE_SUFFIXES)
+    )
 
 
-def _read_archive_file(source: Path, relative: Path, *, figure=False, table_one=False) -> bytes | None:
-    # The only binary exceptions are the exact host-delivery PDF and a typed
-    # figure's rendered assets. No input path from prose is ever opened here.
-    if relative.suffix.lower() == ".parquet" or (
-        relative.suffix.lower() == ".csv" and relative.name.lower().split("__")[-1].startswith("cohort")
-    ):
+def _row_file(relative: Path) -> bool:
+    suffix = relative.suffix.lower()
+    return suffix == ".parquet" or any(
+        name.startswith("cohort_analysis")
+        or (suffix == ".csv" and name.startswith("cohort"))
+        or _ROW_FIELD.search(Path(name).stem)
+        or _ROW_NAME.search(Path(name).stem)
+        for name in relative.name.lower().split("__")
+    )
+
+
+def _protected_digest_sidecar(relative: Path) -> bool:
+    return (
+        len(relative.parts) == 2 and relative.parts[0] == "evidence"
+        and relative.suffix == ".sha256" and _row_file(relative.with_suffix(""))
+    )
+
+
+def _aggregate_csv_header(stream, *, figure_source: bool) -> bytes:
+    # Unbuffered reads ensure a rejected header never pulls in payload bytes.
+    header = stream.readline(_MAX_HEADER + 1)
+    try:
+        fields, = csv.reader([header.decode("utf-8-sig")], strict=True)
+    except (ValueError, csv.Error):
+        raise ReplayError("replay_unsafe_archive_file") from None
+    normalized = {re.sub(r"[^a-z0-9]+", "_", field.lower()).strip("_") for field in fields}
+    if figure_source:
+        # Renderers index rows of an already aggregated source table.
+        normalized.discard("source_row_index")
+    if not fields or len(header) > _MAX_HEADER or any(_ROW_FIELD.search(field) for field in normalized):
         raise ReplayError("replay_unsafe_archive_file")
-    if not (
-        _archive_file_allowed(relative) or (
-            len(relative.parts) == 2 and relative.parts[0] == "evidence" and (
-                (figure and relative.suffix in {".svg", ".png", ".pdf"})
-                or (table_one and relative.name.partition("__")[2] in _TABLE_ONE_FILES)
-            )
-        )
-    ):
+    return header
+
+
+def _read_archive_file(source: Path, relative: Path, **role) -> bytes | None:
+    digest_only = _protected_digest_sidecar(relative)
+    if (_row_file(relative) and not digest_only) or not _archive_file_allowed(relative, **role):
         raise ReplayError("replay_unsafe_archive_file")
+    limit = 66 if digest_only else _MAX_BYTES
     try:
         with SecureDirectory(source / relative.parent) as directory:
             info = directory.stat(relative.name)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise ReplayError("replay_unsafe_archive_file")
+            if info.st_size > limit:
+                raise ReplayError("replay_archive_file_oversize")
             fd = directory.open(relative.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-            with os.fdopen(fd, "rb") as stream:
+            is_csv = relative.suffix.lower() == ".csv"
+            with os.fdopen(fd, "rb", buffering=0 if is_csv or digest_only else -1) as stream:
                 opened = os.fstat(stream.fileno())
                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                     raise ReplayError("replay_unsafe_archive_file")
-                data = stream.read(_MAX_BYTES + 1)
-            if len(data) > _MAX_BYTES:
+                header = _aggregate_csv_header(
+                    stream, figure_source=relative.name.endswith("_source_data.csv"),
+                ) if is_csv else b""
+                data = header + stream.read(limit + 1 - len(header))
+            if len(data) > limit:
                 raise ReplayError("replay_archive_file_oversize")
+            if digest_only and not re.fullmatch(rb"[0-9a-fA-F]{64}\r?\n?", data):
+                raise ReplayError("replay_unsafe_archive_file")
             return data
     except FileNotFoundError:
         return None
 
 
-def _copy_file(source, target, relative, *, figure=False, table_one=False):
-    data = _read_archive_file(source, relative, figure=figure, table_one=table_one)
+def _copy_file(source, target, relative, **role):
+    data = _read_archive_file(source, relative, **role)
     if data is not None:
-        (target / relative).write_bytes(data)
+        destination = target / relative
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        destination.write_bytes(data)
+        if relative.name in {"manifest.json", "manifest_partial.json"}:
+            source_stat = (source / relative).stat(follow_symlinks=False)
+            os.utime(destination, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
 
 
 def _snapshot(source: Path, target: Path) -> EvidenceStore:
@@ -226,19 +316,23 @@ def _snapshot(source: Path, target: Path) -> EvidenceStore:
         relative = Path(record.get("relative_path") or "")
         if len(relative.parts) == 1:
             relative = Path("evidence") / relative
-        figure = (
-            record.get("kind") == "figure" and len(relative.parts) == 2
-            and relative.parts[0] == "evidence" and relative.suffix in {".svg", ".png", ".pdf"}
-        )
-        table_one = (
-            len(relative.parts) == 2 and relative.parts[0] == "evidence"
-            and record.get("kind") == "table"
-            and record.get("generation_mode") == "deterministic_standard"
-            and relative.name == f"{record.get('evidence_id')}__{relative.name.partition('__')[2]}"
-            and relative.name.partition("__")[2] in _TABLE_ONE_FILES
-        )
-        if _archive_file_allowed(relative) or figure or table_one:
-            _copy_file(source, target, relative, figure=figure, table_one=table_one)
+        if len(relative.parts) != 2 or relative.parts[0] != "evidence":
+            continue
+        prefix = f"{record.get('evidence_id')}__"
+        name = relative.name.removeprefix(prefix)
+        figure = record.get("kind") == "figure"
+        registered_table = record.get("kind") in {"table", "statistic"} and name != relative.name
+        role = {"product_name": name if registered_table else "", "figure": figure}
+        if _archive_file_allowed(relative, **role) and (
+            not _row_file(relative) or _protected_digest_sidecar(relative)
+        ):
+            _copy_file(source, target, relative, **role)
+        step = record.get("produced_by_step")
+        if not isinstance(step, str) or not re.fullmatch(r"[\w.-]+", step) or name == relative.name:
+            continue
+        output = Path("steps", step, "outputs", name)
+        if _archive_file_allowed(output, **role) and not _row_file(output):
+            _copy_file(source, target, output, **role)
     return EvidenceStore(target, enforcement_mode="strict")
 
 
@@ -290,7 +384,7 @@ def _scientific_body(text):
     return re.sub(
         r"(?ms)^##[ \t]+([^\n]+)\n.*?(?=^##[ \t]+|\Z)",
         lambda part: "" if (
-            is_audit_section_title(part[1]) or part[1].strip() == EDITORIAL_APPENDIX_TITLE
+            is_audit_section_title(part[1]) or part[1].strip() == OPEN_ITEMS_APPENDIX_HEADING
         ) else part[0],
         text,
     )
@@ -333,13 +427,27 @@ def _verify_bound_evidence(text, evidence, steps, verified):
     statuses = set()
     records = {record.relative_path: record for record in verified}
     archived = {record.relative_path: record for record in evidence.records()}
+    active = {
+        record.relative_path: record for record in current_evidence_records(list(archived.values()), steps)
+    }
     clean = _scientific_body(text)
     for match in _EVIDENCE_LINK.finditer(clean):
         record = records.get(match["path"])
         if record is None:
             prior = archived.get(match["path"])
             relative = Path(match["path"])
-            if prior is not None and not (evidence.root / relative).exists():
+            sidecar = Path(f"{relative}.sha256")
+            if match["path"] in active and _protected_digest_sidecar(sidecar) and sidecar.as_posix() in records:
+                # This use checks a digest stamp only. Numeric, table and
+                # cohort readers still require their normal verified inputs.
+                data = _read_archive_file(evidence.root, sidecar)
+                if (
+                    data is None or hashlib.sha256(data).hexdigest() != records[sidecar.as_posix()].sha256
+                    or data.decode("ascii").strip().lower() != prior.sha256
+                    or not match["sha"] or not prior.sha256.startswith(match["sha"].lower())
+                ):
+                    statuses.add("replay_evidence_link_unverified")
+            elif prior is not None and not (evidence.root / relative).exists():
                 statuses.add("replay_evidence_source_unavailable")
             else:
                 statuses.add("replay_evidence_link_unverified")
@@ -391,6 +499,22 @@ def _numeric_replay(text, origin, *, evidence, steps, literature):
                   if offset in replay_refs and replay_refs[offset] in binding}, set()
 
 
+def _reader_findings(text, *, plan, context, records, root, language):
+    if _READER_LABEL_AUDIT is not None:
+        _, _, findings = _READER_LABEL_AUDIT(
+            text, plan=plan, context=context, records=records, run_dir=root, language=language,
+        )
+        return findings
+    # Historical write phases projected the reader's exhibits before the
+    # standalone reader-label gate existed.
+    if plan is not None:
+        build_manuscript_tables(
+            plan=plan, evidence_records=records, run_dir=root, context=context, language=language,
+        )
+    build_manuscript_figures(evidence_records=records, run_dir=root, language=language)
+    return ()
+
+
 def _audit_candidate(root, text, origin, evidence, steps, plan, context, literature, language, reasons):
     labels = dict(plan.display_labels or {}) if plan is not None else {}
     verified = evidence.current_verified_records(steps)
@@ -416,17 +540,17 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
         reasons.add(_reason("causal_delivery_gate", "write_phase"))
 
     try:
-        _, _, label_findings = project_and_audit_reader_displays(
-            text, plan=plan, context=context, records=verified, run_dir=root, language=language,
+        label_findings = _reader_findings(
+            text, plan=plan, context=context, records=verified, root=root, language=language,
         )
     except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError) as exc:
         module = "manuscript_tables" if isinstance(exc, ManuscriptTableProjectionError) else "manuscript_figures"
         reasons.add(_reason(f"{module}_projection_unverified", module))
         # Exhibit verification can fail independently of a leak in the prose.
-        label_findings = audit_reader_display_labels(
+        label_findings = manuscript_labels.audit_reader_display_labels(
             text, paper_language_display_labels(context, labels, language=language),
             context=context, language=language,
-        )
+        ) if _READER_LABEL_AUDIT is not None else ()
     for finding in label_findings:
         if finding.blocking:
             reasons.add(_reason(finding.code, "manuscript_labels"))
@@ -454,13 +578,17 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
                 plan=plan, evidence_records=verified, run_dir=root, context=context, language=language,
             ) if plan else (),
             reader_figures=declared_figure_callouts(
-                analysis_plan=plan, evidence_records=verified, run_dir=root, context=context, language=language,
+                analysis_plan=plan, evidence_records=verified, run_dir=root, language=language,
+                **({"context": context} if "context" in signature(declared_figure_callouts).parameters else {}),
             ),
         ),
         "expected_primary_result_facts": primary_facts,
         "registered_diagnostic_kinds": registered_diagnostic_kinds_from_records(steps, evidence=evidence),
     }
-    audit = audit_manuscript_quality(text, context=context, **quality_inputs)
+    audit = audit_manuscript_quality(
+        text, **quality_inputs,
+        **({"context": context} if "context" in signature(audit_manuscript_quality).parameters else {}),
+    )
     section_errors = quality_repair_section_errors(text, **quality_inputs)
     literals = extract_bound_numeric_literals(text, binding)
     section_codes = {
@@ -479,7 +607,7 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
     open_items = 0
     editorial_labels = [finding for finding in label_findings if not finding.blocking]
     saved_appendix = origin != "scaffold" and bool(re.search(
-        rf"(?m)^##[ \t]+{re.escape(EDITORIAL_APPENDIX_TITLE)}[ \t]*$", text,
+        rf"(?m)^##[ \t]+{re.escape(OPEN_ITEMS_APPENDIX_HEADING)}[ \t]*$", text,
     ))
     if saved_appendix and not reasons:
         receipt_state = readiness_editorial_draft_state(
@@ -541,7 +669,7 @@ def _replay_snapshot(root, evidence, reasons, result):
     gates = saved_status.get("gates") or gate.get("gates") or gate
     if not isinstance(gates, dict):
         raise ReplayError("replay_malformed_saved_metadata")
-    manifest = _json_object(root, "manifest.json") or _json_object(root, "manifest_partial.json")
+    manifest = load_run_artifact_authority(root) or {}
     steps = manifest.get("per_step_records") or []
     if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
         raise ReplayError("replay_malformed_saved_metadata")
@@ -559,9 +687,12 @@ def _replay_snapshot(root, evidence, reasons, result):
     axes = {key: gates.get(key) for key in (
         "execution_complete", "analysis_validated", "plan_truncated", "manuscript_requested",
     )}
-    if blocked_manuscript_critique_detail(root):
+    critique = _json_object(root, "manuscript_critique.json")
+    critique_check = getattr(completion, "blocked_manuscript_critique_detail", None)
+    critique_blocked = critique_check(root) if critique_check else critique.get("status") == "blocked"
+    if critique_blocked:
         reasons.add(_reason("manuscript_critique_blocked", "completion"))
-    elif _json_object(root, "manuscript_critique.json").get("unsupported_claims"):
+    elif critique.get("unsupported_claims"):
         reasons.add(_reason("critique_unsupported_claims", "manuscript_draft_delivery"))
     host_failures = _host_failures(root, plan, reasons) if host_delivery_checks_apply(axes) else []
     try:
@@ -738,22 +869,8 @@ def compare_replays(base, current):
     return diff
 
 
-def _table(rows):
-    lines = [
-        "| Path hash | Original | Replay | Open items | Blocking reasons (module · class) |",
-        "|---|---|---|---:|---|",
-    ]
-    for row in rows:
-        reasons = ", ".join(
-            f"{item['code']} ({item['module']} · {item['class']})" for item in row["blocking_reasons"]
-        ) or "—"
-        count = row["open_items"]
-        display_count = "suppressed" if count < 10 else str((count + 5) // 10 * 10)
-        lines.append(
-            f"| {row['run_id']} | {row['original_outcome'] or 'unknown'} | {row['outcome']} "
-            f"| {display_count} | {reasons} |"
-        )
-    return "\n".join(lines)
+def _public_count(count):
+    return "suppressed" if count < 10 else str((count + 5) // 10 * 10)
 
 
 def _offline(event, args):
@@ -771,8 +888,7 @@ def main():
             "(also accepts an object with a runs list of path objects). Relative paths "
             "resolve beside the corpus file. Pilot attribution manifests resolve from "
             "--pilot-root using their saved driver summaries. Use the same archive paths "
-            "for --compare. "
-            "JSON contains exact open-item counts. The terminal table suppresses small counts."
+            "for --compare. Per-run results are written to JSON. Terminal output is aggregate only."
         ),
     )
     parser.add_argument("runs", nargs="*", type=Path)
@@ -820,7 +936,7 @@ def main():
                 raise ReplayError("replay_invalid_comparison_schema")
             payload["comparison"] = compare_replays(base, payload)
         output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(_table(rows))
+        print(" ".join(f"{outcome}={_public_count(count)}" for outcome, count in totals.items()))
     except ReplayError as exc:
         print(str(exc), file=sys.stderr)
         return 2
