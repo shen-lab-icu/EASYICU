@@ -1072,7 +1072,11 @@ def family_spec_structured_output_request(
         proposals, definitions = typing_proposals_schema()
         schema["properties"][PROPOSALS_FIELD] = proposals
         schema.setdefault("$defs", {}).update(definitions)
+    # Keep the requirement owner's cross-field guidance in the provider schema.
+    requirement_fields = schema["properties"]["question_requirements"]["items"]["properties"]
+    concepts_description = requirement_fields["concepts"]["description"]
     strictify_json_schema(schema)
+    requirement_fields["concepts"]["description"] = concepts_description
     try:
         assert_closed_json_schema(schema)
     except StrictJsonSchemaError as exc:

@@ -206,6 +206,7 @@ DEFAULT_SECTION_BY_KIND: Mapping[str, str] = MappingProxyType(
 )
 DEFAULT_SECTION_REQUIREMENT_KINDS: frozenset[str] = frozenset(DEFAULT_SECTION_BY_KIND)
 CoverageClaim = Literal["plan", "capability_gap", "definition_only", "needs_choice"]
+_DEFINITION_CONCEPTS_RULE = "For kind='definition', include at least one offered concept in concepts."
 Disposition = Literal[
     "covered",
     "covered_by_default_section",
@@ -561,18 +562,19 @@ class QuestionRequirement(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> "QuestionRequirement":
-        def invalid_clauses(shape: str) -> None:
-            # A model-level ValueError located only the entire requirement.
-            # Keep the scientific rule and locate the field the Planner can fix.
-            err = ValueError(shape)
+        def invalid_field(field: str, code: str, message: str) -> None:
+            err = ValueError(message)
             err.easyicu_safe_diagnostic = {
                 "owner": "easyicu.schema_validation_v1",
-                "reason_code": "question_requirement_clauses_invalid",
+                "reason_code": code,
             }
             raise ValidationError.from_exception_data(type(self).__name__, [{
-                "type": "value_error", "loc": ("clauses",), "input": self.clauses,
+                "type": "value_error", "loc": (field,), "input": getattr(self, field),
                 "ctx": {"error": err},
             }])
+
+        def invalid_clauses(message: str) -> None:
+            invalid_field("clauses", "question_requirement_clauses_invalid", message)
 
         concepts = [str(item).strip() for item in self.concepts]
         if any(not item for item in concepts) or len(set(concepts)) != len(concepts):
@@ -593,7 +595,11 @@ class QuestionRequirement(BaseModel):
                 "a definition is the requirement whose coverage is definition_only"
             )
         if self.kind == "definition" and not concepts:
-            raise ValueError("a definition names the concept it defines with")
+            invalid_field(
+                "concepts",
+                "question_requirement_definition_concepts_required",
+                _DEFINITION_CONCEPTS_RULE,
+            )
         if self.kind == "definition" and not self.note:
             raise ValueError("a definition says in its note which element it defines")
         if self.effect_measure is not None and self.kind != "estimand":
@@ -3336,7 +3342,10 @@ def question_requirements_schema(
                     "enum": list(get_args(RequirementKind)),
                 },
                 "quote": {"type": "string"},
-                "concepts": {"type": "array", "items": concept, "maxItems": MAX_REQUIREMENT_CONCEPTS},
+                "concepts": {
+                    "type": "array", "items": concept, "maxItems": MAX_REQUIREMENT_CONCEPTS,
+                    "description": _DEFINITION_CONCEPTS_RULE,
+                },
                 "deliverable_kinds": {
                     "type": "array", "items": {"type": "string", "enum": list(get_args(DeliverableKind))},
                 },
@@ -3409,7 +3418,8 @@ def question_requirements_shape(
         "A standalone instruction to reserve evidence-unsupported conclusions uses "
         "kind claim_boundary_statement with concepts=[] and coverage=plan. "
         "Only kind=analysis may carry non-empty clauses; otherwise clauses=[]. "
-        "Clauses tile the complete quote in order, with only whitespace or CJK/ASCII punctuation between or after them."
+        "Clauses tile the complete quote in order, with only whitespace or CJK/ASCII punctuation between or after them. "
+        + _DEFINITION_CONCEPTS_RULE
     )
 
 
