@@ -3004,6 +3004,14 @@
       "easyicu.research_agent.schema"
     ],
     [
+      "easyicu.research_agent.authority.robustness_replay_step_spec",
+      "easyicu.research_agent.planning.robustness_contract"
+    ],
+    [
+      "easyicu.research_agent.authority.robustness_replay_step_spec",
+      "easyicu.research_agent.schema"
+    ],
+    [
       "easyicu.research_agent.authority.run_input",
       "easyicu.research_agent.authority.evidence_snapshot"
     ],
@@ -6962,6 +6970,10 @@
     [
       "easyicu.research_agent.execution.runners.deterministic_robustness",
       "easyicu.research_agent.authority.plausibility"
+    ],
+    [
+      "easyicu.research_agent.execution.runners.deterministic_robustness",
+      "easyicu.research_agent.authority.robustness_replay_step_spec"
     ],
     [
       "easyicu.research_agent.execution.runners.deterministic_robustness",
@@ -12373,6 +12385,10 @@
     ],
     [
       "easyicu.research_agent.planning.capability_gap",
+      "easyicu.research_agent.planning.question_quote"
+    ],
+    [
+      "easyicu.research_agent.planning.capability_gap",
       "easyicu.research_agent.planning.requirement_coverage"
     ],
     [
@@ -14558,6 +14574,10 @@
     [
       "easyicu.research_agent.planning.requirement_coverage",
       "easyicu.research_agent.authority.landmark_continuous_survival_runtime"
+    ],
+    [
+      "easyicu.research_agent.planning.requirement_coverage",
+      "easyicu.research_agent.authority.robustness_replay_step_spec"
     ],
     [
       "easyicu.research_agent.planning.requirement_coverage",
@@ -19528,9 +19548,9 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4874,
+    "edge_count": 4879,
     "largest_scc_size": 0,
-    "module_count": 955,
+    "module_count": 956,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -19656,6 +19676,7 @@
     "easyicu.research_agent.authority.result_envelope_sidecar": "authority/result_envelope_sidecar.py",
     "easyicu.research_agent.authority.resume_plan": "authority/resume_plan.py",
     "easyicu.research_agent.authority.rmst_runtime": "authority/rmst_runtime.py",
+    "easyicu.research_agent.authority.robustness_replay_step_spec": "authority/robustness_replay_step_spec.py",
     "easyicu.research_agent.authority.run_heartbeat": "authority/run_heartbeat.py",
     "easyicu.research_agent.authority.run_input": "authority/run_input.py",
     "easyicu.research_agent.authority.run_lock": "authority/run_lock.py",

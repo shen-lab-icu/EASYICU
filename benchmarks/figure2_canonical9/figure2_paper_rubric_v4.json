@@ -381,6 +381,7 @@
     "src/easyicu/research_agent/authority/result_envelope_sidecar.py",
     "src/easyicu/research_agent/authority/resume_plan.py",
     "src/easyicu/research_agent/authority/rmst_runtime.py",
+    "src/easyicu/research_agent/authority/robustness_replay_step_spec.py",
     "src/easyicu/research_agent/authority/run_heartbeat.py",
     "src/easyicu/research_agent/authority/run_input.py",
     "src/easyicu/research_agent/authority/run_lock.py",
@@ -1638,7 +1639,6 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "447b4163745a330f438244d19159410cc2d63b1f9525fd57ccad50e37a86a9fb",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
@@ -1894,5 +1894,6 @@
     "marginal": 0.25,
     "partial": 0.55
   },
-  "authority_status": "engineering_candidate_no_formal_authority"
+  "authority_status": "engineering_candidate_no_formal_authority",
+  "scorer_tree_sha256": "4f2b0b56adfd50825c0a0b787c725ebc5804b0ac421824fbcd85fbb6547162c2"
 }

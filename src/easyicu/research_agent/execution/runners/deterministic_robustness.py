@@ -23,11 +23,18 @@ import textwrap
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence
 
 from ...authority.plausibility import FlagOnlyPlausibilityScope
 from ...authority.planned_role import unique_verified_primary_record
+from ...authority.robustness_replay_step_spec import (
+    ROBUSTNESS_REPLAY_OUTPUT_FILES,
+    ROBUSTNESS_REPLAY_OUTPUT_KINDS,
+    robustness_replay_output_kind,
+    robustness_replay_spec_has_kind_mismatch,
+    robustness_replay_spec_is_emittable,
+)
 from ...cohort.schema import build_cohort, coerce_cohort_definition
 from ...robustness.estimators import (
     _data_with_predicate_aliases,
@@ -94,7 +101,7 @@ from ...planning.robustness_contract import (
     is_host_declared_robustness_spec,
     is_researcher_explicit_robustness_spec,
 )
-from ...schema import AnalysisStep, spec_backs_every_declared_product
+from ...schema import AnalysisStep
 from ...contracts.host_scaffold import HostScaffoldedScript
 from .plausibility_receipt import render_standard_plausibility_receipt_code
 from .primary_model_contracts import (
@@ -120,40 +127,10 @@ __all__ = [
     "robustness_sensitivity_preflight_scaffold",
 ]
 
-# The one declaration of what this replay can answer: output -> canonical file.
-#
-# Keyed on the answer, not on the filename.  Several of these frames are copied
-# to additional filenames below (``sensitivity_comparison.csv`` is byte-for-byte
-# ``robustness_matrix.csv``; ``membership_change_summary.csv`` is written three
-# times), because a fail-closed gate in ``gates/contract.py`` resolves declared
-# spec/denominator tables by *filename* and those aliases are what it looks for.
-# The copies therefore stay.  What does not stay is the possibility of promising
-# a reader two products and satisfying it with one answer twice: a declaration
-# keyed here cannot name the same output for two products.
 #: This owner's one name, in its verdict and in the selector trace.  A
 #: retyped kind literal is how two layers end up disagreeing about which
 #: owner produced an artifact (task #95/N6).
 ROBUSTNESS_REPLAY_ANALYSIS_KIND = "robustness_replay"
-
-#: The product kinds this replay writes.  One declaration, read by both the
-#: emittability check and the declaration-gap verdict, so the two can never
-#: disagree about what this runner can produce -- and so ``figure`` staying out
-#: of it is a single fact rather than two places that must be edited together.
-ROBUSTNESS_REPLAY_OUTPUT_KINDS: frozenset = frozenset({"table", "statistic", "log"})
-
-ROBUSTNESS_REPLAY_OUTPUT_FILES: Mapping[str, str] = MappingProxyType(
-    {
-        "robustness_matrix": "robustness_matrix.csv",
-        "robustness_summary": "robustness_summary.csv",
-        "specification_grid": "sensitivity_specification_grid.csv",
-        "membership_change": "membership_change_summary.csv",
-        "outcome_label_executability": "outcome_label_executability.csv",
-        "missingness_strategy_notes": "missingness_strategy_notes.txt",
-        "primary_effect": "primary_effect.json",
-        "complete_case_n": "complete_case_n.json",
-    }
-)
-
 
 #: The ``kind`` half of every product identity this runner registers.
 #:
@@ -196,37 +173,6 @@ _ROBUSTNESS_PRODUCT_KINDS: Dict[str, str] = {
 }
 
 
-def robustness_replay_output_kind(output: Any) -> Optional[str]:
-    """Return the one typed-product kind this owner writes for ``output``."""
-
-    return ROBUSTNESS_REPLAY_OUTPUT_PRODUCT_KINDS.get(str(output or "").strip())
-
-
-def robustness_replay_spec_has_kind_mismatch(step: AnalysisStep) -> bool:
-    """Whether a mapped replay output is promised under an incompatible kind.
-
-    A partial declaration is deliberately not a mismatch: it may still use the
-    characterised label fallback while the plan-time declaration gate asks the
-    Planner to complete it.  This predicate only answers cases where a product
-    was mapped and then retyped away from the deterministic output's contract.
-    """
-
-    spec = step.robustness_replay_spec
-    if spec is None:
-        return False
-    for declared in step.expected_outputs or []:
-        kind, separator, product_id = str(declared or "").strip().partition(":")
-        if not separator:
-            continue
-        output = spec.output_for(product_id)
-        if output is None:
-            continue
-        required_kind = robustness_replay_output_kind(output)
-        if required_kind is not None and kind != required_kind:
-            return True
-    return False
-
-
 def canonical_robustness_output_files(
     product_files: Mapping[str, str]
 ) -> Dict[str, str]:
@@ -247,41 +193,6 @@ def canonical_robustness_output_files(
             )
         canonical[f"{kind}:{name}"] = filename
     return canonical
-
-
-def robustness_replay_spec_is_emittable(step: AnalysisStep) -> bool:
-    """Whether the step's typed replay declaration is one this runner can emit.
-
-    ``AnalysisStep`` has enforced what is malformed on its own terms (one
-    product per output, and no entry naming a product the step never declares).
-    Coverage is asked here instead, because a coverage shortfall has a safe
-    answer -- nobody claims the step -- while the same rule as a schema
-    validator made a real fresh run's own sealed plan unreadable and killed it
-    before its first step.
-
-    Nothing about the step's ``method`` label or its product names is consulted,
-    which is the entire point.  The runner's method allowlist is three strings;
-    over the recorded corpus 182 robustness steps that were neither figures nor
-    claimed by the agent-owned validation gate were turned away by it, 62 for
-    saying ``prespecified_sensitivity_analysis``.  Widening that list would be
-    worse than the gap, because this replay executes an already-locked grid and
-    a differently-scienced sensitivity analysis is not it -- so the Planner
-    declares the claim instead of the host guessing it from a label.
-    """
-
-    spec = step.robustness_replay_spec
-    if spec is None:
-        return False
-    if not all(item.output in ROBUSTNESS_REPLAY_OUTPUT_FILES for item in spec.products):
-        return False
-    if robustness_replay_spec_has_kind_mismatch(step):
-        return False
-    return spec_backs_every_declared_product(
-        step.expected_outputs,
-        spec=spec,
-        lookup="output_for",
-        allowed_kinds=ROBUSTNESS_REPLAY_OUTPUT_KINDS,
-    )
 
 
 def declared_robustness_product_registrations(

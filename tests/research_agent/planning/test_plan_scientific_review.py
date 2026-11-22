@@ -20,6 +20,7 @@ from easyicu.research_agent.literature import (
 from easyicu.research_agent.planning.figure_strategy import (
     build_article_figure_strategy,
 )
+from easyicu.research_agent.planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT
 from easyicu.research_agent.planning.design_selection import ResearchDesignSelection
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
 from easyicu.research_agent.planning.dependence_authority import (
@@ -970,19 +971,20 @@ def test_runtime_coverage_rejects_an_unbound_projection_ref() -> None:
     assert planned_model_outcomes(_plan().model_copy(update={"steps": [step]}), _context()) == ()
 
 
-def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
+@pytest.mark.parametrize("broken_binding", [None, "parent", "ordinal_coding"])
+def test_controlled_ordered_analysis_counts_both_typed_outcomes(broken_binding) -> None:
     stages = [0, 1, 2, 3]
     context = ResearchContext(
         research_question=(
-            "Assess an ordered stage against mortality and length of stay."
+            "Assess an ordered stage against event flag and followup duration."
         ),
         cohort=CohortDescriptor(
             cohort_name="synthetic",
             database="synthetic",
             n_stays=120,
             id_columns=["stay_id"],
-            outcome_columns=["death", "los_icu"],
-            requested_outcome_columns=["death", "los_icu"],
+            outcome_columns=["event_flag", "followup_duration"],
+            requested_outcome_columns=["event_flag", "followup_duration"],
         ),
         variables=[
             ConceptDescriptor(
@@ -993,36 +995,41 @@ def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
                 ordinal_levels=stages,
             ),
             ConceptDescriptor(
-                name="death", role=VariableRole.OUTCOME, dtype="int64"
+                name="event_flag", role=VariableRole.OUTCOME, dtype="int64"
             ),
             ConceptDescriptor(
-                name="los_icu", role=VariableRole.OUTCOME, dtype="float64"
+                name="followup_duration", role=VariableRole.OUTCOME, dtype="float64"
             ),
         ],
         primary_exposure="stage",
-        target_outcome="death",
+        target_outcome="event_flag",
         endpoint=EndpointSpec(
-            name="death",
+            name="event_flag",
             kind="binary",
             absence_semantics="no_absent_rows",
             levels=[0, 1],
         ),
+    )
+    exposure_term = (
+        ModelTermSpec(name="stage", role="exposure", coding="continuous", transform="identity")
+        if broken_binding == "ordinal_coding"
+        else ModelTermSpec(
+            name="stage", role="exposure", coding="ordinal_linear",
+            levels=[str(stage) for stage in stages], transform="declared_level_index",
+        )
     )
     primary = AnalysisStep(
         step_id="primary_model",
         planned_analysis_role="primary",
         intent="Fit the declared ordered exposure model.",
         method="adjusted_association_models",
-        inputs=["artifact:analysis_cohort", "stage", "death"],
+        inputs=["artifact:analysis_cohort", "stage", "event_flag"],
         expected_outputs=["table:adjusted_association_estimates"],
         model_requirements=[PlannedModelRequirement(
-            requirement_id="primary", outcome="death", outcome_type="binary",
+            requirement_id="primary", outcome="event_flag", outcome_type="binary",
             method_family="statsmodels_logit_mle", exposure_source="stage",
             analysis_role="primary", analysis_set="source_aware", covariates=[],
-            model_terms=[ModelTermSpec(
-                name="stage", role="exposure", coding="ordinal_linear",
-                levels=[str(stage) for stage in stages], transform="declared_level_index",
-            )],
+            model_terms=[exposure_term],
         )],
     )
     ordered = AnalysisStep(
@@ -1031,10 +1038,10 @@ def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
         intent="Estimate ordered gradients for both typed outcomes.",
         inputs=[
             "stage",
-            "death",
-            "los_icu",
+            "event_flag",
+            "followup_duration",
             "artifact:analysis_cohort",
-            "table:adjusted_association_estimates",
+            "table:unrelated_estimates" if broken_binding == "parent" else "table:adjusted_association_estimates",
         ],
         expected_outputs=["table:ordered_multioutcome_trend"],
         method="ordinal_stratified_descriptive_analysis",
@@ -1047,10 +1054,23 @@ def test_controlled_ordered_analysis_counts_both_typed_outcomes() -> None:
 
     review = build_plan_scientific_review(context=context, plan=plan)
 
-    assert "REQUESTED_OUTCOME_COVERAGE_INCOMPLETE" not in {
-        item.code for item in review.findings
+    owners = {
+        row["concept"]: row["owner_step_ids"]
+        for row in review.facts[OUTCOME_REQUIREMENTS_FACT]
     }
-    assert review.facts["model_covered_outcomes"] == ["death", "los_icu"]
+    findings = {item.code: item.severity for item in review.findings}
+    if broken_binding is None:
+        assert owners == {
+            "event_flag": [primary.step_id, ordered.step_id],
+            "followup_duration": [ordered.step_id],
+        }
+        assert review.facts["model_covered_outcomes"] == ["event_flag", "followup_duration"]
+        assert "REQUESTED_OUTCOME_COVERAGE_INCOMPLETE" not in findings
+    else:
+        assert owners == {"event_flag": [primary.step_id], "followup_duration": []}
+        assert review.facts["missing_model_outcomes"] == ["followup_duration"]
+        assert findings.get("REQUESTED_OUTCOME_COVERAGE_INCOMPLETE") == "blocker"
+        assert review.approval_allowed is False
 
 
 def test_time_varying_intent_is_a_runtime_blocker_not_a_new_user_decision() -> None:
