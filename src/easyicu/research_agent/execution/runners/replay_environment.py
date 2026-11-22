@@ -30,6 +30,9 @@ def replay_environment(
     env = os.environ.copy()
     env["COHORT_PARQUET"] = str(cohort_path)
     env["STEP_OUT_DIR"] = str(replay_outputs)
+    # Primary-model replay consumes only its materialized variant cohort, never
+    # the host's pre-selection universe surface.
+    env.pop("EASYICU_UNIVERSE_PARQUET", None)
     if env.get("EASYICU_HOST_RENDERED_ONLY") != "1":
         env["MPLCONFIGDIR"] = str(replay_root / "matplotlib")
     return env

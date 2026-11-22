@@ -34,17 +34,32 @@ from ..planning.robustness_contract import (
     RobustnessAxis,
     RobustnessPlanError,
     RobustnessSpec,
+    is_host_declared_robustness_spec,
     validate_robustness_specs,
 )
 
 PRIMARY_SPEC_ID = "primary"
 LOCK_FILENAME = "robustness_specs_locked.json"
-#: Why the static prediction owner found that a locked complete-case refit
-#: admits no estimate on this run's rows, in reader words.  Each names a
-#: property of the data the owner was handed.  A spec the owner does not
-#: understand, a missing column, a fit that failed or did not converge is not
-#: here: those stay unexecuted holes.  Only that owner may record one, and only
-#: for a complete-case spec (see ``_owner_may_declare_not_estimable``).
+_PREDICTION_NOT_ESTIMABLE_REASONS = frozenset(
+    {
+        "complete_case_partition_empty",
+        "complete_case_partition_single_outcome_class",
+    }
+)
+_HOST_ROBUSTNESS_NOT_ESTIMABLE_REASONS = frozenset(
+    {
+        "host_variant_preselection_universe_unavailable",
+        "host_variant_not_executable",
+    }
+)
+_ROBUSTNESS_REPLAY_OWNER_KINDS = frozenset(
+    {"robustness_replay", "robustness_sensitivity"}
+)
+#: Why a host owner found that a locked robustness variant admits no estimate
+#: on this run's data, in reader words.  Each code is authorized only for its
+#: owning host executor (see ``_owner_may_declare_not_estimable``); generated
+#: code or an unrelated owner cannot self-declare these reasons, and a fit that
+#: failed or did not converge when executable stays an unexecuted hole.
 ROBUSTNESS_NOT_ESTIMABLE_REASONS: Mapping[str, str] = MappingProxyType(
     {
         "complete_case_partition_empty": (
@@ -55,6 +70,14 @@ ROBUSTNESS_NOT_ESTIMABLE_REASONS: Mapping[str, str] = MappingProxyType(
             "the complete rows of a partition of the primary patient split "
             "carry one outcome class only, so the model can be neither "
             "refitted nor evaluated there"
+        ),
+        "host_variant_preselection_universe_unavailable": (
+            "the pre-selection cohort universe required to evaluate this "
+            "host-added cohort robustness variant was unavailable"
+        ),
+        "host_variant_not_executable": (
+            "this host-added robustness variant could not be executed under "
+            "the registered analysis contract on this run's data"
         ),
     }
 )
@@ -174,8 +197,9 @@ def matrix_panel_rows(matrix_rows: Sequence[Mapping[str, Any]]) -> List[Dict[str
             **{key: row[key] for key in (
                 "spec_id", "axis", "point_estimate", "ci_low", "ci_high", "se",
                 "evidence_id", "converged", "notes", "effect_scale",
+                "not_estimable_reason",
                 *ROBUSTNESS_IDENTITY_COLUMNS,
-            ) if key in row},
+            ) if key in row and (key != "not_estimable_reason" or str(row[key] or "").strip())},
             "n": row["modeled_analytic_n"],
             # Panel rows use a boolean; the matrix's blank retains its legacy
             # default, while a proved restatement must stay non-independent.
@@ -875,23 +899,36 @@ def _primary_row_from_records(
 
 
 def _owner_may_declare_not_estimable(
-    record: Mapping[str, Any], spec: Optional[RobustnessSpec]
+    record: Mapping[str, Any],
+    spec: Optional[RobustnessSpec],
+    reason: str = "",
 ) -> bool:
     """Whether this record's owner produces the not-estimable verdict for this spec.
 
     The record's owner is the host's own selection, never the step's words:
-    only the static prediction owner records these reasons, and only for a
-    locked complete-case refit.
+    - The static prediction owner may record prediction complete-case partition
+      reasons for a locked complete-case refit.
+    - The deterministic robustness replay owner may record host-variant
+      non-executability reasons only for host-menu-declared variants.
     """
 
-    missing = getattr(spec, "missing_override", None)
-    return bool(
-        record.get("deterministic_standard_analysis") == PREDICTION_MODEL_ANALYSIS_KIND
-        and spec is not None
-        and spec.axis == "missing"
-        and isinstance(missing, Mapping)
-        and str(missing.get("strategy") or "") == "complete_case"
-    )
+    owner_kind = str(record.get("deterministic_standard_analysis") or "").strip()
+    if spec is None or not owner_kind:
+        return False
+    if not reason or reason in _PREDICTION_NOT_ESTIMABLE_REASONS:
+        missing = getattr(spec, "missing_override", None)
+        return bool(
+            owner_kind == PREDICTION_MODEL_ANALYSIS_KIND
+            and spec.axis == "missing"
+            and isinstance(missing, Mapping)
+            and str(missing.get("strategy") or "") == "complete_case"
+        )
+    if reason in _HOST_ROBUSTNESS_NOT_ESTIMABLE_REASONS:
+        return bool(
+            owner_kind in _ROBUSTNESS_REPLAY_OWNER_KINDS
+            and is_host_declared_robustness_spec(spec.spec_id)
+        )
+    return False
 
 
 def _declared_rows_from_records(
@@ -917,7 +954,8 @@ def _declared_rows_from_records(
             # an unrelated evidence id such as a replay log.
             data["evidence_id"] = str(record.get("step_summary_evidence_id") or "")
             spec = specs_by_id.get(str(data.get("spec_id") or "").strip())
-            if not _owner_may_declare_not_estimable(record, spec):
+            reason = str(data.get("not_estimable_reason") or "").strip()
+            if not _owner_may_declare_not_estimable(record, spec, reason):
                 # The same words from generated code, another owner, or about
                 # another kind of spec stay a hole.
                 data.pop("not_estimable_reason", None)

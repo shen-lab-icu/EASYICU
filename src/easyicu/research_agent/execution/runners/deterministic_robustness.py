@@ -40,8 +40,10 @@ from ...robustness.primary_effect import (
 from .typed_input_binding import contained_regular_file
 from .replay_environment import primary_replay_refusal, replay_command, replay_environment
 from ...robustness.membership import (
+    _apply_pure_restriction,
     _identifier_column,
     _membership_audit,
+    pure_restriction_cohort_override,
     replay_locked_memberships,
 )
 from ...robustness.panel import (
@@ -70,6 +72,8 @@ from ...planning.robustness_contract import (
     COMPLETE_CASE_VARIABLES_KEY,
     ROBUSTNESS_REPLAY_OUTPUT_PRODUCT_KINDS,
     complete_case_variables,
+    is_host_declared_robustness_spec,
+    is_researcher_explicit_robustness_spec,
 )
 from ...schema import AnalysisStep, spec_backs_every_declared_product
 from ...contracts.host_scaffold import HostScaffoldedScript
@@ -847,12 +851,14 @@ def _run_robustness_preflight(
             "is required before robustness comparison"
         )
 
+    primary_cohort = _load_primary_cohort(run_dir)
     membership_rows = _membership_audit(
         specs=specs,
         cohort=cohort,
         universe=universe,
         context=context,
         exposure=exposure,
+        primary_cohort=primary_cohort,
     )
     outcome_rows = _outcome_executability_audit(
         specs=specs,
@@ -878,7 +884,6 @@ def _run_robustness_preflight(
     if _complete_primary_payload(primary):
         fitted_rows.append(_primary_panel_row(primary or {}))
 
-    primary_cohort = _load_primary_cohort(run_dir)
     if not blocking_reasons and cohort is not None and variant_fitting:
         executable_specs = _executable_specs(
             specs=specs,
@@ -897,6 +902,7 @@ def _run_robustness_preflight(
                     source=structured_source,
                     data=fit_data,
                     primary_data=cohort,
+                    primary_cohort=primary_cohort,
                     context=context,
                     out_dir=out_dir,
                 )
@@ -921,16 +927,67 @@ def _run_robustness_preflight(
             "effect scale; the validated primary estimate is retained and variants fail closed"
         )
 
+    membership_by_id = {row["spec_id"]: row for row in membership_rows}
+    outcome_by_id = {row["spec_id"]: row for row in outcome_rows}
+    missing_by_id = {row["spec_id"]: row for row in missing_rows}
+    specs_by_id = {spec.spec_id: spec for spec in specs}
+
     unexecutable_specs = _unexecutable_locked_spec_ids(
         specs=specs,
         membership_rows=membership_rows,
         outcome_rows=outcome_rows,
         missing_rows=missing_rows,
     )
-    if unexecutable_specs:
+    blocking_unexecutable: List[str] = []
+    limitation_reason_by_id: Dict[str, str] = {}
+    not_estimated_variants: List[Dict[str, Any]] = []
+    variant_limitations: List[str] = []
+    for spec_id in unexecutable_specs:
+        spec_obj = specs_by_id.get(spec_id)
+        if (
+            spec_obj is not None
+            and is_host_declared_robustness_spec(spec_obj.spec_id)
+            and not is_researcher_explicit_robustness_spec(spec_obj, context)
+        ):
+            membership = membership_by_id.get(spec_id, {})
+            if (
+                spec_obj.axis == "cohort"
+                and membership.get("membership_source") == "unavailable"
+            ):
+                reason_code = "host_variant_preselection_universe_unavailable"
+            else:
+                reason_code = "host_variant_not_executable"
+            limitation_reason_by_id[spec_id] = reason_code
+            reason_note = (
+                membership.get("notes")
+                if spec_obj.axis == "cohort"
+                else (
+                    outcome_by_id.get(spec_id, {}).get("notes")
+                    if spec_obj.axis == "outcome"
+                    else missing_by_id.get(spec_id, {}).get("notes")
+                )
+            ) or "Variant was not executable under the registered analysis contract."
+            not_estimated_variants.append(
+                {
+                    "spec_id": spec_id,
+                    "axis": spec_obj.axis,
+                    "status": "not_estimated",
+                    "not_estimable_reason": reason_code,
+                    "notes": str(reason_note),
+                }
+            )
+            limitation_line = (
+                f"Host-declared robustness variant '{spec_id}' ({spec_obj.axis}) "
+                f"was not estimated ({reason_code}): {reason_note}"
+            )
+            variant_limitations.append(limitation_line)
+            warnings.append(limitation_line)
+        else:
+            blocking_unexecutable.append(spec_id)
+    if blocking_unexecutable:
         blocking_reasons.append(
             "Locked robustness specifications are not executable under the "
-            "registered analysis contract: " + ", ".join(unexecutable_specs)
+            "registered analysis contract: " + ", ".join(blocking_unexecutable)
         )
     if _complete_primary_payload(primary) and specs and not variant_fitting:
         blocking_reasons.append(
@@ -950,9 +1007,6 @@ def _run_robustness_preflight(
             "Executable locked robustness specifications did not emit verifiable "
             "estimates: " + ", ".join(missing_estimates)
         )
-    membership_by_id = {row["spec_id"]: row for row in membership_rows}
-    outcome_by_id = {row["spec_id"]: row for row in outcome_rows}
-    missing_by_id = {row["spec_id"]: row for row in missing_rows}
     matrix_rows: List[Dict[str, Any]] = []
 
     ordered_ids = [PRIMARY_SPEC_ID, *[spec.spec_id for spec in specs]]
@@ -1036,7 +1090,13 @@ def _run_robustness_preflight(
             estimability_status = "not_independent"
         elif converged:
             estimability_status = "estimated"
-        elif outcome_audit.get("outcome_executable") is False:
+        elif spec_id in limitation_reason_by_id:
+            estimability_status = "not_estimated"
+        elif (
+            outcome_audit.get("outcome_executable") is False
+            or membership.get("membership_executable") is False
+            or missing_audit.get("strategy_executable") is False
+        ):
             estimability_status = "not_executable"
         else:
             estimability_status = "not_converged"
@@ -1058,6 +1118,11 @@ def _run_robustness_preflight(
                 "axis": axis,
                 "converged": converged,
                 "estimability_status": estimability_status,
+                **(
+                    {"not_estimable_reason": limitation_reason_by_id[spec_id]}
+                    if spec_id in limitation_reason_by_id
+                    else {}
+                ),
                 "membership_n": membership.get("variant_membership_n"),
                 "membership_executable": membership.get("membership_executable"),
                 "outcome_executable": outcome_audit.get("outcome_executable"),
@@ -1276,7 +1341,13 @@ def _run_robustness_preflight(
         "limitations": [
             "Same stay-level scalar outcome labels are not treated as independent variants.",
             "Event timing is used only when an explicit outcome-time column exists.",
+            *variant_limitations,
         ],
+        **(
+            {"not_estimated_variants": not_estimated_variants}
+            if not_estimated_variants
+            else {}
+        ),
     }
     if structured_source is not None:
         source_summary = structured_source["summary"]
@@ -1608,6 +1679,7 @@ def _fit_structured_robustness_rows(
     source: Dict[str, Any],
     data: Any,
     primary_data: Any,
+    primary_cohort: Any = None,
     context: Any,
     out_dir: Path,
 ) -> tuple[List[RobustnessPanelRow], List[str], Dict[str, Any]]:
@@ -1726,6 +1798,8 @@ def _fit_structured_robustness_rows(
                 spec=spec,
                 source=source,
                 data=data,
+                primary_data=primary_data,
+                primary_cohort=primary_cohort,
                 context=context,
                 out_dir=out_dir,
             )
@@ -2278,6 +2352,8 @@ def _replay_primary_model_for_cohort(
     data: Any,
     context: Any,
     out_dir: Path,
+    primary_data: Any = None,
+    primary_cohort: Any = None,
 ) -> Dict[str, Any]:
     """Run the completed primary analysis script on one locked cohort override."""
 
@@ -2290,13 +2366,26 @@ def _replay_primary_model_for_cohort(
     if replay_root.exists():
         shutil.rmtree(replay_root)
     try:
-        data_for_filter = _data_with_predicate_aliases(
-            data=data,
-            cohort_definition=spec.cohort_override,
-            exposure=str(source["primary_contract"].get("exposure_source") or ""),
-            context=context,
+        exposure = str(source["primary_contract"].get("exposure_source") or "")
+        restriction = pure_restriction_cohort_override(
+            spec.cohort_override, primary_cohort
         )
-        variant_cohort = build_cohort(spec.cohort_override, data=data_for_filter)
+        if restriction is not None and primary_data is not None:
+            variant_cohort = _apply_pure_restriction(
+                restriction=restriction,
+                cohort=primary_data,
+                universe=data,
+                exposure=exposure,
+                context=context,
+            )
+        else:
+            data_for_filter = _data_with_predicate_aliases(
+                data=data,
+                cohort_definition=spec.cohort_override,
+                exposure=exposure,
+                context=context,
+            )
+            variant_cohort = build_cohort(spec.cohort_override, data=data_for_filter)
     except Exception as exc:
         return _blocked_structured_replay(
             spec=spec,

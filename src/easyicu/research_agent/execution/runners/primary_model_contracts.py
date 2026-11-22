@@ -168,6 +168,12 @@ def variant_typed_manifest_path(
         and is_closed_cohort_product_key(item.get("input_key"))
     ]
     if not cohort_keys:
+        typed_cohort = str(
+            (source.get("summary") or {}).get("typed_cohort_input") or ""
+        ).strip()
+        if typed_cohort and is_closed_cohort_product_key(typed_cohort):
+            cohort_keys = [typed_cohort]
+    if not cohort_keys:
         return None
     if len(cohort_keys) != 1:
         raise ValueError("registered primary model has no unique typed cohort binding")

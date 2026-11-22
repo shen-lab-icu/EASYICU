@@ -43,6 +43,7 @@ from ..planning.family_spec import (
     DESCRIPTIVE_FAMILY_ID,
     FIXED_WINDOW_TRAJECTORY_FAMILY_ID,
     LANDMARK_CONTINUOUS_SURVIVAL_FAMILY_ID,
+    LANDMARK_SPLINE_FAMILY_ID,
     LANDMARK_SURVIVAL_FAMILY_ID,
     PHENOTYPING_FAMILY_ID,
     PREDICTION_FAMILY_ID,
@@ -1929,10 +1930,31 @@ def run_family_spec_attempt(
     if require_robustness_intent and any(
         step.module_id == "robustness_replay" for step in outline.steps
     ):
+        # Landmark-spline robustness is projection-only (contrasts + linear
+        # sensitivity + complete-case documentation) and cannot execute cohort
+        # re-fits; never lock a cohort-axis menu variant its owner cannot run.
+        allow_cohort_variants = request.family_id != LANDMARK_SPLINE_FAMILY_ID
+        variant_limitations: list[dict[str, str]] = []
+        if not allow_cohort_variants:
+            variant_limitations.append(
+                {
+                    "axis": "cohort",
+                    "reason_code": "projection_only_robustness_owner",
+                    "note": (
+                        "Skipped host cohort-axis robustness variant because "
+                        "the landmark-spline robustness owner projects signed "
+                        "spline/linear outputs rather than replaying cohort exclusions."
+                    ),
+                }
+            )
+            attempt.prompt_metrics["family_spec_robustness_variant_limitations"] = (
+                variant_limitations
+            )
         foundation_materialization = fill_foundation_variants(
             foundation_materialization,
             context=context,
             outline=outline,
+            allow_cohort_variants=allow_cohort_variants,
         )
         draft = replace(draft, foundation=foundation_materialization)
     attempt.foundation = foundation_materialization

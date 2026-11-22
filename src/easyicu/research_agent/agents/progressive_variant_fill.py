@@ -103,6 +103,7 @@ def fill_foundation_variants(
     on_filled: Any = None,
     min_axes: int = MIN_INDEPENDENT_ROBUSTNESS_AXES,
     limit: int = MAX_HOST_VARIANTS,
+    allow_cohort_variants: bool = True,
 ) -> ProgressiveFoundationMaterialization:
     """Return the foundation with available independent variants across distinct axes.
 
@@ -136,10 +137,14 @@ def fill_foundation_variants(
     menu = build_variant_menu(context, model_variables=model_variables)
     present = {item.spec_id for item in existing}
     added: list[ProgressiveRobustnessIntent] = []
+    skipped_unsupported: list[Any] = []
     for entry in menu:
         if len(covered_axes) >= min_axes or len(existing) + len(added) >= limit:
             break
         if not entry.available or entry.intent is None:
+            continue
+        if not allow_cohort_variants and entry.intent.axis == "cohort":
+            skipped_unsupported.append(entry)
             continue
         if entry.spec_id in present:
             continue
@@ -155,13 +160,27 @@ def fill_foundation_variants(
         added.append(entry.intent)
         covered_axes.add(entry.intent.axis)
     if not added:
+        if on_filled is not None and skipped_unsupported:
+            unavailable = tuple(
+                item for item in menu if not item.available
+            ) + tuple(skipped_unsupported)
+            on_filled(
+                VariantFill(
+                    foundation=foundation,
+                    added=(),
+                    unavailable=unavailable,
+                    has_independent_variant=bool(covered_axes),
+                )
+            )
         return materialization
     filled_foundation = foundation.model_copy(
         update={"robustness_intents": [*existing, *added]}
     )
     updated = materialization.model_copy(update={"foundation": filled_foundation})
     if on_filled is not None:
-        unavailable = tuple(item for item in menu if not item.available)
+        unavailable = tuple(item for item in menu if not item.available) + tuple(
+            skipped_unsupported
+        )
         on_filled(
             VariantFill(
                 foundation=filled_foundation,

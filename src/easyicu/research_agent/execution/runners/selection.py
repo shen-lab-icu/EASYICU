@@ -118,6 +118,8 @@ from .association_binary_sensitivity_executor import (
 from .deterministic_robustness import (
     ROBUSTNESS_REPLAY_ANALYSIS_KIND,
     robustness_replay_declaration_verdict,
+    robustness_replay_spec_is_emittable,
+    robustness_sensitivity_preflight_code,
 )
 from .exposure_outcome_distribution_executor import (
     exposure_outcome_distribution_declaration_verdict,
@@ -322,6 +324,16 @@ def _missingness_reason(context: StepExecutorContext) -> str:
         "missingness_complete_case_audit": "missingness_complete_case_contract_preflight",
         "declared_missingness_audit_products": "missingness_audit_product_capability_preflight",
     }[_missingness_kind(context)]
+
+
+def _landmark_spline_robustness_owns(context: StepExecutorContext) -> bool:
+    return bool(
+        landmark_spline_robustness_executor_owns_step(
+            context.step,
+            plan=context.plan,
+            authority=context.current_case_scientific_runtime_authority,
+        )
+    )
 
 
 def _build_registry() -> StepExecutorRegistry:
@@ -1264,13 +1276,25 @@ def _build_registry() -> StepExecutorRegistry:
         ),
         StepExecutor(
             key=ROBUSTNESS_REPLAY_ANALYSIS_KIND,
-            owns=lambda _c: False,
+            applicable=lambda c: not (
+                isinstance(
+                    c.current_case_scientific_runtime_authority,
+                    LandmarkSplineRuntimeAuthority,
+                )
+                and _landmark_spline_robustness_owns(c)
+            ),
+            owns=lambda c: robustness_replay_spec_is_emittable(c.step),
             declaration_verdict=lambda c: robustness_replay_declaration_verdict(c.step),
-            render=lambda _c: "",
+            render=lambda c: robustness_sensitivity_preflight_code(
+                c.step,
+                plausibility_scope=c.plausibility_scope,
+            ),
             analysis_kind=ROBUSTNESS_REPLAY_ANALYSIS_KIND,
-            selection_reason="unreachable_declaration_only_route",
-            progress_message="",
-            consumed_input_keys=lambda _c: (),
+            selection_reason="robustness_replay_contract_preflight",
+            progress_message="Using deterministic robustness replay executor",
+            consumed_input_keys=lambda c: tuple(
+                key for key in (c.step.inputs or ()) if ":" in str(key)
+            ),
         ),
     )
     for route in routes:
