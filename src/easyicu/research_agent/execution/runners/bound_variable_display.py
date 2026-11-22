@@ -10,6 +10,7 @@ from typing import Any, Mapping
 from ...figures.display_labels import figure_language_labels
 from ...planning.exposure_group_reader_names import exposure_group_reader_names
 from ...research_context.typed import parse_research_context_json
+from ...reporting.manuscript_labels import paper_language_display_labels
 from .typed_input_binding import contained_regular_file, sha256_file
 
 
@@ -81,6 +82,7 @@ def load_bound_variable_descriptions(
         result[variable.name] = description
     # Grouping and level names are sealed into this context; a derived
     # column's source description may instead be CJK or its internal code.
+    result = paper_language_display_labels(context, result)
     result.update(exposure_group_reader_names(context))
     return result
 
@@ -104,8 +106,9 @@ def load_bound_grouping_variable(
 
 def load_bound_variable_display(
     *, run_dir: Path, manifest: Mapping[str, Any], step_id: str, column: str,
+    language: str = "en",
 ) -> BoundVariableDisplay:
-    """No clinical name, unit conversion, or scientific choice is inferred."""
+    """Project the bound variable name for display and keep its exact unit."""
     if manifest.get("step_id") != step_id:
         raise ValueError("variable display manifest belongs to another step")
     context_bytes, context_sha = _bound_bytes(run_dir, manifest, "context")
@@ -122,8 +125,11 @@ def load_bound_variable_display(
     label = labels.get(column) or variable.description or column
     if not isinstance(label, str) or not label.strip():
         raise ValueError("variable display label must be nonempty text")
+    localized = paper_language_display_labels(context, {column: label}, language=language)
+    if column not in localized:
+        raise ValueError("variable has no reader display label")
     unit = variable.unit.strip() if variable.unit else None
-    return BoundVariableDisplay(column, label.strip(), unit, context_sha, plan_sha)
+    return BoundVariableDisplay(column, localized[column], unit, context_sha, plan_sha)
 
 
 def load_bound_outcome_label(

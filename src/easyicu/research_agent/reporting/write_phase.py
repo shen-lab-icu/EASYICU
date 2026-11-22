@@ -73,6 +73,7 @@ from .manuscript_figures import (
     ReaderFigureCallout,
     build_manuscript_figures,
     declared_figure_callouts,
+    project_figure_reader_labels,
     reader_figure_digest,
     register_manuscript_figure_projection,
     select_figure_exports,
@@ -110,7 +111,8 @@ from .manuscript_audit_repair import (
     unregistered_evidence_feedback,
 )
 from .manuscript_labels import (
-    ReaderLabelFinding, normalize_paper_language, reader_claim_labels,
+    CJK_READER_LABEL, MISSING_READER_LABEL, RAW_READER_LABEL, ReaderLabelFinding,
+    normalize_paper_language, paper_display_text_projector, reader_claim_labels,
 )
 from .manuscript_source_name import (
     ensure_registered_source_database_facts,
@@ -876,16 +878,18 @@ class _BindingStageResult:
 def _record_reader_label_findings(
     findings: List[ValidationFinding], label_findings: Sequence[ReaderLabelFinding],
 ) -> None:
+    messages = {
+        CJK_READER_LABEL: "English reader displays contain unresolved CJK labels.",
+        RAW_READER_LABEL: "Reader content exposes codes with a registered display label.",
+        MISSING_READER_LABEL: "Reader content includes categories that need a registered display label.",
+    }
     for code in dict.fromkeys(finding.code for finding in label_findings):
         related = [finding for finding in label_findings if finding.code == code]
         blocking = related[0].blocking
         findings.append(ValidationFinding(
             validator="manuscript_reader_labels",
             severity="error" if blocking else "warning",
-            message=(
-                "Reader content exposes codes with a registered display label." if blocking
-                else "Reader content includes categories that need a registered display label."
-            ),
+            message=messages[code],
             detail={
                 "reason_code": code,
                 "finding_class": "integrity" if blocking else "editorial",
@@ -1925,6 +1929,7 @@ def _draft_manuscript(
         evidence_records=current_verified_evidence_records,
         run_dir=run_dir,
         analysis_plan=execute_result.plan,
+        context=context,
         language=run_language,
     )
     preferred_writer_evidence_names = _preferred_writer_evidence_names(
@@ -2850,6 +2855,9 @@ def _bind_and_review_manuscript(
         reader_tables=reader_tables,
         reader_figures=reader_figures,
     )
+    if normalize_paper_language(manuscript_language) == "en":
+        project_text = paper_display_text_projector(context, reader_display_labels, language="en")
+        evidence_bound_scaffold = project_text(evidence_bound_scaffold)
     bound_unfiltered = evidence.bind_manuscript(
         evidence_bound_scaffold,
         per_step_records=per_step_records,
@@ -3680,6 +3688,9 @@ def _publish_and_audit_manuscript(
             )
             findings.extend(figure_projection.findings)
             register_manuscript_figure_projection(evidence, figure_projection)
+            figure_projection = project_figure_reader_labels(
+                figure_projection, context=context, plan=plan, language=paper_language,
+            )
             figures_without_latex_export = figure_projection.omitted_evidence_ids
             if figures_without_latex_export:
                 findings.append(
@@ -3709,6 +3720,11 @@ def _publish_and_audit_manuscript(
                 manuscript_title
                 or f"EasyICU research-agent: {context.research_question}"
             )
+            if paper_language == "en":
+                project_text = paper_display_text_projector(
+                    context, plan.display_labels if plan else {}, language=paper_language,
+                )
+                effective_title = project_text(effective_title)
             write_manuscript_audit_appendix(
                 run_dir,
                 bound_text=bound,
@@ -4744,7 +4760,7 @@ def run_write_phase(
     )
     if any(finding.blocking for finding in binding.reader_label_findings):
         return blocked_write_result(
-            binding.bound_path, "Replace leaked category codes and keys with their registered reader labels."
+            binding.bound_path, str(ManuscriptRegisteredLabelLeak(binding.reader_label_findings))
         )
     causal_blockers = _causal_delivery_blockers(
         bound=binding.bound,

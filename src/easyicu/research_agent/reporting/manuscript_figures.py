@@ -11,7 +11,7 @@ import csv
 import json
 from xml.etree import ElementTree as ET
 from decimal import Decimal, InvalidOperation
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -27,7 +27,7 @@ from ..figures.contracts import (
 )
 from ..figures.publication import FigureContract
 from ..schema import AnalysisPlan, ValidationFinding
-from .manuscript_labels import ReaderFigureText, normalize_paper_language
+from .manuscript_labels import ReaderFigureText, normalize_paper_language, paper_display_text_projector
 
 
 class ManuscriptFigureProjectionError(ValueError):
@@ -298,6 +298,22 @@ def build_manuscript_figures(
     return ManuscriptFigures(tuple(figures), omitted, tuple(findings), tuple(context_notes))
 
 
+def project_figure_reader_labels(
+    gallery: ManuscriptFigures,
+    *,
+    context: Any,
+    plan: AnalysisPlan | None,
+    language: str,
+) -> ManuscriptFigures:
+    """Localize display text after verifying the source figure contract."""
+    project_text = paper_display_text_projector(context, plan.display_labels if plan else {}, language=language)
+    return replace(
+        gallery,
+        figures=tuple(replace(figure, caption=project_text(figure.caption)) for figure in gallery.figures),
+        context_notes=tuple({**note, "text": project_text(note["text"])} for note in gallery.context_notes),
+    )
+
+
 def reader_figure_text(
     figures: Sequence[ManuscriptFigure],
     records: Sequence[Any],
@@ -358,7 +374,14 @@ def reader_figure_text(
                 scope = next(iter(known)) if len(known) == 1 else None
             elif identity.startswith(("xtick_", "ytick_")):
                 is_tick = True
-            if node.tag.rsplit("}", 1)[-1] == "text":
+            alt = node.get("aria-label")
+            if alt:
+                result.append(ReaderFigureText(alt))
+            tag = node.tag.rsplit("}", 1)[-1]
+            if tag in {"title", "desc"}:
+                result.append(ReaderFigureText(content(node)))
+                return
+            if tag == "text":
                 result.append(ReaderFigureText(content(node), scope, is_tick))
                 return
             for child in node:
@@ -403,6 +426,7 @@ def declared_figure_callouts(
     evidence_records: Sequence[Any],
     run_dir: Path,
     analysis_plan: AnalysisPlan | None = None,
+    context: Any = None,
     language: str = "en",
 ) -> tuple[ReaderFigureCallout, ...]:
     """Number every registered main and supplementary figure exactly as LaTeX does."""
@@ -415,6 +439,9 @@ def declared_figure_callouts(
         )
     except ManuscriptFigureProjectionError:
         return ()
+    projection = project_figure_reader_labels(
+        projection, context=context, plan=analysis_plan, language=language,
+    )
     callouts: list[ReaderFigureCallout] = []
     main_figures = [f for f in projection.figures if f.placement == "main"]
     supp_figures = [f for f in projection.figures if f.placement == "supplementary"]

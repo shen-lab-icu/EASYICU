@@ -14,11 +14,12 @@ from ..schema import AnalysisPlan, EvidenceRecord
 from .manuscript_provenance import ManuscriptProvenanceError, build_manuscript_provenance
 from .manuscript_tables import ManuscriptTableProjectionError, build_manuscript_tables
 from .manuscript_figures import (
-    ManuscriptFigureProjectionError, build_manuscript_figures, reader_figure_text,
+    ManuscriptFigureProjectionError, build_manuscript_figures, project_figure_reader_labels,
+    reader_figure_text,
 )
 from .manuscript_finding_classes import editorial_open_item_instruction
 from .manuscript_labels import (
-    ReaderLabelFinding, audit_reader_display_labels, paper_language_display_labels,
+    CJK_READER_LABEL, ReaderLabelFinding, audit_reader_display_labels, paper_language_display_labels,
 )
 from .manuscript_surface import strip_hash_notes
 
@@ -28,7 +29,10 @@ class ManuscriptRegisteredLabelLeak(ManuscriptProvenanceError):
 
     def __init__(self, findings: Sequence[ReaderLabelFinding]):
         self.findings = tuple(findings)
-        super().__init__("Reader content exposes codes with a registered display label.")
+        if any(finding.code == CJK_READER_LABEL for finding in findings):
+            super().__init__("English reader displays contain unresolved CJK labels.")
+        else:
+            super().__init__("Reader content exposes codes with a registered display label.")
 
 
 def project_and_audit_reader_displays(
@@ -45,6 +49,7 @@ def project_and_audit_reader_displays(
         plan=plan, evidence_records=records, run_dir=run_dir, context=context, language=language,
     ) if plan is not None else ()
     gallery = build_manuscript_figures(evidence_records=records, run_dir=run_dir, language=language)
+    gallery = project_figure_reader_labels(gallery, context=context, plan=plan, language=language)
     labels = paper_language_display_labels(
         context, plan.display_labels if plan else {}, language=language, include_unlabeled=True,
     )
@@ -59,6 +64,7 @@ def project_and_audit_reader_displays(
             *(note["text"] for note in gallery.context_notes),
         ),
         figure_labels=reader_figure_text(gallery.figures, records, run_dir, labels),
+        language=language,
     )
     return tables, gallery, findings
 

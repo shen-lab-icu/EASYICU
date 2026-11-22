@@ -33,7 +33,6 @@ from .manuscript_reader import build_manuscript_reader
 from .manuscript_tables import ManuscriptTableProjectionError, validate_manuscript_exposure_labels
 from .manuscript_labels import (
     normalize_paper_language,
-    paper_language_display_labels,
     reader_claim_labels,
 )
 from .writer_evidence import _render_writer_evidence_digest_v2
@@ -347,13 +346,6 @@ def build_registered_report_reader(
     ))
     records = json.loads((run_dir / "manifest.json").read_text())["per_step_records"]
     RegisteredOutputEnvelopeConsumer().authoritative_writer_records(records, evidence_store=evidence)
-    plan = plan.model_copy(
-        update={
-            "display_labels": paper_language_display_labels(
-                context, plan.display_labels, language=paper_lang, include_unlabeled=True,
-            )
-        }
-    )
     return build_manuscript_reader(
         manuscript=manuscript, evidence=evidence, plan=plan, literature=literature,
         evidence_records=evidence.current_verified_records(records),
