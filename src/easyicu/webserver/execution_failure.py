@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections import deque
 from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
 import re
 import sys
 
@@ -20,7 +22,9 @@ _EXCEPTIONS = {kind: kind.__name__ for kind in (
     ImportError, ModuleNotFoundError, ZeroDivisionError, MemoryError,
 )}
 _EXCEPTION_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,79}$")
-_MODULE_NAME_RE = re.compile(r"^[A-Za-z0-9_.]{1,120}$")
+_MODULE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+_FUNCTION_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,159}")
+PIPELINE_FAILURE_OWNER = "easyicu.execution.pipeline_v1"
 EXECUTION_FAILURE_CODES = frozenset({
     "research_pipeline_execution_failed", "research_pipeline_approved_run_failed",
     "research_pipeline_review_resume_failed",
@@ -31,25 +35,24 @@ def _is_easyicu_module(module: object) -> bool:
     return isinstance(module, str) and (module == "easyicu" or module.startswith("easyicu."))
 
 
-def _expand_exception_chain(chain) -> list[BaseException]:
-    """Expand an exception chain across ``cause``, ``__cause__``, and ``__context__``."""
+def pipeline_exception_chain(error: BaseException) -> list[BaseException]:
+    """Follow the declared lower-layer exception, bounded by depth and identity."""
     seen: set[int] = set()
-    expanded: list[BaseException] = []
-    for item in chain:
-        current = item
-        while isinstance(current, BaseException) and id(current) not in seen and len(expanded) < 16:
-            seen.add(id(current))
-            expanded.append(current)
-            nxt = getattr(current, "cause", None)
-            if not isinstance(nxt, BaseException) or id(nxt) in seen:
-                nxt = current.__cause__
-            if not isinstance(nxt, BaseException) or id(nxt) in seen:
-                nxt = current.__context__
-            current = nxt
-    return expanded
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(chain) < 8:
+        seen.add(id(current))
+        chain.append(current)
+        cause = current.__cause__
+        if cause is None and isinstance(owned_cause := getattr(current, "cause", None), BaseException):
+            cause = owned_cause
+        if cause is None and not current.__suppress_context__:
+            cause = current.__context__
+        current = cause
+    return chain
 
 
-def _safe_exception_class(error: object) -> str | None:
+def safe_easyicu_exception_class(error: object) -> str | None:
     """Record a class name only when it is a top-level class defined in EasyICU."""
     if not isinstance(error, BaseException):
         return None
@@ -57,7 +60,7 @@ def _safe_exception_class(error: object) -> str | None:
     module = getattr(cls, "__module__", None)
     name = getattr(cls, "__name__", None)
     qualname = getattr(cls, "__qualname__", None)
-    if not _is_easyicu_module(module):
+    if not _is_easyicu_module(module) or _format_frame_location(module, 1) is None:
         return None
     if not isinstance(name, str) or not isinstance(qualname, str) or qualname != name:
         return None
@@ -69,36 +72,57 @@ def _safe_exception_class(error: object) -> str | None:
     return name
 
 
+def safe_qualified_exception_type(error: BaseException) -> str:
+    """Name only allowlisted builtins and actual EasyICU exception classes."""
+    if name := _EXCEPTIONS.get(type(error)):
+        return f"builtins.{name}"
+    if name := safe_easyicu_exception_class(error):
+        return f"{type(error).__module__}.{name}"
+    return "unclassified"
+
+
 def _format_frame_location(module: object, lineno: object) -> str | None:
-    if not isinstance(module, str) or _MODULE_NAME_RE.fullmatch(module) is None:
+    if not isinstance(module, str) or len(module) > 120 or _MODULE_NAME_RE.fullmatch(module) is None:
         return None
-    if type(lineno) is not int or lineno <= 0:
+    if type(lineno) is not int or not 0 < lineno <= 2**31 - 1:
         return None
     return f"{module}:{lineno}"
 
 
-def _raised_at(error: object) -> dict[str, str | None]:
-    """Extract only validated ``module:lineno`` coordinates from an exception traceback."""
-    if not isinstance(error, BaseException):
-        return {"top": None, "easyicu": None}
-    tb = getattr(error, "__traceback__", None)
-    top: str | None = None
-    easyicu: str | None = None
-    seen: set[int] = set()
-    steps = 0
-    while tb is not None and id(tb) not in seen and steps < 10_000:
-        seen.add(id(tb))
-        steps += 1
-        frame = getattr(tb, "tb_frame", None)
-        globals_map = getattr(frame, "f_globals", None)
-        module = globals_map.get("__name__") if isinstance(globals_map, Mapping) else None
-        lineno = getattr(tb, "tb_lineno", None)
-        formatted = _format_frame_location(module, lineno)
-        top = formatted
-        if _is_easyicu_module(module):
-            easyicu = formatted
-        tb = getattr(tb, "tb_next", None)
+def _traceback_entries(error: BaseException):
+    tb = error.__traceback__
+    for _ in range(10_000):
+        if tb is None:
+            break
+        frame = tb.tb_frame
+        yield frame.f_globals.get("__name__"), tb.tb_lineno, frame
+        tb = tb.tb_next
+
+
+def _raised_at(error: BaseException) -> dict[str, str | None]:
+    """Extract only validated ``module:lineno`` coordinates from a traceback."""
+    top = easyicu = None
+    for module, lineno, _ in _traceback_entries(error):
+        top = _format_frame_location(module, lineno)
+        if top and _is_easyicu_module(module):
+            easyicu = top
     return {"top": top, "easyicu": easyicu}
+
+
+def safe_traceback_frames(chain) -> list[dict[str, str | int]]:
+    """Retain coordinates only for imported EasyICU source, without source text."""
+    frames = deque(maxlen=16)
+    for error in chain:
+        for module, lineno, frame in _traceback_entries(error):
+            if not (_is_easyicu_module(module) and _format_frame_location(module, lineno)):
+                continue
+            owner = sys.modules.get(module)
+            code = frame.f_code
+            if owner is None or vars(owner) is not frame.f_globals or getattr(owner, "__file__", None) != code.co_filename:
+                continue
+            if _FUNCTION_NAME_RE.fullmatch(code.co_name):
+                frames.append({"file": Path(code.co_filename).name, "function": code.co_name, "line": lineno})
+    return list(frames)
 
 
 def safe_execution_step_id(value):
@@ -172,9 +196,8 @@ def execution_failure_diagnostic(chain, *, observed_coordinates_only=False):
     prose, traceback locals, or an arbitrary diagnostic dict would turn data
     into authority and potentially disclose it.
     """
-    expanded = _expand_exception_chain(chain)
+    chain = pipeline_exception_chain(chain[0])
     error = next((error for error in reversed(chain) if isinstance(getattr(error, "easyicu_failure_location", None), FailureLocation)), chain[-1])
-    innermost = expanded[-1] if expanded else error
     location = getattr(error, "easyicu_failure_location", None)
     if not isinstance(location, FailureLocation):
         location = FailureLocation()
@@ -186,11 +209,20 @@ def execution_failure_diagnostic(chain, *, observed_coordinates_only=False):
     coordinates = {"step_id": step, "phase": phase, "runner_kind": runner}
     if observed_coordinates_only:
         return {key: value for key, value in coordinates.items() if value != "unknown"}
+    step_raised = phase == "execute" and step != "unknown"
+    raised = [item for item in reversed(chain) if item.__traceback__ is not None]
+    innermost = raised[0] if raised else chain[-1]
+    raised_at = _raised_at(innermost)
+    if raised_at["easyicu"] is None:
+        for wrapper in raised[1:]:
+            if easyicu := _raised_at(wrapper)["easyicu"]:
+                raised_at["easyicu"] = easyicu
+                break
     return {
-        "owner": "easyicu.execution.pipeline_v1",
-        "reason_code": "execution_step_raised" if phase == "execute" and step != "unknown" else "pipeline_operation_raised",
+        "owner": PIPELINE_FAILURE_OWNER,
+        "reason_code": "execution_step_raised" if step_raised else "pipeline_operation_raised",
         **coordinates,
-        "exception_type": _EXCEPTIONS.get(type(error), "UnclassifiedError"),
-        "exception_class": _safe_exception_class(innermost),
-        "raised_at": _raised_at(innermost),
+        "exception_type": _EXCEPTIONS.get(type(error if step_raised else innermost), "UnclassifiedError"),
+        "exception_class": safe_easyicu_exception_class(chain[-1]) or safe_easyicu_exception_class(innermost),
+        "raised_at": raised_at,
     }

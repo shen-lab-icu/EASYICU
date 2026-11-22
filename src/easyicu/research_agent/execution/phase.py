@@ -1197,6 +1197,7 @@ def run_execute_phase(
     the queue) and step outcomes are recorded back into the log.  Both
     must travel together; when both are absent the path is unchanged.
     """
+    emit_progress("execute", "Preparing approved execution inputs.", run_id=run_id)
     refuse_model_access_to_local_source_flow(run_dir)
     cohort_path = _materialize_approved_case_duration_if_needed(
         pipeline, plan_result=plan_result, cohort_path=cohort_path, run_dir=run_dir,
