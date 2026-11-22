@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from ...utils.death_time_semantics import DEATH_STATUS
 from ..authority.evidence_store import evidence_artifact_basename_stem
 from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..contracts.manuscript_result_structure import COHORT_RESULT_HEADING
@@ -470,15 +471,13 @@ def _table_one_tables(
     """Project the exact Table 1 owner from the current verified record set."""
 
     lang = normalize_paper_language(language)
-    labels = paper_language_display_labels(
-        context, plan.display_labels, language=lang, include_unlabeled=True,
-    )
+    base_labels = _table_one_labels(context, plan.display_labels, language=lang)
     tables: list[tuple[ManuscriptTable, _PrintedCounts, EvidenceRecord]] = []
     for step in plan.steps:
         spec = step.table_one_spec
         if spec is None:
             continue
-        labels = _registered_event_group_labels(context, labels, spec.group_by)
+        labels = _registered_event_group_labels(context, base_labels, spec.group_by, language=lang)
         records = [
             record for record in evidence_records
             if record.kind == "table" and record.produced_by_step == step.step_id
@@ -525,7 +524,7 @@ def _table_one_tables(
                 f"分组变量：{group_var_label}。各列基于已执行的主分析样本人群。",
                 "分类变量百分比以非缺失观测为分母；缺失百分比以 N 为分母。",
                 "连续变量汇总遵循批准方案：均数 (标准差)、中位数 [Q1, Q3] 或两者。",
-                "带符号 SMD 为比较组减参照组，非显著性检验；N/A 表示不可用。",
+                "标准化均数差（SMD）的符号按比较组减参照组确定。N/A 表示不可用。",
                 f"因分组变量缺失排除的行数：{_count(excluded_raw)}。",
             ]
             if len(spec.group_levels) == 2:
@@ -540,7 +539,7 @@ def _table_one_tables(
                 f"Grouping variable: {group_var_label}. Columns use the primary analysis sample.",
                 "Categorical percentages use non-missing observations; missing percentages use N.",
                 "Numeric summaries follow the approved plan: mean (SD), median [Q1, Q3], or both.",
-                "Signed SMD is comparison minus reference; it is not a significance test. N/A means unavailable.",
+                "The standardized mean difference (SMD) is signed as comparison minus reference. N/A means unavailable.",
                 f"Rows excluded for missing grouping value: {_count(excluded_raw)}.",
             ]
             if len(spec.group_levels) == 2:
@@ -572,8 +571,20 @@ def validate_manuscript_exposure_labels(plan: AnalysisPlan, context: ResearchCon
         _registered_event_group_labels(context, plan.display_labels, name)
 
 
+def _table_one_labels(context, display_labels, *, language):
+    labels = paper_language_display_labels(context, display_labels, language=language, include_unlabeled=True)
+    for variable in getattr(context, "variables", ()):
+        unit = (variable.unit or "").strip()
+        label = labels.get(variable.name, variable.name.replace("_", " "))
+        if unit and unit.casefold() not in {"unitless", "dimensionless", "none", "n/a", "1"}:
+            suffix = f"({unit})"
+            if not label.casefold().endswith(suffix.casefold()):
+                labels[variable.name] = f"{label} {suffix}"
+    return labels
+
+
 def _registered_event_group_labels(
-    context: ResearchContext | None, labels: Mapping[str, str], group_by: str,
+    context: ResearchContext | None, labels: Mapping[str, str], group_by: str, *, language="en",
 ) -> Mapping[str, str]:
     """Check clinical level labels against the source-bound event definition."""
 
@@ -583,6 +594,15 @@ def _registered_event_group_labels(
         semantics is None or semantics.kind != "positive_only_event"
         or semantics.representative_column != group_by
     ):
+        if variable is not None and DEATH_STATUS in {variable.name, variable.source_concept}:
+            names = ("无死亡记录", "有死亡记录") if language == "zh" else ("No recorded death", "Recorded death")
+            result = dict(labels)
+            for key in labels:
+                name, separator, level = key.partition("=")
+                if name == group_by and separator and (code := _level_code(level)) in {"0", "1"}:
+                    result[key] = names[int(code)]
+            result.update({f"{group_by}={code}": label for code, label in enumerate(names)})
+            return result
         return labels
     clinical = variable.clinical_definition
     definition = (variable.description or "").strip()
@@ -635,15 +655,14 @@ def project_table_one_with_source_cohort_column(
     """
 
     lang = normalize_paper_language(language)
-    labels = paper_language_display_labels(
-        context, plan.display_labels, language=lang, include_unlabeled=True,
-    )
+    labels = _table_one_labels(context, plan.display_labels, language=lang)
     table_one_steps = [step for step in plan.steps if step.table_one_spec is not None]
     if len(table_one_steps) != 1:
         raise ManuscriptTableProjectionError("Source-cohort comparison requires one Table 1 step")
     step = table_one_steps[0]
     spec = step.table_one_spec
     assert spec is not None
+    labels = _registered_event_group_labels(context, labels, spec.group_by, language=lang)
 
     primary_tables = _table_one_tables(
         plan=plan,

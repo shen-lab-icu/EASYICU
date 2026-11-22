@@ -47,12 +47,12 @@ from .manuscript_labels import (
     recorded_definition_section_errors,
 )
 from .manuscript_state import is_not_generated
-from .manuscript_surface import _EVIDENCE_LINK_RE, render_reader_manuscript
+from .manuscript_surface import EDITORIAL_APPENDIX_TITLE, _EVIDENCE_LINK_RE, render_reader_manuscript
 
 EDITORIAL_DRAFT_SCHEMA_VERSION = "easyicu.manuscript_editorial_draft/1"
 EDITORIAL_DRAFT_OUTCOME_STATUS = "draft_with_open_items"
 EDITORIAL_DRAFT_RECEIPT_STATUS = "delivered_with_open_items"
-OPEN_ITEMS_APPENDIX_HEADING = "Items for the researcher to complete"
+OPEN_ITEMS_APPENDIX_HEADING = EDITORIAL_APPENDIX_TITLE
 
 _RAW_UNBOUND_TOKEN_RE = re.compile(
     r"\{(?:evidence|claim):[^{}\s]+\}|\[(?:TBD|TODO|TK)\b[^\]]*\]",
@@ -409,7 +409,7 @@ def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditor
 def render_open_items_appendix(
     items: Sequence[OpenEditorialItem | Mapping[str, Any]],
 ) -> str:
-    """Render the bounded researcher appendix containing only code, section, and instruction."""
+    """Render the bounded appendix with each logged code, section, and instruction."""
 
     coerced = _dedupe_open_items([_coerce_open_item(item) for item in items])
     lines = [

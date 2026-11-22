@@ -2775,6 +2775,11 @@ def _bind_and_review_manuscript(
     evidence_bound_scaffold = render_descriptive_report_claims(
         place_descriptive_report_facts(evidence_bound_scaffold, selected_question_facts), primary_result_facts,
     )
+    from .prediction_manuscript_methods import place_prediction_methods
+
+    evidence_bound_scaffold = place_prediction_methods(
+        evidence_bound_scaffold, evidence=evidence, records=per_step_records, plan=plan,
+    )
     from .cohort_and_diagnostic_facts import (
         place_methods_promised_result_facts,
         registered_diagnostic_kinds_from_records,

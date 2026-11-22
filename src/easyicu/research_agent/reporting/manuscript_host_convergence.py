@@ -179,20 +179,14 @@ def refill_registered_result_sections(
     """Project host facts after Writer grammar and before STRICT binding."""
     claims = tuple(evidence.authoritative_scientific_claims(records))
     primary_heading = primary_result_heading(plan) if plan is not None else "Model performance"
-    performance = prediction_performance_report_facts(evidence, records, subsection=primary_heading)
-    primary_steps = {
-        step.step_id for step in getattr(plan, "steps", ()) if step.planned_analysis_role == "primary"
-    }
-    if primary_steps:
-        performance = tuple(fact for fact in performance if fact.step_id in primary_steps)
-    # The model-performance contract does not supply reader labels for comparing
-    # multiple primary models. Leave an ambiguous refill to the completeness gate.
-    if len({fact.evidence_id for fact in performance}) > 1:
-        performance = ()
+    performance = tuple(
+        fact for fact in prediction_performance_report_facts(evidence, records, subsection=primary_heading, plan=plan)
+        if "Results" in fact.required_result_sections and fact.subsection == primary_heading
+    )
     registered_results = tuple(
         fact for fact in primary_result_facts if "Results" in fact.required_result_sections
     )
-    facts = (*registered_results, *performance) if "results" in sections else performance
+    facts = tuple(dict.fromkeys((*registered_results, *performance))) if "results" in sections else performance
     if facts or ("results" in sections and claims):
         scaffold = _ensure_result_section(scaffold, "Results")
         body = _sections(scaffold)["Results"]

@@ -1754,6 +1754,36 @@ def audit_manuscript_quality(
             code=DEMO_SOURCE_MISSING, severity="error", section=section,
             message="The registered demo release identifier is missing from the data source statement.",
         ))
+    from .prediction_report_facts import COMPLETE_CASE_HEADING, PREDICTION_PERFORMANCE_PRODUCT
+    from .prediction_manuscript_methods import admission_prediction_sentence
+    from ..contracts.manuscript_sentence_context import prose_sentences
+
+    discussion = reader_sections.get("Discussion", "")
+    complete_case = "\n".join(
+        body for heading, body in _subsections(reader_sections.get("Results", "")).items()
+        if re.search(r"\bcomplete[ -]case\b", heading, re.I)
+    )
+    for sentence in prose_sentences(discussion):
+        excerpt = discussion[sentence.start:sentence.end]
+        if (not _has_prose(complete_case) or re.search(r"\bnot estimable\b", complete_case, re.I)) and (
+            re.search(r"\bcomplete[ -]case\b", excerpt, re.I)
+            and re.search(r"\b(?:performance|differences?|similar|robust|sensitivity|results?)\b", excerpt, re.I)
+            and not re.search(r"\b(?:not estimable|could not|was unavailable|was not performed)\b", excerpt, re.I)
+        ):
+            findings.append(ManuscriptQualityFinding(
+                code="MANUSCRIPT_EMPTY_SENSITIVITY_CROSS_REFERENCE", severity="error", section="Discussion",
+                message=f"The Discussion refers to findings absent from {COMPLETE_CASE_HEADING}.",
+                excerpts=(excerpt,),
+            ))
+        if (
+            re.search(r"\bprediction landmark was (?!0(?:\.0+)?\b)\d+(?:\.\d+)? hours", reader_sections.get("Methods", ""))
+            and admission_prediction_sentence(excerpt)
+        ):
+            findings.append(ManuscriptQualityFinding(
+                code="MANUSCRIPT_PREDICTION_TIME_CONFLICT", severity="error", section="Discussion",
+                message="The Discussion places prediction at admission despite the registered later landmark.",
+                excerpts=(excerpt,),
+            ))
     if require_section_completeness:
         findings.extend(_section_completeness_findings(section_map, reader_sections, analysis_plan))
     for section, body in reader_sections.items():
@@ -1806,6 +1836,17 @@ def audit_manuscript_quality(
                 ),
                 excerpts=lost[:8],
             ))
+
+    required_prediction = [fact for fact in expected_primary_result_facts
+                           if fact.product_id == PREDICTION_PERFORMANCE_PRODUCT
+                           and "Abstract" in fact.required_result_sections]
+    admitted_fields = {field for fact in required_prediction for field in fact.source_fields}
+    if required_prediction and not {"auroc", "auroc_ci_low", "auroc_ci_high",
+                                    "validation_n", "validation_event_n"} <= admitted_fields:
+        findings.append(ManuscriptQualityFinding(
+            code="MANUSCRIPT_PRIMARY_RESULT_COVERAGE_INCOMPLETE", severity="error", section="Abstract",
+            message="The registered prediction outputs lack a complete held-out AUROC interval or outcome frequency.",
+        ))
 
     for section, missing in missing_primary_result_facts(text, expected_primary_result_facts).items():
         findings.append(ManuscriptQualityFinding(
