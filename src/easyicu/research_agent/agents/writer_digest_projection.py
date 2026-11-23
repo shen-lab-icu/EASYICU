@@ -3,7 +3,18 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Optional, Sequence
+
+
+def _cited_writer_evidence_ids(evidence_ids: Sequence[str], *sources: str) -> tuple[str, ...]:
+    """Keep every offered citation named by the digest or repair instructions."""
+
+    cited = {
+        match
+        for source in sources
+        for match in re.findall(r"\{evidence:([^{}\s]+)\}", source)
+    }
+    return tuple(name for name in dict.fromkeys(evidence_ids) if name in cited)
 
 
 def _group_writer_numeric_citations(digest: str) -> str:

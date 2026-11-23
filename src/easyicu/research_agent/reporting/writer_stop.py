@@ -24,6 +24,19 @@ _PROVIDER_OUTCOMES = RETRYABLE_WRITER_OUTCOMES | {
     "authorization", "provider_budget", "provider_refusal", "provider_http",
     "structured_response", "validation", "parse", "section_validation", "output_limit",
 }
+_PROMPT_BUDGET_FIELDS = ("actual_bytes", "limit_bytes", "requested_output_tokens")
+
+
+def _prompt_budget_diagnostic(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping) or any(
+        type(value.get(key)) is not int or value[key] < 1 for key in _PROMPT_BUDGET_FIELDS
+    ):
+        return None
+    detail = {key: value[key] for key in _PROMPT_BUDGET_FIELDS}
+    first = value.get("first_actual_bytes")
+    if type(first) is int and first > 0:
+        detail["first_actual_bytes"] = first
+    return {"code": "WRITER_PROMPT_BUDGET_EXCEEDED", **detail}
 
 
 def typed_writer_failure(exc: BaseException, *, validation: bool = False) -> dict[str, Any]:
@@ -40,7 +53,10 @@ def typed_writer_failure(exc: BaseException, *, validation: bool = False) -> dic
     attempts = getattr(exc, "writer_attempt_count", None)
     if type(attempts) is not int:
         attempts = 1 + len(repair.get("attempts", ())) if isinstance(repair, Mapping) else 1
-    return {"stage": "write", "reason_code": code, "attempt_count": attempts, "provider_outcome": outcome}
+    failure = {"stage": "write", "reason_code": code, "attempt_count": attempts, "provider_outcome": outcome}
+    if budget := _prompt_budget_diagnostic(getattr(exc, "writer_prompt_budget", None)):
+        failure["prompt_budget"] = budget
+    return failure
 
 
 def write_writer_failure_receipt(run_dir: Path, failure: Mapping[str, Any], **kwargs: Any) -> str | None:
@@ -119,7 +135,10 @@ def writer_stop(detail: Any) -> Optional[dict[str, Any]]:
         attempts, outcome = detail.get("attempt_count"), detail.get("provider_outcome")
         if type(attempts) is not int or attempts < 1 or not isinstance(outcome, str) or outcome not in _PROVIDER_OUTCOMES:
             return None
-        return {key: detail[key] for key in ("stage", "reason_code", "attempt_count", "provider_outcome")}
+        stop = {key: detail[key] for key in ("stage", "reason_code", "attempt_count", "provider_outcome")}
+        if budget := _prompt_budget_diagnostic(detail.get("prompt_budget")):
+            stop["prompt_budget"] = budget
+        return stop
     if detail.get("reason_code") != WRITER_PROVIDER_TRANSPORT_UNAVAILABLE:
         return None
     return _stop(
