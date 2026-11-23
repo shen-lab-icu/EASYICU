@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.planning.progressive_contract import fit_explanatory_text
 from easyicu.research_agent.planning.question_requirements import (
+    INVALID_REQUIREMENT_CLAUSES,
     MAX_QUESTION_REQUIREMENTS,
     MAX_REQUIREMENT_CONCEPTS,
     QUESTION_REQUIREMENTS_FILENAME,
@@ -30,6 +31,7 @@ from easyicu.research_agent.planning.question_requirements import (
     QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
     QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
     UNKNOWN_KIND_REASON,
+    question_requirement_is_primary,
 )
 
 UNREADABLE_REASON = "question_requirements_record_unreadable"
@@ -152,6 +154,7 @@ def question_requirement_forward_decision(
     *,
     judged_on_plan_under_review: bool,
     study: Mapping[str, Any] | None = None,
+    analysis_type: str | None = None,
 ) -> Optional[Dict[str, Any]]:
     """Typed forward decision options for actionable uncovered or capability-gap rows.
 
@@ -161,7 +164,8 @@ def question_requirement_forward_decision(
     (confirm capability gap with limitation / downgrade to analysis-only / revise
     question). When both are present, address the capability gap first, so a
     default-handling choice cannot be mistaken for a remedy for that gap.
-    Exposure choices and unknown kinds that lack a separate offer get only the
+    An open primary aim takes priority and offers a revision. Exposure choices
+    and unknown kinds that lack a separate offer get only the
     non-waiving revision action.
     """
     if not judged_on_plan_under_review:
@@ -169,8 +173,12 @@ def question_requirement_forward_decision(
     judged = [row for row in judged if row.get("omission_accepted") is not True]
     from .plan_decisions import decision_is_resolved, plan_decision_context
 
+    primary = [
+        row for row in judged if row.get("disposition") in {"not_covered", "capability_gap"}
+        and question_requirement_is_primary(row.get("kind"), row.get("aim_role"), analysis_type)
+    ]
     gaps = [row for row in judged if row.get("disposition") == "capability_gap"]
-    actionable = gaps or [
+    actionable = primary or gaps or [
         row
         for row in judged
         if row.get("disposition") == "not_covered"
@@ -182,9 +190,9 @@ def question_requirement_forward_decision(
     if requirements:
         code = (
             QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION
-            if gaps else QUESTION_REQUIREMENT_NOT_COVERED_DECISION
+            if gaps and not primary else QUESTION_REQUIREMENT_NOT_COVERED_DECISION
         )
-        if study is not None and decision_is_resolved(study, code):
+        if not primary and study is not None and decision_is_resolved(study, code):
             return None
         context = plan_decision_context({}, code)
         alternatives = {
@@ -194,7 +202,9 @@ def question_requirement_forward_decision(
             if alternative.get("executable") is True
         }
         options = list(context.get("options", ()))
-        if alternatives:
+        if primary:
+            options = [option for option in options if option.get("kind") == "prefill"]
+        if alternatives or any(row.get("reason_code") == INVALID_REQUIREMENT_CLAUSES for row in actionable):
             options = [
                 {**option,
                  "label_en": "Confirm as a partial answer",
@@ -286,6 +296,7 @@ def reviewed_requirement_forward_decision(
         return None
     return question_requirement_forward_decision(
         rows, judged_on_plan_under_review=matches_plan, study=study,
+        analysis_type=plan.get("analysis_type") if isinstance(record.get("question"), str) and record["question"] else None,
     )
 
 

@@ -97,6 +97,7 @@ from ..planning.family_spec.landmark_categorical_template import reconcile_popul
 from ..planning.question_requirements import (
     DEFAULT_SECTION_BY_KIND,
     INVALID_REQUIREMENT_CLAUSES,
+    MAX_QUESTION_REQUIREMENTS,
     QUESTION_QUOTE_RULE,
     QUESTION_REQUIREMENTS_GUIDE,
     QUOTE_NOT_IN_QUESTION,
@@ -1191,13 +1192,15 @@ class _QuestionRequirementSchemaRefusal(ValueError):
 class QuestionRequirementConfirmationRequired(StructuredResponseFailure):
     """Bounded extraction ended with a question requirement needing input."""
 
-    def __init__(self, refusal: StructuredResponseFailure, *, reason_code: str, path: str) -> None:
+    def __init__(
+        self, refusal: StructuredResponseFailure, *, reason_code: str, path: str, cause_code: str | None = None,
+    ) -> None:
         super().__init__(refusal.attempts, role=refusal.role)
         self.reason_code = reason_code
         self.path = path
         self.easyicu_safe_diagnostic = ProgressivePlanCompileError(
             reason_code, "Clarify the unresolved requirement in the research question.",
-            path=path, element="question_requirements", question_required=True,
+            path=path, element="question_requirements", question_required=True, cause_code=cause_code,
         ).easyicu_safe_diagnostic
 
 
@@ -1236,7 +1239,7 @@ def _question_requirement_schema_feedback(
         record["msg"] = f"Remove the extra key. Allowed keys: {', '.join(sorted(keys))}.{suffix}"
     example = json.dumps({
         "kind": "analysis", "quote": "Report totals; audit completeness.",
-        "coverage": "plan", "clauses": ["Report totals", "audit completeness"],
+        "aim_role": "secondary", "coverage": "plan", "clauses": ["Report totals", "audit completeness"],
         "id": "r1", "concepts": [], "deliverable_kinds": [], "analysis_exposures": [],
         "gap": None, "note": None, **({"effect_measure": None} if "effect_measure" in properties else {}),
     }, separators=(",", ":"))
@@ -1244,8 +1247,12 @@ def _question_requirement_schema_feedback(
         record["msg"] += (
             f" Example: {example}. "
             "Copy one contiguous span of the actual question or use its offered @q anchor. "
-            "Keep the valid requirements in the response."
+            "Keep the valid requirements and their IDs in the response."
         )
+        if _is_clause_refusal(record):
+            record["msg"] += (
+                " For a compound requirement, quote every part of the source in order."
+            )
     return records
 
 
@@ -1301,12 +1308,20 @@ def _restore_requirement_rows(
         normalize_question_quote(row["quote"]) for row in rows
         if isinstance(row, dict) and isinstance(row.get("quote"), str)
     }
-    ids = {row.get("id") for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)}
-    payload["question_requirements"] = [
-        *rows,
-        *(row for key, row in unresolved.items() if key not in ids),
-        *(row for quote, row in retained.items() if quote not in quotes),
-    ]
+    ids = {row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    restored = [*rows, *(row for key, row in unresolved.items() if key not in ids)]
+    ids.update(unresolved)
+    for quote, row in retained.items():
+        if quote in quotes:
+            continue
+        # IDs are local to the list. A retry can reuse the ID of a sibling it
+        # omitted, so restore the source-bound row under an available ID.
+        item_id = row["id"]
+        if item_id in ids:
+            item_id = next((f"r{i}" for i in range(1, MAX_QUESTION_REQUIREMENTS + 1) if f"r{i}" not in ids), item_id)
+        restored.append({**row, "id": item_id})
+        ids.add(item_id)
+    payload["question_requirements"] = restored
 
 
 def _partial_requirement_payload(
@@ -1740,9 +1755,13 @@ def run_family_spec_attempt(
             cohort_concept_ids=progressive_cohort_concept_ids(context, effective_variables),
         )
     except FamilySpecError as exc:
+        # The retained table can change only through a fresh, reviewed edit.
+        baseline_conflict = exc.reason_code == "family_spec_accepted_baseline_unsatisfiable"
         error = ProgressivePlanCompileError(
             f"progressive_{exc.reason_code}", str(exc), path=exc.path or "family_spec",
             metrics={"planner_provider_calls": 0}, cause_code=exc.cause_code,
+            element="baseline_table" if baseline_conflict else None,
+            question_required=False if baseline_conflict else None,
         )
         if exc.stated_variable is not None:
             error.easyicu_safe_diagnostic["stated_variable"] = exc.stated_variable
@@ -2185,7 +2204,12 @@ def run_family_spec_attempt(
             if error.reason_code == QUOTE_NOT_IN_QUESTION:
                 raise QuestionRequirementConfirmationRequired(
                     refusal, reason_code=error.reason_code, path=error.path,
-                ) from error
+                ) from cause
+            if error.path.split("[", 1)[0] == "question_requirements":
+                raise QuestionRequirementConfirmationRequired(
+                    refusal, reason_code=INVALID_REQUIREMENT_CLAUSES,
+                    path=f"question_requirements[{min(partial[1])}].clauses", cause_code=error.reason_code,
+                ) from cause
             raise
 
     def foundation_repaired(item: ProgressiveFoundationMaterialization) -> None:

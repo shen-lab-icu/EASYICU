@@ -1474,6 +1474,7 @@ class _RequirementRepair(TypedDict):
     host_fact: str | None
     reason_code: NotRequired[str]
     kind: NotRequired[str]
+    aim_role: NotRequired[str]
     deliverable_kinds: NotRequired[Sequence[str]]
     effect_measure: NotRequired[str]
     clause_quotes: NotRequired[Sequence[str]]
@@ -1893,6 +1894,8 @@ def _unmatched_observed(
         for position, row in enumerate(current):
             if position in seen:
                 continue
+            if prior.feedback.get("aim_role") == "primary" and row.feedback.get("aim_role") != "primary":
+                continue
             if not row.exposure_choice:
                 if row.disposition == "attested" and prior.disposition != "attested":
                     continue
@@ -2042,6 +2045,7 @@ def _row_to_observed(
         "host_verdict": verdict or disposition, "host_fact": row.get("gap_fact"),
         **({"reason_code": row["reason_code"]} if row.get("reason_code") else {}),
         **({"kind": row["kind"]} if row.get("kind") else {}),
+        **({"aim_role": row["aim_role"]} if row.get("aim_role") else {}),
         **({"deliverable_kinds": kinds} if kinds else {}),
         **({"effect_measure": row["effect_measure"]} if row.get("effect_measure") else {}),
         **({"citing_step_ids": citing} if citing else {}),
@@ -2240,7 +2244,7 @@ def _restore_omitted_rows(path: Path, record: Mapping[str, Any], omitted: Sequen
             row.update(gap=gap, gap_verification=item["host_verdict"], gap_fact=item.get("host_fact"))
         elif item.get("host_fact"):
             row["gap_fact"] = item["host_fact"]
-        for key in ("kind", "reason_code", "effect_measure", "deliverable_kinds"):
+        for key in ("kind", "aim_role", "reason_code", "effect_measure", "deliverable_kinds"):
             if item.get(key):
                 row[key] = item[key]
         if gap is None and row.get("reason_code") in _CARRYABLE_PASSED_REASON_CODES:
