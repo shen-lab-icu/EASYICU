@@ -22,7 +22,7 @@ from .manuscript_baseline import (
     methods_baseline_variables_absent_from_table_one,
     missing_baseline_method_mentions,
 )
-from .manuscript_figures import ReaderFigureCallout
+from .manuscript_figures import ReaderFigureCallout, order_reader_figure_callouts
 from .manuscript_finding_classes import (
     REQUIRED_SECTION_INCOMPLETE,
     RESEARCHER_COMPLETION_PLACEHOLDER_RE,
@@ -399,7 +399,7 @@ def repair_registered_display_callouts(
                 "label": label,
             }
         )
-    return repaired, tuple(repairs)
+    return order_reader_figure_callouts(repaired, reader_figures), tuple(repairs)
 
 
 def remove_empty_optional_subsections(manuscript: str) -> str:

@@ -83,6 +83,7 @@ class ManuscriptTable:
     group_variable: str | None = None
     unlabeled_levels: tuple[tuple[str, str], ...] = ()
     registered_display_labels: tuple[str, ...] = ()
+    categorical_variables: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -513,6 +514,7 @@ def _table_one_tables(
 
     lang = normalize_paper_language(language)
     base_labels = _table_one_labels(context, plan.display_labels, language=lang)
+    project = paper_display_text_projector(context, plan.display_labels, language=lang, registered_codes=True)
     tables: list[tuple[ManuscriptTable, _PrintedCounts, EvidenceRecord]] = []
     for step in plan.steps:
         spec = step.table_one_spec
@@ -615,10 +617,10 @@ def _table_one_tables(
             notes.insert(1, f"各列基于主分析样本（n={overall_n:,}）。" if lang == "zh"
                          else f"Columns summarize the primary analysis sample (n={overall_n:,}).")
         tables.append((ManuscriptTable(
-            caption=caption,
-            columns=columns,
-            rows=tuple(rows),
-            notes=tuple(notes),
+            caption=project(caption),
+            columns=tuple(project(column) for column in columns),
+            rows=tuple(tuple(project(cell) for cell in row) for row in rows),
+            notes=tuple(project(note) for note in notes),
             source_sha256=record.sha256,
             group_variable=spec.group_by,
             registered_display_labels=tuple(dict.fromkeys(
@@ -632,7 +634,10 @@ def _table_one_tables(
                       if variable.summary == "count_percent" for level in variable.levels),
                 ) if _level_label(labels, name, level) is None
             )),
-        ), printed, record))
+            categorical_variables=tuple(dict.fromkeys((spec.group_by, *(
+                variable.name for variable in spec.variables if variable.summary == "count_percent"
+            )))),
+        ), [(project(row), project(column), value) for row, column, value in printed], record))
     return tables
 
 
@@ -776,6 +781,7 @@ def project_table_one_with_source_cohort_column(
         group_variable=primary_table.group_variable,
         unlabeled_levels=primary_table.unlabeled_levels,
         registered_display_labels=primary_table.registered_display_labels,
+        categorical_variables=primary_table.categorical_variables,
     )
 
 
@@ -1028,6 +1034,7 @@ def _declared_table(
     rows = _source_rows(run_dir, source)
     printed: _PrintedCounts = []
     group_variable = None
+    categorical_variables: tuple[str, ...] = ()
     unlabeled_levels: tuple[tuple[str, str], ...] = ()
     try:
         if isinstance(declaration.body, GroupedSummaryLayout):
@@ -1036,6 +1043,9 @@ def _declared_table(
                 (row["variable"], row["level"]) for row in rows
                 if row["summary_type"] == "categorical_n_percent"
             ]
+            categorical_variables = tuple(dict.fromkeys(
+                name for name in (group_variable, *(variable for variable, _ in categorical_levels)) if name
+            ))
             if group_variable:
                 categorical_levels.extend(
                     (group_variable, group.level) for group in declaration.body.groups
@@ -1064,6 +1074,7 @@ def _declared_table(
         source_sha256=source.sha256,
         group_variable=group_variable,
         unlabeled_levels=unlabeled_levels,
+        categorical_variables=categorical_variables,
     ), [(project_text(row), project_text(column), value) for row, column, value in printed]
 
 

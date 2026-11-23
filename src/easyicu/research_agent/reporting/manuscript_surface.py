@@ -484,23 +484,27 @@ def repair_indefinite_articles(text: str) -> tuple[str, tuple[ReaderArticleRepai
 def _deduplicate_reader_contrasts(text: str) -> str:
     contrast = re.compile(r"\b(?:contrasts?|(?:odds|hazard|risk) ratio)\b", re.I)
     seen: set[str] = set()
+    conclusion: set[str] = set()
     duplicates = []
     section = None
     for region in manuscript_regions(text):
         if region.heading is not None:
             section = region.heading
-        if region.kind != "prose" or section not in {"Results", "Discussion", "Conclusion"}:
+        is_conclusion = (section or "").casefold() in _PROSE_SECTION_ALIASES["conclusion"] | {"结论"}
+        if region.kind != "prose" or (section not in {"Results", "Discussion"} and not is_conclusion):
             continue
         paragraph = text[region.start:region.end]
         for sentence in prose_sentences(paragraph):
             key = " ".join(paragraph[sentence.start:sentence.end].split())
-            if sentence.terminal is None or not contrast.search(key):
-                continue
-            if key in seen:
+            is_contrast = sentence.terminal is not None and bool(contrast.search(key))
+            if (is_contrast and key in seen) or (is_conclusion and key in conclusion):
                 duplicates.append(sentence_deletion_bounds(
                     text, region.start + sentence.start, region.start + sentence.end,
                 ))
-            seen.add(key)
+            if is_contrast:
+                seen.add(key)
+            if is_conclusion:
+                conclusion.add(key)
     for start, end in reversed(duplicates):
         text = text[:start] + text[end:]
     return text

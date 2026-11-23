@@ -51,12 +51,12 @@ from ...figures.display_labels import (
     binary_level,
     display_label,
     figure_language_labels,
-    label_lookup,
     scoped_label_lookup,
 )
 from ...figures.presentation import wrap_figure_label as _wrap_category_label
 from ...numeric_scalars import coerce_optional_finite_float as _finite
 from ...planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
+from ...reporting.manuscript_labels import project_internal_display_label
 from .bound_variable_display import load_bound_variable_descriptions
 from .exposure_outcome_distribution_executor import (
     COUNTS_ONLY_COVARIANCE,
@@ -928,11 +928,12 @@ def run_exposure_outcome_distribution_figure(
 
     palette = apply_publication_style()
     exposure_column = str(design["exposure_column"])
-    labels = _labels(levels, level_labels, exposure=exposure_column,
-                     display_labels=display_labels)
+    labels = [project_internal_display_label(label, None) for label in _labels(
+        levels, level_labels, exposure=exposure_column, display_labels=display_labels,
+    )]
     # Reader names: the Planner's label, else the identifier in plain words.
-    exposure_name = display_label(exposure_column, display_labels)
-    outcome_name = display_label(design["outcome_column"], display_labels)
+    exposure_name = project_internal_display_label(display_label(exposure_column, display_labels), None)
+    outcome_name = project_internal_display_label(display_label(design["outcome_column"], display_labels), None)
     # A 0/1 indicator without Planner level names reads Yes/No under the
     # variable's own name. Rows keep the order the design declared.
     indicator = [binary_level(value) for value in levels["exposure_level"]]
@@ -1157,11 +1158,9 @@ def run_exposure_outcome_distribution_figure(
             fontsize=6.0, linespacing=1.25, color=ink_2,
         )
         contrast_note = (
-            " The prespecified unadjusted risk difference is comparison minus "
+            " The observed, unadjusted risk difference is comparison minus "
             "reference with a Wald-normal interval using "
-            f"{covariance_label} covariance. It is a "
-            "descriptive contrast and does not authorize association or causal "
-            "interpretation."
+            f"{covariance_label} covariance."
         )
     outcome_evidence = [outcome_source.name]
     if contrast is not None:
@@ -1227,8 +1226,7 @@ def run_exposure_outcome_distribution_figure(
         source_data=source_data,
         reader_caption=(
             "Exposure distribution and observed outcome proportions. "
-            f"Exposure: {label_lookup(design['exposure_column'], display_labels) or design['exposure_column']}; "
-            f"outcome: {label_lookup(design['outcome_column'], display_labels) or design['outcome_column']}. "
+            f"Exposure: {exposure_name}; outcome: {outcome_name}. "
             "(A) Bars show each declared exposure level's share of the analysis cohort. "
             "(B) Points show the observed outcome proportion within each level. "
             "Annotations give percentages and their numerators/denominators. "
@@ -1257,7 +1255,7 @@ def run_exposure_outcome_distribution_figure(
                        else "patient-cluster-robust Wald confidence intervals. ")
                 )
             )
-            + ("" if contrast is None else contrast_note + " ")
+            + ("" if contrast is None else contrast_note + " The difference does not estimate a causal effect. ")
             + "Records are not necessarily distinct patients. These descriptive "
             "displays do not estimate an adjusted or causal effect."
         ),
@@ -1282,7 +1280,10 @@ def run_exposure_outcome_distribution_figure(
             "inferential interval. The renderer "
             "re-derives each published quantity from the counts beside it and "
             "introduces no cohort, exposure, outcome, denominator, or "
-            "missing-data decision of its own." + contrast_note
+            "missing-data decision of its own." + contrast_note + (
+                " The descriptive contrast does not authorize association or causal interpretation."
+                if contrast is not None else ""
+            )
         ),
     )
     # The contract is written by the exporter, not here: it decides the export

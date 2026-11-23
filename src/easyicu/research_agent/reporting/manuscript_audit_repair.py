@@ -43,7 +43,7 @@ from .manuscript_finding_classes import (
     METHOD_RECORD_CONTRADICTION, METHOD_SENTENCE_REMOVED, METHOD_SENTENCE_REWRITTEN,
     REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE,
     RegisteredSentenceDecision, classify_finding_code,
-    classify_registered_sentence, predictor_measurement_clause, sentence_coordinates,
+    classify_registered_sentence, editorial_excerpt_hash, predictor_measurement_clause, sentence_coordinates,
 )
 from .manuscript_state import BlockedBody, IntegrityFinding
 from .manuscript_labels import (
@@ -2703,7 +2703,7 @@ def adjudicate_registered_sentences(
                 edits.append((span.start, span.end, decision.replacement))
             else:
                 drops.append(span)
-            feedback.append(RepairFeedback(code, span.section))
+            feedback.append(RepairFeedback(code, span.section, {"excerpt_hash": editorial_excerpt_hash(raw)}))
     if integrity:
         from .manuscript_draft_delivery import stop_for_integrity_codes
 
@@ -2760,7 +2760,9 @@ def remove_unsupported_editorial_prose(
     if any(wanted.values()):
         return text, ()
     return delete_spans(text, drops), tuple(
-        RepairFeedback(UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, _section_owner(span.section), {"host_removed": True})
+        RepairFeedback(UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, _section_owner(span.section), {
+            "host_removed": True, "excerpt_hash": editorial_excerpt_hash(text[span.start:span.end]),
+        })
         for span in drops
     )
 

@@ -121,7 +121,8 @@ from .manuscript_audit_repair import (
     unregistered_evidence_feedback,
 )
 from .manuscript_labels import (
-    CJK_READER_LABEL, MISSING_READER_LABEL, RAW_READER_LABEL, UNREGISTERED_READER_CODE, ReaderLabelFinding,
+    CJK_READER_LABEL, MISSING_CATEGORY_DEFINITION, MISSING_READER_LABEL, RAW_READER_LABEL,
+    UNREGISTERED_READER_CODE, ReaderLabelFinding,
     RegisteredLabelSpans,
     audit_reader_display_labels, normalize_paper_language, paper_display_text_projector,
     paper_language_display_labels, reader_claim_labels,
@@ -131,7 +132,7 @@ from .manuscript_finding_classes import (
     CRITIQUE_UNCLASSIFIED, FINDING_INTEGRITY_BREACH, NUMERIC_PROVENANCE_FAILED, REGISTERED_LABEL_REPLACED,
     UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE, apply_binding_findings_to_critique,
     classify_finding, classify_finding_code,
-    extract_bound_numeric_literals, is_writer_fallback_literature_pending,
+    editorial_excerpt_hash, extract_bound_numeric_literals, is_writer_fallback_literature_pending,
 )
 from .manuscript_source_name import (
     ensure_registered_source_database_facts,
@@ -894,7 +895,8 @@ def _record_reader_label_findings(
         CJK_READER_LABEL: "English reader displays contain unresolved CJK labels.",
         RAW_READER_LABEL: "Reader content exposes codes with a registered display label.",
         UNREGISTERED_READER_CODE: "Reader content exposes codes without a registered display label.",
-        MISSING_READER_LABEL: "Reader content includes categories that need a registered display label.",
+        MISSING_READER_LABEL: "Reader content includes study labels that need a registered display name.",
+        MISSING_CATEGORY_DEFINITION: "Displayed categories need registered operational definitions in Methods.",
     }
     for code in dict.fromkeys(finding.code for finding in label_findings):
         related = [finding for finding in label_findings if finding.code == code]
@@ -2868,7 +2870,9 @@ def _registered_label_repairs(before, after, context, labels, language):
     raw = audit_reader_display_labels(before, registered, context=context, language=language)
     remaining = set(audit_reader_display_labels(after, registered, context=context, language=language))
     return tuple(
-        RepairFeedback(REGISTERED_LABEL_REPLACED, "manuscript", {"host_replaced": True})
+        RepairFeedback(REGISTERED_LABEL_REPLACED, "manuscript", {
+            "host_replaced": True, "excerpt_hash": editorial_excerpt_hash(item.key),
+        })
         for item in raw if item.code == RAW_READER_LABEL and item not in remaining
     )
 
@@ -2982,7 +2986,7 @@ def _bind_and_review_manuscript(
     label_spans = RegisteredLabelSpans()
     writer_scaffold, availability = prepare_baseline_availability(
         scaffold, evidence=evidence, records=per_step_records, context=context,
-        labels=reader_display_labels, language=manuscript_language, label_spans=label_spans,
+        labels=reader_display_labels, language=manuscript_language, label_spans=label_spans, plan=plan,
     )
     scaffold, editorial_feedback = adjudicate_registered_sentences(
         writer_scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,

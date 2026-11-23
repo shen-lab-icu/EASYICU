@@ -289,6 +289,7 @@ def draw_robustness_coverage(
     semantics are changed.
     """
     from matplotlib.font_manager import FontProperties
+    from ..reporting.manuscript_labels import project_internal_display_label
     from .publication import wrap_figure_label
 
     result = prepare_robustness_coverage(frame)
@@ -334,7 +335,10 @@ def draw_robustness_coverage(
     row_labels = [formatter(value) for value in result["axis"]]
     if "spec_label" in result.columns:
         declared = result["spec_label"].fillna("").astype(str).str.strip()
-        row_labels = [label or fallback for label, fallback in zip(declared, row_labels)]
+        row_labels = [
+            project_internal_display_label(str(raw), label or (formatted if label_formatter else None))
+            for raw, label, formatted in zip(result["axis"], declared, row_labels)
+        ]
     if result["axis"].duplicated().any():
         row_labels = [
             f"{axis}: {contrast}"

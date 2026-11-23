@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+import hashlib
 import re
 from types import MappingProxyType
 from typing import Any, Literal
@@ -847,6 +848,16 @@ def _collect_excerpts(
                 if isinstance(entry, str) and entry.strip():
                     collected.append(entry)
     return collected
+
+
+def editorial_excerpt_hash(excerpts: Any) -> str | None:
+    """Identify an editorial excerpt without including its text in the receipt."""
+    if isinstance(excerpts, str):
+        excerpts = (excerpts,)
+    if not isinstance(excerpts, (tuple, list)):
+        return None
+    text = "\n".join(" ".join(excerpt.split()) for excerpt in excerpts if isinstance(excerpt, str) and excerpt.strip())
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
 
 
 _ACTIVE_INTEGRITY_FACT_KEYS_FOR_HISTORY: frozenset[str] = (

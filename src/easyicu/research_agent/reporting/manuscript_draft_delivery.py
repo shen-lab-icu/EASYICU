@@ -52,6 +52,7 @@ from .manuscript_finding_classes import (
     FindingClassification,
     canonical_section_label,
     classify_finding,
+    editorial_excerpt_hash as _excerpt_hash,
     editorial_open_item_instruction,
     extract_bound_numeric_literals,
     has_unbound_prose_numbers,
@@ -60,6 +61,7 @@ from .manuscript_finding_classes import (
 from .manuscript_host_convergence import fill_empty_slots_for_delivered_draft
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
+    MISSING_CATEGORY_DEFINITION,
     MISSING_READER_LABEL,
     recorded_definition_section_errors,
 )
@@ -113,6 +115,7 @@ class OpenEditorialItem:
     section: str
     instruction: str
     slot: str | None = None
+    excerpt_hash: str | None = None
 
     def as_dict(self) -> dict[str, str]:
         item = {
@@ -122,6 +125,8 @@ class OpenEditorialItem:
         }
         if self.slot:
             item["slot"] = self.slot
+        if self.excerpt_hash:
+            item["excerpt_hash"] = self.excerpt_hash
         return item
 
 
@@ -287,8 +292,12 @@ def _blocked_critique(
     return critique.model_copy(update=update)
 
 
-def _bounded_open_item(code: str, section: str | None, slot: str | None = None) -> OpenEditorialItem:
+def _bounded_open_item(
+    code: str, section: str | None, slot: str | None = None, *, excerpt_hash: str | None = None,
+) -> OpenEditorialItem:
     normalized = str(code or "").strip()
+    if not isinstance(excerpt_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", excerpt_hash):
+        excerpt_hash = None
     if normalized in LAYOUT_VISUAL_QA_CODES:
         return OpenEditorialItem(
             code=normalized,
@@ -300,12 +309,13 @@ def _bounded_open_item(code: str, section: str | None, slot: str | None = None) 
         if isinstance(slot, str) and re.fullmatch(r"[A-Za-z][A-Za-z /-]{0,79}", slot):
             return OpenEditorialItem(
                 normalized, canonical_section_label(section),
-                f"Complete {slot} using only registered study evidence.", slot=slot,
+                f"Complete {slot} using only registered study evidence.", slot=slot, excerpt_hash=excerpt_hash,
             )
     return OpenEditorialItem(
         code=normalized,
         section=canonical_section_label(section),
         instruction=instruction,
+        excerpt_hash=excerpt_hash,
     )
 
 
@@ -326,13 +336,15 @@ def _writer_fallback_item(finding: Any) -> OpenEditorialItem | None:
 def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditorialItem, ...]:
     seen: set[tuple[str, str, str | None]] = set()
     ordered: list[OpenEditorialItem] = []
+    bounded = 0
     for item in items:
-        key = (item.code, item.section, item.slot)
+        key = (item.code, item.section, item.excerpt_hash or _excerpt_hash(item.slot))
         per_change = item.code in PER_CHANGE_EDITORIAL_CODES
-        if not per_change and (key in seen or len(seen) >= _MAX_OPEN_EDITORIAL_ITEMS):
+        if key in seen or (not per_change and bounded >= _MAX_OPEN_EDITORIAL_ITEMS):
             continue
+        seen.add(key)
         if not per_change:
-            seen.add(key)
+            bounded += 1
         ordered.append(item)
     return tuple(ordered)
 
@@ -511,15 +523,22 @@ def evaluate_editorial_draft_eligibility(
         if verdict.blocking:
             blocking.append(verdict)
         elif verdict.reason != "resolved_filter_history":
-            open_items.append(_bounded_open_item(code, getattr(item, "path", None)))
+            metadata = facts if isinstance(facts, Mapping) else {}
+            open_items.append(_bounded_open_item(
+                code, getattr(item, "path", None),
+                excerpt_hash=metadata.get("excerpt_hash") or _excerpt_hash(metadata.get("excerpts") or metadata.get("excerpt")),
+            ))
 
     for finding in findings:
         detail = getattr(finding, "detail", None)
         if (
             getattr(finding, "validator", None) == "manuscript_reader_labels"
-            and isinstance(detail, Mapping) and detail.get("reason_code") == MISSING_READER_LABEL
+            and isinstance(detail, Mapping) and detail.get("reason_code") in {
+                MISSING_READER_LABEL, MISSING_CATEGORY_DEFINITION,
+            }
         ):
-            open_items.append(_bounded_open_item(MISSING_READER_LABEL, None))
+            code = detail["reason_code"]
+            open_items.append(_bounded_open_item(code, "Methods" if code == MISSING_CATEGORY_DEFINITION else None))
 
     for entry in _active_quality_error_entries(findings):
         code = str(entry.get("code") or "").strip()
@@ -535,7 +554,7 @@ def evaluate_editorial_draft_eligibility(
         elif verdict.reason != "resolved_filter_history":
             excerpts = entry.get("excerpts")
             slot = excerpts[0] if isinstance(excerpts, (list, tuple)) and len(excerpts) == 1 else None
-            open_items.append(_bounded_open_item(code, entry.get("section"), slot))
+            open_items.append(_bounded_open_item(code, entry.get("section"), slot, excerpt_hash=_excerpt_hash(excerpts)))
 
     for coverage in getattr(binding, "question_coverage_findings", ()) or ():
         detail = getattr(coverage, "detail", None)
@@ -592,7 +611,7 @@ def evaluate_editorial_draft_eligibility(
 def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditorialItem:
     if isinstance(item, OpenEditorialItem):
         return item
-    return _bounded_open_item(item.get("code"), item.get("section"), item.get("slot"))
+    return _bounded_open_item(item.get("code"), item.get("section"), item.get("slot"), excerpt_hash=item.get("excerpt_hash"))
 
 
 def render_open_items_appendix(
@@ -982,7 +1001,7 @@ def _validated_receipt_items(
             verdict = classify_finding(code, {}, bound_literals=bound_literals)
             if verdict.blocking:
                 return None
-        normalized.append(_bounded_open_item(code, entry.get("section"), entry.get("slot")))
+        normalized.append(_coerce_open_item(entry))
     deduped = _dedupe_open_items(normalized)
     return [item.as_dict() for item in deduped] if deduped else None
 

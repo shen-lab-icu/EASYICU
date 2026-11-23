@@ -271,6 +271,7 @@ def paper_display_text_projector(
         labels = paper_language_display_labels(context, supplied, language=lang, include_unlabeled=True)
         return _registered_reader_text_projector(
             labels, replacements, language=lang, protected_lines=protected_lines, label_spans=label_spans,
+            internal_aliases=_reader_internal_aliases(context, supplied, labels),
         )
     if not replacements:
         return lambda text: text
@@ -416,12 +417,67 @@ def reader_claim_labels(context, labels: Mapping[str, str]) -> dict[str, str]:
 
 RAW_READER_LABEL = "MANUSCRIPT_REGISTERED_LABEL_LEAK"
 MISSING_READER_LABEL = "MANUSCRIPT_DISPLAY_LABEL_MISSING"
+MISSING_CATEGORY_DEFINITION = "MANUSCRIPT_VARIABLE_DEFINITION_CONTEXT_MISSING"
 CJK_READER_LABEL = "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH"
 UNREGISTERED_READER_CODE = "MANUSCRIPT_UNREGISTERED_READER_CODE"
 ReaderLabelCode = Literal[
     "MANUSCRIPT_REGISTERED_LABEL_LEAK", "MANUSCRIPT_DISPLAY_LABEL_MISSING",
     "MANUSCRIPT_DISPLAY_LANGUAGE_MISMATCH", "MANUSCRIPT_UNREGISTERED_READER_CODE",
+    "MANUSCRIPT_VARIABLE_DEFINITION_CONTEXT_MISSING",
 ]
+
+_UNNAMED_DISPLAY = {"en": "unnamed study label", "zh": "未命名的研究标签"}
+_INTERNAL_LABEL_SHAPE = re.compile(
+    r"\A(?i:[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\Z|\s[a-z]{2,}\d+\Z",
+)
+
+
+def project_internal_display_label(value: str, display: str | None, *, language="en") -> str:
+    """Project a registered label slot, without interpreting prose or measurements."""
+    label = str(display or value).strip()
+    if _INTERNAL_LABEL_SHAPE.search(label):
+        return _UNNAMED_DISPLAY[normalize_paper_language(language)].capitalize()
+    return label
+
+
+def _reader_internal_aliases(context, supplied, resolved) -> dict[str, str | None]:
+    """Collect shaped aliases only from registered concept and status coordinates."""
+    targets: dict[str, set[str | None]] = {}
+
+    def add(value, label, *, status=False):
+        if not isinstance(value, str):
+            return
+        value = " ".join(value.split())
+        if not value or not (_INTERNAL_LABEL_SHAPE.search(value) or (status and " " in value)):
+            return
+        key = value.casefold()
+        target = label if (label and label.casefold() != key and not _INTERNAL_LABEL_SHAPE.search(label)
+                           and not _UNSAFE_READER_NAME_RE.search(label)) else None
+        targets.setdefault(key, set()).add(target)
+        if status:
+            targets.setdefault(key.replace("_", " "), set()).add(target)
+
+    for key, value in supplied.items():
+        # The slot owner has already resolved the scope when this is a level label.
+        add(value, resolved.get(key))
+    for var in getattr(context, "variables", ()) or ():
+        if _is_row_identity(var):
+            continue
+        label = resolved.get(var.name)
+        definition = getattr(var, "clinical_definition", None)
+        concept = getattr(var, "source_concept", None)
+        # A column without a concept, definition, or display name still uses
+        # the existing unregistered-reader-code audit.
+        if concept or definition or (label and label.casefold() != var.name.casefold()):
+            add(var.name, label)
+        for alias in (concept, getattr(var, "description", None), getattr(definition, "definition", None)):
+            add(alias, label)
+        add(getattr(definition, "version", None), label)
+        statuses = (getattr(definition, "validation_status", None),
+                    *(getattr(definition, "database_conformance", None) or {}).values())
+        for status in statuses:
+            add(status, resolved.get(status), status=True)
+    return {key: next(iter(labels)) if len(labels) == 1 else None for key, labels in targets.items()}
 
 
 @dataclass(frozen=True)
@@ -434,7 +490,7 @@ class ReaderLabelFinding:
 
     @property
     def blocking(self) -> bool:
-        return self.code != MISSING_READER_LABEL
+        return self.code not in {MISSING_READER_LABEL, MISSING_CATEGORY_DEFINITION}
 
 
 @dataclass(frozen=True)
@@ -467,6 +523,7 @@ def _reader_level_code(value: Any) -> str:
 def _registered_reader_text_projector(
     labels: Mapping[str, str], aliases: Mapping[str, str], *, language: PaperLanguage,
     protected_lines: Collection[str], label_spans: RegisteredLabelSpans | None,
+    internal_aliases: Mapping[str, str | None],
 ) -> Callable[[str], str]:
     """Resolve names in prose while preserving numeric values and audit syntax."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
@@ -490,9 +547,10 @@ def _registered_reader_text_projector(
         and (language != "en" or not has_cjk(next(iter(values))))
     }
     safe = {label.casefold() for key, label in names.items() if label and key.casefold() != label.casefold()}
+    safe.difference_update(internal_aliases)
     for label in safe:
         replacements.pop(label, None)
-    terms = sorted(safe | replacements.keys(), key=lambda term: (-len(term), term))
+    terms = sorted(safe | replacements.keys() | internal_aliases.keys(), key=lambda term: (-len(term), term))
     internal = tuple((re.compile(rf"\b{pattern}\b", re.I), label) for pattern, label in READER_INTERNAL_TERMS)
     protected = "|".join(sorted({re.escape(line) for line in protected_lines if line}))
     pattern = re.compile(
@@ -509,7 +567,12 @@ def _registered_reader_text_projector(
         token = match[0]
         if match.lastgroup == "protected":
             return token
-        registered = replacements.get(token.casefold())
+        key = token.casefold()
+        registered = replacements.get(key)
+        if key in internal_aliases:
+            registered = internal_aliases[key] or _UNNAMED_DISPLAY[language].capitalize()
+            if language == "en" and has_cjk(registered):
+                registered = _UNNAMED_DISPLAY[language].capitalize()
         label = registered or next(
             (label for regex, label in internal if regex.fullmatch(token)), None,
         )
@@ -542,6 +605,11 @@ def audit_reader_display_labels(
     findings: dict[ReaderLabelFinding, None] = {}
     english = language is not None and normalize_paper_language(language) == "en"
     names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
+    internal_aliases = _reader_internal_aliases(context, labels, labels)
+    missing_aliases = {label for label, target in internal_aliases.items() if not target}
+    missing_pattern = re.compile("|".join(map(_reader_token_pattern, sorted(
+        missing_aliases | set(_UNNAMED_DISPLAY.values()), key=lambda value: (-len(value), value),
+    ))), re.I)
     levels: dict[str, dict[str, tuple[str, str]]] = {}
     keys: dict[str, str] = {}
     unlabeled_variables: dict[str, str] = {}
@@ -624,6 +692,8 @@ def audit_reader_display_labels(
         text = _READER_LINK_MARKUP.sub("", str(value or "")).strip()
         if not text:
             return
+        if missing_pattern.search(text):
+            note(surface, "", MISSING_READER_LABEL)
         for match in READER_INTERNAL_TERMS_RE.finditer(text):
             note(surface, match.group(0).casefold(), RAW_READER_LABEL)
         if english and surface != "prose" and has_cjk(text):
