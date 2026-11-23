@@ -2720,6 +2720,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         revision_run_id = ""
         exposure_decision = None
         exposure_confirmation = message_intent == "confirm_exposure_arrangement"
+        from .plan_revision_intent import (
+            exposure_arrangement_decision, is_analyse_both_reply, requested_candidate_run,
+        )
+
+        typed_exposure_reply = (
+            not message_intent and message_origin == "typed" and is_analyse_both_reply(provider_text)
+        )
         if (
             record.agent_mode == "research"
             and not regenerate_user_entry_id
@@ -2727,10 +2734,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 (not message_intent and message_origin == "typed")
                 or (exposure_confirmation and message_origin == "host_prompt")
             )
-            and "provider_run" in inferred_actions
+            and ("provider_run" in inferred_actions or typed_exposure_reply)
         ):
-            from .plan_revision_intent import exposure_arrangement_decision, requested_candidate_run
-
             candidate_workflow = build_project_workflow_projection(
                 study_context_id=record.binding.study_context_id,
             )
@@ -2739,12 +2744,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
             if revision_run_id:
                 message_intent = "request_candidate_plan_revision"
-                if exposure_confirmation:
+                if exposure_confirmation or typed_exposure_reply:
                     # B29: the researcher's card choice is recorded once, as a
                     # typed decision the revised plan is judged on.
                     exposure_decision = exposure_arrangement_decision(
                         provider_text, projection=candidate_workflow, source_run_id=revision_run_id,
+                        message_origin=message_origin,
                     )
+                    if typed_exposure_reply and exposure_decision is not None:
+                        requested_actions |= {"provider_run"}
         if exposure_confirmation and not revision_run_id:
             raise PiCopilotError(
                 "plan_revision_source_changed",
@@ -4242,6 +4250,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     ) -> Dict[str, Any]:
         """Persist one host-rendered scientific choice without a provider turn."""
 
+        from .population_spec_review import POPULATION_DECISION, population_missing_policy_question
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
 
         clean_code = str(decision_code or "").strip()
@@ -4318,6 +4327,18 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
         roster_question = plan_decisions.pending_roster_arrangement_card(context, payloads)
         covariate_question = plan_decisions.pending_covariate_operationalization_card(context, payloads)
+        population_question = None
+        if clean_code == POPULATION_DECISION:
+            from easyicu.webserver.agent_pipeline_runs import pending_review
+
+            live_review = pending_review(bound_run_id) or {}
+            if live_review.get("resumable_here") is True and any(
+                item.get("reason_code") == POPULATION_DECISION
+                for item in live_review.get("requests") or ()
+            ):
+                population_question = population_missing_policy_question(
+                    live_review.get("reviewed_population_spec"), study=context,
+                )
         manifest = payloads.get("source_run_manifest.json")
         if (
             pending_decision is None
@@ -4349,6 +4370,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             authorized_codes.add(plan_decisions.ROSTER_ARRANGEMENT_DECISION)
         if covariate_question is not None:
             authorized_codes.add(plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION)
+        if population_question is not None:
+            authorized_codes.add(POPULATION_DECISION)
         reviewed_plan = payloads.get("agent_plan.json")
         timing_question = (
             plan_decisions.landmark_unavailable_timing_question(
@@ -4397,6 +4420,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 )
             )
         )
+        if population_question is not None:
+            selected_decision_card = population_question["decision_context"]
         try:
             plan_review_progress.validate_choice_source(context, row)
             compiled = plan_decisions.compile_plan_decision(
@@ -4421,6 +4446,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 expected_revision=current_revision,
                 require_revision=True,
                 lifecycle_write=False,
+                _server_population_missing_policy_write=population_question is not None,
                 _server_covariate_omissions_write=(
                     plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION == clean_code
                     and option_id == plan_decisions.COVARIATE_OMISSION_OPTION
@@ -4449,7 +4475,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         remaining_decisions = [
             code
             for code in authorized_codes
-            if (
+            if code != POPULATION_DECISION and (
                 plan_decisions.pending_covariate_operationalization_card(updated, payloads) is not None
                 if code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
                 else not plan_decisions.decision_is_resolved(updated, code)

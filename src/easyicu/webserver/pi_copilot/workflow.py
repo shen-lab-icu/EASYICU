@@ -74,6 +74,7 @@ from .population_preparation import (
     UNSOURCED_FIRST_STAY_DROPPED, current_population_preparation, study_for_next_plan,
 )
 from .population_acceptance import current_population_acceptance
+from .population_spec_review import POPULATION_DECISION, population_missing_policy_question
 from .survival_plan_decision import SurvivalLandmarkDecision, pending_survival_decision
 from .source_adjustments import current_source_adjustments
 from .projections import (
@@ -1754,6 +1755,20 @@ def _enrich_plan_review(
         notes = summary.get("question_requirements")
         if isinstance(notes, Mapping):
             notes = {key: value for key, value in notes.items() if key != "forward_decision"}
+            if notes.get("partial_answer") is True and snapshot.next_action_code in {
+                "operator_plan_approval_required", "plan_execution_upgrade_required",
+            }:
+                context = plan_decisions.plan_decision_context({}, "QUESTION_REQUIREMENT_NOT_COVERED")
+                notes["forward_decision"] = {
+                    "code": "QUESTION_REQUIREMENT_NOT_COVERED",
+                    "decision_context": {
+                        **context, "options": [
+                            option for option in context["options"] if option["kind"] == "prefill"
+                        ],
+                    },
+                }
+                if snapshot.next_action_code == "plan_execution_upgrade_required":
+                    notes["preparation_required"] = True
             if requirement_offer is not None and snapshot.next_action_code in {
                 "plan_scientific_changes_required",
                 "agent_plan_revision_nonconvergent",
@@ -2168,10 +2183,9 @@ def _enrich_plan_review(
                     }
                 )
     summary = snapshot.plan_review_summary
-    if snapshot.next_action_code == "population_criterion_decision_unconfirmed" and summary is not None:
-        # Use the decision renderer for the conversation draft. The Plan stage
-        # retains the precise stop, and the question prevents automatic revision.
-        population_question = {
+    if snapshot.next_action_code == POPULATION_DECISION and summary is not None:
+        population_question = population_missing_policy_question(summary.get("reviewed_population_spec"), study=study)
+        revision_question = {
             "code": snapshot.next_action_code,
             "question": (
                 "How should the plan apply the population criteria when values are missing or "
@@ -2185,23 +2199,29 @@ def _enrich_plan_review(
                 "label_en": "Specify how to apply the population criteria",
                 "label_zh": "明确人群条件的判定方式",
                 "draft_en": (
-                    "Please revise the population criteria in the candidate plan for a new review. "
+                    "Please revise the candidate plan for a new review. "
                     "For each unresolved criterion, specify how to handle missing or indeterminate "
                     "values and give the units for any applicable measurement thresholds. "
                     "My instructions are as follows. "
                 ),
                 "draft_zh": (
-                    "请根据以下说明修订候选计划中的人群条件，修订后重新提交审核。"
+                    "请修订候选计划并重新提交审核。"
                     "请按以下方式处理各项条件中缺失或无法判定的数值，并注明适用的测量阈值单位。 "
                 ),
             }]},
         }
+        if population_question is not None:
+            population_question["decision_context"]["options"].extend(
+                revision_question["decision_context"]["options"]
+            )
         snapshot = snapshot.model_copy(update={
             "next_action_code": "plan_scientific_changes_required",
             "plan_execution_ready": False,
             "plan_review_summary": {
                 **summary,
-                "authorization_questions": [population_question, *(summary.get("authorization_questions") or ())],
+                "authorization_questions": [
+                    population_question or revision_question, *(summary.get("authorization_questions") or ()),
+                ],
             },
         })
     return snapshot
@@ -2444,6 +2464,8 @@ def build_project_workflow_projection(
     arrangement = (
         None
         if plan_decisions.decision_is_resolved(study, plan_decisions.ROSTER_ARRANGEMENT_DECISION)
+        or any(item.get("code") == plan_decisions.ROSTER_ARRANGEMENT_DECISION
+               for item in review_summary.get("authorization_questions") or ())
         else exposure_arrangement_offer(snapshot.next_action_code, review_summary)
     )
     if arrangement is not None:

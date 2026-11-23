@@ -778,6 +778,25 @@ class ExposureArrangementDecision(BaseModel):
             self.primary, *self.additional
         }
 
+    def primary_for(
+        self, exposures: Sequence[str], relatives: Callable[[str], frozenset[str]],
+    ) -> str | None:
+        """Match a recorded choice through unambiguous lineage in the revised plan."""
+        if self.answers(exposures):
+            return self.primary
+        if len(exposures) != len(self.additional) + 1:
+            return None
+        columns = (self.primary, *self.additional)
+        matches = [
+            (column,) if column in exposures else tuple(
+                exposure for exposure in exposures if column in relatives(exposure)
+            )
+            for column in columns
+        ]
+        if all(len(group) == 1 for group in matches) and len({group[0] for group in matches}) == len(columns):
+            return matches[0][0]
+        return None
+
 
 def exposure_arrangement_decisions(
     context: ResearchContext,
@@ -1007,6 +1026,7 @@ class JudgedRequirement:
     quote_span: QuestionQuoteSpan | None = None
     default_section: Optional[str] = None
     limitation: Optional[str] = None
+    missing_exposure_owners: tuple[str, ...] = ()
 
     @property
     def quoted_text(self) -> str:
@@ -1055,6 +1075,7 @@ class JudgedRequirement:
             **({"exposure_choice": dict(self.exposure_choice)} if self.exposure_choice else {}),
             **({"default_section": self.default_section} if self.default_section else {}),
             **({"limitation": self.limitation} if self.limitation else {}),
+            **({"missing_exposure_owners": list(self.missing_exposure_owners)} if self.missing_exposure_owners else {}),
         }
 
 
@@ -1268,6 +1289,7 @@ def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
     if (
         entry.disposition != "not_covered"
         or entry.exposure_choice is not None
+        or entry.missing_exposure_owners
         or entry.reason_code == UNKNOWN_KIND_REASON
     ):
         return entry
@@ -1992,12 +2014,13 @@ def _judge_exposures(
     item: QuestionRequirement, exposures: Sequence[str], *, plan: AnalysisPlan,
     sealed: Sequence[str], relatives: Callable[[str], frozenset[str]],
     decision: ExposureArrangementDecision | None = None,
+    decided_primary: str | None = None,
 ) -> JudgedRequirement:
-    if decision is not None:
+    if decision is not None and decided_primary is not None:
         # The researcher answered this choice (B29): only the chosen exposures
         # need an owner, and a model's renewed "needs_choice" claim does not
         # reopen it.  The choice is never offered again for these exposures.
-        chosen = (decision.primary,) if decision.option == "only_primary" else tuple(exposures)
+        chosen = (decided_primary,) if decision.option == "only_primary" else tuple(exposures)
         owners = _exposure_owners(chosen, plan=plan, sealed=sealed, relatives=relatives)
         missing = [exposure for exposure, steps in owners.items() if not steps]
         answer = (
@@ -2013,6 +2036,7 @@ def _judge_exposures(
         return JudgedRequirement(
             item, "not_covered", QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], host_judged=True,
             fact=f"{answer}; the plan has no analysis owner for {', '.join(missing)}.",
+            missing_exposure_owners=tuple(missing),
         )
     owners = _exposure_owners(exposures, plan=plan, sealed=sealed, relatives=relatives)
     if item.coverage != "needs_choice" and all(owners.values()):
@@ -2039,8 +2063,12 @@ def _exposure_owners(
 
     outcome = sealed[1] if len(sealed) == 2 else (plan.endpoint.name if plan.endpoint else "")
     owners: dict[str, tuple[str, ...]] = {}
-    for exposure in exposures:
-        columns = relatives(exposure)
+    lineages = {exposure: relatives(exposure) for exposure in exposures}
+    for exposure, lineage in lineages.items():
+        # One shared source column must not satisfy two distinct exposures.
+        columns = {exposure} | (lineage - {
+            column for other, related in lineages.items() if other != exposure for column in related
+        })
         owners[exposure] = tuple(step.step_id for step in plan.steps if (
             step.planned_analysis_role in ANALYSIS_ROLES
             and any(req.exposure_source in columns and req.outcome == outcome
@@ -2049,12 +2077,12 @@ def _exposure_owners(
                     and req.required_for_step_success
                     for req in step.model_requirements)
         ) or (
-            len(sealed) == 2 and exposure == sealed[0]
+            len(sealed) == 2 and sealed[0] in columns
             and step.planned_analysis_role == "primary" and step.runtime_outcome_contract is not None
             and step.runtime_outcome_contract.owner_ref in step.icu_rule_refs
             and outcome in step.runtime_outcome_contract.outcomes
             and str(step.method or "").startswith("signed_")
-            and exposure in step.inputs
+            and sealed[0] in step.inputs
         ))
     return owners
 
@@ -2247,9 +2275,13 @@ def _judge(
         item, requirements, sealed=sealed, plan=plan, named=named,
     )
     if exposures:
-        decision = next((row for row in decisions if row.answers(exposures)), None)
+        decision, primary = next(
+            ((row, primary) for row in decisions if (primary := row.primary_for(exposures, relatives)) is not None),
+            (None, None),
+        )
         return _judge_exposures(
             item, exposures, plan=plan, sealed=sealed, relatives=relatives, decision=decision,
+            decided_primary=primary,
         )
     denoted = [relatives(concept) for concept in item.concepts]
     if survival_design is not None and not any(

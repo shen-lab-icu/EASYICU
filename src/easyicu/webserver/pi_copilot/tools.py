@@ -4437,8 +4437,19 @@ def _run(
     # D-P1-1: a client-supplied provider_run without backend text inference
     # is not a grant (chit-chat must stay preflight/fail-closed).
     provider_action = "report_revision" if report_source_run_id else "provider_run"
+    from .plan_revision_intent import is_analyse_both_reply
+
+    exposure_choice_replan = bool(
+        provider_action == "provider_run"
+        and run_intent == "candidate_plan"
+        and plan_change_request is not None
+        and plan_change_request.exposure_decision is not None
+        and plan_change_request.source_run_id == context.expected_replan_source_run_id
+        and plan_change_request.exposure_decision.model_dump(mode="json") == context.expected_exposure_decision
+        and is_analyse_both_reply(context.user_message)
+    )
     provider_run_granted = provider_action in context.allowed_actions and (
-        _privileged_action_inferred(context, provider_action)
+        exposure_choice_replan or _privileged_action_inferred(context, provider_action)
     )
     local_run_granted = "run" in context.allowed_actions
     literature_search_authorized = context.grant.was_provided("literature")
@@ -4550,7 +4561,7 @@ def _run(
         def authorize() -> None:
             action = "report_revision" if report_source_run_id else "provider_run"
             if context.expected_replan_source_run_id:
-                from .plan_revision_intent import requested_candidate_run
+                from .plan_revision_intent import exposure_arrangement_decision, requested_candidate_run
 
                 current_projection = build_project_workflow_projection(
                     study_context_id=context.session.binding.study_context_id,
@@ -4558,7 +4569,13 @@ def _run(
                 current_candidate = requested_candidate_run(
                     context.user_message, message_origin="typed", projection=current_projection,
                 )
-                if current_candidate != context.expected_replan_source_run_id:
+                choice_changed = exposure_choice_replan and (
+                    exposure_arrangement_decision(
+                        context.user_message, projection=current_projection,
+                        source_run_id=current_candidate, message_origin="typed",
+                    ) != context.expected_exposure_decision
+                )
+                if current_candidate != context.expected_replan_source_run_id or choice_changed:
                     raise research_run_submission.ResearchRunSubmissionError(
                         {
                             "error": "plan_revision_source_changed",
@@ -4568,7 +4585,7 @@ def _run(
                     )
             # D-P1-1: backend text inference is a necessary condition even
             # when the service already filtered the grant list.
-            if not _privileged_action_inferred(context, action):
+            if not (exposure_choice_replan or _privileged_action_inferred(context, action)):
                 raise research_run_submission.ResearchRunSubmissionError(
                     {
                         "error": "pi_action_authorization_required",
@@ -4934,10 +4951,12 @@ def _request_replan(
         )
     )
     plan_change_request = None
+    decision = getattr(context, "expected_exposure_decision", None)
+    bound_exposure_choice = decision if decision and decision.get("source_run_id") == str((latest or {}).get("run_id")) else None
     if (
         same_study_plan
         and strategy == "fresh"
-        and "provider_run" in infer_explicit_turn_actions(context.user_message)
+        and (bound_exposure_choice is not None or "provider_run" in infer_explicit_turn_actions(context.user_message))
     ):
         # The model's `reason` can summarize or omit the actual review. Forward
         # the host-held current user text instead, with local paths removed by
@@ -4946,18 +4965,13 @@ def _request_replan(
             context.user_message,
             registered_sources=sources.load_registry().get("sources") or [],
         )
-        decision = getattr(context, "expected_exposure_decision", None)
         plan_change_request = PlanChangeRequest(
             source_run_id=str(latest["run_id"]),
             source_scientific_configuration_sha256=planned_digest or None,
             target_scientific_configuration_sha256=current_digest if planned_digest else None,
             user_message=prepared_message.provider_message,
             reference_plans=_plan_change_references(context, latest),
-            exposure_decision=(
-                decision
-                if decision and decision.get("source_run_id") == str(latest["run_id"])
-                else None
-            ),
+            exposure_decision=bound_exposure_choice,
         )
     fresh_run_required = bool(
         same_study_plan

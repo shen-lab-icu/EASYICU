@@ -780,6 +780,10 @@ def phenotyping_owner_steps(
         cross_sectional_phenotyping_owns_step,
         phenotyping_raw_input_columns,
     )
+    from ..trajectory.plan_contract import (
+        SIGNED_CANDIDATE_MODEL_METHODS,
+        trajectory_step_roles,
+    )
 
     owners: list[str] = []
     for step in plan.steps:
@@ -789,6 +793,19 @@ def phenotyping_owner_steps(
                 owners.append(step.step_id)
             continue
         method = str(getattr(step, "method", None) or "").strip()
+        sealed_concepts = (sealed_owner_concepts or {}).get(method, ())
+        if (
+            step.planned_analysis_role == "primary"
+            and plan.analysis_type == "trajectory_clustering"
+            and method in SIGNED_CANDIDATE_MODEL_METHODS
+            and sealed_concepts
+            and trajectory_step_roles(step) == {"candidate_selection"}
+            and all(other is step or "candidate_selection" not in trajectory_step_roles(other) for other in plan.steps)
+            and {"artifact:trajectory_representation", "manifest:trajectory_representation_schema"}.issubset(step.inputs)
+            and _step_consumes_all(denoted, set(sealed_concepts))
+        ):
+            owners.append(step.step_id)
+            continue
         if (
             step.planned_analysis_role == "primary"
             and plan.analysis_type in {"trajectory_clustering", "phenotyping"}
@@ -796,7 +813,7 @@ def phenotyping_owner_steps(
             and step.runtime_outcome_contract.owner_ref in step.icu_rule_refs
             and method.startswith("signed_")
         ):
-            available = set(step.inputs) | set((sealed_owner_concepts or {}).get(method, ()))
+            available = set(step.inputs) | set(sealed_concepts)
             if not denoted or _step_consumes_all(denoted, available):
                 owners.append(step.step_id)
     return tuple(owners)

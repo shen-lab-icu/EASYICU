@@ -113,6 +113,7 @@ from .population_spec import (
     PopulationCriterion,
     PopulationSpec,
     SpecWindow,
+    apply_population_missing_policy,
 )
 
 POPULATION_COMPILE_SCHEMA_VERSION = "easyicu.population_compile/1"
@@ -490,6 +491,12 @@ def compile_population(
     )
     from easyicu.databases.research_substitutions import source_binding
 
+    confirmations = context_data_constraints(context).get("confirmations")
+    criteria = (
+        (apply_population_missing_policy(item, str(context.research_question or ""), confirmations)
+         for item in spec.criteria)
+        if isinstance(confirmations, Mapping) else spec.criteria
+    )
     with cohort_concept_id_scope(sealed_cohort_concept_ids(context)):
         population = CompiledPopulation(
             criteria=tuple(
@@ -500,7 +507,7 @@ def compile_population(
                         data_constraints=getattr(context.user_preferences, "data_constraints", None),
                     ),
                 )
-                for item in spec.criteria
+                for item in criteria
             ),
             time_zero_hours=reading.time_zero_hours,
             source_binding=source_binding(context),

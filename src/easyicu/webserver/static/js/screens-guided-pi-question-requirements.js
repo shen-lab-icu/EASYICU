@@ -42,6 +42,13 @@
           `题面要求分析 ${primary} 及 ${others}。修改后的计划应如何安排：两者都分析；保留 ${primary} 为主要暴露、${others} 为次要暴露；还是只分析 ${primary}？请在对话中选择后再批准。`,
         );
       }
+      if (item.missing_exposure_owners?.length) {
+        const missing = clip(item.missing_exposure_owners.join(', '), NOTE_LIMIT);
+        return tr(
+          `Exposure arrangement recorded. The plan still needs a separate outcome analysis for ${missing}: “${quote}”`,
+          `已记录暴露安排。计划仍需对 ${missing} 单独开展结局分析：「${quote}」`,
+        );
+      }
       const gap = item.design_gap && typeof item.design_gap === 'object' ? item.design_gap : null;
       if (gap) {
         const why = clip(gap.explanation, NOTE_LIMIT);
@@ -196,6 +203,14 @@
     if (notes && notes.status === 'unavailable') {
       lines.push(tr('The question-requirements record could not be read, so it is not shown', '题面要求记录无法读取，未显示'));
     } else if (notes && notes.status === 'shown') {
+      if (notes.partial_answer === true) lines.push(tr(
+        'Review this candidate as a partial answer. Requirements recorded as limitations remain unanswered.',
+        '此方案仅回答部分研究问题。记录为局限的要求仍未得到回答。',
+      ));
+      if (notes.preparation_required === true) lines.push(tr(
+        'A plan bound to prepared study data is needed before approval. You can also revise this candidate to address the unanswered requirements.',
+        '批准前需要一份绑定已准备研究数据的方案。也可先修订候选方案，回答尚未覆盖的要求。',
+      ));
       (Array.isArray(notes.items) ? notes.items : [])
         .filter(item => item && typeof item === 'object')
         .forEach(item => lines.push(itemLine(offeredExposureChoice(item, summary.exposure_arrangement)
