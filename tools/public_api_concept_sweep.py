@@ -57,8 +57,6 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--win-tbl-only", action="store_true")
     args = parser.parse_args(argv)
 
-    warnings.filterwarnings("ignore")
-    logging.disable(logging.CRITICAL)
     import easyicu
 
     names = (
@@ -101,4 +99,6 @@ def main(argv: List[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    warnings.filterwarnings("ignore")
+    logging.disable(logging.CRITICAL)
     raise SystemExit(main())

@@ -33,8 +33,6 @@ import time
 import warnings
 from pathlib import Path
 
-warnings.filterwarnings("ignore")
-logging.disable(logging.WARNING)
 os.environ.setdefault("EASYICU_FORCE_INPROCESS_BATCH", "1")
 os.environ.setdefault("EASYICU_DISABLE_AUTO_CHUNK", "1")
 
@@ -266,4 +264,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    warnings.filterwarnings("ignore")
+    logging.disable(logging.WARNING)
     main()
