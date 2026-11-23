@@ -3,6 +3,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from easyicu.research_agent.authority.evidence_store import EvidenceEnforcementMode, EvidenceStore
 from easyicu.research_agent.reporting import write_phase
 from easyicu.research_agent.reporting.manuscript_audit_repair import integrity_diagnostics
@@ -27,7 +29,15 @@ def _bind(store, scaffold, *, labels, records=(), monkeypatch):
     )
 
 
-def test_host_projected_label_digits_are_opaque_to_numeric_binding(tmp_path, monkeypatch):
+# Supervisor S2168: digits inside registered labels (stage, criteria version, time window)
+# are never numeric claims.
+@pytest.mark.parametrize("label", [
+    "Day-7 creatinine",
+    "Sepsis-3 status",
+    "Highest lactate in the first 24 hours",
+    "KDIGO stage 2 acute kidney injury",
+])
+def test_host_projected_label_digits_are_opaque_to_numeric_binding(tmp_path, monkeypatch, label):
     store = EvidenceStore(tmp_path, enforcement_mode="strict")
     summary = {"n_records": 70}
     store.register_json(kind="statistic", filename="summary.json", evidence_id="syn_summary",
@@ -35,7 +45,7 @@ def test_host_projected_label_digits_are_opaque_to_numeric_binding(tmp_path, mon
     store.register_step_summary_numerics(step_id="syn", evidence_id="syn_summary", summary=summary)
     records = [{"step_id": "syn", "status": "ok", "evidence_ids": ["syn_summary"],
                 "step_summary_evidence_id": "syn_summary", "step_summary": summary}]
-    labels = {"day_marker": "Day-7 creatinine"}
+    labels = {"day_marker": label}
     store.register_json(
         kind="log", filename="analysis_plan.json", evidence_id="analysis_plan",
         description="Synthetic label registration", producer="planner", generation_mode="llm",
@@ -50,7 +60,7 @@ def test_host_projected_label_digits_are_opaque_to_numeric_binding(tmp_path, mon
         "The analysis recorded day_marker for the cohort {evidence:syn_summary}.\n"
     )
     binding = _bind(store, draft, labels=labels, records=records, monkeypatch=monkeypatch)
-    assert "recorded day-7 creatinine for the cohort" in binding.bound.casefold()
+    assert f"recorded {label.casefold()} for the cohort" in binding.bound.casefold()
     assert {claim.source_field for claim in binding.numeric_binding_map.values()} == {"n_records"}
 
 
