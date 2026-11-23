@@ -143,8 +143,17 @@ def test_primary_aim_stays_blocking_when_secondary_default_is_adopted(kind, anal
         [entry.row() for entry in judged], judged_on_plan_under_review=True,
         study={"confirmations": {DEFAULT_HANDLING_CONFIRMATION_KEY: True}},
     )
-    assert offer["item_ids"] == ([primary.id, secondary.id] if secondary_quoted else [primary.id])
+    assert offer["item_ids"] == [primary.id]
     assert [option["kind"] for option in offer["decision_context"]["options"]] == ["prefill"]
+    if secondary_quoted:
+        rows = [entry.row() for entry in judged]
+        rows[0]["disposition"] = "covered"
+        secondary_offer = question_requirement_forward_decision(
+            rows, judged_on_plan_under_review=True,
+            study={"confirmations": {DEFAULT_HANDLING_CONFIRMATION_KEY: True}},
+        )
+        assert secondary_offer["item_ids"] == [secondary.id]
+        assert [option["kind"] for option in secondary_offer["decision_context"]["options"]] == ["prefill"]
 
 
 def test_automatic_revision_preserves_an_unanswered_primary_aim(tmp_path):
