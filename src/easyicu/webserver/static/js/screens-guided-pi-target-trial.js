@@ -90,14 +90,18 @@
     grace_period: ['Grace period', '宽限期'],
     outcome: ['Outcome', '结局'],
     outcome_origin: ['Outcome time origin', '结局的计时起点'],
+    follow_up: ['Follow-up', '随访'],
     adult_minimum_age: ['Minimum age in years', '最低年龄（岁）'],
     eligibility: ['Eligibility and clinical indication', '纳入条件和临床适应证'],
     eligibility_at_zero: ['Eligibility at time zero', '时间零点的纳入条件'],
     adjustment: ['Baseline adjustment set', '基线调整变量'],
+    method: ['Estimation method', '估计方法'],
+    diagnostics: ['Diagnostics and interpretation', '诊断和结果解释'],
     protocol: ['Protocol details', '试验方案细节'],
   };
   const CLARIFICATION_PROMPTS = {
     treatment: ['Which treatment should be studied?', '你要研究哪种治疗？'],
+    treatment_capture: ['The selected source has no exact registered capture for this treatment. Which treatment definition or source should the trial use?', '所选数据源没有与该治疗完全对应的登记记录。试验应采用哪种治疗定义或数据源？'],
     strategies: ['Which treatment-start strategies should be compared?', '你想比较哪些治疗启动策略？'],
     time_zero: ['At what hour after ICU admission should follow-up start?', '应在入住 ICU 后第几小时开始随访？'],
     grace_period: ['How many hours should the initiation window last?', '治疗启动的宽限期为几小时？'],
@@ -105,21 +109,37 @@
     eligibility: ['Which clinical indication and eligibility criteria define this population?', '哪些临床适应证和纳入条件定义本研究人群？'],
     adjustment: ['Which factors recorded by time zero should the analysis adjust for?', '分析应调整哪些在时间零点前记录的因素？'],
     protocol: ['Which protocol details should EasyICU use?', 'EasyICU 应采用哪些试验方案细节？'],
-    unread_words: ['What do the following words mean for your trial?', '请说明以下措辞的含义，以及它们如何影响你的试验。'],
+    controls: ['Which control outcomes or exposures should be used, and what should their results show?', '应采用哪些对照结局或暴露？预期对照结果是什么？'],
+    unread_words: ['Additional protocol requirements to resolve in the conversation', '在对话中明确其他试验方案要求'],
+    source_capability: ['The proposed values still need to be checked against a prepared data package.', '建议值仍需使用已准备的数据包核验。'],
+  };
+  const PROPOSAL_BASES = {
+    trial_timing: ['Proposed within the supported ICU timing limits', '建议值符合所支持的 ICU 计时范围'],
+    prepared_export: ['Proposed using the prepared package and concept dictionary', '基于已准备的数据包和概念字典提出'],
+    database_capability: ['Proposed from the database catalog. Check against the prepared package.', '基于数据库目录提出，仍需用已准备的数据包核验。'],
+    trial_method: ['Supported grace-period estimator', '所支持的宽限期估计方法'],
+    changed_method: ['Proposed change to the requested method', '建议变更原请求的估计方法'],
+    changed_outcome: ['Proposed change to a supported fixed-horizon outcome', '建议改用所支持的固定时点结局'],
   };
 
   function proposalConfirmation(base, card, tr) {
     const clarification = card.state === 'clarification';
+    const compileTrialProposal = card.state === 'proposal' && DIGEST.test(card.proposal.digest || '');
+    const continueInConversation = clarification && card.proposal.continue_in_conversation === true;
+    const hasAction = compileTrialProposal || continueInConversation;
     return {
-      ...base, compileTrialProposal: !clarification, clarification, nonApprovable: clarification,
+      ...base, compileTrialProposal, clarification, nonApprovable: !hasAction,
       title: clarification
-        ? tr('A few target trial details still need your input', '目标试验仍有待明确的细节')
+        ? tr('Target trial draft and open decisions', '目标试验草案和待定事项')
         : tr('Proposed target trial', '目标试验草案'),
-      note: clarification
-        ? tr('Review the draft below and answer the remaining questions in the conversation.', '核对以下草案，并在对话里回答尚待明确的问题。')
+      note: continueInConversation
+        ? tr('Accept the values shown below to continue with the open decisions in the conversation.', '确认以下建议值后，可在对话中继续讨论待定事项。')
+        : clarification
+          ? tr('Review the draft below and answer the remaining questions in the conversation.', '核对以下草案，并在对话里回答尚待明确的问题。')
         : tr('Continue to check this specification against the selected data. You can review and approve the compiled trial before planning.', '继续后将用所选数据核验此方案。生成计划前，你可以审阅并批准编译完成的试验。'),
-      approve: tr('Continue', '继续'),
-      editLabel: clarification ? tr('Answer this question', '回答这个问题') : tr('Revise in the conversation', '在对话里修改'),
+      approve: tr('Use the proposed values and continue', '采用建议值并继续'),
+      editLabel: clarification ? tr('Answer in the conversation', '在对话中回答') : tr('Revise in the conversation', '在对话里修改'),
+      message: continueInConversation ? proposalMessage(card.proposal, tr) : undefined,
     };
   }
 
@@ -263,31 +283,59 @@
     return `<details class="gpi-question-requirements gpi-trial-reading"><summary>${esc(tr('Target-trial reading details', '目标试验判断依据'))}</summary><ul>${items.map(row => `<li>${esc(tr(...labels[row.element]))}：${esc(String(row.evidence).slice(0, 300))}</li>`).join('')}</ul></details>`;
   }
 
-  function proposalHtml(proposal, { tr, esc }) {
-    const elements = rows(proposal.elements).filter(row => Object.hasOwn(PROPOSAL_FIELDS, row.key));
-    const details = elements.map(row => {
-      const name = tr(...PROPOSAL_FIELDS[row.key]);
-      const basis = row.source === 'question' ? tr('From your question', '来自你的问题') : tr('EasyICU default', 'EasyICU 默认');
-      let value = row.value;
-      if (row.key === 'outcome_origin' && value === 'icu_admission') value = tr('ICU admission', '入住 ICU');
-      if (row.key === 'eligibility_at_zero') value = tr(
+  function proposalValue(row, tr) {
+    if (row.key === 'outcome_origin' && row.value === 'icu_admission') return tr('ICU admission', '入住 ICU');
+    if (row.key === 'eligibility_at_zero') return tr(
         'The indication must be recorded before time zero. At time zero, the patient is alive and in ICU with no prior recorded start of the treatment.',
         '适应证须在时间零点前有记录。患者在时间零点仍存活且在 ICU，此前无该治疗的启动记录。',
-      );
-      if (row.key === 'strategy_window') value = tr(
+    );
+    if (row.key === 'strategy_window') return tr(
         'The grace period starts at time zero. The deferral strategy leaves treatment unrestricted after the grace period.',
         '宽限期从时间零点开始。推迟治疗组在宽限期结束后可接受治疗。',
-      );
-      return `<dt>${esc(name)}</dt><dd>${esc(value)} <small>${esc(basis)}</small></dd>`;
+    );
+    return row.value;
+  }
+
+  function proposalElements(proposal) {
+    return rows(proposal.elements).filter(row => Object.hasOwn(PROPOSAL_FIELDS, row.key));
+  }
+
+  function proposalPrompts(proposal) {
+    return (Array.isArray(proposal.missing) ? proposal.missing : [])
+      .filter(key => Object.hasOwn(CLARIFICATION_PROMPTS, key));
+  }
+
+  function proposalMessage(proposal, tr) {
+    const values = proposalElements(proposal).map(row => `- ${tr(...PROPOSAL_FIELDS[row.key])} — ${proposalValue(row, tr)}`);
+    const open = proposalPrompts(proposal).map(key => `- ${tr(...CLARIFICATION_PROMPTS[key])}`);
+    return [
+      tr('I confirm these values for the target trial draft.', '我确认目标试验草案采用以下值。'),
+      ...values,
+      tr('Please carry these values forward, address the remaining requirements in my original question, and ask me about the open decisions below before compiling.', '请保留这些值，处理我原问题中的其余要求，并在编译前与我讨论下列待定事项。'),
+      ...open,
+    ].join('\n');
+  }
+
+  function proposalHtml(proposal, { tr, esc }) {
+    const details = proposalElements(proposal).map(row => {
+      const name = tr(...PROPOSAL_FIELDS[row.key]);
+      const basis = Object.hasOwn(PROPOSAL_BASES, row.basis)
+        ? tr(...PROPOSAL_BASES[row.basis])
+        : row.source === 'question' ? tr('From your question', '来自你的问题') : tr('EasyICU default', 'EasyICU 默认');
+      return `<dt>${esc(name)}</dt><dd>${esc(proposalValue(row, tr))} <small>${esc(basis)}</small></dd>`;
     }).join('');
-    const prompts = (Array.isArray(proposal.missing) ? proposal.missing : [])
-      .filter(key => Object.hasOwn(CLARIFICATION_PROMPTS, key))
+    const prompts = proposalPrompts(proposal)
       .map(key => {
-        const prompt = esc(tr(...CLARIFICATION_PROMPTS[key]));
+        const freeTextWithoutDraft = key === 'unread_words' && proposal.continue_in_conversation !== true;
+        const prompt = esc(freeTextWithoutDraft
+          ? tr('What do the following words mean for your trial?', '请说明以下措辞的含义，以及它们如何影响你的试验。')
+          : tr(...CLARIFICATION_PROMPTS[key]));
         const quotes = key === 'unread_words' && Array.isArray(proposal.unread_words)
           ? proposal.unread_words.map(words => `<li><q style="white-space: pre-wrap">${esc(words)}</q></li>`).join('')
           : '';
-        return `<li>${prompt}${quotes ? `<ul>${quotes}</ul>` : ''}</li>`;
+        return quotes
+          ? `<li><details><summary>${prompt}</summary><ul>${quotes}</ul></details></li>`
+          : `<li>${prompt}</li>`;
       }).join('');
     return `<div class="gpi-trial">${details ? `<dl class="gpi-trial-protocol">${details}</dl>` : ''}${prompts ? `<ul>${prompts}</ul>` : ''}</div>`;
   }
@@ -342,8 +390,12 @@
   function changeDraft(workflow, tr) {
     const code = String((workflow && workflow.next_action_code) || '');
     if (!CODES.has(code)) return '';
-    if (stopReason(cardOf(workflow)) === 'target_trial_database_out_of_scope') return tr(
+    const card = cardOf(workflow);
+    if (stopReason(card) === 'target_trial_database_out_of_scope') return tr(
       'I want to change the study design or data source: ', '我想修改研究设计或数据来源：',
+    );
+    if (card?.proposal?.continue_in_conversation === true) return tr(
+      'For the open target trial decisions: ', '关于目标试验的待定事项：',
     );
     return code === 'target_trial_statement_needed'
       ? tr('The target trial I want to emulate: ', '我要模拟的目标试验：')

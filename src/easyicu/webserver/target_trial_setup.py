@@ -643,7 +643,14 @@ def submit_target_trial_compile(
             "created_at": time.time(),
             "request": request,
             "result": None,
-            **({"host_proposal": True} if host_proposal else {}),
+            **({
+                "host_proposal": True,
+                "proposal_confirmation": {
+                    "actor": "user",
+                    "study_revision": int(study.get("revision") or 0),
+                    "request_sha256": request["request_sha256"],
+                },
+            } if host_proposal else {}),
         }
         _write_job_record(started["path"], started["record"])
     except study_contexts.StudyContextError as exc:
