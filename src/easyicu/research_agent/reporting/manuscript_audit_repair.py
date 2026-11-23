@@ -391,11 +391,14 @@ def _record_unresolved_coverage(receipt, binding):
 def _filter_instruction(item: RepairFeedback) -> str:
     if item.code == NUMERIC_REMOVAL and "registered" in item.facts:
         total = item.facts["registered"]
-        noun = "variant" if total == 1 else "variants"
-        instruction = (
-            f"{item.code}: The registered grid contains {total} independent sensitivity {noun}. "
-            "Revise the reported subset using verified evidence, or omit the unsupported claim."
-        )
+        if total is None:
+            instruction = f"{item.code}: The registered grid total is unavailable. Omit the unsupported count."
+        else:
+            noun = "variant" if total == 1 else "variants"
+            instruction = (
+                f"{item.code}: The registered grid contains {total} independent sensitivity {noun}. "
+                "Revise the reported subset using verified evidence, or omit the unsupported claim."
+            )
         if rejected := bound_feedback_excerpts(item.facts.get("excerpts", ())):
             instruction += " Rejected sentence: " + " | ".join(rejected)
         return instruction

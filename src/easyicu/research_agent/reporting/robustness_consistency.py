@@ -34,6 +34,9 @@ from ..figures.robustness import independent_sensitivity_rows
 from ..robustness.panel import RobustnessPanel, RobustnessPanelRow, row_was_estimated
 
 SENSITIVITY_COUNT_FIELD = "independent_sensitivity_variant_count"
+SENSITIVITY_COUNT_UNAVAILABLE = (
+    "The independent sensitivity count is unavailable because a registered row lacks an axis."
+)
 SENSITIVITY_COUNT_PHRASE = re.compile(
     r"(?<![\w.,+-])(?P<value>\d+)(?=\s+independent sensitivity variants?\b)", re.I,
 )
@@ -128,7 +131,9 @@ def independent_registered_rows(rows: Sequence[Mapping]) -> tuple[Mapping, ...]:
     return tuple(row for row, keep in zip(rows, independent_sensitivity_rows(roles), strict=True) if keep)
 
 
-def independent_panel_rows(panel: RobustnessPanel) -> tuple[RobustnessPanelRow, ...]:
+def independent_panel_rows(panel: RobustnessPanel) -> tuple[RobustnessPanelRow, ...] | None:
+    if panel.n_variants is None:
+        return None
     rows = tuple(row for row in panel.rows if row.spec_id != panel.primary_spec_id)
     roles = pd.DataFrame({"axis": [row.axis for row in rows],
                           "independent_variant": [row.independent_variant for row in rows]})
@@ -164,7 +169,7 @@ class ConsistencyReport:
     #: Locked variants with no estimate, and the variants that restate the primary.
     not_estimated: tuple[str, ...]
     restatements: tuple[str, ...]
-    independent_count: int
+    independent_count: int | None
 
     def count(self, tier: Tier) -> int:
         return sum(1 for item in self.variants if item.tier == tier)
@@ -172,6 +177,8 @@ class ConsistencyReport:
     @property
     def text_en(self) -> str:
         total = self.independent_count
+        if total is None:
+            return SENSITIVITY_COUNT_UNAVAILABLE
         noun = "variant" if total == 1 else "variants"
         overview = f"The grid included {total} independent sensitivity {noun}. " if total else ""
         if not self.comparable:
@@ -205,6 +212,8 @@ class ConsistencyReport:
     @property
     def text_zh(self) -> str:
         total = self.independent_count
+        if total is None:
+            return "登记结果中有一行缺少分析维度，无法确定独立敏感性分析的数量。"
         overview = f"分析网格包括 {total} 项独立敏感性分析。" if total else ""
         if not self.comparable:
             return overview + "敏感性分析与主分析不在同一效应尺度上，因此不汇总它们与主分析的一致程度。"
@@ -256,10 +265,12 @@ def classify_variant(
 def robustness_consistency(panel: RobustnessPanel) -> ConsistencyReport:
     """Read the whole panel; no variant is dropped for its direction."""
 
+    candidates = independent_panel_rows(panel)
+    if candidates is None:
+        return ConsistencyReport(False, None, None, (), (), (), None)
     primary = next((row for row in panel.rows if row.spec_id == panel.primary_spec_id), None)
     others = [row for row in panel.rows if row.spec_id != panel.primary_spec_id and row.axis != "primary"]
     restatements = tuple(row.spec_id for row in others if not row.independent_variant)
-    candidates = independent_panel_rows(panel)
     not_estimated = tuple(row.spec_id for row in candidates if not _estimated(row))
     estimated = [row for row in candidates if _estimated(row)]
     if primary is None or not _estimated(primary):
