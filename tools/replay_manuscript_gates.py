@@ -68,7 +68,6 @@ from easyicu.research_agent.reporting.descriptive_report_facts import (
     compile_primary_counts_only_report_facts,
 )
 from easyicu.research_agent.reporting.manuscript_baseline import baseline_reporting_mentions
-from easyicu.research_agent.reporting.manuscript_answer_coverage import timing_audit_facts
 from easyicu.research_agent.reporting.manuscript_draft_delivery import (
     OPEN_ITEMS_APPENDIX_HEADING,
     evaluate_editorial_draft_eligibility,
@@ -232,6 +231,7 @@ _DELIVERED = ("passed", "draft_with_open_items")
 _REPLAY_LIMITS = ("legacy_evidence_incompatible", "replay_llm_call_required")
 _MAX_BYTES = 64 * 1024 * 1024
 _READER_LABEL_AUDIT = getattr(manuscript_reader, "project_and_audit_reader_displays", None)
+_READER_COVERAGE_BINDING = "extra_numeric_regions" in signature(bind_numeric_values).parameters
 
 
 class ReplayError(ValueError):
@@ -841,10 +841,12 @@ def _numeric_replay(text, origin, *, evidence, steps, literature, explanation=No
         if match.end() in saved_refs
     )
     try:
+        sources = method_fact_binding(evidence, steps)
+        if _READER_COVERAGE_BINDING:
+            sources["method_facts"] = (*sources["method_facts"], *timing_facts)
+            sources["extra_numeric_regions"] = short_counts
         rebound, binding, _ = bind_numeric_values(
-            raw, evidence=evidence, per_step_records=steps, literature=literature,
-            **method_fact_binding(evidence, steps, extra_facts=timing_facts),
-            extra_numeric_regions=short_counts,
+            raw, evidence=evidence, per_step_records=steps, literature=literature, **sources,
         )
     except (MethodFactAuthorityError, DescriptiveReportFactError, EvidenceEnforcementError) as exc:
         if explanation is not None:
@@ -898,11 +900,16 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
     evidence_codes = _verify_bound_evidence(text, evidence, steps, verified, proofs=proofs)
     reasons.update(_reason(code, "evidence_store") for code in evidence_codes)
     if host_binding is None:
+        timing_facts = ()
+        if _READER_COVERAGE_BINDING:
+            from easyicu.research_agent.reporting.manuscript_answer_coverage import timing_audit_facts
+
+            timing_facts = tuple(fact for fact, _ in timing_audit_facts(
+                evidence, {record.evidence_id: record for record in verified}, plan=plan, context=context,
+            ))
         text, binding, numeric_codes = _numeric_replay(
             text, origin, evidence=evidence, steps=steps, literature=literature, explanation=explanation,
-            timing_facts=tuple(fact for fact, _ in timing_audit_facts(
-                evidence, {record.evidence_id: record for record in verified}, plan=plan, context=context,
-            )),
+            timing_facts=timing_facts,
         )
     else:
         binding = host_binding.numeric_binding_map

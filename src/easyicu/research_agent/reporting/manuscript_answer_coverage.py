@@ -442,7 +442,7 @@ def _valid_answer(answer, section, *, evidence, records, labels, numeric_sources
 
 def bind_with_reader_coverage(
     text, *, evidence, per_step_records, enforcement_mode, literature, numeric_sources,
-    facts, plan, context, claim_labels, bind_numeric=bind_numeric_values,
+    facts, plan, context, claim_labels, bind_numeric=bind_numeric_values, original_binding=None,
 ):
     """Apply bounded optional repairs, then use the ordinary strict binder."""
     records = per_step_records
@@ -486,7 +486,11 @@ def bind_with_reader_coverage(
             literature=literature, **sources,
         )
 
-    original = bind(text, {**numeric_sources, "method_facts": (*numeric_sources["method_facts"], *original_methods)})
+    original = original_binding
+    if original is None or original_methods:
+        original = bind(text, {
+            **numeric_sources, "method_facts": (*numeric_sources["method_facts"], *original_methods),
+        })
     if projected != text and not original[2]:
         try:
             result = bind(projected, {

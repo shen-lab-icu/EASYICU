@@ -3181,10 +3181,14 @@ def _bind_and_review_manuscript(
             "writer and evidence-binding errors.",
         )
     with preserve_bound_on_error(bound):
+        original_binding = bind_numeric_values(
+            bound, evidence=evidence, enforcement_mode=pipeline._evidence_enforcement_mode,
+            per_step_records=per_step_records, literature=literature, **numeric_sources)
         bound, numeric_binding_map, untraced_numerics, coverage_feedback = bind_with_reader_coverage(
             bound, evidence=evidence, per_step_records=per_step_records, literature=literature,
             enforcement_mode=pipeline._evidence_enforcement_mode, numeric_sources=numeric_sources,
-            facts=primary_result_facts, plan=plan, context=context, claim_labels=claim_labels, bind_numeric=bind_numeric_values,
+            facts=primary_result_facts, plan=plan, context=context, claim_labels=claim_labels,
+            bind_numeric=bind_numeric_values, original_binding=original_binding,
         )
     editorial_feedback += coverage_feedback
     primary_result_facts = release_report_fact_labels(primary_result_facts, label_spans)
