@@ -690,7 +690,7 @@ def test_panel_primary_row_comes_from_step_validated_primary_not_refit() -> None
     crude ``[exposure]``-only re-fit that ``_fit_one_row`` performs for variant
     axes. In the incident, a step that reported a validated adjusted OR of 1.346
     on n=50,640 had its panel primary silently replaced by an unadjusted re-fit
-    on the raw cohort (OR≈1.006, n=27,277), which the writer then headlined as
+    on the raw cohort (OR≈1.006, n≈27,280), which the writer then headlined as
     the canonical primary effect. Variant rows must still come from the re-fit.
     """
     import numpy as np

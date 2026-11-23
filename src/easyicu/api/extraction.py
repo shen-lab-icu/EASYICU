@@ -284,8 +284,8 @@ def _resource_budget_execution_limits(
 # A full-cohort one-shot is not admitted merely because the generic
 # per-stay formula happens to cover the cohort.  The 2026-08-03 full-six run
 # showed that source-table shape and score-grid construction dominate that
-# simple model for several databases: MIMIC-III 61,532 stays reached about
-# 16.83 GiB process-tree RSS, AUMC 23,106 stays reached about 29.31 GiB, and
+# simple model for several databases: MIMIC-III about 61,530 stays reached about
+# 16.83 GiB process-tree RSS, AUMC about 23,110 stays reached about 29.31 GiB, and
 # one 67k eICU batch reached about 15.6 GiB in ``other_scores``.  Use rounded-up
 # release measurements as conservative *initial-pilot* references.  Every
 # module can still grow after its first measured batch, so this does not create
@@ -2058,7 +2058,7 @@ def _get_extraction_mp_context(mp_module, *, platform_name: Optional[str] = None
     process.  ``fork`` then copies native allocator and thread-pool state into
     the child: on a production eICU run this inherited about 30 GB of parent
     state, ran 32% slower, and produced a stale single-source MAP result for
-    495,371 rows.  ``spawn`` starts every worker from a clean interpreter and
+    about 495,370 rows.  ``spawn`` starts every worker from a clean interpreter and
     is already the only supported Windows process model, so use it consistently
     on Windows, macOS, and Linux.
 
@@ -2645,18 +2645,18 @@ _ISOLATED_STREAM_BATCH_TARGETS = frozenset(
         ("miiv", "medications"),
         ("eicu", "sofa2_score"),
         # The 2026-11-06 full eICU run at a 14-GiB cap (p7_full14) halved
-        # circulatory from 50,000 to 195 stays and vitals from 200,859 to
-        # 25,107 stays, and still hit the cap. About 430 batches completed
+        # circulatory from 50,000 to about 200 stays and vitals from 200,859 to
+        # about 25,110 stays, and still hit the cap. About 430 batches completed
         # before each OOM whatever the batch size, so memory accumulated
         # across batches in the one worker (about 30-35 MB per batch) rather
         # than scaling with a batch's stays; full eICU needs more than 1,000
-        # batches at 195 stays. The single-batch profile for circulatory was
+        # batches at about 200 stays. The single-batch profile for circulatory was
         # 6,173 MB at 50,000 stays, so a fresh interpreter per batch bounds
         # the peak by one batch.
         ("eicu", "circulatory"),
         ("eicu", "vitals"),
         # The current KDIGO/episode-bound implementation crossed 8 GiB when
-        # the stale full-cohort profile admitted all 200,859 stays at once.
+        # the stale full-cohort profile admitted all about 200,860 stays at once.
         # A fresh interpreter per patient partition prevents native allocator
         # residency from accumulating across renal batches.
         ("eicu", "renal"),
@@ -5101,7 +5101,7 @@ def _run_special_extraction(
     # outputs*, never from a separate recomputation.  The former in-process
     # branch recomputed ``sofa2`` through load_concepts and left an unscored
     # hour NA, which moved the delta baseline and so the onset (lead-r13 p9b:
-    # the same CareVue cohort gave 928 rows in-process and 929 streamed).
+    # the same CareVue cohort gave about 930 rows in-process and 929 streamed).
     # Modules produced earlier in this worker's group are staged exactly as
     # they will be published; a dependency not produced here is extracted by
     # its module owner into a private directory first.
@@ -9164,7 +9164,7 @@ def extract_database(
         实测进程树峰值 + 10% 余量，则直接 one-shot；内存不足才按患者分批并返回
         结构化提醒。未实测的 MIMIC-III、MIMIC-IV 和 AUMC 模块组继续使用 24 GiB
         保护线。默认固定执行模块计划，不根据服务器空闲内存自动扩大后续批次。
-      * 参考实测：MIMIC-III 全量 61,532 stays 的 SOFA-2 六分量 ~6 分钟。
+      * 参考实测：MIMIC-III 全量 about 61,530 stays 的 SOFA-2 六分量 ~6 分钟。
 
     Args:
         database: 数据库类型 ('miiv', 'eicu', 'aumc', 'hirid', 'mimic', 'sic')

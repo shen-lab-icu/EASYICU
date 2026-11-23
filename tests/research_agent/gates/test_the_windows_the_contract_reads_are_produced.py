@@ -8,7 +8,7 @@ over the recorded corpus that parser answered ``None`` for every column of all
 exactly zero times and h3_trajectory_clustering has never executed past step 01
 in any of its 7 recorded runs.
 
-MEASURED on h3's own sealed long table (19,067,154 rows x 5 columns, 94,442
+MEASURED on h3's own sealed long table (about 19,067,150 rows x 5 columns, 94,442
 stays, ``charttime`` already in ICU-hours from a fixed anchor over 0-72 h):
 a 12-hour grid pivots it to 94,442 x 48 in about 3 s, and the parser reads back
 48 of 48.
@@ -75,8 +75,8 @@ def test_every_emitted_column_is_one_the_parser_reads_back():
 def test_the_last_window_closes_on_the_horizon():
     """A grid over "hours 0-72" has to contain hour 72.
 
-    MEASURED on h3: 159,095 of 19,067,154 rows sit at exactly hour 72.0, across
-    67,162 of 94,442 stays. A half-open final window dropped all of them, and
+    MEASURED on h3: about 159,100 of about 19,067,150 rows sit at exactly hour 72.0, across
+    about 67,160 of about 94,440 stays. A half-open final window dropped all of them, and
     for a stay whose only late observation is the endpoint that turns a real
     value into missing.
     """

@@ -120,7 +120,7 @@ def cohort_hygiene_findings(
     # The rule is STRUCTURAL, not a named-column rule: it reads the export's
     # own convention off the export. MEASURED on the real MIMIC-IV cohort --
     # 21 elapsed-time columns, and 20 of them have min EXACTLY 0.00. The
-    # convention is not in doubt; one column breaks it, in 28 of 94,458 rows.
+    # convention is not in doubt; one column breaks it, in 28 of about 94,460 rows.
     #
     # Every one of the nine recorded tasks carries those same 28 rows and NONE
     # was told. Only a survival analysis ever compares the columns, so h1 hit

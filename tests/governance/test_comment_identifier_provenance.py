@@ -45,19 +45,28 @@ def test_unlisted_comment_exceeds_ceiling(tmp_path, monkeypatch):
     import json
 
     checker = load_checker()
+    pinned = "12" * 4
+    unpinned = "34" * 4
+    source = tmp_path / "sample.py"
     provenance = tmp_path / "allow.json"
     provenance.write_text('{"entries": []}')
     config = tmp_path / "config.json"
     config.write_text(json.dumps({
         "provenance_sha256": hashlib.sha256(provenance.read_bytes()).hexdigest(),
-        "unclassified_ceiling": 0,
+        "unclassified_sha256": [
+            hashlib.sha256(b"EasyICU comment identifier provenance v1:" + pinned.encode()).hexdigest()
+        ],
     }))
-    (tmp_path / "sample.py").write_text("# identifier " + "12" * 4 + "\n")
     monkeypatch.setattr(checker, "ROOT", tmp_path)
     monkeypatch.setattr(checker, "PROVENANCE", provenance)
     monkeypatch.setattr(checker, "CONFIG", config)
     monkeypatch.setattr(checker, "dictionary_ids", lambda: set())
     monkeypatch.setattr(checker.subprocess, "check_output", lambda *args, **kwargs: b"sample.py\0")
+    source.write_text("# identifier " + pinned + "\n")
+    assert checker.main() == 0
+    source.write_text("")
+    assert checker.main() == 0
+    source.write_text("# identifier " + unpinned + "\n")
     assert checker.main() == 1
 
 
@@ -68,7 +77,7 @@ def test_allowlist_removal_is_rejected(tmp_path, monkeypatch):
     provenance = tmp_path / "allow.json"
     provenance.write_text('{"entries": []}')
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({"provenance_sha256": "invalid", "unclassified_ceiling": 0}))
+    config.write_text(json.dumps({"provenance_sha256": "invalid", "unclassified_sha256": []}))
     monkeypatch.setattr(checker, "PROVENANCE", provenance)
     monkeypatch.setattr(checker, "CONFIG", config)
     monkeypatch.setattr(checker, "dictionary_ids", lambda: set())

@@ -1153,7 +1153,7 @@ CONCEPT_DB_COVERAGE = {
     'd_dimer': 3,  # MIMIC-III/IV + native-unit AUMC; assay bases are not harmonized.
     'o2_flow': 5,  # supp_o2 input: miiv/mimic/eicu/aumc/hirid (2026-11-03 audit round 2, G6/G7)
     'mech_vent': 3, 'vent_ind': 3, 'ecmo': 5, 'rrt': 4,
-    'vent_mode': 4, 'vent_breath_seq': 4,  # miiv/mimic/aumc/hirid (eICU 332 stays, SIC none)
+    'vent_mode': 4, 'vent_breath_seq': 4,  # miiv/mimic/aumc/hirid (eICU about 330 stays, SIC none)
     'driving_pres_controlled': 4,  # plateau+mode overlap: miiv/mimic/aumc/hirid
     'furosemide': 6,
     'map_invasive': 6, 'map_nibp': 6,

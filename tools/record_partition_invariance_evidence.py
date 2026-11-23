@@ -2,7 +2,7 @@
 
 A docstring saying "we measured this" is a claim; this writes the machine
 record behind it. Nothing patient-identifying is emitted: cohorts appear only
-as a SHA-256 over their sorted stay ids, and frames only as a SHA-256 over the
+as a SHA-about 260 over their sorted stay ids, and frames only as a SHA-256 over the
 canonicalised (sorted rows and columns) CSV rendering.
 
 Usage::

@@ -7,10 +7,10 @@ cohort name, which the host's *own* published vocabulary
 ``cohort:<exact cohort.name>``.  The typed-input plane asked
 ``reserved_primary_cohort_product``, which knows only ``analysis_cohort`` and
 ``cohort:analysis_set``, so it skipped the development projection and bound the
-full 94,458-row cohort while the run-level plane mounted and reported the
+full about 94,460-row cohort while the run-level plane mounted and reported the
 1,000-row sample.
 
-The primary model was then fitted on 94,425 rows / 9,461 events and judged
+The primary model was then fitted on about 94,430 rows / about 9,460 events and judged
 against a contract expecting 1,000 / 102.  The resulting
 ``model_denominator_or_event_mismatch`` is what spent the step's two repairs on
 a host-owned scaffold and killed it -- the repair was the last domino, not the

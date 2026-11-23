@@ -7,7 +7,7 @@ code only after it has run. So a step could spend its whole allowance answering
 an earlier failure and then be blocked at a gate it was never given one chance
 to answer.
 
-MEASURED over every recorded run (1,552 step records): 80 steps ended
+MEASURED over every recorded run (about 1,550 step records): 80 steps ended
 ``blocked_by_concept_audit``. **30 of them -- across 7 of the 9 tasks -- had
 spent ZERO concept-class repairs.** The pool had gone to ``runtime`` (14),
 ``contract`` (6 + 3 mixed), ``compatibility`` (2), ``visual`` (1) and others.

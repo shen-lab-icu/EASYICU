@@ -2,7 +2,7 @@
 
 H3 (full03, run_20260731T105349) planned 11 steps and executed zero, refused
 with "no validated fixed-window trajectory contract" -- while its own
-research_context.json bound cohort_trajectory.parquet: 19,067,154 rows of
+research_context.json bound cohort_trajectory.parquet: about 19,067,150 rows of
 ``stay_id, charttime, concept, value_num, value_str`` with a verified
 authority_ref.
 

@@ -226,7 +226,7 @@ def _read_scoped_events(conn, paths: list[Path], table: str, itemids: list[int])
 
 
 def _keep_arterial_specimens(events: pd.DataFrame, specimens: pd.DataFrame, items: list[int]):
-    """Drop gases whose same-specimen 52033 record is not uniquely arterial.
+    """Drop gases whose same-specimen about 52030 record is not uniquely arterial.
 
     The rule and its codes are owned by concept.blood_gas_specimen (MIIV:
     ``ART.``; an unrecorded or conflicting specimen is not arterial). Dropped

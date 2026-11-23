@@ -110,7 +110,7 @@ def _bindable_concept_ids(columns: Sequence[str]) -> list[str]:
     input, so the dictionary is the wrong set to publish: it is what EasyICU
     can define, not what this export contains.
 
-    MEASURED on canary12's E3 cohort (104 columns): the prompt published 264
+    MEASURED on canary12's E3 cohort (about 100 columns): the prompt published 264
     ids as "the ONLY values acceptable" and 15 of them bound -- 94.3% of the
     menu was unusable. The Planner picked ``kdigo_aki``, the scientifically
     correct concept for an AKI-stage cohort, from the list the host handed it,

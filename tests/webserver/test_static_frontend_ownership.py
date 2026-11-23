@@ -498,7 +498,7 @@ def test_the_idea_sub_flow_does_not_reach_back_into_the_guided_closure() -> None
     """The split is only real if the boundary is one-way.
 
     screens-guided.js was 6000 lines holding a conversation engine, four
-    sub-flows and an 835-line DOM event binder in a single closure. Idea Mining
+    sub-flows and an about 840-line DOM event binder in a single closure. Idea Mining
     came out first because it was the least entangled seam: measured against
     the rest of the file it read 15 of the parent functions and 7 of its ~40
     mutable closure variables, where the sibling project-folder block of the

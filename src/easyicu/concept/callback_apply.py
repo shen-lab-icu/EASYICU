@@ -1216,8 +1216,8 @@ def _apply_callback_body(
         )
 
     # sic_exclude_admission_years(<year>, ...): a SICdb item whose meaning
-    # changed with the charting system.  In 2013 admissions 718 'TV (exp)'
-    # holds the minute volume (median 7.9 L/min; 281 rows of 100-2000 mL/min
+    # changed with the charting system.  In 2013 admissions about 720 'TV (exp)'
+    # holds the minute volume (median 7.9 L/min; about 280 rows of 100-2000 mL/min
     # survived the tidal-volume bounds) (2026-11-04 audit round 3, M P6).
     match = re.fullmatch(r"sic_exclude_admission_years\(([\d,\s]+)\)", expr)
     if match:
@@ -1579,7 +1579,7 @@ def _apply_callback_body(
 
     if expr == "eicu_gcs_coded":
         # eICU per-item GCS forms chart '4-->(E4) spontaneous'; numeric
-        # conversion lost 251,119 such rows (7,424 stays).  The leading score
+        # conversion lost about 251,120 such rows (about 7,420 stays).  The leading score
         # is kept when it agrees with the (E/M/V) code that follows it
         # (2026-11-04 audit round 4, R4-043/048/055).
         value_column = (
@@ -2464,7 +2464,7 @@ def _apply_callback_body(
 
     # transform_fun(fahr_between(<lo>, <hi>)): a Celsius column that also holds
     # Fahrenheit readings; a value in [lo, hi] cannot be Celsius and is
-    # converted (eICU temperature 85-110: 400,537 vitalperiodic rows in 462
+    # converted (eICU temperature 85-110: about 400,540 vitalperiodic rows in 462
     # stays were dropped by the 42 C bound; 2026-11-04 audit round 4, R4-152).
     match = re.fullmatch(
         r"transform_fun\(fahr_between\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)\)", expr
@@ -2510,7 +2510,7 @@ def _apply_callback_body(
     # transform_fun(multiply_below(<threshold>, <factor>)): the mirror case, a
     # column on the smaller scale with some rows already on the larger one;
     # values at or below the threshold are multiplied (2026-11-04 audit round
-    # 3, M NEW-5: AUMC 8871 VTe is in litres except 1,078 rows charted in mL).
+    # 3, M NEW-5: AUMC 8871 VTe is in litres except about 1,080 rows charted in mL).
     match = re.fullmatch(
         r"transform_fun\(multiply_below\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\)", expr
     )
@@ -4017,7 +4017,7 @@ def _apply_callback_body(
 
         # Divide rate by weight.  A rate charted per minute without a weight is
         # not a per-kg rate and is NA (2026-11-04 audit round 3, R3-20: 22
-        # CareVue stays, 604 rows were passed through as mcg/kg/min).
+        # CareVue stays, about 600 rows were passed through as mcg/kg/min).
         if val_var in frame.columns:
             frame = frame.copy()
             frame[val_var] = parse_source_numeric(frame[val_var], frame=frame)

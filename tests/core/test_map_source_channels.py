@@ -142,7 +142,7 @@ def test_mimic_iii_map_items_follow_the_d_items_labels():
     invasive = {i for s in dictionary.get("map_invasive").sources["mimic"] for i in s.ids}
     cuff = {i for s in dictionary.get("map_nibp").sources["mimic"] for i in s.ids}
     every = {i for s in dictionary.get("map").sources["mimic"] for i in s.ids}
-    assert 6702 in invasive  # 'Arterial BP Mean #2' (477 stays) was missing
+    assert 6702 in invasive  # 'Arterial BP Mean #2' (about 480 stays) was missing
     assert {52, 220052, 225312} <= invasive
     assert {456, 220181} <= cuff
     assert 6072 not in every  # 'vision fields' is not a blood pressure

@@ -5,7 +5,7 @@ A real E1 run (batch_20260731 ... full03) died at its very first step on
 
     ValueError: Loaded cohort identity order/content does not match the host receipt
 
-with the correct 94,458 rows in the correct order.  The host publishes
+with the correct about 94,460 rows in the correct order.  The host publishes
 ``row_identity_sha256`` in the execution receipt and calls the receipt's
 "counts and digests" integrity checks, but published no way to recompute the
 digest, so the generated script invented a canonicalisation ("\\n".join of

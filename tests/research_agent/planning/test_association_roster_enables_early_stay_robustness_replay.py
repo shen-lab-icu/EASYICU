@@ -160,7 +160,7 @@ def _write_synthetic_export(root: Path, *, with_los: bool, n_stays: int = 180) -
     ages = np.round(rng.uniform(30.0, 82.0, size=n_stays), 1)
     sexes = np.where(rng.random(n_stays) < 0.52, "M", "F")
     hr_values = np.round(rng.normal(92.0, 18.0, size=n_stays), 1)
-    # 45 short stays (<= 1.0 day) with higher baseline mortality, 135 longer stays (> 1.0 day).
+    # 45 short stays (<= 1.0 day) with higher baseline mortality, about 140 longer stays (> 1.0 day).
     n_short = 45
     los_days = np.concatenate(
         [

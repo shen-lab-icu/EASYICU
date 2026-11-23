@@ -17,7 +17,7 @@ died there::
 ``mech_vent_n`` is ``physical_role=count`` / ``window_nonnull_count`` / int64,
 holding 20-25 observations per stay.  Its declared domain was
 ``['invasive', 'noninvasive']`` -- the levels of the concept it counts.  All
-92,398 of 92,398 rows were outside it, and the generated validator raised on
+about 92,400 of about 92,400 rows were outside it, and the generated validator raised on
 exactly what the host had told it.
 
 Its sibling ``mech_vent_measured`` escaped only by accident: its own metadata

@@ -12,7 +12,7 @@ signature of a compliance-heavy step being improvised afresh every run.
 It is also arithmetic the host can do.  The cohort is materialised and
 digest-bound before the run starts; the step reads it, declares it the analysis
 set, accounts for the drop from the universe and emits an identity receipt.
-Over 196 recorded attrition tables **191 excluded zero rows** -- the multi-row
+Over 196 recorded attrition tables **about 190 excluded zero rows** -- the multi-row
 flows document criteria that removed nobody.  The full-cohort E1 run that
 succeeded reported ``n_universe == n_final_analysis_cohort == 94458`` with a
 single flow row ``universe,94458,94458,0``.

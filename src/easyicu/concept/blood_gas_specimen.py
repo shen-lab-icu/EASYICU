@@ -134,7 +134,7 @@ SPECIMEN_RULES["mimic_demo"] = SPECIMEN_RULES["mimic"]
 
 # Recorded specimen values that name a mixed-venous (pulmonary artery) sample,
 # after trimming and upper-casing.  AUMCdb freetext 11646 (2026-11-03 audit 2:
-# 'GEM.VEN.' 4,900 and 'Gem. ven.' 3,526 O2-saturation samples, median 0.67)
+# 'GEM.VEN.' 4,900 and 'Gem. ven.' about 3,530 O2-saturation samples, median 0.67)
 # and list item 7432 'PAP' (pulmonary artery, 2003-2008 era).
 MIXED_VENOUS_TOKENS = {
     "aumc": frozenset({"GEM.VEN.", "GEM. VEN.", "GEM.VEN", "PAP"}),

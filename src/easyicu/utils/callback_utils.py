@@ -3533,7 +3533,7 @@ def eicu_rate_mass_callback(target_unit: str, mg_label_mcg_above: Optional[float
          - ``/kg/`` rows without a weight.  A weight-indexed rate is
            multiplied by the stay's weight (charted ``patientweight``, else
            ``admissionweight``): fentanyl charted in mcg/kg/hr or mcg/kg/min
-           (10,877 eICU rows) was dropped (2026-11-04 audit round 4, R4-046).
+           (about 10,880 eICU rows) was dropped (2026-11-04 audit round 4, R4-046).
          - ``ml/`` anything — we don't know the drug concentration for every
            eICU drugname variant, so can't convert to mass rate safely.
          - Empty / ``unknown`` / ``nan`` / ``()`` / ``cont`` — unusable.

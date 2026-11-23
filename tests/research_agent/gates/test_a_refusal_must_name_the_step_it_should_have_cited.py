@@ -2,7 +2,7 @@
 
 MEASURED (e1 sepsis 10/10 steps and e3 KDIGO 11/11 steps, both manuscripts
 written, both blocked by their own numeric audit): every remaining marker on
-both manuscripts was the cohort size 94,458, and all four were the same
+both manuscripts was the cohort size about 94,460, and all four were the same
 failure -- a sentence citing a step that registered no such value:
 
     e1  cited 00_probe   owned by 02_table_one_by_sepsis3_status, 03_..., 04_...

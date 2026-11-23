@@ -1508,7 +1508,7 @@ def _miscitation_detail(
     both blocked by their own numeric audit): every remaining marker was the
     cohort size 94,458. The sentence
 
-        The operational denominator comprised 94,458 ICU stays represented in
+        The operational denominator comprised about 94,460 ICU stays represented in
         the supplied cohort definition {evidence:00_probe}.
 
     cites its own source, that source resolves, and restricting the 45
@@ -1767,7 +1767,7 @@ _PLAIN_PROSE_NUMBER = r"[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)%?"
 _STATISTIC_BEFORE_RE = re.compile(
     r"\b(?:(?:p|SE|standard\s+error)\s*[<=>:]?|n\s*[=:])\s*$", re.I
 )
-#: A count noun just after the number: "1,234 patients", "312 events".
+#: A count noun just after the number: "about 1,230 patients", "about 310 events".
 _COUNT_AFTER_RE = re.compile(
     r"\s*(?:(?:icu|hospital)\s+)?"
     r"(?:patients?|stays?|admissions?|observations?|rows?|groups?"
@@ -2154,10 +2154,10 @@ def repair_miscited_numeric_citations(
 
     MEASURED, and it is the whole remaining distance on both manuscripts the
     pipeline has produced. e1 sepsis (10/10 steps) and e3 KDIGO (11/11) each
-    end with exactly two unbound numbers, all four the cohort size 94,458, all
+    end with exactly two unbound numbers, all four the cohort size about 94,460, all
     four a sentence citing a step that registered no such value::
 
-        The operational denominator comprised 94,458 ICU stays represented in
+        The operational denominator comprised about 94,460 ICU stays represented in
         the supplied cohort definition {evidence:00_probe}.
 
     Replacing that one citation with an owning step takes e1 to 0 markers /

@@ -2,7 +2,7 @@
 
 MEASURED, and it was the entire remaining distance on both manuscripts the
 pipeline has produced. e1 sepsis (10/10 steps) and e3 KDIGO (11/11) each ended
-with exactly two unbound numbers, all four the cohort size 94,458, all four a
+with exactly two unbound numbers, all four the cohort size about 94,460, all four a
 sentence citing a step that registered no such value:
 
     e1  cited 00_probe   owned by 02_table_one_by_sepsis3_status, ...

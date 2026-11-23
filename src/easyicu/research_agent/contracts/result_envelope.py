@@ -1842,7 +1842,7 @@ def _compile_registered_table(
                 # Measured 2026-07-29: a real E1 step was failed for the
                 # ``death_time`` row of its own audit -- n_total=1000,
                 # n_nonmissing=102, missing_n=0, not_applicable_n=898. The row
-                # was right: 102 patients died, so only they have a death time,
+                # was right: about 100 patients died, so only they have a death time,
                 # and calling the other 898 "missing" would claim 89.8 % of
                 # death times were absent when those patients simply did not
                 # die. Under the full partition it reconciles exactly:

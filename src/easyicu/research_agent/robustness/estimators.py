@@ -83,7 +83,7 @@ class EstimatorResult:
     #: same rows.  A caller counting events on its own frame counts them on the
     #: rows this fit dropped as well, and reports the analysis set's
     #: denominator with the whole cohort's numerator -- which is exactly what
-    #: the adjusted-association owner did: n=515 with event_n=102 where the 515
+    #: the adjusted-association owner did: n≈520 with event_n=102 where the 515
     #: analysed rows held 78 events, a 31% overstatement of the event rate that
     #: went into the model contract, the estimates table and the summary alike.
     #:

@@ -17,7 +17,7 @@ contracts are declared and **all 235 have the identical shape** -- mode
 ``all_rows``, no role column, no expected roles.  There is no variation to
 learn from, because the field carries no choice in the case that matters.
 466 typed inputs were handed to steps with no contract at all, and every one
-of those 466 already carried the row count, digest and file the receipt is
+of those about 470 already carried the row count, digest and file the receipt is
 made of.
 
 ``all_rows`` is the *absence* of a selection -- ``artifact_consumption``'s own

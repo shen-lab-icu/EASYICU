@@ -19,7 +19,7 @@ tracheostomy without the ventilator is not ventilation.  ``FIO2`` (2283) alone
 does not establish positive-pressure ventilation and is not read.
 
 Many intubated patients (mostly after cardiac surgery) have settings but no
-airway interval (2026-11-03 extraction audit round 2, P1: 11,769 cases).  In
+airway interval (2026-11-03 extraction audit round 2, P1: about 11,770 cases).  In
 the intensive care units 2-4 (``cases.HospitalUnit``; unit 5 is the mixed ward
 that also runs NIV), a setting hour with a set rate (2282) or a
 PressureOverPeep (3040) while propofol is running (3057 > 0) is therefore

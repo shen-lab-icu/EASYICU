@@ -66,7 +66,7 @@ from easyicu.research_agent.schema import (  # noqa: E402
     ResearchContext,
 )
 
-#: The real observed domain of every SOFA component on the 94,458-stay cohort.
+#: The real observed domain of every SOFA component on the about 94,460-stay cohort.
 _STAGES = [0.0, 1.0, 2.0, 3.0, 4.0]
 _STAGE_TOKENS = list(opaque_level_tokens(len(_STAGES)))
 _BINARY_TOKENS = list(opaque_level_tokens(2))

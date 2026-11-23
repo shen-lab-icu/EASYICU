@@ -64,7 +64,7 @@ def _export(tmp_path: Path, database: str, tables: dict[str, pd.DataFrame]) -> P
 
 
 def _mimic_iii_icustays(*, upper: bool = True, intimes: list[str] | None = None) -> pd.DataFrame:
-    """Stays 201 and 202 share subject 9; 202 was admitted first."""
+    """Stays about 200 and about 200 share subject 9; 202 was admitted first."""
 
     frame = pd.DataFrame(
         {
@@ -95,7 +95,7 @@ def _sicdb_cases(offsets: list[int] | None = None) -> pd.DataFrame:
 
 
 def _aumc_admissions(counts: list[int] | None = None) -> pd.DataFrame:
-    """Admissions 401 and 402 share patient 1; 402 is the first (count 1)."""
+    """Admissions about 400 and about 400 share patient 1; 402 is the first (count 1)."""
 
     return pd.DataFrame(
         {

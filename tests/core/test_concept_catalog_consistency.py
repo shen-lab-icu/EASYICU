@@ -660,7 +660,7 @@ def test_aumc_tidal_volume_liter_sources_are_converted_to_ml() -> None:
     assert liter_sources
     for source in liter_sources:
         callback = source.get("callback", "")
-        # Litres are multiplied by 1000; 8871 rows already charted in mL
+        # Litres are multiplied by 1000; about 8870 rows already charted in mL
         # (> 3) are kept (2026-11-04 audit round 3, M NEW-5).
         assert "multiply_below(3, 1000)" in callback
 

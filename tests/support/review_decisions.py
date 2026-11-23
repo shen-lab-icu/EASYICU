@@ -83,8 +83,8 @@ def assert_review_decision_sentinels(codes: set[str]) -> None:
         "POPULATION_SCOPE_AMENDMENT_DECLARED",
         "SURVIVAL_LANDMARK_OWNER_NOT_SEALED",
     } <= codes
-    # scientific_review.py:4614–4668 routes repeated stays to runtime_capability
-    # or agent_plan_revision. scientific_maturity.py:1486–1499 records an advisory
+    # scientific_review.py:4614–about 4670 routes repeated stays to runtime_capability
+    # or agent_plan_revision. scientific_maturity.py:1486–about 1500 records an advisory
     # without researcher authorization.
     assert "REPEATED_STAY_METHOD_NOT_DECLARED" not in codes
     assert "PLAN_POPULATION_REQUIREMENT_DRIFT" not in codes

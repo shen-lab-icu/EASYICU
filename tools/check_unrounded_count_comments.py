@@ -13,17 +13,73 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST = ROOT / "tools" / "unrounded_count_comments_allowlist.json"
-WORDS = re.compile(
+COUNT_WORD = (
     r"\b(?:patients?|stays?|admissions?|hospitalizations?|rows?|records?|"
     r"subjects?|encounters?|cases?|deaths?|survivors?|individuals?|"
     r"participants?|episodes?|persons?|people|observations?|events?|visits?|"
-    r"samples?|cohorts?)\b|\bn\s*=|位患者|[例名人次条行]", re.I
+    r"samples?|cohorts?)\b"
 )
+WORDS = re.compile(COUNT_WORD, re.I)
 NUMBER = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?![\w.]|,\d)")
 EXCLUDED = re.compile(
     r"https?://\S+|\b(?:0x[\da-f]+|[\da-f]{8,})\b|"
     r"\b(?:v(?:ersion)?\s*)?\d+(?:\.\d+){1,}\b|"
     r"\b(?:lines?|columns?|cols?|ports?|years?)\s*[:#=]?\s*\d+\b",
+    re.I,
+)
+REFERENCE = re.compile(
+    r"\b[\w.-]+\.(?:pyi?|[jt]sx?|json|md|ya?ml|sh|csv|txt):\d+\b|"
+    r"\b(?:issues?|tickets?|sections?|tables?|figures?|pages?|rules?|steps?|"
+    r"checks?|errors?|status(?: code)?|http(?: status)?|references?|refs?|row|"
+    r"offsets?|indexes?|indices?|positions?|fields?|revision|release)"
+    r"\s*[:=#-]?\s*\d+\b",
+    re.I,
+)
+IDENTIFIER = re.compile(
+    r"\b(?:\w*_ids?|itemids?|variableids?|omopid|loinc|icd(?:-?\d+)?|atc|"
+    r"snomed|cpt|ids?|codes?|item|patient|stay|case|subject|encounter|"
+    r"admission|episode|visit|record|event|person|sample|observation|cohort)"
+    r"\s*[:=#-]?\s*[`'\"\[(]*\s*\d+(?:\s*(?:[,/–—-]|\band\b|\bor\b)\s*\d+)*\b",
+    re.I,
+)
+MEASUREMENT = re.compile(
+    r"\b\d[\d,]*\s*(?:[%‰°]|(?:[kmgt]i?b|b(?:ytes?)?|ns|ms|seconds?|minutes?|"
+    r"hours?|days?|weeks?|years?|kg|mg|mm(?:hg)?|ml|px|rem|em|vh|vw)\b)|"
+    r"\b\d+\s*(?:[×*^]|\bx\b)\s*\d+",
+    re.I,
+)
+SETTING = re.compile(
+    r"\b(?:size|capacity|threshold|cutoff|budget|cap|timeout|epoch|pid|hash|seed|"
+    r"width|height|score|workers?|threads?|limit|tokens?(?: count| limit| budget)?)"
+    r"(?:\s*=\s*|\s*:\s*|\s+(?:of\s+|is\s+)?)\d+\b|"
+    r"\b\w+_\w+\s*[:=]\s*[`'\"]?\d+\b",
+    re.I,
+)
+SCALAR = re.compile(r"(?<![\w\d])[-+]\d[\d,]*\b")
+INLINE_CODE = re.compile(r"`(?!\d[\d,]*`)[^`]+`|\b\w+\(\s*\d+(?:\s*,\s*\d+)*\s*\)")
+NON_COUNTS = (EXCLUDED, REFERENCE, IDENTIFIER, MEASUREMENT, SETTING, SCALAR, INLINE_CODE)
+SAMPLE_SIZE = re.compile(
+    r"\b(?:n\s*[=≈~]|(?:sample|cohort)\s+size\s*[:=]?)\s*"
+    r"(?:(?:about|approximately|roughly)\s+)?$",
+    re.I,
+)
+CJK_COUNT = re.compile(r"^\s*(?:位患者|[例名人次条行])(?![为為号號次列人作])")
+DIRECT_GAP = re.compile(r"[\s:=~≈`*]*(?:(?:about|approximately|icu)\s+)*", re.I)
+COUNT_AFTER = re.compile(
+    r"^[\s:=~≈`*]*(?:(?:of|out of)\s+(?:the\s+)?)?(?:[\w-]+\s+){0,3}" + COUNT_WORD,
+    re.I,
+)
+COUNT_BEFORE = re.compile(
+    COUNT_WORD
+    + r"\s*(?:\(\s*(?:total\s+)?|(?:count|total|number)\s*(?:[:=]\s*|(?:is|was|of)\s+)?|"
+    r"(?:were|was|are|is|had|has|have|total(?:ed|led)?|numbered|reached|equal(?:s|ed)?|"
+    r"(?:dropped|fell|grew|shrank|increased|decreased)\s+(?:from|to)|from|to)\s+"
+    r"(?:(?:about|approximately|roughly|over|under|at least|at most)\s+)?|"
+    r"(?:in|across|for)\s+[^;|:]+:\s*)$",
+    re.I,
+)
+COUNT_SERIES = re.compile(
+    r"^(?:\s*(?:[/,–—-]|\b(?:to|and|or|of|out of)\b)\s*\d[\d,]*)+",
     re.I,
 )
 PYTHON = {".py", ".pyi"}
@@ -34,20 +90,30 @@ HASH = {".sh", ".bash", ".zsh", ".yaml", ".yml", ".toml", ".r"}
 def match_numbers(line, broad=False):
     """Return spans of suspicious numbers; never print matched text."""
     words = list(WORDS.finditer(line))
-    if not words:
-        return []
-    excluded = [m.span() for m in EXCLUDED.finditer(line)]
+    excluded = [match.span() for pattern in NON_COUNTS for match in pattern.finditer(line)]
     result = []
     for number in NUMBER.finditer(line):
         value = int(number.group().replace(",", ""))
         if value < 100 or value % 10 == 0 or 1900 <= value <= 2100:
             continue
-        if any(number.start() < end and number.end() > start for start, end in excluded):
+        start, end = number.span()
+        before, after = line[:start], line[end:]
+        if SAMPLE_SIZE.search(before) or CJK_COUNT.match(after):
+            result.append(number.span())
             continue
-        if broad or any(
-            re.fullmatch(r"[\s:=~≈]*(?:(?:about|approximately|icu)\s+)*", line[min(number.end(), word.end()):max(number.start(), word.start())], re.I)
-            for word in words if number.end() <= word.start() or word.end() <= number.start()
-        ):
+        if any(start < right and end > left for left, right in excluded):
+            continue
+        direct = any(
+            DIRECT_GAP.fullmatch(line[min(end, word.end()):max(start, word.start())])
+            for word in words
+            if end <= word.start() or word.end() <= start
+        )
+        series = COUNT_SERIES.match(after) if broad else None
+        if direct or (broad and (
+            COUNT_AFTER.match(after)
+            or COUNT_BEFORE.search(before)
+            or (series and COUNT_AFTER.match(after[series.end():]))
+        )):
             result.append(number.span())
     return result
 
@@ -191,10 +257,12 @@ def main():
             return 2
         if hits:
             counts[path] = len(hits)
+    blocking_lines = sum(count for path, count in counts.items() if not is_allowlisted(path, allowlist))
     print(f"lines={display_count(sum(counts.values()))} files={display_count(len(counts))}")
+    print(f"blocking_lines={display_count(blocking_lines) if blocking_lines else '0'}")
     for path, count in sorted(counts.items()):
         print(f"{display_count(count)}\t{path}")
-    return int(any(not is_allowlisted(path, allowlist) for path in counts))
+    return int(bool(blocking_lines))
 
 
 if __name__ == "__main__":

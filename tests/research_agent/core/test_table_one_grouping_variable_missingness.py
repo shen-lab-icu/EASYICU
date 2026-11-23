@@ -9,7 +9,7 @@ true, ``outcome`` selected), ran, and died inside its container with::
     under fail_closed policy
 
 The data fact behind it: ``aki_stage_max`` -- the KDIGO stage -- is absent for
-696 of the cohort's 94,458 stays, 0.74%.  ``missing_group_policy`` had exactly
+about 700 of the cohort's about 94,460 stays, 0.74%.  ``missing_group_policy`` had exactly
 one legal value, ``fail_closed``, so no plan could have declared anything else.
 A Table 1 grouped on a measurement-derived clinical score was therefore
 unbuildable by construction, because such a score is never observed on every

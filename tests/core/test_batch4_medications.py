@@ -5,12 +5,12 @@ Added: potassium_iv, magnesium_iv, albumin_iv, packed_rbc.
 All are lgl_cncpt with set_val(TRUE). Coverage after the 2026-07-17 audit
 (previous 2026-05-27 figures in brackets):
   - potassium_iv: 6/6 [was 5/6 "no HiRID"] -- HiRID wired; the 2026-05-27 gap left it
-    constant-FALSE across HiRID while 6,541 patients had IV potassium recorded.
+    constant-FALSE across HiRID while about 6,540 patients had IV potassium recorded.
   - magnesium_iv: 6/6
   - albumin_iv:   5/6 [was 4/6 "no HiRID, no AUMC"] -- AUMC wired; the "no matching
-    drugitem" note of 2026-05-13 was wrong (8933 'Albumine 20%', 1,238 admissions).
+    drugitem" note of 2026-05-13 was wrong (8933 'Albumine 20%', about 1,240 admissions).
   - packed_rbc:   6/6 [was 5/6 "no eICU"] -- eICU wired via intakeOutput, which is
-    where the previous docstring itself said the data lived (17,575 stays).
+    where the previous docstring itself said the data lived (about 17,580 stays).
 
 Specific design decisions enforced by tests:
   - packed_rbc's eICU source is intakeOutput.celllabel with EXPLICIT ids -- never a
@@ -158,9 +158,9 @@ def test_albumin_iv_covers_all_concentrations(cdict):
 def test_albumin_iv_aumc_source_is_the_dutch_product(cdict):
     """2026-07-17 REVERSED. This asserted AUMC had no albumin, on a 2026-05-13 note,
     and told anyone adding it to re-audit first. The re-audit disproves the note:
-    AUMC drugitems 8933 'Albumine 20%' exists and carries 3,238 rows / 1,238
+    AUMC drugitems 8933 'Albumine 20%' exists and carries about 3,240 rows / 1,238
     admissions. So albumin_iv was a constant FALSE across AUMC for a drug given to
-    1,238 patients -- and albumin is a colloid, i.e. it sits directly on the
+    about 1,240 patients -- and albumin is a colloid, i.e. it sits directly on the
     fluid -> venous-congestion path. The guard worked exactly as intended.
     """
     aumc = cdict["albumin_iv"]["sources"]["aumc"][0]
@@ -176,7 +176,7 @@ def test_packed_rbc_eicu_uses_intakeoutput_not_medication(cdict):
     positive form: source it from intakeOutput, never from `medication`.
 
     Verified: eICU `medication` holds 0 blood products; intakeOutput.celllabel has
-    pRBCs (54,774 rows / 17,575 stays), 'Volume-Transfuse red blood cells' (5,841 /
+    pRBCs (about 54,770 rows / about 17,580 stays), 'Volume-Transfuse red blood cells' (5,841 /
     2,098), 'PRBC' (256 / 118) and the leukoreduced variant (1,835 / 415).
     Explicit celllabel ids, NOT a regex: rgx_itm on intakeoutput hits the
     charttime-stays-in-minutes bug and silently returns 0 rows.
@@ -201,7 +201,7 @@ def test_packed_rbc_excludes_or_pacu_intake(cdict):
 def test_batch4_hirid_scope_matches_audit(cdict):
     # 2026-07-17: potassium_iv graduated out of this list. The guard asked for callback
     # validation before a HiRID source was added; that was done. HiRID pharma has
-    # 1000396 'Kalium Chlorid 15% 10 ml' (230,871 rows / 6,541 patients), 1000395
+    # 1000396 'Kalium Chlorid 15% 10 ml' (about 230,870 rows / about 6,540 patients), 1000395
     # 'Kalium Phosphat' (66,656 / 2,135) and 1000836 'Kalium Phosphat fuer Perfusor'
     # (76,434 / 1,982) -- so potassium_iv was a constant FALSE across all of HiRID.
     # The oral products (1000612 'Kalium-Chlorid Sirup', 4,928 pts; 1000393

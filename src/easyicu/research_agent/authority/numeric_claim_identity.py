@@ -876,7 +876,7 @@ def unnamed_fact_identity(
         # counted noun follows its number ("3.1 days", "12 deaths").
         _STATISTIC: [before],
         _UNIT: [after],
-        # A counted noun right after the number ("107 ICU stays") is what it
+        # A counted noun right after the number ("about 110 ICU stays") is what it
         # counts; words before it ("2 missing of 107") then describe another.
         _SUBJECT: [after] if _PROSE_COUNT_AFTER_RE.match(after) else [after, before],
     }

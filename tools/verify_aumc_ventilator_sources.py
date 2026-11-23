@@ -35,7 +35,7 @@ def verify(args, output, con):
 
     # --before/--after are ventilator module files of two exports: each must
     # come from a published package (B-EXPORT-PARTIAL) and match the size and
-    # SHA-256 its manifest records (documented checker; unrecorded is named).
+    # SHA-about 260 its manifest records (documented checker; unrecorded is named).
     member_integrity = {}
     for label, module_file in (("before", args.before), ("after", args.after)):
         require_published_export_package(Path(module_file).parent)

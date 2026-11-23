@@ -3,7 +3,7 @@
 The export writes ``<concept>_time`` as hours elapsed from the cohort anchor.
 MEASURED on the real MIMIC-IV cohort: 21 such columns, and **20 of them have
 minimum exactly 0.00**. The convention is not in doubt. One column breaks it --
-``death_time`` reaches -23, in 28 of 94,458 rows -- placing a death before the
+``death_time`` reaches -23, in 28 of about 94,460 rows -- placing a death before the
 ICU admission that defines the row.
 
 All NINE recorded tasks carry the same 28 rows, and the cohort auditor said

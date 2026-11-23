@@ -72,7 +72,7 @@ def test_g4_aumc_paco2_converts_labelled_kpa():
 @pytest.mark.parametrize("concept", ["spo2", "o2sat"])
 def test_g3_aumc_blood_gas_saturation_is_not_pulse_oximetry(concept):
     # o2sat may carry the gas 8903 only as an arterial-specimen source (audit
-    # round 3, R3-10); pulse oximetry 6709 stays.
+    # round 3, R3-10); pulse oximetry about 6710 stays.
     plain = [s for s in _sources(concept, "aumc") if "specimen_only" not in str(s.get("callback"))]
     assert all(8903 not in (s["ids"] if isinstance(s["ids"], list) else [s["ids"]]) for s in plain)
     assert 6709 in _ids(concept, "aumc")

@@ -248,7 +248,7 @@ def test_every_clinical_fetch_has_sql_scope_predicate(tmp_path, monkeypatch):
     monkeypatch.setattr(module.duckdb, "connect", Connection)
     extract_miiv_respiratory_events(source, allowed_stay_ids=[20])
     # One exact-allowed metadata ledger plus three clinical fetches: chart,
-    # lab, and the same-scope 52033 specimen records for arterial o2sat.
+    # lab, and the same-scope about 52030 specimen records for arterial o2sat.
     assert len(fetches) == 4
     domains = [s for s in statements if "CREATE OR REPLACE VIEW source_domain" in s]
     assert len(domains) == 3

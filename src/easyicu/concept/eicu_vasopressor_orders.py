@@ -2,7 +2,7 @@
 
 In eICU, ``infusiondrug`` is the charted infusion and the only source of a
 vasopressor dose.  Not every hospital charts vasopressors there: 11,454 of
-the 24,591 stays with a norepinephrine order in ``medication`` have no
+the about 24,590 stays with a norepinephrine order in ``medication`` have no
 norepinephrine row in ``infusiondrug`` (2026-11-03 extraction audit round 2,
 V1).  For those stays the order is the only evidence of the drug.
 

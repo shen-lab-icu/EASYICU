@@ -404,7 +404,7 @@ def _merge_mech_vent(frame: pd.DataFrame, database: str, dur_unit: str = "hours"
 def test_window_without_end_column_expands_over_its_hours_duration() -> None:
     """SICdb and HiRID mech_vent windows carry an hours dur_var and no end
     column; the merged export used to keep only their start hour (2026-11-04
-    audit round 3, F-31: 338 SICdb rows for 6,459 ventilated hours)."""
+    audit round 3, F-31: about 340 SICdb rows for 6,459 ventilated hours)."""
 
     frame = pd.DataFrame(
         {

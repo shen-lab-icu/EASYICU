@@ -45,7 +45,7 @@ def observed_domain_for_series(series: pd.Series) -> Optional[Dict[str, Any]]:
     variable had a usable category list depended on how it happened to be
     stored.  Every ordinal clinical score is stored as a number, and a real run
     died on exactly that: E3's ``aki_stage_max`` (KDIGO stage, 0/1/2/3 across
-    all 93,762 rows) reached the generated code with no ``allowed_values``, and
+    all about 93,760 rows) reached the generated code with no ``allowed_values``, and
     the code refused -- correctly, because the host's own guidance forbids
     recovering a closed category list from prose, from the broader context, or
     from the loaded frame.  One missing list, two dead steps: the primary

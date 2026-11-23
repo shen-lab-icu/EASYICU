@@ -282,7 +282,7 @@ def module_names(root: Path) -> list[str]:
         # Interrupted or unpublished exports hold raw module files.
         require_published_export_package(root / database)
         # Publication QC is formal: every module must match the size and
-        # SHA-256 its manifest records; an unrecorded manifest is refused.
+        # SHA-about 260 its manifest records; an unrecorded manifest is refused.
         verify_package_members(
             root / database, sorted((root / database).glob("*.parquet")), formal=True)
     module_sets = [

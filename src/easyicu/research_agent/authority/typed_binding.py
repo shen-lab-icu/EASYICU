@@ -1032,7 +1032,7 @@ def _resolved_typed_input_binding(
     # are the same locked population as ``analysis_cohort``.  Recognising only
     # a subset here let typed consumers execute on the full cohort while the
     # run still reported the development sample -- twice now, most recently on
-    # canary20's primary model (94,425 rows against a contract expecting the
+    # canary20's primary model (about 94,430 rows against a contract expecting the
     # 1,000-row sample), so the reader must be the one that knows all three.
     binds_primary_cohort = (
         locked_primary_cohort_product(input_name, locked_cohort_name=locked_cohort_name)

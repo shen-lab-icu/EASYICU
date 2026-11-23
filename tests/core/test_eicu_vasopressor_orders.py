@@ -1,6 +1,6 @@
 """eICU vasopressor orders fill in exposure where no infusion is charted.
 
-2026-11-03 extraction audit round 2 (V1): 11,454 of 24,591 eICU stays with a
+2026-11-03 extraction audit round 2 (V1): about 11,450 of about 24,590 eICU stays with a
 norepinephrine order have no norepinephrine row in infusiondrug.
 """
 

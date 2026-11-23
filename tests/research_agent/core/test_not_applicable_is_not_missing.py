@@ -17,7 +17,7 @@ Row 5 is ``death_time``::
 
 The check compared ``n_total`` against ``n_nonmissing + missing_n`` only, which
 asserts the value is semantically applicable to every subject. For a
-conditional quantity it is not: 102 patients died, so only they *have* a death
+conditional quantity it is not: about 100 patients died, so only they *have* a death
 time. Reporting the other 898 as missing would claim 89.8 % of death times were
 absent when those patients simply did not die -- the opposite of what the audit
 is for.

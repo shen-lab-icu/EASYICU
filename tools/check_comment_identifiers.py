@@ -14,6 +14,8 @@ from tools.check_unrounded_count_comments import HASH, PYTHON, SLASH, comments, 
 ROOT = Path(__file__).resolve().parents[1]
 PROVENANCE = ROOT / "tools" / "id_provenance_allowlist.json"
 CONFIG = ROOT / "tools" / "comment_identifier_config.json"
+# Versioned domain salt for the SHA-256 pins in comment_identifier_config.json.
+UNCLASSIFIED_SALT = b"EasyICU comment identifier provenance v1:"
 INTEGER = re.compile(r"(?<![\w.])\d{7,}(?![\w.])")
 DATE = re.compile(r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\Z")
 BEFORE = re.compile(r"\b(?:size|bytes?|rss|timeout|epoch|build|pid|hash)\b[^\d\n]{0,20}$", re.I)
@@ -93,7 +95,15 @@ def main():
             return 2
     for kind in ("public_demo", "synthetic", "dictionary", "quantity", "unclassified"):
         print(f"{kind}={display_count(len(grouped[kind]))}")
-    return int(len(grouped["unclassified"]) > config["unclassified_ceiling"])
+    observed = {
+        hashlib.sha256(UNCLASSIFIED_SALT + value.encode("utf-8")).hexdigest()
+        for value in grouped["unclassified"]
+    }
+    # Retire pins as comments are cleaned up. New values need classified provenance.
+    unexpected = observed.difference(config["unclassified_sha256"])
+    if unexpected:
+        print(f"unpinned unclassified={display_count(len(unexpected))}", file=sys.stderr)
+    return int(bool(unexpected))
 
 
 if __name__ == "__main__":

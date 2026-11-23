@@ -21,7 +21,7 @@ numeric columns only for a 0/1 binary.  So the recorded domain read::
     death          {"n_unique": 2, "levels": [0, 1]}
     aki_stage_max  {"n_unique": 4, "min": 0.0, "max": 3.0}      <- no levels
 
-``aki_stage_max`` is the KDIGO stage: 0/1/2/3 across all 93,762 rows of the full
+``aki_stage_max`` is the KDIGO stage: 0/1/2/3 across all about 93,760 rows of the full
 cohort.  Every ordinal clinical score is stored as a number, so the rule made a
 storage accident decide whether a variable could be closed at all -- and one
 missing list killed two steps in the same task, since the stage-stratified

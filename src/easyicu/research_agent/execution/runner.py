@@ -2840,7 +2840,7 @@ class DockerRunner:
             # external-drive run root, and each cost 3 steps -- itself plus the
             # figure and panel that depend on it.  One of them was the
             # full-cohort E1 run whose science had completed: primary OR
-            # 1.6077 (1.5393-1.6791) over 94,425 stays, sitting in the staging
+            # 1.6077 (1.5393-1.6791) over about 94,430 stays, sitting in the staging
             # directory, refused collection.
             # Bounded by BOTH a deadline and a poll count. The wall clock alone
             # is not a bound here: the only thing that advances it inside this

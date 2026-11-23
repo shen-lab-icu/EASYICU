@@ -803,7 +803,7 @@ def run_adjusted_association_from_env(
     # From the fit, not from ``model_frame``.  ``result.n`` is the complete-case
     # count, so its numerator has to come from the same rows; counting here
     # counts the rows the estimator dropped as well.  A real run reported
-    # n=515 with event_n=102 where those 515 rows held 78 events -- the
+    # n≈520 with event_n=102 where those about 520 rows held 78 events -- the
     # analysis set's denominator with the whole cohort's numerator, a 19.8%
     # event rate reported for a 15.1% one.  The host's own primary-model
     # contract recomputes both from the bound cohort and refused the step, so
