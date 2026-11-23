@@ -102,6 +102,7 @@ from .deterministic_robustness import (
 )
 from ...figures.robustness import (
     assess_robustness_effect_comparability,
+    independent_sensitivity_rows,
     primary_restatement_rows,
 )
 from ...contracts.effect_scale import describe_effect_scale
@@ -769,6 +770,7 @@ def _declared_label(row, key, fallback):
 # legend lead from the same token, so the legend can never describe a panel
 # the figure stopped drawing.
 ROBUSTNESS_PANEL_TITLE = "Prespecified sensitivity analyses"
+_PRIMARY_REFERENCE_LABEL = "Primary estimate (reference)"
 
 
 def _plain_legend(parts: Sequence[str]) -> str:
@@ -835,7 +837,7 @@ def _bound_identity_legend(rows: pd.DataFrame) -> list[str]:
                 parts.append("Confidence level not declared.")
         if parts:
             label = _declared_label(row, "spec_label", {
-                "primary": "Primary analysis", "missing": "Missing-data specification",
+                "primary": _PRIMARY_REFERENCE_LABEL, "missing": "Missing-data specification",
                 "cohort": "Cohort specification", "outcome": "Outcome specification",
             }.get(str(row.get("axis")), "Specification"))
             descriptions.setdefault(_plain_legend(parts), []).append(_reader_label(label))
@@ -849,7 +851,6 @@ def _reader_legend(
     chart_type: str,
     effect_scale: str,
     declared_identity: bool,
-    specification_count: int,
     multiplicative_axis: bool,
     null_value_shown: bool,
     anchor_line_shown: bool,
@@ -871,9 +872,15 @@ def _reader_legend(
     """
 
     parts: list[str] = [f"{panel_title}."]
+    independent_count = int(independent_sensitivity_rows(rows).sum())
+    if independent_count:
+        noun = "variant" if independent_count == 1 else "variants"
+        parts.append(f"The figure shows {independent_count} independent sensitivity {noun}.")
+    if rows["axis"].eq("primary").any():
+        parts.append(f"Rows labelled '{_PRIMARY_REFERENCE_LABEL}' give the primary contrasts.")
     if chart_type == "specification_grid":
         parts.append(
-            "One row per prespecified analysis, giving its point estimate and "
+            "Each estimable row gives its point estimate and "
             f"interval in {_reader_label(effect_scale)} units"
             + (
                 " together with the declared contrast and effect unit each row "
@@ -892,7 +899,7 @@ def _reader_legend(
         )
     else:
         parts.append(
-            "One row per prespecified analysis, plotted as a point estimate with "
+            "Each estimate is plotted with "
             "its confidence interval on a shared "
             f"{_reader_label(effect_scale)} axis."
         )
@@ -926,11 +933,8 @@ def _reader_legend(
             )
         except (TypeError, ValueError):
             pass
-    parts.append(
-        f"The figure includes all {int(specification_count)} prespecified analyses."
-    )
     parts.extend(_bound_identity_legend(rows))
-    if primary_restatement_rows(rows).any():
+    if (rows["axis"].ne("primary") & primary_restatement_rows(rows)).any():
         parts.append("Rows marked 'not an independent variant' restate the primary analysis.")
     return _plain_legend(parts)
 
@@ -967,9 +971,7 @@ def _variant_evidence_shown(rows: pd.DataFrame) -> bool:
     the primary analysis, carries no robustness evidence whatever its role.
     """
 
-    variant = ~rows["axis"].astype(str).eq("primary")
-    independent = ~primary_restatement_rows(rows)
-    return bool((variant & rows["__drawable"].astype(bool) & independent).any())
+    return bool((independent_sensitivity_rows(rows) & rows["__drawable"]).any())
 
 
 def _draw_specification_table(ax, rows, effect_scale, anchor_bound, anchor_value):
@@ -984,7 +986,8 @@ def _draw_specification_table(ax, rows, effect_scale, anchor_bound, anchor_value
     repeated = {label for label in labels if labels.count(label) > 1}
     restatement_flags = primary_restatement_rows(rows).tolist()
     for position, (_, row) in enumerate(rows.iterrows()):
-        is_restatement = bool(restatement_flags[position])
+        is_primary = row["axis"] == "primary"
+        is_restatement = not is_primary and bool(restatement_flags[position])
         if is_restatement:
             estimate = "Restates the primary analysis"
         else:
@@ -996,14 +999,17 @@ def _draw_specification_table(ax, rows, effect_scale, anchor_bound, anchor_value
         ]
         identity = [value for value in identity if value and value.lower() != "nan"]
         basis = "; ".join(identity) if len(identity) == 2 else "Contrast / unit not declared"
-        if is_restatement or str(row.get("independent_variant", "")).lower() == "false":
-            basis += "; not an independent variant"
+        basis = textwrap.fill(_reader_label(basis), 34, break_long_words=False, break_on_hyphens=False)
+        if is_primary:
+            basis += f"\n{_PRIMARY_REFERENCE_LABEL}"
+        elif is_restatement:
+            basis += "\nnot an independent variant"
         label = labels[position]
         contrast = _declared_label(row, "contrast_label", "")
         if label in repeated and contrast and contrast.lower() != "nan":
             label = f"{label}, {contrast}"
-        records.append((textwrap.fill(_reader_label(label), 28, break_long_words=False, break_on_hyphens=False), estimate,
-                        textwrap.fill(_reader_label(basis), 34, break_long_words=False, break_on_hyphens=False)))
+        records.append((textwrap.fill(_reader_label(label), 28, break_long_words=False, break_on_hyphens=False),
+                        estimate, basis))
     line_counts = [max(value.count("\n") + 1 for value in record) for record in records]
     total = 1.8 + sum(lines + 0.6 for lines in line_counts) + (1.5 if anchor_bound else 0)
     ax.figure.set_figheight(max(58, total * 4.5 + 12) / 25.4)
@@ -1152,6 +1158,7 @@ def run_robustness_figure(
     else:
         forest_labels = [
             _reader_label(_declared_label(row, "spec_label", row["__label"]))
+            + (f" — {_PRIMARY_REFERENCE_LABEL}" if row["axis"] == "primary" else "")
             for _, row in rows.iterrows()
         ]
         positions = list(range(len(rows)))
@@ -1313,11 +1320,11 @@ def run_robustness_figure(
 
     contract = make_figure_contract(
         figure_id=figure_product,
-        title=f"Prespecified analysis results ({_reader_label(effect_scale)})",
+        title=f"Sensitivity variants and primary references ({_reader_label(effect_scale)})",
         # Stated, not inferred: the claim a robustness figure makes is about
         # agreement across the locked grid, never about the effect itself.
         core_claim=(
-            "Estimates, uncertainty and estimability for each prespecified analysis; "
+            "Estimates, uncertainty and estimability for the primary contrasts and sensitivity variants. "
             "direct effect comparison requires a verified common estimand."
         ),
         panels=[
@@ -1326,7 +1333,7 @@ def run_robustness_figure(
                 "title": ROBUSTNESS_PANEL_TITLE,
                 "role": "robustness",
                 "claim": (
-                    "One row per locked robustness specification, showing its "
+                    "Rows give the primary reference estimates and the sensitivity variants, showing each "
                     "point estimate and confidence interval on the declared "
                     "effect scale, in a specification table unless a common axis is authorized. Specifications whose refit did not converge "
                     "are labelled rather than omitted."
@@ -1357,7 +1364,6 @@ def run_robustness_figure(
             chart_type=chart_type,
             effect_scale=effect_scale,
             declared_identity=_declared_identity_present(rows),
-            specification_count=len(rows),
             multiplicative_axis=bool(scale_contract.multiplicative),
             null_value_shown=null_value is not None,
             anchor_line_shown=(

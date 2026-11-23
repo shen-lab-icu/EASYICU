@@ -63,6 +63,9 @@ from .manuscript_method_facts import released_fact_lines
 from .manuscript_definition_numerics import (
     DefinitionSpan, definition_claim, definition_number_matches, registered_definition_spans,
 )
+from .robustness_consistency import (
+    SENSITIVITY_COUNT_FIELD, SENSITIVITY_COUNT_PHRASE, independent_panel_rows,
+)
 from .population_selection import (
     POPULATION_STATEMENT_NOT_HOST_CITED,
     AnalyzedPopulation,
@@ -2377,6 +2380,19 @@ def _unnamed_fact_identity(
     )
 
 
+def _registered_sensitivity_count_matches(manuscript: str, claims: Sequence[NumericClaim]):
+    """Scope the derived count to its named quantity and cited grid."""
+    matches = {}
+    for match in SENSITIVITY_COUNT_PHRASE.finditer(manuscript):
+        start, end = match.span("value")
+        value = int(match["value"])
+        cited = _cited_evidence_ids(_numeric_sentence_context(manuscript, start=start, end=end))
+        sources = [claim for claim in claims if claim.evidence_id in cited and claim.canonical == value]
+        if len(sources) == 1:
+            matches[start, end] = sources[0]
+    return matches
+
+
 def bind_numeric_values(
     manuscript: str,
     *,
@@ -2445,6 +2461,11 @@ def bind_numeric_values(
             *table_claims,
         ]
 
+    registry = authoritative_claims if authoritative_claims is not None else evidence.numeric_claims()
+    sensitivity_counts = [claim for claim in registry if claim.source_field == SENSITIVITY_COUNT_FIELD]
+    count_matches = _registered_sensitivity_count_matches(manuscript, sensitivity_counts) if sensitivity_counts else {}
+    if sensitivity_counts:
+        authoritative_claims = [claim for claim in registry if claim.source_field != SENSITIVITY_COUNT_FIELD]
     lineage = _evidence_lineage(evidence)
     identity_registry = [
         claim for claim in (
@@ -2466,7 +2487,7 @@ def bind_numeric_values(
         (start, end) for start, end, fact in released
         if fact.numeric_claims or (fact.typed_values and not fact.source_field.startswith(grouping_source))
     )
-    extra_occurrences += tuple(extra_numeric_regions)
+    extra_occurrences += (*extra_numeric_regions, *count_matches)
     definitions += tuple(
         DefinitionSpan(start, end, fact.evidence_id, fact.source_field, fact.source_sha256)
         for start, end, fact in released if fact.source_field.endswith(".description")
@@ -2521,6 +2542,11 @@ def bind_numeric_values(
         ):
             continue
         out_parts.append(manuscript[cursor:end])
+        if count_claim := count_matches.get((start, end)):
+            fid = _footnote_id_for(count_claim, display_value=value)
+            out_parts.append(f"[^{fid}]")
+            cursor = end
+            continue
         fact_claim = _released_fact_claim(
             released, start=start, value=value, lookup_value=lookup_value, used_fields=used_fact_fields,
         )
@@ -2794,13 +2820,12 @@ def repair_single_variant_robustness_metric_prose(
     label the metric, using the row's own evidence owner and registered values.
     """
 
-    if not scaffold or panel is None or int(getattr(panel, "n_variants", 0)) != 1:
+    if not scaffold or panel is None:
         return scaffold, []
     variants = [
         row
-        for row in getattr(panel, "rows", ())
-        if row.spec_id != panel.primary_spec_id
-        and row.converged
+        for row in independent_panel_rows(panel)
+        if row.converged
         and row.point_estimate is not None
         and row.ci_low is not None
         and row.ci_high is not None
