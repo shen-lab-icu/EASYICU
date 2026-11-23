@@ -794,7 +794,7 @@ def _in_binding_unit(method):
     def wrapper(self, *args, **kwargs):
         from ..resolver_errors import ResolverBusyError, ResolverCallClosed
         from ..resolver_pool import resolver_pool_config
-        from ..storage_binding import active_unit, binding_unit, release_unit, retain_unit
+        from ..storage_binding import UnitHold, active_unit, binding_unit, release_unit, retain_unit
         from .stay_tables import StayTableUnbound
 
         calls = _RESOLVER_CALLS.get()
@@ -805,13 +805,11 @@ def _in_binding_unit(method):
             # context. It joins the call as one more user and must find the
             # call still open and its live unit (D27-SCOPE-LIFETIME).
             entry = object()
-            unit = None
+            unit = UnitHold(active_unit())
             try:
                 if not record.guard.join(record, entry):
                     raise ResolverCallClosed("copied context")
-                unit = active_unit()
-                if unit is None or not retain_unit(unit):
-                    unit = None
+                if not retain_unit(unit):
                     raise StayTableUnbound("load_concepts")
                 _TOP_CALL.set(None)
                 return method(self, *args, **kwargs)
@@ -820,8 +818,12 @@ def _in_binding_unit(method):
                     _TOP_CALL.set(previous_role)
                 finally:
                     try:
-                        if unit is not None:
-                            release_unit(unit)  # the unit closes with its last user
+                        release_unit(unit)
+                    except BaseException:
+                        # The interrupt may land before or during release. This
+                        # retry can only remove this entry's own storage hold.
+                        release_unit(unit)
+                        raise
                     finally:
                         record.guard.leave(record, entry)
         # A top-level call in this context. The resolver's per-call state
