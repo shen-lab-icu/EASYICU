@@ -27,6 +27,7 @@ from ..audits.manuscript_claims import audit_manuscript_numeric_claims
 from ..audits.envelope_consumers import RegisteredOutputEnvelopeConsumer
 from .bibtex import render_bibtex
 from .descriptive_report_facts import (
+    release_report_fact_labels,
     compile_primary_counts_only_report_facts,
     place_descriptive_report_facts,
     render_descriptive_report_claims,
@@ -120,6 +121,7 @@ from .manuscript_audit_repair import (
 )
 from .manuscript_labels import (
     CJK_READER_LABEL, MISSING_READER_LABEL, RAW_READER_LABEL, UNREGISTERED_READER_CODE, ReaderLabelFinding,
+    RegisteredLabelSpans,
     audit_reader_display_labels, normalize_paper_language, paper_display_text_projector,
     paper_language_display_labels, reader_claim_labels,
 )
@@ -200,6 +202,8 @@ from .manuscript_repair_pass import ManuscriptRepairPass
 from .manuscript_method_facts import (
     audit_bound_source_method_facts,
     method_fact_binding,
+    place_manuscript_method_facts,
+    prepare_baseline_availability,
     project_source_method_facts,
 )
 from .benchmark_report_facts import (
@@ -765,6 +769,7 @@ def _persist_manuscript_provenance_artifact(
                 message=(
                     f"Interactive manuscript provenance could not be verified: {exc}"
                 ),
+                detail={"unresolved_numeric_claim": exc.numeric_claim} if exc.numeric_claim else {},
             )
         )
         return
@@ -2636,14 +2641,14 @@ def _record_binding_filter(findings, feedback, *, validator, reason_code, remove
 
 def _filter_manuscript_numbers(
     bound, *, strict, writer_scaffold, evidence_drops, evidence, per_step_records,
-    literature, plan, primary_result_facts, claim_labels, run_dir, findings,
+    literature, plan, primary_result_facts, claim_labels, run_dir, findings, numeric_sources,
 ):
     if not strict:
         return bound, (), (), None
     numeric_spans = []
     filtered, removed = drop_untraceable_numeric_sentences(
         bound, evidence=evidence, per_step_records=per_step_records, literature=literature,
-        removal_spans=numeric_spans, **method_fact_binding(evidence, per_step_records),
+        removal_spans=numeric_spans, **numeric_sources,
     )
     if removed:
         filtered = repair_filtered_section_openers(filtered, before_filter=bound)
@@ -2664,7 +2669,7 @@ def _filter_manuscript_numbers(
     repair_scaffold = scaffold_without_removed_sentences(repair_scaffold, numeric_drops)
     if removed:
         numeric_filtered_path = run_dir / "manuscript_scaffold_numeric_filtered.md"
-        numeric_filtered_path.write_text(filtered, encoding="utf-8")
+        numeric_filtered_path.write_text(numeric_sources["label_spans"].release(filtered), encoding="utf-8")
         evidence.register_file(
             kind="log", description="Manuscript after STRICT numeric provenance sentence filtering.",
             source_path=numeric_filtered_path, evidence_id="manuscript_scaffold_numeric_filtered",
@@ -2772,6 +2777,7 @@ def _project_registered_report_content(
     reader_display_labels: Mapping[str, str], claim_labels: Mapping[str, str],
     host_refill_sections: Sequence[str], current_evidence_names: Sequence[str],
     reader_tables: Sequence[ReaderTableCallout], reader_figures: Sequence[ReaderFigureCallout],
+    label_spans: RegisteredLabelSpans,
 ) -> tuple[str, tuple[Any, ...], frozenset[str]]:
     """Project verified host content after Writer filtering and before binding."""
     from .cohort_and_diagnostic_facts import (
@@ -2787,7 +2793,7 @@ def _project_registered_report_content(
     scaffold = place_prediction_methods(scaffold, evidence=evidence, records=records, plan=plan, roster_projected=True)
     scaffold, placed_diagnostic_facts = place_methods_promised_result_facts(
         scaffold, records=records, evidence=evidence, reader_display_labels=reader_display_labels,
-        context=context, place=place_descriptive_report_facts,
+        context=context, place=place_descriptive_report_facts, label_spans=label_spans,
     )
     primary_result_facts = (*primary_result_facts, *placed_diagnostic_facts)
     if host_refill_sections:
@@ -2903,6 +2909,21 @@ def _register_bound_scaffold(
     return bound, path, record.evidence_id
 
 
+def _record_writer_scaffold_filter(run_dir, evidence, findings, scaffold, removed_sentences):
+    findings.append(ValidationFinding(
+        validator="evidence_bound_writer", severity="warning",
+        message=f"Filtered {len(removed_sentences)} result-like sentence(s) without evidence placeholders before manuscript binding.",
+        detail={"removed_sentences": removed_sentences},
+    ))
+    path = run_dir / "manuscript_scaffold_filtered.md"
+    path.write_text(scaffold, encoding="utf-8")
+    evidence.register_file(
+        kind="log", description="Manuscript scaffold after evidence-bound filtering.",
+        source_path=path, evidence_id="manuscript_scaffold_filtered", producer="pipeline",
+        generation_mode="system", on_sha_change="new_id",
+    )
+
+
 def _bind_and_review_manuscript(
     pipeline: Any,
     *,
@@ -2930,9 +2951,13 @@ def _bind_and_review_manuscript(
 ) -> _BindingStageResult:
     """Bind manuscript claims to current evidence and persist the critique."""
     finding_start = len(findings)
-    writer_scaffold = scaffold
+    label_spans = RegisteredLabelSpans()
+    writer_scaffold, availability = prepare_baseline_availability(
+        scaffold, evidence=evidence, records=per_step_records, context=context,
+        labels=reader_display_labels, language=manuscript_language, label_spans=label_spans,
+    )
     scaffold, editorial_feedback = adjudicate_registered_sentences(
-        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
+        writer_scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
         unregistered_evidence=unregistered_evidence, host_model_rosters=True,
     )
     demo_source = registered_demo_source(context)
@@ -2942,7 +2967,7 @@ def _bind_and_review_manuscript(
     primary_result_facts = compile_primary_counts_only_report_facts(
         per_step_records, evidence=evidence, reader_display_labels=reader_display_labels,
         context=context, manuscript_language=manuscript_language, plan=plan,
-        include_repair_facts=True,
+        include_repair_facts=True, label_spans=label_spans,
     )
     scaffold, selected_question_facts = take_question_fact_tokens(scaffold, primary_result_facts)
     scaffold = _apply_binding_literature_hygiene(
@@ -2991,33 +3016,13 @@ def _bind_and_review_manuscript(
         evidence_bound_scaffold, before_filter=scaffold,
     )
     if removed_sentences:
-        findings.append(
-            ValidationFinding(
-                validator="evidence_bound_writer",
-                severity="warning",
-                message=(
-                    f"Filtered {len(removed_sentences)} result-like sentence(s) without evidence placeholders before manuscript binding."
-                ),
-                detail={"removed_sentences": removed_sentences},
-            )
-        )
-        filtered_path = run_dir / "manuscript_scaffold_filtered.md"
-        filtered_path.write_text(evidence_bound_scaffold, encoding="utf-8")
-        evidence.register_file(
-            kind="log",
-            description="Manuscript scaffold after evidence-bound filtering.",
-            source_path=filtered_path,
-            evidence_id="manuscript_scaffold_filtered",
-            producer="pipeline",
-            generation_mode="system",
-            on_sha_change="new_id",
-        )
+        _record_writer_scaffold_filter(run_dir, evidence, findings, evidence_bound_scaffold, removed_sentences)
 
     plan_limitations, _ = writer_plan_review_limitations(evidence)
     protected_facts = (*evidence.manuscript_method_facts(per_step_records), *plan_limitations)
     project_text = paper_display_text_projector(
         context, reader_display_labels, language=manuscript_language, registered_codes=True,
-        protected_lines=tuple(fact.scaffold for fact in protected_facts),
+        protected_lines=tuple(fact.scaffold for fact in (*protected_facts, *availability)), label_spans=label_spans,
     )
     projected = project_text(evidence_bound_scaffold)
     editorial_feedback += _registered_label_repairs(
@@ -3028,15 +3033,18 @@ def _bind_and_review_manuscript(
         primary_result_facts=primary_result_facts, selected_question_facts=selected_question_facts,
         reader_display_labels=reader_display_labels, claim_labels=claim_labels,
         host_refill_sections=host_refill_sections, current_evidence_names=current_evidence_names,
-        reader_tables=reader_tables, reader_figures=reader_figures,
+        reader_tables=reader_tables, reader_figures=reader_figures, label_spans=label_spans,
     )
     evidence_bound_scaffold, metric_citation_findings = rebind_prediction_metric_citations(
-        evidence_bound_scaffold, evidence=evidence, per_step_records=per_step_records, plan=plan,
+        project_text(evidence_bound_scaffold), evidence=evidence, per_step_records=per_step_records, plan=plan,
     )
     findings.extend(metric_citation_findings)
+    evidence_bound_scaffold, _ = place_manuscript_method_facts(evidence_bound_scaffold, availability)
+    numeric_sources = method_fact_binding(evidence, per_step_records, extra_facts=availability, label_spans=label_spans)
     try:
         bound_unfiltered = evidence.bind_manuscript(
-            evidence_bound_scaffold, per_step_records=per_step_records, reader_labels=claim_labels,
+            evidence_bound_scaffold, per_step_records=per_step_records,
+            reader_labels={key: label_spans.mark(label) for key, label in claim_labels.items()},
         )
     except EvidenceEnforcementError as exc:
         from .manuscript_draft_delivery import stop_for_integrity_codes
@@ -3062,12 +3070,12 @@ def _bind_and_review_manuscript(
             bound, strict=pipeline._evidence_enforcement_mode is EvidenceEnforcementMode.STRICT,
             writer_scaffold=writer_scaffold, evidence_drops=evidence_drops, evidence=evidence,
             per_step_records=per_step_records, literature=literature, plan=plan, primary_result_facts=primary_result_facts,
-            claim_labels=claim_labels, run_dir=run_dir, findings=findings,
+            claim_labels=claim_labels, run_dir=run_dir, findings=findings, numeric_sources=numeric_sources,
         )
     # A Writer that failed wrote no sections for the host's sentences to survive in.
     if not writer_error_message:
         findings.extend(_bound_host_fact_findings(
-            bound, evidence, per_step_records, reader_display_labels, context, manuscript_language))
+            label_spans.release(bound), evidence, per_step_records, reader_display_labels, context, manuscript_language))
     bound = _repair_bound_display_language(
         bound,
         reader_display_labels=reader_display_labels,
@@ -3098,8 +3106,8 @@ def _bind_and_review_manuscript(
             )
         )
     result_claim_finding = _result_claim_sufficiency_finding(
-        bound, evidence=evidence, per_step_records=per_step_records,
-        primary_result_facts=primary_result_facts, claim_labels=claim_labels,
+        label_spans.release(bound), evidence=evidence, per_step_records=per_step_records,
+        primary_result_facts=release_report_fact_labels(primary_result_facts, label_spans), claim_labels=claim_labels,
     )
     if result_claim_finding is not None:
         findings.append(result_claim_finding)
@@ -3164,8 +3172,9 @@ def _bind_and_review_manuscript(
             enforcement_mode=pipeline._evidence_enforcement_mode,
             per_step_records=per_step_records,
             literature=literature,
-            **method_fact_binding(evidence, per_step_records),
+            **numeric_sources,
         )
+    primary_result_facts = release_report_fact_labels(primary_result_facts, label_spans)
     filter_counts = [
         finding.detail["removed_sentence_count"] for finding in findings
         if (finding.detail or {}).get("reason_code") in FILTER_FINDING_CODES
@@ -3194,7 +3203,7 @@ def _bind_and_review_manuscript(
     # Source lines keep their exact spelling through numeric binding. Apply
     # reader names to the bound lines and to host prose inserted after the
     # first projection. The projector preserves numbers and authority markup.
-    bound = project_text(bound)
+    bound = label_spans.release(project_text(bound))
     # Review the scientific draft before projecting the registered demo metadata.
     if host_writer_fallback:
         manuscript_critique = CritiqueReport(

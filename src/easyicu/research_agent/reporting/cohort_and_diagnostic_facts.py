@@ -41,7 +41,7 @@ from ..contracts.manuscript_sentence_context import (
 from ..contracts.registered_event_labels import display_level_code
 from ..research_context.export_selection import export_selection_counts
 from ..authority.reader_numeric_display import round_reader_numeric_display
-from .manuscript_labels import host_fact_display_labels
+from .manuscript_labels import RegisteredLabelSpans, host_fact_display_labels
 from .manuscript_surface import _strip_audit_markup, in_sentence_label, render_reader_manuscript
 from .report_fact import DescriptiveReportFact
 from .registered_plan_sources import _registered_context
@@ -98,10 +98,13 @@ def _format_p_value(value: float) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") or "0"
 
 
-def _fact_label(key: str, labels: Mapping[str, str]) -> str | None:
+def _fact_label(
+    key: str, labels: Mapping[str, str], label_spans: RegisteredLabelSpans | None = None,
+) -> str | None:
     label = labels.get(key)
     if label and not _UNSAFE_LABEL_RE.search(label):
-        return in_sentence_label(label)
+        label = in_sentence_label(label)
+        return label_spans.mark(label) if label_spans is not None else label
     return None
 
 
@@ -408,6 +411,7 @@ def compile_cohort_attrition_report_facts(
     *,
     context: Any = None,
     manuscript_language: str = "en",
+    label_spans: RegisteredLabelSpans | None = None,
 ) -> tuple[DescriptiveReportFact, ...]:
     """Compile evidence-bound stepwise cohort attrition facts for Results."""
 
@@ -438,7 +442,7 @@ def compile_cohort_attrition_report_facts(
             if n_excluded <= 0:
                 continue
             label = _LANDMARK_STAGE_LABELS.get(stage) if signed else None
-            label = label or _fact_label(stage, labels) or "a cohort selection step"
+            label = label or _fact_label(stage, labels, label_spans) or "a cohort selection step"
             facts.append(
                 DescriptiveReportFact(
                     subsection="Cohort characteristics",
@@ -488,7 +492,7 @@ def compile_cohort_attrition_report_facts(
         for idx, stage, excl_key, n_excluded, rem_key, n_remaining in entries:
             if n_excluded <= 0:
                 continue
-            label = _fact_label(stage, labels) or "a cohort selection step"
+            label = _fact_label(stage, labels, label_spans) or "a cohort selection step"
             facts.append(
                 DescriptiveReportFact(
                     subsection="Cohort characteristics",
@@ -528,7 +532,7 @@ def compile_cohort_attrition_report_facts(
                 ):
                     continue
                 label = _SELECTION_CRITERION_LABELS.get(step.criterion)
-                label = label or _fact_label(step.criterion, labels) or "a cohort selection step"
+                label = label or _fact_label(step.criterion, labels, label_spans) or "a cohort selection step"
                 facts.append(
                     DescriptiveReportFact(
                         subsection="Cohort characteristics",
@@ -703,6 +707,7 @@ def compile_baseline_distribution_report_facts(
     *,
     context: Any = None,
     manuscript_language: str = "en",
+    label_spans: RegisteredLabelSpans | None = None,
 ) -> tuple[DescriptiveReportFact, ...]:
     """Compile evidence-bound main baseline distribution summary facts from Table 1."""
 
@@ -727,7 +732,7 @@ def compile_baseline_distribution_report_facts(
         clauses: list[str] = []
         source_fields: list[str] = []
         for var_name in ordered_vars:
-            label = _fact_label(var_name, labels)
+            label = _fact_label(var_name, labels, label_spans)
             if not label:
                 continue
             entries = by_var[var_name]
@@ -776,8 +781,8 @@ def compile_baseline_distribution_report_facts(
             if cat_candidates:
                 cat_candidates.sort(key=lambda item: (-item[0], item[1]))
                 cnt, c_idx, cat, pct = cat_candidates[0]
-                cat_label = _fact_label(f"{var_name}={cat}", labels) or _fact_label(
-                    f"{var_name}={display_level_code(cat)}", labels,
+                cat_label = _fact_label(f"{var_name}={cat}", labels, label_spans) or _fact_label(
+                    f"{var_name}={display_level_code(cat)}", labels, label_spans,
                 )
                 if not cat_label:
                     continue
@@ -1445,6 +1450,7 @@ def compile_registered_diagnostic_report_facts(
     reader_display_labels: Mapping[str, str] | None = None,
     *,
     context: Any = None,
+    label_spans: RegisteredLabelSpans | None = None,
 ) -> dict[str, tuple[DescriptiveReportFact, ...]]:
     """Compile verified diagnostic and sensitivity facts keyed by canonical kind."""
 
@@ -1480,7 +1486,7 @@ def compile_registered_diagnostic_report_facts(
                             if name.startswith("table:") and Path(rec.relative_path).name == f"{rec.evidence_id}__{path}"), None)
             target = first.get("target_column")
             if product and target and target == summary.get("target_column"):
-                label = _fact_label(target, labels)
+                label = _fact_label(target, labels, label_spans)
                 text, keys = _nested_model_test(first, explicit_comparison=True, target=f" for {label}" if label else "")
                 by_kind.setdefault("nested_functional_form_sensitivity", []).append(
                     DescriptiveReportFact(
@@ -1563,6 +1569,7 @@ def place_methods_promised_result_facts(
     reader_display_labels: Mapping[str, str] | None = None,
     context: Any = None,
     place: Callable[[str, Sequence[DescriptiveReportFact]], str],
+    label_spans: RegisteredLabelSpans | None = None,
 ) -> tuple[str, tuple[DescriptiveReportFact, ...]]:
     """Place host-owned evidence-bound sentences for Methods-promised diagnostics omitted from Results.
 
@@ -1586,6 +1593,7 @@ def place_methods_promised_result_facts(
         evidence=evidence,
         reader_display_labels=reader_display_labels,
         context=context,
+        label_spans=label_spans,
     )
     results_body = _extract_section_body(manuscript, "Results")
     host_comparisons = ("nested_functional_form_sensitivity",)
@@ -1594,7 +1602,9 @@ def place_methods_promised_result_facts(
     to_place = [
         replace(fact, subsection=_target_results_subsection(manuscript, fact.subsection))
         for kind in host_comparisons for fact in registered_by_kind.get(kind, ())
-        if not fact_sentence_visible(results_body, fact.text)
+        if not fact_sentence_visible(
+            results_body, label_spans.release(fact.text) if label_spans is not None else fact.text,
+        )
     ]
     for item in promised:
         if item.kind in host_comparisons:

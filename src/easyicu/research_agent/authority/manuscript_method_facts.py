@@ -56,6 +56,7 @@ from ..research_context.typed import (
 )
 from ..schema import EvidenceRecord, RESEARCH_CONTEXT_SCHEMA_VERSION
 from .landmark_manuscript_methods import landmark_methods, read_landmark_spline_receipt
+from .numeric_claim_identity import NumericClaim
 from .runtime_artifacts import verified_run_evidence_path
 from .target_trial_claim_terms import TARGET_TRIAL_ASSUMPTION_PHRASE, ordinal
 
@@ -112,6 +113,8 @@ class ManuscriptMethodFact:
     #: The validated owner receipt behind an executed design sentence.
     executed_design: DataPreparationDesign | FixedWindowRepresentationDesign | LandmarkContinuousSurvivalDesign | LandmarkSurvivalDesign | LatentClassModelDesign | TargetTrialDesign | None = None
     required: bool = True
+    numeric_claims: tuple[NumericClaim, ...] = ()
+    archived_availability: bool = False
 
     @property
     def scaffold(self) -> str:
@@ -204,8 +207,8 @@ def read_registered_landmark_cohort_flow(
     return RegisteredLandmarkCohortFlow(table, hours, rows)
 
 
-def _baseline_availability_facts(root: Path, records: Sequence[EvidenceRecord]):
-    facts = []
+def baseline_availability_rows(root: Path, records: Sequence[EvidenceRecord]):
+    """Yield reconciled availability cells from current deterministic Table 1 records."""
     for record in records:
         if (
             record.kind != "table" or not record.produced_by_step
@@ -213,8 +216,8 @@ def _baseline_availability_facts(root: Path, records: Sequence[EvidenceRecord]):
             or not Path(record.relative_path).name.endswith("__table_one.csv")
         ):
             continue
-        by_variable: dict[str, set[tuple[int, int, int]]] = {}
-        for row in _registered_csv(root, record):
+        by_variable: dict[str, tuple[int, tuple[int, int, int]]] = {}
+        for index, row in enumerate(_registered_csv(root, record)):
             if row.get("group") != "Overall" or not row.get("variable"):
                 continue
             if not {"denominator_n", "nonmissing_n", "missing_n"} <= row.keys():
@@ -223,24 +226,31 @@ def _baseline_availability_facts(root: Path, records: Sequence[EvidenceRecord]):
                 counts = tuple(int(row[key]) for key in ("denominator_n", "nonmissing_n", "missing_n"))
             except (TypeError, ValueError) as exc:
                 raise MethodFactAuthorityError("registered baseline availability counts are invalid") from exc
-            by_variable.setdefault(row["variable"], set()).add(counts)
-        for variable, values in by_variable.items():
-            if len(values) != 1:
+            _, prior = by_variable.setdefault(row["variable"], (index, counts))
+            if prior != counts:
                 raise MethodFactAuthorityError("registered baseline availability counts disagree")
-            (total, observed, missing), = values
+        for variable, (index, (total, observed, missing)) in by_variable.items():
             if min(observed, missing) < 0 or observed + missing != total:
                 raise MethodFactAuthorityError("registered baseline availability counts do not reconcile")
             if missing:
-                label = _quoted_source(variable.replace("_", " "))
-                facts.append(ManuscriptMethodFact(
-                    source_field=f"table_one.Overall.{variable}.nonmissing_n",
-                    text=(f"Recorded baseline availability for {label}: "
-                          f"{observed:,} of {total:,} records had a non-missing value"),
-                    source_sha256=record.sha256,
-                    evidence_id=record.evidence_id,
-                    typed_values=(observed, total),
-                ))
-    return facts
+                yield record, index, variable, total, observed
+
+
+def baseline_availability_text(label: str, total: int, observed: int) -> str:
+    return (f"Recorded baseline availability for {label}: "
+            f"{observed:,} of {total:,} records had a non-missing value")
+
+
+def _archived_baseline_availability(root: Path, records: Sequence[EvidenceRecord]):
+    # Reproduce the old exact source line to recognize saved scaffolds.
+    # New Methods prose is projected by the Table 1 claim owner.
+    for record, _, variable, total, observed in baseline_availability_rows(root, records):
+        yield ManuscriptMethodFact(
+            source_field=f"table_one.Overall.{variable}.nonmissing_n",
+            text=baseline_availability_text(_quoted_source(variable.replace("_", " ")), total, observed),
+            source_sha256=record.sha256, evidence_id=record.evidence_id,
+            typed_values=(observed, total), required=False, archived_availability=True,
+        )
 
 
 def _quoted_source(value: str) -> str:
@@ -766,7 +776,7 @@ def load_manuscript_method_facts(
     return (
         *_context_facts(root, records, grouped, spline_landmarks),
         *executed,
-        *_baseline_availability_facts(root, records),
+        *_archived_baseline_availability(root, records),
     )
 
 

@@ -262,6 +262,9 @@ class IntegrityFinding:
     sentence: str = ""
     comparison: CoordinateComparison | None = None
     leaked_codes: tuple[str, ...] = ()
+    claim_id: str = ""
+    cited_field: str = ""
+    authority: str = ""
 
     def as_dict(self) -> dict:
         payload = {
@@ -274,6 +277,8 @@ class IntegrityFinding:
             payload["comparison"] = self.comparison.as_dict()
         if self.leaked_codes:
             payload["leaked_codes"] = list(self.leaked_codes)
+        if self.claim_id:
+            payload.update(claim_id=self.claim_id, cited_field=self.cited_field, authority=self.authority)
         return payload
 
 

@@ -291,6 +291,7 @@ def compile_counts_only_report_facts(
     manuscript_language: str = "en",
     plan: Any = None,
     include_repair_facts: bool = False,
+    label_spans=None,
 ) -> tuple[DescriptiveReportFact, ...]:
     """Compile primary counts, reviewed Wilson intervals and optional repair facts."""
 
@@ -434,6 +435,8 @@ def compile_counts_only_report_facts(
                 summary["exposure"], row["level"], level, reader_display_labels, label_citations,
             )
             label, used_candidate = _resolve_reader_label(raw_label, fallback=coordinate)
+            if label_spans is not None and used_candidate and raw_label != coordinate:
+                label = label_spans.mark(label)
             used_citations = matched_citations if used_candidate else ()
             levels[index] = (level, label, count, used_citations)
             cohort_count += count
@@ -494,9 +497,12 @@ def compile_counts_only_report_facts(
             continue
         seen_outcomes: set[int] = set()
         outcome_name = summary["outcome"]
-        outcome_label, _ = _resolve_reader_label(
-            reader_display_labels.get(outcome_name, outcome_name), fallback=outcome_name,
+        raw_outcome = reader_display_labels.get(outcome_name, outcome_name)
+        outcome_label, used_outcome_label = _resolve_reader_label(
+            raw_outcome, fallback=outcome_name,
         )
+        if label_spans is not None and used_outcome_label and raw_outcome != outcome_name:
+            outcome_label = label_spans.mark(outcome_label)
         outcome_facts, outcome_parts = [], []
         for position, row in enumerate(outcomes):
             index = _count(row.get("level_index"))
@@ -855,7 +861,9 @@ def _recorded_share(row: Mapping[str, Any], count: int, denominator: int):
     return float(value), (low, high, level)
 
 
-def _compile_study_population_occurrence_report_facts(projected, evidence, reader_display_labels, *, context=None):
+def _compile_study_population_occurrence_report_facts(
+    projected, evidence, reader_display_labels, *, context=None, label_spans=None,
+):
     """Copy how often each exposure level occurs in the study cohort.
 
     A plan that asks how often its exposure occurs answers it on the host's
@@ -939,7 +947,9 @@ def _compile_study_population_occurrence_report_facts(projected, evidence, reade
             share, interval = _recorded_share(level_row, count, denominator)
             coordinate = f"{exposure}={level}"
             raw_label, _ = _lookup_level_label(exposure, level_row["level"], level, reader_display_labels)
-            label, _ = _resolve_reader_label(raw_label, fallback=coordinate, quoted=True)
+            label, used_label = _resolve_reader_label(raw_label, fallback=coordinate, quoted=True)
+            if label_spans is not None and used_label and raw_label != coordinate:
+                label = label_spans.mark(label)
             prefix = f"descriptive_estimates.exposure_prevalence[{position}]"
             fields = ("level", "n", "denominator", "estimate_pct")
             recorded = f"{share:.2f}%"
@@ -968,7 +978,7 @@ def _compile_study_population_occurrence_report_facts(projected, evidence, reade
 
 def compile_primary_counts_only_report_facts(records, *, evidence, reader_display_labels,
                                            context=None, manuscript_language="en", plan=None,
-                                           include_repair_facts=False):
+                                           include_repair_facts=False, label_spans=None):
     """Shared full-run/report-only admission; loose wrapper counts are not facts.
 
     Admits the grouped Table 1 cohort count, a signed survival suite's
@@ -998,26 +1008,28 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
         reader_display_labels=reader_display_labels,
         context=context, manuscript_language=manuscript_language,
         scientific_claims=load_registered_scientific_claims(root=evidence.root, records=evidence.records()),
-        plan=plan, include_repair_facts=include_repair_facts,
+        plan=plan, include_repair_facts=include_repair_facts, label_spans=label_spans,
     )
     return (
         *_compile_grouped_table_one_cohort_report_facts(projected, evidence, context=context),
         *compile_cohort_attrition_report_facts(
             projected, evidence, reader_display_labels, context=context, manuscript_language=manuscript_language,
+            label_spans=label_spans,
         ),
         *compile_baseline_distribution_report_facts(
             projected, evidence, reader_display_labels, context=context, manuscript_language=manuscript_language,
+            label_spans=label_spans,
         ),
         *_compile_survival_cohort_report_facts(projected, evidence),
         *descriptive_facts,
         *compile_continuous_outcome_report_facts(
             projected, evidence=evidence, reader_display_labels=reader_display_labels,
-            context=context, manuscript_language=manuscript_language, plan=plan,
+            context=context, manuscript_language=manuscript_language, plan=plan, label_spans=label_spans,
         ),
         *_compile_study_population_occurrence_report_facts(
             projected, evidence,
             resolved_labels,
-            context=context,
+            context=context, label_spans=label_spans,
         ),
         *compile_benchmark_report_facts(
             projected, evidence=evidence, reader_display_labels=reader_display_labels,
@@ -1029,6 +1041,15 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
         ),
         *prediction_secondary_report_facts(evidence, records, plan=plan),
     )
+
+
+def release_report_fact_labels(facts, label_spans):
+    """Use the reader spelling for coverage comparisons after binding."""
+    return tuple(replace(fact, **{
+        field: label_spans.release(value)
+        for field in ("text", "abstract_text", "group_label", "outcome_label")
+        if (value := getattr(fact, field)) is not None
+    }) for fact in facts)
 
 
 def _primary_result_regions(manuscript: str):
@@ -1061,7 +1082,7 @@ def _fact_present(body: str, fact: DescriptiveReportFact) -> bool:
         rf"^[ \t]*\{{claim:{re.escape(fact.replaces_claim_ref)}\}}[.!?]?[ \t]*$", visible, re.M,
     ):
         return True
-    return fact_sentence_visible(body, fact.text)
+    return fact_sentence_visible(body, re.sub(r"<!--[^\n]*?-->", "", fact.text))
 
 
 def missing_primary_result_facts(manuscript: str, facts: Sequence[DescriptiveReportFact]):
@@ -1576,7 +1597,7 @@ def _continuous_tables(records, evidence):
 
 
 def compile_continuous_outcome_report_facts(records, *, evidence, reader_display_labels,
-                                           context=None, manuscript_language="en", plan=None):
+                                           context=None, manuscript_language="en", plan=None, label_spans=None):
     """Copy each declared continuous outcome's median, IQR, unit and counts."""
     from .manuscript_labels import source_bound_manuscript_labels
 
@@ -1608,7 +1629,7 @@ def compile_continuous_outcome_report_facts(records, *, evidence, reader_display
         raw_group = labels.get(coordinate, labels.get(quoted_coordinate, coordinate))
         group, used_group_label = _resolve_reader_label(raw_group, fallback=coordinate)
         raw_outcome = labels.get(outcome, outcome)
-        outcome_reader, _ = _resolve_reader_label(raw_outcome, fallback=outcome)
+        outcome_reader, used_outcome_label = _resolve_reader_label(raw_outcome, fallback=outcome)
         label = in_sentence_label(outcome_reader)
         unit = row.get("unit") or getattr(variables.get(outcome), "unit", None) or ""
         if (
@@ -1619,6 +1640,11 @@ def compile_continuous_outcome_report_facts(records, *, evidence, reader_display
                 "Unsafe continuous reader label",
                 code="unsafe_continuous_reader_label",
             )
+        if label_spans is not None:
+            if used_group_label and raw_group != coordinate:
+                group = label_spans.mark(group)
+            if used_outcome_label and raw_outcome != outcome:
+                label = label_spans.mark(label)
         # Use the shared reader precision, including its trailing-zero policy.
         values = {key: round_reader_numeric_display(f"{row[key]:.12f}")[0]
                   for key in ("median", "q25", "q75") if row[key] is not None}

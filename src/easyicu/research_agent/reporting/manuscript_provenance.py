@@ -39,6 +39,10 @@ _HEADING = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<text>.+)$")
 class ManuscriptProvenanceError(ValueError):
     """The bound manuscript and EvidenceStore disagree."""
 
+    def __init__(self, message: str, *, numeric_claim: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.numeric_claim = numeric_claim
+
 
 def verified_evidence_json(
     evidence: EvidenceStore,
@@ -689,9 +693,9 @@ def build_manuscript_provenance(
         match.group("id"): _parse_definition(match.group("body"))
         for match in _FOOTNOTE_DEFINITION.finditer(manuscript)
     }
-    occurrences: dict[str, list[str]] = {}
+    occurrences: dict[str, list[re.Match[str]]] = {}
     for match in _BOUND_NUMBER.finditer(manuscript):
-        occurrences.setdefault(match.group("id"), []).append(match.group("display"))
+        occurrences.setdefault(match.group("id"), []).append(match)
     missing_definitions = sorted(set(occurrences) - set(definitions))
     if missing_definitions:
         raise ManuscriptProvenanceError(
@@ -704,8 +708,9 @@ def build_manuscript_provenance(
     records_by_id = {record.evidence_id: record for record in records}
     lineage = _ClaimLineage(evidence, records_by_id)
     claims: list[dict[str, Any]] = []
-    for claim_id, displays in occurrences.items():
-        expected = _definition_identity(definitions[claim_id])
+    for claim_id, markers in occurrences.items():
+        fields = definitions[claim_id]
+        expected = _definition_identity(fields)
         if binding_map is not None and claim_id in binding_map:
             matches = [binding_map[claim_id]]
         else:
@@ -714,7 +719,13 @@ def build_manuscript_provenance(
             ]
         if len(matches) != 1 or _claim_identity(matches[0]) != expected:
             raise ManuscriptProvenanceError(
-                f"{claim_id} does not resolve to exactly one registered NumericClaim"
+                f"{claim_id} does not resolve to exactly one registered NumericClaim",
+                numeric_claim={
+                    "start": markers[0].start(),
+                    "claim_id": claim_id,
+                    "cited_field": fields["field"],
+                    "authority": fields.get("authority") or "result",
+                },
             )
         claim = matches[0]
         record = records_by_id.get(claim.evidence_id)
@@ -727,7 +738,7 @@ def build_manuscript_provenance(
             _verify_record(evidence, record)
         claim_payload: dict[str, Any] = {
             "claim_id": claim_id,
-            "display_value": displays[0],
+            "display_value": markers[0]["display"],
             "source_value": claim.value,
             "canonical_value": claim.canonical,
             "step_id": claim.step_id,
@@ -750,7 +761,7 @@ def build_manuscript_provenance(
                 claim.effect_scale.value if claim.effect_scale is not None else None
             ),
             "estimand": claim.estimand.value if claim.estimand is not None else None,
-            "occurrence_count": len(displays),
+            "occurrence_count": len(markers),
             "status": status,
         }
         claim_payload["evidence"]["status"] = status

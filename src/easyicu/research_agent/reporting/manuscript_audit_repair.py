@@ -40,7 +40,7 @@ from .manuscript_baseline import (
 )
 from .manuscript_finding_classes import (
     METHOD_RECORD_CONTRADICTION, METHOD_SENTENCE_REMOVED, METHOD_SENTENCE_REWRITTEN,
-    REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM,
+    REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE,
     RegisteredSentenceDecision, classify_finding_code,
     classify_registered_sentence, predictor_measurement_clause, sentence_coordinates,
 )
@@ -2863,6 +2863,19 @@ def integrity_diagnostics(
         if getattr(finding, "severity", None) != "error":
             continue
         info = getattr(finding, "detail", None) or {}
+        if claim := info.get("unresolved_numeric_claim"):
+            coordinates = {key: claim[key] for key in ("claim_id", "cited_field", "authority")}
+            for index, span in spans:
+                if span.start <= claim["start"] < span.end:
+                    result.append(IntegrityFinding(
+                        UNVERIFIED_EVIDENCE, span.section, index, text[span.start:span.end], **coordinates,
+                    ))
+                    break
+            else:
+                start = text.rfind("\n", 0, claim["start"]) + 1
+                line = text[start:].split("\n", 1)[0]
+                result.append(IntegrityFinding(UNVERIFIED_EVIDENCE, _section_at(text, start),
+                                               sentence=line, **coordinates))
         for row in info.get("findings") or ():
             if isinstance(row, Mapping) and row.get("code"):
                 for excerpt in row.get("excerpts") or ():

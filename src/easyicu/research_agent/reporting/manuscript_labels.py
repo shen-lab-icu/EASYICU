@@ -10,6 +10,7 @@ import json
 import math
 import re
 from typing import Any, Literal
+from uuid import uuid4
 
 from ..authority.evidence_store import prose_requires_numeric_provenance
 from ..contracts.manuscript_sentence_context import AUDIT_MARKUP_RE
@@ -20,6 +21,27 @@ PaperLanguage = Literal["en", "zh"]
 _CJK_RE = re.compile(
     r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]"
 )
+
+
+class RegisteredLabelSpans:
+    """Carry label boundaries from host rendering through numeric binding."""
+
+    def __init__(self) -> None:
+        nonce = uuid4().hex.translate(str.maketrans("0123456789", "ghijklmnop"))
+        self._open = f"<!--label:{nonce}-->"
+        self._close = f"<!--/label:{nonce}-->"
+        self._pattern = re.compile(re.escape(self._open) + r"[^\r\n]*?" + re.escape(self._close))
+
+    def mark(self, label: str) -> str:
+        if re.search(r"\d", label):
+            return f"{self._open}{label}{self._close}"
+        return label
+
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        return [match.span() for match in self._pattern.finditer(text)]
+
+    def release(self, text: str) -> str:
+        return text.replace(self._open, "").replace(self._close, "")
 
 
 def normalize_paper_language(language: Any) -> PaperLanguage:
@@ -219,6 +241,7 @@ def paper_display_text_projector(
     language: Any,
     registered_codes: bool = False,
     protected_lines: Collection[str] = (),
+    label_spans: RegisteredLabelSpans | None = None,
 ) -> Callable[[str], str]:
     """Project unambiguous registered label aliases in reader captions and notes."""
     lang = normalize_paper_language(language)
@@ -246,7 +269,9 @@ def paper_display_text_projector(
             replacements[source] = next(iter(targets))
     if registered_codes:
         labels = paper_language_display_labels(context, supplied, language=lang, include_unlabeled=True)
-        return _registered_reader_text_projector(labels, replacements, language=lang, protected_lines=protected_lines)
+        return _registered_reader_text_projector(
+            labels, replacements, language=lang, protected_lines=protected_lines, label_spans=label_spans,
+        )
     if not replacements:
         return lambda text: text
     alternatives = sorted(replacements, key=lambda label: (-len(label), label))
@@ -441,7 +466,7 @@ def _reader_level_code(value: Any) -> str:
 
 def _registered_reader_text_projector(
     labels: Mapping[str, str], aliases: Mapping[str, str], *, language: PaperLanguage,
-    protected_lines: Collection[str],
+    protected_lines: Collection[str], label_spans: RegisteredLabelSpans | None,
 ) -> Callable[[str], str]:
     """Resolve names in prose while preserving numeric values and audit syntax."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
@@ -461,7 +486,7 @@ def _registered_reader_text_projector(
         key: next(iter(values)) for key, values in sources.items() if len(values) == 1
         and not _UNSAFE_READER_NAME_RE.search(next(iter(values)))
         and not prose_requires_numeric_provenance(key)
-        and not prose_requires_numeric_provenance(next(iter(values)))
+        and (label_spans is not None or not prose_requires_numeric_provenance(next(iter(values))))
         and (language != "en" or not has_cjk(next(iter(values))))
     }
     safe = {label.casefold() for key, label in names.items() if label and key.casefold() != label.casefold()}
@@ -472,7 +497,9 @@ def _registered_reader_text_projector(
     protected = "|".join(sorted({re.escape(line) for line in protected_lines if line}))
     pattern = re.compile(
         (rf"(?P<protected>^(?-i:{protected})$)|" if protected else "")
-        + AUDIT_MARKUP_RE.pattern + r"|\{claim:[^}\n]+\}|^\[\^[^\n]+|\[(?:@|\^)[^\]\n]+\]|\[[^\]\n]+\]\([^\n)]*\)"
+        # Match the complete definition before AUDIT_MARKUP_RE can consume its marker alone.
+        + r"^\[\^[^\n]+|" + AUDIT_MARKUP_RE.pattern
+        + r"|\{claim:[^}\n]+\}|\[(?:@|\^)[^\]\n]+\]|\[[^\]\n]+\]\([^\n)]*\)"
         + ("|" + "|".join(map(_reader_token_pattern, terms)) if terms else "")
         + "|" + "|".join(regex.pattern for regex, _ in internal),
         AUDIT_MARKUP_RE.flags | re.M | re.I,
@@ -482,13 +509,15 @@ def _registered_reader_text_projector(
         token = match[0]
         if match.lastgroup == "protected":
             return token
-        label = replacements.get(token.casefold()) or next(
+        registered = replacements.get(token.casefold())
+        label = registered or next(
             (label for regex, label in internal if regex.fullmatch(token)), None,
         )
         if label is None:
             return token
         before = match.string[:match.start()].rstrip(" \t*_`\"“(")
-        return label if not before or before[-1] in ".!?:\n-|" else in_sentence_label(label)
+        rendered = label if not before or before[-1] in ".!?:\n-|" else in_sentence_label(label)
+        return label_spans.mark(rendered) if registered and label_spans is not None else rendered
 
     return lambda text: pattern.sub(replace, text)
 
