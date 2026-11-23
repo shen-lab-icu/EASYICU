@@ -49,11 +49,10 @@ from ..authority.numeric_claim_identity import (
 )
 from ..contracts.exposure_group_rules import EXPOSURE_GROUP_LABELS_KEY
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
-from .manuscript_audit_repair import (
-    LOSS_STOP, SentenceSpan, sentence_deletion_edits, sentence_spans,
+from .manuscript_sentence_context import (
+    LOSS_STOP, SentenceSpan, contextual_sentence_deletion, sentence_deletion_edits, sentence_spans,
 )
 from .writer_repair_decision import coerce_writer_repair_decisions
-from .manuscript_sentence_context import contextual_sentence_deletion
 from .manuscript_surface import (
     claim_token_stands_in_block,
     indefinite_article as _indefinite_article,
@@ -64,9 +63,8 @@ from .manuscript_definition_numerics import (
     DefinitionSpan, definition_claim, definition_number_matches, registered_definition_spans,
 )
 from .robustness_consistency import (
-    SENSITIVITY_COUNT_FIELD, SENSITIVITY_COUNT_PHRASE, independent_panel_rows,
+    SENSITIVITY_COUNT_FIELD, SENSITIVITY_COUNT_PHRASE, independent_panel_rows, sensitivity_sentence_counts,
 )
-from .writer_evidence import sensitivity_sentence_counts
 from .population_selection import (
     POPULATION_STATEMENT_NOT_HOST_CITED,
     AnalyzedPopulation,
