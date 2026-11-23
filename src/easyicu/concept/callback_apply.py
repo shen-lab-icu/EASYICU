@@ -271,7 +271,7 @@ def _refuse_untimed_deaths(
 
     An earlier version warned instead, on the assumption that a patient could
     legitimately lack the observation that times their death. Measured against
-    the real HiRID export that assumption is false: all 2,062 recorded deaths
+    the real HiRID export that assumption is false: all about 2,060 recorded deaths
     are timeable from variables 110/200, so the shortfall is 0 and this raise
     costs a correct run nothing. If a future source does carry untimed deaths,
     the answer is to widen the timing variables for that source, not to let a

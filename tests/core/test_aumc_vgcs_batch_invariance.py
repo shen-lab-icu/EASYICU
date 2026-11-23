@@ -1,6 +1,6 @@
 """AUMC GCS verbal does not depend on which stays share a patient batch.
 
-vgcs maps list items 6735, 13066 and 16640. Item 6735 also records
+vgcs maps list items 6735, 13066 and 16640. Item also records
 'Geïntubeerd', which no verbal score maps, so the concatenated vgcs column is
 text-and-number. The resolver used to coerce it to numbers only when most of
 the batch's first 100 values were numeric. A batch led by intubated stays kept

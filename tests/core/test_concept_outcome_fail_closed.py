@@ -189,7 +189,7 @@ def test_deaths_dropped_for_want_of_a_timestamp_fail_closed(tmp_path):
     downstream can see that a number went missing. An earlier version warned
     instead, on the assumption that a patient could legitimately lack the
     observation that times the death. Measured against the real HiRID export
-    that assumption is false — all 2,062 recorded deaths are timeable from
+    that assumption is false — all about 2,060 recorded deaths are timeable from
     variables 110/200 — so a shortfall is a fault, and raising costs a correct
     run nothing. A RuntimeWarning also cannot be read by any gate: it reaches
     stderr and no caller.

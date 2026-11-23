@@ -922,7 +922,7 @@ def _digest_for_group(tmp_path, group: dict) -> str:
 
 
 def test_a_suppressed_count_does_not_leave_its_derived_numbers_in_the_digest(tmp_path):
-    # Synthetic: 3 of 120 (2.5%); n_non_events = 117 would recover the 3.
+    # The fixture includes a rate derived from the suppressed count.
     out = _digest_for_group(
         tmp_path, {"n_events": 3, "n_total": 120, "n_non_events": 117,
                    "rate": 0.025, "rate_pct": 2.5, "survival_proportion": 0.975},
