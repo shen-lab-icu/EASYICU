@@ -1,0 +1,5 @@
+{
+  "src/easyicu/research_agent/authority/evidence_store.py": "sealed; reseal needed",
+  "src/easyicu/webserver/static/js/screens-guided-pi.js": "lead-owned",
+  "src/easyicu/webserver/static/js/screens-guided-pi-confirmation.js": "lead-owned"
+}
