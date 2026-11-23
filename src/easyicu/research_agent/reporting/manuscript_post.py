@@ -25,7 +25,7 @@ from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ..authority.manuscript_method_facts import ManuscriptMethodFact
+    from .manuscript_method_facts import NumericSourceFact
     from ..literature import LiteratureBundle
     from .manuscript_labels import RegisteredLabelSpans
     from .report_fact import DescriptiveReportFact
@@ -2316,11 +2316,12 @@ def repair_miscited_numeric_citations(
 
 
 def _released_fact_claim(
-    released: Sequence[Tuple[int, int, ManuscriptMethodFact]],
+    released: Sequence[Tuple[int, int, NumericSourceFact]],
     *,
     start: int,
     value: str,
     lookup_value: str,
+    used_fields: set[tuple[int, str]],
 ) -> Optional[Tuple[NumericClaim, str | None]]:
     """Bind an exact source definition or a typed host rule to its own source."""
 
@@ -2330,8 +2331,11 @@ def _released_fact_claim(
         parsed = _parsed_numeric_literal(lookup_value)
         if fact.numeric_claims:
             if parsed is not None and not parsed[1]:
-                for claim in fact.numeric_claims:
-                    if claim.canonical == parsed[0]:
+                matches = [claim for claim in fact.numeric_claims if claim.canonical == parsed[0]]
+                for claim in matches:
+                    key = (line_start, claim.source_field)
+                    if len(matches) == 1 or key not in used_fields:
+                        used_fields.add(key)
                         return claim, None
             return None
         if parsed is None or (
@@ -2381,9 +2385,10 @@ def bind_numeric_values(
     footnote_prefix: str = "claim",
     per_step_records: Optional[Sequence[Mapping[str, Any]]] = None,
     literature: LiteratureBundle | None = None,
-    method_facts: Sequence[ManuscriptMethodFact] = (),
+    method_facts: Sequence[NumericSourceFact] = (),
     bind_fact: Optional[Callable[[str], str]] = None,
     label_spans: RegisteredLabelSpans | None = None,
+    extra_numeric_regions: Sequence[Tuple[int, int]] = (),
 ) -> Tuple[str, Dict[str, NumericClaim], List[str]]:
     """Bind every numeric value in ``manuscript`` to a registered claim.
 
@@ -2461,6 +2466,7 @@ def bind_numeric_values(
         (start, end) for start, end, fact in released
         if fact.numeric_claims or (fact.typed_values and not fact.source_field.startswith(grouping_source))
     )
+    extra_occurrences += tuple(extra_numeric_regions)
     definitions += tuple(
         DefinitionSpan(start, end, fact.evidence_id, fact.source_field, fact.source_sha256)
         for start, end, fact in released if fact.source_field.endswith(".description")
@@ -2495,6 +2501,7 @@ def bind_numeric_values(
         return fid
 
     out_parts: List[str] = []
+    used_fact_fields: set[tuple[int, str]] = set()
     cursor = 0
     for match in definition_number_matches(manuscript, definitions, extra_occurrences=extra_occurrences):
         start, end = match.start("value"), match.end("value")
@@ -2515,7 +2522,7 @@ def bind_numeric_values(
             continue
         out_parts.append(manuscript[cursor:end])
         fact_claim = _released_fact_claim(
-            released, start=start, value=value, lookup_value=lookup_value,
+            released, start=start, value=value, lookup_value=lookup_value, used_fields=used_fact_fields,
         )
         parsed = _parsed_numeric_literal(value)
         if fact_claim is None and parsed is not None:
@@ -2696,7 +2703,7 @@ def drop_untraceable_numeric_sentences(
     evidence: EvidenceStore,
     per_step_records: Optional[Sequence[Mapping[str, Any]]] = None,
     literature: LiteratureBundle | None = None,
-    method_facts: Sequence[ManuscriptMethodFact] = (),
+    method_facts: Sequence[NumericSourceFact] = (),
     bind_fact: Optional[Callable[[str], str]] = None,
     label_spans: RegisteredLabelSpans | None = None,
     removal_spans: list[tuple[int, int, tuple[int, ...]]] | None = None,
