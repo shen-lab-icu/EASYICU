@@ -12,7 +12,7 @@ finding or unknown code, and never marks ``manuscript_ready`` or ``passed``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -226,6 +226,7 @@ def persist_integrity_error(
     receipt["integrity_stop"] = stop
     receipt.pop("delivered_with_open_items", None)
     (run_dir / "manuscript_reader.md").unlink(missing_ok=True)
+    (run_dir / "manuscript_provenance.json").unlink(missing_ok=True)
     _persist_receipt(run_dir, evidence, receipt)
 
 
@@ -678,6 +679,7 @@ def maybe_deliver_editorial_draft(
     cleaned_by_host_removal: bool = False,
     placeholder_open_feedback: Sequence[Any] = (),
     delivered_authority_changed: bool = False,
+    write_body: Callable[[Any, str], None] | None = None,
 ) -> tuple[bool, Any]:
     """Deliver the best accepted draft with open editorial items when eligible."""
 
@@ -810,20 +812,23 @@ def maybe_deliver_editorial_draft(
                     on_sha_change="new_id",
                 )
 
-    bound_path = getattr(binding, "bound_path", None)
     if run_dir is not None:
-        target_bound = Path(bound_path) if bound_path is not None else (run_dir / "manuscript_scaffold_bound.md")
-        target_bound.write_text(updated_bound, encoding="utf-8")
-        if evidence is not None:
-            evidence.register_file(
-                kind="log",
-                description="Evidence-bound manuscript draft with open editorial items appendix.",
-                source_path=target_bound,
-                evidence_id="manuscript_scaffold_bound",
-                producer="pipeline",
-                generation_mode="system",
-                on_sha_change="new_id",
-            )
+        if write_body is not None:
+            write_body(binding, updated_bound)
+        else:
+            bound_path = getattr(binding, "bound_path", None)
+            target_bound = Path(bound_path) if bound_path is not None else (run_dir / "manuscript_scaffold_bound.md")
+            target_bound.write_text(updated_bound, encoding="utf-8")
+            if evidence is not None:
+                evidence.register_file(
+                    kind="log",
+                    description="Evidence-bound manuscript draft with open editorial items appendix.",
+                    source_path=target_bound,
+                    evidence_id="manuscript_scaffold_bound",
+                    producer="pipeline",
+                    generation_mode="system",
+                    on_sha_change="new_id",
+                )
         reader_path = run_dir / "manuscript_reader.md"
         reader_path.write_text(render_reader_manuscript(updated_bound), encoding="utf-8")
         if evidence is not None:

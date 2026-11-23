@@ -12,6 +12,7 @@ from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 import copy
 from dataclasses import dataclass, is_dataclass, replace
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -144,15 +145,21 @@ def splice_manuscript_sections(before: str, after: str, keys: Sequence[str]) -> 
     return "".join(chunks), spliced
 
 
-def require_preserved_section_tokens(before: str, after: str, keys: Sequence[str]) -> None:
+def require_preserved_section_tokens(
+    before: str, after: str, keys: Sequence[str], *,
+    protected_tokens: Mapping[str, Collection[str]] | None = None,
+) -> None:
     original, candidate = _section_blocks(before), _section_blocks(after)
     for section in keys:
         prior_tokens = Counter(t for key, block in original if key == section for t in manuscript_binding_tokens(block))
+        if protected_tokens is not None:
+            prior_tokens = Counter({token: prior_tokens[token] for token in protected_tokens[section]})
         next_tokens = Counter(t for key, block in candidate if key == section for t in manuscript_binding_tokens(block))
         if missing := prior_tokens - next_tokens:
             raise EvidenceEnforcementError(
                 "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED: an existing evidence or claim binding changed.",
-                detail={"check": "section_tokens", "section": section, "missing_tokens": dict(missing)},
+                detail={"code": "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED", "check": "section_tokens",
+                        "section": section, "missing_tokens": dict(missing)},
             )
 
 
@@ -477,6 +484,7 @@ def _check_candidate(
     evidence: Any = None,
     allow_definition_numeric_shift: bool = False,
     deduped_sections: Collection[str] = (),
+    prior_host_evidence_removals: Sequence[RepairFeedback] = (),
 ):
     binding = bind(candidate)
     if definition_errors := recorded_definition_section_errors(
@@ -495,6 +503,8 @@ def _check_candidate(
     _filter_stop(binding)
     if _binding_invariant_failed(findings[start:], binding):
         raise EvidenceEnforcementError("MANUSCRIPT_AUDIT_NON_REPAIRABLE: repaired evidence or numeric checks failed.")
+    if prior_host_evidence_removals:
+        binding = _reconcile_host_evidence_removals(binding, prior_host_evidence_removals)
     if (
         before_binding is not None
         and not getattr(binding, "filter_feedback", ())
@@ -507,6 +517,24 @@ def _check_candidate(
     ):
         raise EvidenceEnforcementError("MANUSCRIPT_REPAIR_AUTHORITY_CHANGED: an existing bound number or source changed.")
     return binding
+
+
+def _reconcile_host_evidence_removals(binding, prior_feedback):
+    """A fresh STRICT bind can retire repeated feedback for a host-removed token."""
+    def key(item):
+        return item.path, item.facts.get("evidence_id")
+
+    recorded = Counter(key(item) for item in prior_feedback if item.code == EVIDENCE_REMOVAL)
+    active = []
+    feedback = getattr(binding, "filter_feedback", ())
+    for item in feedback:
+        coordinate = key(item)
+        if (item.code == EVIDENCE_REMOVAL and item.path in _SECTION_ORDER
+                and item.facts.get("sentence_removed") is False and recorded[coordinate]):
+            recorded[coordinate] -= 1
+        else:
+            active.append(item)
+    return replace(binding, filter_feedback=tuple(active)) if len(active) != len(feedback) else binding
 
 
 def _accept_binding(findings, binding):
@@ -1261,6 +1289,9 @@ def _host_post_exhaustion_convergence(
         if refill_sections:
             candidate = replace(candidate, host_refill_sections=refill_sections)
         try:
+            require_stale_citation_section_tokens(
+                current.scaffold, candidate.scaffold, getattr(current, "unregistered_evidence", ()),
+            )
             checked = _check_candidate(
                 candidate,
                 bind,
@@ -1271,6 +1302,7 @@ def _host_post_exhaustion_convergence(
                 evidence=evidence,
                 allow_definition_numeric_shift=definition_repaired,
                 deduped_sections=deduped_sections,
+                prior_host_evidence_removals=prior_filter_feedback,
             )
         except EvidenceEnforcementError as exc:
             _discard_candidate_findings(findings, conv_start)
@@ -1550,6 +1582,7 @@ def run_manuscript_audit_repair(
     section_errors: Callable[[Any, Any], Mapping[str, tuple[str, ...]]],
     findings: list[Any], run_dir: Path | None, evidence: Any, skip_repair: bool = False,
     context: Any = None,
+    write_editorial_body: Callable[[Any, str], None] | None = None,
 ) -> tuple[Any, Any]:
     """Repair section-owned findings and persist diagnostics only for terminal stops."""
     from .manuscript_draft_delivery import persist_integrity_error
@@ -1569,6 +1602,7 @@ def run_manuscript_audit_repair(
         return _run_manuscript_audit_repair(
             draft=draft, bind=checked_bind, section_errors=section_errors, findings=findings,
             run_dir=run_dir, evidence=evidence, skip_repair=skip_repair, context=context, repair=repair,
+            write_editorial_body=write_editorial_body,
         )
     except EvidenceEnforcementError as exc:
         body = getattr(exc, "blocked_body", None) or blocked_body_for_binding(binding)
@@ -1588,19 +1622,20 @@ def run_manuscript_audit_repair(
 
 def _run_manuscript_audit_repair(
     *, draft, bind, section_errors, findings, run_dir, evidence, skip_repair, context,
-    repair: BoundedRepair,
+    repair: BoundedRepair, write_editorial_body,
 ):
+    from .manuscript_draft_delivery import maybe_deliver_editorial_draft
+
+    deliver_editorial_draft = partial(maybe_deliver_editorial_draft, write_body=write_editorial_body)
     start = len(findings)
     receipt = repair.receipt
     receipt.update(schema_version="easyicu.manuscript_audit_repair/1", status="not_needed")
     current = draft(None)
 
     if not skip_repair and getattr(current, "writer_failure", None) and current.host_refill_sections:
-        from .manuscript_draft_delivery import maybe_deliver_editorial_draft
-
         binding = bind(current)
         receipt["status"] = "writer_failed"
-        delivered, binding = maybe_deliver_editorial_draft(
+        delivered, binding = deliver_editorial_draft(
             current=current, binding=binding, prior_feedback=(), last_rejection=(),
             findings=findings, start=start, run_dir=run_dir, evidence=evidence,
             receipt=receipt, context=context,
@@ -1899,9 +1934,7 @@ def _run_manuscript_audit_repair(
                 pre_filter_scaffold = current.scaffold
                 merged_prior = (*conv_feedback, *absent_open_feedback, *conv_placeholders)
                 _record_unresolved_coverage(receipt, binding)
-                from .manuscript_draft_delivery import maybe_deliver_editorial_draft
-
-                delivered, delivered_binding = maybe_deliver_editorial_draft(
+                delivered, delivered_binding = deliver_editorial_draft(
                     current=current,
                     binding=binding,
                     prior_feedback=merged_prior,
@@ -2068,9 +2101,7 @@ def _run_manuscript_audit_repair(
         if getattr(binding, "editorial_feedback", ()) or getattr(
             getattr(binding, "manuscript_critique", None), "status", None
         ) == "blocked":
-            from .manuscript_draft_delivery import maybe_deliver_editorial_draft
-
-            delivered, binding = maybe_deliver_editorial_draft(
+            delivered, binding = deliver_editorial_draft(
                 current=current, binding=binding, prior_feedback=prior_feedback,
                 last_rejection=(), findings=findings, start=start, run_dir=run_dir,
                 evidence=evidence, receipt=receipt, context=context,
@@ -2386,9 +2417,7 @@ def _run_manuscript_audit_repair(
         or placeholder_open_feedback
         or getattr(binding, "editorial_feedback", ())
     ) and not filter_unresolved:
-        from .manuscript_draft_delivery import maybe_deliver_editorial_draft
-
-        delivered, binding = maybe_deliver_editorial_draft(
+        delivered, binding = deliver_editorial_draft(
             current=current, binding=binding, prior_feedback=prior_feedback,
             last_rejection=last_rejection, findings=findings, start=start,
             run_dir=run_dir, evidence=evidence, receipt=receipt, context=context,
@@ -2939,6 +2968,22 @@ def unregistered_evidence_feedback(
     return tuple(items)
 
 
+def require_stale_citation_section_tokens(
+    before: str, after: str, stale: Sequence[UnregisteredEvidence],
+) -> None:
+    """Keep every occurrence of surviving authority on a stale-citation sentence."""
+    if not stale or before == after:
+        return
+    affected = {(item.section, item.sentence_key) for item in stale}
+    protected: dict[str, set[str]] = {}
+    for span in sentence_spans(before):
+        if (span.section, span.key) in affected:
+            tokens = manuscript_binding_tokens(before[span.start:span.end])
+            if tokens:
+                protected.setdefault(span.section, set()).update(tokens)
+    require_preserved_section_tokens(before, after, tuple(protected), protected_tokens=protected)
+
+
 def enforce_after_evidence_removals(
     scaffold: str, stale: Sequence[UnregisteredEvidence],
     enforce: Callable[[str], tuple[str, list[str]]],
@@ -2965,7 +3010,9 @@ def enforce_after_evidence_removals(
         sentence_drops = tuple(drops)
         if not sentence_drops:
             raise
-        checked, removed = enforce(delete_spans(scaffold, sentence_drops))
+        cleaned = delete_spans(scaffold, sentence_drops)
+        require_stale_citation_section_tokens(scaffold, cleaned, stale)
+        checked, removed = enforce(cleaned)
     dropped_keys = {(span.section, span.key) for span in sentence_drops}
     feedback = tuple(item.feedback(removed=(item.section, item.sentence_key) in dropped_keys) for item in stale)
     return checked, removed, sentence_drops, feedback
