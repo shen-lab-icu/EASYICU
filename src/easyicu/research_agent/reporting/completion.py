@@ -19,7 +19,8 @@ from ..gates.visual_qa_classes import LAYOUT_VISUAL_QA_CODES
 from ..planning.figure_step_contract import _output_declares_figure
 from ..schema import AnalysisPlan
 from .manuscript_finding_classes import classify_finding_code
-from .writer_stop import WRITER_REWRITE_ACTION, WriterFailureCode, writer_stop
+from .manuscript_surface import WRITER_REWRITE_ACTION
+from .writer_stop import WriterFailureCode, writer_stop
 
 
 MANUSCRIPT_TABLE_PROJECTION_BLOCKED = "manuscript_table_projection_blocked"

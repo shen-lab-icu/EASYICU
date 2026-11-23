@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.replication.envelope import ReproEnvelope
-from easyicu.research_agent.reporting import administrative_authority, manuscript_reader
+from easyicu.research_agent.reporting import manuscript_reader
 from easyicu.research_agent.reporting.latex import scaffold_to_latex
 from easyicu.research_agent.reporting.manuscript_draft_delivery import append_open_items_appendix
 from easyicu.research_agent.reporting.manuscript_labels import (
@@ -14,7 +14,10 @@ from easyicu.research_agent.reporting.manuscript_labels import (
 )
 from easyicu.research_agent.reporting.manuscript_provenance import build_manuscript_provenance
 from easyicu.research_agent.reporting.manuscript_sections import disclose_executed_models
-from easyicu.research_agent.reporting.manuscript_surface import render_reader_manuscript
+from easyicu.research_agent.reporting.manuscript_surface import (
+    place_executed_model_disclosure,
+    render_reader_manuscript,
+)
 from tools import replay_manuscript_gates
 
 
@@ -32,8 +35,8 @@ def test_host_model_disclosure_uses_administrative_section(tmp_path):
             messages=[], response="", temperature=0, max_tokens=8, requested_seed=None,
             model_provenance=provenance,
         )
-    models = getattr(envelope, "executed_model_display_names", envelope.executed_models)()
-    place = getattr(administrative_authority, "place_executed_model_disclosure", disclose_executed_models)
+    models = envelope.executed_model_display_names()
+    place = place_executed_model_disclosure
     bound = place(manuscript, models)
     assert "## Use of AI tools\n\n" in bound
     assert bound.split("## Funding")[0] == manuscript.split("## Funding")[0]

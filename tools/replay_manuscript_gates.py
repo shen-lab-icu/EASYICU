@@ -67,7 +67,7 @@ from easyicu.research_agent.reporting.descriptive_report_facts import (
     DescriptiveReportFactError,
     compile_primary_counts_only_report_facts,
 )
-from easyicu.research_agent.reporting import administrative_authority
+from easyicu.research_agent.reporting import manuscript_surface
 from easyicu.research_agent.reporting.manuscript_baseline import baseline_reporting_mentions
 from easyicu.research_agent.reporting.manuscript_draft_delivery import (
     OPEN_ITEMS_APPENDIX_HEADING,
@@ -821,7 +821,7 @@ def _explain_primary_failure(exc, evidence, steps):
 
 def _without_model_disclosure(text):
     # Calibration loads the producer's reporting package with the current replay tool.
-    current = getattr(administrative_authority, "without_executed_model_disclosure", None)
+    current = getattr(manuscript_surface, "without_executed_model_disclosure", None)
     if current is not None:
         return current(text)
     heading = _METHODS_HEADING.search(text)

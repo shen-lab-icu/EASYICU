@@ -15,10 +15,6 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .manuscript_surface import (
-    place_executed_model_disclosure, project_legacy_model_disclosure,
-    without_executed_model_disclosure,
-)
 
 
 ADMINISTRATIVE_AUTHORITY_SCHEMA_VERSION = (

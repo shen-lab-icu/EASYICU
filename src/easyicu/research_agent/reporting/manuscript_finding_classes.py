@@ -31,7 +31,7 @@ from .manuscript_surface import (
     UNSUPPORTED_NONNUMERIC_PROSE_REMOVED,
     WRITER_FALLBACK_LITERATURE_PENDING,
 )
-from .writer_stop import WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
+from .writer_stop import WRITER_FAILURE_CODES
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from easyicu.databases.profiles import get_database_profile
 

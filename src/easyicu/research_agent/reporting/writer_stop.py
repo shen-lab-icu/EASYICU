@@ -17,7 +17,7 @@ from ..providers.structured_diagnostics import (
 )
 from ..providers.transport_retry import RETRY_STOP_REASONS
 from .host_delivery_receipt import write_pipeline_failure_receipt
-from .manuscript_surface import WriterFailureCode, WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
+from .manuscript_surface import WriterFailureCode, WRITER_FAILURE_CODES
 
 WRITER_PROVIDER_TRANSPORT_UNAVAILABLE = "writer_provider_transport_unavailable"
 _PROVIDER_OUTCOMES = RETRYABLE_WRITER_OUTCOMES | {

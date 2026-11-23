@@ -146,7 +146,8 @@ from .manuscript_surface import (
     repair_filtered_section_openers,
     write_manuscript_audit_appendix,
 )
-from .administrative_authority import load_manuscript_administrative_authority, place_executed_model_disclosure
+from .administrative_authority import load_manuscript_administrative_authority
+from .manuscript_surface import place_executed_model_disclosure
 from .manuscript_provenance import (
     ManuscriptProvenanceError,
 )
