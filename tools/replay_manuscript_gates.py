@@ -1216,6 +1216,8 @@ def _try_host_repair(root, text, evidence, steps, plan, context, literature, lan
     receipt, attempts = _receipt_attempts(root)
     if explanation is not None and not (ready or count):
         explanation["audit_repair"] = _audit_repair_summary(receipt, attempts, roles=roles.requested, detail=detail)
+        if "integrity_findings" in detail:
+            explanation["integrity_findings"] = detail["integrity_findings"]
         if any(reason.code == UNVERIFIED_EVIDENCE for reason in repaired_reasons):
             explanation["unverified_evidence"] = _explain_unverified_evidence(detail, evidence, steps)
             explanation["unverified_evidence_sources"] = {

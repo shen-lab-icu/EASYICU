@@ -30,6 +30,7 @@ from ..gates.visual_qa_classes import (
     visual_qa_layout_open_item_instruction,
 )
 from ..authority.evidence_store import EvidenceEnforcementError
+from ..bounded_repair import BoundedRepair, bound_feedback_excerpt
 from .completion import count_missing_evidence_markers
 from .writer_stop import writer_stop
 from .manuscript_finding_classes import (
@@ -60,7 +61,7 @@ from .manuscript_labels import (
     MISSING_READER_LABEL,
     recorded_definition_section_errors,
 )
-from .manuscript_state import is_not_generated
+from .manuscript_state import BlockedBody, IntegrityFinding, is_not_generated
 from .manuscript_surface import EDITORIAL_APPENDIX_TITLE, _EVIDENCE_LINK_RE, render_reader_manuscript
 
 if TYPE_CHECKING:
@@ -168,26 +169,95 @@ def forward_action_for_delivery_stop(
     return "Resolve the remaining integrity finding in the manuscript audit receipt and re-run the final manuscript check."
 
 
+class ManuscriptIntegrityError(EvidenceEnforcementError):
+    """Carry the candidate privately until its stop is terminal."""
+
+    def __init__(self, message: str, *, detail: dict[str, Any], body: BlockedBody | None):
+        super().__init__(message, detail=detail)
+        self.blocked_body = body
+
+
+def persist_integrity_error(
+    error: EvidenceEnforcementError, *, run_dir: Path | None, evidence: Any,
+    receipt: dict[str, Any] | None = None, body: BlockedBody | None = None,
+    diagnostics: Sequence[IntegrityFinding] = (),
+) -> None:
+    """Keep the repair history and exact rejected candidate at a terminal stop."""
+    if run_dir is None:
+        return
+    if receipt is None:
+        receipt = _read_regular_json(run_dir / "manuscript_audit_repair.json") or {}
+    for key, default in BoundedRepair().receipt.items():
+        receipt.setdefault(key, default)
+    receipt.setdefault("schema_version", "easyicu.manuscript_audit_repair/1")
+    detail = error.detail
+    reasons = detail.get("reason_codes")
+    if not reasons:
+        if detail.get("code"):
+            reasons = [detail["code"]]
+        elif detail.get("untraced"):
+            reasons = [NUMERIC_PROVENANCE_FAILED]
+        else:
+            reasons = receipt.get("remaining_codes") or ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"]
+    reasons = sorted({code for code in reasons if classify_finding(code).blocking})
+    if not reasons:
+        reasons = ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"]
+    rows = detail.get("integrity_findings") or [finding.as_dict() for finding in diagnostics]
+    rows = [row for row in rows if row["code"] in reasons]
+    found_codes = {row["code"] for row in rows}
+    rows.extend(IntegrityFinding(code).as_dict() for code in reasons if code not in found_codes)
+    action = detail.get("forward_action") or receipt.get("forward_action") or forward_action_for_delivery_stop(
+        detail.get("stop_reason") or "integrity_finding_present", reasons,
+    )
+    stop = {"reason_codes": reasons, "forward_action": action, "findings": rows}
+    candidate = getattr(error, "blocked_body", None) or body
+    if candidate is not None and candidate.text.strip() and not is_not_generated(candidate.text):
+        stop["blocked_body"] = candidate.persist(run_dir)
+    if detail.get("reason_codes") or receipt.get("status") not in {"exhausted", "rejected"}:
+        receipt["status"] = "non_repairable"
+    if detail.get("reason_codes") or not receipt.get("remaining_codes"):
+        receipt["remaining_codes"] = reasons
+    receipt["integrity_stop"] = stop
+    receipt.pop("delivered_with_open_items", None)
+    (run_dir / "manuscript_reader.md").unlink(missing_ok=True)
+    _persist_receipt(run_dir, evidence, receipt)
+
+
 def stop_for_integrity_codes(
     codes, detail=None, *, run_dir: Path | None = None, evidence: Any = None,
+    diagnostics: Sequence[IntegrityFinding] = (), body: BlockedBody | None = None,
 ) -> EvidenceEnforcementError:
     reasons = sorted({code for code in codes if classify_finding(code).blocking})
+    action = forward_action_for_delivery_stop("integrity_finding_present", reasons)
+    for finding in diagnostics:
+        if (comparison := finding.comparison) and comparison.record:
+            field = f"{comparison.record.id}.{comparison.record.field}"
+            action = (
+                f"Reconcile the {comparison.coordinate.replace('_', ' ')} statement in {finding.section} "
+                f"with {field} and rerun the manuscript audit."
+            )
+            action = bound_feedback_excerpt(action, max_chars=300)
+            break
+    if leak := next((finding for finding in diagnostics if finding.leaked_codes), None):
+        code = ", ".join(leak.leaked_codes)
+        location = f" in {leak.section}" if leak.sentence_index is None else f" in {leak.section} sentence {leak.sentence_index}"
+        action = bound_feedback_excerpt(
+            f"Replace {code}{location} with its approved reader display label and rerun the manuscript audit.",
+            max_chars=300,
+        )
     details = {
         **(detail or {}), "reason_codes": reasons, "stop_reason": "integrity_finding_present",
-        "forward_action": forward_action_for_delivery_stop("integrity_finding_present", reasons),
+        "forward_action": action,
     }
-    if run_dir is not None:
-        receipt = _read_regular_json(run_dir / "manuscript_audit_repair.json") or {}
-        receipt.update(
-            status="non_repairable", remaining_codes=reasons,
-            integrity_stop={key: details[key] for key in ("reason_codes", "forward_action")},
-        )
-        receipt.pop("delivered_with_open_items", None)
-        _persist_receipt(run_dir, evidence, receipt)
-    return EvidenceEnforcementError(
-        "Manuscript integrity checks blocked delivery: " + ", ".join(reasons),
-        detail=details,
+    active_findings = tuple(dict.fromkeys(finding for finding in diagnostics if finding.code in reasons))
+    if active_findings:
+        details["integrity_findings"] = [finding.as_dict() for finding in active_findings]
+    error = ManuscriptIntegrityError(
+        "Manuscript integrity checks blocked delivery: " + ", ".join(reasons), detail=details, body=body,
     )
+    if run_dir is not None:
+        persist_integrity_error(error, run_dir=run_dir, evidence=evidence)
+    return error
 
 
 def _blocked_critique(

@@ -21,11 +21,16 @@ purpose: it is what the author sees. It is no longer what the gate parses.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
+from ..bounded_repair import bound_feedback_excerpt
+from ..contracts.manuscript_sentence_context import AUDIT_SENTENCE_CITATIONS_RE
 from ..schema import CritiqueReport
 
 if TYPE_CHECKING:
@@ -53,11 +58,16 @@ _STATE_MARKER_RE = re.compile(
 ManuscriptStateKind = Literal["produced", "blocked", "paused", "probe"]
 
 __all__ = [
+    "BlockedBody",
+    "CoordinateComparison",
+    "CoordinateValue",
+    "IntegrityFinding",
     "MANIFEST_COMMENT_RE",
     "NOT_GENERATED_HEAD_CHARS",
     "NOT_GENERATED_HEADING",
     "ManuscriptState",
     "ManuscriptStateKind",
+    "RegisteredRecord",
     "is_not_generated",
     "read_manuscript_state",
     "render_not_generated",
@@ -204,4 +214,90 @@ def persist_manuscript_critique(
     )
     return critique_path
 
+
+
+
+CoordinateValue = str | float | tuple[str, float, float] | frozenset[str]
+
+
+def _json_value(value: CoordinateValue | None) -> str | float | list[str | float] | None:
+    if isinstance(value, frozenset):
+        return sorted(value)
+    if isinstance(value, tuple):
+        return list(value)
+    return value
+
+
+@dataclass(frozen=True)
+class RegisteredRecord:
+    kind: str
+    id: str
+    field: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"kind": self.kind, "id": self.id, "field": self.field}
+
+
+@dataclass(frozen=True)
+class CoordinateComparison:
+    coordinate: str
+    claimed_value: CoordinateValue | None
+    registered_values: frozenset[CoordinateValue]
+    record: RegisteredRecord | None
+
+    def as_dict(self) -> dict:
+        return {
+            "coordinate": self.coordinate,
+            "claimed_value": _json_value(self.claimed_value),
+            "registered_values": sorted((_json_value(value) for value in self.registered_values), key=repr),
+            "record": self.record.as_dict() if self.record else None,
+        }
+
+
+@dataclass(frozen=True)
+class IntegrityFinding:
+    code: str
+    section: str = "manuscript"
+    sentence_index: int | None = None
+    sentence: str = ""
+    comparison: CoordinateComparison | None = None
+    leaked_codes: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict:
+        payload = {
+            "code": self.code,
+            "section": self.section,
+            "sentence_index": self.sentence_index,
+            "excerpt": bound_feedback_excerpt(AUDIT_SENTENCE_CITATIONS_RE.sub("", self.sentence), max_chars=300),
+        }
+        if self.comparison:
+            payload["comparison"] = self.comparison.as_dict()
+        if self.leaked_codes:
+            payload["leaked_codes"] = list(self.leaked_codes)
+        return payload
+
+
+@dataclass(frozen=True)
+class BlockedBody:
+    text: str
+    stage: Literal["writer_scaffold", "bound"]
+
+    def persist(self, run_dir: Path) -> dict[str, str | bool]:
+        """Keep exact audited bytes outside the canonical manuscript paths."""
+        filename = ("manuscript_scaffold_bound.blocked.md" if self.stage == "bound"
+                    else "manuscript_scaffold.blocked.md")
+        payload = self.text.encode("utf-8")
+        path = run_dir / filename
+        with NamedTemporaryFile(dir=run_dir, prefix=".blocked-manuscript-", delete=False) as handle:
+            staged = Path(handle.name)
+            try:
+                handle.write(payload)
+                handle.close()
+                os.replace(staged, path)
+            finally:
+                staged.unlink(missing_ok=True)
+        return {
+            "path": filename, "sha256": sha256(payload).hexdigest(),
+            "stage": self.stage, "deliverable": False,
+        }
 

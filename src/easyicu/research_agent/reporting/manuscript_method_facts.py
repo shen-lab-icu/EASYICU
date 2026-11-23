@@ -21,6 +21,7 @@ from .manuscript_labels import has_cjk, paper_language_display_labels
 from .manuscript_finding_classes import (
     CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
 )
+from .manuscript_state import RegisteredRecord
 from .manuscript_source_name import registered_demo_source
 from .registered_plan_sources import _registered_context, _registered_plan
 
@@ -279,40 +280,43 @@ def _cohort_coordinates(add, context_source, labels, method_facts):
         criteria = getattr(context.cohort, f"{kind}_criteria")
         if criteria:
             add(kind, [frozenset(_words(item) for item in criteria)],
-                f"The recorded {kind} criteria were {', '.join(criteria)}", record)
+                f"The recorded {kind} criteria were {', '.join(criteria)}", record, field=f"cohort.{kind}_criteria")
     outcome = next((variable for variable in context.variables if variable.name == context.target_outcome), None)
     if outcome:
         values = {_words(value) for value in (outcome.name, outcome.description, labels.get(outcome.name)) if value}
-        add("outcome", values, None, record)
+        add("outcome", values, None, record, field="target_outcome")
     if context.endpoint:
         kind = context.endpoint.kind
-        add("outcome_type", [kind], f"The recorded primary endpoint type was {_words(kind)}", record)
+        add("outcome_type", [kind], f"The recorded primary endpoint type was {_words(kind)}", record, field="endpoint.kind")
     window_facts = {fact.source_field: fact for fact in method_facts if not fact.required}
     for index, window in enumerate(context.time_windows):
         anchor = _words(window.anchor)
         span = (anchor, window.start_hours, window.end_hours)
         template = window_facts.get(f"time_windows[{index}]")
         location = {"template": template.scaffold, "subsection": template.section} if template else {}
-        add("window_" + _words(window.name), [span], None, record, **location)
+        add("window_" + _words(window.name), [span], None, record, field=f"time_windows[{index}]", **location)
         if len(context.time_windows) == 1:
-            add("window", [span], None, record, **location)
+            add("window", [span], None, record, field=f"time_windows[{index}]", **location)
+    anchor_field = "time_windows"
     if context.endpoint and context.endpoint.time_origin:
+        anchor_field = "endpoint.time_origin"
         anchor = _words(context.endpoint.time_origin)
     elif len(anchors := {window.anchor for window in context.time_windows}) == 1:
         anchor = _words(next(iter(anchors)))
     else:
         anchor = None
     if anchor:
-        add("time_zero", [(anchor, 0.0, 0.0)], f"The recorded time origin was {_reader_anchor(anchor)}", record)
+        add("time_zero", [(anchor, 0.0, 0.0)], f"The recorded time origin was {_reader_anchor(anchor)}", record, field=anchor_field)
     specs = getattr(context.user_preferences, "sensitivity_specs", ())
     if specs:
         strategies = tuple(dict.fromkeys(_words(spec.strategy) for spec in specs))
         add("sensitivity", [frozenset(strategies)],
-            f"The registered plan specified the following sensitivity analyses: {', '.join(strategies)}", record)
+            f"The registered plan specified the following sensitivity analyses: {', '.join(strategies)}",
+            record, field="user_preferences.sensitivity_specs")
     landmarks = {spec.landmark_hours for spec in specs if spec.landmark_hours is not None}
     if len(landmarks) == 1:
         (hour,) = landmarks
-        add("landmark", [("icu admission", hour, hour)], None, record)
+        add("landmark", [("icu admission", hour, hour)], None, record, field="user_preferences.sensitivity_specs")
 
 
 def _reader_anchor(anchor: str) -> str:
@@ -383,6 +387,7 @@ def _covariate_coordinates(
     context: ResearchContext | None,
     plan_labels: Mapping[str, str],
     working_labels: Mapping[str, str],
+    field: str,
 ) -> None:
     approved_names = [labels.get(name, name.replace("_", " ")) for name in names]
     preferred = {**plan_labels, **working_labels}
@@ -404,41 +409,58 @@ def _covariate_coordinates(
     )
     statement = ("The registered primary model adjusted for " + ", ".join(approved_names)
                  if names else "The registered primary model was unadjusted")
-    add("covariates", proven_rosters, statement, record,
+    add("covariates", proven_rosters, statement, record, field=field,
         covariate_roster=CovariateRoster(frozenset(names), ids_by_alias))
 
 
-def _plan_coordinates(add, plan, record, labels, context, working_labels):
+def _plan_coordinates(add, plan, record, labels, context, working_labels, prefix):
     if plan is None:
         return
     if family := canonical_analysis_family(plan.analysis_type):
-        add("design", [family], f"The registered study design was {_words(family)}", record)
-    primary = next((step for step in plan.steps if step.planned_analysis_role == "primary"), None)
-    requirements = [item for item in primary.model_requirements if item.analysis_role == "primary"] if primary else []
-    requirement = requirements[0] if len(requirements) == 1 else None
+        add("design", [family], f"The registered study design was {_words(family)}", record,
+            field=prefix + "analysis_type")
+    index, primary = next(((i, step) for i, step in enumerate(plan.steps)
+                           if step.planned_analysis_role == "primary"), (None, None))
+    requirements = [(i, item) for i, item in enumerate(primary.model_requirements)
+                    if item.analysis_role == "primary"] if primary else []
+    requirement_index, requirement = requirements[0] if len(requirements) == 1 else (None, None)
+    requirement_path = f"{prefix}steps[{index}].model_requirements[{requirement_index}]"
+    family_path = f"{prefix}steps[{index}].family_primary_result_requirement"
     family_requirement = primary.family_primary_result_requirement if primary else None
-    model_name = requirement.method_family if requirement else (family_requirement.estimator if family_requirement else "")
+    model_name, model_field = "", prefix + "design_selection.selected.primary_method"
+    if requirement:
+        model_name, model_field = requirement.method_family, requirement_path + ".method_family"
+    elif family_requirement:
+        model_name, model_field = family_requirement.estimator, family_path + ".estimator"
     if not model_name and plan.design_selection:
         model_name = plan.design_selection.selected.primary_method
+        model_field = prefix + "design_selection.selected.primary_method"
     if model := _model(model_name):
-        add("model", [model], f"The registered plan specified {_MODELS[model]} for the primary model", record)
+        add("model", [model], f"The registered plan specified {_MODELS[model]} for the primary model", record,
+            field=model_field)
     if requirement and requirement.analysis_set == "complete_case":
-        add("missing", ["complete case"],
-            "The registered plan specified complete-case handling for the primary analysis", record)
+        add("missing", ["complete case"], "The registered plan specified complete-case handling for the primary analysis",
+            record, field=requirement_path + ".analysis_set")
     elif family_requirement and (strategy := family_requirement.missing_data_policy):
-        add("missing", [_words(strategy)], f"The registered plan specified {_words(strategy)} handling", record)
+        add("missing", [_words(strategy)], f"The registered plan specified {_words(strategy)} handling",
+            record, field=family_path + ".missing_data_policy")
     proposed = plan.adjustment_proposal
-    names = requirement.covariates if requirement else (proposed.covariates if proposed else (
-        family_requirement.covariates if family_requirement else None
-    ))
+    if requirement:
+        names, field = requirement.covariates, requirement_path + ".covariates"
+    elif proposed:
+        names, field = proposed.covariates, prefix + "adjustment_proposal.covariates"
+    elif family_requirement:
+        names, field = family_requirement.covariates, family_path + ".covariates"
+    else:
+        return
     if names is not None:
-        _covariate_coordinates(add, names, record, labels, context, plan.display_labels, working_labels)
+        _covariate_coordinates(add, names, record, labels, context, plan.display_labels, working_labels, field)
 
 
 def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceFacts:
     records = evidence.current_verified_records(per_step_records)
     context_source = _registered_context(evidence, records)
-    _, context = context_source
+    context_record, context = context_source
     registered_plan = _registered_plan(evidence, records)
     plan_record, payload, prefix = registered_plan or (None, None, None)
     plan = AnalysisPlan.model_validate(payload) if payload is not None else None
@@ -448,17 +470,32 @@ def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceF
         _words(value) for variable in (context.variables if context else ())
         for value in (variable.name, variable.description, labels.get(variable.name)) if value
     )
-    facts = RegisteredSentenceFacts({}, names, version, bool(context or plan), outcomes)
+    def source_ref(record, field):
+        if record is None:
+            return None
+        if record is context_record:
+            kind = "research_context"
+        elif record is plan_record:
+            kind = "analysis_plan"
+        else:
+            kind = "execution_record" if record.produced_by_step else "registered_evidence"
+        return RegisteredRecord(kind, record.evidence_id, field)
 
-    def add(kind, values, prose, record, *, template=None, subsection=None, covariate_roster=None):
+    facts = RegisteredSentenceFacts(
+        {}, names, version, bool(context or plan), outcomes,
+        source_ref(context_record, "cohort.database"), source_ref(context_record, "cohort.provenance.source_identity.version"),
+    )
+
+    def add(kind, values, prose, record, *, template=None, subsection=None, covariate_roster=None, field=""):
         facts.coordinates[kind] = RecordedCoordinate(
             frozenset(values), template or _bound_template(prose or "", record), subsection, covariate_roster,
+            source_ref(record, field),
         )
 
     method_facts = evidence.manuscript_method_facts(per_step_records)
     _cohort_coordinates(add, context_source, labels, method_facts)
     working_labels = _working_plan_labels(evidence, records, plan) if plan and prefix else {}
-    _plan_coordinates(add, plan, plan_record, labels, context, working_labels)
+    _plan_coordinates(add, plan, plan_record, labels, context, working_labels, prefix or "")
     _prediction_coordinates(add, registered_plan, context_source, evidence, per_step_records, plan, labels)
     _executed_coordinates(add, method_facts, records, facts, plan)
     return facts
@@ -470,10 +507,12 @@ def _prediction_coordinates(add, plan_source, context_source, evidence, per_step
 
     rules, landmark = prediction_cohort_methods(plan_source, context_source)
     if rules and landmark is not None and landmark > 0:
-        add("landmark", [("icu admission", landmark, landmark)], None, None,
-            template=rules[0].scaffold, subsection="cohort")
-        add("time_zero", [("icu admission", landmark, landmark)], None, None,
-            template=rules[0].scaffold, subsection="cohort")
+        rule = rules[0]
+        source = next(record for record in (plan_source[0], context_source[0])
+                      if record is not None and record.evidence_id == rule.evidence_id)
+        for kind in ("landmark", "time_zero"):
+            add(kind, [("icu admission", landmark, landmark)], None, source,
+                template=rule.scaffold, subsection="cohort", field=rule.field)
     if not plan or canonical_analysis_family(plan.analysis_type) != "prediction_model":
         return
     output = _primary_output(evidence, per_step_records, plan)
@@ -484,22 +523,24 @@ def _prediction_coordinates(add, plan_source, context_source, evidence, per_step
         reader_names = [labels.get(name, name.replace("_", " ")) for name in names]
         aliases = (frozenset(_words(name) for name in names), frozenset(_words(name) for name in reader_names))
         add("covariates", aliases, "The executed primary model used these predictors: " + ", ".join(reader_names),
-            output.summary_record)
+            output.summary_record, field="predictor_roster")
 
 
 def _executed_coordinates(add, method_facts, records, facts, plan):
+    all_sources = {record.evidence_id: record for record in records}
     landmarks = [fact for fact in method_facts if fact.source_field.endswith(".landmark_hours")
                  and len(fact.typed_values) == 1 and fact.section == "cohort"]
     landmarks = [fact for fact in landmarks if fact.required] or landmarks
     if len(landmarks) == 1:
         (fact,) = landmarks
         (hour,) = fact.typed_values
-        add("landmark", [("icu admission", hour, hour)], None, None,
-            template=fact.scaffold, subsection="cohort")
+        add("landmark", [("icu admission", hour, hour)], None, all_sources.get(fact.evidence_id),
+            template=fact.scaffold, subsection="cohort", field=fact.source_field)
     for fact in method_facts:
         if fact.text.startswith("Recorded source definition for the primary outcome:"):
             old = facts.coordinates.get("outcome")
-            add("outcome", old.values if old else (), None, None, template=fact.scaffold, subsection="variables")
+            add("outcome", old.values if old else (), None, all_sources.get(fact.evidence_id),
+                template=fact.scaffold, subsection="variables", field=fact.source_field)
     primary_steps = {step.step_id for step in plan.steps if step.planned_analysis_role == "primary"} if plan else set()
     source_by_id = {record.evidence_id: record for record in records if record.produced_by_step in primary_steps}
     for fact in method_facts:
@@ -512,16 +553,17 @@ def _apply_primary_execution_coordinates(add, fact, source):
     design = fact.executed_design
     if isinstance(design, DataPreparationDesign) and design.preparation.missing_data:
         strategy = _words(design.preparation.missing_data.strategy)
-        add("missing", [strategy], f"The executed primary analysis used {strategy} handling", source)
+        add("missing", [strategy], f"The executed primary analysis used {strategy} handling", source, field=fact.source_field)
     if isinstance(design, (LandmarkSurvivalDesign, LandmarkContinuousSurvivalDesign)):
         anchor = _words(design.time_origin)
         landmark = design.landmark_hours
-        add("landmark", [(anchor, landmark, landmark)], None, None,
-            template=fact.scaffold, subsection=fact.section)
-        add("time_zero", [(anchor, landmark, landmark)], None, None,
-            template=fact.scaffold, subsection=fact.section)
-        add("model", [SURVIVAL_COX_ESTIMATOR], "The executed primary model was a Cox proportional hazards model", source)
+        add("landmark", [(anchor, landmark, landmark)], None, source,
+            template=fact.scaffold, subsection=fact.section, field=fact.source_field)
+        add("time_zero", [(anchor, landmark, landmark)], None, source,
+            template=fact.scaffold, subsection=fact.section, field=fact.source_field)
+        add("model", [SURVIVAL_COX_ESTIMATOR], "The executed primary model was a Cox proportional hazards model",
+            source, field=fact.source_field)
     if isinstance(design, TargetTrialDesign):
         hour = float(design.time_zero_hours)
-        add("time_zero", [("icu admission", hour, hour)], None, None,
-            template=fact.scaffold, subsection=fact.section)
+        add("time_zero", [("icu admission", hour, hour)], None, source,
+            template=fact.scaffold, subsection=fact.section, field=fact.source_field)
