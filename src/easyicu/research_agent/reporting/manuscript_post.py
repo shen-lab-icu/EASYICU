@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 if TYPE_CHECKING:
     from ..authority.manuscript_method_facts import ManuscriptMethodFact
     from ..literature import LiteratureBundle
+    from .manuscript_labels import RegisteredLabelSpans
 
 from ..audits.manuscript_claims import PredictionMetricId, registered_prediction_metric_id
 from ..authority.evidence_store import (
@@ -788,6 +789,8 @@ def _remove_tbd_sentences(bound_manuscript: str) -> tuple[str, List[str]]:
     return "\n".join(cleaned_lines).strip() + "\n", removed
 
 
+_SCOPED_AVAILABILITY_FIELD = re.compile(r"table_one\.rows\[\d+\]\.(?:nonmissing_n|denominator_n)")
+
 _NUMERIC_BIND_SKIP_CONTEXTS = (
     re.compile(r"\{evidence:[^}]*\}"),
     re.compile(r"\[\^[A-Za-z0-9_]+\]"),
@@ -1060,7 +1063,8 @@ def _candidate_claims_for_value(
         else authoritative_claims
     )
     for claim in claims:
-        if claim.source_field == "__easyicu_numeric_claim_overflow__":
+        if (claim.source_field == "__easyicu_numeric_claim_overflow__"
+                or _SCOPED_AVAILABILITY_FIELD.fullmatch(claim.source_field)):
             continue
         distance = _claim_numeric_distance(claim, value_str)
         if distance is not None:
@@ -2286,13 +2290,19 @@ def _released_fact_claim(
     start: int,
     value: str,
     lookup_value: str,
-) -> Optional[Tuple[NumericClaim, str]]:
+) -> Optional[Tuple[NumericClaim, str | None]]:
     """Bind an exact source definition or a typed host rule to its own source."""
 
     for line_start, line_end, fact in released:
         if not line_start <= start < line_end:
             continue
         parsed = _parsed_numeric_literal(lookup_value)
+        if fact.numeric_claims:
+            if parsed is not None and not parsed[1]:
+                for claim in fact.numeric_claims:
+                    if claim.canonical == parsed[0]:
+                        return claim, None
+            return None
         if parsed is None or (
             not fact.source_field.endswith(".description")
             and (parsed[1] or parsed[0] not in fact.typed_values)
@@ -2342,6 +2352,7 @@ def bind_numeric_values(
     literature: LiteratureBundle | None = None,
     method_facts: Sequence[ManuscriptMethodFact] = (),
     bind_fact: Optional[Callable[[str], str]] = None,
+    label_spans: RegisteredLabelSpans | None = None,
 ) -> Tuple[str, Dict[str, NumericClaim], List[str]]:
     """Bind every numeric value in ``manuscript`` to a registered claim.
 
@@ -2399,12 +2410,13 @@ def bind_numeric_values(
         ]
 
     lineage = _evidence_lineage(evidence)
-    identity_registry = (
-        authoritative_claims
-        if authoritative_claims is not None
-        else evidence.numeric_claims()
-    )
-    skip_spans = sorted(_spans_to_skip(manuscript) + bibliographic_year_spans(manuscript, literature))
+    identity_registry = [
+        claim for claim in (
+            authoritative_claims if authoritative_claims is not None else evidence.numeric_claims()
+        ) if not _SCOPED_AVAILABILITY_FIELD.fullmatch(claim.source_field)
+    ]
+    opaque_labels = label_spans.spans(manuscript) if label_spans is not None else []
+    skip_spans = sorted(_spans_to_skip(manuscript) + bibliographic_year_spans(manuscript, literature) + opaque_labels)
     released = released_fact_lines(manuscript, method_facts, bind_fact)
     definitions, extra_occurrences = registered_definition_spans(
         manuscript, evidence, sentence_bounds=_numeric_sentence_bounds,
@@ -2416,7 +2428,7 @@ def bind_numeric_values(
     grouping_source = f"cohort.provenance.{EXPOSURE_GROUP_LABELS_KEY}["
     extra_occurrences += tuple(
         (start, end) for start, end, fact in released
-        if fact.typed_values and not fact.source_field.startswith(grouping_source)
+        if fact.numeric_claims or (fact.typed_values and not fact.source_field.startswith(grouping_source))
     )
     definitions += tuple(
         DefinitionSpan(start, end, fact.evidence_id, fact.source_field, fact.source_sha256)
@@ -2455,7 +2467,7 @@ def bind_numeric_values(
     cursor = 0
     for match in definition_number_matches(manuscript, definitions, extra_occurrences=extra_occurrences):
         start, end = match.start("value"), match.end("value")
-        if _position_is_inside(start, skip_spans):
+        if _position_is_inside(start, skip_spans) or any(start < right and left < end for left, right in opaque_labels):
             continue
         value = match.group("value")
         lookup_value = _lookup_literal_for_numeric_match(
@@ -2479,8 +2491,9 @@ def bind_numeric_values(
             fact_claim = definition_claim(definitions, start=start, end=end, value=value, canonical=parsed[0])
         if fact_claim is not None:
             claim, source_sha256 = fact_claim
-            fid = _footnote_id_for(claim, display_value=value, typed_fact=True)
-            fact_sources[fid] = source_sha256
+            fid = _footnote_id_for(claim, display_value=value, typed_fact=source_sha256 is not None)
+            if source_sha256 is not None:
+                fact_sources[fid] = source_sha256
             out_parts.append(f"[^{fid}]")
             cursor = end
             continue
@@ -2654,6 +2667,7 @@ def drop_untraceable_numeric_sentences(
     literature: LiteratureBundle | None = None,
     method_facts: Sequence[ManuscriptMethodFact] = (),
     bind_fact: Optional[Callable[[str], str]] = None,
+    label_spans: RegisteredLabelSpans | None = None,
     removal_spans: list[tuple[int, int, tuple[int, ...]]] | None = None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """Remove only sentences that the unchanged STRICT numeric gate rejects.
@@ -2674,7 +2688,7 @@ def drop_untraceable_numeric_sentences(
         bind_numeric_values(
             manuscript, evidence=evidence, enforcement_mode=EvidenceEnforcementMode.STRICT,
             per_step_records=per_step_records, literature=literature,
-            method_facts=method_facts, bind_fact=bind_fact,
+            method_facts=method_facts, bind_fact=bind_fact, label_spans=label_spans,
         )
         return manuscript, []
     except EvidenceEnforcementError as exc:

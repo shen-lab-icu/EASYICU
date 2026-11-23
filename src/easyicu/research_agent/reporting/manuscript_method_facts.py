@@ -9,7 +9,10 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from ..authority.evidence_store import EvidenceEnforcementError, EvidenceStore
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
-from ..authority.manuscript_method_facts import ManuscriptMethodFact
+from ..authority.manuscript_method_facts import (
+    ManuscriptMethodFact, _quoted_source, baseline_availability_rows,
+    baseline_availability_text as _availability_text,
+)
 from ..contracts.executed_method_design import (
     DataPreparationDesign, LandmarkContinuousSurvivalDesign, LandmarkSurvivalDesign, TargetTrialDesign,
 )
@@ -17,7 +20,10 @@ from ..contracts.model_tokens import SURVIVAL_COX_ESTIMATOR
 from ..planning.analysis_types import canonical_analysis_family
 from ..research_context.export_selection import SourceIdentity
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
-from .manuscript_labels import has_cjk, paper_language_display_labels
+from .manuscript_labels import (
+    RegisteredLabelSpans, _dictionary_concept_label, has_cjk, host_fact_display_labels,
+    normalize_paper_language, paper_language_display_labels,
+)
 from .manuscript_finding_classes import (
     CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
 )
@@ -152,7 +158,7 @@ def released_fact_lines(
         by_line = {
             (bind(fact.scaffold) if bind is not None else fact.scaffold): fact
             for fact in facts
-            if fact.section == section and (fact.typed_values or (
+            if fact.section == section and (fact.numeric_claims or fact.typed_values or (
                 fact.source_field.endswith(".description") and re.search(r"\d", fact.text)
             ))
         }
@@ -172,17 +178,63 @@ def released_fact_lines(
 def method_fact_binding(
     evidence: EvidenceStore,
     per_step_records: Sequence[Mapping[str, Any]],
+    *,
+    extra_facts: Sequence[ManuscriptMethodFact] = (),
+    label_spans: RegisteredLabelSpans | None = None,
 ) -> dict[str, Any]:
     """The verified facts and their evidence-bound lines for the numeric binder."""
 
     return {
-        "method_facts": evidence.manuscript_method_facts(per_step_records),
+        "method_facts": (
+            *(fact for fact in evidence.manuscript_method_facts(per_step_records)
+              if label_spans is None or not fact.archived_availability),
+            *extra_facts,
+        ),
+        "label_spans": label_spans,
         "bind_fact": lambda text: evidence.bind_manuscript(
             text,
             per_step_records=per_step_records,
             reader_labels=None,
         ),
     }
+
+
+def prepare_baseline_availability(
+    scaffold: str, *, evidence: EvidenceStore, records, context, labels, language,
+    label_spans: RegisteredLabelSpans,
+) -> tuple[str, tuple[ManuscriptMethodFact, ...]]:
+    """Replace legacy host availability lines with source-bound facts for placement."""
+    if not has_method_fact_section(scaffold, "variables"):
+        return scaffold, ()
+    labels = host_fact_display_labels(context, labels, language=language)
+    facts = []
+    legacy_lines = set()
+    for record, index, variable, total, observed in baseline_availability_rows(
+        evidence.root, evidence.current_verified_records(records),
+    ):
+        # Checkpoints from before the owner projected labels may already
+        # contain this exact host line. Clear it before re-rendering.
+        legacy = _availability_text(_quoted_source(variable.replace("_", " ")), total, observed)
+        legacy_lines.add(f"{legacy} {{evidence:{record.evidence_id}}}.")
+        label = labels.get(variable)
+        if not label or label.casefold() == variable.casefold():
+            label = _dictionary_concept_label(variable, language=normalize_paper_language(language))
+        if not label:
+            continue
+        quoted = _quoted_source(label)
+        text = _availability_text(label_spans.mark(quoted), total, observed)
+        legacy_lines.add(f"{_availability_text(quoted, total, observed)} {{evidence:{record.evidence_id}}}.")
+        with evidence.success_publication_transaction():
+            claims = tuple(evidence.register_numeric_claim(
+                value=str(value), canonical=value, evidence_id=record.evidence_id,
+                step_id=record.produced_by_step, source_field=f"table_one.rows[{index}].{field}",
+            ) for field, value in (("nonmissing_n", observed), ("denominator_n", total)))
+        facts.append(ManuscriptMethodFact(
+            claims[0].source_field, text, record.sha256, record.evidence_id, numeric_claims=claims,
+        ))
+    if legacy_lines:
+        scaffold = "".join(line for line in scaffold.splitlines(keepends=True) if line.strip() not in legacy_lines)
+    return scaffold, tuple(facts)
 
 
 def project_source_method_facts(
