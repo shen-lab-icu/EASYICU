@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Literal, Mapping, Optional, Sequence, get_args
+from typing import Any, Mapping, Optional, Sequence
 
 from ..contracts.control_signals import (
     RETRYABLE_WRITER_OUTCOMES,
@@ -17,11 +17,9 @@ from ..providers.structured_diagnostics import (
 )
 from ..providers.transport_retry import RETRY_STOP_REASONS
 from .host_delivery_receipt import write_pipeline_failure_receipt
+from .manuscript_surface import WriterFailureCode, WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
 
 WRITER_PROVIDER_TRANSPORT_UNAVAILABLE = "writer_provider_transport_unavailable"
-WriterFailureCode = Literal["writer_provider_failed", "writer_empty_output", "writer_validation_failed"]
-WRITER_FAILURE_CODES = frozenset(get_args(WriterFailureCode))
-WRITER_REWRITE_ACTION = "Write the report again"
 _PROVIDER_OUTCOMES = RETRYABLE_WRITER_OUTCOMES | {
     "authorization", "provider_budget", "provider_refusal", "provider_http",
     "structured_response", "validation", "parse", "section_validation", "output_limit",

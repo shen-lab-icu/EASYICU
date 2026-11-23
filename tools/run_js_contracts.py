@@ -26,6 +26,7 @@ TESTS = ROOT / "tests" / "js"
 JS = ROOT / "src" / "easyicu" / "webserver" / "static" / "js"
 
 CONTRACTS: dict[str, list[str]] = {
+    "c110_manuscript_editorial_appendix.test.js": [],
     "cohort_clinical_semantics.test.js": [],
     "custom_cohort_grouping.test.js": [],
     "settings_control_truth.test.js": [],

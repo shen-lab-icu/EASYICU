@@ -17,7 +17,20 @@ from typing import Any, Literal
 
 from ..authority.evidence_store import _NUMERIC_IN_PROSE_RE
 from ..schema import CritiqueReport, ValidationFinding
-from .manuscript_surface import RESEARCHER_COMPLETION_PLACEHOLDER_RE
+from .manuscript_surface import (
+    CRITIC_REVIEW_UNAVAILABLE,
+    EDITORIAL_OPEN_ITEM_INSTRUCTIONS,
+    METHOD_SENTENCE_REMOVED,
+    METHOD_SENTENCE_REWRITTEN,
+    PRIMARY_AIM_RESULT_UNAVAILABLE,
+    REGISTERED_LABEL_REPLACED,
+    REQUIRED_SECTION_INCOMPLETE,
+    RESEARCHER_COMPLETION_PLACEHOLDER_RE,
+    TIMING_AUDIT_RESULT_UNAVAILABLE,
+    TIMING_HANDLING_UNRECORDED,
+    UNSUPPORTED_NONNUMERIC_PROSE_REMOVED,
+    WRITER_FALLBACK_LITERATURE_PENDING,
+)
 from .writer_stop import WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from easyicu.databases.profiles import get_database_profile
@@ -39,10 +52,6 @@ from .manuscript_state import CoordinateComparison, CoordinateValue, RegisteredR
 
 FindingClass = Literal["integrity", "editorial"]
 
-REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
-UNSUPPORTED_NONNUMERIC_PROSE_REMOVED = "MANUSCRIPT_UNSUPPORTED_NONNUMERIC_PROSE_REMOVED"
-REGISTERED_LABEL_REPLACED = "MANUSCRIPT_REGISTERED_LABEL_REPLACED"
-CRITIC_REVIEW_UNAVAILABLE = "MANUSCRIPT_CRITIC_REVIEW_UNAVAILABLE"
 CRITIC_RESULT_CONCERN = "Some result-like sentences were filtered or remain unsupported."
 UNSUPPORTED_RESULT_CLAIM = "MANUSCRIPT_UNSUPPORTED_RESULT_CLAIM"
 UNVERIFIED_EVIDENCE = "MANUSCRIPT_UNVERIFIED_EVIDENCE"
@@ -51,17 +60,11 @@ CAUSAL_ASSOCIATIONAL_CLAIM = "MANUSCRIPT_CAUSAL_ASSOCIATIONAL_CLAIM"
 NUMERIC_PROVENANCE_FAILED = "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE"
 FINDING_INTEGRITY_BREACH = "MANUSCRIPT_FINDING_INTEGRITY_BREACH"
 UNREGISTERED_READER_CODE = "MANUSCRIPT_UNREGISTERED_READER_CODE"
-WRITER_FALLBACK_LITERATURE_PENDING = "writer_fallback_literature_pending"
-METHOD_SENTENCE_REWRITTEN = "method_sentence_rewritten_from_record"
-METHOD_SENTENCE_REMOVED = "method_sentence_removed_unsupported"
 METHOD_RECORD_CONTRADICTION = "MANUSCRIPT_METHOD_RECORD_CONTRADICTION"
 SOURCE_RECORD_CONTRADICTION = "MANUSCRIPT_SOURCE_RECORD_CONTRADICTION"
 COHORT_RECORD_CONTRADICTION = "MANUSCRIPT_COHORT_RECORD_CONTRADICTION"
 OUTCOME_RECORD_CONTRADICTION = "MANUSCRIPT_OUTCOME_RECORD_CONTRADICTION"
 CLINICAL_RECOMMENDATION = "MANUSCRIPT_CLINICAL_RECOMMENDATION"
-PRIMARY_AIM_RESULT_UNAVAILABLE = "MANUSCRIPT_PRIMARY_AIM_RESULT_UNAVAILABLE"
-TIMING_AUDIT_RESULT_UNAVAILABLE = "MANUSCRIPT_TIMING_AUDIT_RESULT_UNAVAILABLE"
-TIMING_HANDLING_UNRECORDED = "MANUSCRIPT_TIMING_HANDLING_UNRECORDED"
 
 PER_CHANGE_EDITORIAL_CODES = frozenset({
     UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, REGISTERED_LABEL_REPLACED,
@@ -187,54 +190,6 @@ FINDING_CLASS_BY_CODE: Mapping[str, FindingClass] = MappingProxyType(
     {
         **{code: "editorial" for code in EDITORIAL_FINDING_CODES},
         **{code: "integrity" for code in INTEGRITY_FINDING_CODES},
-    }
-)
-
-# Bounded, single-line researcher-facing instructions. None contains digits or
-# prose excerpts from the manuscript.
-EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
-    {
-        **dict.fromkeys(WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION + " and review the open sections."),
-        WRITER_FALLBACK_LITERATURE_PENDING: "Add the verified literature support required by the manuscript sections.",
-        "MANUSCRIPT_DISPLAY_LABEL_MISSING": "Add a reader display label for each unnamed category.",
-        "MANUSCRIPT_TITLE_MISSING": "Add a concise study title before review.",
-        "MANUSCRIPT_KEYWORDS_MISSING": "Add a Keywords line naming the clinical concepts and study design.",
-        "MANUSCRIPT_SECTION_MISSING": "Add the missing manuscript section using only registered study evidence.",
-        "MANUSCRIPT_SECTION_EMPTY": "Complete the empty section using only registered study evidence.",
-        REQUIRED_SECTION_INCOMPLETE: "Section {section} needs researcher completion.",
-        UNSUPPORTED_NONNUMERIC_PROSE_REMOVED: "Verify the omitted methodological or limitation statement before restoring it.",
-        METHOD_SENTENCE_REWRITTEN: "Review the method statement rewritten from the registered study record.",
-        METHOD_SENTENCE_REMOVED: "Verify the omitted method statement against the study record before restoring it.",
-        REGISTERED_LABEL_REPLACED: "Confirm the registered display labels in the revised prose.",
-        CRITIC_REVIEW_UNAVAILABLE: "Complete the independent manuscript review before submission.",
-        PRIMARY_AIM_RESULT_UNAVAILABLE: "State the missing primary aim result in {section} using its registered estimate and denominator.",
-        TIMING_AUDIT_RESULT_UNAVAILABLE: "Report the flagged primary timing results in Methods using the registered audit counts.",
-        TIMING_HANDLING_UNRECORDED: "Register and report how the primary comparison handled flagged timestamps and any shortened observation windows.",
-        "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY": "Complete the missing or empty subsection using only registered study evidence.",
-        "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY": "Add a brief evidence-bound summary sentence beside the table or figure callout.",
-        "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY": "Complete every required structured Abstract label using verified study results.",
-        "MANUSCRIPT_ABSTRACT_CONCLUSION_DUPLICATES_RESULTS": "Rewrite the Abstract Conclusions line to interpret rather than repeat the Results line.",
-        "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION": "Add a brief study-specific interpretation grounded in the reported findings.",
-        "MANUSCRIPT_BASELINE_METHODS_INCOMPLETE": "State how the baseline predictors were summarized and handled in Methods.",
-        "MANUSCRIPT_BASELINE_VARIABLE_ABSENT_FROM_TABLE_ONE": "Align the baseline variables listed in Methods with the executed baseline table, or remove uncomputed variable names from Methods.",
-        "MANUSCRIPT_UNVERIFIED_CITATION_DROPPED": "Verify and supply complete bibliographic metadata for the dropped reference, or revise the claim that depended on it.",
-        "MANUSCRIPT_SECTION_TRUNCATED": "Complete the truncated sentence or paragraph using only registered study evidence.",
-        "MANUSCRIPT_INTERNAL_TERM_EXPOSED": "Replace internal system phrasing with standard clinical prose.",
-        "MANUSCRIPT_VARIABLE_DEFINITION_CONTEXT_MISSING": "State the operational variable definitions clearly in Methods.",
-        "MANUSCRIPT_DEFINITION_ABSENT_FROM_DICTIONARY": "Supply the verified clinical definition from the variable dictionary and replace the researcher placeholder.",
-        "MANUSCRIPT_DISPLAY_NOT_CALLED_OUT": "Reference the registered table or figure in the corresponding Results subsection.",
-        "MANUSCRIPT_REPEATED_PARAGRAPH": "Remove or rewrite the duplicated paragraph so each section contributes distinct prose.",
-        "MANUSCRIPT_REGISTERED_DEMO_SOURCE_MISSING": "Restore the data source statement from the registered demo release.",
-        "MANUSCRIPT_REPEATED_SENTENCE": "Remove or rephrase the duplicated sentence across sections.",
-        "MANUSCRIPT_METRIC_UNNAMED": "Name the statistical metric explicitly alongside the reported value.",
-        "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE": "Verify and include the registered numeric estimate or remove the unsupported mention.",
-        "MANUSCRIPT_NUMERIC_OVERPRECISION": "Round the reported decimal precision to match standard clinical reporting conventions.",
-        "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED": "Either register statistics for the diagnostic or sensitivity analysis promised in Methods, remove the unexecuted promise from Methods, or note its absence in Limitations.",
-        "MANUSCRIPT_HOST_REMOVED_UNSUPPORTED_CLAIM": "Review the section where the host deleted an unsupported scientific-claim sentence and add verified prose if needed.",
-        "MANUSCRIPT_HOST_REMOVED_UNBINDABLE_NUMERIC": "Review the section where the host deleted an unbindable numeric sentence and cite registered outputs if needed.",
-        "MANUSCRIPT_HOST_REPLACED_RECORDED_DEFINITION": "Review the host-inserted dictionary definition or placeholder and confirm wording before external review.",
-        "MANUSCRIPT_HOST_DEDUPLICATED_REPEATED_SENTENCE": "Review the section where the host removed a verbatim repeated sentence to ensure smooth transitions.",
-        "writer_question_part_uncovered": "Place the host-verified result statement for this planned question part in Results.",
     }
 )
 
