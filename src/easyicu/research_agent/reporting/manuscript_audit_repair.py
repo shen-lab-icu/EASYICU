@@ -19,10 +19,11 @@ import re
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
-from ..authority.evidence_store import EvidenceEnforcementError
+from ..authority.evidence_store import EvidenceEnforcementError, prose_requires_numeric_provenance
+from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from ..bounded_repair import BoundedRepair, RepairFeedback, bound_feedback_excerpts
 from ..contracts.manuscript_sentence_context import (
-    AUDIT_SENTENCE_CITATIONS_RE, EVIDENCE_LINK_PATTERN, EVIDENCE_TOKEN_PATTERN,
+    AUDIT_SENTENCE_CITATIONS_RE, EVIDENCE_LINK_PATTERN, EVIDENCE_TOKEN_PATTERN, SENTENCE_CITATIONS_RE,
     coalesced_sentence_deletions, contextual_sentence_deletion, manuscript_regions, prose_label_end, prose_sentences,
     sentence_deletion_bounds,
 )
@@ -38,9 +39,10 @@ from .manuscript_baseline import (
     fill_missing_baseline_methods_statement,
 )
 from .manuscript_finding_classes import (
-    METHOD_SENTENCE_REMOVED, METHOD_SENTENCE_REWRITTEN, REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM,
+    METHOD_RECORD_CONTRADICTION, METHOD_SENTENCE_REMOVED, METHOD_SENTENCE_REWRITTEN,
+    REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM,
     RegisteredSentenceDecision, classify_finding_code,
-    classify_registered_sentence,
+    classify_registered_sentence, predictor_measurement_clause, sentence_coordinates,
 )
 from .manuscript_state import BlockedBody, IntegrityFinding
 from .manuscript_labels import (
@@ -2608,9 +2610,25 @@ def delete_spans(text: str, spans: Sequence[SentenceSpan]) -> str:
     return "".join((*pieces, text[cursor:]))
 
 
+def _repair_writer_model_roster(raw, span, decision, facts, stale_citations):
+    roster = facts.coordinates.get("covariates")
+    if (not roster or not roster.host_template or decision.code != METHOD_RECORD_CONTRADICTION
+            or not decision.comparison or decision.comparison.coordinate != "covariates"
+            or span.key in stale_citations or not span.evidence_ids <= facts.verified_evidence_ids):
+        return decision
+    replaced, retained = predictor_measurement_clause(raw) if roster.covariate_roster.role == "prediction" else (raw, "")
+    prose = SENTENCE_CITATIONS_RE.sub("", replaced)
+    if (prose_requires_numeric_provenance(prose) or _looks_qualitative_scientific_assertion(prose)
+            or "{claim:" in raw or "[^claim_" in raw or "[@" in replaced):
+        return decision
+    replacement = " ".join(filter(None, (roster.host_template, retained)))
+    return RegisteredSentenceDecision(METHOD_SENTENCE_REWRITTEN, replacement, comparison=decision.comparison)
+
+
 def adjudicate_registered_sentences(
     text: str, *, evidence, per_step_records, run_dir: Path | None, audit_only: bool = False,
     unregistered_evidence: Sequence[UnregisteredEvidence] = (),
+    host_model_rosters: bool = False,
 ) -> tuple[str, tuple[RepairFeedback, ...]]:
     """Apply the classification against current authority before Writer prose is replaced."""
     facts = registered_sentence_facts(evidence, per_step_records)
@@ -2620,9 +2638,20 @@ def adjudicate_registered_sentences(
     drops = []
     registered_lines = []
     stale_citations = {item.sentence_key for item in unregistered_evidence}
+    roster = facts.coordinates.get("covariates") if host_model_rosters else None
+    methods = re.search(r"(?ms)^## Methods[ \t]*$.*?(?=^## |\Z)", text) if roster and roster.host_template else None
+    roster_placed = bool(methods and roster.host_template in methods[0])
     for index, span in enumerate(sentence_spans(text, inline_sections=True), start=1):
         raw = text[span.start:span.end]
-        decision = classify_registered_sentence(raw, span.section, facts)
+        decision = classify_registered_sentence(raw, span.section, facts, preserve_model_rosters=host_model_rosters)
+        in_methods = bool(methods and methods.start() <= span.start < methods.end())
+        if decision is None and in_methods and roster.record.id in span.evidence_ids:
+            roster_placed |= any(claim.kind == "covariates" and facts.matches(claim) is True
+                                 for claim in sentence_coordinates(raw, span.section))
+        if decision is not None and roster and roster.host_template:
+            decision = _repair_writer_model_roster(raw, span, decision, facts, stale_citations)
+            if in_methods and decision.code == METHOD_SENTENCE_REWRITTEN and decision.comparison:
+                roster_placed = True
         if decision is None and not audit_only and span.section == "results":
             replacement = registered_cohort_result_replacement(raw, evidence=evidence, records=per_step_records)
             if replacement and (not replacement[1] or has_method_fact_section(text, replacement[1])):
@@ -2654,6 +2683,9 @@ def adjudicate_registered_sentences(
     edits.extend((edit.start, edit.end, edit.replacement) for edit in sentence_deletion_edits(text, drops))
     for start, end, replacement in sorted(edits, reverse=True):
         text = text[:start] + replacement + text[end:]
+    if not audit_only and methods and not roster_placed:
+        registered_lines.append((roster.host_template, "variables"))
+        feedback.append(RepairFeedback(METHOD_SENTENCE_REWRITTEN, "methods"))
     return place_registered_method_lines(text, registered_lines), tuple(feedback)
 
 

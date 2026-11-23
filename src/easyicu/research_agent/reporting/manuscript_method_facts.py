@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from ..authority.evidence_store import EvidenceEnforcementError, EvidenceStore
+from ..authority.evidence_store import EvidenceEnforcementError, EvidenceStore, prose_requires_numeric_provenance
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from ..authority.manuscript_method_facts import ManuscriptMethodFact
 from ..contracts.executed_method_design import (
@@ -17,7 +17,7 @@ from ..contracts.model_tokens import SURVIVAL_COX_ESTIMATOR
 from ..planning.analysis_types import canonical_analysis_family
 from ..research_context.export_selection import SourceIdentity
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
-from .manuscript_labels import has_cjk, paper_language_display_labels
+from .manuscript_labels import has_cjk, host_fact_display_labels, paper_language_display_labels
 from .manuscript_finding_classes import (
     CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
 )
@@ -324,6 +324,7 @@ def _reader_anchor(anchor: str) -> str:
 
 
 _UNSAFE_COVARIATE_LABEL_RE = re.compile(r"[\d%_{}\[\]<>`*#\n\r;.]")
+_UNSAFE_ROSTER_LABEL = re.compile(r"[%_{}\[\]<>`*#\\|\n\r;.,]|\band\b", re.I)
 
 
 def safe_covariate_label(
@@ -388,6 +389,9 @@ def _covariate_coordinates(
     plan_labels: Mapping[str, str],
     working_labels: Mapping[str, str],
     field: str,
+    *,
+    role: str = "adjustment",
+    approved: bool = False,
 ) -> None:
     approved_names = [labels.get(name, name.replace("_", " ")) for name in names]
     preferred = {**plan_labels, **working_labels}
@@ -407,10 +411,36 @@ def _covariate_coordinates(
     ids_by_alias = _covariate_ids_by_alias(
         names, context, plan_labels, working_labels, labels, display, host_labels, context_labels,
     )
-    statement = ("The registered primary model adjusted for " + ", ".join(approved_names)
-                 if names else "The registered primary model was unadjusted")
+    if role == "prediction":
+        statement = "The executed primary model used these predictors: " + ", ".join(approved_names)
+    else:
+        statement = ("The registered primary model adjusted for " + ", ".join(approved_names)
+                     if names else "The registered primary model was unadjusted")
+    host_template = None
+    if approved:
+        display_labels = host_fact_display_labels(context, preferred)
+        host_template = _host_model_roster(names, display_labels, ids_by_alias, role, record.evidence_id)
     add("covariates", proven_rosters, statement, record, field=field,
-        covariate_roster=CovariateRoster(frozenset(names), ids_by_alias))
+        covariate_roster=CovariateRoster(frozenset(names), ids_by_alias, role), host_template=host_template)
+
+
+def _host_model_roster(names, display_labels, ids_by_alias, role, evidence_id):
+    resolved = [str(display_labels.get(name) or "").strip() for name in names]
+    usable = all(
+        label and len(label) <= 80 and ids_by_alias.get(_words(label)) == name
+        and not (has_cjk(label) or _UNSAFE_ROSTER_LABEL.search(label) or prose_requires_numeric_provenance(label)
+                 or _looks_qualitative_scientific_assertion(f"The model used {label}."))
+        for name, label in zip(names, resolved)
+    )
+    if role == "prediction":
+        prose = ("The executed primary model used these predictors: " + ", ".join(resolved)
+                 if usable else "The primary model used the registered predictor roster")
+    elif not names:
+        prose = "The registered primary model was unadjusted"
+    else:
+        prose = ("The registered primary model adjusted for " + ", ".join(resolved)
+                 if usable else "The primary model used the registered adjustment set")
+    return f"{prose} {{evidence:{evidence_id}}}."
 
 
 def _plan_coordinates(add, plan, record, labels, context, working_labels, prefix):
@@ -453,8 +483,9 @@ def _plan_coordinates(add, plan, record, labels, context, working_labels, prefix
         names, field = family_requirement.covariates, family_path + ".covariates"
     else:
         return
-    if names is not None:
-        _covariate_coordinates(add, names, record, labels, context, plan.display_labels, working_labels, field)
+    if names is not None and canonical_analysis_family(plan.analysis_type) != "prediction_model":
+        _covariate_coordinates(add, names, record, labels, context, plan.display_labels, working_labels, field,
+                               approved=bool(prefix))
 
 
 def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceFacts:
@@ -484,24 +515,26 @@ def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceF
     facts = RegisteredSentenceFacts(
         {}, names, version, bool(context or plan), outcomes,
         source_ref(context_record, "cohort.database"), source_ref(context_record, "cohort.provenance.source_identity.version"),
+        verified_evidence_ids=frozenset(record.evidence_id for record in records),
     )
 
-    def add(kind, values, prose, record, *, template=None, subsection=None, covariate_roster=None, field=""):
+    def add(kind, values, prose, record, *, template=None, subsection=None, covariate_roster=None, field="",
+            host_template=None):
         facts.coordinates[kind] = RecordedCoordinate(
             frozenset(values), template or _bound_template(prose or "", record), subsection, covariate_roster,
-            source_ref(record, field),
+            source_ref(record, field), host_template,
         )
 
     method_facts = evidence.manuscript_method_facts(per_step_records)
     _cohort_coordinates(add, context_source, labels, method_facts)
     working_labels = _working_plan_labels(evidence, records, plan) if plan and prefix else {}
     _plan_coordinates(add, plan, plan_record, labels, context, working_labels, prefix or "")
-    _prediction_coordinates(add, registered_plan, context_source, evidence, per_step_records, plan, labels)
+    _prediction_coordinates(add, registered_plan, context_source, evidence, per_step_records, plan, labels, working_labels)
     _executed_coordinates(add, method_facts, records, facts, plan)
     return facts
 
 
-def _prediction_coordinates(add, plan_source, context_source, evidence, per_step_records, plan, labels):
+def _prediction_coordinates(add, plan_source, context_source, evidence, per_step_records, plan, labels, working_labels):
     from .prediction_manuscript_methods import prediction_cohort_methods
     from .prediction_report_facts import _primary_output
 
@@ -520,10 +553,8 @@ def _prediction_coordinates(add, plan_source, context_source, evidence, per_step
         return
     names = output.summary.get("predictor_roster")
     if isinstance(names, list) and names and all(isinstance(name, str) and name.strip() for name in names):
-        reader_names = [labels.get(name, name.replace("_", " ")) for name in names]
-        aliases = (frozenset(_words(name) for name in names), frozenset(_words(name) for name in reader_names))
-        add("covariates", aliases, "The executed primary model used these predictors: " + ", ".join(reader_names),
-            output.summary_record, field="predictor_roster")
+        _covariate_coordinates(add, names, output.summary_record, labels, context_source[1], plan.display_labels,
+                               working_labels, "predictor_roster", role="prediction", approved=bool(plan_source[2]))
 
 
 def _executed_coordinates(add, method_facts, records, facts, plan):

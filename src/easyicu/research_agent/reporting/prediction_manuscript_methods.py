@@ -267,7 +267,7 @@ def admission_prediction_sentence(sentence):
     return bool(_ADMISSION.search(wording))
 
 
-def place_prediction_methods(scaffold, *, evidence, records, plan):
+def place_prediction_methods(scaffold, *, evidence, records, plan, roster_projected=False):
     output = _primary_output(evidence, records, plan)
     if output is None:
         return scaffold
@@ -277,7 +277,8 @@ def place_prediction_methods(scaffold, *, evidence, records, plan):
 
     evidence_records = evidence.records()
     context_source = _registered_context(evidence, evidence_records)
-    cohort_rules, landmark = prediction_cohort_methods(_registered_plan(evidence, evidence_records), context_source)
+    plan_source = _registered_plan(evidence, evidence_records)
+    cohort_rules, landmark = prediction_cohort_methods(plan_source, context_source)
     methods = _sections(scaffold).get("Methods")
     if methods is not None:
         owned = {rule.text for rule in cohort_rules}
@@ -290,7 +291,8 @@ def place_prediction_methods(scaffold, *, evidence, records, plan):
         )
         summary, row = output.summary, output.row
         roster = summary.get("predictor_roster") or ()
-        if roster and all(isinstance(name, str) and name.strip() for name in roster):
+        if (not (roster_projected and plan_source and plan_source[2])
+                and roster and all(isinstance(name, str) and name.strip() for name in roster)):
             labels = paper_language_display_labels(
                 context_source[1], getattr(plan, "display_labels", None), include_unlabeled=True,
             )
