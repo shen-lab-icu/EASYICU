@@ -33,20 +33,37 @@ Patient batching is a fallback for insufficient memory, not the normal path.
    its own measurement; the AUMC SOFA-2 measurement below therefore does not
    authorise one-shot or 5,000-stay batching for another AUMC module.
 8. An explicit resource budget owns the lower-layer worker configuration as
-   well as the stay batch. At 8,192 MiB this means two internal workers, two
-   Arrow/DuckDB threads, a 2,048 MiB DuckDB limit and a 512 MiB resolver cache;
-   these values are recorded in the output manifest.
+   well as the stay batch. At 8,192 MiB this means one internal worker, one
+   Arrow/DuckDB thread, a 2,048 MiB DuckDB limit and a 512 MiB resolver cache.
+   The output manifest records these values.
 9. The API now executes the recorded plan with **fixed batches by default**.
    It does not grow later batches using the host's available RAM. Explicit
    adaptive growth is experimental and rejected with a fixed resource budget.
    A budgeted batched request requires an output directory and streaming;
    leaving `stream_output_batches=None` automatically enables streaming for
    batched disk exports. An in-memory full-module return is not covered by the
-   measured streaming contract. These settings are not an OS memory hard cap:
-   profiling still requires process-tree monitoring with an enforced stop.
+   measured streaming contract. The parent polls each isolated module
+   worker's process tree on a 50 ms interval. At 87.5% of the fixed budget
+   (7,168 MiB at 8,192 MiB) it stops the worker and its batch children and
+   removes the attempt's unpublished output and spill files. The reserve
+   leaves room for the caller process and growth between samples.
+   The first retry uses the smaller of half the attempted batch and
+   `floor(attempted_size * 0.60 * threshold / observed_peak)`. Each later trip
+   halves the batch, with a floor of one stay. Retries always use fixed
+   boundaries and restart the module. A trip at the floor, on an explicit
+   batch size, or without a streaming destination raises a typed error.
+   Module manifests and execution telemetry include the threshold, tripped
+   peaks, retry sizes, and planned and executed batch counts. An external
+   enforced stop remains necessary for formal profiling because RSS sampling
+   cannot bound allocations between polls.
 10. Deferred merging is restricted to `aumc/respiratory`. `eicu/sofa2_score`
     retains its established append-after-each-child schedule. Both isolation
     and deferred-merge flags are included in module manifests.
+11. Sepsis-3 reads the completed score and suspected-infection outputs by stay,
+    including when any producer or the derivation uses fixed batches. An
+    incomplete upstream producer raises a typed dependency error naming the
+    module. When an upstream module was neither selected nor published, a
+    selected-module run can still stage it through its own streamed producer.
 
 The machine-readable owner is `easyicu.api.extraction.plan_extraction_resources`.
 Its stable reason codes are:
@@ -57,9 +74,17 @@ Its stable reason codes are:
 - `calibrated_fast_path`
 - `unmeasured_profile_memory_guard`
 - `explicit_batch_size`
+- `resource_budget_rss_downgrade` (retry telemetry)
+- `resource_budget_rss_floor_exhausted`, `resource_budget_rss_explicit_batch`
+  and `resource_budget_rss_streaming_unavailable` (terminal guard reason codes)
 
 The legacy reason code `measured_profile_fastest_safe_batch` remains stable
 for callers; it denotes the registered measured plan, not an optimality proof.
+
+For full-cohort eICU-CRD planning, Table 3.7's RSS stops supply newer lower
+bounds for vitals, chemistry, ventilator and vasopressors. With launch headroom,
+these bounds exceed the 8,192 MiB budget, so these modules start with patient
+batches. The live RSS guard checks each attempt against its execution budget.
 
 ## MIMIC-IV v3.1 full-cohort measurements
 

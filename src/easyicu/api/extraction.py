@@ -311,6 +311,16 @@ _STREAM_CALIBRATED_REFERENCE = {
 # with 10% launch headroom; for example blood_gas needs 1,824.1 MiB, so 2 GiB
 # currently available is enough for a full MIMIC-IV one-shot.
 _MEASURED_ONESHOT_HEADROOM = 1.10
+# Table 3.7 (sealed d93795ce4): the RSS stop is a lower bound, not a
+# completed one-shot profile. Apply it only at the measured cohort scale
+# (the reported cohort was rounded down to ten).
+_EICU_RSS_STOP_COHORT_MIN = 200_850
+_EICU_ONESHOT_RSS_STOP_GIB = {
+    "vitals": 7.30,
+    "chemistry": 7.29,
+    "ventilator": 7.36,
+    "vasopressors": 7.28,
+}
 _MEASURED_ONESHOT_PROFILES: Mapping[str, Mapping[str, Mapping[str, float]]] = {
     "hirid": {},
     "aumc": {
@@ -932,9 +942,8 @@ def _measured_oneshot_requirement(
     requested_modules = tuple(dict.fromkeys(str(module) for module in modules or ()))
     if not requested_modules:
         return None
-    profiles = _MEASURED_ONESHOT_PROFILES.get(
-        _normalise_stream_database(database), {}
-    )
+    normalized_database = _normalise_stream_database(database)
+    profiles = _MEASURED_ONESHOT_PROFILES.get(normalized_database, {})
     selected = []
     for module in requested_modules:
         profile = profiles.get(module)
@@ -942,6 +951,11 @@ def _measured_oneshot_requirement(
             return None
         selected.append(profile)
     measured_peak_mb = max(float(profile["peak_rss_mb"]) for profile in selected)
+    if normalized_database == "eicu" and num_patients >= _EICU_RSS_STOP_COHORT_MIN:
+        measured_peak_mb = max(
+            measured_peak_mb,
+            max(_EICU_ONESHOT_RSS_STOP_GIB.get(module, 0) for module in requested_modules) * 1024,
+        )
     return measured_peak_mb * _MEASURED_ONESHOT_HEADROOM, measured_peak_mb
 
 
@@ -1066,12 +1080,14 @@ def _scale_measured_batch_above_baseline(
     return min(int(total_patients), scaled)
 
 
-def _process_tree_rss_mb() -> float:
-    """Return current RSS for this process tree without making psutil mandatory."""
+def _process_tree_rss_mb(root_pid: Optional[int] = None) -> float:
+    """Return current RSS for the specified process tree, defaulting to this process."""
+    if root_pid is None:
+        root_pid = os.getpid()
     try:
         import psutil
 
-        root = psutil.Process(os.getpid())
+        root = psutil.Process(root_pid)
         processes = [root, *root.children(recursive=True)]
         rss = 0
         seen = set()
@@ -1085,14 +1101,28 @@ def _process_tree_rss_mb() -> float:
                 continue
         return rss / (1024.0**2)
     except Exception:
-        try:
-            import resource
-            import sys
+        if os.name == "posix":
+            # The core API can be installed without the webapp's psutil
+            # dependency. A self-only rusage peak misses the module worker.
+            import subprocess
 
-            peak = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-            return peak / (1024.0**2 if sys.platform == "darwin" else 1024.0)
-        except Exception:
-            return 0.0
+            try:
+                snapshot = subprocess.check_output(
+                    ["ps", "-A", "-o", "pid=,ppid=,rss="], text=True, timeout=1,
+                )
+                rss_by_pid = {}
+                children_by_pid = {}
+                for line in snapshot.splitlines():
+                    pid, parent, resident_kib = map(int, line.split())
+                    rss_by_pid[pid] = resident_kib
+                    children_by_pid.setdefault(parent, []).append(pid)
+                tree = [root_pid]
+                for pid in tree:
+                    tree.extend(children_by_pid.get(pid, ()))
+                return sum(rss_by_pid.get(pid, 0) for pid in tree) / 1024.0
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+    return 0.0
 
 
 def _available_memory_mb() -> float:
@@ -1102,6 +1132,72 @@ def _available_memory_mb() -> float:
         return max(0.0, float(get_available_memory_mb()))
     except Exception:
         return 0.0
+
+
+_RSS_GUARD_BUDGET_FRACTION = 0.875
+_RSS_GUARD_POLL_SECONDS = 0.05
+_RSS_GUARD_BATCH_FLOOR = 1
+_RSS_DOWNGRADE_REASON = "resource_budget_rss_downgrade"
+
+
+class ExtractionResourceBudgetExceeded(RuntimeError):
+    """No smaller fixed batch can run under the requested RSS guard."""
+
+    def __init__(self, module: str, reason_code: str, batch_size: int, rss_guard: Dict):
+        super().__init__(f"{reason_code}: {module}")
+        self.module = module
+        self.reason_code = reason_code
+        self.batch_size = batch_size
+        self.rss_guard = rss_guard
+
+
+def _stop_extraction_worker_tree(proc) -> None:
+    """Stop the attempt and all of its isolated batch workers before cleanup."""
+    if os.name == "posix":
+        import signal
+
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            # The child may still be bootstrapping, before setsid(). Catch a
+            # group created in the interval between lookup and process kill.
+            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    else:
+        import psutil
+
+        try:
+            root = psutil.Process(proc.pid)
+            root.suspend()
+            children = root.children(recursive=True)
+        except psutil.NoSuchProcess:
+            children = []
+        for child in reversed(children):
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+        proc.kill()
+        psutil.wait_procs(children, timeout=5)
+    proc.join()
+
+
+def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> Optional[float]:
+    """Join the worker, or return the RSS sample that stopped the attempt."""
+    if rss_threshold_mb is None or getattr(proc, "pid", None) is None:
+        proc.join()
+        return None
+    while proc.exitcode is None:
+        rss_mb = _process_tree_rss_mb(proc.pid)
+        if rss_mb >= rss_threshold_mb:
+            _stop_extraction_worker_tree(proc)
+            return rss_mb
+        proc.join(timeout=_RSS_GUARD_POLL_SECONDS)
+    proc.join()
+    return None
 
 
 class _RSSPeakSampler:
@@ -1255,7 +1351,7 @@ def _resolve_stream_batch_size(
     ):
         return total
     if measured_requirement is not None and available < measured_requirement[0]:
-        if total <= _STREAM_BATCH_MIN:
+        if total <= _STREAM_BATCH_MIN and _normalise_stream_database(database) != "eicu":
             return total
         from ..runtime.memory_manager import MAX_EXTRACT_CHUNKS
 
@@ -1271,6 +1367,8 @@ def _resolve_stream_batch_size(
         # global <=3-scan speed contract.
         planned_chunks = max(2, min(MAX_EXTRACT_CHUNKS, required_chunks))
         batch_size = (total + planned_chunks - 1) // planned_chunks
+        if total <= _STREAM_CALIBRATION_QUANTUM:
+            return batch_size
         batch_size = (
             (batch_size + _STREAM_CALIBRATION_QUANTUM - 1)
             // _STREAM_CALIBRATION_QUANTUM
@@ -4552,6 +4650,7 @@ def _stream_special_extraction_batches(
                 raise SpecialDependencyError(
                     "sepsis_dependency_manifest_unreadable",
                     f"{module_name}: {type(exc).__name__}",
+                    dependency_module=module_name,
                 ) from exc
             if not (
                 isinstance(manifest, dict)
@@ -4562,8 +4661,9 @@ def _stream_special_extraction_batches(
                 raise SpecialDependencyError(
                     "sepsis_dependency_output_missing",
                     f"{module_name}: no {source.name} and no empty-success manifest",
+                    dependency_module=module_name,
                 )
-            return pd.DataFrame(columns=[id_col, *value_columns])
+            return pd.DataFrame(columns=[id_col, "charttime", *value_columns])
         dataset = ds.dataset(source, format="parquet")
         if module_name == "sofa1_score" and dataset.count_rows() > 0:
             _require_sofa1_time_basis(dataset.schema)
@@ -4582,9 +4682,11 @@ def _stream_special_extraction_batches(
             else None
         )
         if dependency_id_col is None:
-            raise ValueError(
+            raise SpecialDependencyError(
+                "sepsis_dependency_schema_invalid",
                 f"streamed dependency {module_name} lacks patient identifier "
-                f"{id_col!r} or canonical 'stay_id'"
+                f"{id_col!r} or canonical 'stay_id'",
+                dependency_module=module_name,
             )
         time_column = next(
             (
@@ -4602,13 +4704,16 @@ def _stream_special_extraction_batches(
             ),
             None,
         )
-        projected = [
-            column
-            for column in dict.fromkeys(
-                [dependency_id_col, time_column, *value_columns]
+        missing = set(value_columns).difference(dataset.schema.names)
+        if missing or (time_column is None and module_name != "sepsis_shared"):
+            raise SpecialDependencyError(
+                "sepsis_dependency_schema_invalid",
+                f"{module_name}: missing columns {sorted(missing)}, time axis {time_column}",
+                dependency_module=module_name,
             )
-            if column is not None and column in dataset.schema.names
-        ]
+        projected = [dependency_id_col, *value_columns]
+        if time_column is not None:
+            projected.append(time_column)
         frame = dataset.to_table(
             columns=projected,
             filter=ds.field(dependency_id_col).isin(ids),
@@ -4838,9 +4943,12 @@ _SPECIAL_DEPENDENCY_DIRNAME = ".special-dependencies"
 class SpecialDependencyError(RuntimeError):
     """A Sepsis-3 dependency module is missing or failed; never derive around it."""
 
-    def __init__(self, reason_code: str, message: str) -> None:
+    def __init__(
+        self, reason_code: str, message: str, *, dependency_module: Optional[str] = None,
+    ) -> None:
         super().__init__(f"{reason_code}: {message}")
         self.reason_code = reason_code
+        self.dependency_module = dependency_module
 
 
 # A Sepsis-3 request without a batch size must not stage its score modules
@@ -4938,7 +5046,9 @@ def _stage_special_dependencies(
     for module in modules:
         target = staging / f"{module}.parquet"
         manifest_target = staging / f"{module}.manifest.json"
-        if published_output_dir:
+        source_dir = Path(group_output_root) / module if group_output_root else None
+        has_group_output = source_dir is not None and source_dir.is_dir()
+        if published_output_dir and not has_group_output:
             published = Path(published_output_dir) / f"{module}.parquet"
             if published.exists():
                 _link(published, target)
@@ -4955,6 +5065,7 @@ def _stage_special_dependencies(
                 raise SpecialDependencyError(
                     "sepsis_dependency_manifest_unreadable",
                     f"{module}: {type(exc).__name__}",
+                    dependency_module=module,
                 ) from exc
             if (
                 isinstance(manifest, dict)
@@ -4968,9 +5079,14 @@ def _stage_special_dependencies(
                 )
                 sources[module] = "published"
                 continue
-        source_dir = Path(group_output_root) / module if group_output_root else None
+            if manifest is not None:
+                raise SpecialDependencyError(
+                    "sepsis_dependency_output_missing",
+                    f"{module}: published manifest without a usable parquet",
+                    dependency_module=module,
+                )
         sources[module] = "group_output"
-        if source_dir is None or not (source_dir / "_manifest.json").is_file():
+        if not has_group_output:
             source_dir = staging / "_produced" / module
             source_dir.mkdir(parents=True, exist_ok=True)
             produce(module, source_dir)
@@ -4979,19 +5095,20 @@ def _stage_special_dependencies(
             manifest = json.loads((source_dir / "_manifest.json").read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError, OSError) as exc:
             raise SpecialDependencyError(
-                "sepsis_dependency_manifest_missing", f"{module}: {exc}"
+                "sepsis_dependency_manifest_missing", module, dependency_module=module,
             ) from exc
         if manifest.get("errors"):
             raise SpecialDependencyError(
                 "sepsis_dependency_module_failed",
-                f"{module}: {list(manifest['errors'])[:3]}",
+                module,
+                dependency_module=module,
             )
         info = (manifest.get("saved") or {}).get(module)
         if info:
             path = Path(str(info.get("path") or ""))
-            if not path.exists():
+            if not path.is_file():
                 raise SpecialDependencyError(
-                    "sepsis_dependency_output_missing", f"{module}: {path}"
+                    "sepsis_dependency_output_missing", module, dependency_module=module,
                 )
             _link(path, target)
         else:
@@ -5033,6 +5150,8 @@ def _run_special_extraction(
     def _published(module: str) -> bool:
         # Published as a parquet, or as the empty-success manifest the
         # streamed reader accepts for a module that completed with zero rows.
+        if group_output_root and (Path(group_output_root) / module).is_dir():
+            return False   # this run's producer owns the dependency
         if (dependency_root / f"{module}.parquet").is_file():
             return True
         try:
@@ -5045,6 +5164,7 @@ def _run_special_extraction(
             raise SpecialDependencyError(
                 "sepsis_dependency_manifest_unreadable",
                 f"{module}: {type(exc).__name__}",
+                dependency_module=module,
             ) from exc
         return (
             isinstance(manifest, dict)
@@ -5244,7 +5364,7 @@ def _capture_worker_failure(
     import traceback
 
     traceback_text = traceback.format_exc()
-    exception_type = sys.exc_info()[0]
+    exception_type, exception, _ = sys.exc_info()
     probe_root = Path(output_root)
     partial_outputs, partial_outputs_sha256 = _failure_output_inventory(probe_root)
     failure_id = f"{time.time_ns()}-{os.getpid()}"
@@ -5270,6 +5390,9 @@ def _capture_worker_failure(
         "private": True,
         "external_llm_allowed": False,
     }
+    if isinstance(exception, SpecialDependencyError):
+        record["reason_code"] = exception.reason_code
+        record["dependency_module"] = exception.dependency_module
     if failure_context:
         allowed_failure_context = {
             "stage",
@@ -5417,6 +5540,9 @@ def _persist_worker_failures(
             "sha256": _sha256_bytes(payload),
             "bytes": len(payload),
         }
+        if record.get("exception_type") == "SpecialDependencyError":
+            summary["reason_code"] = record.get("reason_code")
+            summary["dependency_module"] = record.get("dependency_module")
         if durable_dir is not None:
             destination = durable_dir / f"worker-failure-{record['failure_id']}.json"
             temporary = destination.with_name(f".{destination.name}.tmp")
@@ -5486,8 +5612,17 @@ def _extract_module_group_worker(
     worker adopts it, so the run's recorded values are the worker's.
     """
     import os
+    import multiprocessing as mp
+    import tempfile
     import traceback
     from contextlib import nullcontext
+
+    if resource_budget_mb is not None and mp.parent_process() is not None:
+        if os.name == "posix":
+            os.setsid()
+        # The parent can remove every partial and spill after a forced stop.
+        os.environ["TMPDIR"] = tempfile.tempdir = output_root
+        os.environ["EASYICU_DUCKDB_TEMP_DIR"] = output_root
 
     if resolver_pool_config is not None:
         from easyicu.resolver_pool import adopt_resolver_pool_config
@@ -8808,6 +8943,7 @@ def _publish_native_export_v2(
         "module_peak_rss_mb": module_peak_rss_mb,
         "module_peak_working_set_mb": module_peak_working_set_mb,
         "stream_retry_history": list(result.get("stream_retry_history", [])),
+        **({"rss_guard": result["rss_guard"]} if "rss_guard" in result else {}),
         "stream_resume_events": {
             module: list(result["modules"][module]["stream_resume_events"])
             for module in modules
@@ -9381,8 +9517,10 @@ def extract_database(
         else float(resource_budget_mb)
     )
     resource_execution_limits = None
+    rss_guard_threshold_mb = None
     if resource_budget_mb is not None:
         resource_execution_limits = _resource_budget_execution_limits(resource_budget_mb, max_workers=max_workers)
+        rss_guard_threshold_mb = float(resource_budget_mb) * _RSS_GUARD_BUDGET_FRACTION
     elif max_workers is not None:
         resource_execution_limits = _cpu_execution_limits(max(1, int(max_workers)), max_workers=max_workers)
     resource_plan = plan_extraction_resources(
@@ -9507,6 +9645,8 @@ def extract_database(
         "total_elapsed": 0,
         "output_dir": output_dir,
     }
+    if rss_guard_threshold_mb is not None:
+        result["rss_guard"] = {}
 
     # 分离普通模块和特殊模块
     normal_modules = [m for m in modules if m not in _SPECIAL_CONCEPT_MODULES]
@@ -9519,9 +9659,12 @@ def extract_database(
     mp_ctx = _get_extraction_mp_context(mp)
 
     # ---- 模块分组：组内共享源表扫描（keep_cache），组间子进程隔离 ----
-    group_flag, group_reason = _resolve_extraction_grouping(
-        group_modules, any_streamed_module
-    )
+    if rss_guard_threshold_mb is not None:
+        group_flag, group_reason = False, "fixed_resource_budget"
+    else:
+        group_flag, group_reason = _resolve_extraction_grouping(
+            group_modules, any_streamed_module
+        )
 
     groups = _group_modules_for_extraction(normal_modules, special_modules, group_flag)
     # The run's source binding, opened here with the stay-origin table
@@ -9533,7 +9676,7 @@ def extract_database(
     run_stay_binding = support_stay_binding or (
         child_binding(storage_source(database, data_path)) if data_path and not absence_only else None
     )
-    if (automatic_batch or normalized_module_batch_sizes) and not group_flag:
+    if (automatic_batch or normalized_module_batch_sizes or rss_guard_threshold_mb is not None) and not group_flag:
         # The legacy ungrouped shape kept both Sepsis-3 modules in one worker.
         # Their measured policies differ on eICU (SOFA-1 is 67k, SOFA-2 is
         # one-shot), so split them only for automatic isolated execution.
@@ -9581,8 +9724,32 @@ def extract_database(
 
     n_units_total = len(normal_modules) + len(special_modules)
     units_done = 0
+    dependency_failures = {}
+    rss_downgrades = {module: [] for module in modules}
 
-    def _collect_module_result(tmp_mod_dir: str, mod_name: str) -> Dict:
+    def _partition_count(size: int) -> int:
+        return (num_patients + size - 1) // size if size else 0
+
+    def _rss_guard_receipt(module: str, size: int, executed: int, planned: int) -> Dict:
+        return {
+            "threshold_mb": rss_guard_threshold_mb,
+            "downgrades": rss_downgrades[module],
+            "final_batch_size": size,
+            "executed_batch_count": executed,
+            "planned_batch_count": planned,
+        }
+
+    def _record_rss_guard(module, mod_result, output_manifest, size, executed, planned) -> None:
+        if rss_guard_threshold_mb is not None:
+            receipt = _rss_guard_receipt(module, size, executed, planned)
+            result["rss_guard"][module] = mod_result["rss_guard"] = output_manifest["rss_guard"] = receipt
+
+    def _refuse_extraction(exc):
+        if native_export_v2:
+            exc.quarantine = _quarantine_unpublished_outputs(output_dir, entries_before_extraction, exc)
+        raise exc
+
+    def _collect_module_result(tmp_mod_dir: str, mod_name: str, size: int, streamed: bool) -> Dict:
         """读回单个模块 worker 的 manifest + parquet 输出。"""
         requires_first_in_hosp_output = mod_name == FIRST_IN_HOSP_FROZEN and has_frozen_first_in_hosp(database)
         mod_result = {
@@ -9606,10 +9773,13 @@ def extract_database(
             mod_result["errors"] = [
                 f"{mod_name}: worker produced no manifest (process may have died)"
             ]
+            dependency_failures[mod_name] = "sepsis_dependency_manifest_missing"
             return mod_result
         with open(manifest_path) as f:
             manifest = json.load(f)
         mod_result["errors"] = manifest.get("errors", [])
+        if mod_result["errors"]:
+            dependency_failures[mod_name] = "sepsis_dependency_module_failed"
         # Typed (set from the exception type), for drivers that retry smaller.
         mod_result["memory_exhausted"] = manifest.get("memory_exhausted") is True
         mod_result["warnings"] = manifest.get("warnings", [])
@@ -9680,6 +9850,11 @@ def extract_database(
             "resource_plan": module_resource_plans[mod_name].to_dict(),
             "resource_execution_limits": resource_execution_limits,
         }
+        _record_rss_guard(
+            mod_name, mod_result, output_manifest, size,
+            len(mod_result["stream_batches"]) if streamed else int(not mod_result["errors"]),
+            manifest.get("initial_planned_partition_count") or _partition_count(size),
+        )
         if manifest.get("typed_absence_reasons"):
             mod_result["typed_absence_reasons"] = dict(manifest["typed_absence_reasons"])
             output_manifest["typed_absence_reasons"] = mod_result["typed_absence_reasons"]
@@ -9772,7 +9947,7 @@ def extract_database(
                 n_rows += len(v)
         return n_rows
 
-    def _collect_special_results(tmp_sp_dir: str, sp_modules: List[str]) -> None:
+    def _collect_special_results(tmp_sp_dir: str, sp_modules: List[str], size: int) -> None:
         """读回特殊模块（Sepsis-3）worker 输出到 result['modules']。"""
         nonlocal units_done
         manifest = None
@@ -9841,6 +10016,11 @@ def extract_database(
                     "resource_plan": module_resource_plans[mod_name].to_dict(),
                     "resource_execution_limits": resource_execution_limits,
                 }
+                _record_rss_guard(
+                    mod_name, mod_result, output_manifest, manifest.get("batch_size") or size,
+                    manifest.get("batch_count", 0),
+                    manifest.get("initial_planned_partition_count") or _partition_count(size),
+                )
                 if manifest.get("dependency_staging"):
                     mod_result["dependency_staging"] = manifest["dependency_staging"]
                     output_manifest["dependency_staging"] = manifest["dependency_staging"]
@@ -9908,12 +10088,22 @@ def extract_database(
         if not group_mods and not group_special:
             continue
 
+        for dependency in _special_dependency_modules(group_special):
+            if dependency in dependency_failures:
+                _refuse_extraction(SpecialDependencyError(
+                    dependency_failures[dependency], dependency, dependency_module=dependency,
+                ))
+
         module_specs = [(m, minute_projection.get(m, EXTRACT_MODULES[m])) for m in group_mods]
         group_use_sofa2 = any(_concepts_need_sofa2(c) for _, c in module_specs) or any(
             "sofa2" in m for m in group_special
         )
 
-        tmp_root = tempfile.mkdtemp(prefix="easyicu_grp_")
+        spill_parent = os.environ.get("EASYICU_DUCKDB_TEMP_DIR") if rss_guard_threshold_mb is not None else None
+        if spill_parent:
+            spill_parent = os.path.abspath(os.path.expanduser(spill_parent))
+            os.makedirs(spill_parent, exist_ok=True)
+        tmp_root = tempfile.mkdtemp(prefix="easyicu_grp_", dir=spill_parent)
         # Committed batches of a memory-failed attempt continue here.
         for resumed_module, held in dict(group.get("_resume_dirs") or {}).items():
             shutil.move(held, os.path.join(tmp_root, resumed_module))
@@ -9961,9 +10151,57 @@ def extract_database(
         group_rss_sampler = _RSSPeakSampler(interval_seconds=0.5).start()
         try:
             proc.start()
-            proc.join()
+            tripped_rss_mb = _join_extraction_worker(proc, rss_guard_threshold_mb)
         finally:
             group_rss = group_rss_sampler.stop()
+        if tripped_rss_mb is not None:
+            module = (group_mods + group_special)[0]  # budgeted groups own one module
+            planned = _partition_count(group_batch_size)
+            history = rss_downgrades[module]
+            shutil.rmtree(tmp_root)
+            if module_resource_plans[module].reason_code == "explicit_batch_size":
+                reason = "resource_budget_rss_explicit_batch"
+            elif not oom_stream_fallback_allowed:
+                reason = "resource_budget_rss_streaming_unavailable"
+            elif group_batch_size <= _RSS_GUARD_BATCH_FLOOR:
+                reason = "resource_budget_rss_floor_exhausted"
+            else:
+                reason = None
+            peak = round(tripped_rss_mb, 1)
+            if reason:
+                receipt = _rss_guard_receipt(module, group_batch_size, 0, planned)
+                receipt["process_tree_peak_rss_mb"] = peak
+                _refuse_extraction(ExtractionResourceBudgetExceeded(
+                    module, reason, group_batch_size, receipt,
+                ))
+            next_size = group_batch_size // 2
+            if not history:
+                ratio = rss_guard_threshold_mb / peak
+                next_size = min(next_size, int(group_batch_size * ratio * 0.6))
+            next_size = max(_RSS_GUARD_BATCH_FLOOR, next_size)
+            event = {
+                "modules": [module],
+                "level": "module_worker",
+                "reason_code": _RSS_DOWNGRADE_REASON,
+                "previous_batch_size": group_batch_size,
+                "previous_planned_batch_count": planned,
+                "retry_batch_size": next_size,
+                "retry_planned_batch_count": _partition_count(next_size),
+                "process_tree_peak_rss_mb": peak,
+                "threshold_mb": rss_guard_threshold_mb,
+                "from_one_shot": not group_stream_output_batches,
+            }
+            history.append(event)
+            result["stream_retry_history"].append(event)
+            result["stream_output_batches"] = True
+            pending_groups.appendleft({
+                "modules": group_mods,
+                "special": group_special,
+                "_batch_size": next_size,
+                "_stream_output_batches": True,
+                "_adaptive_stream_batches": False,
+            })
+            continue
         oom_kill_delta = _oom_kill_delta(oom_kills_before, _cgroup_oom_kills())
 
         # 组 worker 硬崩溃（如 OOM kill）：已完成模块正常读回；未完成的
@@ -9999,9 +10237,23 @@ def extract_database(
             )
             result["worker_failures"].extend(persisted_worker_failures)
             attempt_failures = list(persisted_worker_failures)
+            for failure in attempt_failures:
+                if failure.get("exception_type") == "SpecialDependencyError" and failure.get("reason_code"):
+                    shutil.rmtree(tmp_root, ignore_errors=True)
+                    dependency = failure.get("dependency_module")
+                    _refuse_extraction(SpecialDependencyError(
+                        failure["reason_code"],
+                        dependency or "Sepsis-3 dependencies could not be staged",
+                        dependency_module=dependency,
+                    ))
         # A one-shot the planner chose from a stale or optimistic profile may
         # be streamed instead whenever the caller allowed streamed output.
         group_may_stream = group_stream_output_batches or oom_stream_fallback_allowed
+        if rss_guard_threshold_mb is not None and any(
+            module_resource_plans[module].reason_code == "explicit_batch_size"
+            for module in group_mods + group_special
+        ):
+            group_may_stream = False
         memory_error_modules = (
             [] if crashed else _module_memory_errors(tmp_root, group_mods)
         )
@@ -10194,7 +10446,8 @@ def extract_database(
         for mod_name in group_mods:
             try:
                 mod_result = _collect_module_result(
-                    os.path.join(tmp_root, mod_name), mod_name
+                    os.path.join(tmp_root, mod_name), mod_name, group_batch_size,
+                    group_stream_output_batches,
                 )
             except FirstInHospProducerError as exc:
                 shutil.rmtree(tmp_root, ignore_errors=True)
@@ -10223,7 +10476,7 @@ def extract_database(
 
         if group_special:
             _collect_special_results(
-                os.path.join(tmp_root, _SPECIAL_OUTPUT_DIRNAME), group_special
+                os.path.join(tmp_root, _SPECIAL_OUTPUT_DIRNAME), group_special, group_batch_size,
             )
 
         # 清理临时目录
