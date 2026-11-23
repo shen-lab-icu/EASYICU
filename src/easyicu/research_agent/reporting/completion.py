@@ -328,11 +328,21 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
             publication_ready=False, submission_ready=False, publication_artifacts_ready=False,
             paper_authorized=False,
         )
-    if gates.get("manuscript_draft_with_open_items") and (failure := _editorial_delivery_failure(run_dir)):
-        gates.update(
-            host_delivery_failure=failure, manuscript_draft_with_open_items=False,
-            forced_diagnostic_only=True, completion_status="diagnostic_only",
-        )
+    if gates.get("manuscript_draft_with_open_items"):
+        if failure := _editorial_delivery_failure(run_dir):
+            gates.update(
+                host_delivery_failure=failure, manuscript_draft_with_open_items=False,
+                forced_diagnostic_only=True, completion_status="diagnostic_only",
+            )
+        else:
+            # Standalone figure findings become delivery reasons once the draft render is verified.
+            layout_codes = [
+                item["code"] for item in gates.get("manuscript_open_editorial_items", ())
+                if item["code"] in LAYOUT_VISUAL_QA_CODES
+            ]
+            if layout_codes:
+                existing_codes = gates.get("manuscript_editorial_reason_codes", ())
+                gates["manuscript_editorial_reason_codes"] = list(dict.fromkeys((*existing_codes, *layout_codes)))
     critique_stop = blocked_manuscript_critique_detail(run_dir)
     if critique_stop:
         gates.update(
