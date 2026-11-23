@@ -600,9 +600,9 @@ def audit_reader_display_labels(
 ) -> tuple[ReaderLabelFinding, ...]:
     """Audit reader text and typed display slots without interpreting outcome numbers as levels."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
-    from .administrative_authority import without_executed_model_disclosure
     from .manuscript_surface import (
         READER_INTERNAL_TERMS_RE, strip_audit_and_provenance_for_reader, strip_hash_notes,
+        without_executed_model_disclosure,
     )
 
     findings: dict[ReaderLabelFinding, None] = {}

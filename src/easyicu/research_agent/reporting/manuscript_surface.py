@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 from easyicu.synthetic_source_provenance import mark_report
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence, get_args
+from types import MappingProxyType
 
 from ..contracts.manuscript_sentence_context import (
     AUDIT_MARKUP_RE,
@@ -20,7 +21,141 @@ from ..contracts.manuscript_sentence_context import (
     prose_sentences,
     sentence_deletion_bounds,
 )
-from .administrative_authority import project_legacy_model_disclosure
+
+_METHODS_HEADING = re.compile(r"^##[ \t]+(?:Methods|方法)[ \t]*$", re.M | re.I)
+_MODEL_ID = r"`[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}`"
+_LEGACY_MODEL_DISCLOSURE = re.compile(
+    rf"\n\n(?:The language model identities recorded for this EasyICU run were "
+    rf"(?P<en>{_MODEL_ID}(?:, {_MODEL_ID})*)\."
+    rf"|本次运行记录的语言模型为 (?P<zh>{_MODEL_ID}(?:, {_MODEL_ID})*)。)(?=\n[ \t]*\n|\n?\Z)"
+)
+_AI_HEADING_EN = "Use of AI tools"
+_AI_HEADING_ZH = "人工智能工具使用声明"
+_AI_DISCLOSURE_MARKER = "<!-- easyicu:executed-model-disclosure -->"
+_DISPLAY_NAME = re.compile(r"[^\W_][\w .:/()+-]{0,255}")
+_DISPLAY_ROSTER = rf"{_DISPLAY_NAME.pattern}(?:, {_DISPLAY_NAME.pattern})*"
+_AI_DISCLOSURE = re.compile(
+    rf"(?m)^## (?:{_AI_HEADING_EN}|{_AI_HEADING_ZH})[ \t]*\n\n"
+    rf"{re.escape(_AI_DISCLOSURE_MARKER)}\n"
+    rf"(?:Language models used in this EasyICU run: {_DISPLAY_ROSTER}\."
+    rf"|本次 EasyICU 运行使用的语言模型：{_DISPLAY_ROSTER}。)"
+    r"(?=\n[ \t]*\n|\n?\Z)"
+)
+_DECLARATION_BOUNDARY = re.compile(
+    r"^## (?:Supplementary artifact release|Items for the researcher to complete|"
+    r"References|Audit|Numeric provenance|Provenance|参考文献|审计|数值溯源)[ \t]*$|^\[\^",
+    re.M | re.I,
+)
+
+
+def _legacy_model_disclosure(manuscript: str):
+    methods = _METHODS_HEADING.search(manuscript)
+    return _LEGACY_MODEL_DISCLOSURE.match(manuscript, methods.end()) if methods else None
+
+
+def place_executed_model_disclosure(
+    manuscript: str, models: Sequence[str] | Mapping[str, str], *, language: str = "en",
+) -> str:
+    """Bind the host-recorded execution roster to its own declaration."""
+    if not models or not _METHODS_HEADING.search(manuscript):
+        return manuscript
+    displays = models if isinstance(models, Mapping) else dict.fromkeys(models, "")
+    names = (display if _DISPLAY_NAME.fullmatch(display) else model for model, display in displays.items())
+    roster = ", ".join(dict.fromkeys(names))
+    heading, text = (
+        (_AI_HEADING_ZH, f"本次 EasyICU 运行使用的语言模型：{roster}。") if language == "zh"
+        else (_AI_HEADING_EN, f"Language models used in this EasyICU run: {roster}.")
+    )
+    manuscript = without_executed_model_disclosure(manuscript)
+    # A Writer heading cannot override the host declaration.
+    manuscript = re.sub(
+        rf"(?ms)^## (?:{_AI_HEADING_EN}|{_AI_HEADING_ZH})[ \t]*\n.*?(?=^#{1,2}[ \t]|^\[\^|\Z)",
+        "", manuscript,
+    )
+    boundary = _DECLARATION_BOUNDARY.search(manuscript)
+    start = boundary.start() if boundary else len(manuscript)
+    statement = f"## {heading}\n\n{_AI_DISCLOSURE_MARKER}\n{text}"
+    return "\n\n".join(part for part in (manuscript[:start].rstrip(), statement, manuscript[start:].lstrip()) if part).rstrip() + "\n"
+
+
+def without_executed_model_disclosure(manuscript: str) -> str:
+    """Exclude the exact post-binding declaration from scientific numeric replay."""
+    if legacy := _legacy_model_disclosure(manuscript):
+        return manuscript[:legacy.start()] + manuscript[legacy.end():]
+    return _AI_DISCLOSURE.sub("", manuscript, count=1)
+
+
+def project_legacy_model_disclosure(manuscript: str) -> str:
+    """Read older bound manuscripts with the current declaration placement."""
+    if legacy := _legacy_model_disclosure(manuscript):
+        language = legacy.lastgroup
+        models = re.findall(r"`([^`]+)`", legacy[language])
+        return place_executed_model_disclosure(manuscript, models, language=language)
+    return manuscript
+
+
+WriterFailureCode = Literal["writer_provider_failed", "writer_empty_output", "writer_validation_failed"]
+WRITER_FAILURE_CODES = frozenset(get_args(WriterFailureCode))
+WRITER_REWRITE_ACTION = "Write the report again"
+
+REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
+UNSUPPORTED_NONNUMERIC_PROSE_REMOVED = "MANUSCRIPT_UNSUPPORTED_NONNUMERIC_PROSE_REMOVED"
+REGISTERED_LABEL_REPLACED = "MANUSCRIPT_REGISTERED_LABEL_REPLACED"
+CRITIC_REVIEW_UNAVAILABLE = "MANUSCRIPT_CRITIC_REVIEW_UNAVAILABLE"
+WRITER_FALLBACK_LITERATURE_PENDING = "writer_fallback_literature_pending"
+METHOD_SENTENCE_REWRITTEN = "method_sentence_rewritten_from_record"
+METHOD_SENTENCE_REMOVED = "method_sentence_removed_unsupported"
+PRIMARY_AIM_RESULT_UNAVAILABLE = "MANUSCRIPT_PRIMARY_AIM_RESULT_UNAVAILABLE"
+TIMING_AUDIT_RESULT_UNAVAILABLE = "MANUSCRIPT_TIMING_AUDIT_RESULT_UNAVAILABLE"
+TIMING_HANDLING_UNRECORDED = "MANUSCRIPT_TIMING_HANDLING_UNRECORDED"
+
+# Bounded, single-line researcher-facing instructions, without manuscript excerpts.
+EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
+    {
+        **dict.fromkeys(WRITER_FAILURE_CODES, WRITER_REWRITE_ACTION + " and review the open sections."),
+        WRITER_FALLBACK_LITERATURE_PENDING: "Add the verified literature support required by the manuscript sections.",
+        "MANUSCRIPT_DISPLAY_LABEL_MISSING": "Add a reader display label for each unnamed category.",
+        "MANUSCRIPT_TITLE_MISSING": "Add a concise study title before review.",
+        "MANUSCRIPT_KEYWORDS_MISSING": "Add a Keywords line naming the clinical concepts and study design.",
+        "MANUSCRIPT_SECTION_MISSING": "Add the missing manuscript section using only registered study evidence.",
+        "MANUSCRIPT_SECTION_EMPTY": "Complete the empty section using only registered study evidence.",
+        REQUIRED_SECTION_INCOMPLETE: "Section {section} needs researcher completion.",
+        UNSUPPORTED_NONNUMERIC_PROSE_REMOVED: "Verify the omitted methodological or limitation statement before restoring it.",
+        METHOD_SENTENCE_REWRITTEN: "Review the method statement rewritten from the registered study record.",
+        METHOD_SENTENCE_REMOVED: "Verify the omitted method statement against the study record before restoring it.",
+        REGISTERED_LABEL_REPLACED: "Confirm the registered display labels in the revised prose.",
+        CRITIC_REVIEW_UNAVAILABLE: "Complete the independent manuscript review before submission.",
+        PRIMARY_AIM_RESULT_UNAVAILABLE: "State the missing primary aim result in {section} using its registered estimate and denominator.",
+        TIMING_AUDIT_RESULT_UNAVAILABLE: "Report the flagged primary timing results in Methods using the registered audit counts.",
+        TIMING_HANDLING_UNRECORDED: "Register and report how the primary comparison handled flagged timestamps and any shortened observation windows.",
+        "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY": "Complete the missing or empty subsection using only registered study evidence.",
+        "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY": "Add a brief evidence-bound summary sentence beside the table or figure callout.",
+        "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY": "Complete every required structured Abstract label using verified study results.",
+        "MANUSCRIPT_ABSTRACT_CONCLUSION_DUPLICATES_RESULTS": "Rewrite the Abstract Conclusions line to interpret rather than repeat the Results line.",
+        "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION": "Add a brief study-specific interpretation grounded in the reported findings.",
+        "MANUSCRIPT_BASELINE_METHODS_INCOMPLETE": "State how the baseline predictors were summarized and handled in Methods.",
+        "MANUSCRIPT_BASELINE_VARIABLE_ABSENT_FROM_TABLE_ONE": "Align the baseline variables listed in Methods with the executed baseline table, or remove uncomputed variable names from Methods.",
+        "MANUSCRIPT_UNVERIFIED_CITATION_DROPPED": "Verify and supply complete bibliographic metadata for the dropped reference, or revise the claim that depended on it.",
+        "MANUSCRIPT_SECTION_TRUNCATED": "Complete the truncated sentence or paragraph using only registered study evidence.",
+        "MANUSCRIPT_INTERNAL_TERM_EXPOSED": "Replace internal system phrasing with standard clinical prose.",
+        "MANUSCRIPT_VARIABLE_DEFINITION_CONTEXT_MISSING": "State the operational variable definitions clearly in Methods.",
+        "MANUSCRIPT_DEFINITION_ABSENT_FROM_DICTIONARY": "Supply the verified clinical definition from the variable dictionary and replace the researcher placeholder.",
+        "MANUSCRIPT_DISPLAY_NOT_CALLED_OUT": "Reference the registered table or figure in the corresponding Results subsection.",
+        "MANUSCRIPT_REPEATED_PARAGRAPH": "Remove or rewrite the duplicated paragraph so each section contributes distinct prose.",
+        "MANUSCRIPT_REGISTERED_DEMO_SOURCE_MISSING": "Restore the data source statement from the registered demo release.",
+        "MANUSCRIPT_REPEATED_SENTENCE": "Remove or rephrase the duplicated sentence across sections.",
+        "MANUSCRIPT_METRIC_UNNAMED": "Name the statistical metric explicitly alongside the reported value.",
+        "MANUSCRIPT_ESTIMATE_WITHOUT_VALUE": "Verify and include the registered numeric estimate or remove the unsupported mention.",
+        "MANUSCRIPT_NUMERIC_OVERPRECISION": "Round the reported decimal precision to match standard clinical reporting conventions.",
+        "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED": "Either register statistics for the diagnostic or sensitivity analysis promised in Methods, remove the unexecuted promise from Methods, or note its absence in Limitations.",
+        "MANUSCRIPT_HOST_REMOVED_UNSUPPORTED_CLAIM": "Review the section where the host deleted an unsupported scientific-claim sentence and add verified prose if needed.",
+        "MANUSCRIPT_HOST_REMOVED_UNBINDABLE_NUMERIC": "Review the section where the host deleted an unbindable numeric sentence and cite registered outputs if needed.",
+        "MANUSCRIPT_HOST_REPLACED_RECORDED_DEFINITION": "Review the host-inserted dictionary definition or placeholder and confirm wording before external review.",
+        "MANUSCRIPT_HOST_DEDUPLICATED_REPEATED_SENTENCE": "Review the section where the host removed a verbatim repeated sentence to ensure smooth transitions.",
+        "writer_question_part_uncovered": "Place the host-verified result statement for this planned question part in Results.",
+    }
+)
+
 
 EDITORIAL_APPENDIX_TITLE = "Items for the researcher to complete"
 RESEARCHER_COMPLETION_PLACEHOLDER_RE = re.compile(
@@ -37,8 +172,6 @@ _EDITORIAL_ENTRY = re.compile(_EDITORIAL_CODE_PREFIX.pattern + r"[^\n]*\n?")
 
 
 def _remove_stray_editorial_entries(text: str) -> str:
-    from .manuscript_finding_classes import EDITORIAL_OPEN_ITEM_INSTRUCTIONS
-
     return _EDITORIAL_ENTRY.sub(
         lambda entry: "" if entry["code"] in EDITORIAL_OPEN_ITEM_INSTRUCTIONS else entry[0], text,
     )
