@@ -2460,6 +2460,7 @@ def upsert_context(
     _server_design_variance_basis_write: bool = False,
     _server_plan_deliverables_write: bool = False,
     _server_covariate_omissions_write: bool = False,
+    _server_population_missing_policy_write: bool = False,
     _server_agent_landmark_decision: bool = False,
     _server_skill_attachments_write: bool = False,
 ) -> Dict[str, Any]:
@@ -2552,6 +2553,29 @@ def upsert_context(
         if current and "question" in patch and patch["question"] != current.get("question") and current.get("plan_deliverables"):
             patch["plan_deliverables"] = None
         proposed_context = {**dict(current or {}), **patch}
+        if not _server_population_missing_policy_write and (
+            "confirmations" in patch or "question" in patch or "data_source" in patch
+        ):
+            from easyicu.research_agent.planning.population_spec import is_population_missing_policy_confirmation
+
+            saved = {
+                key: value for key, value in ((current or {}).get("confirmations") or {}).items()
+                if is_population_missing_policy_confirmation(key)
+            }
+            confirmations = dict(proposed_context.get("confirmations") or {})
+            for key, value in tuple(confirmations.items()):
+                if not is_population_missing_policy_confirmation(key):
+                    continue
+                if saved.get(key) is not value:
+                    raise StudyContextError({
+                        "error": "study_population_missing_policy_server_owned",
+                        "field": "confirmations",
+                    })
+                confirmations.pop(key)
+            if current and all(current.get(field) == proposed_context.get(field) for field in ("question", "data_source")):
+                confirmations.update(saved)
+            if confirmations != proposed_context.get("confirmations"):
+                patch["confirmations"] = proposed_context["confirmations"] = confirmations
         if (
             current and current.get(COVARIATE_OPERATIONALIZATION_OMISSIONS)
             and not _server_covariate_omissions_write

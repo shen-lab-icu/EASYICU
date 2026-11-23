@@ -17,7 +17,13 @@ from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.contracts.frozen_payload import thaw_payload
 from easyicu.research_agent.planning.population_compile import compile_population
 from easyicu.research_agent.planning.cohort_contract import cohort_concept_id_scope, sealed_cohort_concept_ids
-from easyicu.research_agent.planning.population_spec import PopulationSpec
+from easyicu.research_agent.planning.population_spec import (
+    ConditionPresent,
+    EventAbsent,
+    Measurement,
+    PopulationSpec,
+    population_missing_policy_keys,
+)
 from easyicu.research_agent.planning.progressive_artifacts import ProgressivePlanningAuthority
 from easyicu.research_agent.planning.progressive_contract import (
     ProgressivePlanCompileReceipt, ProgressivePlanSkeleton,
@@ -35,6 +41,68 @@ _FILES = {
     "progressive_plan_compile_receipt": "progressive_plan_compile_receipt.json",
     "research_context": "research_context.json",
 }
+POPULATION_DECISION = "population_criterion_decision_unconfirmed"
+_MISSING_POLICY_COPY = {
+    "complete_case": (
+        "Exclude stays with missing values (recommended default)", "排除数值缺失的记录（推荐默认）",
+        "Exclude a stay when a listed criterion cannot be evaluated.",
+        "所列条件无法判定时，排除该条记录。",
+    ),
+    "treat_as_not_met": (
+        "Treat the condition as not met", "视为条件未满足",
+        "Missing values fail inclusion conditions and do not trigger exclusion predicates.",
+        "缺失值视为未满足纳入条件，也不会触发排除判定。",
+    ),
+    "stop": (
+        "Stop if any value is missing", "数值缺失时停止",
+        "Stop analysis if a listed criterion cannot be evaluated for a remaining stay.",
+        "如剩余记录中有所列条件无法判定，停止分析。",
+    ),
+}
+
+
+def population_missing_policy_question(
+    projection: Any, *, study: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Offer one explicit policy for the unresolved criteria of this reviewed plan."""
+    if not isinstance(projection, Mapping):
+        return None
+    plan_sha256 = projection.get("plan_sha256")
+    raw_criteria = projection.get("criteria")
+    if not isinstance(plan_sha256, str) or len(plan_sha256) != 64 or not isinstance(raw_criteria, list):
+        return None
+    try:
+        spec = PopulationSpec.model_validate({"criteria": [row["criterion"] for row in raw_criteria]})
+    except (KeyError, TypeError, ValueError):
+        return None
+    unresolved = [
+        item for item in spec.criteria
+        if isinstance(item, (ConditionPresent, EventAbsent, Measurement)) and item.missing_policy is None
+    ]
+    if not unresolved:
+        return None
+    question = str(study.get("question") or "")
+    card = {
+        "plan_sha256": plan_sha256,
+        "default_option": "complete_case",
+        "confirmation_keys": [population_missing_policy_keys(item, question) for item in unresolved],
+        "options": [
+            {
+                "option_id": option, "kind": "decision",
+                "label_en": label_en, "label_zh": label_zh, "effect_en": effect_en, "effect_zh": effect_zh,
+                "requirement_en": "Review the revised population and approve the new plan before analysis.",
+                "requirement_zh": "分析前请核对修订后的人群并批准新计划。",
+            }
+            for option, (label_en, label_zh, effect_en, effect_zh) in _MISSING_POLICY_COPY.items()
+        ],
+    }
+    return {
+        "code": POPULATION_DECISION,
+        "question": "Choose how to handle missing or indeterminate values for " + ", ".join(item.quote for item in unresolved),
+        "question_zh": "请选择以下人群条件遇到缺失或无法判定的数值时如何处理：" + "、".join(item.quote for item in unresolved),
+        "requires_user_authorization": True,
+        "decision_context": {**card, "card_sha256": canonical_sha256(card)},
+    }
 
 
 def _bytes(path: Path, digest: str) -> bytes:

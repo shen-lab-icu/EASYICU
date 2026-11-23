@@ -86,6 +86,10 @@ def _item(row: Mapping[str, Any]) -> Dict[str, Any]:
         item["omission_accepted"] = True
     if row.get("reason_code") == UNKNOWN_KIND_REASON:
         item["reason_code"] = UNKNOWN_KIND_REASON
+    if isinstance(row.get("missing_exposure_owners"), list):
+        item["missing_exposure_owners"] = [
+            _text(value, 128) for value in row["missing_exposure_owners"][:MAX_REQUIREMENT_CONCEPTS]
+        ]
     if isinstance(row.get("design_gap"), Mapping):
         item["reason_code"] = row["design_gap"].get("reason_code")
         item["design_gap"] = dict(row["design_gap"])
@@ -171,6 +175,7 @@ def question_requirement_forward_decision(
         for row in judged
         if row.get("disposition") == "not_covered"
         and not isinstance(row.get("exposure_choice"), Mapping)
+        and not row.get("missing_exposure_owners")
         and row.get("reason_code") != UNKNOWN_KIND_REASON
     ]
     requirements = _card_requirements(actionable)
@@ -357,6 +362,8 @@ def project_question_requirement_notes(
         ),
         "unstated": unstated[:8],
     }
+    if judged_on_plan_under_review and any(row.get("disposition") == "adopted_default_with_limitation" for row in judged):
+        projected["partial_answer"] = True
     if forward is not None:
         projected["forward_decision"] = forward
     return projected

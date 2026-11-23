@@ -49,6 +49,8 @@ from pydantic import (
     model_validator,
 )
 
+from ..canonical_json import canonical_sha256
+
 POPULATION_SPEC_SCHEMA_VERSION = "easyicu.population_spec/1"
 MAX_POPULATION_CRITERIA = 8
 MAX_CONDITION_CONCEPTS = 4
@@ -310,6 +312,40 @@ PopulationCriterion = Annotated[
     ],
     Field(discriminator="kind"),
 ]
+
+POPULATION_MISSING_POLICY_OPTIONS = ("complete_case", "treat_as_not_met", "stop")
+_MISSING_POLICY_PREFIXES = dict(zip(POPULATION_MISSING_POLICY_OPTIONS, ("pop_cc_", "pop_nm_", "pop_st_")))
+
+
+def is_population_missing_policy_confirmation(key: str) -> bool:
+    return key.startswith(tuple(_MISSING_POLICY_PREFIXES.values()))
+
+
+def population_missing_policy_keys(criterion: PopulationCriterion, question: str) -> dict[str, str]:
+    """Bind a choice to the question and the criterion's scientific coordinates."""
+    coordinates = criterion.model_dump(mode="json", exclude={"id", "quote", "source", "missing_policy"})
+    digest = canonical_sha256({"question": question, "criterion": coordinates})
+    return {option: prefix + digest for option, prefix in _MISSING_POLICY_PREFIXES.items()}
+
+
+def apply_population_missing_policy(
+    criterion: PopulationCriterion, question: str, confirmations: Mapping[str, Any],
+) -> PopulationCriterion:
+    if not isinstance(criterion, (ConditionPresent, EventAbsent, Measurement)) or not confirmations:
+        return criterion
+    selected = [
+        option for option, key in population_missing_policy_keys(criterion, question).items()
+        if confirmations.get(key) is True
+    ]
+    if not selected:
+        return criterion
+    if len(selected) != 1:
+        raise ValueError("conflicting researcher choices for population missing values")
+    # EventAbsent is compiled as an exclusion predicate for event presence.
+    policy = "stop" if selected[0] == "stop" else "exclude"
+    if selected[0] == "treat_as_not_met" and (criterion.role == "exclude" or isinstance(criterion, EventAbsent)):
+        policy = "retain"
+    return criterion.model_copy(update={"missing_policy": policy})
 
 
 #: Each criterion kind and the model that states it.

@@ -1604,11 +1604,11 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
                 "label_en": "Adopt default handling and record the limitation",
                 "label_zh": "采用默认处理并记录局限",
                 "effect_en": (
-                    "Adopt host default handling for unanswered requirement items, "
-                    "record the limitation in the plan review, and regenerate an approvable plan."
+                    "Keep the unanswered requirements visible as limitations and regenerate "
+                    "a candidate for review as a partial answer."
                 ),
                 "effect_zh": (
-                    "对当前计划未能覆盖的题面要求采用默认处理、在审阅与报告中记录局限，并生成可批准的计划。"
+                    "将未回答的要求明确记录为局限，并重新生成仅能部分回答问题的候选方案供审阅。"
                 ),
                 "requirement_en": (
                     "The plan review and report will explicitly state the recorded limitation."
@@ -1633,7 +1633,7 @@ _AUTHORIZATION_DECISION_SPECS: Mapping[str, Mapping[str, Any]] = {
                 "requirement_en": "Nothing is sent automatically; review and edit the request first.",
                 "requirement_zh": "不会自动发送，请先核对并补充所需修改。",
                 "draft_en": (
-                    "Please revise and regenerate the research plan so it addresses the "
+                    "Please revise the research plan for review so it addresses the "
                     "unanswered question requirements: "
                 ),
                 "draft_zh": (
@@ -3959,6 +3959,28 @@ def _strip_duplicate_study_sensitivity_specs(
     return kept if removed_any else None
 
 
+def _compile_population_missing_policy_choice(
+    *, study: Mapping[str, Any], option_id: str,
+    decision_card: Mapping[str, Any] | None, card_sha256: str | None,
+) -> CompiledPlanDecision:
+    from easyicu.research_agent.planning.population_spec import POPULATION_MISSING_POLICY_OPTIONS
+
+    if not isinstance(decision_card, Mapping) or not card_sha256 or card_sha256 != decision_card.get("card_sha256"):
+        raise PlanDecisionError("plan_decision_card_mismatch", "The population review changed. Reload it before choosing.")
+    if option_id not in POPULATION_MISSING_POLICY_OPTIONS:
+        raise PlanDecisionError("plan_decision_option_unknown", "Choose one of the reviewed missing-value policies.")
+    confirmations = ScientificConfiguration.inspect(study).merge_confirmations()
+    for keys in decision_card["confirmation_keys"]:
+        for key in keys.values():
+            confirmations.pop(key, None)
+        confirmations[keys[option_id]] = True
+    option = next(row for row in decision_card["options"] if row["option_id"] == option_id)
+    return CompiledPlanDecision(
+        patch={"confirmations": confirmations}, display_label_en=option["label_en"], display_label_zh=option["label_zh"],
+        next_action="replan",
+    )
+
+
 def compile_plan_decision(
     *,
     decision_code: str,
@@ -3973,6 +3995,12 @@ def compile_plan_decision(
 
     code = str(decision_code or "").strip()
     option = str(option_id or "").strip()
+    from .population_spec_review import POPULATION_DECISION
+
+    if code == POPULATION_DECISION:
+        return _compile_population_missing_policy_choice(
+            study=study, option_id=option, decision_card=decision_card, card_sha256=card_sha256,
+        )
     if code == COVARIATE_OPERATIONALIZATION_DECISION:
         return _compile_covariate_operationalization_decision(
             option_id=option,
