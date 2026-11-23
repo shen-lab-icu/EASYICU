@@ -105,6 +105,9 @@ from .manuscript_audit_repair import (
     NUMERIC_REMOVAL,
     UnregisteredEvidence,
     adjudicate_registered_sentences,
+    preserve_bound_on_error,
+    integrity_diagnostics,
+    rejected_bound_manuscript,
     clean_strict_editorial_prose,
     enforce_after_evidence_removals,
     enforce_outside_stale_evidence,
@@ -188,6 +191,7 @@ from .manuscript_state import (
     MANIFEST_COMMENT_RE as _MANIFEST_COMMENT_RE,
 )
 from .manuscript_state import (
+    BlockedBody,
     ManuscriptState,
     persist_manuscript_critique as _persist_manuscript_critique,
     render_not_generated,
@@ -1882,15 +1886,27 @@ def _audit_registered_sentences(scaffold, evidence, per_step_records, run_dir) -
 
 
 def _registered_edits_or_rejections(
-    scaffold, evidence, per_step_records, run_dir, unregistered_evidence, strict_enforce,
+    scaffold, evidence, per_step_records, unregistered_evidence, strict_enforce,
 ) -> bool:
     """True when registered-sentence adjudication or strict editorial cleaning would edit the scaffold."""
     preview, record_edits = adjudicate_registered_sentences(
-        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
+        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
         unregistered_evidence=unregistered_evidence,
     )
     _, _, _, editorial_rejections = clean_strict_editorial_prose(preview, strict_enforce)
     return bool(record_edits or editorial_rejections)
+
+
+def _strict_writer_rejections(error: EvidenceEnforcementError) -> tuple[list[str], list[str]]:
+    if error.detail.get("integrity_findings"):
+        raise error
+    def sentences(key: str) -> list[str]:
+        rows = error.detail.get(key)
+        if not isinstance(rows, list):
+            return []
+        return [str(sentence).strip() for sentence in rows if str(sentence).strip()]
+
+    return sentences("removed_sentences"), sentences("unsupported_scientific_claim_sentences")
 
 
 def _draft_manuscript(
@@ -2134,7 +2150,7 @@ def _draft_manuscript(
             message="Recorded Writer section structure repair attempts.",
             detail={"reason_code": "writer_section_structure_repairs", "receipts": repair_receipts},
         ))
-    _audit_registered_sentences(scaffold, evidence, per_step_records, run_dir)
+    _audit_registered_sentences(scaffold, evidence, per_step_records, None)
     scaffold = _repair_robustness_reader_prose(
         scaffold=scaffold,
         run_dir=run_dir,
@@ -2269,28 +2285,13 @@ def _draft_manuscript(
         strict_scientific_claim_sentences: List[str] = []
         try:
             if _registered_edits_or_rejections(
-                scaffold, evidence, per_step_records, run_dir, unregistered_evidence, strict_enforce,
+                scaffold, evidence, per_step_records, unregistered_evidence, strict_enforce,
             ):
                 # Keep the original checkpoint so the binder can log each
                 # deletion on both first execution and resume.
                 defer_validation = True
         except EvidenceEnforcementError as exc:
-            raw_missing = (exc.detail or {}).get("removed_sentences", [])
-            if isinstance(raw_missing, list):
-                strict_missing_sentences = [
-                    str(sentence).strip()
-                    for sentence in raw_missing
-                    if str(sentence).strip()
-                ]
-            raw_claims = (exc.detail or {}).get(
-                "unsupported_scientific_claim_sentences", []
-            )
-            if isinstance(raw_claims, list):
-                strict_scientific_claim_sentences = [
-                    str(sentence).strip()
-                    for sentence in raw_claims
-                    if str(sentence).strip()
-                ]
+            strict_missing_sentences, strict_scientific_claim_sentences = _strict_writer_rejections(exc)
         # Keep duplicate sentences: the same unsupported prose can appear in
         # Abstract, Results and Conclusion, and each occurrence must be removed
         # or replaced before the unchanged STRICT gate can pass.
@@ -2931,7 +2932,7 @@ def _bind_and_review_manuscript(
     finding_start = len(findings)
     writer_scaffold = scaffold
     scaffold, editorial_feedback = adjudicate_registered_sentences(
-        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
+        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
         unregistered_evidence=unregistered_evidence,
     )
     demo_source = registered_demo_source(context)
@@ -2979,7 +2980,7 @@ def _bind_and_review_manuscript(
         if codes:
             from .manuscript_draft_delivery import stop_for_integrity_codes
 
-            raise stop_for_integrity_codes(codes, detail) from exc
+            raise stop_for_integrity_codes(codes, detail, body=BlockedBody(scaffold, "writer_scaffold")) from exc
         raise
     if evidence_feedback:
         _record_binding_filter(
@@ -3040,7 +3041,7 @@ def _bind_and_review_manuscript(
     except EvidenceEnforcementError as exc:
         from .manuscript_draft_delivery import stop_for_integrity_codes
 
-        raise stop_for_integrity_codes((UNVERIFIED_EVIDENCE,), exc.detail) from exc
+        raise stop_for_integrity_codes((UNVERIFIED_EVIDENCE,), exc.detail, body=BlockedBody(evidence_bound_scaffold, "writer_scaffold")) from exc
     bound, demoted_missing_ids = _demote_unresolved_evidence_placeholders(
         bound_unfiltered
     )
@@ -3049,19 +3050,20 @@ def _bind_and_review_manuscript(
         removed_tbd_sentences
         and pipeline._evidence_enforcement_mode is EvidenceEnforcementMode.STRICT
     ):
-        raise EvidenceEnforcementError(
-            f"STRICT evidence mode: writer emitted {len(removed_tbd_sentences)} "
+        raise rejected_bound_manuscript(
+            bound_unfiltered, f"STRICT evidence mode: writer emitted {len(removed_tbd_sentences)} "
             f"sentence(s) containing [TBD]/[TODO]/[TK] placeholder(s). "
             f"The bound manuscript must not carry unresolved writer "
             f"placeholders before submission.",
             detail={"tbd_sentences": removed_tbd_sentences},
         )
-    bound, numeric_feedback, filter_loss, repair_scaffold = _filter_manuscript_numbers(
-        bound, strict=pipeline._evidence_enforcement_mode is EvidenceEnforcementMode.STRICT,
-        writer_scaffold=writer_scaffold, evidence_drops=evidence_drops, evidence=evidence,
-        per_step_records=per_step_records, literature=literature, plan=plan, primary_result_facts=primary_result_facts,
-        claim_labels=claim_labels, run_dir=run_dir, findings=findings,
-    )
+    with preserve_bound_on_error(bound):
+        bound, numeric_feedback, filter_loss, repair_scaffold = _filter_manuscript_numbers(
+            bound, strict=pipeline._evidence_enforcement_mode is EvidenceEnforcementMode.STRICT,
+            writer_scaffold=writer_scaffold, evidence_drops=evidence_drops, evidence=evidence,
+            per_step_records=per_step_records, literature=literature, plan=plan, primary_result_facts=primary_result_facts,
+            claim_labels=claim_labels, run_dir=run_dir, findings=findings,
+        )
     # A Writer that failed wrote no sections for the host's sentences to survive in.
     if not writer_error_message:
         findings.extend(_bound_host_fact_findings(
@@ -3102,11 +3104,12 @@ def _bind_and_review_manuscript(
     if result_claim_finding is not None:
         findings.append(result_claim_finding)
     side_findings = collect_side_findings(per_step_records)
-    bound, language_guard_detail = enforce_writer_claim_language(
-        bound,
-        enforcement_mode=pipeline._evidence_enforcement_mode,
-        side_findings=side_findings,
-    )
+    with preserve_bound_on_error(bound):
+        bound, language_guard_detail = enforce_writer_claim_language(
+            bound,
+            enforcement_mode=pipeline._evidence_enforcement_mode,
+            side_findings=side_findings,
+        )
     if language_guard_detail:
         findings.append(
             ValidationFinding(
@@ -3152,19 +3155,17 @@ def _bind_and_review_manuscript(
             "evidence-bound prose for this run. See manifest findings for the "
             "writer and evidence-binding errors.",
         )
-    # Value-level provenance binding: attach a footnote next to every
-    # numeric value in the manuscript pointing to the exact step /
-    # field / evidence id that produced it. STRICT mode raises when a
-    # number cannot be traced; SOFT mode marks it inline so reviewers
-    # see the gap without breaking the bound output.
-    bound, numeric_binding_map, untraced_numerics = bind_numeric_values(
-        bound,
-        evidence=evidence,
-        enforcement_mode=pipeline._evidence_enforcement_mode,
-        per_step_records=per_step_records,
-        literature=literature,
-        **method_fact_binding(evidence, per_step_records),
-    )
+    # Attach numeric provenance footnotes. STRICT raises on untraceable numbers.
+    # SOFT marks them inline for review.
+    with preserve_bound_on_error(bound):
+        bound, numeric_binding_map, untraced_numerics = bind_numeric_values(
+            bound,
+            evidence=evidence,
+            enforcement_mode=pipeline._evidence_enforcement_mode,
+            per_step_records=per_step_records,
+            literature=literature,
+            **method_fact_binding(evidence, per_step_records),
+        )
     filter_counts = [
         finding.detail["removed_sentence_count"] for finding in findings
         if (finding.detail or {}).get("reason_code") in FILTER_FINDING_CODES
@@ -3517,9 +3518,18 @@ def _append_deferred_source_flow(
     claims = {**binding.numeric_binding_map, **new_claims, **outcome_claims}
     current_records = evidence.current_verified_records(per_step_records)
     # Raise on a broken link before replacing any reader-facing manuscript.
-    build_manuscript_reader(manuscript=bound, evidence=evidence, binding_map=claims,
-        plan=plan, literature=literature, evidence_records=current_records,
-        untraced_numerics=binding.untraced_numerics, context=context, language=language)
+    try:
+        build_manuscript_reader(manuscript=bound, evidence=evidence, binding_map=claims,
+            plan=plan, literature=literature, evidence_records=current_records,
+            untraced_numerics=binding.untraced_numerics, context=context, language=language)
+    except ManuscriptRegisteredLabelLeak as exc:
+        from .manuscript_draft_delivery import stop_for_integrity_codes
+
+        _record_reader_label_findings(findings, exc.findings)
+        raise stop_for_integrity_codes(
+            (finding.code for finding in exc.findings if finding.blocking), run_dir=run_dir, evidence=evidence,
+            diagnostics=integrity_diagnostics(bound, {}, label_findings=exc.findings), body=BlockedBody(bound, "bound"),
+        ) from exc
     bound = write_report(binding.bound_path, bound, context.cohort.provenance)
     record = evidence.register_file(kind="log", description="Manuscript with locally verified source-population counts.",
         source_path=binding.bound_path, evidence_id="manuscript_scaffold_bound", producer="pipeline",
@@ -4464,26 +4474,34 @@ def _prepare_manuscript_delivery(
     """Apply delivery gates and re-audit any deferred source flow."""
     from .manuscript_draft_delivery import stop_for_integrity_codes
 
+    def stop(codes, detail=None, *, store=evidence):
+        body = BlockedBody(binding.bound, "bound")
+        codes = tuple(codes)
+        diagnostics = integrity_diagnostics(
+            body.text, {**(detail or {}), "reason_codes": codes},
+            label_findings=binding.reader_label_findings, audit_findings=findings,
+        )
+        return stop_for_integrity_codes(
+            codes, detail, run_dir=run_dir, evidence=store, diagnostics=diagnostics, body=body,
+        )
+
     if binding.integrity_codes:
-        raise stop_for_integrity_codes(binding.integrity_codes, run_dir=run_dir, evidence=evidence)
+        raise stop(binding.integrity_codes)
     try:
         bound_matches = binding.bound_path.read_text(encoding="utf-8") == binding.bound
     except (OSError, UnicodeError):
         bound_matches = False
     if not bound_matches:
-        raise stop_for_integrity_codes(("MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",), run_dir=run_dir, evidence=evidence)
+        raise stop(("MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",))
     if any(finding.blocking for finding in binding.reader_label_findings):
-        raise stop_for_integrity_codes(
-            (finding.code for finding in binding.reader_label_findings if finding.blocking),
-            run_dir=run_dir, evidence=evidence,
-        )
+        raise stop(finding.code for finding in binding.reader_label_findings if finding.blocking)
     try:
         load_current_evidence_snapshot(run_dir)
     except EvidenceAuthorityIntegrityError as exc:
-        raise stop_for_integrity_codes((UNVERIFIED_EVIDENCE,), run_dir=run_dir) from exc
+        raise stop((UNVERIFIED_EVIDENCE,), store=None) from exc
     current_records = evidence.current_verified_records(per_step_records)
     if not _links_match_verified_evidence(binding.bound, current_records, evidence.get):
-        raise stop_for_integrity_codes((UNVERIFIED_EVIDENCE,), run_dir=run_dir, evidence=evidence)
+        raise stop((UNVERIFIED_EVIDENCE,))
     causal_blockers = _causal_delivery_blockers(
         bound=binding.bound,
         evidence_records=current_records,
@@ -4501,19 +4519,13 @@ def _prepare_manuscript_delivery(
             critique=_blocked_manuscript_critique(reason),
             run_dir=run_dir, evidence=evidence, producer="pipeline",
         )
-        raise stop_for_integrity_codes((CAUSAL_ASSOCIATIONAL_CLAIM,), run_dir=run_dir, evidence=evidence)
+        raise stop((CAUSAL_ASSOCIATIONAL_CLAIM,), findings[-1].detail)
 
-    try:
-        binding = _append_deferred_source_flow(
-            pipeline, binding=binding, draft=draft, context=context, plan=plan,
-            evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
-            per_step_records=per_step_records, language=language,
-        )
-    except ManuscriptRegisteredLabelLeak as exc:
-        _record_reader_label_findings(findings, exc.findings)
-        raise stop_for_integrity_codes(
-            (finding.code for finding in exc.findings if finding.blocking), run_dir=run_dir, evidence=evidence,
-        ) from exc
+    binding = _append_deferred_source_flow(
+        pipeline, binding=binding, draft=draft, context=context, plan=plan,
+        evidence=evidence, run_dir=run_dir, findings=findings, literature=literature,
+        per_step_records=per_step_records, language=language,
+    )
     return binding, None
 
 

@@ -34,6 +34,8 @@ from ..contracts.model_tokens import (
 from ..planning.analysis_types import canonical_analysis_family
 from ..planning.sensitivity_authority import EXECUTABLE_METHODS_BY_STRATEGY
 
+from .manuscript_state import CoordinateComparison, CoordinateValue, RegisteredRecord
+
 FindingClass = Literal["integrity", "editorial"]
 
 REQUIRED_SECTION_INCOMPLETE = "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE"
@@ -343,7 +345,7 @@ def is_writer_fallback_literature_pending(detail: Any) -> bool:
 @dataclass(frozen=True)
 class StudyCoordinate:
     kind: str
-    value: str | float | tuple[str, float, float] | frozenset[str] | None = None
+    value: CoordinateValue | None = None
 
 
 @dataclass(frozen=True)
@@ -357,10 +359,11 @@ class CovariateRoster:
 
 @dataclass(frozen=True)
 class RecordedCoordinate:
-    values: frozenset[str | float | tuple[str, float, float] | frozenset[str]]
+    values: frozenset[CoordinateValue]
     template: str | None = None
     subsection: str | None = None
     covariate_roster: CovariateRoster | None = None
+    record: RegisteredRecord | None = None
 
 
 @dataclass
@@ -370,6 +373,8 @@ class RegisteredSentenceFacts:
     source_version: str | None = None
     registered: bool = False
     outcome_aliases: frozenset[str] = frozenset()
+    source_record: RegisteredRecord | None = None
+    version_record: RegisteredRecord | None = None
 
     def matches(self, claimed: StudyCoordinate) -> bool | None:
         fact = self.coordinates.get(claimed.kind)
@@ -606,6 +611,7 @@ class RegisteredSentenceDecision:
     code: str
     replacement: str = ""
     subsection: str | None = None
+    comparison: CoordinateComparison | None = None
 
 
 _EDITORIAL_UNSAFE = re.compile(
@@ -631,16 +637,24 @@ def classify_registered_sentence(
             return RegisteredSentenceDecision(CLINICAL_RECOMMENDATION)
         if claimed.kind == "source":
             if facts.source_names and claimed.value not in facts.source_names:
-                return RegisteredSentenceDecision(SOURCE_RECORD_CONTRADICTION)
+                return RegisteredSentenceDecision(SOURCE_RECORD_CONTRADICTION, comparison=CoordinateComparison(
+                    claimed.kind, claimed.value, facts.source_names, facts.source_record,
+                ))
         elif claimed.kind == "version":
             if facts.source_version and claimed.value != facts.source_version:
-                return RegisteredSentenceDecision(SOURCE_RECORD_CONTRADICTION)
+                return RegisteredSentenceDecision(SOURCE_RECORD_CONTRADICTION, comparison=CoordinateComparison(
+                    claimed.kind, claimed.value, frozenset({facts.source_version}), facts.version_record,
+                ))
         elif facts.matches(claimed) is False:
+            record = facts.coordinates[claimed.kind]
+            code = METHOD_RECORD_CONTRADICTION
             if claimed.kind in {"inclusion", "exclusion"}:
-                return RegisteredSentenceDecision(COHORT_RECORD_CONTRADICTION)
-            if claimed.kind in {"outcome", "outcome_type"}:
-                return RegisteredSentenceDecision(OUTCOME_RECORD_CONTRADICTION)
-            return RegisteredSentenceDecision(METHOD_RECORD_CONTRADICTION)
+                code = COHORT_RECORD_CONTRADICTION
+            elif claimed.kind in {"outcome", "outcome_type"}:
+                code = OUTCOME_RECORD_CONTRADICTION
+            return RegisteredSentenceDecision(code, comparison=CoordinateComparison(
+                claimed.kind, claimed.value, record.values, record.record,
+            ))
     nonnumeric_text = re.sub(r"\btime zero\b", "time origin", text, flags=re.I)
     if (
         not facts.registered or _EDITORIAL_UNSAFE.search(nonnumeric_text)

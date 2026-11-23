@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 import copy
 from dataclasses import dataclass, is_dataclass, replace
 import hashlib
@@ -41,6 +42,7 @@ from .manuscript_finding_classes import (
     RegisteredSentenceDecision, classify_finding_code,
     classify_registered_sentence,
 )
+from .manuscript_state import BlockedBody, IntegrityFinding
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
     DEFINITION_NOT_FROM_DICTIONARY,
@@ -1547,9 +1549,46 @@ def run_manuscript_audit_repair(
     findings: list[Any], run_dir: Path | None, evidence: Any, skip_repair: bool = False,
     context: Any = None,
 ) -> tuple[Any, Any]:
-    """Repair section-owned findings before the normal final manuscript gates."""
-    start = len(findings)
+    """Repair section-owned findings and persist diagnostics only for terminal stops."""
+    from .manuscript_draft_delivery import persist_integrity_error
+
     repair = BoundedRepair()
+    candidate = None
+    binding = None
+    finding_start = len(findings)
+
+    def checked_bind(current):
+        nonlocal candidate, binding, finding_start
+        candidate, binding, finding_start = current, None, len(findings)
+        binding = bind(current)
+        return binding
+
+    try:
+        return _run_manuscript_audit_repair(
+            draft=draft, bind=checked_bind, section_errors=section_errors, findings=findings,
+            run_dir=run_dir, evidence=evidence, skip_repair=skip_repair, context=context, repair=repair,
+        )
+    except EvidenceEnforcementError as exc:
+        body = getattr(exc, "blocked_body", None) or blocked_body_for_binding(binding)
+        if body is None and candidate is not None:
+            body = BlockedBody(candidate.scaffold, "writer_scaffold")
+        diagnostics = integrity_diagnostics(
+            body.text if body else "", exc.detail,
+            label_findings=getattr(binding, "reader_label_findings", ()),
+            audit_findings=findings[finding_start:],
+        )
+        persist_integrity_error(
+            exc, run_dir=run_dir, evidence=evidence, receipt=repair.receipt,
+            body=body, diagnostics=diagnostics,
+        )
+        raise
+
+
+def _run_manuscript_audit_repair(
+    *, draft, bind, section_errors, findings, run_dir, evidence, skip_repair, context,
+    repair: BoundedRepair,
+):
+    start = len(findings)
     receipt = repair.receipt
     receipt.update(schema_version="easyicu.manuscript_audit_repair/1", status="not_needed")
     current = draft(None)
@@ -1630,9 +1669,7 @@ def run_manuscript_audit_repair(
         ):
             receipt.update(
                 status="non_repairable", remaining_codes=init_detail["reason_codes"],
-                integrity_stop={key: init_detail[key] for key in ("reason_codes", "forward_action")},
             )
-            _persist(run_dir, evidence, receipt)
             raise
         if init_detail.get("code") == LOSS_STOP:
             receipt.update(
@@ -2005,7 +2042,8 @@ def run_manuscript_audit_repair(
         from .manuscript_draft_delivery import forward_action_for_delivery_stop, stop_for_integrity_codes
 
         if codes := getattr(binding, "integrity_codes", ()):
-            raise stop_for_integrity_codes(codes, run_dir=run_dir, evidence=evidence)
+            raise stop_for_integrity_codes(codes, body=blocked_body_for_binding(binding),
+                                           diagnostics=integrity_diagnostics_for_binding(binding, findings[start:]))
 
         stop_reason = (
             "untraced_numerics_present"
@@ -2364,7 +2402,8 @@ def run_manuscript_audit_repair(
     if codes := getattr(binding, "integrity_codes", ()):
         from .manuscript_draft_delivery import stop_for_integrity_codes
 
-        raise stop_for_integrity_codes(codes, run_dir=run_dir, evidence=evidence)
+        raise stop_for_integrity_codes(codes, body=blocked_body_for_binding(binding),
+                                           diagnostics=integrity_diagnostics_for_binding(binding, findings[start:]))
     if not errors and not last_rejection and _coverage_findings(binding):
         receipt["status"] = "non_repairable"
     if delivered_authority_changed:
@@ -2570,18 +2609,18 @@ def delete_spans(text: str, spans: Sequence[SentenceSpan]) -> str:
 
 
 def adjudicate_registered_sentences(
-    text: str, *, evidence, per_step_records, run_dir: Path, audit_only: bool = False,
+    text: str, *, evidence, per_step_records, run_dir: Path | None, audit_only: bool = False,
     unregistered_evidence: Sequence[UnregisteredEvidence] = (),
 ) -> tuple[str, tuple[RepairFeedback, ...]]:
     """Apply the classification against current authority before Writer prose is replaced."""
     facts = registered_sentence_facts(evidence, per_step_records)
-    integrity = set()
+    integrity = []
     edits = []
     feedback = []
     drops = []
     registered_lines = []
     stale_citations = {item.sentence_key for item in unregistered_evidence}
-    for span in sentence_spans(text, inline_sections=True):
+    for index, span in enumerate(sentence_spans(text, inline_sections=True), start=1):
         raw = text[span.start:span.end]
         decision = classify_registered_sentence(raw, span.section, facts)
         if decision is None and not audit_only and span.section == "results":
@@ -2591,7 +2630,7 @@ def adjudicate_registered_sentences(
         if decision is None:
             continue
         if classify_finding_code(decision.code) == "integrity":
-            integrity.add(decision.code)
+            integrity.append(IntegrityFinding(decision.code, span.section, index, raw, decision.comparison))
         elif not audit_only and span.key not in stale_citations:
             code = decision.code
             if decision.subsection:
@@ -2608,7 +2647,10 @@ def adjudicate_registered_sentences(
     if integrity:
         from .manuscript_draft_delivery import stop_for_integrity_codes
 
-        raise stop_for_integrity_codes(integrity, run_dir=run_dir, evidence=evidence)
+        raise stop_for_integrity_codes(
+            (finding.code for finding in integrity), run_dir=run_dir, evidence=evidence,
+            diagnostics=integrity, body=BlockedBody(text, "writer_scaffold"),
+        )
     edits.extend((edit.start, edit.end, edit.replacement) for edit in sentence_deletion_edits(text, drops))
     for start, end, replacement in sorted(edits, reverse=True):
         text = text[:start] + replacement + text[end:]
@@ -2684,6 +2726,118 @@ def clean_strict_editorial_prose(
 _SENTENCE_EDITING = SimpleNamespace(
     delete_spans=delete_spans, sentence_key=sentence_key, sentence_spans=sentence_spans,
 )
+
+
+def rejected_bound_manuscript(
+    text: str, message: str, *, detail: dict[str, Any],
+) -> EvidenceEnforcementError:
+    from .manuscript_draft_delivery import ManuscriptIntegrityError
+
+    return ManuscriptIntegrityError(message, detail=detail, body=BlockedBody(text, "bound"))
+
+
+@contextmanager
+def preserve_bound_on_error(text: str) -> Iterator[None]:
+    """Carry the exact evidence-bound input if its check raises before returning."""
+    try:
+        yield
+    except EvidenceEnforcementError as exc:
+        raise rejected_bound_manuscript(text, str(exc), detail=exc.detail) from exc
+
+
+def blocked_body_for_binding(binding: Any) -> BlockedBody | None:
+    if text := getattr(binding, "bound", ""):
+        return BlockedBody(text, "bound")
+    return None
+
+
+def integrity_diagnostics_for_binding(binding: Any, findings: Sequence[Any] = ()) -> tuple[IntegrityFinding, ...]:
+    return integrity_diagnostics(
+        binding.bound, {"reason_codes": getattr(binding, "integrity_codes", ())},
+        label_findings=getattr(binding, "reader_label_findings", ()), audit_findings=findings,
+    )
+
+
+def _label_occurs(sentence: str, key: str) -> bool:
+    if not key:
+        return False
+    if re.search(rf"(?<!\w){re.escape(key)}(?!\w)", sentence, re.I):
+        return True
+    scope, separator, level = key.partition("=")
+    if not separator:
+        return False
+    if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", level):
+        return bool(re.search(rf"(?<!\w){re.escape(level)}(?!\w)", sentence, re.I))
+    aliases = "|".join(re.escape(name) for name in (scope, scope.replace("_", " "), "group"))
+    return bool(re.search(rf"(?<!\w)(?:{aliases})[\s=:：]+(?:group |level |category )?[\"']?"
+                          rf"{re.escape(level)}(?!\w|\.\d)", sentence, re.I))
+
+
+def integrity_diagnostics(
+    text: str, detail: Mapping[str, Any], *, label_findings: Sequence[Any] = (),
+    audit_findings: Sequence[Any] = (),
+) -> tuple[IntegrityFinding, ...]:
+    """Resolve reported excerpts and code leaks against the audited document."""
+    spans = tuple(enumerate(sentence_spans(text, inline_sections=True), start=1))
+    result: list[IntegrityFinding] = []
+
+    def add_excerpt(code: str, excerpt: str, section: str = "manuscript") -> None:
+        if not isinstance(excerpt, str) or not excerpt.strip():
+            return
+        key = sentence_key(excerpt).strip(" .。!?")
+        if not key:
+            return
+        matches = [
+            IntegrityFinding(code, span.section, index, text[span.start:span.end])
+            for index, span in spans if key in span.key
+        ]
+        result.extend(matches or [IntegrityFinding(code, section, sentence=excerpt)])
+
+    for item in label_findings:
+        if not item.blocking:
+            continue
+        leaked = (item.key,) if item.key else ()
+        matches = [
+            IntegrityFinding(item.code, span.section, index, raw, leaked_codes=leaked)
+            for index, span in spans
+            if item.surface == "prose" and _label_occurs(
+                AUDIT_SENTENCE_CITATIONS_RE.sub("", raw := text[span.start:span.end]), item.key,
+            )
+        ]
+        result.extend(matches or [IntegrityFinding(item.code, item.surface, leaked_codes=leaked)])
+
+    reason_codes = detail.get("reason_codes") or (detail.get("code") or "MANUSCRIPT_AUDIT_NON_REPAIRABLE",)
+    for occurrence in detail.get("untraced_occurrences") or ():
+        if not isinstance(occurrence, Mapping) or not isinstance(occurrence.get("start"), int):
+            continue
+        for index, span in spans:
+            if span.start <= occurrence["start"] < span.end:
+                result.append(IntegrityFinding(NUMERIC_REMOVAL, span.section, index, text[span.start:span.end]))
+                break
+    for code in reason_codes:
+        for key in ("removed_sentences", "unsupported_scientific_claim_sentences", "tbd_sentences",
+                    "forbidden_terms", "side_finding_leak"):
+            for excerpt in detail.get(key) or ():
+                add_excerpt(code, excerpt)
+        for hit in detail.get("hits") or ():
+            if isinstance(hit, Mapping):
+                add_excerpt(code, hit.get("sentence", ""))
+        for removal in detail.get("removals") or ():
+            if isinstance(removal, Mapping):
+                section = str(removal.get("path") or "manuscript")
+                for excerpt in (removal.get("facts") or {}).get("excerpts", ()):
+                    add_excerpt(code, excerpt, section)
+    for finding in audit_findings:
+        if getattr(finding, "severity", None) != "error":
+            continue
+        info = getattr(finding, "detail", None) or {}
+        for row in info.get("findings") or ():
+            if isinstance(row, Mapping) and row.get("code"):
+                for excerpt in row.get("excerpts") or ():
+                    add_excerpt(row["code"], excerpt, str(row.get("section") or "manuscript"))
+        for excerpt in info.get("untraced_numerics") or ():
+            add_excerpt(NUMERIC_REMOVAL, excerpt)
+    return tuple(dict.fromkeys(result))
 
 
 def _section_at(text: str, position: int) -> str:
