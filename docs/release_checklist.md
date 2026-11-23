@@ -85,6 +85,10 @@ evidence, the release remains blocked or its scope and claims must be reduced.
       hand-computed values may be retained only as oracle checks.
 - [ ] Bind tables, figures, statistics, and prose claims to their exact evidence
       receipts and fail closed on stale or mismatched artifacts.
+- [ ] Use offline manuscript-gate replay for saved prose gates only. All archived
+      records replay as blocked because the archives lack the complete run plan and
+      evidence authority required for delivery. Establish delivery only through
+      end-to-end runs on the candidate image.
 - [ ] Retain cost, latency, provider/model identity, retry, and failure evidence
       for any real-provider benchmark claim.
 
