@@ -156,10 +156,12 @@ def require_preserved_section_tokens(
             prior_tokens = Counter({token: prior_tokens[token] for token in protected_tokens[section]})
         next_tokens = Counter(t for key, block in candidate if key == section for t in manuscript_binding_tokens(block))
         if missing := prior_tokens - next_tokens:
+            detail = {"check": "section_tokens", "section": section, "missing_tokens": dict(missing)}
+            if protected_tokens is not None:
+                detail["code"] = "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED"
             raise EvidenceEnforcementError(
                 "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED: an existing evidence or claim binding changed.",
-                detail={"code": "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED", "check": "section_tokens",
-                        "section": section, "missing_tokens": dict(missing)},
+                detail=detail,
             )
 
 
