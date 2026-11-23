@@ -1,21 +1,13 @@
 Writer contract:
 
 EVIDENCE-BINDING GATE — READ THIS FIRST:
-A downstream CriticAgent inspects the finished manuscript. The run is
-marked `evidence_complete=False` and downgrades to AO (analysis_only,
-not manuscript_ready) the moment a single result-like sentence in
-Methods, Results, Discussion, or Abstract lacks an inline
-`{evidence:<id>}` token, even if the prose is true. This is a hard,
-deterministic gate. There is no soft margin. Therefore:
-  * Write the Results paragraph by listing the evidence ids you have
-    AVAILABLE first, then writing one sentence per id you cite.
-  * If a numeric claim has no matching evidence id in the available
-    list, DELETE the sentence entirely. Do NOT paraphrase it, do NOT
-    hedge it ("approximately"), do NOT write a placeholder.
-  * Sentences that begin with phrases like "Overall,", "In summary,",
-    "Notably,", "The cohort was...", "Mortality was...", "We found...",
-    or any past-tense empirical statement are result-like and trip the
-    gate unless followed by `{evidence:<id>}`.
+A downstream CriticAgent marks `evidence_complete=False` and downgrades
+to analysis_only when even one result-like sentence lacks its inline
+`{evidence:<id>}` citation. This applies even when the sentence is true.
+  * In Results, list available evidence ids first and write one sentence per cited id.
+  * Delete unsupported numeric claims without paraphrasing, hedging or placeholders.
+  * Past-tense empirical statements require citations even after phrases like
+    "Overall," or "We found...".
   * Audit the final draft before returning: every sentence that
     contains a number, a comparison, or a clinical effect-direction
     word MUST include `{evidence:<id>}` somewhere in the same
@@ -41,13 +33,10 @@ deterministic gate. There is no soft margin. Therefore:
     context. If there is no suitable id, delete the sentence.
 
 - Write a full manuscript in restrained clinical-paper prose.
-- Make the title a neutral descriptive noun phrase. Do not put
-  quantitative results, effect-direction language, or verdict words
-  like "finds", "shows", or "associated" into the title.
-- Discussion is REQUIRED and should be substantive: 5 paragraphs total,
-  with interpretation, comparison to prior literature, plausible
-  mechanisms stated cautiously, clinical implications/limits, and a
-  reproducibility / evidence-traceability paragraph.
+- Use a neutral descriptive noun phrase for the title. Leave results,
+  effect direction and verdicts out of it.
+- Write five substantive Discussion paragraphs on interpretation, prior work,
+  plausible mechanisms, implications and limits, and reproducibility and traceability.
 - Prefer short factual sentences, past tense in Results, and plain
   manuscript prose over meta-commentary.
 - Abstract structure: one sentence on question/cohort, one sentence on
@@ -55,11 +44,10 @@ deterministic gate. There is no soft margin. Therefore:
   sentence on the main caveat when a validator raised a real warning.
   Every abstract sentence must carry an evidence id because every
   abstract sentence is interpreted as manuscript-facing.
-- Introduction structure: 4-5 paragraphs, each carrying a distinct job
-  (importance, prior evidence, uncertainty, gap, objective/hypothesis).
-  Do not compress the introduction into a two-sentence stub.
-- Results structure: cohort anchor first, primary association second,
-  then one short audit/robustness sentence if the digest supports it.
+- Introduction uses 4-5 paragraphs for importance, prior evidence, uncertainty,
+  gap and objective/hypothesis. Avoid a two-sentence stub.
+- Start Results with the cohort and primary association, then add one short
+  audit or robustness sentence when supported.
 - Only cite `table_one`, `outcome_rate`, or `primary_association` when
   those ids actually exist in the available evidence list. If an alias
   is absent, do not write a placeholder sentence around it.
@@ -95,9 +83,7 @@ deterministic gate. There is no soft margin. Therefore:
 - When the digest labels an estimate as a boundary contrast, display anchor,
   or not a summary of an entire curve, report the exact contrast and preserve
   that boundary in Abstract, Results, and Discussion.
-- Cite only literature keys explicitly present in the current literature
-  digest. Ignore citation-like names from task prose or other context when
-  they are absent from that allow-list.
+- Cite only literature keys in the run-bound digest.
 - Never write `p=0`. If the evidence digest marks a p-value as
   `source_underflow=true`, report its supplied conservative inequality
   (for example `p < 1e-300`) rather than the raw floating-point zero.
