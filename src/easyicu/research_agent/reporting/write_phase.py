@@ -114,6 +114,7 @@ from .manuscript_audit_repair import (
     numeric_removal_feedback,
     remove_unsupported_editorial_prose,
     removal_losses,
+    require_stale_citation_section_tokens,
     scaffold_without_removed_sentences,
     sentence_key,
     unregistered_evidence_feedback,
@@ -821,9 +822,18 @@ def _persist_reader_artifacts(
     evidence_records: Sequence[Any],
     untraced_numerics: Sequence[str] | None = None,
     language: str = "en",
+    bound_path: Path | None = None,
 ) -> None:
     """Persist what the reader and the signing reviewer read beside the bound text."""
 
+    if bound_path is not None:
+        persisted = bound_path.read_bytes()
+        if persisted != bound.encode("utf-8"):
+            raise EvidenceEnforcementError(
+                "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED: the saved body differs from the bound manuscript.",
+                detail={"code": "MANUSCRIPT_REPAIR_AUTHORITY_CHANGED"},
+            )
+        bound = persisted.decode("utf-8")
     _persist_manuscript_provenance_artifact(
         bound=bound, numeric_binding_map=numeric_binding_map, run_dir=run_dir,
         evidence=evidence, findings=findings, plan=plan, literature=literature,
@@ -2657,7 +2667,7 @@ def _append_binding_audit_notes(bound, findings, metric_citation_findings):
 
 def _filter_manuscript_numbers(
     bound, *, strict, writer_scaffold, evidence_drops, evidence, per_step_records,
-    literature, plan, primary_result_facts, claim_labels, run_dir, findings, numeric_sources,
+    literature, plan, primary_result_facts, claim_labels, run_dir, findings, numeric_sources, unregistered_evidence,
 ):
     if not strict:
         return bound, (), (), None
@@ -2683,6 +2693,7 @@ def _filter_manuscript_numbers(
             before_filter=writer_scaffold,
         )
     repair_scaffold = scaffold_without_removed_sentences(repair_scaffold, numeric_drops)
+    require_stale_citation_section_tokens(writer_scaffold, repair_scaffold, unregistered_evidence)
     if removed:
         numeric_filtered_path = run_dir / "manuscript_scaffold_numeric_filtered.md"
         numeric_filtered_path.write_text(numeric_sources["label_spans"].release(filtered), encoding="utf-8")
@@ -3087,7 +3098,8 @@ def _bind_and_review_manuscript(
             bound, strict=pipeline._evidence_enforcement_mode is EvidenceEnforcementMode.STRICT,
             writer_scaffold=writer_scaffold, evidence_drops=evidence_drops, evidence=evidence,
             per_step_records=per_step_records, literature=literature, plan=plan, primary_result_facts=primary_result_facts,
-            claim_labels=claim_labels, run_dir=run_dir, findings=findings, numeric_sources=numeric_sources,
+            claim_labels=claim_labels, run_dir=run_dir, findings=findings,
+            numeric_sources=numeric_sources, unregistered_evidence=unregistered_evidence,
         )
     # A Writer that failed wrote no sections for the host's sentences to survive in.
     if not writer_error_message:
@@ -3344,8 +3356,7 @@ def _bind_and_review_manuscript(
             bound=bound, numeric_binding_map=numeric_binding_map, run_dir=run_dir,
             evidence=evidence, findings=findings, context=context, plan=plan, literature=literature,
             evidence_records=evidence.current_verified_records(per_step_records),
-            untraced_numerics=untraced_numerics,
-            language=manuscript_language,
+            untraced_numerics=untraced_numerics, language=manuscript_language, bound_path=bound_path,
         )
 
     if demoted_missing_ids or caveat_finding:
@@ -3559,7 +3570,7 @@ def _append_deferred_source_flow(
     _persist_reader_artifacts(bound=bound, numeric_binding_map=claims, run_dir=run_dir,
         evidence=evidence, findings=findings, context=context, plan=plan, literature=literature,
         evidence_records=current_records, untraced_numerics=binding.untraced_numerics,
-        language=language)
+        language=language, bound_path=binding.bound_path)
     _persist_manuscript_quality_artifacts(bound=bound, bound_evidence_id=record.evidence_id,
         run_dir=run_dir, evidence=evidence, findings=findings, analysis_plan=plan,
         context=context,
@@ -4462,25 +4473,31 @@ def _draft_bind_and_repair_manuscript(
                 )
         return with_absent_target_repairs(errors, draft.absent_owner_claim_targets)
 
+    def write_editorial_body(binding, bound):
+        _, path, _ = _register_bound_scaffold(
+            bound, evidence=evidence, run_dir=run_dir, context=context,
+            writer_probe_mode=False, writer_probe_failed_steps=(),
+        )
+        record_result_facts(bound, binding.primary_result_facts, run_dir=run_dir, evidence=evidence)
+        _persist_reader_artifacts(
+            bound=bound, numeric_binding_map=binding.numeric_binding_map, run_dir=run_dir,
+            evidence=evidence, findings=findings, context=context, plan=execute_result.plan,
+            literature=literature, evidence_records=evidence.current_verified_records(per_step_records),
+            untraced_numerics=binding.untraced_numerics, language=run_language, bound_path=path,
+        )
+
     try:
         draft, binding = run_manuscript_audit_repair(
             draft=draft_candidate, bind=bind_candidate, section_errors=section_errors,
             findings=findings, run_dir=run_dir, evidence=evidence, skip_repair=writer_probe_mode, context=context,
+            write_editorial_body=write_editorial_body,
         )
     finally:
         persist_writer_request_receipts(run_dir, evidence, request_receipts)
     from .manuscript_draft_delivery import is_delivered_with_open_items
 
-    if not writer_probe_mode and is_delivered_with_open_items(run_dir, binding.bound):
-        record_result_facts(binding.bound, binding.primary_result_facts, run_dir=run_dir, evidence=evidence)
-        _persist_reader_artifacts(
-            bound=binding.bound, numeric_binding_map=binding.numeric_binding_map, run_dir=run_dir,
-            evidence=evidence, findings=findings, context=context, plan=execute_result.plan,
-            literature=literature, evidence_records=evidence.current_verified_records(per_step_records),
-            untraced_numerics=binding.untraced_numerics,
-            language=run_language,
-        )
-    elif getattr(draft, "writer_failure", None) and draft.host_refill_sections:
+    if (getattr(draft, "writer_failure", None) and draft.host_refill_sections
+            and not is_delivered_with_open_items(run_dir, binding.bound)):
         from .manuscript_finding_classes import _blocked_critique
 
         critique = _blocked_critique(
