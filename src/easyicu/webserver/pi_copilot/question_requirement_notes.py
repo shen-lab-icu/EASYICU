@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.planning.progressive_contract import fit_explanatory_text
+from easyicu.research_agent.planning.question_quote import QuestionQuoteMatcher
 from easyicu.research_agent.planning.question_requirements import (
     INVALID_REQUIREMENT_CLAUSES,
     MAX_QUESTION_REQUIREMENTS,
@@ -31,6 +32,7 @@ from easyicu.research_agent.planning.question_requirements import (
     QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
     QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
     UNKNOWN_KIND_REASON,
+    question_requirement_can_adopt_default,
     question_requirement_is_primary,
 )
 
@@ -155,18 +157,13 @@ def question_requirement_forward_decision(
     judged_on_plan_under_review: bool,
     study: Mapping[str, Any] | None = None,
     analysis_type: str | None = None,
+    question: str | None = None,
 ) -> Optional[Dict[str, Any]]:
     """Typed forward decision options for actionable uncovered or capability-gap rows.
 
-    Actionable ``not_covered`` rows receive ``QUESTION_REQUIREMENT_NOT_COVERED``
-    (adopt default with limitation / regenerate).  ``capability_gap`` rows never
-    receive adopt-default; instead they receive ``QUESTION_REQUIREMENT_CAPABILITY_GAP``
-    (confirm capability gap with limitation / downgrade to analysis-only / revise
-    question). When both are present, address the capability gap first, so a
-    default-handling choice cannot be mistaken for a remedy for that gap.
-    An open primary aim takes priority and offers a revision. Exposure choices
-    and unknown kinds that lack a separate offer get only the
-    non-waiving revision action.
+    Open primary aims take priority and offer revision. Capability gaps come
+    next with their own decision. Among the remaining uncovered rows, those
+    requiring revision take priority over those eligible for default handling.
     """
     if not judged_on_plan_under_review:
         return None
@@ -178,21 +175,27 @@ def question_requirement_forward_decision(
         and question_requirement_is_primary(row.get("kind"), row.get("aim_role"), analysis_type)
     ]
     gaps = [row for row in judged if row.get("disposition") == "capability_gap"]
-    actionable = primary or gaps or [
-        row
-        for row in judged
-        if row.get("disposition") == "not_covered"
-        and not isinstance(row.get("exposure_choice"), Mapping)
-        and not row.get("missing_exposure_owners")
-        and row.get("reason_code") != UNKNOWN_KIND_REASON
+    uncovered = [row for row in judged if row.get("disposition") == "not_covered"]
+    matcher = QuestionQuoteMatcher(question) if isinstance(question, str) and uncovered else None
+    revision_required = [
+        row for row in uncovered if not question_requirement_can_adopt_default(
+            disposition=row.get("disposition"), kind=row.get("kind"), aim_role=row.get("aim_role"),
+            analysis_type=analysis_type, reason_code=row.get("reason_code"),
+            quote_span=row.get("quote_span") or row.get("parent_quote_span") or (
+                matcher.find(str(row.get("parent_quote") or row.get("quote") or "")) if matcher else None
+            ),
+            exposure_choice=row.get("exposure_choice"), missing_exposure_owners=row.get("missing_exposure_owners"),
+        )
     ]
+    actionable = primary or gaps or revision_required or uncovered
+    revision_only = bool(primary or (not gaps and revision_required))
     requirements = _card_requirements(actionable)
     if requirements:
         code = (
             QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION
             if gaps and not primary else QUESTION_REQUIREMENT_NOT_COVERED_DECISION
         )
-        if not primary and study is not None and decision_is_resolved(study, code):
+        if not revision_only and study is not None and decision_is_resolved(study, code):
             return None
         context = plan_decision_context({}, code)
         alternatives = {
@@ -202,7 +205,7 @@ def question_requirement_forward_decision(
             if alternative.get("executable") is True
         }
         options = list(context.get("options", ()))
-        if primary:
+        if revision_only:
             options = [option for option in options if option.get("kind") == "prefill"]
         if alternatives or any(row.get("reason_code") == INVALID_REQUIREMENT_CLAUSES for row in actionable):
             options = [
@@ -297,6 +300,7 @@ def reviewed_requirement_forward_decision(
     return question_requirement_forward_decision(
         rows, judged_on_plan_under_review=matches_plan, study=study,
         analysis_type=plan.get("analysis_type") if isinstance(record.get("question"), str) and record["question"] else None,
+        question=record.get("question"),
     )
 
 
@@ -359,7 +363,7 @@ def project_question_requirement_notes(
         if isinstance(row, Mapping)
     ]
     forward = question_requirement_forward_decision(
-        judged, judged_on_plan_under_review=judged_on_plan_under_review
+        judged, judged_on_plan_under_review=judged_on_plan_under_review, question=record.get("question"),
     )
     projected: Dict[str, Any] = {
         "status": "shown",

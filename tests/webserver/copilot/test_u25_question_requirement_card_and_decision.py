@@ -434,13 +434,17 @@ def test_capability_gap_and_unknown_kind_do_not_offer_adopt_default() -> None:
     assert f'data-gpi-plan-decision-option="{DEFAULT_HANDLING_OPTION_ID}"' not in unknown_html
 
 
-def test_typed_adopt_default_decision_persists_limitation_and_unlocks_approval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("explicit", [False, True], ids=["supporting_unquoted", "supporting_quoted"])
+def test_typed_adopt_default_decision_persists_confirmation_and_respects_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool,
 ) -> None:
     monkeypatch.setattr(
         study_contexts, "_CONFIG_PATH", tmp_path / "cfg" / "study-contexts.json"
     )
-    stored = study_contexts.upsert_context(_synthetic_study(), lifecycle_write=False)
+    study = _synthetic_study()
+    if not explicit:
+        study["question"] = study["question"].replace(" and compare biomarker_z across derived subtypes", "")
+    stored = study_contexts.upsert_context(study, lifecycle_write=False)
 
     # 1. Decision context and unresolved status before choice.
     ctx = plan_decisions.plan_decision_context(
@@ -593,8 +597,7 @@ def test_typed_adopt_default_decision_persists_limitation_and_unlocks_approval(
         == []
     )
 
-    # 4. Feed persisted StudyContext confirmations into planning judgment and verify
-    # the plan becomes approvable and the approval card displays the recorded limitation.
+    # 4. Rejudge the plan using the persisted confirmation and render its review card.
     question = stored["question"]
     research_context = ResearchContext(
         research_question=question,
@@ -653,6 +656,7 @@ def test_typed_adopt_default_decision_persists_limitation_and_unlocks_approval(
             quote="compare biomarker_z across derived subtypes",
             concepts=["biomarker_z"],
             coverage="plan",
+            aim_role="secondary",
         ),
         QuestionRequirement(
             id="r2",
@@ -679,9 +683,8 @@ def test_typed_adopt_default_decision_persists_limitation_and_unlocks_approval(
         require_plan_review=True,
         question=question,
     )
-    assert [req.payload.get("reason") for req in requests] == [
-        "operator_plan_approval_required"
-    ]
+    reason = QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"] if explicit else "operator_plan_approval_required"
+    assert [req.payload.get("reason") for req in requests] == [reason]
 
     review_record = json.loads(
         (plan_dir / QUESTION_REQUIREMENTS_REVIEW_FILENAME).read_text(encoding="utf-8")
@@ -692,18 +695,23 @@ def test_typed_adopt_default_decision_persists_limitation_and_unlocks_approval(
         recorded=[QUESTION_REQUIREMENTS_REVIEW_FILENAME],
     )
     assert notes is not None
-    assert "forward_decision" not in notes
+    if explicit:
+        options = notes["forward_decision"]["decision_context"]["options"]
+        assert [(option["option_id"], option["kind"]) for option in options] == [("regenerate_plan", "prefill")]
+    else:
+        assert "forward_decision" not in notes
     dispositions = {item["id"]: item["disposition"] for item in notes["items"]}
     assert dispositions == {
-        "r1": "adopted_default_with_limitation",
+        "r1": "not_covered" if explicit else "adopted_default_with_limitation",
         "r2": "covered_by_default_section",
     }
     r1_note = next(item for item in notes["items"] if item["id"] == "r1")
-    assert r1_note.get("limitation")
+    assert bool(r1_note.get("limitation")) is not explicit
 
     for lang in ("en", "zh"):
-        card_html = _render_card(notes, "operator_plan_approval_required", lang=lang)
+        card_html = _render_card(notes, reason, lang=lang)
         assert "data-gpi-confirm-action" in card_html
+        assert ('data-gpi-plan-decision-prefill="regenerate_plan"' in card_html) is explicit
         assert "compare biomarker_z across derived subtypes" in card_html
         assert "a reproducible analysis" in card_html
         assert "data-gpi-plan-decision-option=" not in card_html

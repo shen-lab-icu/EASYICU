@@ -54,22 +54,17 @@ def requested_candidate_run(
         return ""
     workflow = projection.workflow
     review = workflow.plan_review_summary or {}
-    direct_choice = message_origin == "typed" and exposure_arrangement_decision(
+    direct_choice = exposure_arrangement_decision(
         message, projection=projection, source_run_id=str(review.get("run_id") or ""),
         message_origin=message_origin,
     )
     if not direct_choice and (
-        "provider_run" not in infer_explicit_turn_actions(message)
+        message_origin != "typed"
+        or "provider_run" not in infer_explicit_turn_actions(message)
         or not _REVISION_REQUEST.search(message)
         or not _has_amendment(message)
     ):
         return ""
-    if message_origin == "host_prompt":
-        arrangement = review.get("exposure_arrangement") or {}
-        if not any(
-            message in labels.values() for labels in (arrangement.get("options") or {}).values()
-        ):
-            return ""
     run_id = str(review.get("run_id") or "")
     latest = projection.latest_run or {}
     if not run_id or latest.get("run_id") != run_id or (projection.active_job or {}).get("present"):
@@ -99,30 +94,36 @@ def exposure_arrangement_decision(
     if str(review.get("run_id") or "") != source_run_id:
         return None
     arrangement = review.get("exposure_arrangement") or {}
-    if message_origin == "typed" and is_analyse_both_reply(message):
-        typed_offers = [
-            item.get("decision_context") or {}
-            for item in review.get("authorization_questions") or ()
-            if item.get("code") == ROSTER_ARRANGEMENT_DECISION
-        ]
-        if typed_offers:
-            if len(typed_offers) != 1 or typed_offers[0].get("role") != "exposure":
-                return None
-            card = typed_offers[0]
-            if not any(
-                option.get("option_id") == "analyse_both" and option.get("kind") == "decision"
-                for option in card.get("options") or ()
-            ):
-                return None
-            arrangement = {"primary": card.get("primary_column"), "additional": card.get("additional_columns")}
-        elif "analyse_both" not in (arrangement.get("options") or {}):
-            return None
-        chosen = ["analyse_both"]
-    elif message_origin == "host_prompt":
-        options = arrangement.get("options") or {}
-        chosen = [key for key, labels in options.items() if isinstance(labels, dict) and message in labels.values()]
-    else:
+    if message_origin == "typed" and not is_analyse_both_reply(message):
         return None
+    if message_origin not in {"typed", "host_prompt"}:
+        return None
+
+    chosen = (
+        [key for key, labels in (arrangement.get("options") or {}).items()
+         if isinstance(labels, dict) and message in labels.values()]
+        if message_origin == "host_prompt"
+        else ["analyse_both"] if "analyse_both" in (arrangement.get("options") or {}) else []
+    )
+    typed_offers = [
+        item.get("decision_context") or {}
+        for item in review.get("authorization_questions") or ()
+        if item.get("code") == ROSTER_ARRANGEMENT_DECISION
+    ]
+    if typed_offers:
+        if len(typed_offers) != 1 or typed_offers[0].get("role") != "exposure":
+            return None
+        card = typed_offers[0]
+        if any(
+            option.get("option_id") == "analyse_both"
+            and option.get("kind") == "decision"
+            and (message_origin == "typed" or message in (option.get("label_en"), option.get("label_zh")))
+            for option in card.get("options") or ()
+        ):
+            arrangement = {"primary": card.get("primary_column"), "additional": card.get("additional_columns")}
+            chosen = ["analyse_both"]
+        elif message_origin == "typed" or chosen == ["analyse_both"]:
+            return None
     if len(chosen) != 1:
         return None
     from easyicu.research_agent.planning.question_requirements import ExposureArrangementDecision

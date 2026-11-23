@@ -511,9 +511,11 @@ class ToolExecutionContext:
         confirm_plan_decision: Optional[Callable[..., Dict[str, Any]]] = None,
         expected_replan_source_run_id: str = "",
         expected_exposure_decision: Optional[Mapping[str, Any]] = None,
+        message_origin: str = "typed",
     ) -> None:
         self.session = session
         self.expected_replan_source_run_id = str(expected_replan_source_run_id or "")
+        self.message_origin = message_origin
         # The researcher's exposure-arrangement choice the host matched on
         # this turn's card text (B29); the model cannot supply it.
         self.expected_exposure_decision = (
