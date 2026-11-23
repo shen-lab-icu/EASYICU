@@ -30,7 +30,7 @@ __all__ = [
 #: the chance that someone might: the deterministic robustness owner uppercases
 #: the plan's declared measure, and a sweep of every recorded CSV column named
 #: ``effect_scale`` (2026-07-31) found exactly three spellings in use --
-#: ``odds_ratio`` (209 rows), ``OR`` (4) and ``odds_ratio_per_1_mmol_per_l``
+#: ``odds_ratio``, ``OR`` and ``odds_ratio_per_1_mmol_per_l``
 #: (4). Before this, ``OR`` was unrecognised, so every robustness forest the
 #: replay owner fed was drawn with no line at no effect.
 _RATIO_SCALES = frozenset(

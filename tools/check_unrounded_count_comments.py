@@ -22,11 +22,13 @@ COUNT_WORD = (
 WORDS = re.compile(COUNT_WORD, re.I)
 NUMBER = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?![\w.]|,\d)")
 EXCLUDED = re.compile(
-    r"https?://\S+|\b(?:0x[\da-f]+|[\da-f]{8,})\b|"
+    r"https?://\S+|\b(?:0x[\da-f]+|(?=[\da-f]*[a-f])[\da-f]{8,})\b|"
     r"\b(?:v(?:ersion)?\s*)?\d+(?:\.\d+){1,}\b|"
+    r"\b(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])(?:[-/](?:0?[1-9]|[12]\d|3[01]))?\b|"
     r"\b(?:lines?|columns?|cols?|ports?|years?)\s*[:#=]?\s*\d+\b",
     re.I,
 )
+COMPACT_DATE = re.compile(r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])")
 REFERENCE = re.compile(
     r"\b[\w.-]+\.(?:pyi?|[jt]sx?|json|md|ya?ml|sh|csv|txt):\d+\b|"
     r"\b(?:issues?|tickets?|sections?|tables?|figures?|pages?|rules?|steps?|"
@@ -56,7 +58,10 @@ SETTING = re.compile(
     re.I,
 )
 SCALAR = re.compile(r"(?<![\w\d])[-+]\d[\d,]*\b")
-INLINE_CODE = re.compile(r"`(?!\d[\d,]*`)[^`]+`|\b\w+\(\s*\d+(?:\s*,\s*\d+)*\s*\)")
+INLINE_CODE = re.compile(
+    r"(?<!`)(`{1,2})(?!`|\d[\d,]*\1)[^`]+\1(?!`)|"
+    r"\b\w+\(\s*\d+(?:\s*,\s*\d+)*\s*\)"
+)
 NON_COUNTS = (EXCLUDED, REFERENCE, IDENTIFIER, MEASUREMENT, SETTING, SCALAR, INLINE_CODE)
 SAMPLE_SIZE = re.compile(
     r"\b(?:n\s*[=≈~]|(?:sample|cohort)\s+size\s*[:=]?)\s*"
@@ -64,7 +69,21 @@ SAMPLE_SIZE = re.compile(
     re.I,
 )
 CJK_COUNT = re.compile(r"^\s*(?:位患者|[例名人次条行])(?![为為号號次列人作])")
-DIRECT_GAP = re.compile(r"[\s:=~≈`*]*(?:(?:about|approximately|icu)\s+)*", re.I)
+DIRECT_GAP = re.compile(r"[\s:=~≈`*]*(?:(?:about|approximately|roughly|icu)\s+)*", re.I)
+DIRECT_AFTER = re.compile(
+    DIRECT_GAP.pattern + r"(?:(?:eligible|observed|recorded|untimed)\s+)?" + COUNT_WORD,
+    re.I,
+)
+COUNT_KEY = re.compile(
+    r"(?:`(?:[\w-]+:)?" + COUNT_WORD + r"(?::[\w./-]+)?`\s*[:=]?|"
+    + COUNT_WORD + r"\s*[:=])\s*$",
+    re.I,
+)
+YEAR_COUNT_PREFIX = re.compile(
+    r"(?:^\s*[#/*'\"\s]*|\(\s*|\b(?:counted|total(?:ed|led)?|kept|included|excluded|"
+    r"retained|removed|recorded|observed|tallied|about|approximately|roughly|there (?:are|were))\s+)$",
+    re.I,
+)
 COUNT_AFTER = re.compile(
     r"^[\s:=~≈`*]*(?:(?:of|out of)\s+(?:the\s+)?)?(?:[\w-]+\s+){0,3}" + COUNT_WORD,
     re.I,
@@ -88,28 +107,41 @@ HASH = {".sh", ".bash", ".zsh", ".yaml", ".yml", ".toml", ".r"}
 
 
 def match_numbers(line, broad=False):
-    """Return spans of suspicious numbers; never print matched text."""
+    """Match count nouns, labelled tallies and sample sizes in strict mode.
+
+    Broad mode also allows intervening prose. Grouped totals and explicit
+    sample sizes can resemble years. Bare year-shaped values need a count
+    label, a tally at the start of a comment, or wording that introduces one.
+    """
     words = list(WORDS.finditer(line))
     excluded = [match.span() for pattern in NON_COUNTS for match in pattern.finditer(line)]
     result = []
     for number in NUMBER.finditer(line):
         value = int(number.group().replace(",", ""))
-        if value < 100 or value % 10 == 0 or 1900 <= value <= 2100:
+        if value < 100 or value % 10 == 0:
             continue
         start, end = number.span()
         before, after = line[:start], line[end:]
         if SAMPLE_SIZE.search(before) or CJK_COUNT.match(after):
             result.append(number.span())
             continue
+        if COMPACT_DATE.fullmatch(number.group()):
+            continue
         if any(start < right and end > left for left, right in excluded):
+            continue
+        labelled = COUNT_KEY.search(before)
+        bare_year = 1900 <= value <= 2100 and "," not in number.group()
+        if bare_year and not (labelled or YEAR_COUNT_PREFIX.search(before)):
             continue
         direct = any(
             DIRECT_GAP.fullmatch(line[min(end, word.end()):max(start, word.start())])
             for word in words
             if end <= word.start() or word.end() <= start
         )
-        series = COUNT_SERIES.match(after) if broad else None
-        if direct or (broad and (
+        series = COUNT_SERIES.match(after)
+        if direct or DIRECT_AFTER.match(after) or labelled or (
+            series and DIRECT_AFTER.match(after[series.end():])
+        ) or (broad and not bare_year and (
             COUNT_AFTER.match(after)
             or COUNT_BEFORE.search(before)
             or (series and COUNT_AFTER.match(after[series.end():]))

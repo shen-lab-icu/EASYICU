@@ -1466,7 +1466,7 @@ class MeasurementAuditProduct(BaseModel):
 
 #: The two products a typed cohort-definition step promises. One spelling
 #: each, because the recorded plans used four for the cohort artifact
-#: (`artifact:analysis_cohort` 111, `cohort:analysis_set` 37,
+#: (`artifact:analysis_cohort` count, `cohort:analysis_set` count,
 #: `dataset:analysis_cohort` 4, `cohort:<bench name>` 4) and four for the flow
 #: table (`table:cohort_flow` 131, `cohort_attrition` 11, `attrition_flow` 5,
 #: `attrition` 2) -- and a host owner that had to recognise all of them would
