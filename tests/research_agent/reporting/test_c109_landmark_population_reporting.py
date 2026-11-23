@@ -273,9 +273,13 @@ def test_table_one_source_count_uses_its_role_in_writer_and_host_prose(tmp_path)
 
 
 def test_model_denominator_is_reported_in_abstract_and_results(tmp_path):
+    from dataclasses import asdict
+
     from easyicu.research_agent.reporting.descriptive_report_facts import (
         place_descriptive_report_facts, place_primary_result_summaries,
     )
+    from easyicu.research_agent.reporting.manuscript_finding_classes import classify_finding
+    from easyicu.research_agent.reporting.manuscript_quality import audit_manuscript_quality
 
     store, _, steps = _registered(tmp_path)
     facts = compile_cohort_attrition_report_facts(steps, store)
@@ -284,6 +288,10 @@ def test_model_denominator_is_reported_in_abstract_and_results(tmp_path):
     assert model.text == "The primary model analyzed 120 ICU stays"
     assert model.required_result_sections == ("Abstract", "Results")
     text = "## Abstract\n\n**Results:**\n\n## Results\n\n### Cohort characteristics\n"
+    audit = audit_manuscript_quality(text, expected_primary_result_facts=(model,))
+    omissions = [finding for finding in audit.findings if finding.code == "MANUSCRIPT_LANDMARK_POPULATION_REPORT_MISSING"]
+    assert {finding.section for finding in omissions} == {"Abstract", "Results"}
+    assert all(not classify_finding(finding.code, asdict(finding), bound_literals=()).blocking for finding in omissions)
     placed = place_primary_result_summaries(place_descriptive_report_facts(text, (model,)), (model,))
     assert placed.count(model.scaffold) == 2
     _, bindings, _ = bind_numeric_values(placed, evidence=store, per_step_records=steps,

@@ -1860,11 +1860,10 @@ def audit_manuscript_quality(
             code=LANDMARK_REGISTRATION_MISSING, severity="error", section="Methods",
             message="The executed eligibility landmark and observation clock are unavailable in Methods.",
         ))
-    for section, missing in missing_primary_result_facts(text, landmark_facts).items():
+    for section in missing_primary_result_facts(text, landmark_facts):
         findings.append(ManuscriptQualityFinding(
             code=LANDMARK_POPULATION_REPORT_MISSING, severity="error", section=section,
             message="State the omitted population or attrition facts from the registered landmark ledger.",
-            excerpts=tuple(fact.scaffold for fact in missing),
         ))
     for section, missing in missing_primary_result_facts(
         text, tuple(fact for fact in expected_primary_result_facts if fact not in landmark_facts),
