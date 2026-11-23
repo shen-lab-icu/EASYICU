@@ -53,17 +53,17 @@ from .writer_digest_projection import (
     _cited_writer_evidence_ids,
     _project_writer_evidence_digest,
     _project_writer_literature_digest,
+    writer_evidence_citations,
+    writer_request_receipt,
 )
 
-# ---------------------------------------------------------------------------
-# Analyzer (interpretation)
-# ---------------------------------------------------------------------------
-
-
 _ANALYZER_PROMPT_BYTE_LIMIT = 48_000
-_WRITER_PROMPT_BYTE_LIMIT = 64_000
-# Repair feedback has its own transport allowance; evidence keeps its original
-# ceiling and the provider's governed token/call limits still apply unchanged.
+_WRITER_HOST_CEILING = 64_000
+_WRITER_PROMPT_BYTE_LIMIT = _WRITER_HOST_CEILING
+# Base request: 20 KB evidence + 12 KB context + 5 KB literature + 19 KB
+# for the section instruction, registered labels, citation menu and guides.
+# The remaining 8 KB is reserved exclusively for bounded repair feedback.
+_WRITER_BLOCK_BYTE_LIMITS = {"evidence": 20_000, "context": 12_000, "literature": 5_000}
 _WRITER_REPAIR_FEEDBACK_BYTE_LIMIT = 8_000
 
 
@@ -130,25 +130,8 @@ class AnalyzerAgent:
         return interpretation
 
 
-# ---------------------------------------------------------------------------
-# Writer (manuscript scaffolder)
-# ---------------------------------------------------------------------------
-
-
 class WriterAgent:
-    """Produces a full manuscript by writing each section in a separate
-    LLM call, then concatenating. This avoids the "lazy middle"
-    problem where small models truncate Introduction / Discussion.
-
-    Each section call gets:
-    - a role-scoped research context (study coordinates, not every source column),
-    - the machine evidence digest (numbers to cite),
-    - the list of available evidence ids,
-    - a section-specific instruction with word-count target.
-
-    The downstream causal-audit + critic loop reject drafts that use
-    causal language for associations or cite non-existent evidence ids.
-    """
+    """Draft each scientific section against its bounded, registered inputs."""
 
     def __init__(
         self,
@@ -157,14 +140,17 @@ class WriterAgent:
         language: str = "en",
         nature_writing_enabled: bool = True,
         user_writing_advisory: str = "",
+        request_receipts: list[dict] | None = None,
     ) -> None:
         self.llm = llm
         lang = (language or "en").lower()
         self.language = "zh" if lang.startswith(("zh", "cn", "chinese")) else "en"
         self.nature_writing_enabled = bool(nature_writing_enabled)
         self.user_writing_advisory = str(user_writing_advisory or "")
+        self.request_receipts = [] if request_receipts is None else request_receipts
+        self._scaffold_citations = ""
 
-    def _call_section(
+    def _build_section_request(
         self,
         *,
         section_name: str,
@@ -179,29 +165,33 @@ class WriterAgent:
         analysis_plan: AnalysisPlan | None = None,
         repair_feedback: str = "",
         compact_for_prompt_budget: bool = False,
-    ) -> str:
-        require_context_clearance(context, self.llm)
+    ) -> tuple[list[LLMMessage], dict]:
         from ..research_context.outbound import project_outbound_count_text
 
         evidence_digest = project_outbound_count_text(evidence_digest or "")
         repair_feedback = project_outbound_count_text(repair_feedback)
+        citation_sources = (self._scaffold_citations, instruction, repair_feedback, self.user_writing_advisory)
         if compact_for_prompt_budget:
-            # The digest, including its exact values and owners, stays intact.
-            # Only the citation menu and supplemental style guide get smaller.
             evidence_ids = _cited_writer_evidence_ids(
-                evidence_ids, evidence_digest, instruction, repair_feedback,
-                self.user_writing_advisory,
+                evidence_ids, evidence_digest, *citation_sources,
             )
         lang_inst = _writer_display.writer_language_instruction(language or self.language)
         evidence_list = ", ".join(str(eid) for eid in evidence_ids) or "(none)"
-        reporting_context = scoped_reporting_context(context)
+        section_context = format_outbound_safe_context(
+            scoped_reporting_context(context), include_exploratory_profiles=False,
+            compact_variables=True, writer_byte_limit=_WRITER_BLOCK_BYTE_LIMITS["context"],
+        )
         section_evidence_digest = _project_writer_evidence_digest(
-            section_name,
-            evidence_digest,
+            section_name, evidence_digest, byte_limit=_WRITER_BLOCK_BYTE_LIMITS["evidence"],
+            scaffold_citations=writer_evidence_citations(*citation_sources),
+            protected_steps=tuple(
+                step.step_id for step in getattr(analysis_plan, "steps", ())
+                if step.planned_analysis_role in {"primary", "secondary"}
+            ),
         )
         section_literature_digest = _project_writer_literature_digest(
-            section_name,
-            literature_digest,
+            section_name, literature_digest, byte_limit=_WRITER_BLOCK_BYTE_LIMITS["literature"],
+            scaffold="\n".join(citation_sources),
         )
         display_labels = _writer_display.normalise_reader_display_labels(
             reader_display_labels
@@ -239,134 +229,72 @@ class WriterAgent:
                         else ""
                     )
                     + "CITATION RULE:\n"
-                    "- `{evidence:<id>}` is an inline citation (like a footnote number).\n"
-                    "- Write the actual number in prose, then cite: "
-                    "`mortality was 12% {evidence:outcome_rate}`.\n"
-                    "- Use exactly single braces: `{evidence:<id>}`, not "
-                    "`{{evidence:<id>}}`.\n"
-                    "- For multiple sources, repeat separate tokens, for example "
-                    "`{evidence:first_id} {evidence:second_id}`; never put a "
-                    "semicolon or a list of ids inside one token.\n"
-                    "- Every current-study empirical sentence about cohort composition, "
-                    "exposure prevalence, outcome frequency, model estimates, "
-                    "sensitivity/robustness, missingness, or data quality must include "
-                    "at least one `{evidence:<id>}` citation.\n"
-                    "- Keywords, Data/code availability, Funding, and Conflicts of "
-                    "interest are manuscript metadata and do not need evidence citations.\n"
-                    "- NEVER use a placeholder as a noun. If a number is unavailable, omit the sentence.\n"
+                    "- Use exactly single braces: `{evidence:<id>}`. Repeat separate tokens "
+                    "for multiple owners and use only the available IDs. Every empirical "
+                    "current-study sentence requires its exact owner.\n"
                     f"- Only use ids from this list: {evidence_list}\n\n"
                     "NUMERIC AUTHORITY RULE:\n"
-                    "- Copy a current-study number only when that exact literal value "
-                    "appears in the MACHINE EVIDENCE DIGEST, and use the exact "
-                    "`{evidence:<id>}` citation shown for its owning fact.\n"
-                    "- Do not calculate, infer, transform, or reconstruct a new count, "
-                    "rate, difference, interval, or other numeric value from values in "
-                    "the digest or RESEARCH CONTEXT. Standard display rounding is "
-                    "allowed because the Host verifies the displayed literal against "
-                    "the canonical claim: use integer counts, normally one decimal for "
-                    "percentages, and normally two or three decimals for estimates and "
-                    "confidence limits. Never print machine-precision tails.\n"
-                    "- Name every reported statistic in the same sentence (for example, "
-                    "odds ratio, AUROC, Brier score, calibration slope, adjusted Rand "
-                    "index, or Bayesian information criterion). Never write only "
-                    "`point estimate`, `score`, or `range` when the metric is known.\n"
-                    "- RESEARCH CONTEXT supplies study semantics only; it never "
-                    "authorizes a numeric claim. A derived value is usable only when "
-                    "the host has registered it explicitly in the evidence digest.\n"
-                    "- If an exact value-and-owner pair is absent, omit the numeric "
-                    "sentence rather than estimating it.\n\n"
+                    "- Copy a current-study number only when that exact literal value appears "
+                    "in the MACHINE EVIDENCE DIGEST and cite its owner. Standard display rounding is "
+                    "allowed. Use integer counts, normally one decimal for percentages and two "
+                    "or three for estimates and intervals. Name each statistic and omit unsupported "
+                    "claims. Do not calculate, infer, transform, or reconstruct numbers. "
+                    "RESEARCH CONTEXT supplies study semantics only. Copy a derived value only "
+                    "when the host has registered it explicitly in the evidence digest.\n\n"
                     "EXECUTION AUTHORITY RULE:\n"
-                    "- Treat only entries in the MACHINE EVIDENCE DIGEST section "
-                    "`EXECUTED METHOD BOUNDARY` as methods executed in the "
-                    "current study. If that section says `none`, make no "
-                    "completed-method claim.\n"
-                    "- A plan intent, literature application, sensitivity id, or "
-                    "research-context preference is not proof that a method was "
-                    "executed. State that landmarking, time-varying analysis, "
-                    "matching, weighting, imputation, flexible functional forms, "
-                    "subgroups, or sensitivity variants were implemented only when "
-                    "the MACHINE EVIDENCE DIGEST supplies an executed result or "
-                    "typed execution contract for that method.\n"
-                    "- Phrases such as `aligned with`, `following`, `consistent "
-                    "with`, or `using the principles of` still claim method "
-                    "implementation. Do not use them for a method absent from "
-                    "the executed-method boundary.\n"
-                    "- When planned and executed methods differ, report only the "
-                    "executed method and state the resulting interpretation limit; "
-                    "never promote planned prose into a completed-method claim.\n"
-                    "- Do not claim that an LLM generated analysis code unless the "
-                    "machine digest explicitly records that generation mode.\n\n"
+                    "- Only `EXECUTED METHOD BOUNDARY` establishes executed methods. "
+                    "A plan, literature application or preference is "
+                    "not proof that a method was executed. 'Aligned with' and 'following' "
+                    "still claim method implementation. If planned and executed methods differ, "
+                    "describe what ran and the resulting interpretation limit. "
+                    "Do not claim that an LLM generated analysis code without explicit authority.\n\n"
                     + SCIENTIFIC_CLAIM_WRITER_RULES
                     + "LITERATURE RULE:\n"
-                    "- Cite prior work only with an exact `[@key]` from the "
-                    "run-bound literature digest below.\n"
-                    "- Claims about prior studies or plausible clinical mechanisms "
-                    "require an exact `[@key]`; a current-run evidence id cannot "
-                    "substitute for literature support. A sentence comparing the "
-                    "current result with prior work needs both citation types.\n"
-                    "- Statements about mechanisms, strengths, or limitations must "
-                    "use the exact applicable source: `[@key]` for prior knowledge "
-                    "and `{evidence:<id>}` for a current-run empirical fact. Omit "
-                    "the statement when neither supplied source supports it.\n"
-                    "- If the digest contains a `direct_comparator`, Introduction and "
-                    "Discussion must each cite at least one such key. Methods must cite "
-                    "at least one `method:<layer>` key when one is available.\n"
-                    "- When the digest contains `Run-bound typed methodology "
-                    "applications`, Methods must cite at least one exact key from that "
-                    "block next to the specific design or reporting choice it governs.\n"
-                    "- `{evidence:literature_prisma}` supports the search process, "
-                    "not what an individual paper found.\n"
-                    "- Never invent an author, paper, comparison, mechanism, or "
-                    "citation key; omit unsupported literature claims.\n\n"
+                    "- Use exact run-bound `[@key]` citations for prior work and plausible "
+                    "mechanisms. A comparison with the current study needs both citation types. "
+                    "For mechanisms, strengths, or limitations, attach the applicable source "
+                    "or omit the statement. `{evidence:literature_prisma}` supports only the search process.\n"
+                    "- Introduction and Discussion each cite an available `direct_comparator`. "
+                    "Methods cites an available `method:<layer>` source. Use an exact key "
+                    "from Run-bound typed methodology applications beside the choice it governs.\n\n"
                     "OUTPUT DISCIPLINE:\n"
-                    "- Output ONLY finished, publishable manuscript prose. Do NOT include "
-                    "your reasoning, planning, working notes, or meta-commentary about the "
-                    "evidence digest — e.g. no lines such as 'First, extract ...', 'Let me "
-                    "...', 'Actually, X says ...', a trailing 'no number?', or bullet lists "
-                    "that restate the digest.\n"
-                    "- If you cannot support a sentence from the listed evidence, omit it "
-                    "silently; do not narrate the gap.\n\n"
-                    "PROBLEM-SPECIFIC NARRATIVE RULE:\n"
-                    "- Organize the section around the ANALYZED POPULATION above and this "
-                    "question's time zero, exposure or representation, estimand, and failure modes. "
-                    "Do not pad the section with generic pipeline praise or sentences "
-                    "that could be transplanted unchanged into an unrelated ICU study.\n"
-                    "- When the primary clinical contrast is unavailable or blocked, "
-                    "state the scientific boundary once, explain its consequence, and "
-                    "do not repeat the same refusal throughout the section.\n\n"
+                    "- Output finished manuscript prose only. Organize it around the analyzed "
+                    "population, time zero, exposure, estimand and limitations. State an unavailable "
+                    "primary contrast and its consequence once.\n\n"
                     + _writer_display.reader_display_label_instruction(display_labels, plan=analysis_plan, context=context)
                     + "LANGUAGE POLICY:\n"
                     "- Use ONLY associational phrasing. Forbidden: 'caused by', 'causal', "
                     "'attributable to', 'effect of', 'due to', 'leads to', 'drives'.\n"
                     "- Allowed: 'was associated with', 'correlated with', 'observed alongside', "
                     "'consistent with', 'may reflect'.\n\n"
-                    "SECTION-SPECIFIC LENGTH TARGET:\n"
-                    f"- {section_name}: follow the requested length and paragraph structure exactly.\n\n"
                     "MACHINE EVIDENCE DIGEST:\n"
                     + (section_evidence_digest or "(none)")
                     + "\n\nRUN-BOUND LITERATURE DIGEST:\n"
                     + (section_literature_digest or "(none required for this section)")
                     + "\n\nRESEARCH CONTEXT:\n"
-                    + format_outbound_safe_context(
-                        reporting_context,
-                        include_exploratory_profiles=False,
-                        compact_variables=True,
-                    )
+                    + section_context
                 ),
             ),
         ]
+        if repair_feedback:
+            messages.append(LLMMessage(role="user", content=repair_feedback))
+        receipt = writer_request_receipt(
+            section_name, ceiling=_WRITER_PROMPT_BYTE_LIMIT, compacted=compact_for_prompt_budget,
+            instruction=instruction + repair_feedback, evidence=section_evidence_digest,
+            context=section_context, literature=section_literature_digest, messages=messages,
+        )
+        return messages, receipt
+
+    def _call_section(self, *, context: ResearchContext, max_tokens: int = 2048, **kwargs: Any) -> str:
+        require_context_clearance(context, self.llm)
         clear_provider_call_receipt()
+        messages, receipt = self._build_section_request(context=context, **kwargs)
+        self.request_receipts.append(receipt)
+        feedback_bytes = len(messages[-1].content.encode()) if len(messages) == 3 else 0
+        stop, overflow = self._request_budget_overflow(receipt, feedback_bytes=feedback_bytes)
         try:
-            _enforce_reporting_prompt_budget(
-                messages, role="Writer", limit_bytes=_WRITER_PROMPT_BYTE_LIMIT,
-            )
-            if repair_feedback:
-                feedback = LLMMessage(role="user", content=repair_feedback)
-                _enforce_reporting_prompt_budget(
-                    [feedback], role="Writer repair feedback",
-                    limit_bytes=_WRITER_REPAIR_FEEDBACK_BYTE_LIMIT,
-                )
-                messages.append(feedback)
+            if stop is not None:
+                raise stop
             raw = authorized_complete(self.llm, messages, max_tokens=max_tokens, temperature=0.3)
         except ProgressControlSignal:
             raise
@@ -377,31 +305,55 @@ class WriterAgent:
                 "limit_bytes": exc.limit_bytes,
                 "requested_output_tokens": max_tokens,
             }
+            if overflow:
+                exc.writer_prompt_budget.update({
+                    "owner": overflow, "protected_bytes": receipt["section_bytes"][overflow],
+                    "owner_limit_bytes": _WRITER_BLOCK_BYTE_LIMITS[overflow],
+                })
             raise
         except Exception as exc:
             exc.writer_provider_outcome = safe_provider_request_error_category(exc)
             raise
         cleaned = normalize_literature_citation_wrappers(_strip_code_fence((raw or "").strip()))
-        if str(language or self.language).lower().startswith("en"):
+        if str(kwargs.get("language") or self.language).lower().startswith("en"):
             from ..reporting.manuscript_surface import repair_indefinite_articles
 
             cleaned, _article_repairs = repair_indefinite_articles(cleaned)
-        receipt = current_provider_call_receipt()
+        provider_receipt = current_provider_call_receipt()
         finish_reason = (
-            receipt.finish_reason
-            if receipt is not None
+            provider_receipt.finish_reason
+            if provider_receipt is not None
             else safe_provider_finish_reason(getattr(self.llm, "last_finish_reason", None))
         )
         if finish_reason == "length":
             raise ManuscriptSectionTruncatedError(
-                section_name=section_name,
+                section_name=receipt["section"],
                 max_tokens=max_tokens,
                 finish_reason=finish_reason,
                 partial_text=cleaned,
             )
         if not cleaned.strip():
             raise WriterEmptyOutput()
+        self._scaffold_citations += "\n" + cleaned
         return cleaned
+
+    @staticmethod
+    def _request_budget_overflow(receipt: dict, *, feedback_bytes: int = 0):
+        sizes = receipt["section_bytes"]
+        owner = next((key for key, limit in _WRITER_BLOCK_BYTE_LIMITS.items() if sizes[key] > limit), None)
+        total, ceiling = receipt["prompt_bytes"], receipt["ceiling_bytes"]
+        base_limit = min(ceiling, _WRITER_HOST_CEILING - _WRITER_REPAIR_FEEDBACK_BYTE_LIMIT)
+        limits = [
+            ("Writer", total - feedback_bytes, base_limit),
+            ("Writer repair feedback", feedback_bytes, _WRITER_REPAIR_FEEDBACK_BYTE_LIMIT),
+            ("Writer", total, ceiling),
+        ]
+        if owner:
+            limits.append((f"Writer {owner}", sizes[owner], _WRITER_BLOCK_BYTE_LIMITS[owner]))
+        for role, size, limit in limits:
+            if size > limit:
+                return ReportingPromptBudgetError(role=role, actual_bytes=size, limit_bytes=limit), owner
+        return None, None
 
     def run(
         self,
@@ -416,17 +368,12 @@ class WriterAgent:
         checkpoint: Callable[[str], None] | None = None,
     ) -> str:
         self.structural_repair_receipts = []
+        self._scaffold_citations = ""
         return render_manuscript_sections(
             checkpoint=checkpoint, call_section=self._call_section, repair_receipts=self.structural_repair_receipts,
-            common={
-                "context": context,
-                "analysis_plan": analysis_plan,
-                "evidence_ids": evidence_ids,
-                "evidence_digest": evidence_digest,
-                "literature_digest": literature_digest,
-                "reader_display_labels": reader_display_labels or {},
-                "language": self.language,
-            },
+            common=self._section_inputs(
+                context, analysis_plan, evidence_ids, evidence_digest, literature_digest, reader_display_labels,
+            ),
             administrative_authority=administrative_authority,
         )
 
@@ -443,19 +390,14 @@ class WriterAgent:
         analysis_plan: AnalysisPlan | None = None,
         checkpoint: Callable[[str], None] | None = None,
     ) -> tuple[str, tuple[str, ...]]:
+        self._scaffold_citations = manuscript
         return repair_existing_manuscript_sections(
             manuscript,
             checkpoint=checkpoint,
             call_section=self._call_section,
-            common={
-                "context": context,
-                "analysis_plan": analysis_plan,
-                "evidence_ids": evidence_ids,
-                "evidence_digest": evidence_digest,
-                "literature_digest": literature_digest,
-                "reader_display_labels": reader_display_labels or {},
-                "language": self.language,
-            },
+            common=self._section_inputs(
+                context, analysis_plan, evidence_ids, evidence_digest, literature_digest, reader_display_labels,
+            ),
             administrative_authority=administrative_authority,
         )
 
@@ -474,18 +416,20 @@ class WriterAgent:
     ) -> tuple[str, tuple[str, ...]]:
         """Repair section owners rejected by an adjacent deterministic gate."""
 
+        self._scaffold_citations = manuscript
         return repair_named_manuscript_sections(
             manuscript,
             section_errors=section_errors,
             call_section=self._call_section,
-            common={
-                "context": context,
-                "analysis_plan": analysis_plan,
-                "evidence_ids": evidence_ids,
-                "evidence_digest": evidence_digest,
-                "literature_digest": literature_digest,
-                "reader_display_labels": reader_display_labels or {},
-                "language": self.language,
-            },
+            common=self._section_inputs(
+                context, analysis_plan, evidence_ids, evidence_digest, literature_digest, reader_display_labels,
+            ),
             administrative_authority=administrative_authority,
         )
+
+    def _section_inputs(self, context, plan, evidence_ids, evidence_digest, literature_digest, display_labels):
+        return {
+            "context": context, "analysis_plan": plan, "evidence_ids": evidence_ids,
+            "evidence_digest": evidence_digest, "literature_digest": literature_digest,
+            "reader_display_labels": display_labels or {}, "language": self.language,
+        }

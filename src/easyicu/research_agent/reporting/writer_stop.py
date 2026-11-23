@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Literal, Mapping, Optional, Sequence, get_args
 
@@ -9,6 +10,7 @@ from ..contracts.control_signals import (
     RETRYABLE_WRITER_OUTCOMES,
     WriterEmptyOutput as WriterEmptyOutput,
 )
+from ..authority.evidence_store import _atomic_write_text
 from ..providers.clients import safe_provider_http_status_code, transient_transport_failure
 from ..providers.structured_diagnostics import (
     safe_provider_request_error_category as writer_provider_outcome,
@@ -25,6 +27,7 @@ _PROVIDER_OUTCOMES = RETRYABLE_WRITER_OUTCOMES | {
     "structured_response", "validation", "parse", "section_validation", "output_limit",
 }
 _PROMPT_BUDGET_FIELDS = ("actual_bytes", "limit_bytes", "requested_output_tokens")
+WRITER_REQUEST_RECEIPTS = "writer_request_receipts.json"
 
 
 def _prompt_budget_diagnostic(value: Any) -> dict[str, Any] | None:
@@ -36,7 +39,24 @@ def _prompt_budget_diagnostic(value: Any) -> dict[str, Any] | None:
     first = value.get("first_actual_bytes")
     if type(first) is int and first > 0:
         detail["first_actual_bytes"] = first
+    owner = value.get("owner")
+    owner_limit, protected = value.get("owner_limit_bytes"), value.get("protected_bytes")
+    if owner in ("evidence", "context", "literature") and (
+        type(owner_limit) is int and type(protected) is int and 0 < owner_limit < protected
+    ):
+        detail.update(owner=owner, owner_limit_bytes=owner_limit, protected_bytes=protected)
     return {"code": "WRITER_PROMPT_BUDGET_EXCEEDED", **detail}
+
+
+def persist_writer_request_receipts(run_dir: Path, evidence: Any, receipts: Sequence[dict]) -> None:
+    if receipts:
+        path = run_dir / WRITER_REQUEST_RECEIPTS
+        _atomic_write_text(path, json.dumps(receipts, indent=2) + "\n", expected_root=run_dir)
+        evidence.register_file(
+            kind="log", description="Writer request size and recovery receipts.",
+            source_path=path, evidence_id="writer_request_receipts", producer="pipeline",
+            generation_mode="system", publish_aliases=False, on_sha_change="new_id",
+        )
 
 
 def typed_writer_failure(exc: BaseException, *, validation: bool = False) -> dict[str, Any]:
