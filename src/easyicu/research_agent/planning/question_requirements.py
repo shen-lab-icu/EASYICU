@@ -128,10 +128,12 @@ from .progressive_contract import (
     fit_explanatory_text,
 )
 from .question_quote import (
+    QUESTION_QUOTE_RULE as QUESTION_QUOTE_RULE,
     QUOTE_NOT_IN_QUESTION,
     QuestionQuoteMatcher,
     QuestionQuoteSpan,
     normalize_question_quote,
+    question_sentence_spans,
 )
 from .requirement_coverage import (
     ANALYSIS_ROLES,
@@ -285,7 +287,8 @@ QUESTION_REQUIREMENTS_GUIDE = (
     "never a predictor: do not add the benchmark's concept to the model. Every concept "
     "the question names (question_named_concepts) must appear in some entry, unless it "
     "is the sealed exposure or outcome. Return [] when the question asks for nothing "
-    "beyond the sealed design. Copy one contiguous span from the question for each quote."
+    "beyond the sealed design. Copy one contiguous span from the question for each quote, "
+    "or use an offered @q anchor for the full source span. Write clauses against the source wording."
     " Delivery-only requests use kind delivery and deliverable_kinds from the host "
     "delivery contract: " + ", ".join(RUN_DELIVERABLES) + ". "
     "Quote only the requested outputs, keeping scientific requirements "
@@ -502,6 +505,51 @@ class QuestionRequirementsError(ValueError):
         self.reason_code = reason_code
 
 
+INVALID_REQUIREMENT_CLAUSES = "question_requirement_clauses_invalid"
+_CLAUSE_EXTRACTION_LIMITATION = (
+    "The planner could not validate the breakdown of this request into source clauses. "
+    "This requirement remains unanswered."
+)
+_QUOTE_ANCHOR = re.compile(r"(@q[1-9][0-9]*)(?::.*)?", re.DOTALL)
+
+
+def requirement_quote_anchors(question: str) -> dict[str, str]:
+    """Offer bounded, unique source spans as alternatives to transcribing them."""
+    matcher = QuestionQuoteMatcher(question)
+    return {
+        f"@q{index}": span
+        for index, span in enumerate(question_sentence_spans(question), 1)
+        if matcher.find_unique(span) is not None
+    }
+
+
+def bind_requirement_quotes(
+    rows: Any, question: str
+) -> tuple[Any, list[tuple[int, str]]]:
+    """Replace transport anchors and locate ungrounded or ambiguous quotations."""
+    if not isinstance(rows, list):
+        return rows, []
+    matcher = QuestionQuoteMatcher(question)
+    anchors: dict[str, str] | None = None
+    bound = list(rows)
+    unbound = []
+    for index, row in enumerate(rows):
+        quote = row.get("quote") if isinstance(row, Mapping) else None
+        if not isinstance(quote, str):
+            continue
+        anchor = _QUOTE_ANCHOR.fullmatch(quote.strip())
+        if anchor:
+            if anchors is None:
+                anchors = requirement_quote_anchors(question)
+            if source := anchors.get(anchor[1]):
+                bound[index] = {**row, "quote": source}
+                continue
+        elif matcher.find_unique(quote) is not None:
+            continue
+        unbound.append((index, quote))
+    return bound, unbound
+
+
 class QuestionRequirement(BaseModel):
     """One explicit analysis or delivery requirement, in the question's words."""
 
@@ -535,6 +583,9 @@ class QuestionRequirement(BaseModel):
         default_factory=list, max_length=MAX_REQUIREMENT_CONCEPTS,
         exclude_if=lambda value: not value,
     )
+    extraction_issue: SkipJsonSchema[Literal["question_requirement_clauses_invalid"] | None] = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -564,58 +615,62 @@ class QuestionRequirement(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> "QuestionRequirement":
-        def invalid_field(field: str, code: str, message: str) -> None:
+        def invalid_field(field: str, message: str, *, code: str | None = None) -> None:
             err = ValueError(message)
-            err.easyicu_safe_diagnostic = {
-                "owner": "easyicu.schema_validation_v1",
-                "reason_code": code,
-            }
+            if code is not None:
+                err.easyicu_safe_diagnostic = {
+                    "owner": "easyicu.schema_validation_v1",
+                    "reason_code": code,
+                }
             raise ValidationError.from_exception_data(type(self).__name__, [{
-                "type": "value_error", "loc": (field,), "input": getattr(self, field),
+                "type": "value_error", "loc": tuple(field.split(".")),
+                "input": getattr(self, field.split(".", 1)[0]),
                 "ctx": {"error": err},
             }])
 
         def invalid_clauses(message: str) -> None:
-            invalid_field("clauses", "question_requirement_clauses_invalid", message)
+            invalid_field("clauses", message, code=INVALID_REQUIREMENT_CLAUSES)
 
         concepts = [str(item).strip() for item in self.concepts]
         if any(not item for item in concepts) or len(set(concepts)) != len(concepts):
-            raise ValueError("a question requirement names distinct concepts")
+            invalid_field("concepts", "a question requirement names distinct concepts")
         if (self.coverage == "capability_gap") != (self.gap is not None):
-            raise ValueError(
-                "a requirement states a gap exactly when its coverage is capability_gap"
+            invalid_field(
+                "gap", "a requirement states a gap exactly when its coverage is capability_gap",
             )
         if self.gap is not None and (
             self.gap.element is None or self.gap.detail is None
         ):
             # The stop shows the researcher which part of the design and why.
-            raise ValueError(
-                "a requirement's gap names the design element it concerns and says why"
-            )
+            field = "element" if self.gap.element is None else "detail"
+            invalid_field(f"gap.{field}", "name the design element and say why")
         if (self.kind == "definition") != (self.coverage == "definition_only"):
-            raise ValueError(
-                "a definition is the requirement whose coverage is definition_only"
+            invalid_field(
+                "coverage",
+                "kind=definition requires coverage=definition_only; all other kinds require another coverage value",
+                code="question_requirement_definition_coverage_invalid",
             )
         if self.kind == "definition" and not concepts:
             invalid_field(
                 "concepts",
-                "question_requirement_definition_concepts_required",
                 _DEFINITION_CONCEPTS_RULE,
+                code="question_requirement_definition_concepts_required",
             )
         if self.kind == "definition" and not self.note:
-            raise ValueError("a definition says in its note which element it defines")
+            invalid_field("note", "a definition says in its note which element it defines")
         if self.effect_measure is not None and self.kind != "estimand":
-            raise ValueError("only an estimand requirement names an effect measure")
+            invalid_field("effect_measure", "only an estimand requirement names an effect measure")
         if self.deliverable_kinds and (
             self.kind != "delivery" or len(set(self.deliverable_kinds)) != len(self.deliverable_kinds)
         ):
-            raise ValueError("only a delivery requirement names distinct deliverable kinds")
+            invalid_field("deliverable_kinds", "only a delivery requirement names distinct deliverable kinds")
         if self.kind == "delivery" and (concepts or (self.gap and self.gap.concept)):
-            raise ValueError("a delivery requirement names outputs, not scientific concepts")
+            invalid_field("concepts" if concepts else "gap", "a delivery requirement names outputs, not scientific concepts")
         if (self.kind in DEFAULT_SECTION_BY_KIND or self.kind == "claim_boundary_statement") and (
             concepts or (self.gap and self.gap.concept)
         ):
-            raise ValueError(
+            invalid_field(
+                "concepts" if concepts else "gap",
                 "a default-section requirement names no clinical concepts; "
                 "use a verifiable scientific requirement kind for clinical concepts"
             )
@@ -648,18 +703,18 @@ class QuestionRequirement(BaseModel):
             or len(set(self.analysis_exposures)) != len(self.analysis_exposures)
             or not set(self.analysis_exposures) <= set(concepts)
         ):
-            raise ValueError("analysis exposures must be distinct concepts of that analysis")
+            invalid_field("analysis_exposures", "analysis exposures must be distinct concepts of that analysis")
         if self.coverage == "needs_choice" and (
             self.kind != "analysis" or len(self.analysis_exposures) < 2
         ):
-            raise ValueError("an exposure choice names at least two analysis exposures")
+            invalid_field("analysis_exposures", "an exposure choice names at least two analysis exposures")
         if (
             self.kind in {"benchmark", "subgroup", "cohort_accounting"}
             and self.coverage == "plan"
             and not concepts
         ):
-            raise ValueError(
-                f"a {self.kind} the plan answers names the concept it reads"
+            invalid_field(
+                "concepts", f"a {self.kind} the plan answers names the concept it reads",
             )
         return self
 
@@ -1218,7 +1273,8 @@ def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
         return entry
     limitation = (
         f"Default handling adopted for {item.id} ({entry.quoted_text!r}); "
-        "this requirement was not executed by a dedicated plan step and is recorded as a study limitation."
+        + (_CLAUSE_EXTRACTION_LIMITATION if item.extraction_issue else
+           "this requirement was not executed by a dedicated plan step and is recorded as a study limitation.")
     )
     return JudgedRequirement(
         item,
@@ -2146,6 +2202,11 @@ def _judge(
     survival_design: Mapping[str, Any] | None = None,
     source_population: Mapping[str, Any] | None = None,
 ) -> JudgedRequirement:
+    if item.extraction_issue:
+        return JudgedRequirement(
+            item, "not_covered", item.extraction_issue, host_judged=True,
+            fact=_CLAUSE_EXTRACTION_LIMITATION,
+        )
     if item.kind not in KNOWN_REQUIREMENT_KINDS:
         return JudgedRequirement(
             item,
@@ -3010,6 +3071,8 @@ def _defines_the_population(
 
 def _stated(entry: JudgedRequirement) -> str:
     item = entry.requirement
+    if item.extraction_issue:
+        return f"{item.id} {entry.quoted_text!r}: {_CLAUSE_EXTRACTION_LIMITATION}"
     if entry.clauses:
         return " ".join(
             f"{item.id} {clause['quote']!r}: no recorded statement or host default answers this clause."
@@ -3565,7 +3628,10 @@ def question_requirements_schema(
                     "type": "string",
                     "enum": list(get_args(RequirementKind)),
                 },
-                "quote": {"type": "string"},
+                "quote": {
+                    "type": "string",
+                    "description": "A unique contiguous question span or its offered @q anchor.",
+                },
                 "concepts": {
                     "type": "array", "items": concept, "maxItems": MAX_REQUIREMENT_CONCEPTS,
                     "description": _DEFINITION_CONCEPTS_RULE,
@@ -3617,7 +3683,7 @@ def question_requirements_shape(
     return (
         '- "question_requirements": array of 0-6 objects, each exactly {"id": "r1".."r6", '
         f'"kind": {kind_union}, "quote": "<the '
-        f'question\'s own words, 2-240 characters>", "concepts": [0-{MAX_REQUIREMENT_CONCEPTS} distinct names from '
+        f'question\'s own words, 2-240 characters, or an offered @q anchor>", "concepts": [0-{MAX_REQUIREMENT_CONCEPTS} distinct names from '
         + json.dumps(list(concepts), ensure_ascii=False)
         + '], "deliverable_kinds": [0-5 distinct kinds from '
         + json.dumps(list(get_args(DeliverableKind)))
