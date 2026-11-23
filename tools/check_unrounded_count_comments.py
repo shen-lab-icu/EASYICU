@@ -2,6 +2,7 @@
 """Find potentially unrounded cohort counts in tracked source comments."""
 
 import argparse
+import hashlib
 import io
 import json
 import re
@@ -250,12 +251,29 @@ def comments(path, source):
 
 def display_count(value):
     """Apply the terminal disclosure rule to aggregate counts."""
-    return "<10" if value < 10 else str((value + 5) // 10 * 10)
+    return "suppressed" if value < 10 else str((value + 5) // 10 * 10)
 
 
 
 def is_allowlisted(path, allowlist):
-    return any(path.startswith(entry) if entry.endswith("/") else path == entry for entry in allowlist)
+    """Match explicit whole-tree exemptions only."""
+    return any(entry.endswith("/") and path.startswith(entry) for entry in allowlist)
+
+
+def fingerprint(comment):
+    """Hash whitespace-normalized comment text without exposing the text."""
+    return hashlib.sha256(" ".join(comment.split()).encode("utf-8")).hexdigest()
+
+
+def comment_fingerprints(path, source, broad):
+    # A line can contain several extracted comment fragments: pin the entire
+    # matching content on that line, and preserve duplicate occurrences.
+    lines = {}
+    for line, part in comments(path, source):
+        if matches(part, broad=broad):
+            lines.setdefault(line, []).append(part)
+    return [fingerprint(" ".join(parts)) for parts in lines.values()]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -263,11 +281,44 @@ def main():
     mode.add_argument("--strict", action="store_true")
     mode.add_argument("--broad", action="store_true")
     parser.add_argument("--ref", help="scan tracked files at this Git revision")
+    parser.add_argument("--write-pins", action="store_true", help="regenerate allowlist pins from the selected tree")
     args = parser.parse_args()
     allowlist = json.loads(ALLOWLIST.read_text(encoding="utf-8"))
     cmd = ["git", "ls-tree", "-r", "--name-only", "-z", args.ref] if args.ref else ["git", "ls-files", "-z"]
     paths = subprocess.check_output(cmd, cwd=ROOT).decode().split("\0")
+    if args.write_pins:
+        expanded = {}
+        for entry, value in allowlist.items():
+            reason = value if isinstance(value, str) else value["reason"]
+            if entry == "baselines/":
+                expanded[entry] = {"reason": "third-party; whole-tree exemption"}
+            elif entry.endswith("/"):
+                for path in paths:
+                    if path.startswith(entry):
+                        expanded[path] = {"reason": reason, "strict": [], "broad": []}
+            else:
+                expanded[entry] = {"reason": reason, "strict": [], "broad": []}
+        allowlist = expanded
+    else:
+        for entry, value in allowlist.items():
+            if not isinstance(value, dict) or not isinstance(value.get("reason"), str):
+                print("invalid allowlist", file=sys.stderr)
+                return 2
+            if entry.endswith("/"):
+                if entry != "baselines/":
+                    print("invalid whole-tree exemption", file=sys.stderr)
+                    return 2
+            elif any(not isinstance(value.get(key), list) or any(
+                not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin)
+                for pin in value[key]
+            ) for key in ("strict", "broad")):
+                print("invalid fingerprints", file=sys.stderr)
+                return 2
     counts = Counter()
+    pinned = Counter()
+    blocking = Counter()
+    remaining = {path: Counter(value["broad" if args.broad else "strict"])
+                 for path, value in allowlist.items() if not path.endswith("/")}
     for path in paths:
         if not path or Path(path).suffix.lower() not in PYTHON | SLASH | HASH and Path(path).suffix:
             continue
@@ -283,18 +334,40 @@ def main():
         except UnicodeDecodeError:
             continue
         try:
-            hits = {line for line, part in comments(path, source) if matches(part, broad=args.broad)}
+            if args.write_pins:
+                if path in allowlist and not path.endswith("/"):
+                    for key in ("strict", "broad"):
+                        allowlist[path][key] = sorted(comment_fingerprints(path, source, key == "broad"))
+                continue
+            hits = comment_fingerprints(path, source, args.broad)
         except ValueError as exc:
             print(f"scan failed: {path}: {exc}", file=sys.stderr)
             return 2
         if hits:
             counts[path] = len(hits)
-    blocking_lines = sum(count for path, count in counts.items() if not is_allowlisted(path, allowlist))
+        for hit in hits:
+            if is_allowlisted(path, allowlist):
+                pinned[path] += 1
+            elif remaining.get(path, Counter())[hit]:
+                remaining[path][hit] -= 1
+                pinned[path] += 1
+            else:
+                blocking[path] += 1
+    if args.write_pins:
+        ALLOWLIST.write_text(json.dumps(allowlist, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print("pins regenerated")
+        return 0
+    stale = {path: sum(pins.values()) for path, pins in remaining.items() if sum(pins.values())}
     print(f"lines={display_count(sum(counts.values()))} files={display_count(len(counts))}")
-    print(f"blocking_lines={display_count(blocking_lines) if blocking_lines else '0'}")
-    for path, count in sorted(counts.items()):
-        print(f"{display_count(count)}\t{path}")
-    return int(bool(blocking_lines))
+    if pinned:
+        print(f"pinned_lines={display_count(sum(pinned.values()))}")
+    print(f"blocking_lines={display_count(sum(blocking.values()))}")
+    if stale:
+        print(f"stale_pins={display_count(sum(stale.values()))}")
+    for path in sorted(counts.keys() | stale.keys()):
+        stale_detail = f" stale={display_count(stale[path])}" if path in stale else ""
+        print(f"hits={display_count(counts[path])}{stale_detail}\t{path}")
+    return int(bool(blocking))
 
 
 if __name__ == "__main__":

@@ -63,8 +63,14 @@ evidence, the release remains blocked or its scope and claims must be reduced.
       definitions and an independent ICU data reviewer for database mappings.
 - [ ] Confirm no patient-level data or confidential paths entered source control,
       logs, demos, issues, or release artifacts.
+- [ ] Run `python tools/check_unrounded_count_comments.py --strict` and require
+      a successful exit (zero hits outside the documented allowlist).
 - [ ] Run `python tools/check_unrounded_count_comments.py --broad` and require
       a successful exit (zero hits outside the documented allowlist).
+- [ ] Known open item: `src/easyicu/research_agent/schema.py`: one unrounded
+      count comment line, sealed; cleanup approved to merge into the next scheduled
+      reseal (S2187). The reseal record must include an AST comparison showing the
+      change is comment-only.
 - [ ] Run `python tools/check_comment_identifiers.py` and require a successful
       provenance and unclassified-identifier check.
 

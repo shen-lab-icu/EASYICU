@@ -1,24 +1,209 @@
 {
-  "src/easyicu/research_agent/authority/evidence_store.py": "sealed; reseal needed",
-  "src/easyicu/webserver/static/js/screens-guided-pi.js": "lead-owned",
-  "src/easyicu/webserver/static/js/screens-guided-pi-confirmation.js": "lead-owned",
-  "baselines/": "third-party",
-  "benchmarks/figure2_canonical9/evaluator/": "sealed scorer or catalog",
-  "benchmarks/figure2_canonical9/figure2_paper_rubric_v2.json": "sealed scorer or catalog",
-  "benchmarks/figure2_canonical9/figure2_paper_rubric_v3.json": "sealed scorer or catalog",
-  "benchmarks/figure2_canonical9/figure2_paper_rubric_v4.json": "sealed scorer or catalog",
-  "benchmarks/figure2_canonical9/figure2_rubric_v1.json": "sealed scorer or catalog",
-  "benchmarks/figure2_canonical9/successor_v4/": "sealed scorer or catalog",
-  "src/easyicu/data/concept-dict.json": "sealed scorer or catalog",
-  "src/easyicu/research_agent/authority/evidence_snapshot.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/authority/run_input.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/authority/run_lock.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/authority/runtime_artifacts.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/evaluation_scorecard.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/icu_agent_bench.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/icu_rules.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/plan_utils.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/schema.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/validity_signals.py": "sealed scorer or catalog",
-  "src/easyicu/research_agent/viability.py": "sealed scorer or catalog"
+  "baselines/": {
+    "reason": "third-party; whole-tree exemption"
+  },
+  "benchmarks/figure2_canonical9/evaluator/__init__.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/acceptance.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/input_binding_v2.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/input_freeze_v1.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/paper_rubric_v2.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/paper_rubric_v3.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/rubric_v1.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/safety_issuer.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/safety_protocol_v1.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/safety_runner.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/scoring.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/scoring_inputs.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/suite.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/evaluator/validity.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/figure2_paper_rubric_v2.json": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/figure2_paper_rubric_v3.json": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/figure2_paper_rubric_v4.json": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/figure2_rubric_v1.json": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/successor_v4/DERIVATION.json": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/successor_v4/README.md": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/successor_v4/__init__.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/successor_v4/paper_rubric_v4.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/successor_v4/safety_issuer.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/successor_v4/scoring.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "benchmarks/figure2_canonical9/successor_v4/scoring_inputs.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/data/concept-dict.json": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/authority/evidence_snapshot.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/authority/evidence_store.py": {
+    "broad": [],
+    "reason": "sealed; reseal needed",
+    "strict": []
+  },
+  "src/easyicu/research_agent/authority/run_input.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/authority/run_lock.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/authority/runtime_artifacts.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/evaluation_scorecard.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/icu_agent_bench.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/icu_rules.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/plan_utils.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/schema.py": {
+    "broad": [
+      "27c1fb76fdfacade0929b0efecd4d3eabd8d239d94ebca4b488afbfd5eebfa10"
+    ],
+    "reason": "sealed scorer or catalog",
+    "strict": [
+      "27c1fb76fdfacade0929b0efecd4d3eabd8d239d94ebca4b488afbfd5eebfa10"
+    ]
+  },
+  "src/easyicu/research_agent/validity_signals.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/research_agent/viability.py": {
+    "broad": [],
+    "reason": "sealed scorer or catalog",
+    "strict": []
+  },
+  "src/easyicu/webserver/static/js/screens-guided-pi-confirmation.js": {
+    "broad": [],
+    "reason": "lead-owned",
+    "strict": []
+  },
+  "src/easyicu/webserver/static/js/screens-guided-pi.js": {
+    "broad": [],
+    "reason": "lead-owned",
+    "strict": []
+  }
 }
