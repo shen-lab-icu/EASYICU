@@ -81,6 +81,11 @@ CONTRACTS: dict[str, list[str]] = {
     "guided_pi_clinical_card.test.js": [
         "html-escape.js", "product-labels.js", "screens-guided-pi-confirmation-data.js", "screens-guided-pi-confirmation.js",
     ],
+    "guided_pi_exposure_choice_regeneration.test.js": [
+        "screens-guided-pi-plan-actions.js",
+    ],
+    # Loads its four guided PI owners directly; takes no arguments.
+    "guided_pi_target_trial_treatment_choice.test.js": [],
     "guided_pi_plan_card_forward_actions.test.js": [
         "html-escape.js",
         "screens-agent-reader-vocab.js",
