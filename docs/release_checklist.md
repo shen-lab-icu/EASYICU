@@ -89,6 +89,10 @@ evidence, the release remains blocked or its scope and claims must be reduced.
       records replay as blocked because the archives lack the complete run plan and
       evidence authority required for delivery. Establish delivery only through
       end-to-end runs on the candidate image.
+- [ ] Known limitation (S2210): the empty sensitivity cross-reference check reads the
+      complete-case result only from a Results subsection whose heading names the
+      complete-case analysis. A complete-case result placed under another heading can
+      still be reported as missing. Watch for this class in the end-to-end runs.
 - [ ] Retain cost, latency, provider/model identity, retry, and failure evidence
       for any real-provider benchmark claim.
 
