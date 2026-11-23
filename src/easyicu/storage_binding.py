@@ -85,7 +85,13 @@ class _Unit:
         self.layouts: dict = {k: dict(v) for k, v in snapshot.get("layouts", {}).items()}
         self.consumed: dict = {}  # (table, path) -> {table, path, realpath, format}
         self.caches: dict = {}  # payload owners' caches, dropped with the unit
-        self.holds = 1  # its opener; each joined worker adds one (``retain_unit``)
+
+
+@dataclass(eq=False, frozen=True)
+class UnitHold:
+    """One opener's or joined worker's independently releasable hold."""
+
+    binding: Optional[_Unit]
 
 
 @dataclass(frozen=True)
@@ -97,7 +103,7 @@ class BindingSummary:
 
 
 _LOCK = threading.RLock()
-_LIVE: set = set()
+_LIVE: dict[_Unit, set[UnitHold]] = {}
 _UNIT: contextvars.ContextVar = contextvars.ContextVar("easyicu_binding_unit", default=None)
 _CAPTURE: contextvars.ContextVar = contextvars.ContextVar("easyicu_consumed_capture", default=None)
 
@@ -110,35 +116,44 @@ def binding_unit(snapshot: Optional[dict] = None) -> Iterator[_Unit]:
         yield active
         return
     unit = _Unit(snapshot)
-    reset = _UNIT.set(unit)
-    with _LOCK:
-        _LIVE.add(unit)
+    owner = UnitHold(unit)
     try:
+        with _LOCK:
+            _LIVE[unit] = {owner}
+        _UNIT.set(unit)
         yield unit
     finally:
-        _UNIT.reset(reset)
-        release_unit(unit)
+        try:
+            _UNIT.set(active)
+        finally:
+            try:
+                release_unit(owner)
+            except BaseException:
+                release_unit(owner)
+                raise
 
 
-def retain_unit(unit) -> bool:
-    """Keep a live unit open for one more user; False if it already closed."""
+def retain_unit(hold: UnitHold) -> bool:
+    """Register a user's hold while the binding is still live."""
     with _LOCK:
-        if unit not in _LIVE:
+        holds = _LIVE.get(hold.binding)
+        if not holds:
             return False
-        unit.holds += 1
+        holds.add(hold)
         return True
 
 
-def release_unit(unit) -> None:
-    """Drop one hold; the last one closes the unit and drops its payload."""
+def release_unit(hold: UnitHold) -> None:
+    """Drop this hold idempotently and clear the payload on the last release."""
+    unit = hold.binding
     with _LOCK:
-        if unit not in _LIVE:
+        holds = _LIVE.get(unit)
+        if holds is None:
             return
-        unit.holds -= 1
-        if unit.holds > 0:
-            return
-        _LIVE.discard(unit)
-        unit.caches.clear()
+        holds.discard(hold)
+        if not holds:
+            unit.caches.clear()
+            del _LIVE[unit]
 
 
 def in_binding_unit(function):
