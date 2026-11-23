@@ -15,7 +15,7 @@ fields had one legal value each, and this one here.
 
 The refusal was arbitrary in the one place it should not have been.  Every
 ordinal score in intensive care has a real closed set -- a SOFA component 0-4,
-a KDIGO stage 0-3, a GCS -- and on the real 94,458-stay cohort all five SOFA
+a KDIGO stage 0-3, a GCS -- and on the real about 94,460-stay cohort all five SOFA
 components hold exactly {0, 1, 2, 3, 4}.  The Planner directive asks each
 variable for its "closed levels" without qualifying which kinds may have them,
 and the worked example beside it shows only a continuous row with an empty
@@ -170,7 +170,7 @@ def test_a_missing_value_is_not_an_undeclared_one():
 
     Only the grouping column may not be missing. Real organ scores are sparse
     -- on the measured cohort one SOFA component was absent for 43,112 of
-    94,458 stays -- so treating an absent score as an undeclared level would
+    about 94,460 stays -- so treating an absent score as an undeclared level would
     close the door this fix just opened.
     """
 

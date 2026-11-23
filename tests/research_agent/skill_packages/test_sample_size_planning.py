@@ -16,7 +16,7 @@ def test_published_power_and_riley_examples():
     assert means["achieved_power"] >= .8
     # Cohen arcsine effect for probabilities .5 and .65: 170 per arm.
     assert two_proportions(p1=.5, p2=.65)["group_sizes"] == [170, 170]
-    # Schoenfeld's equal-allocation logrank approximation, HR=.7: 247 events.
+    # Schoenfeld's equal-allocation logrank approximation, HR=.7: about 250 events.
     assert survival_events(hazard_ratio=.7)["required_events"] == 247
     # Riley et al. (2019), binary worked example also in pmsampsize:
     # 24 candidate parameters, Cox-Snell R²=.051, prevalence=.174.

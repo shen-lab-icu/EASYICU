@@ -8,7 +8,7 @@ Two halves are covered:
 
 Background: a ``mortality_prediction`` run self-paralysed — agent-invented
 ``viability_gate`` / ``modeling_block_registration`` steps registered
-``modeling_blocked=true`` on a 74,829-row, 7,397-event cohort, so the modeling
+``modeling_blocked=true`` on a 74,829-row, about 7,400-event cohort, so the modeling
 step emitted a non-execution stub and step-level contract repair re-stubbed it
 three times. The guard fires a *forced, directive-carrying* replan when a
 model/estimation step self-blocks on a task-viable cohort — conditioned on

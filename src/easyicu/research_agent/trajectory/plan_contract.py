@@ -916,7 +916,7 @@ def trajectory_plan_contract_applies(
     inferred by parsing a column name (``<family>_h<start>_<end>``).  The long
     one -- ``stay_id, charttime, concept, value_num`` -- is materialised,
     digested and bound as a typed run input, and has no column names to parse,
-    so a run holding 19,067,154 verified trajectory rows still presented zero
+    so a run holding about 19,067,150 verified trajectory rows still presented zero
     trajectory variables here and had its whole plan refused.  Callers that can
     see the bound tier say so with ``long_trajectory_bound``; the default keeps
     the wide-column behaviour exactly for callers that cannot.
@@ -1413,7 +1413,7 @@ def evaluate_trajectory_plan_dag(
         # parsing a wide column name (``<family>_h<start>_<end>``).  A run whose
         # trajectory is bound in the LONG tier has no such column to parse:
         # this module's own applicability docstring records that a run holding
-        # 19,067,154 verified trajectory rows "still presented zero trajectory
+        # about 19,067,150 verified trajectory rows "still presented zero trajectory
         # variables here".  So for a long-bound run the rule applies and cannot
         # be satisfied by any plan -- h3 has never passed step 01 in any
         # recorded run, and this is why.

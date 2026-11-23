@@ -69,7 +69,7 @@ def _listed_ids(prompt: str) -> list[str]:
 def test_the_allowlist_is_this_run_s_export_not_the_dictionary() -> None:
     """A menu of concepts this export does not carry costs planning attempts.
 
-    MEASURED on canary12's E3 cohort (104 columns, 2026-07-31): the prompt
+    MEASURED on canary12's E3 cohort (about 100 columns, 2026-07-31): the prompt
     published 264 concept ids as "the ONLY values acceptable" and 15 of them
     bound against the sealed input -- 94.3% of the menu was unusable. The
     Planner chose ``kdigo_aki``, the right concept for an AKI-stage cohort,

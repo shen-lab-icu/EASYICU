@@ -13,7 +13,7 @@ SICdb hourly summary restored to dev9 for S732COV2 on 2026-11-17:
   - eICU infusiondrug regex (?i)^propofol.*\\(.+\\)$ (ml_to_mcg=10000, standard 10 mg/mL)
   - HiRID pharma 208 / 1001050 (Disoprivan 2% infusions)
 
-MIIV rate-column study (pre-implementation): 402,985 of 498,811 matching rows
+MIIV rate-column study (pre-implementation): about 402,990 of about 498,810 matching rows
 carry ``rateuom = mcg/kg/min`` natively, so mimic_rate_mv yields the target unit
 without conversion. MIMIC-III CareVue uses mimic_rate_cv over linkorderid groups.
 """

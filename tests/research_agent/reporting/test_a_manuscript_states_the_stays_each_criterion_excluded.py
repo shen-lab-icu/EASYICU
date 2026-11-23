@@ -239,7 +239,7 @@ def test_rows_sharing_a_stay_give_no_counts() -> None:
         _step("first_icu_stay", {"first_icu_stay": True}, 881, 130, 0),
         _step("los", {"los_min": 24}, 751, 50, 3),
     ]
-    # The criteria counted 701 rows; the selection holds 700 distinct stays.
+    # The criteria counted about 700 rows; the selection holds 700 distinct stays.
     reading = export_selection_counts(
         _context(_report(source_total=1001, demographic_steps=steps))
     )

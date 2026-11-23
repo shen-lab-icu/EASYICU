@@ -440,7 +440,7 @@ def expand_interval_rows(
         return pd.DataFrame(columns=[id_col, time_col, value_col])
 
     # 🔧 FIX: 按(id, time)聚合，根据数据类型选择聚合函数
-    # 参考: ricu/R/tbl-utils.R 第 741-751 行:
+    # 参考: ricu/R/tbl-utils.R 第 741-约750 行:
     #   - numeric → median
     #   - logical → sum (或 any)  
     #   - character → first

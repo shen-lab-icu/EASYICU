@@ -5,7 +5,7 @@ MEASURED on the H1 canary run of 2026-07-30
 locked the exclusion ``death == 1`` over ICU hours 0-24 -- a landmark exclusion
 against immortal-time bias, and exactly what that benchmark item's guardrails
 ask for. ``_refine_occurrence_mask_by_event_time`` applied the window through
-the ``death_time`` sibling and excluded 2,060 of 94,458 stays; the ledger row it
+the ``death_time`` sibling and excluded 2,060 of about 94,460 stays; the ledger row it
 wrote said only ``death == 1``, which over the same table is 9,466. The Coder,
 told to "use every ``resolved_column`` and operation in order, and assert the
 recorded before/excluded/remaining counts", wrote correct code and raised::

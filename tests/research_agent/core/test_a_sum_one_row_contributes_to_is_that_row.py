@@ -15,7 +15,7 @@ row.  The step's own correct output went to the Coder, the repair mutated it,
 the concept audit blocked the mutated code, and 08_missingness_audit_panel died
 as collateral.
 
-MEASURED over the recorded corpus: 1,374 tables of 3-60 rows, 143 flagged, 111
+MEASURED over the recorded corpus: about 1,370 tables of 3-60 rows, 143 flagged, 111
 already declaring a role column.  137 have two or more contributing rows and
 stay flagged -- including ``absolute_risk_context.csv``, the table this module
 was written for.  Six are degenerate: m1's five, and one already declaring

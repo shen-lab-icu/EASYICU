@@ -327,7 +327,7 @@ def test_an_incomplete_rrt_search_never_becomes_a_negative(monkeypatch, record):
 
 def test_a_defined_rrt_table_missing_on_disk_is_never_searched(monkeypatch):
     """Measured on the MIMIC-IV demo without procedureevents: the loader read
-    chartevents only (8 of 563 RRT rows) and its availability record still
+    chartevents only (8 of about 560 RRT rows) and its availability record still
     listed no missing table.  The data source's own resolution catches it."""
 
     requests = _rrt_availability(

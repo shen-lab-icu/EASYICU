@@ -112,7 +112,7 @@ def _is_primary_analysis_cohort_flow_product(name: object) -> bool:
     never told the canonical column contract and never reached the 40 arithmetic
     checks that enforce it.  One of them shipped a flow table reporting
     ``n_at_start_rows`` 94,458 and ``n_excluded_rows`` 0 alongside
-    ``n_remaining_rows`` 60,461 -- a patient-flow diagram that does not
+    ``n_remaining_rows`` about 60,460 -- a patient-flow diagram that does not
     subtract -- and the step was recorded ``ok``.
 
     ``attrition`` alone carries the meaning; ``flow`` and ``denominator`` need a
@@ -219,7 +219,7 @@ def locked_primary_cohort_product(
     written under the plan's own cohort name, and every one of them made the
     typed-input plane bind the full cohort while the run-level plane mounted
     and reported the development sample.  In canary20 that split was what fed
-    the primary model 94,425 rows against a contract expecting 1,000, whose
+    the primary model about 94,430 rows against a contract expecting 1,000, whose
     ``model_denominator_or_event_mismatch`` then spent the step's repairs.
 
     ``locked_cohort_name`` is the plan's cohort name; an absent or blank name

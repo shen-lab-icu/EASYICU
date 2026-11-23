@@ -5,7 +5,7 @@ them host-owned and four with no provider call at all.  Step 06 --
 ``adjusted_association_estimates``, the study's primary estimate -- executed
 correctly: return code 0 in 1.5 s, an executed digest equal to the
 concept-approved one, and a complete summary carrying OR 1.566 (1.025, 2.395)
-over 1000 stays and 102 deaths.
+over 1000 stays and about 100 deaths.
 
 It was then failed by ``PrimaryModelContractValidator`` with four issues:
 ``missing_model_contracts``, ``required_model_missing``,

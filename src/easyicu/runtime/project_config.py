@@ -311,7 +311,7 @@ def get_patient_ids(patient_set: str = "default", database: str = "miiv", data_p
         
     Examples:
         >>> get_patient_ids('default', 'miiv')
-        [30057454, 30101877, 30425410]
+        [30057454 (from the public MIMIC-IV Clinical Database Demo 2.2), 30101877 (from the public MIMIC-IV Clinical Database Demo 2.2), 30425410 (from the public MIMIC-IV Clinical Database Demo 2.2)]
         >>> get_patient_ids('debug', 'eicu')
         [141764]
     """

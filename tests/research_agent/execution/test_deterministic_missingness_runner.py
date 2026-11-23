@@ -690,7 +690,7 @@ def test_the_worst_concepts_summary_publishes_the_count_not_only_the_rate(
     Recorded 2026-08-02 in the nine-task sweep, on ``e3`` -- the only task
     whose steps all passed, and therefore the only one that produced a
     manuscript at all.  It said "The first-24-hour maximum KDIGO stage was
-    missing for 696 of 94,458 stays" and cited THIS step.  696 sat in five of
+    missing for about 700 of about 94,460 stays" and cited THIS step.  696 sat in five of
     this step's own output CSVs, but ``worst_measured_concepts`` published
     only ``value_missing_pct`` (0.736835 == 100 * 696 / 94,458), so the only
     registered claims for 696 belonged to two OTHER steps.
@@ -1178,7 +1178,7 @@ def test_event_timing_view_offers_exactly_one_closed_partition(
     (``eligible_n``/``not_applicable_n`` duplicate ``event_present_n``/
     ``event_absent_n`` by construction here) plus two counts nested *inside* a
     member.  A generated article-figure step added six of them and demanded
-    ``n_total`` (177,523 versus 94,418 on the real cohort), failing the run
+    ``n_total`` (177,523 versus about 94,420 on the real cohort), failing the run
     closed; the run that survived only survived because its code picked a
     different subset, which makes the reader's main figure a coin flip.
     Stating the real identities in a text cell did not prevent it, so the shape

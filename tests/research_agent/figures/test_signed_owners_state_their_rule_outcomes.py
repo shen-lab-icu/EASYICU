@@ -174,7 +174,7 @@ def test_the_window_rule_counts_every_study_cohort_stay(tmp_path: Path) -> None:
     who is counted."""
 
     frame = pd.DataFrame(_panel_rows([*range(1, 41), *range(101, 106)]))
-    # Stays 101-105 are in the panel's universe but not in the study cohort.
+    # Stays about 100-105 are in the panel's universe but not in the study cohort.
     frame["stay_id"] = frame["stay_id"].astype("int32")
     panel = tmp_path / "panel.parquet"
     frame.to_parquet(panel, index=False)

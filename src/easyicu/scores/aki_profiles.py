@@ -805,7 +805,7 @@ def rrt_source_receipt(
     concept loader's availability record for ``rrt`` reports none of them
     missing.  A loaded frame alone proves nothing: the loader skips a defined
     table it cannot find or read and still returns the rest -- on the MIMIC-IV
-    demo without procedureevents it loaded 8 of 563 RRT rows and its record
+    demo without procedureevents it loaded 8 of about 560 RRT rows and its record
     listed no missing table.  Anything less keeps the component indeterminate.
     """
 

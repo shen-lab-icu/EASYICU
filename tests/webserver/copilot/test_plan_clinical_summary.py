@@ -99,7 +99,7 @@ _LANDMARK_STUDY = {"confirmations": {"plan_timing_landmark_24h": True}, "sensiti
 def test_the_signed_landmark_cohort_holds_the_one_landmark_on_the_approval_card(language):
     """UX leg 3 (m31b): the prepared plan kept no step naming the landmark, so the
     approval card said the follow-up start was unresolved although the signed
-    landmark cohort applied it (n = 136 at 24 h)."""
+    landmark cohort applied it (n ≈ 140 at 24 h)."""
     plan = example_plan()
     plan["endpoint"]["time_origin"] = "unsupported_column_id"
     plan["steps"].insert(0, {"step_id": "cohort_definition", "method": "signed_landmark_analysis_cohort"})

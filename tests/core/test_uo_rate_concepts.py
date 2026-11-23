@@ -11,7 +11,7 @@ Adding the JSON entries lets users load them directly.
 End-to-end validation (MIIV, 200 stays, 2026-05-13):
   - Median ~1.37 mL/kg/h (clinical normal 0.5-2)
   - 99 % of rows within [0, 10] mL/kg/h
-  - 188/200 stays have data, matching ICU near-universal urine documentation
+  - about 190/200 stays have data, matching ICU near-universal urine documentation
 """
 from __future__ import annotations
 

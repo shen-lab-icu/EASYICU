@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 
 from tests.support.published_export import record_member_digests
 
-# Hospital-sized shape: 19 modules, 108 M rows, largest module 16 M.
+# Hospital-sized shape: 19 modules, about 110 M rows, largest module 16 M.
 MODULES = {
     "demographics": (200_859, ("age", "sex")),
     "outcome": (

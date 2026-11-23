@@ -74,7 +74,7 @@ def test_miiv_source_uses_mimic_rate_mv(cdict, name, itemid, _u1, _u2, _max):
     assert src["sub_var"] == "itemid"
     # `ids` may be a scalar or a list -- a concept legitimately spans several itemids.
     # 2026-07-17: fentanyl_rate became [221744, 225942]; 225942 'Fentanyl (Concentrate)'
-    # carries 138,860 rate rows / 13,907 stays at rateuom mcg/hour versus 221744's
+    # carries 138,860 rate rows / about 13,910 stays at rateuom mcg/hour versus 221744's
     # 11,992 / 1,175, so the single-itemid form was silently dropping 92.1% of stays --
     # and contradicting the lgl `fentanyl` concept, which already listed 225942.
     declared = src["ids"] if isinstance(src["ids"], list) else [src["ids"]]

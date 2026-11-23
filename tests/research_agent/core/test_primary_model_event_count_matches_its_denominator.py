@@ -14,7 +14,7 @@ denominator from the bound cohort and refused the step over one issue::
       expected_event_n = 78   reported_event_n = 102   <- disagree
 
 The bound cohort (``cohort_analysis_development_sample.parquet``, 1,000 rows)
-holds 102 deaths in total and 515 rows with ``lact_max`` observed, and those 515
+holds about 100 deaths in total and about 520 rows with ``lact_max`` observed, and those 515
 rows hold **78** deaths.  So the owner reported the analysis set's denominator
 with the whole cohort's numerator -- a 19.8% event rate where the truth was
 15.1%, a 31% relative overstatement -- because ``n`` came from
@@ -34,7 +34,7 @@ there rather than in the owner also keeps the robustness replay -- which goes
 through the same function -- counting the same way, so a sensitivity estimate
 stays comparable with the primary one.
 
-Verified against the real cohort: ``n=515``, ``n_events=78``, and the odds ratio
+Verified against the real cohort: ``n≈520``, ``n_events=78``, and the odds ratio
 is bit-for-bit the recorded ``1.3572170056325177`` -- the estimate was never
 wrong, only the count reported beside it.
 """

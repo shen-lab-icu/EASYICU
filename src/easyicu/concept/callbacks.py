@@ -246,7 +246,7 @@ def _standardize_fio2_units(
 
     # 通用生理范围守卫 (2026-07): 对所有数据库统一处理 —— 先把残留的分数(0.15-1.0]
     # 逐行转成百分比，再把 [21,100] 之外的值设为 NaN。修复 sic/hirid 无专属分支、
-    # 以及 aumc>100、负值、1.1e6 等垃圾值（此前 176-184 行仅 log warning 未清洗）。
+    # 以及 aumc>100、负值、1.1e6 等垃圾值（此前 176-约180 行仅 log warning 未清洗）。
     _col = result_df[fio2_col]
     result_df[fio2_col] = _col.mask((_col > 0.15) & (_col <= 1.0), _col * 100.0)
     _col = result_df[fio2_col]

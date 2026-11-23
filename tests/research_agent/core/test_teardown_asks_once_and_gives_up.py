@@ -16,7 +16,7 @@ robustness replay -- 17 output files, the largest set any step writes -- on the
 external-drive run root, and each cost 3 steps (itself plus the figure and the
 panel that depend on it).  One was the full-cohort E1 run whose science had
 already completed: ``primary_or.json`` held 1.6076904571975383
-(1.5392928783882884-1.679127242419454) over 94,425 stays, and
+(1.5392928783882884-1.679127242419454) over about 94,430 stays, and
 ``robustness_matrix.csv`` held two converged rows -- all sitting in the staging
 directory, refused collection.
 

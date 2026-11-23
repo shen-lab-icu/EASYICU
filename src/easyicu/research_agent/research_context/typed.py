@@ -1340,7 +1340,7 @@ def resolved_raw_input_contracts(
             # ``mech_vent_n`` is ``physical_role=count`` /
             # ``window_nonnull_count`` / int64, holding 20-25 observations per
             # stay, and it was handed ``['invasive', 'noninvasive']`` --
-            # 92,398 of 92,398 rows outside their own declared domain, and the
+            # about 92,400 of about 92,400 rows outside their own declared domain, and the
             # generated code raised, correctly, on what it had been told.
             #
             # The sibling ``mech_vent_measured`` escaped only by accident: its

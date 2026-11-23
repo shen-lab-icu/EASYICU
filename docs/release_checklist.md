@@ -63,6 +63,10 @@ evidence, the release remains blocked or its scope and claims must be reduced.
       definitions and an independent ICU data reviewer for database mappings.
 - [ ] Confirm no patient-level data or confidential paths entered source control,
       logs, demos, issues, or release artifacts.
+- [ ] Run `python tools/check_unrounded_count_comments.py --broad` and require
+      a successful exit (zero hits outside the documented allowlist).
+- [ ] Run `python tools/check_comment_identifiers.py` and require a successful
+      provenance and unclassified-identifier check.
 
 ## 5. Research-agent and manuscript authority
 

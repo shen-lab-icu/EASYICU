@@ -90,7 +90,7 @@ MIN_AGREEING_COUNT_COLUMNS = 2
 #: MEASURED on a hepatobiliary missingness fixture, 2026-08-03.
 #: Its audit step emitted five tables over the concepts bili, sofa2_liver, death,
 #: age and sex.  SOFA-2 liver stage is COMPUTED FROM bilirubin, so the two share
-#: a missingness count to the row (52,707 of 94,458); death, age and sex are
+#: a missingness count to the row (about 52,710 of 94,458); death, age and sex are
 #: never missing, so they contribute 0.  Row 0 therefore "equalled the sum of the
 #: others" in several independent columns at once, and all five tables were
 #: refused as unlabelled totals.  None of them has a total row.  The step's own

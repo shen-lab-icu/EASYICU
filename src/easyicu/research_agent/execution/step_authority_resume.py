@@ -222,7 +222,7 @@ def _select_resume_candidate(
 
     # An explicit retry of a failed execution reuses the reviewed candidate
     # bytes and exact input authority, but it must not replay the sealed failed
-    # runner result.  In particular, Docker exit 125 records a host/runtime
+    # runner result.  In particular, Docker exit about 130 records a host/runtime
     # startup failure; replaying that capsule after the runtime is repaired
     # makes the product's "retry from failed step" action a no-op.  Successful
     # execution followed by a later contract/audit failure remains replayable.

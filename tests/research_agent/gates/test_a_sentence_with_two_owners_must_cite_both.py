@@ -9,7 +9,7 @@ claim. That refusal is correct and is not being weakened here.
 Three consecutive complete runs were blocked by exactly one value, and the last
 two are the same shape:
 
-  * canary39: "The source cohort comprised 94,458 ICU stays identified by
+  * canary39: "The source cohort comprised about 94,460 ICU stays identified by
     `stay_id`." cited ``02_table_one``; the count belongs to
     ``01_cohort_definition_flow``.
   * canary40: "... ICU length of stay had 14 missing observations among 94,458

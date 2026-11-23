@@ -9,8 +9,8 @@ requires a candidate owner and a separate later stability owner.
 The Planner was never shown that contract.  ``trajectory_planner_contract_guide``
 was already wired into the Planner prompt, but it opened only when some
 ``ResearchContext`` variable carried ``fixed_window_trajectory`` -- which is the
-WIDE representation.  h3's trajectory is the long one: 19,067,154 rows over
-94,442 stays, digested and bound as a typed run input, with no column names to
+WIDE representation.  h3's trajectory is the long one: about 19,067,150 rows over
+about 94,440 stays, digested and bound as a typed run input, with no column names to
 parse, so zero variables declared a window and the guide returned "".
 
 ``trajectory_plan_contract_applies`` already takes ``long_trajectory_bound`` for

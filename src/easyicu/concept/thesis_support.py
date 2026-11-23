@@ -528,7 +528,7 @@ def _first_hourly_imv_episode(source, los_hours, clock, gap):
         raise PinnedInputError("pinned_vent_type_invalid", "respiratory")
     hours = source.loc[vent_type.eq("invasive"), ["stay_id", "charttime"]]
     hours = hours.drop_duplicates().sort_values(["stay_id", "charttime"])
-    # cohort.py:104-117 starts episode two at the first gap exceeding gap + 1.
+    # cohort.py:104-about 120 starts episode two at the first gap exceeding gap + 1.
     breaks = hours.groupby("stay_id")["charttime"].diff().gt(gap + 1)
     first = hours.loc[~breaks.groupby(hours["stay_id"]).cummax()]
     return first.groupby("stay_id", as_index=False).agg(

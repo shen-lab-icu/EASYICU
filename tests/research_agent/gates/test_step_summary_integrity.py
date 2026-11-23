@@ -1062,7 +1062,7 @@ def test_a_correct_receipt_is_not_rejected_for_where_it_sits(tmp_path: Path) -> 
 
     The Coder emitted a complete, correct provenance receipt -- the right
     source, both pairs checked, zero invalid pairs and zero discordance over
-    all 94,458 rows -- but nested it under ``analysis`` instead of at the top
+    all about 94,460 rows -- but nested it under ``analysis`` instead of at the top
     level.  The gate read only the top level, recorded ``reported_source:
     null``, and killed a step whose numbers were right.  A correct answer must
     not be rejected for its address.

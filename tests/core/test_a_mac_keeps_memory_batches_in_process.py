@@ -80,7 +80,7 @@ def test_an_explicit_override_wins_on_every_platform(on, monkeypatch):
 def test_a_module_over_the_one_shot_budget_batches_in_process_on_macos(tmp_path, monkeypatch, on, platform, route, site):
     from easyicu.runtime import memory_manager
 
-    on(platform, 64)  # the RAM rule alone would not isolate 5,001 stays
+    on(platform, 64)  # the RAM rule alone would not isolate about 5,000 stays
     monkeypatch.setenv("EASYICU_DISABLE_AUTO_CHUNK", "1")
     ids = list(range(1, 5_002))
     calls = []

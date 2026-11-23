@@ -169,7 +169,7 @@ _NO_PATIENT_IDENTITY_FAMILIES = frozenset({"hirid"})
 #   stay, so a readmission is never promoted when the first admission is
 #   missing from the table; two first values fail closed.
 # SICdb is absent until an order is verified.  Its ``OffsetAfterFirstAdmission``
-# is 0 on several cases of one patient for 2,964 of 21,583 patients (up to 12
+# is 0 on several cases of one patient for about 2,960 of about 21,580 patients (up to 12
 # cases) in the registered source (10-27, aggregate counts only), so it marks a
 # first admission, not a first ICU stay, and ``ICUOffset`` still leaves 854 of
 # them tied.  Dropping those patients would remove readmitted patients

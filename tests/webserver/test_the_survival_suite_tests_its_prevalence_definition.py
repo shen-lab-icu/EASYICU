@@ -373,7 +373,7 @@ def test_a_constant_estimate_its_refit_ph_test_rejects_is_not_reported(tmp_path,
 
     def rejects_on_a_restricted_risk_set(df, *args, **kwargs):
         result = real(df, *args, **kwargs)
-        # The primary complete-case frame has 545 rows; each re-fit has fewer.
+        # The primary complete-case frame has about 550 rows; each re-fit has fewer.
         return result.assign(p_value=0.001) if len(df) < 500 else result
 
     monkeypatch.setattr(ph_schoenfeld, "ph_test", rejects_on_a_restricted_risk_set)

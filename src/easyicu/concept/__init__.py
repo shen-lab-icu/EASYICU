@@ -674,7 +674,7 @@ def _estimate_cached_bytes(value: object) -> int:
 
     ``memory_usage(deep=True)`` walks every object cell (minutes on
     100M-row frames), so object-dtype columns are extrapolated from a
-    1,024-row sample instead.
+    about 1,020-row sample instead.
     """
     frame = getattr(value, "data", value)
     if not isinstance(frame, pd.DataFrame):
@@ -1624,7 +1624,7 @@ class ConceptResolver:
         """
         # 🔧 R ricu behavior: fill_gaps is NOT part of load_concepts.
         # EasyICU was incorrectly applying fill_gaps during load, causing row inflation.
-        # Example: crea had 157 rows in R ricu but 2150 rows in EasyICU (filled to hourly grid).
+        # Example: crea had about 160 rows in R ricu but 2150 rows in EasyICU (filled to hourly grid).
         # Solution: Always return False for normal load_concepts.
         return False
     
@@ -2026,7 +2026,7 @@ class ConceptResolver:
             'lab',               # eICU labs
             # 🔧 2026-05-11: HiRID/AUMC 长表加入批量。实测漏掉这两个让 HiRID
             # vitals 7 概念发出 7 次独立 DuckDB 查询，每次扫 81 个 buckets ≈
-            # 567 次 IO，sofa1_full @ 3000 患者要 244s。批量后预计 < 30s。
+            # 约570 次 IO，sofa1_full @ 3000 患者要 244s。批量后预计 < 30s。
             'observations',      # HiRID 主长表 (variableid + value)
             'numericitems',      # AUMC 主长表 (itemid + value)
         }

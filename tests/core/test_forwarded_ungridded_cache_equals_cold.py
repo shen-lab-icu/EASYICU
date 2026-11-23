@@ -10,7 +10,7 @@ grids, so a cached table with no interval was reused as if it were hourly.
 eICU ``ett_gcs`` forwards ``rass``: in an extraction the neurological module
 loaded gcs (via ett_gcs) before rass, and every hour with two or more RASS
 charts held one raw chart instead of the hourly aggregate (G1 eICU sample:
-507 cells in 185 stays). That path predates the time-axis sweep: plain
+about 510 cells in about 190 stays). That path predates the time-axis sweep: plain
 ICUTable results never carried a derived interval.
 
 The resolver returns plain ``ICUTable`` and ``WinTbl`` (a ``TsTbl``) tables;
