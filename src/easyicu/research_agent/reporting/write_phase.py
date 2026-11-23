@@ -2968,6 +2968,7 @@ def _bind_and_review_manuscript(
         per_step_records, evidence=evidence, reader_display_labels=reader_display_labels,
         context=context, manuscript_language=manuscript_language, plan=plan,
         include_repair_facts=True, label_spans=label_spans,
+        include_ordered_outcome_facts=host_writer_fallback,
     )
     scaffold, selected_question_facts = take_question_fact_tokens(scaffold, primary_result_facts)
     scaffold = _apply_binding_literature_hygiene(
@@ -4365,10 +4366,14 @@ def _draft_bind_and_repair_manuscript(
             if getattr(candidate, "writer_failure", None) and not writer_probe_mode:
                 from .manuscript_host_convergence import build_registered_writer_fallback
 
-                if scaffold := build_registered_writer_fallback(evidence=evidence, records=per_step_records):
+                if scaffold := build_registered_writer_fallback(
+                    evidence=evidence, records=per_step_records, context=context,
+                    claim_labels=dict(execute_result.plan.display_labels or {}), language=run_language,
+                ):
                     candidate = replace(
                         candidate, scaffold=scaffold, host_refill_sections=("abstract", "results", "conclusion"),
                     )
+                    _store_raw_scaffold(run_dir, scaffold, evidence=evidence, prompt_version=prompt_version)
             initial_draft = candidate
         return candidate
 

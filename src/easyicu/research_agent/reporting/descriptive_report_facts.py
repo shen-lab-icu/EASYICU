@@ -30,6 +30,11 @@ from ..contracts.continuous_outcome_summary import CONTINUOUS_OUTCOME_OUTPUT, co
 from ..contracts.exposure_group_rules import (
     grouping_measure_description, grouping_rule_texts, grouping_rule_values,
 )
+from ..contracts.model_terms import level_spelling
+from ..contracts.ordered_stratified import (
+    ORDERED_STRATIFIED_INTERPRETATION_CLASS, SECONDARY_REPORTING_SCHEMA_VERSION,
+    is_ordered_stratified_analysis_step,
+)
 from ..authority.reader_numeric_display import round_reader_numeric_display
 from ..orchestration.exposure_group_labels import exposure_group_label_rows
 from ..schema import ValidationFinding
@@ -978,7 +983,8 @@ def _compile_study_population_occurrence_report_facts(
 
 def compile_primary_counts_only_report_facts(records, *, evidence, reader_display_labels,
                                            context=None, manuscript_language="en", plan=None,
-                                           include_repair_facts=False, label_spans=None):
+                                           include_repair_facts=False, label_spans=None,
+                                           include_ordered_outcome_facts=False):
     """Shared full-run/report-only admission; loose wrapper counts are not facts.
 
     Admits the grouped Table 1 cohort count, a signed survival suite's
@@ -1026,6 +1032,11 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
             projected, evidence=evidence, reader_display_labels=reader_display_labels,
             context=context, manuscript_language=manuscript_language, plan=plan, label_spans=label_spans,
         ),
+        *(_compile_ordered_continuous_outcome_report_facts(
+            projected, evidence=evidence, plan=plan, context=context,
+            reader_display_labels=reader_display_labels, manuscript_language=manuscript_language,
+            label_spans=label_spans,
+        ) if include_ordered_outcome_facts else ()),
         *_compile_study_population_occurrence_report_facts(
             projected, evidence,
             resolved_labels,
@@ -1596,6 +1607,24 @@ def _continuous_tables(records, evidence):
             yield row["step_id"], summary, table, position, cell
 
 
+def _continuous_distribution(row, unit, *, observed):
+    if not observed:
+        return "unavailable (no observed values)"
+    values = {
+        key: round_reader_numeric_display(f"{row[key]:.12f}")[0]
+        for key in ("median", "q25", "q75")
+    }
+    suffix = " " + unit if unit else ""
+    return f"{values['median']}{suffix} (IQR {values['q25']}–{values['q75']})"
+
+
+def _continuous_outcome_statement(label, parts, tails=()):
+    text = f"Median {label} was {_join(parts)}" if parts else f"For {label}"
+    if tails:
+        text += ("; " if parts else ", ") + "; ".join(tails)
+    return text
+
+
 def compile_continuous_outcome_report_facts(records, *, evidence, reader_display_labels,
                                            context=None, manuscript_language="en", plan=None, label_spans=None):
     """Copy each declared continuous outcome's median, IQR, unit and counts."""
@@ -1645,13 +1674,7 @@ def compile_continuous_outcome_report_facts(records, *, evidence, reader_display
                 group = label_spans.mark(group)
             if used_outcome_label and raw_outcome != outcome:
                 label = label_spans.mark(label)
-        # Use the shared reader precision, including its trailing-zero policy.
-        values = {key: round_reader_numeric_display(f"{row[key]:.12f}")[0]
-                  for key in ("median", "q25", "q75") if row[key] is not None}
-        distribution = (
-            f"{values['median']}{' ' + unit if unit else ''} (IQR {values['q25']}–{values['q75']})"
-            if row["n_nonmissing"] else "unavailable (no observed values)"
-        )
+        distribution = _continuous_distribution(row, unit, observed=row["n_nonmissing"])
         if row["missing_n"]:
             distribution += (f" ({row['n_nonmissing']:,} observed; {row['missing_n']:,} missing "
                              f"of {row['group_n']:,} {unit_name})")
@@ -1672,11 +1695,110 @@ def compile_continuous_outcome_report_facts(records, *, evidence, reader_display
     for (_step, _source, _outcome, label), rows in grouped.items():
         parts = [part for role, part, _fact in rows if role == "group"]
         tails = [part for wanted in ("overall", "unmeasured") for role, part, _fact in rows if role == wanted]
-        text = f"Median {label} was {_join(parts)}" if parts else f"For {label}"
-        if tails:
-            text += ("; " if parts else ", ") + "; ".join(tails)
-        facts.extend(_combined_facts([fact for _role, _part, fact in rows], text))
+        facts.extend(_combined_facts(
+            [fact for _role, _part, fact in rows], _continuous_outcome_statement(label, parts, tails),
+        ))
     return tuple(facts)
+
+
+def _compile_ordered_continuous_outcome_report_facts(
+    records, *, evidence, plan, context, reader_display_labels, manuscript_language="en", label_spans=None,
+):
+    """Render the ordered analysis owner's registered median and quartiles."""
+    from .manuscript_labels import source_bound_manuscript_labels
+
+    steps = {
+        step.step_id: step for step in getattr(plan, "steps", ())
+        if step.planned_analysis_role == "secondary" and is_ordered_stratified_analysis_step(step)
+    }
+    if not steps:
+        return ()
+    labels, citations = manuscript_group_labels(evidence, source_bound_manuscript_labels(
+        context, reader_display_labels, language=manuscript_language,
+    ), language=manuscript_language)
+    units = {variable.name: variable.unit for variable in getattr(context, "variables", ())}
+    facts = []
+    for row in current_successful_step_records(records):
+        step = steps.get(row["step_id"])
+        if step is None:
+            continue
+        source = evidence.get(str(row.get("step_summary_evidence_id") or ""))
+        if (
+            source is None or source.kind != "statistic" or source.produced_by_step != step.step_id
+            or source.generation_mode != "deterministic_standard"
+            or source.evidence_id not in row.get("evidence_ids", ())
+        ):
+            continue
+        summary = _verified_evidence_json(evidence, source.evidence_id, exact_evidence_id=True)
+        if summary.get("interpretation_class") != ORDERED_STRATIFIED_INTERPRETATION_CLASS:
+            continue
+        report = summary.get("reportable_secondary_results", {})
+        contract = summary.get("ordered_stratified_contract", {})
+        if not isinstance(report, dict) or not isinstance(contract, dict):
+            continue
+        outcome, exposure = report.get("continuous_outcome"), report.get("ordered_exposure")
+        if (
+            not outcome or outcome not in step.inputs or exposure not in step.inputs
+            or outcome != contract.get("continuous_outcome_column")
+            or exposure != contract.get("ordered_exposure_column")
+            or contract.get("execution_owner") != "ordered_stratified_executor_v1"
+            or report.get("schema_version") != SECONDARY_REPORTING_SCHEMA_VERSION
+            or report.get("interpretation_ceiling") != "secondary_association_not_causal"
+        ):
+            continue
+        unit = units.get(outcome) or ""
+        if unit and (_has_unsafe_reader_markup(unit) or re.search(r"[*_#|\n\r]", unit)):
+            raise DescriptiveReportFactError("Unsafe continuous reader label", code="unsafe_continuous_reader_label")
+        fact = _ordered_continuous_fact(step, source, report, contract, labels, citations, unit, label_spans)
+        if fact is not None:
+            facts.append(fact)
+    return tuple(facts)
+
+
+def _ordered_continuous_fact(step, source, report, contract, labels, citations, unit, label_spans=None):
+    exposure, outcome = report["ordered_exposure"], report["continuous_outcome"]
+    levels = report.get("continuous_level_summaries")
+    if not isinstance(levels, list) or not levels or any(
+        not isinstance(row, dict) or "level" not in row or type(row.get("n")) is not int or row["n"] < 0
+        for row in levels
+    ):
+        return None
+    coordinates = [level_spelling(row["level"]) for row in levels]
+    declared = contract.get("ordered_levels")
+    if not isinstance(declared, list) or coordinates != [level_spelling(level) for level in declared]:
+        return None
+    if len(set(coordinates)) != len(coordinates):
+        return None
+    parts, fields, support = [], [], []
+    for index, (level, row) in enumerate(zip(coordinates, levels)):
+        values = [row.get(key) for key in ("q25", "median", "q75")]
+        if row["n"] == 0:
+            continue
+        if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
+            return None
+        if values != sorted(values):
+            return None
+        coordinate = f"{exposure}={level}"
+        group, used_label = _resolve_reader_label(labels.get(coordinate, coordinate), fallback=coordinate)
+        if used_label:
+            support.extend(citations.get(coordinate, ()))
+            if label_spans is not None and group != coordinate:
+                group = label_spans.mark(group)
+        distribution = _continuous_distribution(row, unit, observed=True)
+        parts.append(f"{distribution} in {group}")
+        fields.extend(f"reportable_secondary_results.continuous_level_summaries[{index}].{key}"
+                      for key in ("median", "q25", "q75"))
+    if not parts:
+        return None
+    label, used_outcome_label = _resolve_reader_label(labels.get(outcome, outcome), fallback=outcome)
+    if label_spans is not None and used_outcome_label and label != outcome:
+        label = label_spans.mark(label)
+    return DescriptiveReportFact(
+        subsection="Secondary analyses", text=_continuous_outcome_statement(in_sentence_label(label), parts),
+        evidence_id=source.evidence_id, source_sha256=source.sha256, source_fields=tuple(fields),
+        required_result_sections=("Results",), supporting_evidence_ids=tuple(dict.fromkeys(support)),
+        step_id=step.step_id, outcome=outcome,
+    )
 
 
 def descriptive_table_numeric_claims(evidence, records):
