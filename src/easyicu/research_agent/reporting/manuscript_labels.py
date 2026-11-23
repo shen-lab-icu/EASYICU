@@ -468,7 +468,7 @@ def _reader_internal_aliases(context, supplied, resolved) -> dict[str, str | Non
         concept = getattr(var, "source_concept", None)
         # A column without a concept, definition, or display name still uses
         # the existing unregistered-reader-code audit.
-        if concept or definition or label:
+        if concept or definition or (label and label.casefold() != var.name.casefold()):
             add(var.name, label)
         for alias in (concept, getattr(var, "description", None), getattr(definition, "definition", None)):
             add(alias, label)
