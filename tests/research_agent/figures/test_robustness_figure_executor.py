@@ -31,6 +31,7 @@ from easyicu.research_agent.execution.runners.robustness_figure_executor import 
     robustness_figure_executor_owns_step,
     run_robustness_figure,
 )
+from easyicu.research_agent.figures.robustness import independent_sensitivity_rows
 from easyicu.research_agent.schema import AnalysisStep
 
 #: Two real rows from
@@ -775,7 +776,9 @@ def test_the_specification_table_states_its_own_reader_legend(tmp_path):
     assert "says so on its own line" in caption
     assert "declared contrast and effect unit" not in caption
     assert "Not estimable" in caption
-    assert f"{len(_REAL_ROWS)} prespecified analyses" in caption
+    independent_count = int(independent_sensitivity_rows(pd.DataFrame(_REAL_ROWS)).sum())
+    noun = "variant" if independent_count == 1 else "variants"
+    assert f"{independent_count} independent sensitivity {noun}" in caption
     assert "locked specifications" not in caption
     # And nothing about furniture a table never drew.
     assert "logarithmic" not in caption

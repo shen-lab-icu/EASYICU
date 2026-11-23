@@ -1542,14 +1542,20 @@ def _repair_robustness_reader_prose(
     findings: List[ValidationFinding],
     evidence: Any,
     per_step_records: Sequence[Mapping[str, Any]],
-) -> str:
+    language: str = "en",
+) -> tuple[str, bool]:
     """Repair robustness totals and single-variant estimates before Writer validation."""
 
-    scaffold = repair_writer_sensitivity_counts(
-        scaffold, evidence=evidence, records=per_step_records, findings=findings,
+    sensitivity_findings: list[ValidationFinding] = []
+    reconciled = repair_writer_sensitivity_counts(
+        scaffold, evidence=evidence, records=per_step_records, findings=sensitivity_findings, language=language,
     )
+    if any(item.severity == "error" for item in sensitivity_findings):
+        # Keep the rejected sentence intact for the audit's section repair.
+        return scaffold, True
+    findings.extend(sensitivity_findings)
     repaired, repairs = repair_single_variant_robustness_metric_prose(
-        scaffold,
+        reconciled,
         panel=load_robustness_panel(run_dir / "robustness_panel.json"),
     )
     if repairs:
@@ -1564,7 +1570,7 @@ def _repair_robustness_reader_prose(
                 detail={"repairs": repairs},
             )
         )
-    return repaired
+    return repaired, False
 
 
 def _project_and_report_owner_manuscript_claims(
@@ -1914,11 +1920,19 @@ def _audit_registered_sentences(scaffold, evidence, per_step_records, run_dir) -
 
 def _adjudicate_writer_scaffold(
     scaffold, *, evidence, per_step_records, run_dir, findings,
-    unregistered_evidence, host_model_rosters,
+    unregistered_evidence, host_model_rosters, language="en",
 ):
+    sensitivity_findings: list[ValidationFinding] = []
     scaffold = repair_writer_sensitivity_counts(
-        scaffold, evidence=evidence, records=per_step_records, findings=findings,
+        scaffold, evidence=evidence, records=per_step_records, findings=sensitivity_findings, language=language,
     )
+    findings.extend(item for item in sensitivity_findings if item.severity == "warning")
+    if mismatches := [item.model_dump() for item in sensitivity_findings if item.severity == "error"]:
+        from .manuscript_draft_delivery import stop_for_integrity_codes
+
+        raise stop_for_integrity_codes(
+            (NUMERIC_REMOVAL,), {"numeric_mismatches": mismatches}, body=BlockedBody(scaffold, "writer_scaffold"),
+        )
     return adjudicate_registered_sentences(
         scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
         unregistered_evidence=unregistered_evidence, host_model_rosters=host_model_rosters,
@@ -2190,10 +2204,10 @@ def _draft_manuscript(
             detail={"reason_code": "writer_section_structure_repairs", "receipts": repair_receipts},
         ))
     _audit_registered_sentences(scaffold, evidence, per_step_records, None)
-    scaffold = _repair_robustness_reader_prose(
+    scaffold, sensitivity_mismatches = _repair_robustness_reader_prose(
         scaffold=scaffold,
         run_dir=run_dir,
-        findings=findings, evidence=evidence, per_step_records=per_step_records,
+        findings=findings, evidence=evidence, per_step_records=per_step_records, language=run_language,
     )
     scaffold, placeholder_repairs = _repair_common_writer_placeholders(
         scaffold,
@@ -2309,17 +2323,17 @@ def _draft_manuscript(
                 detail={"repairs": context_citation_repairs},
             )
         )
-    # The final binder owns stale-citation removals so their sentence loss
-    # reaches the bounded repair guard. It also resolves resumed host slots.
+    # Let the final audit own sensitivity mismatches, stale citations, and resumed host slots.
     resumed_host_slots = "{claim:" in scaffold and ".report_fact_" in scaffold
-    defer_validation = section_repair is not None or bool(unregistered_evidence) or resumed_host_slots
+    defer_preflight = resumed_host_slots or sensitivity_mismatches
+    defer_validation = section_repair is not None or bool(unregistered_evidence) or defer_preflight
     # A stale citation defers only its own sentence; the rest of the draft
     # still gets STRICT and the one bounded repair pass.
     strict_enforce = enforce_outside_stale_evidence(
         unregistered_evidence,
         partial(evidence.enforce_evidence_bound_scaffold, per_step_records=per_step_records),
     )
-    if scaffold and strict and section_repair is None and not resumed_host_slots:
+    if scaffold and strict and section_repair is None and not defer_preflight:
         strict_missing_sentences: List[str] = []
         strict_scientific_claim_sentences: List[str] = []
         try:
@@ -3009,7 +3023,7 @@ def _bind_and_review_manuscript(
     )
     scaffold, editorial_feedback = _adjudicate_writer_scaffold(
         writer_scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None, findings=findings,
-        unregistered_evidence=unregistered_evidence, host_model_rosters=True,
+        unregistered_evidence=unregistered_evidence, host_model_rosters=True, language=manuscript_language,
     )
     demo_source = registered_demo_source(context)
     if demo_source is not None:

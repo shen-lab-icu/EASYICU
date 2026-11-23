@@ -387,6 +387,16 @@ def _record_unresolved_coverage(receipt, binding):
 
 
 def _filter_instruction(item: RepairFeedback) -> str:
+    if item.code == NUMERIC_REMOVAL and "registered" in item.facts:
+        total = item.facts["registered"]
+        noun = "variant" if total == 1 else "variants"
+        instruction = (
+            f"{item.code}: The registered grid contains {total} independent sensitivity {noun}. "
+            "Revise the reported subset using verified evidence, or omit the unsupported claim."
+        )
+        if rejected := bound_feedback_excerpts(item.facts.get("excerpts", ())):
+            instruction += " Rejected sentence: " + " | ".join(rejected)
+        return instruction
     ids = [*item.facts.get("number_ids", ())]
     if evidence_id := item.facts.get("evidence_id"):
         ids.append(evidence_id)
@@ -571,6 +581,19 @@ def _scope_evidence_enforcement_rejections(
 ) -> tuple[RepairFeedback, ...]:
     """Scope STRICT evidence-enforcement rejections to their owning section(s)."""
 
+    if mismatches := detail.get("numeric_mismatches"):
+        return tuple(
+            RepairFeedback(
+                NUMERIC_REMOVAL, finding["detail"]["section"],
+                {
+                    "metric": finding["detail"]["metric"],
+                    "claimed": finding["detail"]["claimed"],
+                    "registered": finding["detail"]["registered"],
+                    "excerpts": bound_feedback_excerpts((finding["detail"]["sentence"],)),
+                },
+            )
+            for finding in mismatches
+        )
     explicit_section = detail.get("section")
     raw_rejected = (
         *(detail.get("removed_sentences") or ()),
@@ -1703,7 +1726,8 @@ def _run_manuscript_audit_repair(
             sentence_key(sentence) in definition_keys for sentence in initial_rejected_claims
         )
         reason_codes = set(init_detail.get("reason_codes") or ())
-        if reason_codes and not _repairable_initial_rejection(
+        numeric_mismatches = reason_codes == {NUMERIC_REMOVAL} and bool(init_detail.get("numeric_mismatches"))
+        if reason_codes and not numeric_mismatches and not _repairable_initial_rejection(
             current.scaffold, init_detail, initial_rejected_claims, definition_keys,
         ):
             receipt.update(
@@ -1726,7 +1750,7 @@ def _run_manuscript_audit_repair(
             skip_repair
             or init_detail.get("tbd_sentences")
             or init_detail.get("missing_scientific_claim_ids")
-            or (not matches_def_only and not initial_rejected_claims)
+            or (not matches_def_only and not initial_rejected_claims and not numeric_mismatches)
         ):
             raise
         # Initial STRICT binding rejected unsupported scientific-claim sentences and/or a
@@ -1739,7 +1763,7 @@ def _run_manuscript_audit_repair(
             init_errors, merged_fb = _merge_definition_errors(init_errors, (), repairable_initial)
             init_feedback_list.extend(merged_fb)
         init_def_sections = {f.section for f in repairable_initial}
-        if initial_rejected_claims:
+        if initial_rejected_claims or numeric_mismatches:
             scoped_init = _scope_evidence_enforcement_rejections(
                 current.scaffold,
                 ["MANUSCRIPT_AUDIT_NON_REPAIRABLE"],

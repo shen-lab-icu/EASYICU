@@ -33,7 +33,8 @@ from ..authority.target_trial_scientific_claims import (
 from .readiness import _blocked_outcome_step_ids
 from .manuscript_provenance import verified_evidence_json as _verified_evidence_json
 from .robustness_consistency import (
-    SENSITIVITY_COUNT_FIELD, independent_panel_rows, independent_registered_rows, robustness_consistency,
+    SENSITIVITY_COUNT_FIELD, SENSITIVITY_COUNT_PHRASE,
+    independent_panel_rows, independent_registered_rows, robustness_consistency,
     writer_lines as consistency_writer_lines,
 )
 from ..robustness.panel import (
@@ -50,6 +51,7 @@ from ..authority.runtime_artifacts import (
 )
 from ..scalar_utils import _first_present_scalar, _flatten_scalar_dict
 from .p_values import prepare_p_values_for_writer, render_claim_value_for_writer
+from .manuscript_labels import normalize_paper_language
 from .population_selection import AnalyzedPopulation
 
 __all__ = [
@@ -2110,30 +2112,93 @@ _SENSITIVITY_COUNT_WORDS.update(zip(
 _SMALL_COUNT_WORDS = "|".join(word for word, value in _SENSITIVITY_COUNT_WORDS.items() if value < 20)
 _TENS_COUNT_WORDS = "|".join(word for word, value in _SENSITIVITY_COUNT_WORDS.items() if value >= 20)
 _UNIT_COUNT_WORDS = "|".join(word for word, value in _SENSITIVITY_COUNT_WORDS.items() if 0 < value < 10)
-_SENSITIVITY_TOTAL = re.compile(
+_COUNT_PATTERN = (
+    rf"\d+(?:,\d{{3}})*|{_SMALL_COUNT_WORDS}|"
+    rf"(?:{_TENS_COUNT_WORDS})(?:[- ](?:{_UNIT_COUNT_WORDS}))?"
+)
+_SENSITIVITY_COUNT = re.compile(
     r"(?<![\w.,+-])(?<!figure )(?<!table )"
-    rf"(?P<count>\d+(?:,\d{{3}})*|{_SMALL_COUNT_WORDS}|"
-    rf"(?:{_TENS_COUNT_WORDS})(?:[- ](?:{_UNIT_COUNT_WORDS}))?)"
-    r"\s+(?:(?:independent|pre[- ]?specified|registered|planned)\s+)*"
-    r"(?:sensitivity|robustness)\s+(?:analys(?:is|es)|variants?|specifications?)\b"
-    r"(?!\s+(?:(?:could|did)\s+not|converged|failed|(?:was|were)\s+(?:estimable|not\s+estimable)))",
+    rf"(?P<count>{_COUNT_PATTERN})"
+    r"\s+(?:(?:independent|pre[- ]?specified|registered|planned|specified)\s+)*"
+    r"(?:sensitivity|robustness)\s+(?:analys(?:is|es)|variants?|specifications?)\b",
     re.IGNORECASE,
 )
+_DESIGN_VERB = r"pre[- ]?specified|performed|conducted|planned|registered"
+_TOTAL_BEFORE = re.compile(
+    r"\b(?:a total of|in total|all|"
+    rf"(?:we|(?:the )?investigators)\s+(?:{_DESIGN_VERB})|"
+    r"(?:grid|panel|analysis plan)\s+(?:included|comprised|contained|consisted of))\s*$",
+    re.IGNORECASE,
+)
+_TOTAL_AFTER = re.compile(
+    rf"\s*(?:,\s*)?in total\b|\s+(?:was|were)\s+(?:{_DESIGN_VERB})\b"
+    r"(?!\s+(?:for|on|within|among|only)\b)",
+    re.IGNORECASE,
+)
+_SUBSET_QUALIFIER = re.compile(r"\s+(?:excluding|restricted to|that|which)\b", re.IGNORECASE)
+_OF_PREFIX = re.compile(r"\bof\s*$", re.IGNORECASE)
+_PARTITIVE_SUBSET = re.compile(rf"\s*,\s*(?:only\s+)?(?P<count>{_COUNT_PATTERN})(?=\s+[a-z])", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _SensitivityCount:
+    value: int
+    start: int
+    end: int
+    is_grid_total: bool
+
+
+def _sensitivity_count_value(raw: str) -> int:
+    raw = raw.casefold().replace(",", "")
+    if raw.isdecimal():
+        return int(raw)
+    return sum(_SENSITIVITY_COUNT_WORDS[word] for word in raw.replace("-", " ").split())
+
+
+def sensitivity_sentence_counts(
+    sentence: str, *, registered_totals: Sequence[float] = (),
+) -> tuple[_SensitivityCount, ...]:
+    """Classify counts within a sentence, keeping the scope of a partitive clause."""
+    matches = list(_SENSITIVITY_COUNT.finditer(sentence))
+    if not matches:
+        return ()
+    counts = []
+    partitive = False
+    for index, match in enumerate(matches):
+        start, end = match.span()
+        value = _sensitivity_count_value(match["count"])
+        before, after = sentence[:start], sentence[end:]
+        if not partitive and _OF_PREFIX.search(before) and (subset := _PARTITIVE_SUBSET.match(after)):
+            subset_value = _sensitivity_count_value(subset["count"])
+            # Rebinding the canonical phrase must still detect an oversized subset.
+            canonical = SENSITIVITY_COUNT_PHRASE.match(match[0])
+            if subset_value < value or (canonical and value in registered_totals):
+                partitive = True
+                counts.append(_SensitivityCount(value, start, end, True))
+                subset_start = end + subset.start("count")
+                if index + 1 == len(matches) or matches[index + 1].start() != subset_start:
+                    counts.append(_SensitivityCount(subset_value, subset_start, end + subset.end("count"), False))
+                continue
+        is_grid_total = not partitive and not _SUBSET_QUALIFIER.match(after) and (
+            _TOTAL_BEFORE.search(before) is not None or _TOTAL_AFTER.match(after) is not None
+        )
+        counts.append(_SensitivityCount(value, start, end, is_grid_total))
+    return tuple(counts)
 
 
 def repair_writer_sensitivity_counts(
     scaffold: str, *, evidence: EvidenceStore, records: Sequence[Mapping[str, Any]],
-    findings: list[ValidationFinding],
+    findings: list[ValidationFinding], language: str = "en",
 ) -> str:
-    """Reconcile explicit grid totals before the existing manuscript gates."""
+    """Reconcile grid totals and flag impossible subset counts before binding."""
     from .manuscript_audit_repair import sentence_spans
 
-    if not _SENSITIVITY_TOTAL.search(scaffold):
+    if normalize_paper_language(language) != "en" or not _SENSITIVITY_COUNT.search(scaffold):
         return scaffold
     owners = [
         span for span in sentence_spans(scaffold)
         if span.section in {"abstract", "methods", "results"}
-        and _SENSITIVITY_TOTAL.search(scaffold, span.start, span.end)
+        and _SENSITIVITY_COUNT.search(scaffold, span.start, span.end)
     ]
     authority = _registered_sensitivity_count(evidence, records) if owners else None
     if authority is None:
@@ -2144,33 +2209,42 @@ def repair_writer_sensitivity_counts(
     noun = "variant" if expected == 1 else "variants"
     phrase = f"{expected or 'no'} independent sensitivity {noun}"
 
-    def repair(match: re.Match[str]) -> str:
-        raw = match["count"].lower().replace(",", "")
-        claimed = int(raw) if raw.isdigit() else sum(
-            _SENSITIVITY_COUNT_WORDS[word] for word in raw.replace("-", " ").split()
-        )
-        if claimed != expected:
-            findings.append(ValidationFinding(
-                validator="manuscript_numeric_auditor",
-                severity="warning",
-                message="Replaced the Writer's sensitivity count with the total from the registered grid.",
-                evidence_ids=[authority.evidence_id],
-                detail={"metric": SENSITIVITY_COUNT_FIELD, "claimed": claimed, "registered": expected},
-            ))
-        return phrase.capitalize() if match.start() == 0 and expected == 0 else phrase
-
-    if expected:
-        evidence.register_numeric_claim(
-            value=str(expected), canonical=expected, evidence_id=authority.evidence_id,
-            step_id=authority.step_id, source_field=SENSITIVITY_COUNT_FIELD,
-        )
+    has_grid_total = False
     for span in reversed(owners):
-        sentence = _SENSITIVITY_TOTAL.sub(repair, scaffold[span.start:span.end])
+        original = sentence = scaffold[span.start:span.end]
+        counts = sensitivity_sentence_counts(sentence, registered_totals=(expected,))
+        for count in counts:
+            detail = {"metric": SENSITIVITY_COUNT_FIELD, "claimed": count.value, "registered": expected}
+            if count.is_grid_total and count.value != expected:
+                findings.append(ValidationFinding(
+                    validator="manuscript_numeric_auditor", severity="warning",
+                    message="Replaced the Writer's sensitivity count with the total from the registered grid.",
+                    evidence_ids=[authority.evidence_id], detail=detail,
+                ))
+            elif not count.is_grid_total and count.value > expected:
+                findings.append(ValidationFinding(
+                    validator="manuscript_numeric_auditor", severity="error",
+                    message="The Writer's sensitivity subset exceeds the total from the registered grid.",
+                    evidence_ids=[authority.evidence_id],
+                    detail={**detail, "section": span.section, "sentence": original},
+                ))
+        totals = [count for count in counts if count.is_grid_total]
+        if not totals:
+            continue
+        has_grid_total = True
+        for count in reversed(totals):
+            replacement = phrase.capitalize() if count.start == 0 and expected == 0 else phrase
+            sentence = sentence[:count.start] + replacement + sentence[count.end:]
         if authority.evidence_id not in span.evidence_ids:
             # Keep the evidence token with the sentence for the existing binder.
             prose = sentence.rstrip(".!?")
             sentence = f"{prose} {token}{sentence[len(prose):]}"
         scaffold = scaffold[:span.start] + sentence + scaffold[span.end:]
+    if expected and has_grid_total:
+        evidence.register_numeric_claim(
+            value=str(expected), canonical=expected, evidence_id=authority.evidence_id,
+            step_id=authority.step_id, source_field=SENSITIVITY_COUNT_FIELD,
+        )
     return scaffold
 
 
