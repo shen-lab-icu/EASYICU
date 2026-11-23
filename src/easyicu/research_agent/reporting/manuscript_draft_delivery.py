@@ -31,6 +31,7 @@ from ..gates.visual_qa_classes import (
 )
 from ..authority.evidence_store import EvidenceEnforcementError
 from ..bounded_repair import BoundedRepair, bound_feedback_excerpt
+from .administrative_authority import render_manuscript_administrative_sections
 from .completion import count_missing_evidence_markers
 from .writer_stop import writer_stop
 from .manuscript_finding_classes import (
@@ -39,6 +40,7 @@ from .manuscript_finding_classes import (
     COHORT_RECORD_CONTRADICTION,
     CRITIC_REVIEW_UNAVAILABLE,
     EDITORIAL_FINDING_CODES,
+    FINDING_INTEGRITY_BREACH,
     METHOD_RECORD_CONTRADICTION,
     NUMERIC_PROVENANCE_FAILED,
     OUTCOME_RECORD_CONTRADICTION,
@@ -110,13 +112,17 @@ class OpenEditorialItem:
     code: str
     section: str
     instruction: str
+    slot: str | None = None
 
     def as_dict(self) -> dict[str, str]:
-        return {
+        item = {
             "code": self.code,
             "section": self.section,
             "instruction": self.instruction,
         }
+        if self.slot:
+            item["slot"] = self.slot
+        return item
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,7 +286,7 @@ def _blocked_critique(
     return critique.model_copy(update=update)
 
 
-def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
+def _bounded_open_item(code: str, section: str | None, slot: str | None = None) -> OpenEditorialItem:
     normalized = str(code or "").strip()
     if normalized in LAYOUT_VISUAL_QA_CODES:
         return OpenEditorialItem(
@@ -288,10 +294,17 @@ def _bounded_open_item(code: str, section: str | None) -> OpenEditorialItem:
             section="Figures",
             instruction=visual_qa_layout_open_item_instruction(normalized),
         )
+    instruction = editorial_open_item_instruction(normalized, section=section)
+    if normalized in {"MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY", "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY"}:
+        if isinstance(slot, str) and re.fullmatch(r"[A-Za-z][A-Za-z /-]{0,79}", slot):
+            return OpenEditorialItem(
+                normalized, canonical_section_label(section),
+                f"Complete {slot} using only registered study evidence.", slot=slot,
+            )
     return OpenEditorialItem(
         code=normalized,
         section=canonical_section_label(section),
-        instruction=editorial_open_item_instruction(normalized, section=section),
+        instruction=instruction,
     )
 
 
@@ -310,10 +323,10 @@ def _writer_fallback_item(finding: Any) -> OpenEditorialItem | None:
 
 
 def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditorialItem, ...]:
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str | None]] = set()
     ordered: list[OpenEditorialItem] = []
     for item in items:
-        key = (item.code, item.section)
+        key = (item.code, item.section, item.slot)
         per_change = item.code in PER_CHANGE_EDITORIAL_CODES
         if not per_change and (key in seen or len(seen) >= _MAX_OPEN_EDITORIAL_ITEMS):
             continue
@@ -519,7 +532,9 @@ def evaluate_editorial_draft_eligibility(
         if verdict.blocking:
             blocking.append(verdict)
         elif verdict.reason != "resolved_filter_history":
-            open_items.append(_bounded_open_item(code, entry.get("section")))
+            excerpts = entry.get("excerpts")
+            slot = excerpts[0] if isinstance(excerpts, (list, tuple)) and len(excerpts) == 1 else None
+            open_items.append(_bounded_open_item(code, entry.get("section"), slot))
 
     for coverage in getattr(binding, "question_coverage_findings", ()) or ():
         detail = getattr(coverage, "detail", None)
@@ -576,7 +591,7 @@ def evaluate_editorial_draft_eligibility(
 def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditorialItem:
     if isinstance(item, OpenEditorialItem):
         return item
-    return _bounded_open_item(item.get("code"), item.get("section"))
+    return _bounded_open_item(item.get("code"), item.get("section"), item.get("slot"))
 
 
 def render_open_items_appendix(
@@ -632,6 +647,22 @@ def _persist_receipt(run_dir: Path | None, evidence: Any, receipt: Mapping[str, 
         )
 
 
+def _fill_writer_fallback_templates(bound: str, open_items: Sequence[OpenEditorialItem]) -> str:
+    if any(item.code == "MANUSCRIPT_KEYWORDS_MISSING" for item in open_items):
+        heading, _, body = bound.partition("\n")
+        bound = f"{heading}\n\n**Keywords:** [to be completed by the researcher: Keywords]\n{body}"
+    existing = set(re.findall(r"(?m)^## (.+)$", bound))
+    administrative = "\n\n".join(
+        section for section in render_manuscript_administrative_sections(None).split("\n\n")
+        if section.splitlines()[0][3:] not in existing
+    )
+    if not administrative:
+        return bound
+    footnotes = _FOOTNOTE_BLOCK_START_RE.search(bound)
+    end = footnotes.start() if footnotes else len(bound)
+    return f"{bound[:end].rstrip()}\n\n{administrative}\n\n{bound[end:]}"
+
+
 def maybe_deliver_editorial_draft(
     *,
     current: Any,
@@ -661,7 +692,16 @@ def maybe_deliver_editorial_draft(
         cleaned_by_host_removal=cleaned_by_host_removal,
         delivered_authority_changed=delivered_authority_changed,
     )
+    host_fallback = bool(getattr(current, "writer_failure", None) and getattr(current, "host_refill_sections", ()))
     if not verdict.eligible:
+        if host_fallback and verdict.blocking_findings:
+            raise stop_for_integrity_codes(
+                (
+                    item.code if classify_finding(item.code).blocking else FINDING_INTEGRITY_BREACH
+                    for item in verdict.blocking_findings
+                ),
+                body=BlockedBody(binding.bound, "bound"),
+            )
         receipt["stop_reason"] = verdict.reason
         if verdict.forward_action:
             receipt["forward_action"] = verdict.forward_action
@@ -672,6 +712,8 @@ def maybe_deliver_editorial_draft(
         binding.bound,
         quality_entries=active_quality,
     )
+    if host_fallback:
+        filled_bound = _fill_writer_fallback_templates(filled_bound, verdict.open_items)
     updated_bound = append_open_items_appendix(filled_bound, verdict.open_items)
     bound_sha = hashlib.sha256(updated_bound.encode("utf-8")).hexdigest()
 
@@ -935,7 +977,7 @@ def _validated_receipt_items(
             verdict = classify_finding(code, {}, bound_literals=bound_literals)
             if verdict.blocking:
                 return None
-        normalized.append(_bounded_open_item(code, entry.get("section")))
+        normalized.append(_bounded_open_item(code, entry.get("section"), entry.get("slot")))
     deduped = _dedupe_open_items(normalized)
     return [item.as_dict() for item in deduped] if deduped else None
 

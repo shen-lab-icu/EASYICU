@@ -29,6 +29,11 @@ from ..authority.manuscript_claim_policy import (
     place_scientific_claim_tokens_in_results,
 )
 from ..bounded_repair import RepairFeedback
+from .administrative_authority import (
+    load_manuscript_administrative_authority,
+    render_manuscript_administrative_sections,
+)
+from .benchmark_report_facts import benchmark_window_limitations
 from .descriptive_report_facts import (
     fill_baseline_cohort_subsection_from_facts,
     place_descriptive_report_facts,
@@ -79,9 +84,10 @@ from .manuscript_result_structure import (
 )
 from .prediction_report_facts import prediction_conclusion, prediction_performance_report_facts
 from .manuscript_text_primitives import _replace_section_body_safe, _section_bounds  # noqa: F401
-from .manuscript_method_facts import project_source_method_facts, safe_covariate_label
-from .registered_plan_sources import _registered_plan
-from ..planning.analysis_types import canonical_analysis_family
+from .manuscript_method_facts import (
+    project_source_method_facts, registered_sentence_facts, safe_covariate_label,
+)
+from .plan_review_limitations import writer_plan_review_limitations
 
 _METHODS_ADJUSTMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\bno\s)(?<!\bwithout\s)\badjustment covariates were\s+([^.;\n]+)", re.I),
@@ -249,27 +255,37 @@ def refill_registered_result_sections(
 
 
 def build_registered_writer_fallback(
-    *, evidence: Any, records: Sequence[Mapping[str, Any]],
+    *, evidence: Any, records: Sequence[Mapping[str, Any]], context: Any,
+    claim_labels: Mapping[str, str], language: str,
 ) -> str:
     """Seed the strict binder with verified Methods and slots for its result refill."""
-    registered = _registered_plan(evidence, evidence.current_verified_records(records))
-    if registered is None:
+    coordinates = registered_sentence_facts(evidence, records).coordinates
+    design = coordinates.get("design")
+    if design is None or design.template is None:
         return ""
-    plan_record, plan, _ = registered
-    family = canonical_analysis_family(plan.get("analysis_type"))
-    methods = (
-        f"The registered plan specified the {family.replace('_', ' ')} design "
-        f"{{evidence:{plan_record.evidence_id}}}."
-    ) if family else ""
-    headings = "\n\n".join(f"### {name}" for name in _REQUIRED_METHODS_SUBSECTIONS)
+    statistics = "\n\n".join(
+        fact.template for key in ("model", "missing", "covariates")
+        if (fact := coordinates.get(key)) is not None and fact.template
+    ) or design.template
     scaffold = (
         "# Evidence-bound draft for researcher review\n\n"
-        f"## Abstract\n\n**Methods:** {methods}\n\n**Results:**\n\n**Conclusions:**\n\n"
+        f"## Abstract\n\n**Methods:** {design.template}\n\n**Results:**\n\n**Conclusions:**\n\n"
         "## Introduction\n\n"
-        f"## Methods\n\n{headings}\n\n{methods}\n\n"
+        "## Methods\n\n### Study design and cohort\n\n### Variables\n\n"
+        f"### Statistical analysis\n\n{statistics}\n\n### Software and reproducibility\n\n"
         "## Results\n\n## Discussion\n\n## Limitations\n\n## Conclusion\n"
     )
-    return project_source_method_facts(scaffold, evidence=evidence, per_step_records=records)[0]
+    if authority := load_manuscript_administrative_authority(evidence.root):
+        scaffold += "\n" + render_manuscript_administrative_sections(authority) + "\n"
+    review_limitations, _ = writer_plan_review_limitations(evidence)
+    window_limitations = benchmark_window_limitations(
+        records, evidence=evidence, context=context, manuscript_language=language,
+        reader_display_labels=claim_labels,
+    )
+    return project_source_method_facts(
+        scaffold, evidence=evidence, per_step_records=records,
+        extra_facts=(*review_limitations, *window_limitations),
+    )[0]
 
 
 def _refill_abstract_findings(scaffold: str, claims: Sequence[Any], interpretations: Sequence[str]) -> str:
