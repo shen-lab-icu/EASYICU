@@ -30,6 +30,7 @@ from easyicu.research_agent.planning.question_requirements import (
     QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION,
     QUESTION_REQUIREMENT_NOT_COVERED_DECISION,
     UNKNOWN_KIND_REASON,
+    default_limitation_preserves_requirement,
 )
 
 UNREADABLE_REASON = "question_requirements_record_unreadable"
@@ -161,8 +162,8 @@ def question_requirement_forward_decision(
     (confirm capability gap with limitation / downgrade to analysis-only / revise
     question). When both are present, address the capability gap first, so a
     default-handling choice cannot be mistaken for a remedy for that gap.
-    Exposure choices and unknown kinds that lack a separate offer get only the
-    non-waiving revision action.
+    Explicit requirements, exposure choices and unknown kinds get the
+    non-waiving revision action when they lack a separate offer.
     """
     if not judged_on_plan_under_review:
         return None
@@ -178,13 +179,20 @@ def question_requirement_forward_decision(
         and not row.get("missing_exposure_owners")
         and row.get("reason_code") != UNKNOWN_KIND_REASON
     ]
+    explicit = [] if gaps else [
+        row for row in actionable if default_limitation_preserves_requirement(
+            quote_span=row.get("quote_span"), reason_code=str(row.get("reason_code") or ""),
+        )
+    ]
+    if explicit:
+        actionable = explicit
     requirements = _card_requirements(actionable)
     if requirements:
         code = (
             QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION
             if gaps else QUESTION_REQUIREMENT_NOT_COVERED_DECISION
         )
-        if study is not None and decision_is_resolved(study, code):
+        if not explicit and study is not None and decision_is_resolved(study, code):
             return None
         context = plan_decision_context({}, code)
         alternatives = {
@@ -194,6 +202,8 @@ def question_requirement_forward_decision(
             if alternative.get("executable") is True
         }
         options = list(context.get("options", ()))
+        if explicit:
+            options = [option for option in options if option.get("kind") == "prefill"]
         if alternatives:
             options = [
                 {**option,

@@ -4437,8 +4437,6 @@ def _run(
     # D-P1-1: a client-supplied provider_run without backend text inference
     # is not a grant (chit-chat must stay preflight/fail-closed).
     provider_action = "report_revision" if report_source_run_id else "provider_run"
-    from .plan_revision_intent import is_analyse_both_reply
-
     exposure_choice_replan = bool(
         provider_action == "provider_run"
         and run_intent == "candidate_plan"
@@ -4446,7 +4444,7 @@ def _run(
         and plan_change_request.exposure_decision is not None
         and plan_change_request.source_run_id == context.expected_replan_source_run_id
         and plan_change_request.exposure_decision.model_dump(mode="json") == context.expected_exposure_decision
-        and is_analyse_both_reply(context.user_message)
+        and plan_change_request.exposure_decision.option == "analyse_both"
     )
     provider_run_granted = provider_action in context.allowed_actions and (
         exposure_choice_replan or _privileged_action_inferred(context, provider_action)
@@ -4567,12 +4565,12 @@ def _run(
                     study_context_id=context.session.binding.study_context_id,
                 )
                 current_candidate = requested_candidate_run(
-                    context.user_message, message_origin="typed", projection=current_projection,
+                    context.user_message, message_origin=context.message_origin, projection=current_projection,
                 )
                 choice_changed = exposure_choice_replan and (
                     exposure_arrangement_decision(
                         context.user_message, projection=current_projection,
-                        source_run_id=current_candidate, message_origin="typed",
+                        source_run_id=current_candidate, message_origin=context.message_origin,
                     ) != context.expected_exposure_decision
                 )
                 if current_candidate != context.expected_replan_source_run_id or choice_changed:
@@ -4707,6 +4705,7 @@ def _run(
             # time.  This explicit state prevents a historical bound run id
             # from being presented as the identity of the new job.
             "run_id_status": "existing_analysis" if report_source_run_id else "pending_pipeline_start",
+            **({"exposure_decision": context.expected_exposure_decision} if exposure_choice_replan else {}),
             **({"source_run_id": report_source_run_id, "report_only": True} if report_source_run_id else {}),
             **(
                 {"planner_start_mode": planner_start_mode}

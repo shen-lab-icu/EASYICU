@@ -1283,6 +1283,11 @@ def _has_adopted_default_fact(host_facts: Sequence[Mapping[str, Any]]) -> bool:
     return False
 
 
+def default_limitation_preserves_requirement(*, quote_span: object, reason_code: str) -> bool:
+    """A source-bound, typed requirement stays open until the plan answers it."""
+    return quote_span is not None and reason_code != INVALID_REQUIREMENT_CLAUSES
+
+
 def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
     """Clear an eligible not_covered requirement to adopted_default_with_limitation."""
     item = entry.requirement
@@ -1291,6 +1296,7 @@ def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
         or entry.exposure_choice is not None
         or entry.missing_exposure_owners
         or entry.reason_code == UNKNOWN_KIND_REASON
+        or default_limitation_preserves_requirement(quote_span=entry.quote_span, reason_code=entry.reason_code)
     ):
         return entry
     limitation = (
@@ -2135,9 +2141,9 @@ def judge_question_requirements(
         )
         for item in requirements
     )
-    if question is not None and judged:
+    if question is not None:
         judged = tuple(
-            replace(entry, quote_span=matcher.find(entry.requirement.quote)) for entry in judged
+            replace(entry, quote_span=matcher.find_unique(entry.requirement.quote)) for entry in judged
         )
     if adopt_default_limitation or _has_adopted_default_fact(host_facts):
         judged = tuple(_adopt_default_limitation(entry) for entry in judged)
@@ -3416,14 +3422,14 @@ def judge_recorded_requirements(
         check_gap=lambda gap: checks[_gap_key(gap)],
         sealed_owner_concepts=sealed_owner_concepts,
         host_facts=host_facts, sealed=sealed,
-        question=recorded_question or question or plan.research_question,
+        question=recorded_question or question,
         decisions=decisions,
         adopt_default_limitation=adopt_default_limitation,
         compiled_plan_sha256=compiled_plan_sha256,
         named=named,
     )
     judged = tuple(
-        replace(entry, quote_span=quote_spans.get(entry.requirement.id)) for entry in judged
+        replace(entry, quote_span=quote_spans.get(entry.requirement.id, entry.quote_span)) for entry in judged
     )
     unstated = (
         ()

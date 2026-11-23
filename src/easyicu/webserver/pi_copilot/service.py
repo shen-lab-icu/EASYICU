@@ -118,6 +118,7 @@ from .host_study_extraction import (
     HOST_STUDY_EXTRACTION_INTENT,
     raw_demo_extraction_due,
     submit_host_study_extraction,
+    submit_host_turn_tool,
 )
 from .tools import extraction_workspace_resource
 from .workspace import ProjectWorkspace
@@ -2612,6 +2613,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             external_llm_opt_in=record.external_llm_opt_in,
             provider=record.research_provider.provider,
         )
+        from .plan_revision_intent import (
+            exposure_arrangement_decision, is_analyse_both_reply, requested_candidate_run,
+        )
         from .tools import require_copilot_data_clearance
 
         require_copilot_data_clearance(ToolExecutionContext(
@@ -2646,6 +2650,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     # inference. A queued approval cannot acquire future scope.
                     if (prepared_input.registered_source is not None
                         or explicitly_confirms_easyicu_registered_source(provider_text)
+                        or is_analyse_both_reply(provider_text)
                         or infer_explicit_turn_actions(provider_text)):
                         raise PiCopilotError("pi_followup_action_requires_idle", "Send action or approval requests after the current reply finishes.", status_code=409)
                     item = self.followups.enqueue(session_id=session_id, project_id=project_id, message=text, binding=record.binding.model_dump(mode="json"))
@@ -2720,12 +2725,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         revision_run_id = ""
         exposure_decision = None
         exposure_confirmation = message_intent == "confirm_exposure_arrangement"
-        from .plan_revision_intent import (
-            exposure_arrangement_decision, is_analyse_both_reply, requested_candidate_run,
-        )
-
         typed_exposure_reply = (
-            not message_intent and message_origin == "typed" and is_analyse_both_reply(provider_text)
+            not message_intent and message_origin == "typed" and _followup_delivery is None
+            and is_analyse_both_reply(provider_text)
         )
         if (
             record.agent_mode == "research"
@@ -2734,7 +2736,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 (not message_intent and message_origin == "typed")
                 or (exposure_confirmation and message_origin == "host_prompt")
             )
-            and ("provider_run" in inferred_actions or typed_exposure_reply)
+            and ("provider_run" in inferred_actions or typed_exposure_reply or exposure_confirmation)
         ):
             candidate_workflow = build_project_workflow_projection(
                 study_context_id=record.binding.study_context_id,
@@ -2751,8 +2753,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         provider_text, projection=candidate_workflow, source_run_id=revision_run_id,
                         message_origin=message_origin,
                     )
-                    if typed_exposure_reply and exposure_decision is not None:
-                        requested_actions |= {"provider_run"}
+        host_exposure_replan = bool(exposure_decision and exposure_decision["option"] == "analyse_both")
+        if host_exposure_replan:
+            requested_actions |= {"provider_run"}
         if exposure_confirmation and not revision_run_id:
             raise PiCopilotError(
                 "plan_revision_source_changed",
@@ -3054,6 +3057,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         call_id=f"host-study-extraction-{job.id}",
                         emit=emit,
                     )
+                elif host_exposure_replan:
+                    params["host_receipt"] = submit_host_turn_tool(
+                        "easyicu_request_replan", {"strategy": "fresh", "reason": "Apply the exposure arrangement."},
+                        active_tool_context, call_id=f"host-exposure-replan-{job.id}", emit=emit,
+                    )
                 state = conversation_gateway.request(
                     method,
                     params,
@@ -3215,6 +3223,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 ),
                 expected_replan_source_run_id=revision_run_id,
                 expected_exposure_decision=exposure_decision,
+                message_origin=message_origin or "unknown",
                 user_message=text,
                 idea_source=idea_source,
                 allowed_actions=requested_actions,
