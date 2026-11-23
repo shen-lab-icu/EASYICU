@@ -27,6 +27,9 @@ from ..authority.numeric_claim_identity import (
 )
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion, fact_sentence_visible
 from ..authority.manuscript_method_facts import read_registered_landmark_cohort_flow
+from ..authority.landmark_manuscript_methods import read_landmark_spline_receipt
+from ..contracts.landmark_spline_validation import landmark_observation_label
+from ..research_context.outbound import SUPPRESSED_COUNT, project_outbound_counts
 from ..authority.runtime_artifacts import (
     current_successful_step_records,
     verified_run_evidence_path,
@@ -474,6 +477,9 @@ def compile_cohort_attrition_report_facts(
         source = _verified_json(evidence, summary_id) if summary_id else None
         if summary_rec is None or source is None:
             continue
+        if (summary_rec.produced_by_step == step_id and summary_rec.generation_mode == "deterministic_standard"
+                and (spline := read_landmark_spline_receipt(source))):
+            facts.extend(_landmark_spline_population_facts(spline, summary_rec, unit))
         receipt = source.get("scientific_runtime_receipt")
         flow_rows = None
         prefix = "population_flow"
@@ -553,6 +559,39 @@ def compile_cohort_attrition_report_facts(
                 )
 
     return (*facts, *_compile_landmark_model_denominators(projected, evidence, unit))
+
+
+def _landmark_spline_population_facts(receipt, record, unit):
+    prefix = "scientific_runtime_receipt"
+
+    def fact(text, *fields, sections=("Abstract", "Results")):
+        return DescriptiveReportFact(
+            subsection="Cohort characteristics", text=text, evidence_id=record.evidence_id,
+            source_sha256=record.sha256, source_fields=tuple(f"{prefix}.{field}" for field in fields),
+            step_id=record.produced_by_step, required_result_sections=sections, product_id="landmark_population",
+        )
+
+    yield fact(f"The primary model analyzed {receipt.complete_case_n:,} {unit}", "complete_case_n")
+    exclusions, predicate = receipt.eligibility_exclusions, receipt.eligibility_predicate
+    if exclusions is None or predicate is None:
+        return
+    observation = landmark_observation_label(predicate.observation_clock)
+    fields = ["eligibility_exclusions.source_n"]
+    clauses = []
+    for key, description in (
+        ("early_deaths_n", "deaths at or before the landmark"),
+        ("short_observation_n", f"{observation} shorter than the landmark"),
+        ("overlap_n", "stays that met both exclusion criteria"),
+    ):
+        count = project_outbound_counts(getattr(exclusions, key), key="n")
+        if count == SUPPRESSED_COUNT:
+            count_text = "count suppressed among"
+        else:
+            fields.append(f"eligibility_exclusions.{key}")
+            count_text = f"n = {count:,} of"
+        clauses.append(f"{description} ({count_text} {exclusions.source_n:,} {unit})")
+    yield fact("The eligibility ledger recorded " + ", ".join(clauses[:-1]) + ", and " + clauses[-1],
+               *fields, sections=("Results",))
 
 
 def _compile_landmark_model_denominators(projected, evidence: EvidenceStore, unit: str):

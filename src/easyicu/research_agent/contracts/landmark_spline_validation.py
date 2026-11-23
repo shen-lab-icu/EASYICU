@@ -6,9 +6,73 @@ import logging
 import math
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+
+from ..acquisition.hospital_mortality_followup import HOSPITAL_MORTALITY_FOLLOWUP_COLUMNS
+from ..research_context.stay_events import ICU_LENGTH_OF_STAY_CONCEPT
 
 logger = logging.getLogger(__name__)
+
+LandmarkObservationClock = Literal["icu", "hospital", "recorded"]
+
+
+class LandmarkEligibilityPredicate(BaseModel):
+    """The observation clock actually used for alive-and-observed eligibility."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    observation_clock: LandmarkObservationClock
+    observation_unit: Literal["hours", "days"]
+
+    @classmethod
+    def from_observation_column(cls, column: str, unit: Literal["hours", "days"]):
+        clock = {
+            ICU_LENGTH_OF_STAY_CONCEPT: "icu",
+            HOSPITAL_MORTALITY_FOLLOWUP_COLUMNS[-1]: "hospital",
+        }.get(column, "recorded")
+        return cls(observation_clock=clock, observation_unit=unit)
+
+
+def landmark_observation_label(clock: LandmarkObservationClock) -> str:
+    return {"icu": "ICU observation", "hospital": "hospital observation", "recorded": "observation"}[clock]
+
+
+def landmark_eligibility_text(hours: float, clock: LandmarkObservationClock) -> str:
+    alive_and_observed = {
+        "icu": "alive and in the ICU",
+        "hospital": "alive and still under hospital observation",
+        "recorded": "alive and still under observation",
+    }[clock]
+    return f"At the landmark, {hours:g} hours after ICU admission, eligibility required patients to be {alive_and_observed}"
+
+
+def landmark_sensitivity_table_row(row: Mapping[str, Any], clock: LandmarkObservationClock, hours: float):
+    result = dict(row)
+    for key in ("observation_shorter_than_landmark_n", "icu_observation_shorter_than_landmark_n"):
+        if key in result:
+            observation = landmark_observation_label(clock)
+            label = f"{observation[0].upper()}{observation[1:]} shorter than the {hours:g} h landmark"
+            result[label] = result.pop(key)
+    return result
+
+
+class LandmarkEligibilityExclusions(BaseModel):
+    """Overlapping failures of the two landmark criteria on the source rows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_n: int = Field(gt=0)
+    early_deaths_n: int = Field(ge=0)
+    short_observation_n: int = Field(ge=0)
+    overlap_n: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _coherent_counts(self):
+        if self.overlap_n > min(self.early_deaths_n, self.short_observation_n):
+            raise ValueError("landmark exclusion overlap exceeds a component")
+        if self.early_deaths_n + self.short_observation_n - self.overlap_n > self.source_n:
+            raise ValueError("landmark exclusions exceed their source denominator")
+        return self
 
 
 class LandmarkSplineFunctionalFormReceipt(BaseModel):
@@ -100,7 +164,12 @@ class LandmarkSplineVariableOpportunityReceipt(BaseModel):
     n: int = Field(ge=30)
     events: int = Field(ge=1)
     early_event_at_or_before_landmark_n: int = Field(ge=0)
-    icu_observation_shorter_than_landmark_n: int = Field(ge=0)
+    observation_shorter_than_landmark_n: int = Field(
+        ge=0,
+        validation_alias=AliasChoices(
+            "observation_shorter_than_landmark_n", "icu_observation_shorter_than_landmark_n",
+        ),
+    )
 
     @model_validator(mode="after")
     def _coherent_interval(self) -> "LandmarkSplineVariableOpportunityReceipt":
@@ -126,6 +195,8 @@ class LandmarkSplineRuntimeReceipt(BaseModel):
     execution_contract_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     runtime_projection_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     landmark_hours: int = Field(gt=0)
+    eligibility_predicate: LandmarkEligibilityPredicate | None = None
+    eligibility_exclusions: LandmarkEligibilityExclusions | None = None
     population_rule: str = Field(min_length=1)
     spline_knot_quantiles: tuple[float, float, float]
     observed_knots: tuple[float, float, float]
@@ -198,6 +269,12 @@ class LandmarkSplineRuntimeReceipt(BaseModel):
                 raise ValueError("landmark population flow must be four nested stages")
             if counts[-2] != self.primary_population_n or counts[-1] != self.complete_case_n:
                 raise ValueError("landmark population flow disagrees with model receipt")
+            if (exclusions := self.eligibility_exclusions) is not None and (
+                exclusions.source_n != counts[0]
+                or exclusions.early_deaths_n + exclusions.short_observation_n - exclusions.overlap_n
+                > counts[0] - counts[1]
+            ):
+                raise ValueError("landmark exclusions disagree with the eligibility flow")
         cluster_fields = (
             self.variance_estimator,
             self.cluster_unit,

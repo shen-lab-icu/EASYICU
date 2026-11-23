@@ -271,6 +271,10 @@ def build_manuscript_figures(
             context_notes.append(note)
             continue
         caption = _reader_caption(contract) if contract is not None else None
+        if contract is not None:
+            caption, finding = _project_landmark_flow_caption(caption, contract, evidence_records, run_dir)
+            if finding is not None:
+                findings.append(finding)
         if not caption:
             reason = ("MANUSCRIPT_FIGURE_CAPTION_MISSING" if contract
                       else "MANUSCRIPT_FIGURE_CONTRACT_MISSING")
@@ -305,6 +309,43 @@ def build_manuscript_figures(
 
 _LEGACY_DESCRIPTIVE_CAVEAT = "It is a descriptive contrast and does not authorize association or causal interpretation."
 OBSERVED_RISK_DIFFERENCE_CAVEAT = "The observed, unadjusted risk difference does not estimate a causal effect."
+
+
+def _project_landmark_flow_caption(caption, contract, records, root):
+    """Restore landmark text in archived legends using the bound flow producer."""
+    panels = [panel for panel in contract.panels if panel.metadata.get("cohort_flow_scope") in {
+        "eligibility_only", "analysis_selection",
+    }]
+    if not panels or all(panel.metadata.get("landmark_hours") for panel in panels):
+        return caption, None
+    from ..authority.manuscript_method_facts import MethodFactAuthorityError, load_manuscript_method_facts
+    from .manuscript_finding_classes import LANDMARK_REGISTRATION_MISSING
+
+    caption = re.sub(r"The landmark time is not recorded\.\s*", "", caption or "").strip()
+    # Older sequential ledgers could already document the hour in the caption.
+    if re.search(r"at the \d+(?:\.\d+)? h landmark\b", caption):
+        return caption, None
+    inputs = {key for panel in panels for key in panel.evidence_ids}
+    owners = {record.produced_by_step for record in records
+              if record.kind == "table" and record.evidence_id in inputs
+              and verified_run_evidence_path(root, record) is not None}
+    sources = [record for record in records if record.kind == "statistic"
+               and record.produced_by_step and record.produced_by_step in owners
+               and record.relative_path.endswith("__step_summary.json")]
+    if len(sources) == 1 and any(panel.metadata["cohort_flow_scope"] == "analysis_selection" for panel in panels):
+        context = [record for record in records if record.evidence_id == "research_context"]
+        try:
+            facts = load_manuscript_method_facts(root=root, records=(*sources, *context))
+        except MethodFactAuthorityError:
+            facts = ()
+        statements = [fact.text for fact in facts if fact.text.startswith("At the landmark, ")]
+        if len(statements) == 1:
+            return f"{statements[0]}. {caption}".strip(), None
+    return caption or "Cohort eligibility.", ValidationFinding(
+        validator="manuscript_figure_projection", severity="warning",
+        message="Register the executed eligibility landmark for the cohort flow figure.",
+        detail={"reason_code": LANDMARK_REGISTRATION_MISSING, "finding_class": "editorial"},
+    )
 
 
 def _reader_caption(contract: FigureContract) -> str | None:

@@ -108,6 +108,9 @@ METHOD_SENTENCE_REMOVED = "method_sentence_removed_unsupported"
 PRIMARY_AIM_RESULT_UNAVAILABLE = "MANUSCRIPT_PRIMARY_AIM_RESULT_UNAVAILABLE"
 TIMING_AUDIT_RESULT_UNAVAILABLE = "MANUSCRIPT_TIMING_AUDIT_RESULT_UNAVAILABLE"
 TIMING_HANDLING_UNRECORDED = "MANUSCRIPT_TIMING_HANDLING_UNRECORDED"
+LANDMARK_REGISTRATION_MISSING = "MANUSCRIPT_LANDMARK_REGISTRATION_MISSING"
+LANDMARK_POPULATION_REPORT_MISSING = "MANUSCRIPT_LANDMARK_POPULATION_REPORT_MISSING"
+COHORT_COUNT_ROLE_REPAIRED = "MANUSCRIPT_COHORT_COUNT_ROLE_REPAIRED"
 
 # Bounded, single-line researcher-facing instructions, without manuscript excerpts.
 EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
@@ -128,6 +131,9 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         PRIMARY_AIM_RESULT_UNAVAILABLE: "State the missing primary aim result in {section} using its registered estimate and denominator.",
         TIMING_AUDIT_RESULT_UNAVAILABLE: "Report the flagged primary timing results in Methods using the registered audit counts.",
         TIMING_HANDLING_UNRECORDED: "Register and report how the primary comparison handled flagged timestamps and any shortened observation windows.",
+        LANDMARK_REGISTRATION_MISSING: "Register the executed eligibility landmark and observation clock for the reader displays.",
+        LANDMARK_POPULATION_REPORT_MISSING: "State the missing landmark population count or exclusions using the registered ledger.",
+        COHORT_COUNT_ROLE_REPAIRED: "Review the cohort label corrected from the registered population count.",
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY": "Complete the missing or empty subsection using only registered study evidence.",
         "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY": "Add a brief evidence-bound summary sentence beside the table or figure callout.",
         "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY": "Complete every required structured Abstract label using verified study results.",

@@ -2570,6 +2570,7 @@ def bind_numeric_values(
             ),
             prose_kind=prose_quantity_kind(manuscript, start=start, end=end),
         )
+        candidates = _landmark_population_fields(manuscript, start, context, candidates)
         # Fail closed (P1-1): a candidate whose field, statistic, unit or
         # group the prose does not name, while another registered fact of its
         # kind differs in them, is not a candidate at all. Narrowing first
@@ -2721,6 +2722,62 @@ def bind_numeric_values(
         )
 
     return bound, binding_map, untraced
+
+
+def _landmark_population_fields(manuscript, start, context, candidates):
+    """Bind equal counts to the field named by the host's population statement."""
+    before = manuscript[max(0, start - 85):start]
+    prefix = "scientific_runtime_receipt."
+    if before.endswith("The primary model analyzed "):
+        field = "complete_case_n"
+    elif "met both exclusion criteria" in context and "The eligibility ledger recorded " in context:
+        if before.endswith((" of ", "count suppressed among ")):
+            field = "eligibility_exclusions.source_n"
+        elif before.endswith("deaths at or before the landmark (n = "):
+            field = "eligibility_exclusions.early_deaths_n"
+        elif before.endswith("observation shorter than the landmark (n = "):
+            field = "eligibility_exclusions.short_observation_n"
+        elif before.endswith("met both exclusion criteria (n = "):
+            field = "eligibility_exclusions.overlap_n"
+        else:
+            return candidates
+    else:
+        return candidates
+    cited = _cited_evidence_ids(context)
+    if len(cited) != 1:
+        return candidates
+    matching = [entry for entry in candidates if entry[0].source_field == prefix + field and entry[0].evidence_id in cited]
+    return matching or candidates
+
+
+_WRITER_ANALYSIS_COHORT_COUNT = re.compile(
+    r"^(?P<label>The (?:analysis|analy[sz]ed|analytic) cohort) "
+    r"(?:included|comprised|consisted of|contained) [\d,]+ "
+    r"(?:ICU stays|stays|patients|admissions|records)\s+\{evidence:[\w.-]+\}\.$",
+    re.I,
+)
+
+
+def repair_source_cohort_count_label(sentence, *, evidence, records, source_table_one_ids=()):
+    """Relabel a Writer's standalone count only after STRICT source binding."""
+    match = _WRITER_ANALYSIS_COHORT_COUNT.fullmatch(sentence)
+    if match is None:
+        return None
+    try:
+        _, bindings, _ = bind_numeric_values(
+            sentence, evidence=evidence, per_step_records=records,
+            enforcement_mode=EvidenceEnforcementMode.STRICT,
+        )
+    except EvidenceEnforcementError:
+        return None
+    if len(bindings) != 1:
+        return None
+    claim = next(iter(bindings.values()))
+    if claim.count_role == "source" or (
+        claim.source_field == "cohort_n" and claim.evidence_id in source_table_one_ids
+    ):
+        return "The source cohort" + sentence[match.end("label"):]
+    return None
 
 
 def drop_untraceable_numeric_sentences(

@@ -2659,10 +2659,15 @@ def _repair_writer_model_roster(raw, span, decision, facts, stale_citations):
 def adjudicate_registered_sentences(
     text: str, *, evidence, per_step_records, run_dir: Path | None, audit_only: bool = False,
     unregistered_evidence: Sequence[UnregisteredEvidence] = (),
-    host_model_rosters: bool = False,
+    host_model_rosters: bool = False, plan=None,
 ) -> tuple[str, tuple[RepairFeedback, ...]]:
     """Apply the classification against current authority before Writer prose is replaced."""
+    from .manuscript_finding_classes import COHORT_COUNT_ROLE_REPAIRED
+    from .manuscript_post import repair_source_cohort_count_label
+    from .manuscript_tables import source_landmark_table_one_counts
+
     facts = registered_sentence_facts(evidence, per_step_records)
+    source_table_one_ids = source_landmark_table_one_counts(plan, evidence, per_step_records) if not audit_only else ()
     integrity = []
     edits = []
     feedback = []
@@ -2683,6 +2688,12 @@ def adjudicate_registered_sentences(
             decision = _repair_writer_model_roster(raw, span, decision, facts, stale_citations)
             if in_methods and decision.code == METHOD_SENTENCE_REWRITTEN and decision.comparison:
                 roster_placed = True
+        if decision is None and not audit_only and span.section in {"abstract", "results"}:
+            replacement_text = repair_source_cohort_count_label(
+                raw, evidence=evidence, records=per_step_records, source_table_one_ids=source_table_one_ids,
+            )
+            if replacement_text is not None:
+                decision = RegisteredSentenceDecision(COHORT_COUNT_ROLE_REPAIRED, replacement_text)
         if decision is None and not audit_only and span.section == "results":
             replacement = registered_cohort_result_replacement(raw, evidence=evidence, records=per_step_records)
             if replacement and (not replacement[1] or has_method_fact_section(text, replacement[1])):

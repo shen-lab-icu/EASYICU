@@ -15,6 +15,9 @@ from ...authority.current_case_scientific_runtime import (
 from ...authority.plausibility import FlagOnlyPlausibilityScope
 from ...contracts.capability_ids import LANDMARK_SPLINE_ANALYSIS_KIND
 from ...contracts.host_scaffold import HostScaffoldedScript
+from ...contracts.landmark_spline_validation import (
+    LandmarkEligibilityPredicate, landmark_sensitivity_table_row,
+)
 from ...schema import AnalysisPlan, AnalysisStep
 from .plausibility_receipt import render_standard_plausibility_receipt_code
 from .typed_input_binding import sole_typed_cohort_input
@@ -175,6 +178,13 @@ def run_landmark_spline_association(
     alive_at_landmark, under_observation = population.alive_at_landmark, population.under_observation
     valid_exposure, primary_mask = population.valid_exposure, population.primary_mask
     observation_threshold = sealed.observation_threshold
+    eligibility = LandmarkEligibilityPredicate.from_observation_column(
+        sealed.observation_duration_column, sealed.observation_duration_unit,
+    )
+    early_deaths = working[sealed.outcome_column].eq(1) & working[sealed.outcome_time_column].le(
+        sealed.landmark_hours,
+    )
+    short_observation = working[sealed.observation_duration_column].lt(observation_threshold)
 
     quantiles = model_frame["__exposure"].quantile(
         list(sealed.spline_knot_quantiles)
@@ -539,7 +549,9 @@ def run_landmark_spline_association(
     population_flow_path = None
     if sealed.population_flow_product is not None:
         population_flow_path = _product_path(out_dir, sealed.population_flow_product)
-        pd.DataFrame(population_flow_rows).to_csv(population_flow_path, index=False)
+        pd.DataFrame(population_flow_rows).assign(
+            landmark_hours=sealed.landmark_hours, **eligibility.model_dump(),
+        ).to_csv(population_flow_path, index=False)
 
     variable_opportunity_path = None
     variable_opportunity_summary = None
@@ -596,22 +608,15 @@ def run_landmark_spline_association(
             ),
             "n": int(len(variable_frame)),
             "events": int(variable_frame["__outcome"].sum()),
-            "early_event_at_or_before_landmark_n": int(
-                (
-                    working[sealed.outcome_column].eq(1)
-                    & working[sealed.outcome_time_column].le(sealed.landmark_hours)
-                ).sum()
-            ),
-            "icu_observation_shorter_than_landmark_n": int(
-                working[sealed.observation_duration_column]
-                .lt(observation_threshold)
-                .sum()
-            ),
+            "early_event_at_or_before_landmark_n": int(early_deaths.sum()),
+            "observation_shorter_than_landmark_n": int(short_observation.sum()),
         }
         variable_opportunity_path = _product_path(
             out_dir, sealed.variable_opportunity_sensitivity_product
         )
-        pd.DataFrame([variable_opportunity_summary]).to_csv(
+        pd.DataFrame([landmark_sensitivity_table_row(
+            variable_opportunity_summary, eligibility.observation_clock, sealed.landmark_hours,
+        )]).to_csv(
             variable_opportunity_path, index=False
         )
     receipt = {
@@ -628,6 +633,13 @@ def run_landmark_spline_association(
         "execution_contract_sha256": sealed.execution_contract_sha256,
         "runtime_projection_sha256": runtime_projection_sha256,
         "landmark_hours": sealed.landmark_hours,
+        "eligibility_predicate": eligibility.model_dump(),
+        "eligibility_exclusions": {
+            "source_n": int(len(working)),
+            "early_deaths_n": int(early_deaths.sum()),
+            "short_observation_n": int(short_observation.sum()),
+            "overlap_n": int((early_deaths & short_observation).sum()),
+        },
         "population_rule": "alive_and_under_observation_at_landmark_with_valid_exposure",
         "spline_knot_quantiles": list(sealed.spline_knot_quantiles),
         "observed_knots": [lower, reference, upper],
