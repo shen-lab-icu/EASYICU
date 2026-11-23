@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from ..authority.manuscript_method_facts import ManuscriptMethodFact
     from ..literature import LiteratureBundle
     from .manuscript_labels import RegisteredLabelSpans
+    from .report_fact import DescriptiveReportFact
 
 from ..audits.manuscript_claims import PredictionMetricId, registered_prediction_metric_id
 from ..authority.evidence_store import (
@@ -2027,6 +2028,11 @@ _PREDICTION_METRIC_VALUE_RE = re.compile(
     re.I,
 )
 _METRIC_REBOUND = "evidence_token_rebound_to_registered_source"
+PREDICTION_SENTENCE_REPLACED = "prediction_sentence_replaced_with_registered_performance"
+_PREDICTION_PROSE_PREFIX_RE = re.compile(
+    r"(?:[ \t]*(?:#{1,6}[ \t]+[^\n]*)?\r?\n)*[ \t]*"
+    r"(?:\*\*[^*\n]+:\*\*[ \t]*)?(?:[-*+][ \t]+)?"
+)
 
 
 def _metric_matches_printed_value(claim: NumericClaim, printed: Decimal) -> bool:
@@ -2048,9 +2054,9 @@ def _metric_matches_printed_value(claim: NumericClaim, printed: Decimal) -> bool
 
 def rebind_prediction_metric_citations(
     scaffold: str, *, evidence: EvidenceStore, per_step_records: Sequence[Mapping[str, Any]],
-    plan: AnalysisPlan | None = None,
+    plan: AnalysisPlan | None = None, registered_facts: Sequence[DescriptiveReportFact] = (),
 ) -> tuple[str, list[ValidationFinding]]:
-    """Replace a wrong local token with a verified metric-and-value owner."""
+    """Repair attribution before STRICT binding, using only current registered results."""
     skip_spans = _spans_to_skip(scaffold)
     sentences: dict[tuple[int, int], list[tuple[PredictionMetricId, str]]] = {}
     for match in _PREDICTION_METRIC_VALUE_RE.finditer(scaffold):
@@ -2064,7 +2070,12 @@ def rebind_prediction_metric_citations(
         return scaffold, []
 
     from .descriptive_report_facts import descriptive_table_numeric_claims
-    from .prediction_report_facts import planned_prediction_metric_owner
+    from .prediction_report_facts import (
+        PREDICTION_PERFORMANCE_PRODUCT,
+        planned_prediction_metric_owner,
+        planned_prediction_metric_tables,
+        planned_prediction_steps,
+    )
 
     claims = (
         *evidence.authoritative_numeric_claims(per_step_records),
@@ -2072,10 +2083,21 @@ def rebind_prediction_metric_citations(
     )
     resolvable = set(evidence.current_resolvable_names(per_step_records))
     aliases = evidence.aliases()
+    steps = planned_prediction_steps(plan)
+    tables = planned_prediction_metric_tables(evidence, per_step_records, steps) if steps else {}
+    host_sentences = {fact.scaffold for fact in registered_facts}
+    performance = {
+        field: fact.scaffold for fact in registered_facts
+        if fact.product_id == PREDICTION_PERFORMANCE_PRODUCT
+        and fact.step_id in steps and steps[fact.step_id].planned_analysis_role == "primary"
+        and "Results" in fact.required_result_sections and fact.evidence_id in resolvable
+        and fact.evidence_id in tables.get(fact.step_id, ())
+        for field in fact.source_fields[:1] if registered_prediction_metric_id(field) is not None
+    }
     claims_by_metric: dict[PredictionMetricId, list[NumericClaim]] = {}
     for claim in claims:
         metric = registered_prediction_metric_id(claim.source_field)
-        if metric is not None and claim.evidence_id in resolvable:
+        if metric is not None and claim.evidence_id in resolvable and (not steps or claim.step_id in steps):
             claims_by_metric.setdefault(metric, []).append(claim)
     edits = []
     findings = []
@@ -2085,6 +2107,9 @@ def rebind_prediction_metric_citations(
         local_start = 0
         while leading := _LEADING_CITATION_RE.match(sentence, local_start):
             local_start = leading.end()
+        prose_start = _PREDICTION_PROSE_PREFIX_RE.match(sentence, local_start).end()
+        if sentence[prose_start:].strip() in host_sentences:
+            continue
         tokens = list(_CITED_EVIDENCE_RE.finditer(sentence, local_start))
         if not tokens or any(token["id"].strip() not in resolvable for token in tokens):
             continue
@@ -2092,6 +2117,7 @@ def rebind_prediction_metric_citations(
         in_scope = {aliases.get(name, name) for name in cited}
         required_owners = set()
         needs_rebind = False
+        problem = None
         for metric, literal in metrics:
             printed = Decimal(literal)
             owners = {
@@ -2101,22 +2127,17 @@ def rebind_prediction_metric_citations(
             if scoped := owners.keys() & in_scope:
                 required_owners.update(scoped)
                 continue
-            if not owners and not _candidate_claims_for_value(evidence, literal, authoritative_claims=claims):
-                # Leave untraceable values to the strict filter, which removes
-                # and audits the sentence before any registered section refill.
-                break
-            owner = next(iter(owners)) if len(owners) == 1 else None
-            if len(owners) > 1:
-                owner = planned_prediction_metric_owner(evidence, per_step_records, plan, owners)
+            owner = planned_prediction_metric_owner(owners, steps, tables)
             if owner is None:
-                findings.append(ValidationFinding(
-                    validator="manuscript_numeric_auditor", severity="error",
-                    message="The cited prediction metric has no unique verified source for the printed value.",
-                    detail={
-                        "metric": metric.value,
-                        "reason_code": "ambiguous_registered_metric_owner" if owners else "no_registered_metric_value",
-                    },
-                ))
+                if not (performance or owners or _candidate_claims_for_value(evidence, literal, authoritative_claims=claims)):
+                    needs_rebind = False
+                    break
+                problem = (
+                    "The cited prediction metric has no unique verified source for the printed value.",
+                    {"metric": metric.value, "reason_code": (
+                        "ambiguous_registered_metric_owner" if owners else "no_registered_metric_value"
+                    )},
+                )
                 break
             required_owners.add(owner)
             needs_rebind = True
@@ -2124,26 +2145,36 @@ def rebind_prediction_metric_citations(
             if not needs_rebind:
                 continue
             if len(tokens) != 1 or len(required_owners) != 1:
-                findings.append(ValidationFinding(
-                    validator="manuscript_numeric_auditor", severity="error",
-                    message="The prediction metrics do not resolve to a single replacement citation.",
-                    detail={"reason_code": "prediction_metric_citation_scope_ambiguous"},
-                ))
-                continue
+                problem = (
+                    "The prediction metrics do not resolve to a single replacement citation.",
+                    {"reason_code": "prediction_metric_citation_scope_ambiguous"},
+                )
+        if problem is not None and performance:
+            replacement = tuple(dict.fromkeys(performance[metric.value] for metric, _ in metrics
+                                              if metric.value in performance))
+            edits.append((start + prose_start, end, " ".join(replacement or (next(iter(performance.values())),))))
+            code = PREDICTION_SENTENCE_REPLACED
+            message = "Replaced a prediction sentence with verified primary performance from the plan."
+        elif problem is not None:
+            message, detail = problem
+            findings.append(ValidationFinding(
+                validator="manuscript_numeric_auditor", severity="error", message=message, detail=detail,
+            ))
+            continue
+        elif needs_rebind and len(tokens) == 1 and len(required_owners) == 1:
             token = tokens[0]
             owner = next(iter(required_owners))
             edits.append((start + token.start(), start + token.end(), f"{{evidence:{owner}}}"))
-            findings.append(ValidationFinding(
-                validator="manuscript_numeric_auditor", severity="warning",
-                message="Rebound a prediction metric citation to its unique verified source.",
-                detail={
-                    "reason_code": _METRIC_REBOUND,
-                    "editorial_open_items": [{
-                        "code": _METRIC_REBOUND,
-                        "instruction": "Review the corrected attribution against the registered prediction result.",
-                    }],
-                },
-            ))
+            code = _METRIC_REBOUND
+            message = "Rebound a prediction metric citation to its unique verified source."
+        else:
+            continue
+        findings.append(ValidationFinding(
+            validator="manuscript_numeric_auditor", severity="warning", message=message,
+            detail={"reason_code": code, "editorial_open_items": [{
+                "code": code, "instruction": "Review the corrected attribution against the registered prediction result.",
+            }]},
+        ))
     for start, end, token in sorted(edits, reverse=True):
         scaffold = scaffold[:start] + token + scaffold[end:]
     return scaffold, findings

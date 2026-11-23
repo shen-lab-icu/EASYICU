@@ -89,6 +89,7 @@ from easyicu.research_agent.reporting.manuscript_labels import (
     reader_claim_labels,
 )
 from easyicu.research_agent.reporting.manuscript_method_facts import method_fact_binding
+from easyicu.research_agent.reporting import prediction_report_facts
 from easyicu.research_agent.reporting.manuscript_post import bind_numeric_values
 from easyicu.research_agent.reporting.manuscript_quality import (
     audit_manuscript_quality,
@@ -900,7 +901,11 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
         "replay_numeric_table_authority_unavailable": "descriptive_report_facts",
     }
     reasons.update(_reason(code, numeric_owners.get(code, "manuscript_post")) for code in numeric_codes)
-    metric_findings = audit_manuscript_numeric_claims(text, per_step_records=steps)
+    audit_registered_metrics = getattr(prediction_report_facts, "audit_registered_manuscript_numeric_claims", None)
+    metric_findings = (
+        audit_registered_metrics(text, evidence, steps) if audit_registered_metrics is not None
+        else audit_manuscript_numeric_claims(text, per_step_records=steps)
+    )
     if metric_findings:
         reasons.add(_reason("manuscript_numeric_claim_mismatch", "manuscript_claims"))
     if MANIFEST_COMMENT_RE.search(text):

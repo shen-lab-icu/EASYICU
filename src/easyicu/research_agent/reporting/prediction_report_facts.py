@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 import re
 
+from ..audits.manuscript_claims import audit_manuscript_numeric_claims
 from ..authority.evidence_store import evidence_artifact_basename_stem
 from ..authority.numeric_claim_identity import NumericClaim
 from ..authority.runtime_artifacts import current_successful_step_records, verified_run_evidence_path
@@ -169,26 +170,42 @@ def _primary_output(evidence, records, plan):
     return outputs[0] if len(outputs) == 1 else None
 
 
-def planned_prediction_metric_owner(evidence, records, plan, owners):
-    """Resolve a citation collision using the plan's primary prediction step."""
-    planned_steps = {
-        step.step_id for step in getattr(plan, "steps", ())
-        if step.planned_analysis_role == "primary" and (
-            step.scientific_action_id == PREDICTION_PRIMARY_ACTION
-            or PREDICTION_PERFORMANCE_PRODUCT in step.expected_outputs
-        )
+def planned_prediction_steps(plan):
+    return {
+        step.step_id: step for step in getattr(plan, "steps", ())
+        if step.scientific_action_id in STATIC_PREDICTION_ACTION_OUTPUTS
+        or PREDICTION_PERFORMANCE_PRODUCT in step.expected_outputs
     }
-    if len(planned_steps) != 1:
-        return None
-    candidates = {evidence_id for evidence_id, step_id in owners.items() if step_id in planned_steps}
-    if len(candidates) == 1:
-        return next(iter(candidates))
-    if candidates:
-        # The verified plan-declared product takes precedence over other
-        # records (such as the step summary) carrying the same displayed value.
-        output = _primary_output(evidence, records, plan)
-        if output is not None and output.table.evidence_id in candidates:
-            return output.table.evidence_id
+
+
+def planned_prediction_metric_tables(evidence, records, steps):
+    tables = {}
+    products = (PREDICTION_PERFORMANCE_PRODUCT, *_SECONDARY_PRODUCTS)
+    for product, output in _registered_prediction_outputs(evidence, records, products=products):
+        step = steps.get(output.step_id)
+        if step is not None and product in step.expected_outputs:
+            tables.setdefault(output.step_id, set()).add(output.table.evidence_id)
+    return tables
+
+
+def planned_prediction_metric_owner(owners, steps, tables):
+    """Prefer primary performance, then the sole registering prediction step."""
+    primary = {
+        evidence_id: step_id for evidence_id, step_id in owners.items()
+        if step_id in steps and steps[step_id].planned_analysis_role == "primary"
+        and (steps[step_id].scientific_action_id == PREDICTION_PRIMARY_ACTION
+             or PREDICTION_PERFORMANCE_PRODUCT in steps[step_id].expected_outputs)
+    }
+    for candidates in (primary, owners):
+        registering_steps = set(candidates.values())
+        if len(registering_steps) != 1:
+            continue
+        step_id = next(iter(registering_steps))
+        preferred = candidates.keys() & tables.get(step_id, set())
+        if len(preferred) == 1:
+            return next(iter(preferred))
+        if len(candidates) == 1:
+            return next(iter(candidates))
     return None
 
 
@@ -394,6 +411,13 @@ def prediction_performance_numeric_claims(evidence, records):
                 step_id=output.step_id, source_field=f"rows[{index}].{field}",
             ))
     return claims
+
+
+def audit_registered_manuscript_numeric_claims(manuscript, evidence, records):
+    return audit_manuscript_numeric_claims(
+        manuscript, per_step_records=records,
+        prediction_claims=prediction_performance_numeric_claims(evidence, records),
+    )
 
 
 def _calibration_result(rows):
