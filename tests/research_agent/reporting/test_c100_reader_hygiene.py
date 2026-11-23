@@ -5,6 +5,7 @@ import pandas as pd
 from easyicu.research_agent.figures.publication import FigureContract
 from easyicu.research_agent.figures.robustness import draw_robustness_coverage
 from easyicu.research_agent.reporting import manuscript_figures, manuscript_method_facts
+from easyicu.research_agent.reporting.manuscript_audit_repair import remove_unsupported_editorial_prose
 from easyicu.research_agent.reporting.manuscript_draft_delivery import render_open_items_appendix
 from easyicu.research_agent.reporting.manuscript_figures import ReaderFigureCallout
 from easyicu.research_agent.reporting.manuscript_labels import (
@@ -113,6 +114,16 @@ def test_duplicate_open_item_has_one_appendix_entry():
         item, {**item, "excerpt_hash": "b" * 64}, {**item, "section": "Methods"},
     ])
     assert distinct.count("MANUSCRIPT_REGISTERED_LABEL_REPLACED") == 3
+
+    first = "We inspected record availability."
+    second = "We assessed measurement coverage."
+    sentences = (first, first, second)
+    _, feedback = remove_unsupported_editorial_prose("## Methods\n\n" + " ".join(sentences), sentences)
+    appendix = render_open_items_appendix([
+        {"code": change.code, "section": change.path, "excerpt_hash": change.facts.get("excerpt_hash")}
+        for change in feedback
+    ])
+    assert appendix.count("MANUSCRIPT_UNSUPPORTED_NONNUMERIC_PROSE_REMOVED") == 2
 
 
 def test_conclusion_deduplicates_after_reader_projection():

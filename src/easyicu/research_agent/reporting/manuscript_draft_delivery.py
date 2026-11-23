@@ -52,6 +52,7 @@ from .manuscript_finding_classes import (
     FindingClassification,
     canonical_section_label,
     classify_finding,
+    editorial_excerpt_hash as _excerpt_hash,
     editorial_open_item_instruction,
     extract_bound_numeric_literals,
     has_unbound_prose_numbers,
@@ -317,15 +318,6 @@ def _bounded_open_item(
     )
 
 
-def _excerpt_hash(excerpts: Any) -> str | None:
-    if isinstance(excerpts, str):
-        excerpts = (excerpts,)
-    if not isinstance(excerpts, (tuple, list)):
-        return None
-    text = "\n".join(" ".join(excerpt.split()) for excerpt in excerpts if isinstance(excerpt, str) and excerpt.strip())
-    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
-
-
 def _writer_fallback_item(finding: Any) -> OpenEditorialItem | None:
     validator = getattr(finding, "validator", None)
     detail = getattr(finding, "detail", None)
@@ -533,7 +525,7 @@ def evaluate_editorial_draft_eligibility(
             metadata = facts if isinstance(facts, Mapping) else {}
             open_items.append(_bounded_open_item(
                 code, getattr(item, "path", None),
-                excerpt_hash=_excerpt_hash(metadata.get("excerpts") or metadata.get("excerpt")),
+                excerpt_hash=metadata.get("excerpt_hash") or _excerpt_hash(metadata.get("excerpts") or metadata.get("excerpt")),
             ))
 
     for finding in findings:

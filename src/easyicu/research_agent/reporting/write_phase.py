@@ -130,7 +130,7 @@ from .manuscript_finding_classes import (
     CRITIQUE_UNCLASSIFIED, FINDING_INTEGRITY_BREACH, NUMERIC_PROVENANCE_FAILED, REGISTERED_LABEL_REPLACED,
     UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE, apply_binding_findings_to_critique,
     classify_finding, classify_finding_code,
-    extract_bound_numeric_literals, is_writer_fallback_literature_pending,
+    editorial_excerpt_hash, extract_bound_numeric_literals, is_writer_fallback_literature_pending,
 )
 from .manuscript_source_name import (
     ensure_registered_source_database_facts,
@@ -2857,7 +2857,9 @@ def _registered_label_repairs(before, after, context, labels, language):
     raw = audit_reader_display_labels(before, registered, context=context, language=language)
     remaining = set(audit_reader_display_labels(after, registered, context=context, language=language))
     return tuple(
-        RepairFeedback(REGISTERED_LABEL_REPLACED, "manuscript", {"host_replaced": True})
+        RepairFeedback(REGISTERED_LABEL_REPLACED, "manuscript", {
+            "host_replaced": True, "excerpt_hash": editorial_excerpt_hash(item.key),
+        })
         for item in raw if item.code == RAW_READER_LABEL and item not in remaining
     )
 
