@@ -635,6 +635,8 @@ function modelPrompt(message, language, ownerContext = [], turnIntent = "", idea
     ? "\n\n[EASYICU_HOST_TRANSITION_V1]\nThe user activated the host-owned fresh-plan control after a prior plan attempt became unusable. Call easyicu_request_replan exactly once with strategy='fresh' and a concise reason that the unchanged study must receive a fresh candidate plan from its currently bound prepared data, then stop after the submission receipt. Do not mutate or reuse the failed plan, start analysis, ask setup or configuration questions, request data preparation, inspect the old run, or explain internal authorization and budget mechanics. The host owns failed-run selection, replay binding, and fresh-plan validation."
     : turnIntent === "request_candidate_plan_revision"
     ? "\n\n[EASYICU_HOST_TRANSITION_V1]\nThe researcher explicitly requested changes to the current candidate plan. Call easyicu_request_replan exactly once with strategy='fresh' and a short reason that the requested amendments require a new candidate, then stop after the submission receipt. The host binds the researcher's exact words to the current plan and enforces the one-turn provider grant. Never claim the revision was submitted without a successful tool receipt, approve a plan, prepare data, run analysis, or ask the researcher to return to the same edit control."
+    : turnIntent === HOST_EXPOSURE_REPLAN_INTENT
+    ? "\n\n[EASYICU_HOST_TRANSITION_V1]\nThe host handled the exposure choice before this reply. Report the owner receipt in one or two sentences. If submitted, say the revised plan is being generated for review. If blocked, state the blocker. Call no tools and do not ask the researcher to send the choice again or claim that the revised plan is ready."
     : turnIntent === "confirm_planner_checkpoint_resume"
     ? "\n\n[EASYICU_HOST_TRANSITION_V1]\nThe user confirmed the host-owned planner_checkpoint_resume_available control. Call easyicu_request_replan exactly once with strategy='resume_checkpoint' and a concise reason that the unchanged study must continue from its validated development Planner checkpoint, then stop after the submission receipt. Do not inspect the old run, explain its blocker, start a fresh plan, ask for a path or job id, or claim that analysis ran. The host owns checkpoint selection and validation."
     : turnIntent === "advance_after_data_source_confirmation"
@@ -1248,10 +1250,11 @@ async function preloadOwnerReceipt(sessionId, name, args = {}) {
 }
 
 const HOST_STUDY_EXTRACTION_INTENT = "report_host_study_extraction";
+const HOST_EXPOSURE_REPLAN_INTENT = "report_host_exposure_replan";
 
-function hostOwnerReceipt(result) {
+function hostOwnerReceipt(result, toolName) {
   return {
-    tool_name: "easyicu_start_extraction",
+    tool_name: toolName,
     status: boundedText(result?.status || "blocked", 40),
     code: boundedText(result?.code || "pi_tool_result", 160),
     summary: boundedText(result?.summary || result?.code || "", 2000),
@@ -1511,13 +1514,14 @@ async function promptSession(requestId, params) {
   if (intent && intent !== "confirm_formal_plan_generation" && intent !== "confirm_fresh_plan_generation" && intent !== "request_candidate_plan_revision" && intent !== "confirm_planner_checkpoint_resume" && intent !== "advance_after_data_source_confirmation" && intent !== HOST_STUDY_EXTRACTION_INTENT && intent !== "idea_discovery_entry" && intent !== "idea_mining_entry" && intent !== "idea_mining_candidate_selection" && intent !== "implement_scientific_question" && intent !== "data_first_entry" && intent !== "clarify_research_entry") {
     throw Object.assign(new Error("unsupported message intent"), { code: "pi_message_intent_invalid" });
   }
-  // The host already ran this study's extraction for the researcher's own
-  // sent turn (B19); its owner receipt replaces the preloaded context, since
-  // the submission changed authority and no further tool may run this turn.
+  // A completed host action replaces the preloaded context with its receipt.
+  // The submission changed authority, so this turn only reports the receipt.
   const hostReceipt = params.host_receipt;
   const hostReceiptValid = hostReceipt && typeof hostReceipt === "object" && !Array.isArray(hostReceipt);
-  if ((intent === HOST_STUDY_EXTRACTION_INTENT) !== Boolean(hostReceiptValid) || (params.host_receipt !== undefined && !hostReceiptValid)) {
-    throw Object.assign(new Error("a host receipt belongs to the host study extraction"), { code: "pi_prompt_invalid" });
+  const hostExtraction = intent === HOST_STUDY_EXTRACTION_INTENT;
+  const hostReplan = intent === "request_candidate_plan_revision" && Boolean(hostReceiptValid);
+  if ((hostExtraction && !hostReceiptValid) || (hostReceipt !== undefined && !(hostReceiptValid && (hostExtraction || hostReplan)))) {
+    throw Object.assign(new Error("a host receipt requires a matching host transition"), { code: "pi_prompt_invalid" });
   }
   // The host binds this question to the researcher's own typed message; only
   // the data-source transition may offer it to the quick-answer owner.
@@ -1540,7 +1544,9 @@ async function promptSession(requestId, params) {
   const cancellationRevision = record.abortRevision;
   const activeTools = record.session.getActiveToolNames();
   try {
-    if (intent === "confirm_formal_plan_generation") {
+    if (hostExtraction || hostReplan) {
+      record.session.setActiveToolsByName([]);
+    } else if (intent === "confirm_formal_plan_generation") {
       record.session.setActiveToolsByName(["easyicu_run"]);
     } else if (intent === "confirm_fresh_plan_generation" || intent === "request_candidate_plan_revision") {
       record.session.setActiveToolsByName(["easyicu_request_replan"]);
@@ -1548,17 +1554,15 @@ async function promptSession(requestId, params) {
       record.session.setActiveToolsByName(["easyicu_request_replan"]);
     } else if (intent === "advance_after_data_source_confirmation") {
       record.session.setActiveToolsByName([]);
-    } else if (intent === HOST_STUDY_EXTRACTION_INTENT) {
-      record.session.setActiveToolsByName([]);
     } else if (intent === "clarify_research_entry" || intent === "idea_discovery_entry") {
       record.session.setActiveToolsByName([]);
     }
     if (quickQuestion) record.session.setActiveToolsByName(["easyicu_quick_answer"]);
-    const ownerContext = intent === HOST_STUDY_EXTRACTION_INTENT
-      ? [hostOwnerReceipt(hostReceipt)]
+    const ownerContext = hostExtraction || hostReplan
+      ? [hostOwnerReceipt(hostReceipt, hostReplan ? "easyicu_request_replan" : "easyicu_start_extraction")]
       : await currentTurnOwnerContext(sessionId);
     record.researchContext.beginTurn(ownerContext);
-    const prompt = modelPrompt(message, record.language, ownerContext, intent, params.idea_source, params.attached_skill_context, params.mentioned_objects, quickQuestion);
+    const prompt = modelPrompt(message, record.language, ownerContext, hostReplan ? HOST_EXPOSURE_REPLAN_INTENT : intent, params.idea_source, params.attached_skill_context, params.mentioned_objects, quickQuestion);
     if (intent === "advance_after_data_source_confirmation") {
       await record.session.sendCustomMessage({
         customType: "easyicu_host_transition",

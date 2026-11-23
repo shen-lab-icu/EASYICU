@@ -1299,15 +1299,33 @@ def _has_adopted_default_fact(host_facts: Sequence[Mapping[str, Any]]) -> bool:
     return False
 
 
+def question_requirement_can_adopt_default(
+    *, disposition: str | None, kind: str | None, aim_role: str | None,
+    reason_code: str | None, quote_span: object, exposure_choice: object,
+    missing_exposure_owners: object, analysis_type: str | None = None,
+) -> bool:
+    """Allow a limitation for an uncovered supporting requirement eligible for default handling.
+
+    A clause-extraction placeholder has a source span but no validated breakdown
+    of the requested methods. Its partial-answer route records that extraction gap.
+    """
+    return (
+        disposition == "not_covered"
+        and not question_requirement_is_primary(kind, aim_role, analysis_type)
+        and exposure_choice is None
+        and not missing_exposure_owners
+        and reason_code != UNKNOWN_KIND_REASON
+        and (quote_span is None or reason_code == INVALID_REQUIREMENT_CLAUSES)
+    )
+
+
 def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
     """Clear an eligible not_covered requirement to adopted_default_with_limitation."""
     item = entry.requirement
-    if (
-        entry.disposition != "not_covered"
-        or item.aim_role == "primary"
-        or entry.exposure_choice is not None
-        or entry.missing_exposure_owners
-        or entry.reason_code == UNKNOWN_KIND_REASON
+    if not question_requirement_can_adopt_default(
+        disposition=entry.disposition, kind=item.kind, aim_role=item.aim_role,
+        reason_code=entry.reason_code, quote_span=entry.quote_span,
+        exposure_choice=entry.exposure_choice, missing_exposure_owners=entry.missing_exposure_owners,
     ):
         return entry
     limitation = (
@@ -2126,6 +2144,7 @@ def judge_question_requirements(
     adopt_default_limitation: bool = False,
     compiled_plan_sha256: str | None = None,
     named: Sequence[NamedQuestionConcept] = (),
+    recorded_quote_spans: Mapping[str, QuestionQuoteSpan] | None = None,
 ) -> tuple[JudgedRequirement, ...]:
     """Decide how the compiled plan answers each stated requirement.
 
@@ -2168,9 +2187,13 @@ def judge_question_requirements(
         )
         for item in requirements
     )
-    if question is not None and judged:
+    if question is not None or recorded_quote_spans:
+        spans = recorded_quote_spans or {}
         judged = tuple(
-            replace(entry, quote_span=matcher.find(entry.requirement.quote)) for entry in judged
+            replace(entry, quote_span=(
+                spans.get(entry.requirement.id)
+                or (matcher.find(entry.requirement.quote) if question is not None else None)
+            )) for entry in judged
         )
     if adopt_default_limitation or _has_adopted_default_fact(host_facts):
         judged = tuple(_adopt_default_limitation(entry) for entry in judged)
@@ -3454,7 +3477,9 @@ def judge_recorded_requirements(
         adopt_default_limitation=adopt_default_limitation,
         compiled_plan_sha256=compiled_plan_sha256,
         named=named,
+        recorded_quote_spans=quote_spans,
     )
+    # Preserve the quote representation of legacy rows during replay.
     judged = tuple(
         replace(entry, quote_span=quote_spans.get(entry.requirement.id)) for entry in judged
     )
@@ -3844,6 +3869,7 @@ __all__ = [
     "judge_stated_effect_measures",
     "named_question_concepts",
     "outline_route_unstated",
+    "question_requirement_can_adopt_default",
     "question_requirement_coverage",
     "question_requirement_findings",
     "question_requirement_host_facts",

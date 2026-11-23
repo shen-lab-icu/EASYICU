@@ -121,24 +121,39 @@ def test_sealed_suite_baseline_conflict_offers_only_fresh_reviewed_edits():
     ("phenotyping", "trajectory_clustering", None),
     ("measurement_audit", "descriptive_epidemiology", "primary"),
 ])
-def test_primary_aim_stays_blocking_when_secondary_default_is_adopted(kind, analysis_type, role):
+@pytest.mark.parametrize("secondary_quoted", [False, True], ids=["unquoted", "quoted"])
+def test_primary_aim_stays_blocking_when_secondary_default_is_adopted(kind, analysis_type, role, secondary_quoted):
     primary = QuestionRequirement(id="r1", kind=kind, quote="Answer the main study aim.", coverage="plan")
     if role is not None:
         primary = primary.model_copy(update={"aim_role": role})
     secondary = QuestionRequirement(id="r2", kind="sensitivity_analysis", quote="Check a reduced sample.", coverage="plan")
-    plan = AnalysisPlan(research_question=f"{primary.quote} {secondary.quote}", analysis_type=analysis_type, steps=[])
+    question = "Investigate a synthetic study."
+    if secondary_quoted:
+        question = f"{question} {secondary.quote}"
+    plan = AnalysisPlan(research_question=question, analysis_type=analysis_type, steps=[])
     judged = judge_question_requirements(
         [primary, secondary], plan=plan, family_template=True, relatives=lambda column: frozenset({column}),
         check_gap=lambda gap: pytest.fail("No capability gap declared"), adopt_default_limitation=True,
         question=plan.research_question,
     )
-    assert [entry.disposition for entry in judged] == ["not_covered", "adopted_default_with_limitation"]
+    assert [entry.disposition for entry in judged] == [
+        "not_covered", "not_covered" if secondary_quoted else "adopted_default_with_limitation",
+    ]
     offer = question_requirement_forward_decision(
         [entry.row() for entry in judged], judged_on_plan_under_review=True,
         study={"confirmations": {DEFAULT_HANDLING_CONFIRMATION_KEY: True}},
     )
     assert offer["item_ids"] == [primary.id]
     assert [option["kind"] for option in offer["decision_context"]["options"]] == ["prefill"]
+    if secondary_quoted:
+        rows = [entry.row() for entry in judged]
+        rows[0]["disposition"] = "covered"
+        secondary_offer = question_requirement_forward_decision(
+            rows, judged_on_plan_under_review=True,
+            study={"confirmations": {DEFAULT_HANDLING_CONFIRMATION_KEY: True}},
+        )
+        assert secondary_offer["item_ids"] == [secondary.id]
+        assert [option["kind"] for option in secondary_offer["decision_context"]["options"]] == ["prefill"]
 
 
 def test_automatic_revision_preserves_an_unanswered_primary_aim(tmp_path):

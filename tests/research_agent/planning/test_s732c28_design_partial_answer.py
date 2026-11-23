@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from easyicu.research_agent.authority.current_case_scientific_runtime import build_current_case_scientific_runtime_authority
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.contracts.analysis_design import PlanScientificReview
@@ -9,6 +11,7 @@ from easyicu.research_agent.orchestration.progressive_planning import question_r
 from easyicu.research_agent.planning.question_requirements import (
     QUESTION_REQUIREMENTS_FILENAME, QuestionRequirement, analysis_plan_sha256, judge_question_requirements,
     judge_recorded_requirements,
+    question_requirement_findings,
     recorded_requirement_omissions,
 )
 from easyicu.research_agent.reporting.plan_review_limitations import (
@@ -42,16 +45,17 @@ def authority(cutoff=0.0):
     return build_current_case_scientific_runtime_authority({**body, **binary})
 
 
-def judgment(auth, clause=CLAUSE):
+def judgment(auth, clause=CLAUSE, *, question=None):
+    question = clause if question is None else question
     req = QuestionRequirement(id="r1", kind="analysis", quote=clause,
-                              concepts=["signal_a", "event_b"], coverage="plan")
-    plan = auth.development_execution_only_plan(research_question=clause)
+                              concepts=["signal_a", "event_b"], coverage="plan", aim_role="secondary")
+    plan = auth.development_execution_only_plan(research_question=question)
     facts = ({"facet": "landmark_survival_runtime", "concepts": [], "source": "host_verified",
               "source_ref": "synthetic", "statement": auth.model_dump(mode="json"),
               "plan_sha256": analysis_plan_sha256(plan)},)
     result = judge_question_requirements([req], plan=plan, family_template=True,
         relatives=lambda value: frozenset({value}), check_gap=lambda gap: None,
-        question=clause, host_facts=facts)[0]
+        question=question, host_facts=facts)[0]
     return req, plan, result
 
 
@@ -60,12 +64,16 @@ def test_gap_and_forward_offer_are_typed_and_plan_bound():
     clause = result.clauses[0]
     assert clause["reason_code"] == "design_clause_unsatisfiable_under_design"
     assert "retains" in clause["design_gap"]["explanation"]
-    offer = question_requirement_forward_decision([result.row()], judged_on_plan_under_review=True)
+    finding, = question_requirement_findings([result])
+    offer = question_requirement_forward_decision(finding.detail["requirements"], judged_on_plan_under_review=True)
     alternatives = offer["requirements"][0]["design_gap"]["alternatives"]
     assert any(x["design"] == "time_varying_exposure" and x["executable"] for x in alternatives)
     assert any(x["design"] == "sequential_trial" and not x["executable"] for x in alternatives)
-    assert any(x["kind"] == "decision" and x["label_en"] == "Confirm as a partial answer"
-               for x in offer["decision_context"]["options"])
+    assert [(x["option_id"], x["kind"]) for x in offer["decision_context"]["options"]] == [
+        ("regenerate_plan", "prefill"),
+        ("revise_to_time_varying_exposure", "prefill"),
+        ("revise_to_clone_censor_weight", "prefill"),
+    ]
     assert any(x.get("design") == "time_varying_exposure" and x["kind"] == "prefill" for x in offer["decision_context"]["options"])
     assert question_requirement_forward_decision([result.row()], judged_on_plan_under_review=False) is None
     _, _, paraphrase = judgment(authority(), "Exclude exposure occurring before follow-up entry (prevalent exposure)")
@@ -76,18 +84,25 @@ def test_gap_and_forward_offer_are_typed_and_plan_bound():
     assert "design_gap" not in unsigned.clauses[0]
 
 
-def test_confirmed_omission_is_bound_and_abstract_cannot_claim_it(tmp_path):
+@pytest.mark.parametrize("explicit", [False, True], ids=["supporting_unquoted", "supporting_quoted"])
+def test_confirmed_omission_is_bound_and_abstract_cannot_claim_it(tmp_path, explicit):
     auth = authority()
-    req, plan, _ = judgment(auth)
-    context = ResearchContext(research_question=CLAUSE, variables=[], cohort=CohortDescriptor(
+    question = CLAUSE if explicit else "Estimate the association between signal_a and event_b."
+    req, plan, _ = judgment(auth, question=question)
+    context = ResearchContext(research_question=question, variables=[], cohort=CohortDescriptor(
         cohort_name="synthetic", database="synthetic", n_stays=0, id_columns=[]))
     question_requirement_outcome(context=context, plan=plan,
         facts=SimpleNamespace(family_template=True, question_requirements=(req,)),
         run_dir=tmp_path, runtime_authority=auth)
     record = json.loads((tmp_path / QUESTION_REQUIREMENTS_FILENAME).read_text())
     confirmed = judge_recorded_requirements(record, plan=plan, adopt_default_limitation=True)
-    assert confirmed.judged[0].disposition == "adopted_default_with_limitation"
+    assert confirmed.judged[0].disposition == ("not_covered" if explicit else "adopted_default_with_limitation")
     assert confirmed.judged[0].clauses[0]["design_gap"]["reason_code"] == "design_clause_unsatisfiable_under_design"
+    if explicit:
+        assert any(f.detail.get("approval_allowed") is False for f in confirmed.findings())
+        record.pop("question")
+        assert judge_recorded_requirements(record, plan=plan, adopt_default_limitation=True).judged[0].disposition == "not_covered"
+        return
     assert not any(f.severity == "error" for f in confirmed.findings())
     omissions = recorded_requirement_omissions(tmp_path, plan)
     assert omissions[0]["design_gap"]["reason_code"] == "design_clause_unsatisfiable_under_design"

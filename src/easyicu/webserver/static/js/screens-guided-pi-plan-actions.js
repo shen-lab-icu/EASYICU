@@ -1128,6 +1128,15 @@
       if (!selection || unavailable()) return;
       if (selection.decision_code === 'study_primary_outcome_scope_required') return confirmPrimaryOutcome(selection);
       if (selection.deliverables) return saveDeliverables(selection.deliverables);
+      if (selection.decision_code === 'ROSTER_ARRANGEMENT_CHOICE' && selection.option_id === 'analyse_both') {
+        const review = (host.workflow() || {}).plan_review_summary || {};
+        const card = (review.authorization_questions || [])
+          .find(item => item.code === selection.decision_code)?.decision_context;
+        const option = card?.options?.find(item => item.option_id === selection.option_id && item.kind === 'decision');
+        if (card?.role === 'exposure' && card.card_sha256 === selection.card_sha256 && option) {
+          return host.sendText(tr(option.label_en, option.label_zh), [], 'confirm_exposure_arrangement', true, 'host_prompt');
+        }
+      }
       const session = host.session() || {};
       const binding = session.binding || {};
       const expectedRevision = Number(binding.study_revision || 0);

@@ -77,6 +77,18 @@ def submit_host_study_extraction(
     The tool events go through the turn's own event sink, so replay and the
     child-job watch see this call as they see a model-requested one.
     """
+    return submit_host_turn_tool(HOST_STUDY_EXTRACTION_TOOL, {}, context, call_id=call_id, emit=emit)
+
+
+def submit_host_turn_tool(
+    tool_name: str,
+    arguments: Mapping[str, Any],
+    context: ToolExecutionContext,
+    *,
+    call_id: str,
+    emit: Callable[[Dict[str, Any]], None],
+) -> Dict[str, Any]:
+    """Dispatch a host-owned action through the standard tool and event owners."""
 
     from . import tools
 
@@ -85,11 +97,11 @@ def submit_host_study_extraction(
             "type": "tool_start",
             "at": utc_now(),
             "tool_call_id": call_id,
-            "tool_name": HOST_STUDY_EXTRACTION_TOOL,
+            "tool_name": tool_name,
         }
     )
     try:
-        result = tools.execute_tool(HOST_STUDY_EXTRACTION_TOOL, {}, context)
+        result = tools.execute_tool(tool_name, arguments, context)
     except PiCopilotError as exc:
         result = {
             "status": "blocked",
@@ -107,7 +119,7 @@ def submit_host_study_extraction(
         "type": "tool_end",
         "at": utc_now(),
         "tool_call_id": call_id,
-        "tool_name": HOST_STUDY_EXTRACTION_TOOL,
+        "tool_name": tool_name,
         "status": status,
         "code": str(result.get("code") or ""),
         "owner": str(result.get("owner") or ""),
@@ -127,4 +139,5 @@ __all__ = [
     "raw_demo_extraction_due",
     "raw_source_extraction_state",
     "submit_host_study_extraction",
+    "submit_host_turn_tool",
 ]
