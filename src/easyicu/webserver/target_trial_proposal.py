@@ -4,25 +4,28 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import Any, Literal, Mapping
 
 from easyicu.concept.export_metadata import concept_declares_event_status
 from easyicu.databases import normalize_database_key
 from easyicu.outcome_availability import (
+    FIXED_HORIZON_MORTALITY_ENDPOINTS,
     OUTCOME_CONCEPT_SUPPORTED_DATABASES,
     FixedHorizonMortalityEndpoint,
     StatedHorizonMention,
     fixed_horizon_mortality_endpoint,
     fixed_horizon_mortality_endpoint_stated_by,
     stated_mortality_horizon_mentions,
+    stated_mortality_setting_mentions,
     stated_mortality_settings,
 )
 from easyicu.research_agent.contracts.target_trial_design import (
     MAX_GRACE_PERIOD_HOURS,
     MAX_TIME_ZERO_HOURS,
     MIN_TIME_ZERO_HOURS,
+    TARGET_TRIAL_HOST_POLICY,
 )
 from easyicu.research_agent.planning.target_trial_spec import MAX_TREATMENT_CONCEPTS
 from easyicu.research_agent.planning.treatment_capture import (
@@ -80,6 +83,43 @@ _TRIAL_METHOD_SENTENCE = re.compile(
     r"|(?:采用|使用)\s*(?P<zh>目标试验模拟))(?=[.。?!]?$)",
     re.IGNORECASE,
 )
+# The proposal uses the earliest supported landmark and a short initiation
+# window. The timing is a study design choice, not a clinical standard.
+_DEFAULT_GRACE_HOURS = 6
+_EXPLICIT_CLOCK = re.compile(
+    r"\btime[\s-]+zero\s+(?:as|at|is|of|set|defined|=)\s*"
+    r"|(?:时间)?零点\s*(?:为|是|设为|定为|取|在)|\b(?:hour|day)\s+\d",
+    re.IGNORECASE,
+)
+_EXPLICIT_WINDOW = re.compile(
+    r"\d\s*(?:h(?:r|our)?s?|days?|分钟|小时|天)\b|\d\s*(?:分钟|小时|天)"
+    r"|\b(?:grace|initiation)\s+(?:period|window)\s+(?:of|is|=)",
+    re.IGNORECASE,
+)
+_GENERIC_DEATH = re.compile(r"\b(?:all[- ]cause\s+)?(?:mortality|deaths?)\b|(?:全因)?死亡(?:率)?", re.I)
+_STATED_ADJUSTMENT = re.compile(
+    r"\b(?:adjust\w*|control\w*)\s+(?:for|by)\b|\b(?:no|without)\s+adjustment\b"
+    r"|(?:调整|校正|控制)(?!混杂因素)|不(?:调整|校正)",
+    re.IGNORECASE,
+)
+_TRIAL_METHOD_SUFFIX = re.compile(
+    r"\busing\s+target[\s-]+trial(?:\s+emulation)?(?=[.?!;]|$)", re.IGNORECASE,
+)
+_WEIGHTING_REQUEST = re.compile(
+    r"\b(?:PSM|propensity[\s-]+score\s+matching)\b"
+    r"|\b(?:IPTW|inverse\s+probability\s+of\s+treatment\s+weighting)\b"
+    r"|倾向评分匹配|逆概率(?:治疗)?加权", re.IGNORECASE,
+)
+_WEIGHTING_SENTENCE = re.compile(
+    rf"(?:^|(?<=[.。?!;；]))\s*(?:use\s+|(?:采用|使用)\s*)"
+    rf"(?:{_WEIGHTING_REQUEST.pattern})(?:\s*(?:or|或)\s*(?:{_WEIGHTING_REQUEST.pattern}))?"
+    r"(?=[.。?!;；]|$)", re.IGNORECASE,
+)
+_CONTROL_REQUEST = re.compile(r"\b(?:positive|negative)[\s-]+controls?\b|(?:阳性|阴性|正向|负向)对照", re.I)
+_DEFER_WITHOUT_CLOCK = re.compile(
+    r"\s*(?:versus|vs\.?|against)\s+(?P<defer>(?:deferring|delaying|not starting)(?:\s+it)?)"
+    r"(?=\s*(?:for\b|[,.;?!]|$))", re.IGNORECASE,
+)
 _PUNCTUATION = "".join(
     sorted({
         unicodedata.normalize("NFKC", token)
@@ -99,7 +139,7 @@ _LINE_BREAK = re.compile(r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 _Span = tuple[int, int]
 MissingTrialKey = Literal[
     "treatment", "strategies", "time_zero", "grace_period", "outcome",
-    "eligibility", "adjustment", "protocol", "unread_words",
+    "eligibility", "adjustment", "protocol", "unread_words", "treatment_capture", "source_capability", "controls",
 ]
 
 
@@ -180,16 +220,18 @@ class _Question:
 
 @dataclass(frozen=True)
 class TargetTrialProposal:
-    elements: list[dict[str, str]]
+    elements: list[dict[str, Any]]
     missing: list[MissingTrialKey]
     statement: TargetTrialStatement | None
     unread_words: list[str]
+    continue_in_conversation: bool = False
 
     def public(self, revision: int) -> dict[str, Any]:
         return {
             "elements": self.elements,
             "missing": self.missing,
             "unread_words": self.unread_words,
+            "continue_in_conversation": self.continue_in_conversation,
             "expected_revision": revision,
             "digest": self.statement.request()["request_sha256"]
             if self.statement
@@ -203,6 +245,28 @@ def _indication_concept(words: str) -> str | None:
     return concept if isinstance(concept, str) and concept_declares_event_status(concept) else None
 
 
+def _class_names(row: Mapping[str, Any]) -> set[str]:
+    label = row["label_en"].casefold()
+    return {
+        row["id"].casefold(), row["label_zh"].casefold(), label,
+        label.removesuffix("s"),
+    }
+
+
+def _loose_treatment(question: str) -> re.Match[str] | None:
+    """Locate an explicit registry class next to an initiation cue."""
+    names = {name for row in supported_treatment_classes() for name in _class_names(row)}
+    if not names:
+        return None
+    alternatives = "|".join(map(re.escape, sorted(names, key=lambda name: (-len(name), name))))
+    matches = list(re.finditer(
+        rf"(?<!\w)(?P<cue>early|start(?:ing)?|initiat(?:e|ing)|早期(?:启动|使用)?|启动|开始)"
+        rf"[\s-]*(?P<treatment>{alternatives})(?![a-z0-9_])(?:\s+strategies\b)?",
+        question, re.IGNORECASE,
+    ))
+    return matches[0] if len(matches) == 1 else None
+
+
 def _treatment(
     question: str, reading: CausalTrialReading, database: str
 ) -> tuple[tuple[str, ...], str] | None:
@@ -214,7 +278,7 @@ def _treatment(
     explicit_classes = {
         row["id"]
         for row in supported_treatment_classes()
-        if words in {row[key].casefold() for key in ("label_en", "label_zh", "id")}
+        if words in _class_names(row)
     }
     entries = [
         entry
@@ -256,6 +320,81 @@ def _treatment(
     ):
         return None
     return tuple(entry.concept for entry in selected), exact_classes[0]
+
+
+def _draft_concepts(
+    source: Mapping[str, Any], database: str, *, allow_database_only: bool,
+) -> tuple[frozenset[str], bool]:
+    from fastapi import HTTPException
+
+    from easyicu.research_agent.acquisition.catalog import build_database_capability_catalog
+    from easyicu.webserver.catalog import _registered_source_concepts
+
+    # This existing catalog owner reads only the prepared-export manifest
+    # and checks member presence. Database mappings are a proposal basis
+    # when there is no verified package inventory.
+    try:
+        registered = _registered_source_concepts(dict(source))
+    except (HTTPException, OSError, ValueError):
+        return frozenset(), False
+    if registered is not None:
+        return registered, True
+    if allow_database_only:
+        return frozenset(build_database_capability_catalog(database).ids()), False
+    return frozenset(), False
+
+
+def _default_confounders(concepts: frozenset[str], database: str) -> list[dict[str, str]]:
+    from easyicu.research_agent.planning.confounder_menu import (
+        DEFAULT_MAX_MENU_COVARIATES,
+        load_confounder_dictionary,
+    )
+
+    dictionary = load_confounder_dictionary()
+    return [
+        {
+            "name": name,
+            "clinical_rationale": "Candidate admission demographic that may affect treatment decisions and prognosis.",
+            "source": "design_choice",
+        }
+        for name in sorted(concepts)
+        if (entry := dictionary.get(name)) is not None
+        and entry.target == "id_tbl"
+        and entry.category == "demographics"
+        and not getattr(entry, "requires_explicit_opt_in", False)
+        and not getattr(entry, "depends_on", None)
+        and not getattr(entry, "sub_concepts", None)
+        and not getattr(entry, "source_channel_priority", None)
+        and not any(
+            item.index_var or item.ids for item in getattr(entry, "sources", {}).get(database, ())
+        )
+    ][:DEFAULT_MAX_MENU_COVARIATES]
+
+
+def _default_endpoint(
+    question: str, confirmed_label: Any, concepts: frozenset[str], database: str,
+) -> tuple[FixedHorizonMortalityEndpoint, str, _Span, bool] | None:
+    # Do not overwrite an explicit horizon, an already selected conflicting
+    # endpoint, or a question that asks about multiple death settings.
+    if stated_mortality_horizon_mentions(question):
+        return None
+    settings = stated_mortality_setting_mentions(question)
+    generic = list(_GENERIC_DEATH.finditer(question))
+    if len(settings) > 1 or len(generic) != 1:
+        return None
+    if confirmed_label:
+        selected = str(confirmed_label).strip()
+        stated_setting = bool(settings) and stated_mortality_settings(selected) == (settings[0].endpoint,)
+        if not (_GENERIC_DEATH.fullmatch(selected) or stated_setting):
+            return None
+    span = (settings[0].start, settings[0].end) if settings else generic[0].span()
+    for endpoint in sorted(FIXED_HORIZON_MORTALITY_ENDPOINTS.values(), key=lambda row: row.horizon_days):
+        if (
+            {endpoint.event_concept, endpoint.followup_concept} <= concepts
+            and database in OUTCOME_CONCEPT_SUPPORTED_DATABASES.get(endpoint.event_concept, ())
+        ):
+            return endpoint, f"{endpoint.horizon_days}-day all-cause mortality from ICU admission", span, bool(settings)
+    return None
 
 
 def _proposal_adjustments(
@@ -480,26 +619,54 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         return None
 
     evidence = {item.element: wording.quote(item.start, item.end) for item in reading.elements}
-    elements: list[dict[str, str]] = []
+    elements: list[dict[str, Any]] = []
     missing: list[MissingTrialKey] = []
     covered: list[_Span] = []
 
-    def add(key: str, quote: str, *, default: bool = False) -> dict[str, str]:
+    def add(
+        key: str, quote: str, *, default: bool = False, typed: Any = None, basis: str = "",
+    ) -> dict[str, str]:
         origin = "design_choice" if default else "question"
-        elements.append({"key": key, "value": quote, "source": origin})
+        row: dict[str, Any] = {"key": key, "value": quote, "source": origin}
+        if typed is not None:
+            row["typed_value"] = typed
+        if basis:
+            row["basis"] = basis
+        elements.append(row)
         return {"quote": quote[:160], "source": origin}
 
     spec: dict[str, Any] = {}
+    loose = _loose_treatment(question) if reading.treatment is None else None
+    if loose:
+        reading = replace(reading, treatment=loose.span("treatment"))
     treatment = _treatment(question, reading, database)
-    if treatment and reading.treatment:
+    named_class = reading.treatment is not None and (
+        loose is not None or (
+            treatment is None
+            and any(question[slice(*reading.treatment)].casefold() in _class_names(row)
+                    for row in supported_treatment_classes())
+        )
+    )
+    concepts, package_verified = (
+        _draft_concepts(source, database, allow_database_only=named_class)
+        if reading.treatment else (frozenset(), False)
+    )
+    default_basis = "prepared_export" if package_verified else "database_capability"
+    if reading.treatment and (treatment or named_class):
         start, end = reading.treatment
         covered.append((start, end))
-        spec["treatment"] = {
-            **add("treatment", wording.quote(start, end)),
-            "concepts": treatment[0],
-            "treatment_class": treatment[1],
-        }
-        add("treatment_capture", ", ".join(treatment[0]), default=True)
+        treatment_words = wording.quote(start, end)
+        if treatment:
+            spec["treatment"] = {
+                **add("treatment", treatment_words, typed=treatment[1]),
+                "concepts": treatment[0],
+                "treatment_class": treatment[1],
+            }
+            add("treatment_capture", ", ".join(treatment[0]), default=True, typed=treatment[0])
+        else:
+            add("treatment", treatment_words, typed=treatment_words)
+        if not treatment or (package_verified and not set(treatment[0]) <= concepts and loose):
+            missing.append("treatment_capture")
     else:
         missing.append("treatment")
 
@@ -511,6 +678,12 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
     initiate, defer = evidence.get("initiate_strategy"), evidence.get("defer_strategy")
     initiation = strategy_spans.get("initiate_strategy")
     deferral = strategy_spans.get("defer_strategy")
+    if loose:
+        covered.append(loose.span())
+        loose_defer = _DEFER_WITHOUT_CLOCK.match(question, loose.end())
+        if loose_defer and loose["cue"].casefold() != "early":
+            initiate, defer = wording.quote(*loose.span()), wording.quote(*loose_defer.span("defer"))
+            deferral = loose_defer.span()
     if initiation and reading.treatment:
         # The strategy reader locates the treatment. Its own reader must account for the name.
         covered.extend([(initiation[0], reading.treatment[0]), (reading.treatment[1], initiation[1])])
@@ -523,9 +696,13 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
             "initiate_label": initiate[:80],
             "defer_label": defer[:80],
         }
-        add("strategy_window", "", default=True)
     else:
         missing.append("strategies")
+    if "strategies" in spec or loose:
+        add(
+            "strategy_window", "", default=True,
+            typed={"window_starts_at": "time_zero", "deferral_after_window": "unrestricted"},
+        )
 
     population = _POPULATION.match(question)
     zero_spans = time_zero_spans(question)
@@ -542,8 +719,15 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         directive = _TIME_ZERO_DIRECTIVE.search(question[:start])
         covered.append((directive.start() if directive else start, end))
         spec["time_zero"] = {
-            **add("time_zero", zero_words),
+            **add("time_zero", zero_words, typed={"hours_after_icu_admission": int(zero)}),
             "hours_after_icu_admission": int(zero),
+        }
+    elif concepts and not zero_spans and not _EXPLICIT_CLOCK.search(question):
+        zero = MIN_TIME_ZERO_HOURS
+        value = {"hours_after_icu_admission": zero}
+        spec["time_zero"] = {
+            **add("time_zero", f"{zero} h after ICU admission", default=True, typed=value, basis="trial_timing"),
+            **value,
         }
     else:
         missing.append("time_zero")
@@ -554,8 +738,14 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         and initiate
     ):
         spec["grace_period"] = {
-            **add("grace_period", initiate),
+            **add("grace_period", initiate, typed={"hours": int(grace)}),
             "hours": int(grace),
+        }
+    elif concepts and grace is None and not any(_EXPLICIT_WINDOW.search(words) for words in wording.unread(covered)):
+        value = {"hours": min(_DEFAULT_GRACE_HOURS, MAX_GRACE_PERIOD_HOURS)}
+        spec["grace_period"] = {
+            **add("grace_period", f"{value['hours']} h from time zero", default=True, typed=value, basis="trial_timing"),
+            **value,
         }
     else:
         missing.append("grace_period")
@@ -569,6 +759,7 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
     if population:
         neighbors.append(population.span())
     outcome = _fixed_outcome(wording, study.get("outcome"), database, neighbors)
+    endpoint = None
     if outcome:
         endpoint, primary, mentions = outcome
         for candidate, mention in mentions:
@@ -579,10 +770,28 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
                 cover_join=True,
             ))
         spec["outcome"] = {
-            **add("outcome", wording.quote(*_mortality_span(question, primary))),
+            **add("outcome", wording.quote(*_mortality_span(question, primary)), typed={
+                "endpoint": endpoint.event_concept,
+                "horizon_days": endpoint.horizon_days,
+                "time_origin": endpoint.time_origin,
+            }),
             "endpoint": endpoint.event_concept,
         }
         add("outcome_origin", endpoint.time_origin, default=True)
+    elif concepts and (fallback := _default_endpoint(question, study.get("outcome"), concepts, database)):
+        endpoint, proposed, span, changes_setting = fallback
+        covered.append(span)
+        value = {
+            "endpoint": endpoint.event_concept,
+            "horizon_days": endpoint.horizon_days,
+            "time_origin": endpoint.time_origin,
+        }
+        display = f"{proposed} (requested: {wording.quote(*span)})" if changes_setting else proposed
+        spec["outcome"] = {
+            **add("outcome", display, default=True, typed=value,
+                  basis="changed_outcome" if changes_setting else default_basis),
+            "endpoint": endpoint.event_concept,
+        }
     else:
         missing.append("outcome")
 
@@ -591,7 +800,7 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         start, end = population.span()
         covered.append((start, end))
         population_words = wording.quote(start, end - 1).rstrip()
-    if population and indication and "time_zero" in spec:
+    if population and indication and "time_zero" in spec and (not loose or indication in concepts):
         criteria.append(
             {
                 "id": "c1",
@@ -603,8 +812,7 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
                 "window": {"start_hours": 0, "end_hours": int(zero)},
             }
         )
-        spec["indication"] = {**add("eligibility", population_words), "criterion_ids": ["c1"]}
-        add("eligibility_at_zero", indication, default=True)
+        spec["indication"] = {**add("eligibility", population_words, typed=criteria[0]), "criterion_ids": ["c1"]}
         adult_group = next(
             (name for name in ("en_qualifier", "en_noun", "zh_adult") if population[name]),
             None,
@@ -623,11 +831,27 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
             add("adult_minimum_age", str(ADULT_AGE_FLOOR_YEARS), default=True)
     else:
         missing.append("eligibility")
+    if criteria or concepts:
+        add(
+            "eligibility_at_zero", "", default=True,
+            typed={"indication_before_time_zero": True, "alive_and_in_icu": True, "no_prior_recorded_start": True},
+        )
 
     if confounders:
         covered.extend(adjustment_spans)
-        add("adjustment", ", ".join(row["name"] for row in confounders))
+        names = [row["name"] for row in confounders]
+        add("adjustment", ", ".join(names), typed=names)
         spec["confounders"] = confounders
+    elif (
+        concepts
+        and not study.get("stated_adjustments")
+        and not study.get("stated_variables_unread")
+        and not _STATED_ADJUSTMENT.search(question)
+        and (defaults := _default_confounders(concepts, database))
+    ):
+        names = [row["name"] for row in defaults]
+        add("adjustment", ", ".join(names), default=True, typed=names, basis=default_basis)
+        spec["confounders"] = defaults
     else:
         missing.append("adjustment")
 
@@ -638,6 +862,38 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         for item in reading.elements
     ):
         covered.append(method.span())
+
+    drafted_values = bool(
+        concepts and (treatment or named_class) and {"time_zero", "grace_period", "outcome"} & spec.keys()
+    )
+    if drafted_values:
+        if endpoint and "time_zero" in spec:
+            add(
+                "follow_up", f"From time zero until death or day {endpoint.horizon_days} after ICU admission",
+                default=True, typed={"end_days_after_icu_admission": endpoint.horizon_days},
+            )
+        requested = tuple(dict.fromkeys(match.group() for match in _WEIGHTING_REQUEST.finditer(question)))
+        covered.extend(match.span() for match in _TRIAL_METHOD_SUFFIX.finditer(question))
+        covered.extend(match.span() for match in _WEIGHTING_SENTENCE.finditer(question))
+        design = study.get("analysis_design") or {}
+        method_text = "Clone, censor and weight with inverse-probability-of-censoring weights"
+        if design.get("cluster_unit") == "patient":
+            method_text += " and patient-level resampling"
+        if requested:
+            method_text += f" (requested options: {' or '.join(requested)})"
+        add("method", method_text, default=True, typed=TARGET_TRIAL_HOST_POLICY["method"],
+            basis="changed_method" if requested else "trial_method")
+        add(
+            "diagnostics",
+            "Check covariate balance, overlap and extreme weights. Compare untruncated, truncated and unweighted estimates. "
+            "Discuss confounding by indication and the exchangeability assumption.",
+            default=True,
+            basis="trial_method",
+        )
+        if _CONTROL_REQUEST.search(question):
+            missing.append("controls")
+        if not package_verified:
+            missing.append("source_capability")
 
     unread_words = wording.unread(covered)
     if unread_words:
@@ -651,4 +907,4 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
             )
         except TargetTrialSetupError:
             missing.append("protocol")
-    return TargetTrialProposal(elements, missing, statement, unread_words)
+    return TargetTrialProposal(elements, missing, statement, unread_words, drafted_values and bool(missing))
