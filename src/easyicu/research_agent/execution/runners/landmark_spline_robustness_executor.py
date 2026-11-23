@@ -203,6 +203,7 @@ def run_landmark_spline_robustness(
     input_bindings: list[dict[str, Any]] | None = None,
     variable_display: BoundVariableDisplay | None = None,
     functional_form_effects: tuple = (),
+    functional_form_labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Project already-fitted signed outputs into the robustness contract."""
 
@@ -451,11 +452,15 @@ def run_landmark_spline_robustness(
         contract = effect.contract
         if contract.n != complete_case_n or contract.events != events:
             raise ValueError("functional-form effect population differs from the robustness primary")
+        target = contract.form.target_column
+        target_label = (functional_form_labels or {}).get(target, "").strip()
+        if target_label.casefold() == target.casefold():
+            target_label = ""
         for point in effect.points.to_dict(orient="records"):
             value, reference = point["exposure_value"], point["reference_exposure_value"]
             rows.append({
                 **base, "spec_id": contract.spec_id,
-                "spec_label": f"{contract.form.target_column}: RCS instead of linear adjustment",
+                "spec_label": f"{target_label or 'Covariate functional form'}: RCS instead of linear adjustment",
                 "contrast_id": f"{sealed.exposure_column}:{value:.17g}_vs_{reference:.17g}",
                 "contrast_label": f"{value:g} vs {reference:g}",
                 "point_estimate": point["adjusted_odds_ratio"],
@@ -463,7 +468,7 @@ def run_landmark_spline_robustness(
                 "axis": "model", "model_id": contract.step_id,
                 "independent_variant": True,
                 "notes": (
-                    f"Refitted {contract.form.target_column} with its reviewed RCS; primary exposure basis, "
+                    f"Refitted {target_label or 'the covariate'} with its reviewed RCS; primary exposure basis, "
                     "reference, population and covariance policy retained. The full exposure curve was consumed."
                 ),
                 "evidence_id": effect.contrast_evidence_id,
@@ -662,6 +667,7 @@ def run_bound_landmark_spline_robustness(
             "landmark robustness manifest lacks one signed parent product"
         ) from exc
     effects = []
+    functional_form_labels = {}
     for parent in functional_form_parents:
         _, curve_key, point_key = sealed.functional_form_outputs(parent)
         curve, points = loaded[curve_key], loaded[point_key]
@@ -675,6 +681,11 @@ def run_bound_landmark_spline_robustness(
             contract=contract, points=points.frame,
             curve_evidence_id=curve.evidence_id, contrast_evidence_id=points.evidence_id,
         ))
+        target = contract.form.target_column
+        if target not in functional_form_labels:
+            functional_form_labels[target] = load_bound_variable_display(
+                run_dir=run_dir, manifest=manifest, step_id=step.step_id, column=target,
+            ).label
     return run_landmark_spline_robustness(
         step=step,
         authority=sealed,
@@ -687,6 +698,7 @@ def run_bound_landmark_spline_robustness(
         input_bindings=receipts,
         complete_case_spec_id=complete_case_spec_id,
         functional_form_effects=tuple(effects),
+        functional_form_labels=functional_form_labels,
         variable_display=load_bound_variable_display(
             run_dir=run_dir, manifest=manifest, step_id=step.step_id,
             column=sealed.exposure_column,

@@ -264,6 +264,8 @@ def robustness_matrix_to_coverage(frame: pd.DataFrame) -> pd.DataFrame:
         "total_specs": np.ones(len(frame), dtype="int64"),
         "converged_specs": converged.astype("int64"),
     }
+    if "spec_label" in frame.columns:
+        data["spec_label"] = frame["spec_label"]
     if "independent_variant" in frame.columns:
         not_independent = _independence_flags(frame).eq(False).fillna(False)
         data["non_independent_specs"] = not_independent.astype("int64")
@@ -330,6 +332,9 @@ def draw_robustness_coverage(
         np.arange(len(columns)), [label for _, label in columns], fontsize=5.8
     )
     row_labels = [formatter(value) for value in result["axis"]]
+    if "spec_label" in result.columns:
+        declared = result["spec_label"].fillna("").astype(str).str.strip()
+        row_labels = [label or fallback for label, fallback in zip(declared, row_labels)]
     if result["axis"].duplicated().any():
         row_labels = [
             f"{axis}: {contrast}"
