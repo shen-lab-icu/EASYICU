@@ -32,6 +32,7 @@ from ..bounded_repair import RepairFeedback
 from .descriptive_report_facts import (
     fill_baseline_cohort_subsection_from_facts,
     place_descriptive_report_facts,
+    place_primary_result_summaries,
 )
 from .manuscript_baseline import (
     _format_english_list,
@@ -233,7 +234,18 @@ def refill_registered_result_sections(
             if interpretation and protected:
                 body += "\n\n" + conclusion
             scaffold = _replace_section_body_safe(scaffold, "Conclusion", body)
-    return _refill_abstract_findings(scaffold, reported_claims, statements)
+    scaffold = _refill_abstract_findings(scaffold, reported_claims, statements)
+    if "abstract" in sections:
+        abstract_facts = {section for fact in primary_result_facts for section in fact.required_result_sections}
+        if abstract_facts.intersection({"Abstract", "Abstract Conclusions"}):
+            scaffold = _ensure_report_section(scaffold, "Abstract")
+            abstract = _sections(scaffold)["Abstract"]
+            for section, label in (("Abstract", "Results"), ("Abstract Conclusions", "Conclusions")):
+                if section in abstract_facts and label.casefold() not in _abstract_blocks(abstract):
+                    abstract = _upsert_abstract_label(abstract, label, "", multiline=True)
+            scaffold = _replace_section_body_safe(scaffold, "Abstract", abstract)
+            scaffold = place_primary_result_summaries(scaffold, primary_result_facts)
+    return scaffold
 
 
 def build_registered_writer_fallback(

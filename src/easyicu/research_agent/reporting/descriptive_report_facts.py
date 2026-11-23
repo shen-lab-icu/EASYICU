@@ -1003,10 +1003,10 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
     return (
         *_compile_grouped_table_one_cohort_report_facts(projected, evidence, context=context),
         *compile_cohort_attrition_report_facts(
-            projected, evidence, resolved_labels, context=context,
+            projected, evidence, reader_display_labels, context=context, manuscript_language=manuscript_language,
         ),
         *compile_baseline_distribution_report_facts(
-            projected, evidence, resolved_labels, context=context,
+            projected, evidence, reader_display_labels, context=context, manuscript_language=manuscript_language,
         ),
         *_compile_survival_cohort_report_facts(projected, evidence),
         *descriptive_facts,
@@ -1743,24 +1743,29 @@ def insert_question_fact_tokens(manuscript: str, repairs: Sequence[Mapping[str, 
 
 
 def take_question_fact_tokens(manuscript: str, facts: Sequence[DescriptiveReportFact]):
-    """Take standalone host-fact slots from visible Results before Writer grammar.
+    """Take standalone slots and exact host-owned cohort lines from visible Results.
 
     The ordinary resolver still judges every remaining claim token. Only exact
     admitted facts are projected after that grammar, before evidence and value binding.
     """
-    by_token = {_question_fact_token(fact): fact for fact in facts if fact.step_id and not fact.replaces_claim_ref}
-    if not by_token:
+    by_line = {_question_fact_token(fact): fact for fact in facts if fact.step_id and not fact.replaces_claim_ref}
+    by_line.update((fact.scaffold, fact) for fact in facts
+                   if fact.subsection == "Cohort characteristics" and "Results" in fact.required_result_sections)
+    if not by_line:
         return manuscript, ()
     visible = _visible_markdown(manuscript)
     selected = []
     for section, start, stop in _primary_result_regions(visible):
         if section != "Results":
             continue
-        for match in reversed(tuple(_QUESTION_TOKEN_LINE.finditer(visible, start, stop))):
-            fact = by_token.get(match[1])
-            if fact is not None and match[0] == manuscript[match.start():match.end()]:
+        for match in reversed(tuple(re.finditer(r"[^\r\n]+", visible[start:stop]))):
+            line = match[0].strip()
+            token = _QUESTION_TOKEN_LINE.fullmatch(line)
+            fact = by_line.get(token[1] if token else line)
+            position = slice(start + match.start(), start + match.end())
+            if fact is not None and match[0] == manuscript[position]:
                 selected.append(fact)
-                manuscript = manuscript[:match.start()] + manuscript[match.end():]
+                manuscript = manuscript[:position.start] + manuscript[position.stop:]
     return manuscript, tuple(reversed(selected))
 
 

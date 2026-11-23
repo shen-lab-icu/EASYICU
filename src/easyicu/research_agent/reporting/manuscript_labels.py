@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from ..authority.evidence_store import prose_requires_numeric_provenance
 from ..contracts.manuscript_sentence_context import AUDIT_MARKUP_RE
+from ..contracts.registered_event_labels import RegisteredEventGroupLabels
 from .manuscript_surface import in_sentence_label
 
 PaperLanguage = Literal["en", "zh"]
@@ -78,6 +79,7 @@ def paper_language_display_labels(
     *,
     language: Any = "en",
     include_unlabeled: bool = False,
+    allow_code_fallback: bool = True,
 ) -> dict[str, str]:
     """Resolve reader display labels strictly in the chosen paper language.
 
@@ -152,18 +154,34 @@ def paper_language_display_labels(
         if not registered and concept and not shared_concept:
             registered = _dictionary_concept_label(concept, language="en")
         fallback_key = name if shared_concept else concept
-        fallback = _humanized_english_key(fallback_key)
+        fallback = _humanized_english_key(fallback_key) if allow_code_fallback else None
         replacement = (
             (english if var is not None and _recorded_term(var) else None)
             or registered
             or (english if shared_concept else None)
             or fallback
             or english
-            or (name if not has_cjk(name) else None)
+            or (name if allow_code_fallback and not has_cjk(name) else None)
         )
         if replacement:
             cleaned[key] = replacement
     return cleaned
+
+
+def host_fact_display_labels(context, labels, *, language="en") -> dict[str, str]:
+    """Resolve prose labels from registered names or source metadata without guessing codes."""
+    names = paper_language_display_labels(
+        context, labels, language=language, include_unlabeled=True, allow_code_fallback=False,
+    )
+    if normalize_paper_language(language) == "en":
+        for variable in getattr(context, "variables", ()) or ():
+            if getattr(variable, "observation_semantics", None) is None:
+                continue
+            source = RegisteredEventGroupLabels.from_variable(variable)
+            if source is not None and not has_cjk(source.term):
+                for code, label in source.levels.items():
+                    names.setdefault(f"{variable.name}={code}", label)
+    return names
 
 
 def sealed_source_reader_labels(context: Any, keys: Collection[str]) -> dict[str, str]:
@@ -399,6 +417,7 @@ class ReaderFigureText:
     text: str
     group_variable: str | None = None
     is_level: bool = False
+    is_variable_axis: bool = False
 
 
 _READER_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
@@ -633,9 +652,23 @@ def audit_reader_display_labels(
                 note("table category", f"{variable}={level}", MISSING_READER_LABEL)
     for caption in figure_captions:
         visit("figure caption", caption, default_scope)
+    # A data-quality row label can name a separate timestamp whose source
+    # name contains the outcome code. Match the whole typed variable name,
+    # allowing the renderer's missingness-note marker.
+    time_names = {
+        _humanized_english_key(variable.name)
+        for variable in getattr(context, "variables", ()) or ()
+        if getattr(variable.role, "value", variable.role) == "time"
+        and getattr(variable, "source_concept", None) and re.fullmatch(r"[a-z]+(?:_[a-z]+)+", variable.name, re.I)
+    } if english else set()
+    time_names.discard("")
+    timestamp_tick = re.compile(
+        r"^(?:" + "|".join(map(re.escape, sorted(time_names))) + r")(?:\s+†)?$", re.I,
+    ) if time_names else None
     for label in figure_labels:
         if isinstance(label, ReaderFigureText):
-            visit("figure label", label.text, label.group_variable, exact_level=label.is_level)
+            visit("figure label", label.text, label.group_variable, exact_level=label.is_level,
+                  registered_labels=timestamp_tick if label.is_variable_axis else None)
         else:
             visit("figure label", label, default_scope, exact_level=True)
     return tuple(findings)
