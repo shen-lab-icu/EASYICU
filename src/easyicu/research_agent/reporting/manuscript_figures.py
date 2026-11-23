@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from xml.etree import ElementTree as ET
 from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, replace
@@ -22,6 +23,7 @@ from ..contracts.manuscript_result_structure import (
     COHORT_RESULT_HEADING,
     RESULT_HEADINGS_BY_ROLE,
 )
+from ..contracts.manuscript_sentence_context import manuscript_regions, prose_sentences, sentence_deletion_bounds
 from ..figures.contracts import (
     ArticleDisplayPolicyError, ArticleDisplayPolicyRequest, decide_article_display,
 )
@@ -44,6 +46,7 @@ class ManuscriptFigure:
     contract_evidence_id: str | None = None
     contract_sha256: str | None = None
     panel_roles: tuple[str, ...] = ()
+    registered_caption: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,7 +72,8 @@ class ManuscriptFigures:
         return {
             "schema_version": "easyicu.manuscript_figure_projection/1",
             "figures": [
-                {k: v for k, v in asdict(figure).items() if k != "panel_roles"}
+                {**{k: v for k, v in asdict(figure).items() if k not in {"panel_roles", "registered_caption"}},
+                 "caption": figure.registered_caption or figure.caption}
                 for figure in self.figures
             ],
             "omitted_evidence_ids": list(self.omitted_evidence_ids),
@@ -266,7 +270,7 @@ def build_manuscript_figures(
         if note is not None:
             context_notes.append(note)
             continue
-        caption = contract.reader_caption if contract is not None else None
+        caption = _reader_caption(contract) if contract is not None else None
         if not caption:
             reason = ("MANUSCRIPT_FIGURE_CAPTION_MISSING" if contract
                       else "MANUSCRIPT_FIGURE_CONTRACT_MISSING")
@@ -294,8 +298,22 @@ def build_manuscript_figures(
             contract_evidence_id=record.evidence_id if record else None,
             contract_sha256=record.sha256 if record else None,
             panel_roles=tuple(panel.role for panel in contract.panels) if contract is not None else (),
+            registered_caption=contract.reader_caption if contract else None,
         ))
     return ManuscriptFigures(tuple(figures), omitted, tuple(findings), tuple(context_notes))
+
+
+_LEGACY_DESCRIPTIVE_CAVEAT = "It is a descriptive contrast and does not authorize association or causal interpretation."
+OBSERVED_RISK_DIFFERENCE_CAVEAT = "The observed, unadjusted risk difference does not estimate a causal effect."
+
+
+def _reader_caption(contract: FigureContract) -> str | None:
+    caption = contract.reader_caption
+    if caption and any(path.endswith("_risk_difference_source_data.csv") for path in contract.source_data):
+        # This verified contract product is the descriptive contrast owner's
+        # comparison-minus-reference estimate, including in saved contracts.
+        return caption.replace(_LEGACY_DESCRIPTIVE_CAVEAT, OBSERVED_RISK_DIFFERENCE_CAVEAT)
+    return caption
 
 
 def project_figure_reader_labels(
@@ -504,6 +522,53 @@ def reader_figure_digest(callouts: Sequence[ReaderFigureCallout]) -> str:
             ),
         )
     )
+
+
+_FIGURE_REFERENCE = re.compile(r"\bFigure [Ss]?\d+\b", re.I)
+
+
+def order_reader_figure_callouts(manuscript: str, callouts: Sequence[ReaderFigureCallout]) -> str:
+    """Move first neutral callouts forward while keeping figure/source numbering fixed."""
+    by_label = {figure.label.casefold(): figure for figure in callouts}
+    if not by_label:
+        return manuscript
+    first: dict[str, tuple[int, int]] = {}
+    neutral: dict[str, tuple[int, int]] = {}
+    for region in manuscript_regions(manuscript):
+        if region.kind != "prose":
+            continue
+        paragraph = manuscript[region.start:region.end]
+        for sentence in prose_sentences(paragraph):
+            text = paragraph[sentence.start:sentence.end]
+            start = region.start + sentence.start
+            for match in _FIGURE_REFERENCE.finditer(text):
+                label = match[0].casefold()
+                if label not in by_label or label in first:
+                    continue
+                first[label] = (start + match.start(), region.start)
+                figure = by_label[label]
+                if text.strip() == f"See {figure.label} {{evidence:{figure.evidence_id}}}.":
+                    neutral[label] = sentence_deletion_bounds(manuscript, start, region.start + sentence.end)
+
+    edits: dict[tuple[int, int], str] = {}
+    for placement in ("main", "supplementary"):
+        numbered = [fig for fig in callouts if fig.placement == placement and fig.label.casefold() in first]
+        earliest = (len(manuscript), len(manuscript))
+        for figure in reversed(numbered):
+            label = figure.label.casefold()
+            if first[label] <= earliest:
+                earliest = first[label]
+                continue
+            # Anchor before the paragraph, so the new callout never splits a
+            # sentence or changes which exhibit a scientific assertion cites.
+            position = earliest[1]
+            coordinate = (position, position)
+            edits[coordinate] = f"See {figure.label} {{evidence:{figure.evidence_id}}}.\n\n" + edits.get(coordinate, "")
+            if label in neutral:
+                edits[neutral[label]] = ""
+    for (start, end), replacement in sorted(edits.items(), reverse=True):
+        manuscript = manuscript[:start] + replacement + manuscript[end:]
+    return manuscript
 
 
 def manuscript_figure_receipt_is_current(*, run_dir: Path, evidence_records: Sequence[Any]) -> bool:

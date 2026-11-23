@@ -10,9 +10,11 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from ..authority.evidence_store import EvidenceEnforcementError, EvidenceStore, prose_requires_numeric_provenance
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from ..authority.manuscript_method_facts import (
-    ManuscriptMethodFact, _quoted_source, baseline_availability_rows,
+    ManuscriptMethodFact, MethodFactAuthorityError, _quoted_source, baseline_availability_rows,
     baseline_availability_text as _availability_text,
 )
+from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
+from ..contracts.exposure_group_rules import EXPOSURE_GROUP_LABELS_KEY
 from ..contracts.executed_method_design import (
     DataPreparationDesign, LandmarkContinuousSurvivalDesign, LandmarkSurvivalDesign, TargetTrialDesign,
 )
@@ -22,7 +24,7 @@ from ..research_context.export_selection import SourceIdentity
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
 from .manuscript_labels import (
     RegisteredLabelSpans, _dictionary_concept_label, has_cjk, host_fact_display_labels,
-    normalize_paper_language, paper_language_display_labels,
+    normalize_paper_language, paper_language_display_labels, project_internal_display_label,
 )
 from .manuscript_finding_classes import (
     CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
@@ -159,7 +161,8 @@ def released_fact_lines(
             (bind(fact.scaffold) if bind is not None else fact.scaffold): fact
             for fact in facts
             if fact.section == section and (fact.numeric_claims or fact.typed_values or (
-                fact.source_field.endswith(".description") and re.search(r"\d", fact.text)
+                fact.source_field.endswith((".description", ".clinical_definition.definition"))
+                and re.search(r"\d", fact.text)
             ))
         }
         span = span_of(text) if by_line else None
@@ -201,16 +204,17 @@ def method_fact_binding(
 
 def prepare_baseline_availability(
     scaffold: str, *, evidence: EvidenceStore, records, context, labels, language,
-    label_spans: RegisteredLabelSpans,
+    label_spans: RegisteredLabelSpans, plan: AnalysisPlan | None = None,
 ) -> tuple[str, tuple[ManuscriptMethodFact, ...]]:
     """Replace legacy host availability lines with source-bound facts for placement."""
     if not has_method_fact_section(scaffold, "variables"):
         return scaffold, ()
     labels = host_fact_display_labels(context, labels, language=language)
-    facts = []
+    current = evidence.current_verified_records(records)
+    facts = list(_registered_category_facts(evidence, current, plan, language))
     legacy_lines = set()
     for record, index, variable, total, observed in baseline_availability_rows(
-        evidence.root, evidence.current_verified_records(records),
+        evidence.root, current,
     ):
         # Checkpoints from before the owner projected labels may already
         # contain this exact host line. Clear it before re-rendering.
@@ -235,6 +239,92 @@ def prepare_baseline_availability(
     if legacy_lines:
         scaffold = "".join(line for line in scaffold.splitlines(keepends=True) if line.strip() not in legacy_lines)
     return scaffold, tuple(facts)
+
+
+def displayed_stratification_variables(plan, context, records) -> tuple[str, ...]:
+    """Select registered categorical axes whose displays have current evidence."""
+    if plan is None:
+        return ()
+    active = {record.produced_by_step for record in records if record.kind in {"table", "figure"}}
+    groups = []
+    for step in plan.steps:
+        if step.step_id not in active:
+            continue
+        if distribution := step.exposure_outcome_distribution_spec:
+            groups.append(distribution.exposure)
+        if ordered := ordered_stratified_spec_for_step(step, plan=plan):
+            groups.append(ordered.ordered_exposure)
+    subgroup = plan.subgroup_analysis_spec
+    if subgroup and any((record.metadata or {}).get("schema_version") == "easyicu.subgroup_analysis_receipt/1"
+                        for record in records):
+        groups.extend(variable.name for variable in getattr(context, "variables", ())
+                      if variable.name in subgroup.subgroup_columns
+                      and ((variable.observed_domain or {}).get("levels") or variable.is_ordinal
+                           or variable.dtype.lower().startswith(("object", "str", "category", "bool"))))
+    return tuple(dict.fromkeys(groups))
+
+
+def category_definition_facts(*, context, source, tables, distribution_groups, display_labels=None, language="en"):
+    """Reproduce registered category definitions for the variables the reader sees."""
+    names = dict.fromkeys((*(name for table in tables for name in table.categorical_variables), *distribution_groups))
+    by_name = {variable.name: (index, variable) for index, variable in enumerate(getattr(context, "variables", ()))}
+    provenance = getattr(getattr(context, "cohort", None), "provenance", None) or {}
+    grouped = {item.get("variable") for item in provenance.get(EXPOSURE_GROUP_LABELS_KEY, ()) or ()
+               if isinstance(item, Mapping) and item.get("parameters") is not None}
+    labels = display_labels or {}
+    facts = []
+    gaps = []
+    for name in names:
+        if name in grouped:
+            continue  # The registered grouping-rule owner already places these definitions.
+        match = by_name.get(name)
+        if match is None:
+            gaps.append(name)
+            continue
+        index, variable = match
+        field = "description"
+        description = str(variable.description or "").strip()
+        if not description or _words(description) == _words(name):
+            definition = getattr(variable, "clinical_definition", None)
+            description = str(getattr(definition, "definition", "") or "").strip()
+            field = "clinical_definition.definition"
+        if not description or _words(description) == _words(name):
+            gaps.append(name)
+            continue
+        label = project_internal_display_label(name, labels.get(name), language=language)
+        try:
+            subject, definition = _quoted_source(label), _quoted_source(description)
+        except MethodFactAuthorityError:
+            gaps.append(name)
+            continue
+        if source is not None:
+            text = (f"{subject}的登记分类定义为{definition}" if normalize_paper_language(language) == "zh"
+                    else f"Recorded category definition for {subject}: {definition}")
+            facts.append(ManuscriptMethodFact(
+                source_field=f"variables[{index}].{field}", text=text,
+                source_sha256=source.sha256, evidence_id=source.evidence_id, required=False,
+            ))
+    return tuple(facts), tuple(gaps)
+
+
+def _registered_category_facts(evidence, records, plan, language):
+    from .manuscript_tables import ManuscriptTableProjectionError, build_manuscript_tables
+
+    if plan is None:
+        return ()
+    source, context = _registered_context(evidence, records)
+    if context is None:
+        return ()
+    try:
+        tables = build_manuscript_tables(plan=plan, evidence_records=records, run_dir=evidence.root,
+                                         context=context, language=language)
+    except ManuscriptTableProjectionError:
+        tables = ()  # The existing reader projection owns this error.
+    return category_definition_facts(
+        context=context, source=source, tables=tables, language=language,
+        distribution_groups=displayed_stratification_variables(plan, context, records),
+        display_labels=host_fact_display_labels(context, plan.display_labels, language=language),
+    )[0]
 
 
 def project_source_method_facts(

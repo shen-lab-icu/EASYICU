@@ -19,8 +19,10 @@ from .manuscript_figures import (
 )
 from .manuscript_finding_classes import editorial_open_item_instruction
 from .manuscript_labels import (
-    CJK_READER_LABEL, UNREGISTERED_READER_CODE, ReaderLabelFinding, audit_reader_display_labels, paper_language_display_labels,
+    CJK_READER_LABEL, MISSING_CATEGORY_DEFINITION, UNREGISTERED_READER_CODE, ReaderLabelFinding,
+    audit_reader_display_labels, paper_language_display_labels,
 )
+from .manuscript_method_facts import category_definition_facts, displayed_stratification_variables
 from .manuscript_surface import strip_hash_notes
 
 
@@ -68,7 +70,13 @@ def project_and_audit_reader_displays(
         figure_labels=reader_figure_text(gallery.figures, records, run_dir, labels),
         language=language,
     )
-    return tables, gallery, findings
+    _, gaps = category_definition_facts(
+        context=context, source=None, tables=tables, display_labels=labels, language=language,
+        distribution_groups=displayed_stratification_variables(plan, context, records),
+    )
+    return tables, gallery, (*findings, *(
+        ReaderLabelFinding("Methods", key, MISSING_CATEGORY_DEFINITION) for key in gaps
+    ))
 
 
 def refresh_reader_bibliography(payload: Any) -> Any:

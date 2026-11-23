@@ -75,6 +75,7 @@ from typing import Any, Mapping, Sequence
 import pandas as pd
 
 from ...figures.display_labels import effect_measure_label
+from ...reporting.manuscript_labels import project_internal_display_label
 from ...figures.publication import (
     apply_publication_style,
     draw_interval_rows,
@@ -758,7 +759,10 @@ def _reader_label(value: str) -> str:
 
 def _declared_label(row, key, fallback):
     value = str(row.get(key, "")).strip()
-    return value if value and value.lower() not in {"nan", "none"} else fallback
+    declared = value if value and value.lower() not in {"nan", "none"} else None
+    if key == "spec_label":
+        return project_internal_display_label(fallback, declared)
+    return declared or fallback
 
 
 # The one panel this renderer owns. The contract panel title and the reader
@@ -1241,7 +1245,7 @@ def run_robustness_figure(
                 if (transform(high) - transform(low)) / axis_span >= 0.02:
                     continue
                 estimate = rows["__estimate"].iloc[index]
-                narrow_rows.append(str(rows["__label"].iloc[index]))
+                narrow_rows.append(forest_labels[index])
                 ax.annotate(
                     _interval_text(estimate, low, high),
                     xy=(estimate, index),
