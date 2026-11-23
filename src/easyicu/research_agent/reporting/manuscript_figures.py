@@ -385,10 +385,20 @@ def reader_figure_text(
             if tag in {"title", "desc"}:
                 result.append(ReaderFigureText(content(node)))
                 return
+            variable_tick = variable_panel and tick_axis == "y" and scope is None
+            if (variable_tick and tag == "g" and identity.startswith("text_") and len(node) > 1
+                    and all(child.tag.rsplit("}", 1)[-1] == "text" and not child.get("aria-label")
+                            for child in node)):
+                # Matplotlib emits one SVG text element per line of a wrapped
+                # tick. Audit the complete source name at its row-axis slot.
+                result.append(ReaderFigureText(
+                    " ".join(content(child) for child in node), is_level=True, is_variable_axis=True,
+                ))
+                return
             if tag == "text":
                 result.append(ReaderFigureText(
                     content(node), scope, tick_axis is not None,
-                    is_variable_axis=variable_panel and tick_axis == "y" and scope is None,
+                    is_variable_axis=variable_tick,
                 ))
                 return
             for child in node:

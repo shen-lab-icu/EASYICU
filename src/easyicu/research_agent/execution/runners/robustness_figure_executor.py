@@ -1146,6 +1146,10 @@ def run_robustness_figure(
     if chart_type == "specification_grid":
         _draw_specification_table(ax, rows, effect_scale, anchor_bound, anchor_value)
     else:
+        forest_labels = [
+            _reader_label(_declared_label(row, "spec_label", row["__label"]))
+            for _, row in rows.iterrows()
+        ]
         positions = list(range(len(rows)))
         restatement_flags = primary_restatement_rows(rows).tolist()
         drawn = [index for index, ok in enumerate(rows["__drawable"]) if ok]
@@ -1183,7 +1187,7 @@ def run_robustness_figure(
             # cannot obscure a result marker or confidence interval.
             fig.legend(loc="upper left", bbox_to_anchor=(0.42, 1), frameon=False, fontsize=6.1)
         ax.set_yticks(positions)
-        ax.set_yticklabels([_reader_label(label) for label in rows["__label"]])
+        ax.set_yticklabels(forest_labels)
         ax.set_ylim(len(positions) - 0.5, -0.5)
         ax.set_xlabel(f"{effect_measure_label(effect_scale)} (95% CI)")
         style_category_axis(ax)
@@ -1265,12 +1269,11 @@ def run_robustness_figure(
     else:
         from matplotlib.font_manager import FontProperties
 
-        raw_spec_labels = [_reader_label(label) for label in rows["__label"]]
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
         tick_font = FontProperties(size=6.5)
         widest_raw = max(
-            (float(renderer.get_text_width_height_descent(lbl, tick_font, False)[0]) for lbl in raw_spec_labels),
+            (float(renderer.get_text_width_height_descent(lbl, tick_font, False)[0]) for lbl in forest_labels),
             default=0.0,
         )
         width_mm = 120.0
@@ -1282,7 +1285,7 @@ def run_robustness_figure(
         max_label_px = min(float(fig.bbox.width) * 0.32, float(fig.dpi) * 1.38)
         wrapped_spec = [
             wrap_figure_label(lbl, renderer=renderer, font=tick_font, width=max_label_px)
-            for lbl in raw_spec_labels
+            for lbl in forest_labels
         ]
         ax.set_yticklabels(wrapped_spec, fontsize=6.5)
         max_lines = max((len(lbl.splitlines()) for lbl in wrapped_spec), default=1)
