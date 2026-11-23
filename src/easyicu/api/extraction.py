@@ -311,9 +311,11 @@ _STREAM_CALIBRATED_REFERENCE = {
 # with 10% launch headroom; for example blood_gas needs 1,824.1 MiB, so 2 GiB
 # currently available is enough for a full MIMIC-IV one-shot.
 _MEASURED_ONESHOT_HEADROOM = 1.10
-# Table 3.7 (sealed d93795ce4): the RSS stop is a lower bound, not a
-# completed one-shot profile. Apply it only at the measured cohort scale
-# (the reported cohort was rounded down to ten).
+# eICU-CRD full-cohort one-shot attempts under an 8 GiB no-swap cgroup at
+# d93795ce4 (2026-11-23): an external stop at 7,440 MiB process-tree RSS
+# ended these modules. Each value is therefore a lower bound on the one-shot
+# peak, not a completed profile. It applies only at the measured cohort scale,
+# whose reported count was rounded down to ten.
 _EICU_RSS_STOP_COHORT_MIN = 200_850
 _EICU_ONESHOT_RSS_STOP_GIB = {
     "vitals": 7.30,

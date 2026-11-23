@@ -81,8 +81,10 @@ Its stable reason codes are:
 The legacy reason code `measured_profile_fastest_safe_batch` remains stable
 for callers; it denotes the registered measured plan, not an optimality proof.
 
-For full-cohort eICU-CRD planning, Table 3.7's RSS stops supply newer lower
-bounds for vitals, chemistry, ventilator and vasopressors. With launch headroom,
+For full-cohort eICU-CRD planning, full-cohort one-shot attempts were stopped
+externally at 7,440 MiB process-tree RSS (8 GiB no-swap cgroup, `d93795ce4`,
+2026-11-23). Those stops supply newer lower bounds for vitals, chemistry,
+ventilator and vasopressors. With launch headroom,
 these bounds exceed the 8,192 MiB budget, so these modules start with patient
 batches. The live RSS guard checks each attempt against its execution budget.
 
