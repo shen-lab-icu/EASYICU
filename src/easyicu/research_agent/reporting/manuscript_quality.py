@@ -136,6 +136,21 @@ _NAMED_METRIC_TERMS = (
     "silhouette",
 )
 _OVERPRECISE_DECIMAL_RE = OVERPRECISE_READER_DECIMAL_RE
+_COMPLETE_CASE = r"\bcomplete[ -]case\b"
+_COMPLETE_CASE_ANALYSIS = rf"{_COMPLETE_CASE}\s+(?:sensitivity(?:\s+analys(?:is|es))?|analys(?:is|es)|models?|refits?)\b"
+_RESULT_TERM = r"(?:results?|findings?|estimates?|performance|differences?|effects?|associations?|contrasts?)"
+# Tie the result to the analysis itself. The population of a primary claim can
+# be complete-case even when its estimand (e.g. a robust interval) is unrelated
+# to the complete-case sensitivity analysis.
+_COMPLETE_CASE_RESULT_REFERENCE_RE = re.compile(
+    rf"{_COMPLETE_CASE}(?:\s+sensitivity)?\s+{_RESULT_TERM}\b"
+    rf"|\b(?:{_RESULT_TERM}|similar|robust)\s+(?:from|in|of|under|for)\s+(?:(?:a|the|our)\s+)?"
+    rf"{_COMPLETE_CASE_ANALYSIS}"
+    rf"|{_COMPLETE_CASE_ANALYSIS}(?:\s*,\s*|\s+)(?:(?:the|also|likewise)\s+)?"
+    rf"(?:{_RESULT_TERM}|showed|found|yielded|produced|confirmed|supported|suggested|reported|"
+    r"demonstrated|provided|agreed|(?:was|were|remained) similar)\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -1749,13 +1764,12 @@ def audit_manuscript_quality(
     discussion = reader_sections.get("Discussion", "")
     complete_case = "\n".join(
         body for heading, body in _subsections(reader_sections.get("Results", "")).items()
-        if re.search(r"\bcomplete[ -]case\b", heading, re.I)
+        if re.search(_COMPLETE_CASE, heading, re.I)
     )
     for sentence in prose_sentences(discussion):
         excerpt = discussion[sentence.start:sentence.end]
         if (not _has_prose(complete_case) or re.search(r"\bnot estimable\b", complete_case, re.I)) and (
-            re.search(r"\bcomplete[ -]case\b", excerpt, re.I)
-            and re.search(r"\b(?:performance|differences?|similar|robust|sensitivity|results?)\b", excerpt, re.I)
+            _COMPLETE_CASE_RESULT_REFERENCE_RE.search(excerpt)
             and not re.search(r"\b(?:not estimable|could not|was unavailable|was not performed)\b", excerpt, re.I)
         ):
             findings.append(ManuscriptQualityFinding(
