@@ -66,6 +66,7 @@ from .manuscript_definition_numerics import (
 from .robustness_consistency import (
     SENSITIVITY_COUNT_FIELD, SENSITIVITY_COUNT_PHRASE, independent_panel_rows,
 )
+from .writer_evidence import sensitivity_sentence_counts
 from .population_selection import (
     POPULATION_STATEMENT_NOT_HOST_CITED,
     AnalyzedPopulation,
@@ -2382,15 +2383,28 @@ def _unnamed_fact_identity(
 
 def _registered_sensitivity_count_matches(manuscript: str, claims: Sequence[NumericClaim]):
     """Scope the derived count to its named quantity and cited grid."""
+    totals = tuple(claim.canonical for claim in claims)
+    grid_starts = set()
+    for span in sentence_spans(manuscript, include_structural=True):
+        sentence = manuscript[span.start:span.end]
+        if SENSITIVITY_COUNT_PHRASE.search(sentence):
+            grid_starts.update(
+                span.start + count.start for count in sensitivity_sentence_counts(sentence, registered_totals=totals)
+                if count.is_grid_total
+            )
     matches = {}
+    occurrences = []
     for match in SENSITIVITY_COUNT_PHRASE.finditer(manuscript):
         start, end = match.span("value")
-        value = int(match["value"])
         cited = _cited_evidence_ids(_numeric_sentence_context(manuscript, start=start, end=end))
+        value = int(match["value"])
         sources = [claim for claim in claims if claim.evidence_id in cited and claim.canonical == value]
         if len(sources) == 1:
-            matches[start, end] = sources[0]
-    return matches
+            # Keep all previously eligible occurrences under numeric audit.
+            occurrences.append((start, end))
+            if match.start() in grid_starts:
+                matches[start, end] = sources[0]
+    return matches, occurrences
 
 
 def bind_numeric_values(
@@ -2463,7 +2477,9 @@ def bind_numeric_values(
 
     registry = authoritative_claims if authoritative_claims is not None else evidence.numeric_claims()
     sensitivity_counts = [claim for claim in registry if claim.source_field == SENSITIVITY_COUNT_FIELD]
-    count_matches = _registered_sensitivity_count_matches(manuscript, sensitivity_counts) if sensitivity_counts else {}
+    count_matches, count_occurrences = (
+        _registered_sensitivity_count_matches(manuscript, sensitivity_counts) if sensitivity_counts else ({}, ())
+    )
     if sensitivity_counts:
         authoritative_claims = [claim for claim in registry if claim.source_field != SENSITIVITY_COUNT_FIELD]
     lineage = _evidence_lineage(evidence)
@@ -2487,7 +2503,7 @@ def bind_numeric_values(
         (start, end) for start, end, fact in released
         if fact.numeric_claims or (fact.typed_values and not fact.source_field.startswith(grouping_source))
     )
-    extra_occurrences += (*extra_numeric_regions, *count_matches)
+    extra_occurrences += (*extra_numeric_regions, *count_occurrences)
     definitions += tuple(
         DefinitionSpan(start, end, fact.evidence_id, fact.source_field, fact.source_sha256)
         for start, end, fact in released if fact.source_field.endswith(".description")
