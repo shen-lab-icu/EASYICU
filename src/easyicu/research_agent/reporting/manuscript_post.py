@@ -21,12 +21,14 @@ pure functions with no pipeline state, so isolating them here cuts
 from __future__ import annotations
 
 import re
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..authority.manuscript_method_facts import ManuscriptMethodFact
     from ..literature import LiteratureBundle
 
+from ..audits.manuscript_claims import PredictionMetricId, registered_prediction_metric_id
 from ..authority.evidence_store import (
     EvidenceEnforcementError,
     EvidenceEnforcementMode,
@@ -44,7 +46,7 @@ from ..authority.numeric_claim_identity import (
     unnamed_fact_identity,
 )
 from ..contracts.exposure_group_rules import EXPOSURE_GROUP_LABELS_KEY
-from ..schema import ResearchContext, ValidationFinding
+from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
 from .manuscript_audit_repair import (
     LOSS_STOP, SentenceSpan, sentence_deletion_edits, sentence_spans,
 )
@@ -2012,13 +2014,6 @@ def _extend_through_trailing_citations(text: str, context_end: int) -> int:
         cursor = match.end()
 
 
-_PREDICTION_METRIC_FIELDS = {
-    "auroc": ("auroc", "auc", "held_out_auroc", "cv_auroc", "cv_auroc_mean", "mean_auroc", "auroc_mean"),
-    "brier_score": ("brier_score", "held_out_brier", "cv_brier_mean", "brier_mean"),
-    "average_precision": ("average_precision",),
-    "calibration_intercept": ("calibration_intercept",),
-    "calibration_slope": ("calibration_slope",),
-}
 _PREDICTION_METRIC_VALUE_RE = re.compile(
     r"\b(?:(?P<auroc>AUROC|AUC)|(?P<brier_score>Brier(?: score)?)|"
     r"(?P<average_precision>average precision)|(?P<calibration_intercept>calibration intercept)|"
@@ -2030,23 +2025,42 @@ _PREDICTION_METRIC_VALUE_RE = re.compile(
 _METRIC_REBOUND = "evidence_token_rebound_to_registered_source"
 
 
+def _metric_matches_printed_value(claim: NumericClaim, printed: Decimal) -> bool:
+    canonical = Decimal(str(claim.canonical))
+    if not canonical.is_finite():
+        return False
+    try:
+        registered = Decimal(claim.value)
+    except InvalidOperation:
+        registered = canonical
+    # Summary float literals can be abbreviated at registration. Retain the
+    # source literal only when it agrees with the stored canonical value.
+    if not registered.is_finite() or float(registered) != claim.canonical:
+        registered = canonical
+    places = -printed.as_tuple().exponent
+    with localcontext(rounding=ROUND_HALF_EVEN):
+        return Decimal(format(registered, f".{places}f")) == printed
+
+
 def rebind_prediction_metric_citations(
     scaffold: str, *, evidence: EvidenceStore, per_step_records: Sequence[Mapping[str, Any]],
+    plan: AnalysisPlan | None = None,
 ) -> tuple[str, list[ValidationFinding]]:
-    """Replace a wrong local token only with a unique verified metric-and-value owner."""
+    """Replace a wrong local token with a verified metric-and-value owner."""
     skip_spans = _spans_to_skip(scaffold)
-    sentences: dict[tuple[int, int], list[tuple[str, str]]] = {}
+    sentences: dict[tuple[int, int], list[tuple[PredictionMetricId, str]]] = {}
     for match in _PREDICTION_METRIC_VALUE_RE.finditer(scaffold):
         if _position_is_inside(match.start(), skip_spans):
             continue
         start, end = match.span("value")
-        metric = next(key for key in _PREDICTION_METRIC_FIELDS if match[key] is not None)
+        metric = next(key for key in PredictionMetricId if match[key.value] is not None)
         bounds = _numeric_sentence_bounds(scaffold, start=start, end=end)
         sentences.setdefault(bounds, []).append((metric, match["value"]))
     if not sentences:
         return scaffold, []
 
     from .descriptive_report_facts import descriptive_table_numeric_claims
+    from .prediction_report_facts import planned_prediction_metric_owner
 
     claims = (
         *evidence.authoritative_numeric_claims(per_step_records),
@@ -2054,6 +2068,11 @@ def rebind_prediction_metric_citations(
     )
     resolvable = set(evidence.current_resolvable_names(per_step_records))
     aliases = evidence.aliases()
+    claims_by_metric: dict[PredictionMetricId, list[NumericClaim]] = {}
+    for claim in claims:
+        metric = registered_prediction_metric_id(claim.source_field)
+        if metric is not None and claim.evidence_id in resolvable:
+            claims_by_metric.setdefault(metric, []).append(claim)
     edits = []
     findings = []
     for (start, end), metrics in sentences.items():
@@ -2070,32 +2089,32 @@ def rebind_prediction_metric_citations(
         required_owners = set()
         needs_rebind = False
         for metric, literal in metrics:
-            places = _display_decimal_places(literal)
-            printed = float(literal)
+            printed = Decimal(literal)
             owners = {
-                claim.evidence_id for claim in claims
-                if claim.evidence_id in resolvable
-                and claim.source_field.rsplit(".", 1)[-1].removeprefix("statistic:") in _PREDICTION_METRIC_FIELDS[metric]
-                and round(claim.canonical, places) == printed
+                claim.evidence_id: claim.step_id for claim in claims_by_metric.get(metric, ())
+                if _metric_matches_printed_value(claim, printed)
             }
-            if scoped := owners & in_scope:
+            if scoped := owners.keys() & in_scope:
                 required_owners.update(scoped)
                 continue
             if not owners and not _candidate_claims_for_value(evidence, literal, authoritative_claims=claims):
-                # The ordinary strict filter already owns untraceable values
-                # and records their removal. This check catches false binds.
+                # Leave untraceable values to the strict filter, which removes
+                # and audits the sentence before any registered section refill.
                 break
-            if not owners or len(owners) > 1:
+            owner = next(iter(owners)) if len(owners) == 1 else None
+            if len(owners) > 1:
+                owner = planned_prediction_metric_owner(evidence, per_step_records, plan, owners)
+            if owner is None:
                 findings.append(ValidationFinding(
                     validator="manuscript_numeric_auditor", severity="error",
                     message="The cited prediction metric has no unique verified source for the printed value.",
                     detail={
-                        "metric": metric,
+                        "metric": metric.value,
                         "reason_code": "ambiguous_registered_metric_owner" if owners else "no_registered_metric_value",
                     },
                 ))
                 break
-            required_owners.add(min(owners))
+            required_owners.add(owner)
             needs_rebind = True
         else:
             if not needs_rebind:

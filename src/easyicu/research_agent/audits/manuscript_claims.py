@@ -23,26 +23,42 @@ no callers outside this module.
 from __future__ import annotations
 
 import re
+from enum import Enum
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from ..authority.runtime_artifacts import current_successful_step_records
 from ..schema import ValidationFinding
 
 
-_AUROC_SUMMARY_KEYS = (
-    "auroc",
-    "statistic:auroc",
-    "auc",
-    "statistic:auc",
-    "held_out_auroc",
-    "statistic:held_out_auroc",
-    "cv_auroc",
-    "statistic:cv_auroc",
-    "cv_auroc_mean",
-    "statistic:cv_auroc_mean",
-    "mean_auroc",
-    "auroc_mean",
-)
+class PredictionMetricId(str, Enum):
+    AUROC = "auroc"
+    BRIER_SCORE = "brier_score"
+    AVERAGE_PRECISION = "average_precision"
+    CALIBRATION_INTERCEPT = "calibration_intercept"
+    CALIBRATION_SLOPE = "calibration_slope"
+
+
+_PREDICTION_METRIC_ALIASES = {
+    PredictionMetricId.AUROC: ("auc", "held_out_auroc", "cv_auroc", "cv_auroc_mean", "mean_auroc", "auroc_mean"),
+    PredictionMetricId.BRIER_SCORE: ("brier", "held_out_brier", "cv_brier_mean", "brier_mean"),
+}
+
+
+def _metric_summary_keys(metric: PredictionMetricId) -> tuple[str, ...]:
+    fields = (metric.value, *_PREDICTION_METRIC_ALIASES.get(metric, ()))
+    return tuple(key for field in fields for key in (field, f"statistic:{field}"))
+
+
+_PREDICTION_METRIC_BY_FIELD = {
+    field: metric for metric in PredictionMetricId for field in _metric_summary_keys(metric)
+}
+
+
+def registered_prediction_metric_id(source_field: str) -> PredictionMetricId | None:
+    return _PREDICTION_METRIC_BY_FIELD.get(source_field.rsplit(".", 1)[-1])
+
+
+_AUROC_SUMMARY_KEYS = _metric_summary_keys(PredictionMetricId.AUROC)
 
 _AUROC_CI_LOWER_KEYS = (
     "auroc_ci_lower",
@@ -64,15 +80,7 @@ _AUROC_CI_UPPER_KEYS = (
     "ci_upper_auroc",
 )
 
-_BRIER_SUMMARY_KEYS = (
-    "brier_score",
-    "statistic:brier_score",
-    "held_out_brier",
-    "statistic:held_out_brier",
-    "cv_brier_mean",
-    "statistic:cv_brier_mean",
-    "brier_mean",
-)
+_BRIER_SUMMARY_KEYS = _metric_summary_keys(PredictionMetricId.BRIER_SCORE)
 
 _PREVALENCE_SUMMARY_KEYS = (
     "baseline_prevalence",

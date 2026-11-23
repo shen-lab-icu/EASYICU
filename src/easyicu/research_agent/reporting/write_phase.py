@@ -3030,7 +3030,7 @@ def _bind_and_review_manuscript(
         reader_tables=reader_tables, reader_figures=reader_figures,
     )
     evidence_bound_scaffold, metric_citation_findings = rebind_prediction_metric_citations(
-        evidence_bound_scaffold, evidence=evidence, per_step_records=per_step_records,
+        evidence_bound_scaffold, evidence=evidence, per_step_records=per_step_records, plan=plan,
     )
     findings.extend(metric_citation_findings)
     try:
