@@ -29,6 +29,7 @@ catalog + bounded inference verifier and enables the external-model opt-in
 only after it succeeds. Key files must be private regular files; keys and
 provider responses are never printed. stop/status use only the recorded PID,
 creation time, and exact socket command, with no process or port sweep.
+Use start --startup-timeout or stop --grace-timeout to override their wait bounds.
 Source commands run in a subprocess with the instance's environment and use
 the shared sources owner. add-source accepts only prepared exports under that
 instance's data roots; --inactive keeps the current active source. Their output
@@ -38,14 +39,20 @@ contains labels, databases, counts and active flags, never source paths.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from enum import StrEnum
+import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 import psutil
@@ -257,11 +264,11 @@ def _pid_path(instance: Path) -> Path:
     return instance / "run/instance.pid.json"
 
 
-def _recorded_process(instance: Path):
+def _recorded_process(instance: Path, *, strict: bool = False):
     try:
         record = json.loads(_pid_path(instance).read_text(encoding="utf-8"))
         process = psutil.Process(int(record["pid"]))
-        if abs(process.create_time() - float(record["create_time"])) > 0.01:
+        if process.create_time() != float(record["create_time"]):
             return None
         command = process.cmdline()
         socket = str(instance / "run/web.sock")
@@ -269,7 +276,11 @@ def _recorded_process(instance: Path):
                 or "--uds" not in command or command[command.index("--uds") + 1] != socket):
             return None
         return process
+    except (FileNotFoundError, psutil.NoSuchProcess):
+        return None
     except (OSError, ValueError, KeyError, IndexError, TypeError, psutil.Error):
+        if strict:
+            raise
         return None
 
 
@@ -350,16 +361,122 @@ HOSTED_MEMORY_ADMISSION = {
     "EASYICU_WEB_EMERGENCY_RSS_MB": "32768",
 }
 
+UVICORN_GRACE_SECONDS = 10
+STOP_GRACE_SECONDS = 20
+KILL_WAIT_SECONDS = 5
+START_TIMEOUT_SECONDS = 60
+SOCKET_PROBE_SECONDS = 0.1
 
-def start_instance(instance: Path) -> None:
+
+class StopOutcome(StrEnum):
+    STOPPED = "stopped"
+    KILLED_AFTER_TIMEOUT = "killed_after_timeout"
+    NOT_RUNNING = "not_running"
+
+
+class StartReason(StrEnum):
+    ALREADY_RUNNING = "already_running"
+    SOCKET_IN_USE = "socket_in_use"
+    SPAWN_FAILED = "spawn_failed"
+    PROCESS_EXITED = "process_exited"
+    STARTUP_TIMEOUT = "startup_timeout"
+
+
+class InstanceStartError(ValueError):
+    def __init__(self, reason: StartReason, log_path: Path | None = None):
+        self.reason = self.code = reason
+        self.log_path = log_path
+        message = f"instance failed to start ({reason})"
+        if log_path is not None:
+            message += f"; inspect the private log at {log_path}"
+        super().__init__(message)
+
+
+def _positive_seconds(value: str | float) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout must be a finite positive number of seconds")
+    return seconds
+
+
+@contextmanager
+def _lifecycle_lock(instance: Path):
     from easyicu.webserver.host_security import require_private_unix_socket_directory
 
+    require_private_unix_socket_directory(str(instance / "run/web.sock"))
+    path = instance / "run/lifecycle.lock"
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def _socket_accepts_connections(path: Path) -> bool:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(SOCKET_PROBE_SECONDS)
+        try:
+            peer.connect(os.fspath(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return False
+    return True
+
+
+def _clear_stale_socket(path: Path) -> bool:
+    """Clear a refused socket and return whether the path is available for bind."""
+    try:
+        original = path.lstat()
+        if not stat.S_ISSOCK(original.st_mode):
+            raise ValueError("instance socket path is occupied by a non-socket file")
+        if _socket_accepts_connections(path):
+            return False
+        if not os.path.samestat(original, path.lstat()):
+            raise ValueError("instance socket path changed during the connection check")
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    return True
+
+
+def _uvicorn_supports_graceful_timeout() -> bool:
+    # Test the installed CLI, including distributions with backported options.
+    try:
+        from uvicorn.main import main as uvicorn_cli
+    except ImportError:
+        return False
+    return any("--timeout-graceful-shutdown" in option.opts for option in uvicorn_cli.params)
+
+
+def _wait_for_start(process: subprocess.Popen, path: Path, log_path: Path, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        if process.poll() is not None:
+            raise InstanceStartError(StartReason.PROCESS_EXITED, log_path)
+        if _socket_accepts_connections(path):
+            if process.poll() is not None:
+                raise InstanceStartError(StartReason.PROCESS_EXITED, log_path)
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise InstanceStartError(StartReason.STARTUP_TIMEOUT, log_path)
+        time.sleep(min(remaining, SOCKET_PROBE_SECONDS))
+
+
+def start_instance(instance: Path, *, startup_timeout: float | None = None) -> None:
     env = instance_environment(instance)
-    if _recorded_process(instance) is not None:
-        raise ValueError("instance is already running")
+    timeout = _positive_seconds(START_TIMEOUT_SECONDS if startup_timeout is None else startup_timeout)
+    with _lifecycle_lock(instance):
+        _start_instance(instance, env, timeout)
+
+
+def _start_instance(instance: Path, env: dict[str, str], timeout: float) -> None:
+    from easyicu.webserver.host_security import require_private_unix_socket_directory
+
+    if _recorded_process(instance, strict=True) is not None:
+        raise InstanceStartError(StartReason.ALREADY_RUNNING)
+    socket_path = Path(env["EASYICU_WEB_UNIX_SOCKET"])
+    require_private_unix_socket_directory(str(socket_path))
+    if not _clear_stale_socket(socket_path):
+        raise InstanceStartError(StartReason.SOCKET_IN_USE)
     _repair_private_home(instance / "home")
-    socket = env["EASYICU_WEB_UNIX_SOCKET"]
-    require_private_unix_socket_directory(socket)
     checkout = Path(env["EASYICU_CODE_ROOT"])
     inherited = {key: value for key, value in os.environ.items() if key in {
         "PATH", "HOME", "LANG", "TMPDIR", "SYSTEMROOT", "SSL_CERT_FILE",
@@ -373,28 +490,76 @@ def start_instance(instance: Path) -> None:
     inherited["PYTHONPATH"] = str(checkout / "src")
     # Summarize the prepared data once after startup (webserver/hosted_warmup.py).
     inherited["EASYICU_HOSTED_WARMUP"] = "1"
-    command = [sys.executable, "-m", "uvicorn", "easyicu.webserver.app:app", "--uds", socket,
+    command = [sys.executable, "-m", "uvicorn", "easyicu.webserver.app:app", "--uds", str(socket_path),
                "--proxy-headers", "--forwarded-allow-ips", "*"]
-    with (instance / "run/web.log").open("a", encoding="utf-8") as log:
-        process = subprocess.Popen(command, cwd=checkout, env=inherited, stdout=log,
-                                   stderr=subprocess.STDOUT, start_new_session=True, umask=0o077)
-    identity = psutil.Process(process.pid).create_time()
+    if _uvicorn_supports_graceful_timeout():
+        command.extend(["--timeout-graceful-shutdown", str(UVICORN_GRACE_SECONDS)])
+    log_path = instance / "run/web.log"
+    descriptor = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "a", encoding="utf-8") as log:
+        os.fchmod(log.fileno(), 0o600)
+        try:
+            process = subprocess.Popen(command, cwd=checkout, env=inherited, stdout=log,
+                                       stderr=subprocess.STDOUT, start_new_session=True, umask=0o077)
+        except OSError as exc:
+            raise InstanceStartError(StartReason.SPAWN_FAILED, log_path) from exc
     if process.poll() is not None:
-        raise ValueError("instance failed to start; inspect its private log")
+        raise InstanceStartError(StartReason.PROCESS_EXITED, log_path)
+    try:
+        recorded = psutil.Process(process.pid)
+        identity = recorded.create_time()
+    except psutil.NoSuchProcess as exc:
+        raise InstanceStartError(StartReason.PROCESS_EXITED, log_path) from exc
+
     path = _pid_path(instance)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"pid": process.pid, "create_time": identity}), encoding="utf-8")
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".instance-pid-", mode="w",
+                                         encoding="utf-8", delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            try:
+                json.dump({"pid": process.pid, "create_time": identity}, temporary)
+                temporary.flush()
+                temporary_path.replace(path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+        _wait_for_start(process, socket_path, log_path, timeout)
+    except BaseException:
+        if process.poll() is None:
+            try:
+                recorded.kill()
+            except psutil.NoSuchProcess:
+                pass
+            process.wait(timeout=KILL_WAIT_SECONDS)
+        path.unlink(missing_ok=True)
+        raise
 
 
-def stop_instance(instance: Path) -> None:
+def stop_instance(instance: Path, *, grace_timeout: float | None = None) -> StopOutcome:
     instance_environment(instance)
-    process = _recorded_process(instance)
-    if process is not None:
-        process.terminate()
-        process.wait(timeout=15)
-    _pid_path(instance).unlink(missing_ok=True)
+    timeout = _positive_seconds(STOP_GRACE_SECONDS if grace_timeout is None else grace_timeout)
+    with _lifecycle_lock(instance):
+        outcome = StopOutcome.NOT_RUNNING
+        process = _recorded_process(instance, strict=True)
+        if process is not None:
+            try:
+                process.terminate()
+            except psutil.NoSuchProcess:
+                pass
+            else:
+                outcome = StopOutcome.STOPPED
+                try:
+                    process.wait(timeout=timeout)
+                except psutil.TimeoutExpired:
+                    try:
+                        process.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                    else:
+                        outcome = StopOutcome.KILLED_AFTER_TIMEOUT
+                        process.wait(timeout=KILL_WAIT_SECONDS)
+        _pid_path(instance).unlink(missing_ok=True)
+        _clear_stale_socket(instance / "run/web.sock")
+        return outcome
 
 
 def main(argv=None) -> int:
@@ -419,7 +584,13 @@ def main(argv=None) -> int:
                      }.get(name)
         command = commands.add_parser(name, help=help_text)
         command.add_argument("name")
-        if name == "provision-model":
+        if name == "start":
+            command.add_argument("--startup-timeout", type=_positive_seconds, metavar="SECONDS",
+                                 help=f"Time to wait for the socket (default: {START_TIMEOUT_SECONDS})")
+        elif name == "stop":
+            command.add_argument("--grace-timeout", type=_positive_seconds, metavar="SECONDS",
+                                 help=f"Time to wait after SIGTERM (default: {STOP_GRACE_SECONDS})")
+        elif name == "provision-model":
             command.add_argument("--key-file", type=Path, required=True)
         elif name == "add-source":
             command.add_argument("path", type=Path)
@@ -446,9 +617,9 @@ def main(argv=None) -> int:
         else:
             instance = users / _name(args.name)
             if args.command == "start":
-                start_instance(instance)
+                start_instance(instance, startup_timeout=args.startup_timeout)
             elif args.command == "stop":
-                stop_instance(instance)
+                print(stop_instance(instance, grace_timeout=args.grace_timeout))
             elif args.command == "provision-model":
                 provision_model(instance, args.key_file)
             elif args.command in {"add-source", "list-sources"}:
@@ -465,6 +636,11 @@ def main(argv=None) -> int:
                 instance_environment(instance)
                 print(f"{instance.name}: {'running' if _recorded_process(instance) else 'stopped'}")
         return 0
+    except InstanceStartError as exc:
+        print(f"Instance action failed ({exc.code}).", file=sys.stderr)
+        if exc.log_path is not None:
+            print("Inspect the instance's private run/web.log.", file=sys.stderr)
+        return 1
     except Exception as exc:
         # Provider/network exceptions can contain upstream text: report a code,
         # never its message, repr, request, or credential.

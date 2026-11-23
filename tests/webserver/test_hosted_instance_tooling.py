@@ -26,6 +26,18 @@ def tooling(monkeypatch):
     return importlib.import_module("tools.hosted_instances")
 
 
+@pytest.fixture
+def ready_socket(tooling, monkeypatch):
+    checks = []
+
+    def connect(path):
+        checks.append(path)
+        return True
+
+    monkeypatch.setattr(tooling, "_socket_accepts_connections", connect)
+    return checks
+
+
 def create(tooling, tmp_path):
     users = tmp_path / "users"
     data = tmp_path / "shared-data"
@@ -135,12 +147,13 @@ def test_failed_verification_does_not_persist_or_enable_ai(tooling, tmp_path):
     assert settings["ai_enabled"] is False
 
 
-def test_start_uses_shared_checkout_image_and_socket_and_records_identity(tooling, tmp_path, monkeypatch):
+def test_start_uses_shared_checkout_image_and_socket_and_records_identity(tooling, tmp_path, monkeypatch, ready_socket):
     users, instance = create(tooling, tmp_path)
     calls = []
     monkeypatch.setattr(tooling.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)) or SimpleNamespace(pid=12345, poll=lambda: None))
     monkeypatch.setattr(tooling.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 42.0))
     assert tooling.main(["--users-root", str(users), "start", "doctor"]) == 0
+    assert ready_socket == [instance / "run/web.sock"]
     cmd, kwargs = calls[0]
     assert "--uds" in cmd and "--host" not in cmd and "--port" not in cmd
     assert cmd[cmd.index("--uds") + 1] == str(instance / "run/web.sock")
@@ -157,7 +170,7 @@ def test_start_uses_shared_checkout_image_and_socket_and_records_identity(toolin
     assert kwargs["env"]["EASYICU_WEB_EMERGENCY_RSS_MB"] == "32768"
 
 
-def test_an_instance_env_sets_its_own_memory_admission(tooling, tmp_path, monkeypatch):
+def test_an_instance_env_sets_its_own_memory_admission(tooling, tmp_path, monkeypatch, ready_socket):
     users, instance = create(tooling, tmp_path)
     with (instance / "instance.env").open("a", encoding="utf-8") as handle:
         handle.write('EASYICU_WEB_EMERGENCY_RSS_MB="65536"\n')
@@ -165,11 +178,12 @@ def test_an_instance_env_sets_its_own_memory_admission(tooling, tmp_path, monkey
     monkeypatch.setattr(tooling.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)) or SimpleNamespace(pid=12345, poll=lambda: None))
     monkeypatch.setattr(tooling.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 42.0))
     assert tooling.main(["--users-root", str(users), "start", "doctor"]) == 0
+    assert ready_socket == [instance / "run/web.sock"]
     env = calls[0][1]["env"]
     assert (env["EASYICU_WEB_SOFT_RSS_MB"], env["EASYICU_WEB_EMERGENCY_RSS_MB"]) == ("16384", "65536")
 
 
-def test_started_process_creates_private_files_and_directories(tooling, tmp_path, monkeypatch):
+def test_started_process_creates_private_files_and_directories(tooling, tmp_path, monkeypatch, ready_socket):
     users, instance = create(tooling, tmp_path)
     original_popen = tooling.subprocess.Popen
     monkeypatch.setattr(tooling.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 42.0))
@@ -189,6 +203,7 @@ def test_started_process_creates_private_files_and_directories(tooling, tmp_path
     previous = os.umask(0o002)
     try:
         assert tooling.main(["--users-root", str(users), "start", "doctor"]) == 0
+        assert ready_socket == [instance / "run/web.sock"]
         assert os.umask(0o002) == 0o002
     finally:
         os.umask(previous)
@@ -197,7 +212,9 @@ def test_started_process_creates_private_files_and_directories(tooling, tmp_path
         assert (instance / "home/.easyicu" / name).stat().st_mode & 0o777 == 0o600
 
 
-def test_start_repairs_legacy_home_without_following_symlinks_or_touching_data(tooling, tmp_path, monkeypatch):
+def test_start_repairs_legacy_home_without_following_symlinks_or_touching_data(
+    tooling, tmp_path, monkeypatch, ready_socket,
+):
     users, instance = create(tooling, tmp_path)
     home = instance / "home"
     project = home / "projects/legacy"
@@ -227,6 +244,7 @@ def test_start_repairs_legacy_home_without_following_symlinks_or_touching_data(t
     monkeypatch.setattr(tooling.subprocess, "Popen", start)
     monkeypatch.setattr(tooling.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 42.0))
     assert tooling.main(["--users-root", str(users), "start", "doctor"]) == 0
+    assert ready_socket == [instance / "run/web.sock"]
     assert data.stat().st_mode & 0o777 == 0o775
     assert outside.stat().st_mode & 0o777 == 0o664
     assert all((home / name).is_symlink() for name in ("file-link", "directory-link", "broken-link"))
