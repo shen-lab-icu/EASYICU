@@ -473,6 +473,7 @@ def format_outbound_safe_context(
     variable_names: Optional[Iterable[str]] = None,
     include_exploratory_profiles: bool = True,
     compact_variables: bool = False,
+    writer_byte_limit: int | None = None,
 ) -> str:
     payload = outbound_safe_context_payload(context, variable_names=variable_names)
     if not include_exploratory_profiles:
@@ -508,14 +509,78 @@ def format_outbound_safe_context(
         payload["fixed_window_trajectory_columns"] = list(
             compact_projection.variable_lines
         )
-    if compact_variables:
-        payload = compact_variable_field_names(payload)
-    return json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    def render(body: dict) -> str:
+        return json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    rendered = render(compact_variable_field_names(payload) if compact_variables else payload)
+    if writer_byte_limit is None or len(rendered.encode()) <= writer_byte_limit:
+        return rendered
+    # The Writer receives executed methods, population and the adjustment roster
+    # separately. These planner transport fields are not manuscript facts.
+    omitted = 0
+    for constraint in payload.get("temporal_constraints", ()):
+        if (
+            constraint.get("relation") not in {None, "unspecified"}
+            and constraint.get("anchor_event") and constraint.get("target_concept")
+        ):
+            omitted += "executable_repr" in constraint
+            constraint.pop("executable_repr", None)
+    cohort = payload.get("cohort", {})
+    for key in ("n_stays", "n_patients", "id_columns"):
+        omitted += key in cohort
+        cohort.pop(key, None)
+    preferences = payload.get("study_preferences", {})
+    adjustment = payload.get("adjustment_authority", {})
+    for field, authority_field in (
+        ("covariates", "scientific_covariates"), ("covariate_selection", "selection"),
+        ("covariate_authority", "authority"), ("covariate_operationalizations", "operationalizations"),
+    ):
+        if field in preferences and preferences[field] == adjustment.get(authority_field):
+            omitted += 1
+            del preferences[field]
+    if "scientific_covariates" in adjustment and (
+        adjustment.get("operational_covariates") == adjustment["scientific_covariates"]
+    ):
+        del adjustment["operational_covariates"]
+        adjustment["operational_covariates_same_as_scientific"] = True
+    if omitted:
+        payload["omitted_planning_field_count"] = omitted
+    body = compact_variable_field_names(payload) if compact_variables else payload
+    if (table := body.get("variables_table")) is not None:
+        _factor_writer_variable_contracts(table, adjustment)
+    # Return the complete required core for typed preflight if it still cannot fit.
+    return render(body)
+
+
+def _factor_writer_variable_contracts(table: dict, adjustment: dict) -> None:
+    """Store shared schema values once and reference exact roster rows by index."""
+    common = []
+    for index, fields in enumerate(table["column_sets"]):
+        members = [row[2] for row in table["rows"] if row[0] == index]
+        shared = {
+            pos: members[0][pos] for pos in range(len(fields))
+            if all(values[pos] == members[0][pos] for values in members)
+        } if len(members) > 1 else {}
+        common.append({fields[pos]: value for pos, value in shared.items()})
+        table["column_sets"][index] = [field for pos, field in enumerate(fields) if pos not in shared]
+        for values in members:
+            values[:] = [value for pos, value in enumerate(values) if pos not in shared]
+    if any(common):
+        table["shared_values_by_column_set"] = common
+        table["encoding"] += " Also apply all shared values for the row's column_set_index."
+
+    roster = adjustment.get("scientific_covariates", [])
+    roster_set = set(roster)
+    matching = [
+        (index, names) for index, (_, names, _) in enumerate(table["rows"])
+        if set(names) <= roster_set
+    ]
+    if roster and [name for _, names in matching for name in names] == roster:
+        del adjustment["scientific_covariates"]
+        adjustment["scientific_covariates_variable_rows"] = [index for index, _ in matching]
+        adjustment["covariate_roster_encoding"] = (
+            "Scientific covariates are the names, in order, from these zero-based variables_table rows."
+        )
 
 
 def compact_variable_field_names(payload: dict) -> dict:

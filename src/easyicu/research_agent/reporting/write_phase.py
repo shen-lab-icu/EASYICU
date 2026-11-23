@@ -218,7 +218,9 @@ from .plan_review_limitations import (
 )
 from .writer_evidence_repair import decide_writer_evidence_repairs
 from ..contracts.control_signals import ProgressControlSignal
-from .writer_stop import typed_writer_failure, write_writer_failure_receipt, writer_failure_detail
+from .writer_stop import (
+    persist_writer_request_receipts, typed_writer_failure, write_writer_failure_receipt, writer_failure_detail,
+)
 from ..replication.notebook import (
     NotebookStep,
     build_notebook,
@@ -1934,9 +1936,9 @@ def _draft_manuscript(
     run_language: str,
     emit_progress: Callable[..., None],
     section_repair: tuple[str, dict[str, tuple[str, ...]]] | None = None,
+    request_receipts: list[dict] | None = None,
 ) -> _DraftStageResult:
     """Generate and minimally repair the evidence-aware manuscript scaffold."""
-    # Late host-local counts cannot return to a model on a resumed draft.
     if evidence.get("first_observed_source_flow") is not None:
         raise RuntimeError("first_observed_source_flow_already_sealed_for_local_report")
     _rehydrate_step_numeric_authority(
@@ -1970,8 +1972,6 @@ def _draft_manuscript(
         evidence,
         per_step_records,
     )
-    # The population the plan analyzed: the Writer's digest records it and the
-    # citation repair reads it.  The Writer's sections state it themselves.
     population = analyzed_population(plan=execute_result.plan, context=context)
     _ensure_unsigned_novelty_positioning_packet(
         evidence=evidence,
@@ -1990,6 +1990,7 @@ def _draft_manuscript(
         language=run_language,
         nature_writing_enabled=pipeline._enable_nature_writing_skill,
         user_writing_advisory=(pipeline._user_extension_activation.writing_advisory),
+        request_receipts=request_receipts,
     )
     manuscript_packet: Optional[ManuscriptDraftPacket] = None
     if runtime_state.semantics is not None:
@@ -4345,6 +4346,7 @@ def _draft_bind_and_repair_manuscript(
     from .manuscript_sections import quality_repair_section_errors
 
     initial_draft = None
+    request_receipts: list[dict] = []
 
     def draft_candidate(section_repair):
         nonlocal initial_draft
@@ -4371,6 +4373,7 @@ def _draft_bind_and_repair_manuscript(
             run_language=run_language,
             emit_progress=emit_progress,
             section_repair=section_repair,
+            request_receipts=request_receipts,
         )
         if section_repair is None:
             if getattr(candidate, "writer_failure", None) and not writer_probe_mode:
@@ -4380,6 +4383,8 @@ def _draft_bind_and_repair_manuscript(
                     evidence=evidence, records=per_step_records, context=context,
                     claim_labels=dict(execute_result.plan.display_labels or {}), language=run_language,
                 ):
+                    if request_receipts:
+                        request_receipts[-1]["fallback"] = True
                     candidate = replace(
                         candidate, scaffold=scaffold, host_refill_sections=("abstract", "results", "conclusion"),
                     )
@@ -4457,10 +4462,13 @@ def _draft_bind_and_repair_manuscript(
                 )
         return with_absent_target_repairs(errors, draft.absent_owner_claim_targets)
 
-    draft, binding = run_manuscript_audit_repair(
-        draft=draft_candidate, bind=bind_candidate, section_errors=section_errors,
-        findings=findings, run_dir=run_dir, evidence=evidence, skip_repair=writer_probe_mode, context=context,
-    )
+    try:
+        draft, binding = run_manuscript_audit_repair(
+            draft=draft_candidate, bind=bind_candidate, section_errors=section_errors,
+            findings=findings, run_dir=run_dir, evidence=evidence, skip_repair=writer_probe_mode, context=context,
+        )
+    finally:
+        persist_writer_request_receipts(run_dir, evidence, request_receipts)
     from .manuscript_draft_delivery import is_delivered_with_open_items
 
     if not writer_probe_mode and is_delivered_with_open_items(run_dir, binding.bound):

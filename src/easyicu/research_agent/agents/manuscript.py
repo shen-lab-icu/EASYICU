@@ -26,11 +26,13 @@ class ManuscriptAgent:
         language: str = "en",
         nature_writing_enabled: bool = True,
         user_writing_advisory: str = "",
+        request_receipts: list[dict] | None = None,
     ) -> None:
         self.llm = llm
         self.language = language
         self.nature_writing_enabled = bool(nature_writing_enabled)
         self.user_writing_advisory = str(user_writing_advisory or "")
+        self.request_receipts = request_receipts
 
     def build_packet(
         self,
@@ -67,6 +69,7 @@ class ManuscriptAgent:
             language=self.language,
             nature_writing_enabled=self.nature_writing_enabled,
             user_writing_advisory=self.user_writing_advisory,
+            request_receipts=self.request_receipts,
         )
         scaffold = writer.run(
             checkpoint=checkpoint,
@@ -99,6 +102,7 @@ class ManuscriptAgent:
             language=self.language,
             nature_writing_enabled=self.nature_writing_enabled,
             user_writing_advisory=self.user_writing_advisory,
+            request_receipts=self.request_receipts,
         ).repair_existing(
             manuscript,
             checkpoint=checkpoint,
@@ -131,6 +135,7 @@ class ManuscriptAgent:
             language=self.language,
             nature_writing_enabled=self.nature_writing_enabled,
             user_writing_advisory=self.user_writing_advisory,
+            request_receipts=self.request_receipts,
         ).repair_sections(
             manuscript, section_errors=section_errors, analysis_plan=analysis_plan,
             context=context, evidence_ids=evidence_ids, evidence_digest=evidence_digest,

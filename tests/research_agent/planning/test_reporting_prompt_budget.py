@@ -119,13 +119,24 @@ def test_writer_repair_reserves_feedback_without_shortening_original_inputs() ->
     marker = "Exact source fact and reference: {evidence:primary_result}"
     writer._call_section(**kwargs, evidence_digest=marker)
     base_bytes = _coder_prompt_payload_bytes(llm.calls[-1][0])
-    digest = marker + "x" * (64_000 - base_bytes - 128)
-    feedback = "Fix the rejected section without changing the source facts. " * 40
+    # Fill instruction space so the digest can approach the total input limit
+    # without exceeding the evidence owner's separate 20,000-byte budget.
+    kwargs["instruction"] += "x" * (37_000 - base_bytes)
+    writer._call_section(**kwargs, evidence_digest=marker)
+    base_bytes = _coder_prompt_payload_bytes(llm.calls[-1][0])
+    digest = marker + "x" * (64_000 - 8_000 - base_bytes - 128)
+    assert len(digest.encode("utf-8")) + 256 <= 20_000
+    feedback = "β" * 3_995
     writer._call_section(**kwargs, evidence_digest=digest, repair_feedback=feedback)
     messages = llm.calls[-1][0]
     assert digest in messages[1].content
     assert messages[-1].content == feedback
-    assert 64_000 < _coder_prompt_payload_bytes(messages) <= 72_000
+    assert _coder_prompt_payload_bytes(messages) <= 64_000
+
+    before = len(llm.calls)
+    with pytest.raises(ReportingPromptBudgetError, match="Writer"):
+        writer._call_section(**kwargs, evidence_digest=digest + "x" * 256)
+    assert len(llm.calls) == before
 
     before = len(llm.calls)
     with pytest.raises(ReportingPromptBudgetError, match="repair feedback"):

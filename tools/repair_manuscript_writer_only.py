@@ -33,6 +33,7 @@ from easyicu.research_agent.reporting.writer_only_migration import (  # noqa: E4
     repair_writer_only,
     writer_only_preflight_payload,
 )
+from easyicu.research_agent.reporting.writer_stop import WRITER_REQUEST_RECEIPTS  # noqa: E402
 from easyicu.research_agent.reporting.manuscript_quality import (  # noqa: E402
     audit_manuscript_quality,
 )
@@ -55,7 +56,11 @@ class _RecordingWriterAgent(WriterAgent):
         self._attempt = 0
 
     def _call_section(self, **kwargs: Any) -> str:
-        section = super()._call_section(**kwargs)
+        try:
+            section = super()._call_section(**kwargs)
+        finally:
+            if self.request_receipts:
+                _write_json(self._runtime_dir.parent / WRITER_REQUEST_RECEIPTS, self.request_receipts)
         self._attempt += 1
         stem = f"writer_candidate_{self._attempt:02d}_{str(kwargs['section_name']).lower()}"
         path = self._runtime_dir / "writer_candidates" / f"{stem}.md"
