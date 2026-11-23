@@ -50,6 +50,7 @@ from ._support import (
 )
 from . import writer_display_labels as _writer_display
 from .writer_digest_projection import (
+    _cited_writer_evidence_ids,
     _project_writer_evidence_digest,
     _project_writer_literature_digest,
 )
@@ -64,8 +65,6 @@ _WRITER_PROMPT_BYTE_LIMIT = 64_000
 # Repair feedback has its own transport allowance; evidence keeps its original
 # ceiling and the provider's governed token/call limits still apply unchanged.
 _WRITER_REPAIR_FEEDBACK_BYTE_LIMIT = 8_000
-
-
 
 
 class AnalyzerAgent:
@@ -179,12 +178,20 @@ class WriterAgent:
         max_tokens: int = 2048,
         analysis_plan: AnalysisPlan | None = None,
         repair_feedback: str = "",
+        compact_for_prompt_budget: bool = False,
     ) -> str:
         require_context_clearance(context, self.llm)
         from ..research_context.outbound import project_outbound_count_text
 
         evidence_digest = project_outbound_count_text(evidence_digest or "")
         repair_feedback = project_outbound_count_text(repair_feedback)
+        if compact_for_prompt_budget:
+            # The digest, including its exact values and owners, stays intact.
+            # Only the citation menu and supplemental style guide get smaller.
+            evidence_ids = _cited_writer_evidence_ids(
+                evidence_ids, evidence_digest, instruction, repair_feedback,
+                self.user_writing_advisory,
+            )
         lang_inst = _writer_display.writer_language_instruction(language or self.language)
         evidence_list = ", ".join(str(eid) for eid in evidence_ids) or "(none)"
         reporting_context = scoped_reporting_context(context)
@@ -213,7 +220,7 @@ class WriterAgent:
                     + _WRITER_GUIDE
                     + (
                         "\n\n" + _NATURE_WRITING_GUIDE
-                        if self.nature_writing_enabled
+                        if self.nature_writing_enabled and not compact_for_prompt_budget
                         else ""
                     )
                 ),
@@ -348,26 +355,28 @@ class WriterAgent:
                 ),
             ),
         ]
-        _enforce_reporting_prompt_budget(
-            messages,
-            role="Writer",
-            limit_bytes=_WRITER_PROMPT_BYTE_LIMIT,
-        )
-        if repair_feedback:
-            feedback = LLMMessage(role="user", content=repair_feedback)
-            _enforce_reporting_prompt_budget(
-                [feedback], role="Writer repair feedback",
-                limit_bytes=_WRITER_REPAIR_FEEDBACK_BYTE_LIMIT,
-            )
-            messages.append(feedback)
-            _enforce_reporting_prompt_budget(
-                messages, role="Writer repair",
-                limit_bytes=_WRITER_PROMPT_BYTE_LIMIT + _WRITER_REPAIR_FEEDBACK_BYTE_LIMIT,
-            )
         clear_provider_call_receipt()
         try:
+            _enforce_reporting_prompt_budget(
+                messages, role="Writer", limit_bytes=_WRITER_PROMPT_BYTE_LIMIT,
+            )
+            if repair_feedback:
+                feedback = LLMMessage(role="user", content=repair_feedback)
+                _enforce_reporting_prompt_budget(
+                    [feedback], role="Writer repair feedback",
+                    limit_bytes=_WRITER_REPAIR_FEEDBACK_BYTE_LIMIT,
+                )
+                messages.append(feedback)
             raw = authorized_complete(self.llm, messages, max_tokens=max_tokens, temperature=0.3)
         except ProgressControlSignal:
+            raise
+        except ReportingPromptBudgetError as exc:
+            exc.writer_provider_outcome = "provider_budget"
+            exc.writer_prompt_budget = {
+                "actual_bytes": exc.actual_bytes,
+                "limit_bytes": exc.limit_bytes,
+                "requested_output_tokens": max_tokens,
+            }
             raise
         except Exception as exc:
             exc.writer_provider_outcome = safe_provider_request_error_category(exc)

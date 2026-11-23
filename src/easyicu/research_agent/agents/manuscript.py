@@ -62,12 +62,13 @@ class ManuscriptAgent:
         analysis_plan: AnalysisPlan | None = None,
         checkpoint: Callable[[str], None] | None = None,
     ) -> str:
-        return WriterAgent(
+        writer = WriterAgent(
             self.llm,
             language=self.language,
             nature_writing_enabled=self.nature_writing_enabled,
             user_writing_advisory=self.user_writing_advisory,
-        ).run(
+        )
+        scaffold = writer.run(
             checkpoint=checkpoint,
             analysis_plan=analysis_plan,
             context=context,
@@ -77,6 +78,8 @@ class ManuscriptAgent:
             reader_display_labels=reader_display_labels,
             administrative_authority=administrative_authority,
         )
+        self.structural_repair_receipts = getattr(writer, "structural_repair_receipts", ())
+        return scaffold
 
     def repair_existing(
         self,

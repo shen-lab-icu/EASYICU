@@ -182,11 +182,12 @@ def _call_section_with_truncation_recovery(
     repair_feedback: str = "",
     receipts: list[Mapping[str, Any]] | None = None,
 ) -> str:
-    """Retry a section within the existing truncation-recovery allowance."""
+    """Repair output truncation and allow one reduced request on a local budget stop."""
     repair = BoundedRepair(automatic_retry_limit(DEFAULT_REPAIR_ATTEMPTS))
     current_tokens = max_tokens
     current_instruction = instruction
     current_feedback = repair_feedback
+    first_prompt_budget = None
     truncation_note = (
         "\n\nTRUNCATION CONTRACT REPAIR:\n"
         "MANUSCRIPT_SECTION_TRUNCATED: The previous response hit the output "
@@ -203,14 +204,21 @@ def _call_section_with_truncation_recovery(
         }
         if current_feedback:
             kwargs["repair_feedback"] = current_feedback
+        if first_prompt_budget is not None:
+            kwargs["compact_for_prompt_budget"] = True
         try:
             completed = call_section(**kwargs)
         except Exception as exc:
             truncated = isinstance(exc, ManuscriptSectionTruncatedError)
             outcome = getattr(exc, "writer_provider_outcome", None)
-            retryable = truncated or outcome in RETRYABLE_WRITER_OUTCOMES
+            prompt_budget = getattr(exc, "writer_prompt_budget", None)
+            retryable = first_prompt_budget is None and (
+                prompt_budget is not None or truncated or outcome in RETRYABLE_WRITER_OUTCOMES
+            )
             next_tokens = _escalated_section_max_tokens(spec, current_tokens) if truncated else current_tokens
-            if truncated:
+            if prompt_budget is not None:
+                feedback = RepairFeedback("WRITER_PROMPT_BUDGET_EXCEEDED", spec.key, prompt_budget)
+            elif truncated:
                 feedback = RepairFeedback("MANUSCRIPT_SECTION_TRUNCATED", spec.key, {
                     "finish_reason": exc.finish_reason or "length",
                     "max_tokens": current_tokens,
@@ -224,6 +232,11 @@ def _call_section_with_truncation_recovery(
                 repair.finish("rejected", findings=(feedback,))
             if not retryable or not repair.available:
                 exc.writer_attempt_count = 1 + len(repair.receipt["attempts"])
+                if first_prompt_budget is not None:
+                    exc.writer_prompt_budget = {
+                        **(prompt_budget or first_prompt_budget),
+                        "first_actual_bytes": first_prompt_budget["actual_bytes"],
+                    }
                 if truncated:
                     exc.repair_receipt = repair.receipt
                 raise
@@ -233,6 +246,8 @@ def _call_section_with_truncation_recovery(
                 (feedback,), section_key=spec.key,
                 previous_max_tokens=current_tokens, next_max_tokens=next_tokens,
             )
+            if prompt_budget is not None:
+                first_prompt_budget = prompt_budget
             current_tokens = next_tokens
             if truncated:
                 if repair_feedback:
