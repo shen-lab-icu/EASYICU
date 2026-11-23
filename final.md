@@ -1,16 +1,17 @@
-STATUS: STOP an adjacent legacy test requires repair requests above the new total ceiling
+STATUS: STOP Writer pipeline verification stalled on filesystem I/O
 
-## Prompt growth
+## Changes and failing-first evidence
 
-- The executed-method evidence owner contributed about 1,020 bytes of method rows and another 2,560 bytes of typed design on a synthetic multi-step plan (`src/easyicu/research_agent/reporting/writer_evidence.py:876`). The first-parent history also adds per-variant consistency prose at line 1983. C20 event-time labels added about 2,800 bytes to the saved primary block at line 1011, which the prior outbound projection skipped along with primary result facts. C79 changed the instructions around the already-duplicated typed adjustment roster and prose.
-- Exact-adjustment authority added about 3,130 bytes for the synthetic roster. The variable-contract factoring already on base saved about 3,730 bytes (`src/easyicu/research_agent/research_context/outbound.py:466` and `:586`). Wider exact rosters, longer variable contracts and more source companions grow this owner.
-- The literature renderer already admitted typed method applications during RC3. The synthetic source menu used about 2,110 bytes, and populated typed bindings added about 4,420 bytes. The examined later citation-wrapper change does not grow the menu (`src/easyicu/research_agent/reporting/manuscript_literature.py:407` and `:479`).
+- Updated `tests/research_agent/planning/test_reporting_prompt_budget.py::test_writer_repair_reserves_feedback_without_shortening_original_inputs` for C92's reserved repair budget. No product code changed.
+- The old test failed on C92 because it requested a base payload over the reserved input limit. The revised test failed on pre-C92 product at the oversized-input `pytest.raises` assertion, then passed on C92.
+- The revised test checks unchanged digest and UTF-8 feedback, total payload, an oversized input with no provider call, and over-limit feedback with no provider call.
 
-## Changes
+## Mutation proof
 
-- `agents/reporting.py:66` allocates 20,000 evidence, 12,000 context, 5,000 literature and 19,000 instruction and other bytes. It reserves 8,000 for repair within the 64,000-byte UTF-8 ceiling and removes duplicate instructions. `agents/writer_digest_projection.py:194` preserves primary and secondary results, current-scaffold citations, registered callouts and approved-scope limitations. It admits optional rows in source order, factors repeated owners, and removes exact typed duplicates and host-rendered caption prose.
-- `research_context/outbound.py:555` factors shared variable fields and duplicate exact rosters. Literature assembly at `agents/writer_digest_projection.py:229` prioritizes scaffold citations and governing sources. Evidence, context or literature that still exceeds its owner budget produces a typed preflight stop and uses the existing compact retry and bound fallback.
-- `agents/manuscript.py`, `reporting/write_phase.py`, and `reporting/writer_stop.py:51` register `writer_request_receipts.json` with sizes and attempt flags. `tools/repair_manuscript_writer_only.py` writes its receipts to the migration output. `tools/writer_prompt_sizes.py:106` reads receipts or reconstructs initial section attempts offline.
+| Scratch mutation | Failing assertion | Result |
+|---|---|---|
+| Removed repair reserve from the input limit | Oversized-input `pytest.raises(ReportingPromptBudgetError)` | Failed as required: no error raised |
+| Bypassed `_call_section` preflight stop | Oversized-input `pytest.raises(ReportingPromptBudgetError)` | Failed as required: no error raised |
 
 ## Offline corpus
 
@@ -29,12 +30,20 @@ Ran `tools/calibrate_manuscript_replay.py --corpus artifacts/corpus/corpus.json 
 
 There was no per-record change in either gate reasons or delivery. Per-record counts remained equal for `MANUSCRIPT_REGISTERED_LABEL_LEAK`, `MANUSCRIPT_PRIMARY_RESULT_COVERAGE_INCOMPLETE`, `MANUSCRIPT_UNVERIFIED_EVIDENCE`, and `MANUSCRIPT_METHOD_RECORD_CONTRADICTION`.
 
-## Tests and mutation proof
+## Verification
 
-- Each invocation used `PYTHONPATH=$PWD/src:$PWD:$RUN_WW3_GUARD ~/easyicu_dev9/venv311/bin/python -m pytest FILE -q --basetemp="$TMPDIR/bt_N"` with one file. The module graph used `-m ""`. The integration pipeline used `-m "" -k writer`. The invocation ledger is `$TMPDIR/c92_test_ledger.tsv`.
-- Both new tests in `tests/research_agent/reporting/test_writer_section_size_receipts.py` failed on base and passed with C92. Base lost the primary fact at line 67 and attempted a provider call at line 143. The large case grows a 23 KB synthetic reference by about 30% and verifies protected evidence and repair headroom in every section. The oversized case verifies the typed retry, registered receipt, and strictly bound host draft.
-- `test_large_writer_sections_keep_protected_results_with_repair_headroom` failed at line 76 when the evidence byte budget was removed in scratch. Removing the scaffold-citation protection failed its cited-result assertion at line 68.
-- `test_oversized_protected_writer_evidence_takes_the_typed_retry` failed at line 143 when the protected-evidence preflight check was removed in scratch. The provider was called.
-- About 130 file invocations were verified. C86 recovery, Writer truncation, Writer integration, the static architecture, module graph, repository hygiene, architecture measure, dependency direction and kernel identity tests passed. Ruff and `git diff --check` passed.
+- Each file was run separately using `PYTHONPATH="$PWD/src:$PWD:$RUN_WW3_GUARD" ~/easyicu_dev9/venv311/bin/python -m pytest FILE -q --basetemp="$TMPDIR/bt_NAME"`. All passed except the incomplete pipeline invocation:
+  - `tests/research_agent/planning/test_reporting_prompt_budget.py`
+  - `tests/research_agent/reporting/test_writer_section_size_receipts.py`
+  - `tests/research_agent/reporting/test_writer_prompt_budget_recovery.py`
+  - `tests/research_agent/reporting/test_manuscript_truncation_and_baseline_host_fill.py`
+  - `tests/research_agent/integration/test_pipeline.py` with `-m "" -k writer` (incomplete; interrupted while waiting on filesystem I/O; bounded retry timed out)
+  - `tests/research_agent/integration/test_pipeline_report_legacy_finding_scope.py`
+  - `tests/research_agent/integration/test_writer_resume_scaffold.py`
+  - `tests/research_agent/core/test_package_dependency_directions.py`
+  - `tests/governance/test_static_architecture_policy.py`
+- `~/easyicu_dev9/venv311/bin/ruff check tests/research_agent/planning/test_reporting_prompt_budget.py` and `git diff --check` passed.
+- Failing-first and mutation runs used the same pytest command with the copied test and scratch product on `PYTHONPATH`, selecting the edited test with `-k`.
+- No gate or product module was changed; C92's replay above is preserved, not rerun.
 - `tests/research_agent/authority/test_functional_form_effect_products.py` has the same failing tests on base and C92. Its runtime fixture fails exact context-variable display binding before reaching the Writer.
-- `tests/research_agent/planning/test_reporting_prompt_budget.py:128` passed on base and requires a transmitted repair request above the total ceiling. It fails under C92. This unit authorizes new test files only. The full segmented suite remains batch verification.
+- Full segmented suite remains batch-level verification.
