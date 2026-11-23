@@ -64,3 +64,14 @@ def test_stale_pin_is_reported_without_blocking(tmp_path, mode):
 def test_duplicate_comment_cannot_reuse_pin(tmp_path, mode):
     result = scan(tmp_path, mode, [COMMENT, COMMENT], [fingerprint(COMMENT)])
     assert result.returncode == 1
+
+
+@pytest.mark.parametrize("mode", ["--strict", "--broad"])
+def test_blocking_lines_distinguishes_zero_from_small_counts(tmp_path, mode):
+    clean = scan(tmp_path / "clean", mode, [], [])
+    assert clean.returncode == 0
+    assert "blocking_lines=0\n" in clean.stdout
+
+    blocked = scan(tmp_path / "blocked", mode, [OTHER], [])
+    assert blocked.returncode == 1
+    assert "blocking_lines=suppressed\n" in blocked.stdout
