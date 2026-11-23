@@ -49,7 +49,7 @@ from typing import (
     runtime_checkable,
 )
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..authority.plan_lifecycle import load_approved_executable_plan
 from ..authority.plan_review import (
@@ -903,6 +903,7 @@ class PipelineWorkflow:
                 self._pause_digest = canonical_sha256(list(self._pause_snapshot))
                 self._state = "paused"
                 return WorkflowPaused(requests=requests)
+            self._prepare_execution_inputs()
             return self._finish(())
         except Exception:
             if self._state != "paused":
@@ -989,6 +990,7 @@ class PipelineWorkflow:
             raise HumanReviewAuthorityError("deferred recipe review authority differs between requests")
         approval_source = None
         approved_handoff = None
+        paused_handoff = self._plan_result
         if (
             not rejected_ids
             and approved_authority is not None
@@ -1049,10 +1051,18 @@ class PipelineWorkflow:
                 [item.model_dump(mode="json") for item in ordered]
             )
             self._approved_deferred_recipe_sha256 = str(recipe_digests[0] or "") if recipe_digests else ""
+        inputs_prepared = False
         try:
+            self._prepare_execution_inputs()
+            inputs_prepared = True
             return self._finish(tuple(records))
-        except Exception:
-            self._discard_live_pause(state="failed")
+        except Exception as exc:
+            if approval_source is not None and not inputs_prepared and isinstance(exc, ValidationError):
+                # The durable decision can be replayed against the same pause.
+                # Execute and the later side-effect boundaries have not started.
+                self._plan_result = paused_handoff
+            else:
+                self._discard_live_pause(state="failed")
             raise
 
     def _approved_plan_source(
@@ -1347,21 +1357,24 @@ class PipelineWorkflow:
         # no remaining purpose and should not outlive the decisions it holds.
         self._decision_record_cache.clear()
 
+    def _prepare_execution_inputs(self) -> None:
+        if self._human_review_prepare_inputs is not None:
+            prepared = self._human_review_prepare_inputs(
+                self._plan_result, self._approved_plan_sha256, self._approved_decision_sha256,
+                self._approved_deferred_recipe_sha256
+            )
+            if self._approved_plan_sha256 and canonical_sha256(
+                AnalysisPlan.model_validate(prepared.plan).model_dump(mode="json")
+            ) != self._approved_plan_sha256:
+                raise HumanReviewStateDrift("approved plan changed while binding execution input")
+            self._plan_result = prepared
+
     def _finish(
         self,
         decisions: tuple[dict[str, Any], ...],
     ) -> WorkflowCompleted:
         if self._plan_result is None:
             raise RuntimeError("workflow cannot execute without a plan result")
-        if self._human_review_prepare_inputs is not None:
-            self._plan_result = self._human_review_prepare_inputs(
-                self._plan_result, self._approved_plan_sha256, self._approved_decision_sha256,
-                self._approved_deferred_recipe_sha256
-            )
-            if self._approved_plan_sha256 and canonical_sha256(
-                AnalysisPlan.model_validate(self._plan_result.plan).model_dump(mode="json")
-            ) != self._approved_plan_sha256:
-                raise HumanReviewStateDrift("approved plan changed while binding execution input")
         if self._human_review_execution_start is not None:
             self._human_review_execution_start()
         execute_result = self._execute_invoker(self._plan_result)

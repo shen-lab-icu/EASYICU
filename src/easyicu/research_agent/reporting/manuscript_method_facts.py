@@ -544,9 +544,8 @@ def registered_sentence_facts(evidence, per_step_records) -> RegisteredSentenceF
     records = evidence.current_verified_records(per_step_records)
     context_source = _registered_context(evidence, records)
     context_record, context = context_source
-    registered_plan = _registered_plan(evidence, records)
-    plan_record, payload, prefix = registered_plan or (None, None, None)
-    plan = AnalysisPlan.model_validate(payload) if payload is not None else None
+    registered_plan, plan = _registered_plan(evidence, records, with_model=True) or (None, None)
+    plan_record, _, prefix = registered_plan or (None, None, None)
     labels = paper_language_display_labels(context, plan.display_labels if plan else {}, include_unlabeled=True)
     names, version = _source_names(context)
     outcomes = frozenset(

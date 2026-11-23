@@ -9,9 +9,10 @@ from ..research_context.typed import parse_research_context_json
 import re
 from ..authority.plan_scope import verified_plan_evidence_rank
 from ..authority.runtime_artifacts import verified_run_evidence_path
+from ..schema import AnalysisPlan
 
 
-def _registered_plan(evidence, records, *, include_approved=True):
+def _registered_plan(evidence, records, *, include_approved=True, with_model=False):
     candidates = []
     for record in records:
         approved = re.fullmatch(r"approved_executable_plan_revision_(\d+)", record.evidence_id)
@@ -42,12 +43,18 @@ def _registered_plan(evidence, records, *, include_approved=True):
         raise EvidenceEnforcementError("Study definition plan authority changed while being read.")
     payload = json.loads(raw)
     prefix = ""
+    approval = None
     if latest[0]:
         from ..authority.plan_lifecycle import ApprovedExecutablePlan
 
-        payload = ApprovedExecutablePlan.model_validate(payload).plan_payload
+        approval = ApprovedExecutablePlan.model_validate(payload)
+        payload = approval.plan_payload
         prefix = "plan_payload."
-    return record, payload, prefix
+    source = (record, payload, prefix)
+    if with_model:
+        plan = approval.analysis_plan() if approval else AnalysisPlan.model_validate(payload)
+        return source, plan
+    return source
 
 
 def _registered_context(evidence, records):
