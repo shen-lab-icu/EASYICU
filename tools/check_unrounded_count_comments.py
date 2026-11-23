@@ -361,7 +361,8 @@ def main():
     print(f"lines={display_count(sum(counts.values()))} files={display_count(len(counts))}")
     if pinned:
         print(f"pinned_lines={display_count(sum(pinned.values()))}")
-    print(f"blocking_lines={display_count(sum(blocking.values()))}")
+    blocking_count = sum(blocking.values())
+    print(f"blocking_lines={display_count(blocking_count) if blocking_count else '0'}")
     if stale:
         print(f"stale_pins={display_count(sum(stale.values()))}")
     for path in sorted(counts.keys() | stale.keys()):
