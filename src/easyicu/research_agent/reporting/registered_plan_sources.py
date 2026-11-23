@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from ..authority.evidence_store import EvidenceEnforcementError
 import hashlib
 import json
-from ..research_context.typed import parse_research_context_json
 import re
+
+from ..authority.evidence_store import EvidenceEnforcementError
 from ..authority.plan_scope import verified_plan_evidence_rank
 from ..authority.runtime_artifacts import verified_run_evidence_path
+from ..planning.cohort_contract import cohort_concept_id_scope, sealed_cohort_concept_ids
+from ..research_context.typed import parse_research_context_json
 from ..schema import AnalysisPlan
 
 
@@ -51,10 +53,14 @@ def _registered_plan(evidence, records, *, include_approved=True, with_model=Fal
         payload = approval.plan_payload
         prefix = "plan_payload."
     source = (record, payload, prefix)
-    if with_model:
-        plan = approval.analysis_plan() if approval else AnalysisPlan.model_validate(payload)
-        return source, plan
-    return source
+    if not with_model:
+        return source
+    if approval is not None:
+        return source, approval.analysis_plan()
+    _, context = _registered_context(evidence, records)
+    concept_ids = sealed_cohort_concept_ids(context) if context is not None else ()
+    with cohort_concept_id_scope(concept_ids):
+        return source, AnalysisPlan.model_validate(payload)
 
 
 def _registered_context(evidence, records):
