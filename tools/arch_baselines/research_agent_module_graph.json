@@ -16576,6 +16576,62 @@
       "easyicu.research_agent.reporting.manuscript_tables"
     ],
     [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.authority.evidence_store"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.authority.manuscript_claim_policy"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.authority.numeric_claim_identity"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.authority.reported_numbers"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.authority.runtime_artifacts"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.bounded_repair"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.contracts.prediction_execution"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.planning.question_requirements"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.reporting.descriptive_report_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.reporting.manuscript_finding_classes"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.reporting.manuscript_labels"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.reporting.manuscript_method_facts"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.reporting.manuscript_post"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_answer_coverage",
+      "easyicu.research_agent.reporting.manuscript_surface"
+    ],
+    [
       "easyicu.research_agent.reporting.manuscript_audit_repair",
       "easyicu.research_agent.authority.evidence_store"
     ],
@@ -16622,6 +16678,10 @@
     [
       "easyicu.research_agent.reporting.manuscript_audit_repair",
       "easyicu.research_agent.reporting.manuscript_sections"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_audit_repair",
+      "easyicu.research_agent.reporting.manuscript_sentence_context"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_baseline",
@@ -16973,10 +17033,6 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_post",
-      "easyicu.research_agent.reporting.manuscript_audit_repair"
-    ],
-    [
-      "easyicu.research_agent.reporting.manuscript_post",
       "easyicu.research_agent.reporting.manuscript_bibliographic_years"
     ],
     [
@@ -17082,10 +17138,6 @@
     [
       "easyicu.research_agent.reporting.manuscript_quality",
       "easyicu.research_agent.reporting.manuscript_result_structure"
-    ],
-    [
-      "easyicu.research_agent.reporting.manuscript_quality",
-      "easyicu.research_agent.reporting.manuscript_sentence_context"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_quality",
@@ -17249,7 +17301,19 @@
     ],
     [
       "easyicu.research_agent.reporting.manuscript_sentence_context",
+      "easyicu.research_agent.authority.evidence_store"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_sentence_context",
+      "easyicu.research_agent.bounded_repair"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_sentence_context",
       "easyicu.research_agent.contracts.manuscript_sentence_context"
+    ],
+    [
+      "easyicu.research_agent.reporting.manuscript_sentence_context",
+      "easyicu.research_agent.reporting.manuscript_sections"
     ],
     [
       "easyicu.research_agent.reporting.manuscript_source_name",
@@ -18169,6 +18233,10 @@
     ],
     [
       "easyicu.research_agent.reporting.write_phase",
+      "easyicu.research_agent.reporting.manuscript_answer_coverage"
+    ],
+    [
+      "easyicu.research_agent.reporting.write_phase",
       "easyicu.research_agent.reporting.manuscript_audit_repair"
     ],
     [
@@ -18350,6 +18418,10 @@
     [
       "easyicu.research_agent.reporting.writer_evidence",
       "easyicu.research_agent.reporting.manuscript_provenance"
+    ],
+    [
+      "easyicu.research_agent.reporting.writer_evidence",
+      "easyicu.research_agent.reporting.manuscript_sentence_context"
     ],
     [
       "easyicu.research_agent.reporting.writer_evidence",
@@ -19728,9 +19800,9 @@
   "metrics": {
     "cyclic_module_count": 0,
     "cyclic_scc_count": 0,
-    "edge_count": 4924,
+    "edge_count": 4942,
     "largest_scc_size": 0,
-    "module_count": 956,
+    "module_count": 957,
     "package_count": 43,
     "top_level_module_count": 39
   },
@@ -20527,6 +20599,7 @@
     "easyicu.research_agent.reporting.figure_claim_boundaries": "reporting/figure_claim_boundaries.py",
     "easyicu.research_agent.reporting.host_delivery_receipt": "reporting/host_delivery_receipt.py",
     "easyicu.research_agent.reporting.latex": "reporting/latex.py",
+    "easyicu.research_agent.reporting.manuscript_answer_coverage": "reporting/manuscript_answer_coverage.py",
     "easyicu.research_agent.reporting.manuscript_audit_repair": "reporting/manuscript_audit_repair.py",
     "easyicu.research_agent.reporting.manuscript_baseline": "reporting/manuscript_baseline.py",
     "easyicu.research_agent.reporting.manuscript_bibliographic_years": "reporting/manuscript_bibliographic_years.py",

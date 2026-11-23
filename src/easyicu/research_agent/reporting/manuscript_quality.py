@@ -17,7 +17,7 @@ from ..authority.reader_numeric_display import (
     OVERPRECISE_READER_DECIMAL_RE,
     round_reader_numeric_display,
 )
-from .manuscript_sentence_context import has_dependent_opener
+from ..contracts.manuscript_sentence_context import has_dependent_opener
 from .manuscript_baseline import (
     methods_baseline_variables_absent_from_table_one,
     missing_baseline_method_mentions,
