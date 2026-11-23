@@ -123,21 +123,12 @@ def completion_outcomes(
     )
     concern = axes.get("manuscript_table_projection_concern")
     stop = writer_stop(axes.get("writer_stop"))
+    write_stop = stop if stop and stop.get("stage") == "write" else None
+    draft_recorded = axes.get("manuscript_draft_with_open_items") is True
     if pending:
         manuscript = ManuscriptOutcome(status="pending")
     elif axes.get("manuscript_requested") is False:
         manuscript = ManuscriptOutcome(status="not_requested")
-    elif stop and stop.get("stage") == "write":
-        delivered = (
-            analysis.status == "completed"
-            and axes.get("manuscript_draft_with_open_items") is True
-            and axes.get("numeric_verified") is True
-            and axes.get("missing_evidence_count") in (0, None)
-        )
-        manuscript = ManuscriptOutcome(
-            status="draft_with_open_items" if delivered else "not_passed",
-            reason_code=stop["reason_code"], forward_action=WRITER_REWRITE_ACTION,
-        )
     elif analysis.status == "completed" and isinstance(concern, str) and concern:
         manuscript = ManuscriptOutcome(
             status="not_passed", reason_code=MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
@@ -157,14 +148,8 @@ def completion_outcomes(
     elif host_delivery_checks_apply(axes) and (reason := axes.get("host_delivery_failure")):
         manuscript = ManuscriptOutcome(status="not_passed", reason_code=reason)
     elif (
-        analysis.status == "completed" and axes.get("manuscript_ready") is True
-        and axes.get("evidence_complete") is True and axes.get("numeric_verified") is True
-    ):
-        manuscript = ManuscriptOutcome(status="passed")
-    elif (
         analysis.status == "completed"
-        and axes.get("manuscript_ready") is not True
-        and axes.get("manuscript_draft_with_open_items") is True
+        and draft_recorded
         and axes.get("numeric_verified") is True
         and axes.get("missing_evidence_count") in (0, None)
     ):
@@ -172,7 +157,20 @@ def completion_outcomes(
             code for code in axes.get("manuscript_editorial_reason_codes", ())
             if isinstance(code, str) and (classify_finding_code(code) == "editorial" or code in LAYOUT_VISUAL_QA_CODES)
         ))
-        manuscript = ManuscriptOutcome(status="draft_with_open_items", reason_codes=codes)
+        manuscript = ManuscriptOutcome(
+            status="draft_with_open_items", reason_codes=codes,
+            reason_code=write_stop["reason_code"] if write_stop else None,
+            forward_action=WRITER_REWRITE_ACTION if write_stop else None,
+        )
+    elif write_stop:
+        manuscript = ManuscriptOutcome(
+            status="not_passed", reason_code=write_stop["reason_code"], forward_action=WRITER_REWRITE_ACTION,
+        )
+    elif (
+        analysis.status == "completed" and not draft_recorded and axes.get("manuscript_ready") is True
+        and axes.get("evidence_complete") is True and axes.get("numeric_verified") is True
+    ):
+        manuscript = ManuscriptOutcome(status="passed")
     else:
         reason = analysis_reason or (stop or {}).get("reason_code")
         if reason is None:
@@ -227,6 +225,13 @@ def _strict_article_preview_stop(run_dir: Path, axes: Mapping[str, Any]) -> dict
             isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
             and digest != hashlib.sha256(bound).hexdigest()
         ):
+            try:
+                withheld = read_host_delivery_source(run_dir, "manuscript_scaffold_bound.blocked.md")
+            except (OSError, ValueError):
+                withheld = None
+            if withheld is not None and digest == hashlib.sha256(withheld).hexdigest():
+                detail["provenance_describes_withheld_draft"] = True
+                return detail
             detail["binding_failure"] = {
                 "reason_code": "manuscript_provenance_digest_mismatch",
                 "document": provenance_name,
@@ -334,15 +339,14 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
                 host_delivery_failure=failure, manuscript_draft_with_open_items=False,
                 forced_diagnostic_only=True, completion_status="diagnostic_only",
             )
-        else:
+        elif "manuscript_editorial_reason_codes" not in gates:
             # Standalone figure findings become delivery reasons once the draft render is verified.
             layout_codes = [
                 item["code"] for item in gates.get("manuscript_open_editorial_items", ())
                 if item["code"] in LAYOUT_VISUAL_QA_CODES
             ]
             if layout_codes:
-                existing_codes = gates.get("manuscript_editorial_reason_codes", ())
-                gates["manuscript_editorial_reason_codes"] = list(dict.fromkeys((*existing_codes, *layout_codes)))
+                gates["manuscript_editorial_reason_codes"] = list(dict.fromkeys(layout_codes))
     critique_stop = blocked_manuscript_critique_detail(run_dir)
     if critique_stop:
         gates.update(
@@ -616,6 +620,7 @@ class RunCompletionDecision:
     execution_paper_eligible: bool = False
     plan_authority_verified: bool = False
     plan_authority_sha256: str | None = None
+    manuscript_editorial_draft_delivered: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.facts, RunCompletionFacts):
@@ -624,6 +629,7 @@ class RunCompletionDecision:
             "forced_diagnostic_only",
             "execution_paper_eligible",
             "plan_authority_verified",
+            "manuscript_editorial_draft_delivered",
         ):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"completion_authority_requires_boolean: {name}")
@@ -642,6 +648,7 @@ class RunCompletionDecision:
             and self.facts.numeric_verified
             and self.facts.analysis_validated
             and not self.facts.publication_figure_layout_qa_open
+            and not self.manuscript_editorial_draft_delivered
         )
 
     @property

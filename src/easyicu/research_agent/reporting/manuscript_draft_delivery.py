@@ -1107,7 +1107,7 @@ def readiness_editorial_draft_state(
         "manuscript_draft_with_open_items": True,
         "manuscript_open_editorial_items": items,
         "manuscript_open_editorial_item_count": len(items),
-        **({"manuscript_editorial_reason_codes": list(dict.fromkeys(item["code"] for item in items))}
+        **({"manuscript_editorial_reason_codes": list(dict.fromkeys(item["code"] for item in prose_items))}
            if typed_reasons else {}),
     }
 

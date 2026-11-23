@@ -2311,6 +2311,8 @@ def _compute_readiness_gates(
     plan_truncation = _plan_truncation_status(findings, plan=plan)
     administrative_authority = load_manuscript_administrative_authority(run_dir)
     administrative_metadata_verified = administrative_authority is not None
+    from .manuscript_draft_delivery import is_delivered_with_open_items, readiness_editorial_draft_state
+
     completion = RunCompletionDecision(
         facts=RunCompletionFacts(
             execution_complete=execution["execution_complete"],
@@ -2334,9 +2336,10 @@ def _compute_readiness_gates(
         execution_paper_eligible=execution_paper_eligible and not analysis_only_tier,
         plan_authority_verified=plan_authority_verified,
         plan_authority_sha256=plan_authority_sha256,
+        manuscript_editorial_draft_delivered=(
+            manuscript_generated and is_delivered_with_open_items(run_dir, manuscript_text)
+        ),
     )
-    from .manuscript_draft_delivery import readiness_editorial_draft_state
-
     editorial_draft = readiness_editorial_draft_state(
         run_dir=run_dir,
         manuscript_text=manuscript_text,
