@@ -113,9 +113,9 @@ PINNED_SUPPORT_MODULES = frozenset({"imv_recorded_compat", "rrt_time"})
 _PINNED_DATABASE_FAMILIES = frozenset({"aumc", "eicu", "hirid", "miiv", "mimic", "sic"})
 _PINNED_D0_RELEASE = "20261117_d93795ce4_default_r14"
 _PINNED_D0_MANIFEST_SHA16 = "7f14448b9d9d1870"
-_HOURLY_CONTRACT_PATH = Path.home() / (
-    "workspace/claude-ws/_wt/rfrunL/L-HC/frozen/hc/config/hourly_core_v7.json"
-)
+# Set EASYICU_HOURLY_CONTRACT_PATH to the absolute path of this pinned JSON.
+# No default is used; the configured file must match the digest below.
+_HOURLY_CONTRACT_ENV = "EASYICU_HOURLY_CONTRACT_PATH"
 _HOURLY_CONTRACT_SHA256 = "e937d67be3a335f491638c173179d6ec10f222c094e934f1a5bc474f2da971ae"
 _OUTCOME = ("stay_id", "los_icu")
 _RESPIRATORY = ("stay_id", "charttime", "mech_vent")
@@ -398,11 +398,17 @@ def pinned_stay_ids(database, patient_ids):
 
 def read_hourly_contract():
     """Load the exact S1338-authorized contract used by build_hourly_core.py:38-49."""
+    configured = os.environ.get(_HOURLY_CONTRACT_ENV)
+    if not configured or not configured.strip():
+        raise PinnedInputError("frozen_hourly_contract_path_unconfigured")
+    path = Path(configured)
+    if not path.is_absolute():
+        raise PinnedInputError("frozen_hourly_contract_path_not_absolute")
     try:
-        if _HOURLY_CONTRACT_PATH.resolve() != _HOURLY_CONTRACT_PATH:
+        if path.resolve() != path:
             raise PinnedInputError("frozen_hourly_contract_path_redirects")
-        source = _HOURLY_CONTRACT_PATH.read_bytes()
-    except OSError:
+        source = path.read_bytes()
+    except (OSError, RuntimeError):
         raise PinnedInputError("frozen_hourly_contract_unreadable") from None
     if sha256(source).hexdigest() != _HOURLY_CONTRACT_SHA256:
         raise PinnedInputError("frozen_hourly_contract_sha256_mismatch")
