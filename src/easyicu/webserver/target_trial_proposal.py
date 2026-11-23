@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import combinations
 from typing import Any, Literal, Mapping
 
@@ -29,6 +29,7 @@ from easyicu.research_agent.contracts.target_trial_design import (
 )
 from easyicu.research_agent.planning.target_trial_spec import MAX_TREATMENT_CONCEPTS
 from easyicu.research_agent.planning.treatment_capture import (
+    CaptureEntry,
     packaged_treatment_capture_registry,
 )
 from easyicu.utils.death_time_semantics import DEATH_STATUS
@@ -39,6 +40,8 @@ from easyicu.webserver.causal_trial_design import (
 from easyicu.webserver.causal_trial_reading import (
     CausalTrialReading,
     causal_trial_reading,
+    normalize_causal_trial_reading,
+    reading_rests_on,
     time_zero_spans,
 )
 from easyicu.webserver.primary_cohort import ADULT_AGE_FLOOR_YEARS
@@ -54,6 +57,7 @@ from easyicu.webserver.target_trial_setup import (
     TargetTrialSetupError,
     TargetTrialStatement,
     read_target_trial_statement,
+    target_trial_family_declared,
 )
 
 # A Chinese population topic may also use 患者中 without its opening 在.
@@ -225,6 +229,7 @@ class TargetTrialProposal:
     statement: TargetTrialStatement | None
     unread_words: list[str]
     continue_in_conversation: bool = False
+    treatment_choices: list[dict[str, Any]] = field(default_factory=list)
 
     def public(self, revision: int) -> dict[str, Any]:
         return {
@@ -232,6 +237,7 @@ class TargetTrialProposal:
             "missing": self.missing,
             "unread_words": self.unread_words,
             "continue_in_conversation": self.continue_in_conversation,
+            "treatment_choices": self.treatment_choices,
             "expected_revision": revision,
             "digest": self.statement.request()["request_sha256"]
             if self.statement
@@ -260,11 +266,70 @@ def _loose_treatment(question: str) -> re.Match[str] | None:
         return None
     alternatives = "|".join(map(re.escape, sorted(names, key=lambda name: (-len(name), name))))
     matches = list(re.finditer(
-        rf"(?<!\w)(?P<cue>early|start(?:ing)?|initiat(?:e|ing)|早期(?:启动|使用)?|启动|开始)"
+        rf"(?<![a-z0-9_])(?P<cue>early|start(?:ing)?|initiat(?:e|ing)|早期(?:启动|使用)?|启动|开始)"
         rf"[\s-]*(?P<treatment>{alternatives})(?![a-z0-9_])(?:\s+strategies\b)?",
         question, re.IGNORECASE,
     ))
     return matches[0] if len(matches) == 1 else None
+
+
+def _capture_entries(database: str) -> list[CaptureEntry]:
+    registry = packaged_treatment_capture_registry().registry
+    return [
+        entry
+        for entry in registry.entries
+        if entry.database == database
+        and entry.absent_in_capture == "absent_row_is_no_event"
+    ]
+
+
+def _class_capture(agents: frozenset[str] | None, entries: list[CaptureEntry]) -> tuple[str, ...] | None:
+    if not agents:
+        return None
+    eligible = [entry for entry in entries if set(entry.agents) <= agents]
+    # Prefer the unique smallest exact cover. A broader capture changes the treatment.
+    for size in range(1, min(len(eligible), MAX_TREATMENT_CONCEPTS) + 1):
+        covers = [
+            tuple(entry.concept for entry in group)
+            for group in combinations(eligible, size)
+            if {agent for entry in group for agent in entry.agents} == agents
+        ]
+        if covers:
+            return covers[0] if len(covers) == 1 else None
+    return None
+
+
+def _capture_classes(entries: list[CaptureEntry]) -> list[dict[str, Any]]:
+    registry = packaged_treatment_capture_registry().registry
+    return [
+        {"id": row["id"], "label_en": row["label_en"], "label_zh": row["label_zh"],
+         "concepts": list(capture), "basis": "prepared_export"}
+        for row in supported_treatment_classes()
+        if (capture := _class_capture(registry.class_agents(row["id"]), entries))
+    ]
+
+
+def _intake_treatment(
+    study: Mapping[str, Any], question: _Question, database: str,
+) -> tuple[_Span, tuple[tuple[str, ...], str]] | None:
+    """Use the source-checked exposure concept with its exact question wording."""
+    concept = study.get("primary_exposure_concept")
+    quote = str(study.get("primary_exposure") or "")
+    if not isinstance(concept, str) or not concept or not quote or quote not in question.original:
+        return None
+    words = _Question.read(quote).text
+    start = question.text.find(words)
+    if not words or start < 0 or question.text.find(words, start + 1) >= 0:
+        return None
+    entries = [entry for entry in _capture_entries(database) if entry.concept == concept]
+    if len(entries) != 1:
+        return None
+    registry = packaged_treatment_capture_registry().registry
+    agents = frozenset(entries[0].agents)
+    classes = [name for name in registry.treatment_classes if registry.class_agents(name) == agents]
+    if agents and len(classes) == 1:
+        return (start, start + len(words)), ((concept,), classes[0])
+    return None
 
 
 def _treatment(
@@ -280,29 +345,11 @@ def _treatment(
         for row in supported_treatment_classes()
         if words in _class_names(row)
     }
-    entries = [
-        entry
-        for entry in registry.entries
-        if entry.database == database
-        and entry.absent_in_capture == "absent_row_is_no_event"
-    ]
+    entries = _capture_entries(database)
     if len(explicit_classes) == 1:
         name = next(iter(explicit_classes))
-        agents = registry.class_agents(name)
-        if not agents:
-            return None
-        eligible = [entry for entry in entries if set(entry.agents) <= agents]
-        # Source entries can overlap. Prefer the unique smallest exact cover;
-        # neither broader groups nor an arbitrary tie changes the treatment.
-        for size in range(1, min(len(eligible), MAX_TREATMENT_CONCEPTS) + 1):
-            covers = [
-                tuple(entry.concept for entry in group)
-                for group in combinations(eligible, size)
-                if {agent for entry in group for agent in entry.agents} == agents
-            ]
-            if covers:
-                return (covers[0], name) if len(covers) == 1 else None
-        return None
+        capture = _class_capture(registry.class_agents(name), entries)
+        return (capture, name) if capture else None
     # A named drug must not expand to a wider class or to a broader capture.
     names = full_span_concepts(words)
     concepts = question_treatment_concepts(question, reading)
@@ -601,10 +648,25 @@ def _outcome_span(
     return start, end
 
 
+def _trial_reading(study: Mapping[str, Any], wording: _Question) -> CausalTrialReading | None:
+    reading = causal_trial_reading(wording.text)
+    if reading is not None or not target_trial_family_declared(study):
+        return reading
+    try:
+        stored = normalize_causal_trial_reading(study.get("causal_trial_reading"))
+    except ValueError:
+        return None
+    if not stored or not reading_rests_on(stored, wording.original):
+        return None
+    # The intake record establishes intent. It carries quotes without the
+    # offsets and typed values needed to mark trial coordinates as read.
+    return CausalTrialReading(source=stored["source"], elements=())
+
+
 def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | None:
     wording = _Question.read(str(study.get("question") or ""))
     question = wording.text
-    reading = causal_trial_reading(question)
+    reading = _trial_reading(study, wording)
     source = study.get("data_source")
     if (
         reading is None
@@ -636,10 +698,12 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         return {"quote": quote[:160], "source": origin}
 
     spec: dict[str, Any] = {}
-    loose = _loose_treatment(question) if reading.treatment is None else None
+    intake = _intake_treatment(study, wording, database) if reading.treatment is None else None
+    loose = _loose_treatment(question) if reading.treatment is None and intake is None else None
     if loose:
         reading = replace(reading, treatment=loose.span("treatment"))
-    treatment = _treatment(question, reading, database)
+    treatment_span = intake[0] if intake else reading.treatment
+    treatment = intake[1] if intake else _treatment(question, reading, database)
     named_class = reading.treatment is not None and (
         loose is not None or (
             treatment is None
@@ -647,13 +711,10 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
                     for row in supported_treatment_classes())
         )
     )
-    concepts, package_verified = (
-        _draft_concepts(source, database, allow_database_only=named_class)
-        if reading.treatment else (frozenset(), False)
-    )
+    concepts, package_verified = _draft_concepts(source, database, allow_database_only=named_class)
     default_basis = "prepared_export" if package_verified else "database_capability"
-    if reading.treatment and (treatment or named_class):
-        start, end = reading.treatment
+    if treatment_span and (treatment or named_class):
+        start, end = treatment_span
         covered.append((start, end))
         treatment_words = wording.quote(start, end)
         if treatment:
@@ -665,7 +726,7 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
             add("treatment_capture", ", ".join(treatment[0]), default=True, typed=treatment[0])
         else:
             add("treatment", treatment_words, typed=treatment_words)
-        if not treatment or (package_verified and not set(treatment[0]) <= concepts and loose):
+        if not treatment or (package_verified and not set(treatment[0]) <= concepts):
             missing.append("treatment_capture")
     else:
         missing.append("treatment")
@@ -731,25 +792,6 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         }
     else:
         missing.append("time_zero")
-    if (
-        grace is not None
-        and grace.is_integer()
-        and 1 <= grace <= MAX_GRACE_PERIOD_HOURS
-        and initiate
-    ):
-        spec["grace_period"] = {
-            **add("grace_period", initiate, typed={"hours": int(grace)}),
-            "hours": int(grace),
-        }
-    elif concepts and grace is None and not any(_EXPLICIT_WINDOW.search(words) for words in wording.unread(covered)):
-        value = {"hours": min(_DEFAULT_GRACE_HOURS, MAX_GRACE_PERIOD_HOURS)}
-        spec["grace_period"] = {
-            **add("grace_period", f"{value['hours']} h from time zero", default=True, typed=value, basis="trial_timing"),
-            **value,
-        }
-    else:
-        missing.append("grace_period")
-
     indication = None
     if population:
         indication = _indication_concept((population["en"] or population["zh"]).strip())
@@ -792,7 +834,25 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
                   basis="changed_outcome" if changes_setting else default_basis),
             "endpoint": endpoint.event_concept,
         }
+    if (
+        grace is not None
+        and grace.is_integer()
+        and 1 <= grace <= MAX_GRACE_PERIOD_HOURS
+        and initiate
+    ):
+        spec["grace_period"] = {
+            **add("grace_period", initiate, typed={"hours": int(grace)}),
+            "hours": int(grace),
+        }
+    elif concepts and grace is None and not any(_EXPLICIT_WINDOW.search(words) for words in wording.unread(covered)):
+        value = {"hours": min(_DEFAULT_GRACE_HOURS, MAX_GRACE_PERIOD_HOURS)}
+        spec["grace_period"] = {
+            **add("grace_period", f"{value['hours']} h from time zero", default=True, typed=value, basis="trial_timing"),
+            **value,
+        }
     else:
+        missing.append("grace_period")
+    if endpoint is None:
         missing.append("outcome")
 
     criteria = []
@@ -863,9 +923,7 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
     ):
         covered.append(method.span())
 
-    drafted_values = bool(
-        concepts and (treatment or named_class) and {"time_zero", "grace_period", "outcome"} & spec.keys()
-    )
+    drafted_values = bool(concepts and {"time_zero", "grace_period", "outcome"} & spec.keys())
     if drafted_values:
         if endpoint and "time_zero" in spec:
             add(
@@ -907,4 +965,9 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
             )
         except TargetTrialSetupError:
             missing.append("protocol")
-    return TargetTrialProposal(elements, missing, statement, unread_words, drafted_values and bool(missing))
+    treatment_choices = []
+    if package_verified and {"treatment", "treatment_capture"}.intersection(missing):
+        treatment_choices = _capture_classes([
+            entry for entry in _capture_entries(database) if entry.concept in concepts
+        ])
+    return TargetTrialProposal(elements, missing, statement, unread_words, bool(missing), treatment_choices)

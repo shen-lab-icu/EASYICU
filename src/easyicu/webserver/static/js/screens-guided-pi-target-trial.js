@@ -21,9 +21,13 @@
     'target_trial_plan_ready',
   ]);
   const DIGEST = /^[0-9a-f]{64}$/;
+  const TREATMENT_FIELDS = new Set(['treatment', 'treatment_capture']);
   // The lines the researcher has ticked, per compiled record.  Kept in this
   // page only: a click approves what the card shows, and a reload asks again.
   const ticked = new Map();
+  // A replaced proposal must not inherit a selection from the previous card.
+  const treatmentSelectors = new WeakMap();
+  let treatmentSelectorCount = 0;
 
   function copyLine(code, tr, fallback) {
     const copy = window.EasyICU.guidedPi.optional('targetTrialCopy');
@@ -133,11 +137,15 @@
         ? tr('Target trial draft and open decisions', '目标试验草案和待定事项')
         : tr('Proposed target trial', '目标试验草案'),
       note: continueInConversation
-        ? tr('Accept the values shown below to continue with the open decisions in the conversation.', '确认以下建议值后，可在对话中继续讨论待定事项。')
+        ? rows(card.proposal.treatment_choices).length
+          ? tr('Select a treatment supported by this package, or discuss the requested treatment in the conversation.', '可选择此数据包支持的治疗，或在对话中讨论原先请求的治疗。')
+          : tr('Continue in the conversation to resolve the open decisions below.', '在对话中继续处理下列待定事项。')
         : clarification
           ? tr('Review the draft below and answer the remaining questions in the conversation.', '核对以下草案，并在对话里回答尚待明确的问题。')
         : tr('Continue to check this specification against the selected data. You can review and approve the compiled trial before planning.', '继续后将用所选数据核验此方案。生成计划前，你可以审阅并批准编译完成的试验。'),
-      approve: tr('Use the proposed values and continue', '采用建议值并继续'),
+      approve: continueInConversation && !proposalElements(card.proposal).length
+        ? tr('Continue with open decisions', '继续处理待定事项')
+        : tr('Use the proposed values and continue', '采用建议值并继续'),
       editLabel: clarification ? tr('Answer in the conversation', '在对话中回答') : tr('Revise in the conversation', '在对话里修改'),
       message: continueInConversation ? proposalMessage(card.proposal, tr) : undefined,
     };
@@ -305,15 +313,51 @@
       .filter(key => Object.hasOwn(CLARIFICATION_PROMPTS, key));
   }
 
+  function treatmentLabel(choice, tr) {
+    return tr(choice.label_en, choice.label_zh);
+  }
+
   function proposalMessage(proposal, tr) {
-    const values = proposalElements(proposal).map(row => `- ${tr(...PROPOSAL_FIELDS[row.key])} — ${proposalValue(row, tr)}`);
-    const open = proposalPrompts(proposal).map(key => `- ${tr(...CLARIFICATION_PROMPTS[key])}`);
+    const selector = treatmentSelectors.get(proposal);
+    const selected = selector && typeof document !== 'undefined'
+      ? document.querySelector(`[data-gpi-trial-treatment-choice="${selector}"]`)?.value
+      : undefined;
+    const choice = rows(proposal.treatment_choices).find(row => row.id === selected);
+    const values = proposalElements(proposal)
+      .filter(row => !choice || !TREATMENT_FIELDS.has(row.key))
+      .map(row => `- ${tr(...PROPOSAL_FIELDS[row.key])} — ${proposalValue(row, tr)}`);
+    if (choice) {
+      values.unshift(tr(
+        `- Use ${treatmentLabel(choice, tr)} as the treatment for this draft.`,
+        `- 本草案采用${treatmentLabel(choice, tr)}作为治疗。`,
+      ));
+    }
+    const open = proposalPrompts(proposal)
+      .filter(key => !choice || !TREATMENT_FIELDS.has(key))
+      .map(key => `- ${tr(...CLARIFICATION_PROMPTS[key])}`);
     return [
-      tr('I confirm these values for the target trial draft.', '我确认目标试验草案采用以下值。'),
+      values.length
+        ? tr('I confirm these values for the target trial draft.', '我确认目标试验草案采用以下值。')
+        : tr('I want to continue the target trial draft using this data package.', '我想使用此数据包继续拟定目标试验。'),
       ...values,
-      tr('Please carry these values forward, address the remaining requirements in my original question, and ask me about the open decisions below before compiling.', '请保留这些值，处理我原问题中的其余要求，并在编译前与我讨论下列待定事项。'),
+      values.length
+        ? tr('Please carry these values forward, address the remaining requirements in my original question, and ask me about the open decisions below before compiling.', '请保留这些值，处理我原问题中的其余要求，并在编译前与我讨论下列待定事项。')
+        : tr('Please address the requirements in my original question and ask me about the open decisions below.', '请处理我原问题中的要求，并与我讨论下列待定事项。'),
       ...open,
     ].join('\n');
+  }
+
+  function treatmentChoicesHtml(proposal, { tr, esc }) {
+    const choices = rows(proposal.treatment_choices);
+    if (!choices.length || proposal.continue_in_conversation !== true) return '';
+    if (!treatmentSelectors.has(proposal)) {
+      treatmentSelectors.set(proposal, ++treatmentSelectorCount);
+    }
+    const options = choices.map(choice =>
+      `<option value="${esc(choice.id)}">${esc(treatmentLabel(choice, tr))}</option>`).join('');
+    return `<label>${esc(tr('Treatments supported by this package', '此数据包支持的治疗'))}
+      <select data-gpi-trial-treatment-choice="${treatmentSelectors.get(proposal)}"><option value="">${esc(tr('Discuss the requested treatment', '讨论原先请求的治疗'))}</option>${options}</select>
+    </label>`;
   }
 
   function proposalHtml(proposal, { tr, esc }) {
@@ -337,7 +381,7 @@
           ? `<li><details><summary>${prompt}</summary><ul>${quotes}</ul></details></li>`
           : `<li>${prompt}</li>`;
       }).join('');
-    return `<div class="gpi-trial">${details ? `<dl class="gpi-trial-protocol">${details}</dl>` : ''}${prompts ? `<ul>${prompts}</ul>` : ''}</div>`;
+    return `<div class="gpi-trial">${treatmentChoicesHtml(proposal, { tr, esc })}${details ? `<dl class="gpi-trial-protocol">${details}</dl>` : ''}${prompts ? `<ul>${prompts}</ul>` : ''}</div>`;
   }
 
   // The card's body under the confirmation's title and note.
