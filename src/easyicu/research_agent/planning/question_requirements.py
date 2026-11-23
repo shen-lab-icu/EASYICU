@@ -120,6 +120,7 @@ from ..research_context.question_abbreviations import (
     statistical_only_clinical_alias,
 )
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
+from .analysis_types import canonical_analysis_family
 from .outcome_requirements import RequestedOutcomeRequirement
 from .progressive_contract import (
     CapabilityGapElement,
@@ -210,6 +211,8 @@ DEFAULT_SECTION_BY_KIND: Mapping[str, str] = MappingProxyType(
 )
 DEFAULT_SECTION_REQUIREMENT_KINDS: frozenset[str] = frozenset(DEFAULT_SECTION_BY_KIND)
 CoverageClaim = Literal["plan", "capability_gap", "definition_only", "needs_choice"]
+RequirementAimRole = Literal["primary", "secondary"]
+_PRIMARY_KIND_BY_FAMILY = {"trajectory_clustering": "phenotyping", "prediction_model": "prediction_model"}
 _DEFINITION_CONCEPTS_RULE = "For kind='definition', include at least one offered concept in concepts."
 Disposition = Literal[
     "covered",
@@ -311,6 +314,8 @@ QUESTION_REQUIREMENTS_GUIDE = (
     "Never classify a named clinical analysis, model, subtype, comparison, table, figure, "
     "subgroup, benchmark, or clinical concept as a generic kind. The host checks "
     "each non-generic request against the typed owners actually present in this plan."
+    " Set aim_role to primary for a core objective of the research question, secondary "
+    "for supporting requirements, or null when the question does not determine the role."
     " Split compound analysis requirements into clauses, each quoting a distinct part of "
     "the requirement's quote; use clauses=[] for an atomic requirement. "
     "Only kind=analysis may carry non-empty clauses; all other kinds use clauses=[]. "
@@ -558,6 +563,7 @@ class QuestionRequirement(BaseModel):
     id: str = Field(pattern=r"^r[1-6]$")
     kind: RequirementKind
     quote: str = Field(min_length=2, max_length=240)
+    aim_role: RequirementAimRole | None = Field(default=None, exclude_if=lambda value: value is None)
     concepts: list[str] = Field(
         default_factory=list, max_length=MAX_REQUIREMENT_CONCEPTS
     )
@@ -697,7 +703,16 @@ class QuestionRequirement(BaseModel):
                 gap = _METHOD_REQUEST.sub("", gap.strip()) if index == 0 else gap
                 gap = re.sub(r"\b(?:and|or|the|also)\b|以及|及|与|并", "", gap, flags=re.IGNORECASE)
                 if any(not char.isspace() and not unicodedata.category(char).startswith("P") for char in gap):
-                    invalid_clauses("clauses must account for the complete requirement quote; use [] for an atomic analysis")
+                    if index == 0:
+                        location = "before the first clause"
+                    elif index == len(self.clauses):
+                        location = "after the last clause"
+                    else:
+                        location = f"between clauses {index} and {index + 1}"
+                    invalid_clauses(
+                        "clauses must account for the complete requirement quote. "
+                        f"Include the missing source text {location} in an adjacent clause."
+                    )
         if self.analysis_exposures and (
             self.kind != "analysis"
             or len(set(self.analysis_exposures)) != len(self.analysis_exposures)
@@ -1052,6 +1067,7 @@ class JudgedRequirement:
             "id": item.id,
             "kind": item.kind,
             "quote": self.quoted_text,
+            **({"aim_role": item.aim_role} if item.aim_role else {}),
             **({"quote_span": {"start": self.quote_span.start, "end": self.quote_span.end}}
                if self.quote_span is not None else {}),
             "concepts": list(item.concepts),
@@ -1288,6 +1304,7 @@ def _adopt_default_limitation(entry: JudgedRequirement) -> JudgedRequirement:
     item = entry.requirement
     if (
         entry.disposition != "not_covered"
+        or item.aim_role == "primary"
         or entry.exposure_choice is not None
         or entry.missing_exposure_owners
         or entry.reason_code == UNKNOWN_KIND_REASON
@@ -2087,6 +2104,13 @@ def _exposure_owners(
     return owners
 
 
+def question_requirement_is_primary(kind: str | None, aim_role: str | None, analysis_type: str | None) -> bool:
+    """Read the stated aim role, with a family binding for older typed records."""
+    if aim_role is not None:
+        return aim_role == "primary"
+    return kind is not None and kind == _PRIMARY_KIND_BY_FAMILY.get(canonical_analysis_family(analysis_type))
+
+
 def judge_question_requirements(
     requirements: Iterable[QuestionRequirement],
     *,
@@ -2111,7 +2135,16 @@ def judge_question_requirements(
     never grant an analysis owner to a scientific claim.
     """
 
-    requirements = tuple(requirements)
+    # Infer a legacy role only when the caller supplies the source question.
+    # The candidate's copy alone cannot establish what the researcher asked.
+    analysis_type = getattr(plan, "analysis_type", None)
+    requirements = tuple(
+        item.model_copy(update={"aim_role": "primary"})
+        if question is not None and item.aim_role is None
+        and question_requirement_is_primary(item.kind, None, analysis_type)
+        else item
+        for item in requirements
+    )
     matcher = QuestionQuoteMatcher(question if question is not None else plan.research_question)
     valid_digests = {value for value in (analysis_plan_sha256(plan) if host_facts else None, compiled_plan_sha256) if value}
     contract = _recorded_host_statement(_SURVIVAL_DESIGN_FACT, host_facts, valid_digests)
@@ -3416,7 +3449,7 @@ def judge_recorded_requirements(
         check_gap=lambda gap: checks[_gap_key(gap)],
         sealed_owner_concepts=sealed_owner_concepts,
         host_facts=host_facts, sealed=sealed,
-        question=recorded_question or question or plan.research_question,
+        question=recorded_question or question,
         decisions=decisions,
         adopt_default_limitation=adopt_default_limitation,
         compiled_plan_sha256=compiled_plan_sha256,
@@ -3646,7 +3679,7 @@ def question_requirements_schema(
             "additionalProperties": False,
             "required": [
                 "id", "kind", "quote", "concepts", "coverage", "gap", "note",
-                "deliverable_kinds", "clauses", "analysis_exposures",
+                "deliverable_kinds", "clauses", "analysis_exposures", "aim_role",
                 *(["effect_measure"] if effect_measures else []),
             ],
             "properties": {
@@ -3664,6 +3697,9 @@ def question_requirements_schema(
                     "type": "string",
                     "description": "A unique contiguous question span or its offered @q anchor.",
                 },
+                "aim_role": {"anyOf": [
+                    {"type": "string", "enum": list(get_args(RequirementAimRole))}, {"type": "null"},
+                ]},
                 "concepts": {
                     "type": "array", "items": concept, "maxItems": MAX_REQUIREMENT_CONCEPTS,
                     "description": _DEFINITION_CONCEPTS_RULE,
@@ -3721,6 +3757,7 @@ def question_requirements_shape(
         + json.dumps(list(get_args(DeliverableKind)))
         + '], "clauses": [distinct quoted parts of this requirement, or []], '
         '"analysis_exposures": [distinct exposure names from concepts, or []], '
+        '"aim_role": "primary"|"secondary"|null, '
         '"coverage": "plan"|"capability_gap"|"definition_only"|"needs_choice", "gap": null or '
         '{"requirement": <one of '
         + ", ".join(get_args(CapabilityGapRequirement))
