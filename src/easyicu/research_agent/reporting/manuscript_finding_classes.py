@@ -58,6 +58,9 @@ SOURCE_RECORD_CONTRADICTION = "MANUSCRIPT_SOURCE_RECORD_CONTRADICTION"
 COHORT_RECORD_CONTRADICTION = "MANUSCRIPT_COHORT_RECORD_CONTRADICTION"
 OUTCOME_RECORD_CONTRADICTION = "MANUSCRIPT_OUTCOME_RECORD_CONTRADICTION"
 CLINICAL_RECOMMENDATION = "MANUSCRIPT_CLINICAL_RECOMMENDATION"
+PRIMARY_AIM_RESULT_UNAVAILABLE = "MANUSCRIPT_PRIMARY_AIM_RESULT_UNAVAILABLE"
+TIMING_AUDIT_RESULT_UNAVAILABLE = "MANUSCRIPT_TIMING_AUDIT_RESULT_UNAVAILABLE"
+TIMING_HANDLING_UNRECORDED = "MANUSCRIPT_TIMING_HANDLING_UNRECORDED"
 
 PER_CHANGE_EDITORIAL_CODES = frozenset({
     UNSUPPORTED_NONNUMERIC_PROSE_REMOVED, REGISTERED_LABEL_REPLACED,
@@ -81,6 +84,9 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         METHOD_SENTENCE_REMOVED,
         REGISTERED_LABEL_REPLACED,
         CRITIC_REVIEW_UNAVAILABLE,
+        PRIMARY_AIM_RESULT_UNAVAILABLE,
+        TIMING_AUDIT_RESULT_UNAVAILABLE,
+        TIMING_HANDLING_UNRECORDED,
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY",
         "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
         "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
@@ -200,6 +206,9 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         METHOD_SENTENCE_REMOVED: "Verify the omitted method statement against the study record before restoring it.",
         REGISTERED_LABEL_REPLACED: "Confirm the registered display labels in the revised prose.",
         CRITIC_REVIEW_UNAVAILABLE: "Complete the independent manuscript review before submission.",
+        PRIMARY_AIM_RESULT_UNAVAILABLE: "State the missing primary aim result in {section} using its registered estimate and denominator.",
+        TIMING_AUDIT_RESULT_UNAVAILABLE: "Report the flagged primary timing results in Methods using the registered audit counts.",
+        TIMING_HANDLING_UNRECORDED: "Register and report how the primary comparison handled flagged timestamps and any shortened observation windows.",
         "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY": "Complete the missing or empty subsection using only registered study evidence.",
         "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY": "Add a brief evidence-bound summary sentence beside the table or figure callout.",
         "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY": "Complete every required structured Abstract label using verified study results.",

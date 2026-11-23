@@ -17,6 +17,7 @@ from ..contracts.executed_method_design import (
     DataPreparationDesign, LandmarkContinuousSurvivalDesign, LandmarkSurvivalDesign, TargetTrialDesign,
 )
 from ..contracts.model_tokens import SURVIVAL_COX_ESTIMATOR
+from ..authority.numeric_claim_identity import NumericClaim
 from ..planning.analysis_types import canonical_analysis_family
 from ..research_context.export_selection import SourceIdentity
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
@@ -50,6 +51,22 @@ class SourceFact(Protocol):
 
     @property
     def source_sha256(self) -> str: ...
+
+
+class NumericSourceFact(SourceFact, Protocol):
+    """A source sentence with numeric values admitted at its exact line."""
+
+    @property
+    def text(self) -> str: ...
+
+    @property
+    def evidence_id(self) -> str: ...
+
+    @property
+    def numeric_claims(self) -> tuple[NumericClaim, ...]: ...
+
+    @property
+    def typed_values(self) -> tuple[float, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -86,10 +103,22 @@ def _methods_subsection_span(scaffold: str, heading: str) -> tuple[int, int] | N
     )
 
 
+def _timing_span(scaffold: str) -> tuple[int, int] | None:
+    variables = _methods_subsection_span(scaffold, "Variables")
+    if variables is not None:
+        return variables
+    for title in ("Methods", "Results"):
+        match = re.search(rf"^## {title}[ \t]*\r?\n(?P<body>.*?)(?=^##[ \t]|\Z)", scaffold, re.M | re.S)
+        if match is not None:
+            return match.span("body")
+    return None
+
+
 _SECTION_SPANS = {
     "cohort": lambda scaffold: _methods_subsection_span(scaffold, "Study design and cohort"),
     "variables": lambda scaffold: _methods_subsection_span(scaffold, "Variables"),
     "limitations": _limitations_span,
+    "timing": _timing_span,
 }
 
 
@@ -148,12 +177,12 @@ def missing_bound_method_facts(
 
 def released_fact_lines(
     text: str,
-    facts: Sequence[ManuscriptMethodFact],
+    facts: Sequence[NumericSourceFact],
     bind: Callable[[str], str] | None = None,
-) -> tuple[tuple[int, int, ManuscriptMethodFact], ...]:
+) -> tuple[tuple[int, int, NumericSourceFact], ...]:
     """Find exact typed rules and quoted source definitions in their sections."""
 
-    found: list[tuple[int, int, ManuscriptMethodFact]] = []
+    found: list[tuple[int, int, NumericSourceFact]] = []
     for section, span_of in _SECTION_SPANS.items():
         by_line = {
             (bind(fact.scaffold) if bind is not None else fact.scaffold): fact
@@ -179,7 +208,7 @@ def method_fact_binding(
     evidence: EvidenceStore,
     per_step_records: Sequence[Mapping[str, Any]],
     *,
-    extra_facts: Sequence[ManuscriptMethodFact] = (),
+    extra_facts: Sequence[NumericSourceFact] = (),
     label_spans: RegisteredLabelSpans | None = None,
 ) -> dict[str, Any]:
     """The verified facts and their evidence-bound lines for the numeric binder."""

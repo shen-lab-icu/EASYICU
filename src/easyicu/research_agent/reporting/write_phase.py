@@ -33,6 +33,7 @@ from .descriptive_report_facts import (
     take_question_fact_tokens,
     writer_question_coverage,
 )
+from .manuscript_answer_coverage import bind_with_reader_coverage
 from ..review.causal_audit import run_causal_audit
 from ..contracts.runtime import (
     ValidationFinding,
@@ -3179,17 +3180,13 @@ def _bind_and_review_manuscript(
             "evidence-bound prose for this run. See manifest findings for the "
             "writer and evidence-binding errors.",
         )
-    # Attach numeric provenance footnotes. STRICT raises on untraceable numbers.
-    # SOFT marks them inline for review.
     with preserve_bound_on_error(bound):
-        bound, numeric_binding_map, untraced_numerics = bind_numeric_values(
-            bound,
-            evidence=evidence,
-            enforcement_mode=pipeline._evidence_enforcement_mode,
-            per_step_records=per_step_records,
-            literature=literature,
-            **numeric_sources,
+        bound, numeric_binding_map, untraced_numerics, coverage_feedback = bind_with_reader_coverage(
+            bound, evidence=evidence, per_step_records=per_step_records, literature=literature,
+            enforcement_mode=pipeline._evidence_enforcement_mode, numeric_sources=numeric_sources,
+            facts=primary_result_facts, plan=plan, context=context, claim_labels=claim_labels, bind_numeric=bind_numeric_values,
         )
+    editorial_feedback += coverage_feedback
     primary_result_facts = release_report_fact_labels(primary_result_facts, label_spans)
     bound = _append_binding_audit_notes(bound, findings, metric_citation_findings)
     numeric_binding_findings: List[ValidationFinding] = []

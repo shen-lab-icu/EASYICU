@@ -68,6 +68,7 @@ from easyicu.research_agent.reporting.descriptive_report_facts import (
     compile_primary_counts_only_report_facts,
 )
 from easyicu.research_agent.reporting.manuscript_baseline import baseline_reporting_mentions
+from easyicu.research_agent.reporting.manuscript_answer_coverage import timing_audit_facts
 from easyicu.research_agent.reporting.manuscript_draft_delivery import (
     OPEN_ITEMS_APPENDIX_HEADING,
     evaluate_editorial_draft_eligibility,
@@ -125,6 +126,7 @@ _AUDIT_REPAIR = "manuscript_audit_repair.json"
 _ROOT_FILES = {
     _BOUND, "manuscript_draft.json", "manuscript_critique.json",
     "analysis_plan.json", "research_context.json",
+    "question_requirements.json",
     "manifest.json", "manifest_partial.json", "run_status.json", "quality_gate.json",
     _AUDIT_REPAIR,
     "cohort_locked.json", "execution_replay.json",
@@ -825,16 +827,24 @@ def _without_model_disclosure(text):
     return text
 
 
-def _numeric_replay(text, origin, *, evidence, steps, literature, explanation=None):
+def _numeric_replay(text, origin, *, evidence, steps, literature, explanation=None, timing_facts=()):
     binding_text = text if origin == "scaffold" else _without_model_disclosure(text)
     saved = _scientific_body(_FOOTNOTE.sub(
         lambda match: match[0] if match["ref"] else "", binding_text,
     ))
     raw = _FOOTNOTE.sub("", saved)
+    saved_refs, _ = _numeric_coordinates(saved)
+    # A saved inline reference can mark a short count the general prose
+    # scanner skips. Rebind at that coordinate and compare its source below.
+    short_counts = tuple(
+        match.span() for match in re.finditer(r"(?<![\d.])\d{1,2}(?![\d.%])", raw)
+        if match.end() in saved_refs
+    )
     try:
         rebound, binding, _ = bind_numeric_values(
             raw, evidence=evidence, per_step_records=steps, literature=literature,
-            **method_fact_binding(evidence, steps),
+            **method_fact_binding(evidence, steps, extra_facts=timing_facts),
+            extra_numeric_regions=short_counts,
         )
     except (MethodFactAuthorityError, DescriptiveReportFactError, EvidenceEnforcementError) as exc:
         if explanation is not None:
@@ -859,7 +869,6 @@ def _numeric_replay(text, origin, *, evidence, steps, literature, explanation=No
         return rebound, binding, set()
     if _binding_mismatch(saved, rebound, binding):
         return text, {}, {"replay_numeric_binding_mismatch"}
-    saved_refs, _ = _numeric_coordinates(saved)
     replay_refs, _ = _numeric_coordinates(rebound)
     return text, {ref: binding[replay_refs[offset]] for offset, ref in saved_refs.items()
                   if offset in replay_refs and replay_refs[offset] in binding}, set()
@@ -891,6 +900,9 @@ def _audit_candidate(root, text, origin, evidence, steps, plan, context, literat
     if host_binding is None:
         text, binding, numeric_codes = _numeric_replay(
             text, origin, evidence=evidence, steps=steps, literature=literature, explanation=explanation,
+            timing_facts=tuple(fact for fact, _ in timing_audit_facts(
+                evidence, {record.evidence_id: record for record in verified}, plan=plan, context=context,
+            )),
         )
     else:
         binding = host_binding.numeric_binding_map
