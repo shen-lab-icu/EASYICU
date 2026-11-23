@@ -124,9 +124,18 @@ class QuestionQuoteMatcher:
 
     def find(self, quote: str, *, offset: int = 0) -> QuestionQuoteSpan | None:
         """Return the first matching original span starting at or after offset."""
+        return next(self._matches(quote, offset), None)
+
+    def find_unique(self, quote: str) -> QuestionQuoteSpan | None:
+        """Return a span only when the quote identifies a single occurrence."""
+        matches = self._matches(quote, 0)
+        first = next(matches, None)
+        return first if next(matches, None) is None else None
+
+    def _matches(self, quote: str, offset: int) -> Iterator[QuestionQuoteSpan]:
         needle = normalize_question_quote(quote)
         if not needle:
-            return None
+            return
         position = self.normalized.find(needle)
         while position >= 0:
             start = self.starts.get(position)
@@ -135,9 +144,8 @@ class QuestionQuoteMatcher:
                 text = self.question[start:end]
                 # Canonical reordering can preserve lengths while moving marks.
                 if normalize_question_quote(text) == needle:
-                    return QuestionQuoteSpan(start, end, text)
+                    yield QuestionQuoteSpan(start, end, text)
             position = self.normalized.find(needle, position + 1)
-        return None
 
 
 def question_sentence_spans(

@@ -96,10 +96,17 @@ from ..planning.capability_gap import (
 from ..planning.family_spec.landmark_categorical_template import reconcile_population_grouping
 from ..planning.question_requirements import (
     DEFAULT_SECTION_BY_KIND,
+    INVALID_REQUIREMENT_CLAUSES,
+    QUESTION_QUOTE_RULE,
     QUESTION_REQUIREMENTS_GUIDE,
+    QUOTE_NOT_IN_QUESTION,
+    QuestionRequirement,
     QuestionRequirementsError,
+    bind_requirement_quotes,
     exposure_arrangement_decisions,
+    normalize_question_quote,
     question_effect_measures,
+    requirement_quote_anchors,
     question_requirements_schema,
     question_requirements_shape,
     quote_names_competing_exposures,
@@ -144,7 +151,7 @@ from ..providers.strict_json_schema import (
     assert_closed_json_schema,
     strictify_json_schema,
 )
-from ..providers.structured_retry import call_llm_with_structured_retry
+from ..providers.structured_retry import StructuredResponseFailure, call_llm_with_structured_retry
 from .progressive_variant_fill import (
     fill_foundation_variants,
     robustness_intent_required,
@@ -282,6 +289,14 @@ def family_spec_user_prompt(
         "Research question:\n" + request.research_question,
         block="article_question_context",
     )
+    anchors = requirement_quote_anchors(request.research_question)
+    if anchors:
+        sections.append(
+            "Question requirement quote anchors. Set quote to an anchor for its complete "
+            "source span. Copy a shorter contiguous span directly when needed.\n"
+            + "\n".join(f"{key} {json.dumps(span, ensure_ascii=False)}" for key, span in anchors.items()),
+            block="article_question_context",
+        )
     if context is not None:
         sections.append(
             render_required_plan_shape(context), block="article_question_context"
@@ -1095,25 +1110,68 @@ def parse_family_plan_spec(
     ``validate_family_plan_spec`` instead, retaining their original binding.
     """
 
+    return _bind_family_plan_spec(_family_spec_payload(raw), request, capture_typings=capture_typings)
+
+
+def _family_spec_payload(raw: str) -> dict[str, Any]:
     payload = json.loads(str(raw or "").strip())
     if not isinstance(payload, dict):
         raise ValueError("family spec response root must be an object")
+    return payload
+
+
+def _bind_family_plan_spec(
+    payload: dict[str, Any], request: FamilySpecRequest, *,
+    capture_typings: Callable[[object], None] | None = None,
+    pending_clauses: frozenset[int] = frozenset(),
+) -> FamilyPlanSpec:
     shadow = typing_shadow_enabled()
     proposals: object = ()
     if shadow:
         from ..planning.requirement_typing.intake import PROPOSALS_FIELD
 
+        payload = dict(payload)
         proposals = payload.pop(PROPOSALS_FIELD, ())
+    rows, unbound = bind_requirement_quotes(
+        payload.get("question_requirements"), request.research_question,
+    )
+    if isinstance(rows, list):
+        extras = [
+            {"type": "extra_forbidden", "loc": ("question_requirements", index, "extraction_issue"),
+             "input": row["extraction_issue"]}
+            for index, row in enumerate(rows)
+            if isinstance(row, dict) and "extraction_issue" in row
+        ]
+        if extras:
+            raise ValidationError.from_exception_data("FamilyPlanSpec", extras)
     spec = FamilyPlanSpec.model_validate(
         {
             **payload,
+            **({"question_requirements": rows} if "question_requirements" in payload else {}),
             "schema_version": FAMILY_SPEC_SCHEMA_VERSION,
             "family_id": request.family_id,
             "request_sha256": request.request_sha256,
         }
     )
+    if unbound:
+        paths = [f"question_requirements[{index}].quote" for index, _ in unbound]
+        mismatches = " ".join(
+            f"{path}: {quote!r} does not identify a unique question span."
+            for path, (_, quote) in zip(paths, unbound, strict=True)
+        )
+        anchors = requirement_quote_anchors(request.research_question)
+        hint = f" Offered anchors: {json.dumps(anchors, ensure_ascii=False)}." if anchors else ""
+        raise FamilySpecError(
+            QUOTE_NOT_IN_QUESTION, f"{mismatches} {QUESTION_QUOTE_RULE}{hint}", path=paths[0],
+        )
     spec = bind_family_spec_reader_labels(spec, request)
     validate_family_plan_spec(spec, request)
+    if pending_clauses:
+        spec = spec.model_copy(update={"question_requirements": [
+            item.model_copy(update={"extraction_issue": INVALID_REQUIREMENT_CLAUSES})
+            if index in pending_clauses else item
+            for index, item in enumerate(spec.question_requirements)
+        ]})
     if shadow and capture_typings is not None:
         capture_typings(proposals)
     return spec
@@ -1130,6 +1188,19 @@ class _QuestionRequirementSchemaRefusal(ValueError):
         return self._records
 
 
+class QuestionRequirementConfirmationRequired(StructuredResponseFailure):
+    """Bounded extraction ended with a question requirement needing input."""
+
+    def __init__(self, refusal: StructuredResponseFailure, *, reason_code: str, path: str) -> None:
+        super().__init__(refusal.attempts, role=refusal.role)
+        self.reason_code = reason_code
+        self.path = path
+        self.easyicu_safe_diagnostic = ProgressivePlanCompileError(
+            reason_code, "Clarify the unresolved requirement in the research question.",
+            path=path, element="question_requirements", question_required=True,
+        ).easyicu_safe_diagnostic
+
+
 def _question_requirement_schema_feedback(
     exc: ValidationError, request: FamilySpecRequest
 ) -> list[dict[str, Any]]:
@@ -1138,7 +1209,11 @@ def _question_requirement_schema_feedback(
         record for record in records
         if record["type"] == "extra_forbidden" and record["loc"][:1] == ("question_requirements",)
     ]
-    if not extras:
+    located = [
+        record for record in records
+        if record["type"] != "extra_forbidden" and record["loc"][:1] == ("question_requirements",)
+    ]
+    if not extras and not located:
         return []
     properties = question_requirements_schema(
         request.variable_roster, effect_measures=_requirement_effect_measures(request),
@@ -1159,7 +1234,105 @@ def _question_requirement_schema_feedback(
         )
         suffix = f" Offending key: {offending!r}.{hint}" if offending else ""
         record["msg"] = f"Remove the extra key. Allowed keys: {', '.join(sorted(keys))}.{suffix}"
+    example = json.dumps({
+        "kind": "analysis", "quote": "Report totals; audit completeness.",
+        "coverage": "plan", "clauses": ["Report totals", "audit completeness"],
+        "id": "r1", "concepts": [], "deliverable_kinds": [], "analysis_exposures": [],
+        "gap": None, "note": None, **({"effect_measure": None} if "effect_measure" in properties else {}),
+    }, separators=(",", ":"))
+    for record in located:
+        record["msg"] += (
+            f" Example: {example}. "
+            "Copy one contiguous span of the actual question or use its offered @q anchor. "
+            "Keep the valid requirements in the response."
+        )
     return records
+
+
+def _is_clause_refusal(issue: Mapping[str, Any]) -> bool:
+    error = issue.get("ctx", {}).get("error")
+    diagnostic = getattr(error, "easyicu_safe_diagnostic", {})
+    return diagnostic.get("reason_code") == INVALID_REQUIREMENT_CLAUSES
+
+
+def _retained_requirement_rows(
+    payload: dict[str, Any], request: FamilySpecRequest,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Keep source-bound rows and remember any still requiring a quote correction."""
+    rows, unbound = bind_requirement_quotes(
+        payload.get("question_requirements"), request.research_question,
+    )
+    rejected = {index for index, _ in unbound}
+    grounded = {}
+    unresolved = {}
+    roster = set(request.variable_roster)
+    if isinstance(rows, list):
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or "extraction_issue" in row:
+                continue
+            try:
+                item = QuestionRequirement.model_validate(row)
+            except ValidationError as error:
+                if not all(_is_clause_refusal(issue) for issue in error.errors()):
+                    continue
+                try:
+                    item = QuestionRequirement.model_validate({**row, "clauses": []})
+                except ValidationError:
+                    continue
+            if not set(item.concepts) <= roster:
+                continue
+            if index in rejected:
+                unresolved[item.id] = row
+            else:
+                grounded[normalize_question_quote(item.quote)] = row
+    return grounded, unresolved
+
+
+def _restore_requirement_rows(
+    payload: dict[str, Any], request: FamilySpecRequest,
+    retained: dict[str, dict[str, Any]], unresolved: dict[str, dict[str, Any]],
+) -> None:
+    if not retained and not unresolved:
+        return
+    rows, _ = bind_requirement_quotes(payload.get("question_requirements", []), request.research_question)
+    if not isinstance(rows, list):
+        return
+    quotes = {
+        normalize_question_quote(row["quote"]) for row in rows
+        if isinstance(row, dict) and isinstance(row.get("quote"), str)
+    }
+    ids = {row.get("id") for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    payload["question_requirements"] = [
+        *rows,
+        *(row for key, row in unresolved.items() if key not in ids),
+        *(row for quote, row in retained.items() if quote not in quotes),
+    ]
+
+
+def _partial_requirement_payload(
+    payload: dict[str, Any], refusal: BaseException | None,
+) -> tuple[dict[str, Any], frozenset[int]] | None:
+    """Prepare a partial plan only for a grounded list with localized clause errors."""
+    if isinstance(refusal, _QuestionRequirementSchemaRefusal):
+        refusal = refusal.__cause__
+    if not isinstance(refusal, ValidationError):
+        return None
+    rows = payload.get("question_requirements")
+    pending: set[int] = set()
+    for issue in refusal.errors(include_url=False):
+        path = issue["loc"]
+        if len(path) != 3 or path[0] != "question_requirements" or not _is_clause_refusal(issue):
+            return None
+        pending.add(path[1])
+    if not pending or not isinstance(rows, list) or len(pending) >= len(rows):
+        return None
+    return {
+        **payload,
+        "question_requirements": [
+            {**row, "clauses": []} if index in pending else row
+            for index, row in enumerate(rows)
+        ],
+    }, frozenset(pending)
 
 
 def question_requirement_gap_feedback(
@@ -1792,6 +1965,9 @@ def run_family_spec_attempt(
     attempt.prompt_metrics["capability_gap_repair"] = gap_repair.loop.receipt
     protected_requirements: set[tuple[str, str]] = set()
     protected_plan_claims: set[tuple[str, str]] = set()
+    retained_rows: dict[str, dict[str, Any]] = {}
+    unresolved_rows: dict[str, dict[str, Any]] = {}
+    last_payload: dict[str, Any] = {}
 
     try:
         decided_exposures = exposure_arrangement_decisions(context)
@@ -1799,8 +1975,10 @@ def run_family_spec_attempt(
         # The requirement outcome owner refuses a malformed record itself.
         decided_exposures = ()
 
-    def parse_spec(raw: str) -> tuple[FamilyPlanSpec, FamilySkeletonDraft, object]:
-        nonlocal parse_attempts
+    def parse_spec(
+        raw: str, *, partial: tuple[dict[str, Any], frozenset[int]] | None = None,
+    ) -> tuple[FamilyPlanSpec, FamilySkeletonDraft, object]:
+        nonlocal parse_attempts, last_payload
         parse_attempts += 1
         staged_typings: object = ()
 
@@ -1809,9 +1987,12 @@ def run_family_spec_attempt(
             staged_typings = proposals
 
         try:
-            spec = (
-                parse_family_plan_spec(raw, request, capture_typings=capture_typings)
-                if typing_shadow_enabled() else parse_family_plan_spec(raw, request)
+            if partial is None:
+                last_payload = _family_spec_payload(raw)
+                _restore_requirement_rows(last_payload, request, retained_rows, unresolved_rows)
+            payload, pending = partial if partial is not None else (last_payload, frozenset())
+            spec = _bind_family_plan_spec(
+                payload, request, capture_typings=capture_typings, pending_clauses=pending,
             )
             ungrounded_choices = {
                 item.id: list(item.analysis_exposures)
@@ -1954,29 +2135,58 @@ def run_family_spec_attempt(
                 f"{rejection}\n\nRejected response:\n{raw}",
                 "family_spec_rejected",
             )
-            if isinstance(exc, ValidationError) and (
-                feedback := _question_requirement_schema_feedback(exc, request)
-            ):
+            feedback = _question_requirement_schema_feedback(exc, request) if isinstance(exc, ValidationError) else []
+            quote_refusal = isinstance(exc, FamilySpecError) and exc.reason_code == QUOTE_NOT_IN_QUESTION
+            if feedback or quote_refusal:
+                grounded, unresolved = _retained_requirement_rows(payload, request)
+                retained_rows.update(grounded)
+                for row in grounded.values():
+                    unresolved_rows.pop(row["id"], None)
+                unresolved_rows.update(unresolved)
+            if feedback:
                 raise _QuestionRequirementSchemaRefusal(feedback) from exc
             raise
 
-    spec, draft, staged_typings = call_llm_with_structured_retry(
-        llm,
-        messages,
-        parser=parse_spec,
-        retryable_parse_error=retryable_parse_error,
-        role=FAMILY_SPEC_ROLE,
-        max_retries=parse_limit,
-        max_tokens=FAMILY_SPEC_MAX_OUTPUT_TOKENS,
-        temperature=0.2,
-        # The spec is small: showing the rejected answer beside the
-        # validator's reason lets the retry correct that answer instead of
-        # regenerating it and failing on a different field.
-        include_failed_response_on_retry=True,
-        progress_callback=gap_repair.on_progress,
-        structured_output=schema,
-        format_reminder=response_shape,
-    )
+    try:
+        spec, draft, staged_typings = call_llm_with_structured_retry(
+            llm,
+            messages,
+            parser=parse_spec,
+            retryable_parse_error=retryable_parse_error,
+            role=FAMILY_SPEC_ROLE,
+            max_retries=parse_limit,
+            max_tokens=FAMILY_SPEC_MAX_OUTPUT_TOKENS,
+            temperature=0.2,
+            include_failed_response_on_retry=True,
+            progress_callback=gap_repair.on_progress,
+            structured_output=schema,
+            format_reminder=response_shape,
+        )
+    except StructuredResponseFailure as refusal:
+        cause = refusal.__cause__
+        if isinstance(cause, FamilySpecError) and cause.reason_code == QUOTE_NOT_IN_QUESTION:
+            raise QuestionRequirementConfirmationRequired(
+                refusal, reason_code=cause.reason_code, path=cause.path,
+            ) from cause
+        partial = _partial_requirement_payload(last_payload, cause)
+        if partial is None:
+            if isinstance(cause, _QuestionRequirementSchemaRefusal):
+                records = cause.errors()
+                if all(record["loc"][:1] == ("question_requirements",) for record in records):
+                    last = refusal.attempts[-1]
+                    raise QuestionRequirementConfirmationRequired(
+                        refusal, reason_code=last.reason_code or "question_requirement_extraction_invalid",
+                        path=".".join(str(part) for part in records[0]["loc"]),
+                    ) from cause
+            raise
+        try:
+            spec, draft, staged_typings = parse_spec("", partial=partial)
+        except FamilySpecError as error:
+            if error.reason_code == QUOTE_NOT_IN_QUESTION:
+                raise QuestionRequirementConfirmationRequired(
+                    refusal, reason_code=error.reason_code, path=error.path,
+                ) from error
+            raise
 
     def foundation_repaired(item: ProgressiveFoundationMaterialization) -> None:
         nonlocal draft
