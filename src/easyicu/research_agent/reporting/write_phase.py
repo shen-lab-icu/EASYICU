@@ -1881,7 +1881,7 @@ def _audit_registered_sentences(scaffold, evidence, per_step_records, run_dir) -
     if scaffold:
         adjudicate_registered_sentences(
             scaffold, evidence=evidence, per_step_records=per_step_records,
-            run_dir=run_dir, audit_only=True,
+            run_dir=run_dir, audit_only=True, host_model_rosters=True,
         )
 
 
@@ -1891,7 +1891,7 @@ def _registered_edits_or_rejections(
     """True when registered-sentence adjudication or strict editorial cleaning would edit the scaffold."""
     preview, record_edits = adjudicate_registered_sentences(
         scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
-        unregistered_evidence=unregistered_evidence,
+        unregistered_evidence=unregistered_evidence, host_model_rosters=True,
     )
     _, _, _, editorial_rejections = clean_strict_editorial_prose(preview, strict_enforce)
     return bool(record_edits or editorial_rejections)
@@ -2784,7 +2784,7 @@ def _project_registered_report_content(
     scaffold = render_descriptive_report_claims(
         place_descriptive_report_facts(scaffold, selected_question_facts), primary_result_facts,
     )
-    scaffold = place_prediction_methods(scaffold, evidence=evidence, records=records, plan=plan)
+    scaffold = place_prediction_methods(scaffold, evidence=evidence, records=records, plan=plan, roster_projected=True)
     scaffold, placed_diagnostic_facts = place_methods_promised_result_facts(
         scaffold, records=records, evidence=evidence, reader_display_labels=reader_display_labels,
         context=context, place=place_descriptive_report_facts,
@@ -2933,7 +2933,7 @@ def _bind_and_review_manuscript(
     writer_scaffold = scaffold
     scaffold, editorial_feedback = adjudicate_registered_sentences(
         scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
-        unregistered_evidence=unregistered_evidence,
+        unregistered_evidence=unregistered_evidence, host_model_rosters=True,
     )
     demo_source = registered_demo_source(context)
     if demo_source is not None:

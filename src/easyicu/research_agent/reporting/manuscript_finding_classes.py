@@ -346,12 +346,14 @@ def is_writer_fallback_literature_pending(detail: Any) -> bool:
 class StudyCoordinate:
     kind: str
     value: CoordinateValue | None = None
+    roster_role: str | None = None
 
 
 @dataclass(frozen=True)
 class CovariateRoster:
     ids: frozenset[str]
     ids_by_alias: Mapping[str, str]
+    role: str = "adjustment"
 
     def matches(self, names: frozenset[str]) -> bool:
         return frozenset(self.ids_by_alias.get(name) for name in names) == self.ids
@@ -364,6 +366,7 @@ class RecordedCoordinate:
     subsection: str | None = None
     covariate_roster: CovariateRoster | None = None
     record: RegisteredRecord | None = None
+    host_template: str | None = None
 
 
 @dataclass
@@ -375,10 +378,13 @@ class RegisteredSentenceFacts:
     outcome_aliases: frozenset[str] = frozenset()
     source_record: RegisteredRecord | None = None
     version_record: RegisteredRecord | None = None
+    verified_evidence_ids: frozenset[str] = frozenset()
 
     def matches(self, claimed: StudyCoordinate) -> bool | None:
         fact = self.coordinates.get(claimed.kind)
         if fact and fact.values and claimed.value is not None:
+            if fact.covariate_roster and claimed.roster_role != fact.covariate_roster.role:
+                return False
             if claimed.value in fact.values:
                 return True
             if fact.covariate_roster is not None and isinstance(claimed.value, frozenset):
@@ -445,10 +451,32 @@ _PRIMARY_MODEL = re.compile(
     r"(?:was fitted using|was|used)|we (?:fitted|fit|used|applied)) (?:an? )?(.+)$", re.I,
 )
 _ROSTER = re.compile(
-    r"^(?:(?:the )?(?:primary )?adjustment set (?:was|comprised|consisted of|included)|"
-    r"(?:the )?primary (?:analysis|model) adjusted for|we adjusted for|"
-    r"(?:the )?(?:primary )?(?:covariates|predictors) (?:were|were limited to|included)) (.+)$", re.I,
+    r"^(?:(?:the )?(?:primary )?adjustment set (?:was restricted to|was limited to|was|comprised|consisted of|included)|"
+    r"(?:the )?(?:registered )?primary (?:analysis|model) adjusted for|we adjusted for|"
+    r"(?:the )?(?:primary )?covariates (?:were limited to|were|included)|"
+    r"(?P<predictors>(?:the )?(?:primary )?predictors? (?:were limited to|were|included)|"
+    r"(?:the )?(?:primary )?predictor (?:set|roster) (?:was|included|comprised|consisted of))) (?P<value>.+)$",
+    re.I,
 )
+_ROSTER_CONTRACT_SUFFIX = re.compile(
+    r",\s+as (?:specified|defined|documented|listed) (?:by|in) (?:the )?(?:[a-z]+ )*"
+    r"(?:plan|protocol|contract|record)$", re.I,
+)
+_NON_ROSTER_VALUE = re.compile(
+    r"^(?:not (?:included|used|adjusted|measured|available|recorded|entered|considered)\b|"
+    r"(?:summari[sz]ed|derived|computed|collected|measured|recorded|constructed) "
+    r"(?:from|over|within|using|during|at|after|before)\b)", re.I,
+)
+_PREDICTOR_MEASUREMENT_SCOPE = re.compile(
+    r"\s+from\s+(?=(?:the\s+)?(?:first|initial|preceding|previous)\b[^.;]*\b(?:hours?|days?|minutes?)\b)", re.I,
+)
+
+
+def predictor_measurement_clause(text: str) -> tuple[str, str]:
+    """Keep an adjoining measurement window under its original citation."""
+    if match := _PREDICTOR_MEASUREMENT_SCOPE.search(text):
+        return text[:match.start()], "The measurement summaries used observations " + text[match.start():].lstrip()
+    return text, ""
 _POPULATION = re.compile(
     r"^(?:(?:the )?(?:study |analysis )?cohort|we) "
     r"(?P<verb>included|excluded|was restricted to|was defined as) (?P<only>only )?(?P<value>.+)$",
@@ -554,8 +582,14 @@ def _method_coordinates(prose: str) -> tuple[StudyCoordinate, ...]:
     if re.match(r"^(?:the )?(?:prediction |analysis )?landmark (?:was|occurred)", prose, re.I):
         return (StudyCoordinate("landmark"),)
     if match := _ROSTER.fullmatch(prose):
-        value = None if re.search(r"\b(?:such as|including|prespecified|relevant|selected)\b", match[1], re.I) else _names(match[1])
-        return (StudyCoordinate("covariates", value),)
+        names = _ROSTER_CONTRACT_SUFFIX.sub("", match["value"])
+        role = "prediction" if match["predictors"] else "adjustment"
+        if _NON_ROSTER_VALUE.match(names):
+            return ()
+        if role == "prediction":
+            names, _ = predictor_measurement_clause(names)
+        value = None if re.search(r"\b(?:such as|including|prespecified|relevant|selected)\b", names, re.I) else _names(names)
+        return (StudyCoordinate("covariates", value, role),)
     if match := _PRIMARY_MODEL.fullmatch(prose):
         model = _model(match[1])
         if model or re.search(r"\b(?:regression|model|estimator|classifier)\b", prose, re.I):
@@ -628,7 +662,7 @@ _BACKGROUND = frozenset({"introduction", "discussion", "limitations"})
 
 
 def classify_registered_sentence(
-    text: str, section: str, facts: RegisteredSentenceFacts,
+    text: str, section: str, facts: RegisteredSentenceFacts, *, preserve_model_rosters: bool = False,
 ) -> RegisteredSentenceDecision | None:
     """Classify explicit coordinates before considering an editorial change."""
     coordinates = sentence_coordinates(text, section)
@@ -661,11 +695,16 @@ def classify_registered_sentence(
         or _READER_CODE_EXCERPT.search(text) or _looks_qualitative_scientific_assertion(text)
     ):
         return None
+    prose = SENTENCE_CITATIONS_RE.sub("", text).strip().rstrip(".。!?").rstrip()
+    if (roster := _ROSTER.fullmatch(prose)) and _NON_ROSTER_VALUE.match(roster["value"]):
+        return None
     if coordinates and section in {*_BACKGROUND, "methods"}:
         claimed = coordinates[0]
         if claimed.kind in {"source", "version"} or _GENERIC_METHOD.search(text) and claimed.kind == "procedure":
             return None
         record = facts.coordinates.get(claimed.kind)
+        if preserve_model_rosters and record and record.host_template and claimed.kind == "covariates":
+            return None
         if record and record.template:
             return RegisteredSentenceDecision(METHOD_SENTENCE_REWRITTEN, record.template, record.subsection)
         return RegisteredSentenceDecision(METHOD_SENTENCE_REMOVED)

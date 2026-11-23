@@ -1180,8 +1180,8 @@ def _render_writer_evidence_digest(
             "Where a row carries executed_method_design, describe that step's "
             "time grid, eligibility rule and model from it; a run-context time "
             "window does not describe it. "
-            "State each adjustment_statement in the report's methods, using the reader labels "
-            "for its covariates; an empty adjustment set must be described as without adjustment covariates.",
+            "State each adjustment_statement in the report's methods as an adjusted or unadjusted fit. "
+            "The host inserts the primary model's exact roster. Do not enumerate adjustment covariates or predictors.",
         ]
     )
     if method_rows:
