@@ -11,20 +11,89 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from easyicu.research_agent.authority.current_case_scientific_runtime import LandmarkSplineRuntimeAuthority
+from easyicu.research_agent.authority.current_case_scientific_runtime import build_current_case_scientific_runtime_authority
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.authority.scientific_claims import derive_scientific_claim_drafts
 from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.contracts.functional_form import FunctionalFormSpec
 from easyicu.research_agent.execution.runners.functional_form_effect_products import consume_functional_form_effects
 from easyicu.research_agent.execution.runners.landmark_spline_executor import run_landmark_spline_association
 from easyicu.research_agent.execution.runners.selection import select_standard_executor
 from easyicu.research_agent.execution.runners.typed_input_binding import load_typed_input
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
 from easyicu.research_agent.robustness.panel import write_locked_robustness_specs
-from easyicu.research_agent.schema import AnalysisStep
+from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep, ConceptDescriptor, ResearchContext
 
-from .test_functional_form_target import _bound_sensitivity, _form, _synthetic_frame
-from ..planning.progressive_planner_fixtures import _context
+
+def _runtime(*, clustered):
+    body = {
+        "schema_version": "easyicu.landmark_spline_runtime_authority/4" if clustered else "easyicu.landmark_spline_runtime_authority/2",
+        "authority_kind": "landmark_spline_association",
+        "protocol_content_sha256": canonical_sha256({"protocol": "synthetic functional-form refit"}),
+        "plan_method": "signed_landmark_restricted_cubic_spline",
+        "plan_intent": "Estimate the synthetic landmark association.",
+        "plan_outputs": ["table:primary_contrasts", "table:primary_curve", "table:primary_linear_sensitivity",
+                         "table:adjusted_absolute_risk", "table:population_flow", "log:primary_receipt"],
+        "exposure_column": "synthetic_marker",
+        "outcome_column": "event_flag",
+        "outcome_time_column": "event_hours",
+        "observation_duration_column": "observation_days",
+        "observation_duration_unit": "days",
+        "landmark_hours": 24,
+        "required_adjustment_columns": ["baseline_measure", "baseline_group", "baseline_score"],
+        "categorical_adjustment_columns": ["baseline_group"],
+        "alternative_exposure_columns": [],
+        "adjusted_absolute_risk_product": "table:adjusted_absolute_risk",
+        "population_flow_product": "table:population_flow",
+        "variable_opportunity_sensitivity_product": None,
+        "spline_knot_quantiles": [0.1, 0.5, 0.9],
+        "spline_reference": "median_in_primary_population",
+        "curve_quantile_range": [0.1, 0.9],
+        "curve_points": 41,
+        "linear_sensitivity_per_unit": 1.0,
+        "interpretation": "descriptive_prognostic_association_not_causal",
+        "dependence": {
+            "schema_version": "easyicu.planned_dependence/1", "variance_estimator": "cluster_robust",
+            "cluster_unit": "patient", "group_source": "cluster_key", "group_derivation": "identity", "delimiter": None,
+        } if clustered else None,
+    }
+    return build_current_case_scientific_runtime_authority(body)
+
+
+def _draft(targets):
+    primary = AnalysisStep(
+        step_id="primary", planned_analysis_role="primary", intent="Fit the primary model.",
+        method="adjusted_association_models", inputs=["dataset:analysis_cohort"],
+        expected_outputs=["table:adjusted_association_estimates"],
+    )
+    checks = [AnalysisStep(
+        step_id=f"form_{target}", planned_analysis_role="sensitivity", intent="Refit the specified model term.",
+        method="restricted_cubic_spline_sensitivity", inputs=["table:adjusted_association_estimates"],
+        expected_outputs=[f"table:form_{target}"], sensitivity_spec_ids=[f"shape_{target}"],
+        functional_form_spec=FunctionalFormSpec(target_column=target, knot_quantiles=(0.1, 0.5, 0.9)),
+    ) for target in targets]
+    return AnalysisPlan(research_question="Estimate a synthetic association.", steps=[primary, *checks])
+
+
+def _synthetic_frame():
+    rng = np.random.default_rng(73051)
+    n = 600
+    measure = rng.uniform(22., 88., n)
+    exposure = rng.lognormal(0., .55, n)
+    logit = -2.8 + .25 * exposure + .004 * (measure - 52.) ** 2
+    events = rng.binomial(1, 1 / (1 + np.exp(-logit)))
+    frame = pd.DataFrame({
+        "synthetic_marker": exposure, "baseline_measure": measure, "baseline_group": rng.choice(["A", "B"], n),
+        "event_flag": events, "event_hours": np.where(events, 72., np.nan), "observation_days": 5.,
+        "other_clock_days": 5., "cluster_key": np.repeat(np.arange(n // 2), 2),
+        "baseline_score": rng.integers(0, 6, n).astype(float),
+    })
+    frame.loc[0, ["event_flag", "event_hours"]] = [1, 12.]
+    frame.loc[1, ["observation_days", "other_clock_days"]] = .5
+    frame.loc[2, "baseline_measure"] = np.nan
+    # The reviewed clock includes this row even though the other clock would exclude it.
+    frame.loc[3, "other_clock_days"] = .25
+    return frame
 
 
 def _register_input(store, root, key, path, step_id):
@@ -77,32 +146,19 @@ def _execute_scaffold(step, plan, authority, projection, root, manifest):
     return json.loads((out / "step_summary.json").read_text())
 
 
-def _prepare(root, *, clustered=False, targets=("age",)):
-    projection, original, draft = _bound_sensitivity(targets[0])
-    body = original.model_dump(mode="json", exclude={"execution_contract_sha256"})
-    body["observation_duration_column"] = "los_hospital"
-    if clustered:
-        body.update(schema_version="easyicu.landmark_spline_runtime_authority/4", dependence={
-            "schema_version": "easyicu.planned_dependence/1", "variance_estimator": "cluster_robust",
-            "cluster_unit": "patient", "group_source": "patient_key", "group_derivation": "identity", "delimiter": None,
-        })
-    authority = LandmarkSplineRuntimeAuthority.model_validate_json(json.dumps({**body, "execution_contract_sha256": canonical_sha256(body)}))
-    children = [draft.steps[1].model_copy(update={
-        "step_id": f"form_{target}", "functional_form_spec": _form(target),
-        "sensitivity_spec_ids": [f"shape_{target}"], "expected_outputs": [f"table:form_{target}"],
-    }) for target in targets]
+def _prepare(root, *, clustered=False, targets=("baseline_measure",)):
+    authority = _runtime(clustered=clustered)
+    projection = SimpleNamespace(runtime_projection_sha256=canonical_sha256({"runtime": authority.execution_contract_sha256}))
+    draft = _draft(targets)
     spec = RobustnessSpec(
         spec_id="complete_cases", axis="missing", description="Document the actual primary complete-case set.",
         missing_override={"strategy": "complete_case", "variables": list(authority.model_complete_case_columns)},
     )
     plan = authority.bind_plan(draft.model_copy(update={
-        "steps": [draft.steps[0], *children, _robust_step()], "robustness_specs": [spec],
+        "steps": [*draft.steps, _robust_step()], "robustness_specs": [spec],
     }))
     authority.validate_plan(plan)
     frame = _synthetic_frame()
-    frame["los_hospital"] = frame.los_icu
-    # Hospital, not ICU, is the declared clock. This stay must remain included.
-    frame.loc[3, "los_icu"] = .25
     frame.to_parquet(root / "cohort.parquet", index=False)
     before = hashlib.sha256((root / "cohort.parquet").read_bytes()).hexdigest()
     run_landmark_spline_association(
@@ -111,9 +167,19 @@ def _prepare(root, *, clustered=False, targets=("age",)):
     )
     store = EvidenceStore(root, enforcement_mode="strict")
     write_locked_robustness_specs(run_dir=root, plan=plan, evidence=store, prompt_pack_version=None, llm_signature="offline-fixture")
-    context = _context()
-    variable = context.variables[0].model_copy(update={"name": authority.exposure_column, "description": "Synthetic exposure", "unit": "units"})
-    context = context.model_copy(update={"variables": [*context.variables, variable]})
+    context = ResearchContext(
+        research_question=plan.research_question,
+        cohort={"cohort_name": "synthetic", "database": "synthetic", "n_stays": len(frame)},
+        primary_exposure=authority.exposure_column,
+        target_outcome=authority.outcome_column,
+        variables=[
+            ConceptDescriptor(
+                name=column, dtype=str(frame.dtypes[column]), description=column.replace("_", " "),
+                unit="units" if column == authority.exposure_column else None,
+            )
+            for column in authority.required_columns
+        ],
+    )
     shared = {}
     for key, payload in (("context", context.model_dump(mode="json")), ("plan", plan.model_dump(mode="json"))):
         path = root / f"{key}.json"
@@ -145,7 +211,8 @@ def _prepare(root, *, clustered=False, targets=("age",)):
 
 
 def test_binding_orders_covariate_effect_producer_before_robustness_consumer():
-    _, authority, draft = _bound_sensitivity("age")
+    authority = _runtime(clustered=False)
+    draft = authority.bind_plan(_draft(("baseline_measure",)))
     form_step = draft.steps[1]
     robustness = _robust_step()
     spec = RobustnessSpec(
@@ -176,7 +243,7 @@ def test_binding_orders_covariate_effect_producer_before_robustness_consumer():
 
 @pytest.fixture(scope="module")
 def effects(tmp_path_factory):
-    return _prepare(tmp_path_factory.mktemp("functional-effects"), targets=("age", "charlson_first"), clustered=True)
+    return _prepare(tmp_path_factory.mktemp("functional-effects"), targets=("baseline_measure", "baseline_score"), clustered=True)
 
 
 def _consume_arguments(fixture, child_index=1):
@@ -209,15 +276,15 @@ def test_full_plan_to_native_effects_robustness_claims_and_strict_numbers(effect
     matrix = pd.DataFrame(summary["robustness_rows"])
     assert matrix.loc[matrix.axis == "missing", "independent_variant"].tolist() == [False]
     primary_coordinates = set(matrix.loc[matrix.axis == "primary", "contrast_id"])
-    for target in ("age", "charlson_first"):
+    for child_index, target in enumerate(("baseline_measure", "baseline_score"), start=1):
         rows = matrix[matrix.spec_id == f"shape_{target}"]
         assert len(rows) == 2 and set(rows.contrast_id) == primary_coordinates
-        contract = consume_functional_form_effects(**_consume_arguments(effects, 1 if target == "age" else 2))
+        contract = consume_functional_form_effects(**_consume_arguments(effects, child_index))
         assert contract.n == 597 and contract.cluster_count == 299
-        assert contract.observation_duration_column == "los_hospital"
+        assert contract.observation_duration_column == "observation_days"
         child = effects.children[f"form_{target}"]
         assert "parameter_values" not in json.dumps(child)
-        contract_json = _consume_arguments(effects, 1 if target == "age" else 2)["curve"].functional_form_effects_json.iloc[0]
+        contract_json = _consume_arguments(effects, child_index)["curve"].functional_form_effects_json.iloc[0]
         assert child["functional_form_effect_products"]["contract_sha256"] == hashlib.sha256(contract_json.encode()).hexdigest()
         assert len(child["output_files"]) == 3
         assert contract.primary_exposure_nonlinearity_p_value == pytest.approx(
@@ -227,7 +294,7 @@ def test_full_plan_to_native_effects_robustness_claims_and_strict_numbers(effect
     assert len(claims) == 7
     assert [c.analysis_role for c in claims] == ["primary", "primary", "sensitivity", "sensitivity", "sensitivity", "sensitivity", "sensitivity"]
     assert all("shape_" not in claim.estimand for claim in claims[3:])
-    for target in ("age", "charlson_first"):
+    for target in ("baseline_measure", "baseline_score"):
         reader_target = target.replace("_", " ")
         assert any(
             f"prespecified sensitivity: {reader_target} modeled with its reviewed restricted cubic spline"
@@ -244,14 +311,14 @@ def test_full_plan_to_native_effects_robustness_claims_and_strict_numbers(effect
     for forbidden in ("covariance_matrix", "parameter_values", "contrast_vector", "functional_form_effects_json"):
         assert forbidden not in digest
         assert all(forbidden not in claim.source_field for claim in effects.store.numeric_claims())
-    assert "shape_age" not in digest and "shape_charlson_first" not in digest
-    assert "prespecified sensitivity: age modeled" in digest
-    assert "prespecified sensitivity: charlson first modeled" in digest
+    assert "shape_baseline_measure" not in digest and "shape_baseline_score" not in digest
+    assert "prespecified sensitivity: baseline measure modeled" in digest
+    assert "prespecified sensitivity: baseline score modeled" in digest
     assert len(digest.encode()) < 64 * 1024
     (effects.root / "writer-digest.txt").write_text(digest)
     (effects.root / "projection-receipt.json").write_text(json.dumps({
         "synthetic_only": True, "provider_calls": 0,
-        "continuous_adjustment_targets": ["age", "charlson_first"],
+        "continuous_adjustment_targets": ["baseline_measure", "baseline_score"],
         "n": summary["complete_case_n"], "clusters": contract.cluster_count,
         "independent_variants": summary["n_converged_variants"],
         "native_scientific_claims": len(claims),
@@ -264,7 +331,7 @@ def test_full_plan_to_native_effects_robustness_claims_and_strict_numbers(effect
 
 
 @pytest.mark.parametrize("clustered", [False, True])
-@pytest.mark.parametrize("target", ["age", "charlson_first"])
+@pytest.mark.parametrize("target", ["baseline_measure", "baseline_score"])
 def test_full_curve_matches_independent_truncated_power_basis(tmp_path, clustered, target):
     import statsmodels.api as sm
 
@@ -272,22 +339,22 @@ def test_full_curve_matches_independent_truncated_power_basis(tmp_path, clustere
     arguments = _consume_arguments(fixture)
     contract = consume_functional_form_effects(**arguments)
     source = fixture.frame
-    rows = source.loc[((source.death == 0) | (source.death_time > 24)) & (source.los_hospital >= 1)].dropna(
-        subset=["lact_max", "death", "age", "sex", "charlson_first"],
+    rows = source.loc[((source.event_flag == 0) | (source.event_hours > 24)) & (source.observation_days >= 1)].dropna(
+        subset=["synthetic_marker", "event_flag", "baseline_measure", "baseline_group", "baseline_score"],
     )
-    assert 3 in rows.index and rows.loc[3, "los_icu"] < 1
+    assert 3 in rows.index and rows.loc[3, "other_clock_days"] < 1
     def nonlinear(values, knots):
         lo, mid, hi = knots
         return (np.maximum(values - lo, 0)**3 - np.maximum(values - mid, 0)**3 * (hi-lo)/(hi-mid)
                 + np.maximum(values-hi, 0)**3 * (mid-lo)/(hi-mid)) / (hi-lo)**2
-    exposure_knots = np.quantile(rows.lact_max, [.1, .5, .9])
+    exposure_knots = np.quantile(rows.synthetic_marker, [.1, .5, .9])
     design = pd.DataFrame({
-        "const": 1., "exposure": rows.lact_max, "exposure_nonlinear": nonlinear(rows.lact_max, exposure_knots),
-        "age": rows.age, "sex_M": (rows.sex == "M").astype(float), "charlson": rows.charlson_first,
+        "const": 1., "exposure": rows.synthetic_marker, "exposure_nonlinear": nonlinear(rows.synthetic_marker, exposure_knots),
+        "measure": rows.baseline_measure, "group_B": (rows.baseline_group == "B").astype(float), "score": rows.baseline_score,
         "target_nonlinear": nonlinear(rows[target], np.quantile(rows[target], [.1, .5, .9])),
     })
-    kwargs = {"cov_type": "cluster", "cov_kwds": {"groups": rows.patient_key}} if clustered else {}
-    fit = sm.GLM(rows.death, design, family=sm.families.Binomial()).fit(maxiter=200, **kwargs)
+    kwargs = {"cov_type": "cluster", "cov_kwds": {"groups": rows.cluster_key}} if clustered else {}
+    fit = sm.GLM(rows.event_flag, design, family=sm.families.Binomial()).fit(maxiter=200, **kwargs)
     curve = arguments["curve"]
     grid = curve.exposure_value.to_numpy()
     vectors = np.zeros((len(grid), design.shape[1]))
@@ -303,7 +370,7 @@ def test_full_curve_matches_independent_truncated_power_basis(tmp_path, clustere
     ("status", "failed"), ("analysis_role", "analysis_only"), ("analysis_role", "primary"),
     ("independent_refit", False), ("step_id", "foreign"), ("spec_id", "foreign"),
     ("exposure", "foreign"), ("outcome_time_column", "foreign"),
-    ("observation_duration_column", "los_icu"), ("landmark_hours", 12.),
+    ("observation_duration_column", "other_clock_days"), ("landmark_hours", 12.),
     ("runtime_projection_sha256", "d"*64), ("execution_contract_sha256", "d"*64),
     ("protocol_content_sha256", "d"*64), ("n", 598), ("events", 599),
     ("cluster_count", 298), ("reference", 42.), ("primary_exposure_nonlinearity_p_value", .999),
@@ -374,7 +441,7 @@ def test_invalid_refit_never_writes_success_products(effects, tmp_path, monkeypa
     from easyicu.research_agent.execution.runners import landmark_spline_fit
 
     arguments = _consume_arguments(effects)
-    receipts = effects.children["form_age"]["input_bindings"]
+    receipts = effects.children["form_baseline_measure"]["input_bindings"]
     if mutation == "wrong_parent_effect":
         arguments["contrasts"].loc[0, "adjusted_odds_ratio"] *= 1.01
     elif mutation == "missing_lineage":
