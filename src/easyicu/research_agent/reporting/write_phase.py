@@ -192,6 +192,7 @@ from .writer_evidence import (
     _preferred_writer_evidence_names,
     _render_writer_evidence_digest,
     _render_writer_evidence_digest_v2,
+    repair_writer_sensitivity_counts,
 )
 from .manuscript_state import (
     MANIFEST_COMMENT_RE as _MANIFEST_COMMENT_RE,
@@ -1540,9 +1541,14 @@ def _repair_robustness_reader_prose(
     scaffold: str,
     run_dir: Path,
     findings: List[ValidationFinding],
+    evidence: Any,
+    per_step_records: Sequence[Mapping[str, Any]],
 ) -> str:
-    """Render a single robustness variant as its estimate and interval."""
+    """Repair robustness totals and single-variant estimates before Writer validation."""
 
+    scaffold = repair_writer_sensitivity_counts(
+        scaffold, evidence=evidence, records=per_step_records, findings=findings,
+    )
     repaired, repairs = repair_single_variant_robustness_metric_prose(
         scaffold,
         panel=load_robustness_panel(run_dir / "robustness_panel.json"),
@@ -1907,6 +1913,19 @@ def _audit_registered_sentences(scaffold, evidence, per_step_records, run_dir) -
         )
 
 
+def _adjudicate_writer_scaffold(
+    scaffold, *, evidence, per_step_records, run_dir, findings,
+    unregistered_evidence, host_model_rosters,
+):
+    scaffold = repair_writer_sensitivity_counts(
+        scaffold, evidence=evidence, records=per_step_records, findings=findings,
+    )
+    return adjudicate_registered_sentences(
+        scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
+        unregistered_evidence=unregistered_evidence, host_model_rosters=host_model_rosters,
+    )
+
+
 def _registered_edits_or_rejections(
     scaffold, evidence, per_step_records, unregistered_evidence, strict_enforce,
 ) -> bool:
@@ -2175,7 +2194,7 @@ def _draft_manuscript(
     scaffold = _repair_robustness_reader_prose(
         scaffold=scaffold,
         run_dir=run_dir,
-        findings=findings,
+        findings=findings, evidence=evidence, per_step_records=per_step_records,
     )
     scaffold, placeholder_repairs = _repair_common_writer_placeholders(
         scaffold,
@@ -2989,8 +3008,8 @@ def _bind_and_review_manuscript(
         scaffold, evidence=evidence, records=per_step_records, context=context,
         labels=reader_display_labels, language=manuscript_language, label_spans=label_spans, plan=plan,
     )
-    scaffold, editorial_feedback = adjudicate_registered_sentences(
-        writer_scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
+    scaffold, editorial_feedback = _adjudicate_writer_scaffold(
+        writer_scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None, findings=findings,
         unregistered_evidence=unregistered_evidence, host_model_rosters=True,
     )
     demo_source = registered_demo_source(context)

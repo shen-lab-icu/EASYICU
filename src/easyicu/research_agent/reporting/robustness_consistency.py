@@ -23,11 +23,33 @@ separately for the primary and for each variant.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
-from typing import Literal, Optional
+from typing import Literal, Mapping, Optional, Sequence
+
+import pandas as pd
 
 from ..contracts.effect_scale import describe_effect_scale
+from ..figures.robustness import independent_sensitivity_rows
 from ..robustness.panel import RobustnessPanel, RobustnessPanelRow, row_was_estimated
+
+SENSITIVITY_COUNT_FIELD = "independent_sensitivity_variant_count"
+SENSITIVITY_COUNT_PHRASE = re.compile(
+    r"(?<![\w.,+-])(?P<value>\d+)(?=\s+independent sensitivity variants?\b)", re.I,
+)
+
+
+def independent_registered_rows(rows: Sequence[Mapping]) -> tuple[Mapping, ...]:
+    roles = pd.DataFrame.from_records(rows, columns=["axis", "independent_variant"])
+    return tuple(row for row, keep in zip(rows, independent_sensitivity_rows(roles), strict=True) if keep)
+
+
+def independent_panel_rows(panel: RobustnessPanel) -> tuple[RobustnessPanelRow, ...]:
+    rows = tuple(row for row in panel.rows if row.spec_id != panel.primary_spec_id)
+    roles = pd.DataFrame({"axis": [row.axis for row in rows],
+                          "independent_variant": [row.independent_variant for row in rows]})
+    return tuple(row for row, keep in zip(rows, independent_sensitivity_rows(roles), strict=True) if keep)
+
 
 Tier = Literal[
     "direction_and_magnitude_consistent",
@@ -58,22 +80,26 @@ class ConsistencyReport:
     #: Locked variants with no estimate, and the variants that restate the primary.
     not_estimated: tuple[str, ...]
     restatements: tuple[str, ...]
+    independent_count: int
 
     def count(self, tier: Tier) -> int:
         return sum(1 for item in self.variants if item.tier == tier)
 
     @property
     def text_en(self) -> str:
+        total = self.independent_count
+        noun = "variant" if total == 1 else "variants"
+        overview = f"The grid included {total} independent sensitivity {noun}. " if total else ""
         if not self.comparable:
             return (
-                "The sensitivity analyses are not on one common effect scale with the "
+                overview + "The sensitivity analyses are not on one common effect scale with the "
                 "primary analysis, so their agreement with it is not summarised."
             )
         n = len(self.variants)
         if n == 0:
-            return "No independent sensitivity analysis produced an estimate."
+            return overview + "No independent sensitivity analysis produced an estimate."
         parts = [
-            f"Of {n} independent sensitivity {'analysis' if n == 1 else 'analyses'}, "
+            overview + f"Of {n} estimated {'variant' if n == 1 else 'variants'}, "
             f"{self.count('direction_and_magnitude_consistent')} had a point estimate on the "
             "same side of the null as the primary analysis and inside its 95% confidence "
             f"interval, {self.count('direction_consistent_magnitude_differs')} were on the same "
@@ -94,14 +120,16 @@ class ConsistencyReport:
 
     @property
     def text_zh(self) -> str:
+        total = self.independent_count
+        overview = f"分析网格包括 {total} 项独立敏感性分析。" if total else ""
         if not self.comparable:
-            return "敏感性分析与主分析不在同一效应尺度上，因此不汇总它们与主分析的一致程度。"
+            return overview + "敏感性分析与主分析不在同一效应尺度上，因此不汇总它们与主分析的一致程度。"
         n = len(self.variants)
         if n == 0:
-            return "没有任何独立的敏感性分析得到估计值。"
+            return overview + "没有任何独立的敏感性分析得到估计值。"
         crossing = sum(1 for item in self.variants if item.ci_includes_null)
         text = (
-            f"{n} 项独立敏感性分析中，{self.count('direction_and_magnitude_consistent')} 项的点估计与主分析"
+            overview + f"{n} 项得到估计值的分析中，{self.count('direction_and_magnitude_consistent')} 项的点估计与主分析"
             f"位于无效值的同一侧且落在主分析 95% 置信区间内，{self.count('direction_consistent_magnitude_differs')} 项"
             f"方向一致但落在该区间外，{self.count('direction_opposite')} 项位于无效值另一侧或恰在无效值上。"
             f"主分析的 95% 置信区间{'包含' if self.primary_ci_includes_null else '不包含'}无效值；"
@@ -145,20 +173,20 @@ def robustness_consistency(panel: RobustnessPanel) -> ConsistencyReport:
     """Read the whole panel; no variant is dropped for its direction."""
 
     primary = next((row for row in panel.rows if row.spec_id == panel.primary_spec_id), None)
-    others = [row for row in panel.rows if row.spec_id != panel.primary_spec_id]
+    others = [row for row in panel.rows if row.spec_id != panel.primary_spec_id and row.axis != "primary"]
     restatements = tuple(row.spec_id for row in others if not row.independent_variant)
-    candidates = [row for row in others if row.independent_variant]
+    candidates = independent_panel_rows(panel)
     not_estimated = tuple(row.spec_id for row in candidates if not _estimated(row))
     estimated = [row for row in candidates if _estimated(row)]
     if primary is None or not _estimated(primary):
-        return ConsistencyReport(False, None, None, (), not_estimated, restatements)
+        return ConsistencyReport(False, None, None, (), not_estimated, restatements, len(candidates))
     identities = {
         (row.effect_scale, row.estimand_id, row.contrast_id, row.effect_unit)
         for row in (primary, *estimated)
     }
     scale = describe_effect_scale(primary.effect_scale)
     if not scale.recognised or len(identities) != 1 or not all(next(iter(identities))):
-        return ConsistencyReport(False, None, None, (), not_estimated, restatements)
+        return ConsistencyReport(False, None, None, (), not_estimated, restatements, len(candidates))
     null = float(scale.null_value)
     variants = tuple(
         VariantConsistency(
@@ -172,7 +200,7 @@ def robustness_consistency(panel: RobustnessPanel) -> ConsistencyReport:
     return ConsistencyReport(
         True, null,
         _includes(float(primary.ci_low), float(primary.ci_high), null),
-        variants, not_estimated, restatements,
+        variants, not_estimated, restatements, len(candidates),
     )
 
 

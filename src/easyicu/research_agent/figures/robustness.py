@@ -87,6 +87,11 @@ def primary_restatement_rows(frame: pd.DataFrame) -> pd.Series:
     return _independence_flags(frame).eq(False).fillna(False).astype(bool)
 
 
+def independent_sensitivity_rows(frame: pd.DataFrame) -> pd.Series:
+    """Select sensitivity rows by role, including variants without an estimate."""
+    return frame["axis"].ne("primary") & ~primary_restatement_rows(frame)
+
+
 def assess_robustness_effect_comparability(
     frame: pd.DataFrame,
 ) -> RobustnessEffectComparability:
@@ -471,6 +476,7 @@ __all__ = [
     "RobustnessEffectComparability",
     "assess_robustness_effect_comparability",
     "draw_robustness_coverage",
+    "independent_sensitivity_rows",
     "prepare_robustness_coverage",
     "primary_restatement_rows",
     "robustness_matrix_to_coverage",

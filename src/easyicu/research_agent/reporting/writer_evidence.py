@@ -13,13 +13,14 @@ import hashlib
 import io
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import pandas as pd
 
 from easyicu.databases.profiles import database_display_name
-from ..schema import ResearchContext
+from ..schema import ResearchContext, ValidationFinding
 from ..gates.publication_disclosure import SMALL_CELL_BELOW
 from ..research_context.outbound import (
     SUPPRESSED_COUNT, complementary_suppressed_fields, project_outbound_counts, project_outbound_step_summary,
@@ -31,7 +32,10 @@ from ..authority.target_trial_scientific_claims import (
 )
 from .readiness import _blocked_outcome_step_ids
 from .manuscript_provenance import verified_evidence_json as _verified_evidence_json
-from .robustness_consistency import robustness_consistency, writer_lines as consistency_writer_lines
+from .robustness_consistency import (
+    SENSITIVITY_COUNT_FIELD, independent_panel_rows, independent_registered_rows, robustness_consistency,
+    writer_lines as consistency_writer_lines,
+)
 from ..robustness.panel import (
     ROBUSTNESS_NOT_ESTIMABLE_REASONS,
     RobustnessPanel,
@@ -1912,17 +1916,17 @@ def _render_robustness_panel_block(
     # A variant its data could not answer has no fit that could converge, so
     # the convergence wording below never covers it.
     not_estimable_ids = {spec_id for spec_id, _reason in not_estimable}
-    variant_rows = [
-        row
-        for row in panel.rows
-        if row.spec_id != panel.primary_spec_id
-        and row.independent_variant
-        and row.spec_id not in not_estimable_ids
-    ]
-    if any(row_was_estimated(row) for row in variant_rows):
+    independent = independent_panel_rows(panel)
+    variant_rows = [row for row in independent if row.spec_id not in not_estimable_ids]
+    n_estimated = sum(row_was_estimated(row) for row in variant_rows)
+    lines.append(
+        f"registered grid: n_independent={len(independent)} independent sensitivity variant rows, "
+        "including any without an estimate. Use this total when describing the grid."
+    )
+    if n_estimated:
         lines.append(
             "variants: "
-            f"n_variants={panel.n_variants}, "
+            f"n_variants={n_estimated}, "
             + (
                 "confidence-interval envelope across comparable results "
                 f"[{_fmt_panel_number(panel.range_low)}, {_fmt_panel_number(panel.range_high)}]"
@@ -1933,7 +1937,7 @@ def _render_robustness_panel_block(
     elif variant_rows:
         lines.append(
             "variants: "
-            f"n_variants={panel.n_variants}, "
+            "n_variants=0, "
             "no robustness variants converged "
             "(see robustness_panel.json for MVP boundary reasons)"
         )
@@ -1955,8 +1959,7 @@ def _render_robustness_panel_block(
             + ", ".join(unexecuted)
             + ". Report each as a pre-specified sensitivity analysis the run did "
             "not carry out, for the reason its row's notes record; none of them "
-            "is among the n_variants analyses or in any count of sensitivity "
-            "analyses."
+            "is among the n_variants analyses with estimates."
         )
     if not_estimable:
         lines.append(
@@ -1970,7 +1973,7 @@ def _render_robustness_panel_block(
             "among the n_variants analyses."
         )
     for row in panel.rows:
-        if row.spec_id == panel.primary_spec_id:
+        if row.spec_id == panel.primary_spec_id or row.axis == "primary":
             continue
         lines.append(
             f"{'variant' if row.independent_variant else 'documentation only (not an independent refit)'}: "
@@ -1984,44 +1987,50 @@ def _render_robustness_panel_block(
     return lines
 
 
-def _render_executed_robustness_authority(
-    records: Sequence[Mapping[str, Any]] | None,
-) -> List[str]:
-    """Prefer one executed typed robustness result over a stale panel."""
+def _registered_robustness_rows(summary: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    rows = summary.get("robustness_rows")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, Mapping)
+        and isinstance(row.get("axis"), str)
+        and row.get("axis").strip()
+        and (row.get("independent_variant") is None or isinstance(row["independent_variant"], bool))
+        for row in rows
+    ):
+        return []
+    return rows
 
-    candidates: list[Mapping[str, Any]] = []
-    for record in records or ():
+
+def _executed_robustness_record(
+    records: Sequence[Mapping[str, Any]] | None,
+) -> Mapping[str, Any] | None:
+    candidates = []
+    for record in current_step_records(records or ()):
         if str(record.get("status") or "").strip().lower() != "ok":
             continue
         summary = record.get("step_summary")
         if not isinstance(summary, Mapping):
             continue
-        rows = summary.get("robustness_rows")
-        converged = summary.get("n_converged_variants")
         if (
             summary.get("analysis_family") == "robustness_sensitivity"
-            and isinstance(rows, list)
-            and rows
-            and isinstance(converged, (int, float))
-            and converged > 0
+            and _registered_robustness_rows(summary)
+            and record.get("step_summary_evidence_id")
         ):
             candidates.append(record)
-    if len(candidates) != 1:
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _render_executed_robustness_authority(
+    records: Sequence[Mapping[str, Any]] | None,
+) -> List[str]:
+    """Prefer one executed typed robustness result over a stale panel."""
+
+    record = _executed_robustness_record(records)
+    if record is None:
         return []
-    record = candidates[0]
     summary = record["step_summary"]
-    rows = [
-        row for row in summary["robustness_rows"] if isinstance(row, Mapping)
-    ]
-    summary_evidence = record.get("step_summary_evidence_id")
-    if not str(summary_evidence or "").strip():
-        return []
-    independent = [
-        row
-        for row in rows
-        if row.get("converged") is True and row.get("independent_variant") is True
-        and row.get("axis") != "primary"
-    ]
+    summary_evidence = record["step_summary_evidence_id"]
+    independent = independent_registered_rows(summary["robustness_rows"])
+    n_converged = sum(row.get("converged") is True for row in independent)
     lines = [
         "EXECUTED ROBUSTNESS AUTHORITY: this typed executed result supersedes "
         "any empty or stale pipeline robustness panel for manuscript claims.",
@@ -2033,9 +2042,11 @@ def _render_executed_robustness_authority(
         f"{_fmt_panel_number(summary.get('primary_ci_high'))}], "
         f"cite={{evidence:{summary_evidence}}}",
         "executed variants: "
-        f"n_converged={len(independent)}, "
+        f"n_converged={n_converged}, "
         f"n_independent={len(independent)}, "
         f"cite={{evidence:{summary_evidence}}}",
+        "Use n_independent for the total registered sensitivity variants, "
+        "including variants without an estimate. Use n_converged only for fit status.",
     ]
     if summary.get("primary_effect_is_nonlinear_curve_summary") is False:
         lines.append(
@@ -2046,6 +2057,121 @@ def _render_executed_robustness_authority(
         if str(limitation or "").strip():
             lines.append(f"limitation: {str(limitation).strip()}")
     return lines
+
+
+@dataclass(frozen=True)
+class _RegisteredSensitivityCount:
+    count: int
+    step_id: str
+    evidence_id: str
+
+
+def _registered_sensitivity_count(
+    evidence: EvidenceStore,
+    records: Sequence[Mapping[str, Any]],
+) -> _RegisteredSensitivityCount | None:
+    if _blocked_outcome_step_ids(evidence.root, records):
+        return None
+    if executed := _executed_robustness_record(records):
+        step_id, source = executed["step_id"], executed["step_summary_evidence_id"]
+        if source not in (executed.get("evidence_ids") or ()):
+            return None
+        record = evidence.get(source)
+        if record is None or record.produced_by_step != step_id:
+            return None
+        try:
+            summary = _verified_evidence_json(evidence, source, exact_evidence_id=True)
+        except RuntimeError:
+            return None
+        if not (rows := _registered_robustness_rows(summary)):
+            return None
+        return _RegisteredSensitivityCount(len(independent_registered_rows(rows)), step_id, source)
+    record = evidence.get("robustness_panel")
+    if record is None:
+        return None
+    try:
+        panel = _load_writer_robustness_panel(run_dir=evidence.root, evidence=evidence)
+    except RuntimeError:
+        return None
+    if panel is None or not any(row.evidence_id or row.point_estimate is not None for row in panel.rows):
+        return None
+    return _RegisteredSensitivityCount(
+        len(independent_panel_rows(panel)), "robustness_panel", record.evidence_id,
+    )
+
+
+_SENSITIVITY_COUNT_WORDS = dict(zip(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen".split(), range(20), strict=True,
+))
+_SENSITIVITY_COUNT_WORDS.update(zip(
+    "twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10), strict=True,
+))
+_SMALL_COUNT_WORDS = "|".join(word for word, value in _SENSITIVITY_COUNT_WORDS.items() if value < 20)
+_TENS_COUNT_WORDS = "|".join(word for word, value in _SENSITIVITY_COUNT_WORDS.items() if value >= 20)
+_UNIT_COUNT_WORDS = "|".join(word for word, value in _SENSITIVITY_COUNT_WORDS.items() if 0 < value < 10)
+_SENSITIVITY_TOTAL = re.compile(
+    r"(?<![\w.,+-])(?<!figure )(?<!table )"
+    rf"(?P<count>\d+(?:,\d{{3}})*|{_SMALL_COUNT_WORDS}|"
+    rf"(?:{_TENS_COUNT_WORDS})(?:[- ](?:{_UNIT_COUNT_WORDS}))?)"
+    r"\s+(?:(?:independent|pre[- ]?specified|registered|planned)\s+)*"
+    r"(?:sensitivity|robustness)\s+(?:analys(?:is|es)|variants?|specifications?)\b"
+    r"(?!\s+(?:(?:could|did)\s+not|converged|failed|(?:was|were)\s+(?:estimable|not\s+estimable)))",
+    re.IGNORECASE,
+)
+
+
+def repair_writer_sensitivity_counts(
+    scaffold: str, *, evidence: EvidenceStore, records: Sequence[Mapping[str, Any]],
+    findings: list[ValidationFinding],
+) -> str:
+    """Reconcile explicit grid totals before the existing manuscript gates."""
+    from .manuscript_audit_repair import sentence_spans
+
+    if not _SENSITIVITY_TOTAL.search(scaffold):
+        return scaffold
+    owners = [
+        span for span in sentence_spans(scaffold)
+        if span.section in {"abstract", "methods", "results"}
+        and _SENSITIVITY_TOTAL.search(scaffold, span.start, span.end)
+    ]
+    authority = _registered_sensitivity_count(evidence, records) if owners else None
+    if authority is None:
+        return scaffold
+
+    expected = authority.count
+    token = f"{{evidence:{authority.evidence_id}}}"
+    noun = "variant" if expected == 1 else "variants"
+    phrase = f"{expected or 'no'} independent sensitivity {noun}"
+
+    def repair(match: re.Match[str]) -> str:
+        raw = match["count"].lower().replace(",", "")
+        claimed = int(raw) if raw.isdigit() else sum(
+            _SENSITIVITY_COUNT_WORDS[word] for word in raw.replace("-", " ").split()
+        )
+        if claimed != expected:
+            findings.append(ValidationFinding(
+                validator="manuscript_numeric_auditor",
+                severity="warning",
+                message="Replaced the Writer's sensitivity count with the total from the registered grid.",
+                evidence_ids=[authority.evidence_id],
+                detail={"metric": SENSITIVITY_COUNT_FIELD, "claimed": claimed, "registered": expected},
+            ))
+        return phrase.capitalize() if match.start() == 0 and expected == 0 else phrase
+
+    if expected:
+        evidence.register_numeric_claim(
+            value=str(expected), canonical=expected, evidence_id=authority.evidence_id,
+            step_id=authority.step_id, source_field=SENSITIVITY_COUNT_FIELD,
+        )
+    for span in reversed(owners):
+        sentence = _SENSITIVITY_TOTAL.sub(repair, scaffold[span.start:span.end])
+        if authority.evidence_id not in span.evidence_ids:
+            # Keep the evidence token with the sentence for the existing binder.
+            prose = sentence.rstrip(".!?")
+            sentence = f"{prose} {token}{sentence[len(prose):]}"
+        scaffold = scaffold[:span.start] + sentence + scaffold[span.end:]
+    return scaffold
 
 
 def _robustness_panel_has_primary_effect(
