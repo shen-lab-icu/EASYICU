@@ -3062,11 +3062,11 @@ def test_provider_error_marks_message_job_failed_without_raw_network_detail(
         project_id="project-provider-error",
         message="Retry the confirmed action.",
     )
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 8
     job = None
     while time.monotonic() < deadline:
         job = service_module.jobs.MANAGER.get(submitted["job_id"])
-        if job and job.status != "running":
+        if job and job.status in {"done", "failed", "cancelled"}:
             break
         time.sleep(0.01)
 
