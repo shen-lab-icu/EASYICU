@@ -1736,6 +1736,7 @@ def audit_manuscript_quality(
     section_map = _sections(text)
     findings: list[ManuscriptQualityFinding] = []
     from .descriptive_report_facts import missing_primary_result_facts
+    from .manuscript_finding_classes import LANDMARK_POPULATION_REPORT_MISSING, LANDMARK_REGISTRATION_MISSING
     from .manuscript_source_name import DEMO_SOURCE_MISSING, mask_registered_demo_identifier, missing_demo_source_sections
     from .manuscript_surface import (
         estimates_without_values,
@@ -1850,7 +1851,24 @@ def audit_manuscript_quality(
             message="The registered prediction outputs lack a complete held-out AUROC interval or outcome frequency.",
         ))
 
-    for section, missing in missing_primary_result_facts(text, expected_primary_result_facts).items():
+    landmark_facts = tuple(fact for fact in expected_primary_result_facts if fact.product_id == "landmark_population")
+    if landmark_facts and not re.search(
+        r"\bAt the landmark, \d+(?:\.\d+)? hours after ICU admission, eligibility required\b",
+        reader_sections.get("Methods", ""),
+    ):
+        findings.append(ManuscriptQualityFinding(
+            code=LANDMARK_REGISTRATION_MISSING, severity="error", section="Methods",
+            message="The executed eligibility landmark and observation clock are unavailable in Methods.",
+        ))
+    for section, missing in missing_primary_result_facts(text, landmark_facts).items():
+        findings.append(ManuscriptQualityFinding(
+            code=LANDMARK_POPULATION_REPORT_MISSING, severity="error", section=section,
+            message="State the omitted population or attrition facts from the registered landmark ledger.",
+            excerpts=tuple(fact.scaffold for fact in missing),
+        ))
+    for section, missing in missing_primary_result_facts(
+        text, tuple(fact for fact in expected_primary_result_facts if fact not in landmark_facts),
+    ).items():
         findings.append(ManuscriptQualityFinding(
             code="MANUSCRIPT_PRIMARY_RESULT_COVERAGE_INCOMPLETE",
             severity="error", section=section,

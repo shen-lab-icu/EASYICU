@@ -18,8 +18,9 @@ from typing import Callable, Mapping, Sequence
 
 from ...utils.death_time_semantics import DEATH_STATUS
 from ..authority.evidence_store import evidence_artifact_basename_stem
-from ..authority.landmark_manuscript_methods import read_landmark_spline_receipt
+from ..authority.landmark_manuscript_methods import legacy_landmark_predicate, read_landmark_spline_receipt
 from ..authority.runtime_artifacts import verified_run_evidence_path
+from ..contracts.landmark_spline_validation import landmark_sensitivity_table_row
 from ..contracts.manuscript_result_structure import COHORT_RESULT_HEADING
 from ..contracts.manuscript_tables import (
     MANUSCRIPT_TABLES_KEY,
@@ -37,6 +38,7 @@ from ..contracts.registered_event_labels import (
 )
 from ..methods.table_one import table_one_spec_sha256
 from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
+from ..research_context.typed import parse_research_context_json
 from ..schema import AnalysisPlan, AnalysisStep, EvidenceRecord, ResearchContext
 from .manuscript_labels import (
     normalize_paper_language,
@@ -349,6 +351,74 @@ def _table_one_landmark_population(
     if receipt and receipt.population_flow and receipt.population_flow[0].stage == "source_cohort":
         return receipt.population_flow[0].n, receipt.complete_case_n
     return None
+
+
+def source_landmark_table_one_counts(plan, evidence, per_step_records):
+    """Registered Table 1 counts on the same input as the signed model."""
+    if plan is None or not any(
+        getattr(step, "method", None) == "signed_landmark_restricted_cubic_spline" for step in plan.steps
+    ):
+        return frozenset()
+    records = evidence.current_verified_records(per_step_records)
+    sources = set()
+    for step in plan.steps:
+        if getattr(step, "table_one_spec", None) is None:
+            continue
+        population = _table_one_landmark_population(plan, step, records, evidence.root)
+        if population is None:
+            continue
+        for record in records:
+            if (record.kind != "statistic" or record.produced_by_step != step.step_id
+                    or not record.relative_path.endswith("__step_summary.json")):
+                continue
+            summary = _step_summary(evidence.root, record)
+            if summary.get("analysis_family") == "grouped_table_one" and summary.get("cohort_n") == population[0]:
+                sources.add(record.evidence_id)
+    return frozenset(sources)
+
+
+def registered_landmark_sensitivity_label(
+    run_dir: Path, table_record: Mapping, records: Sequence[Mapping], header: str,
+) -> str | None:
+    """Resolve a legacy sensitivity column through the exact product owner."""
+    try:
+        table = EvidenceRecord.model_validate(table_record)
+        sources = [
+            EvidenceRecord.model_validate(record) for record in records
+            if isinstance(record, Mapping) and record.get("kind") == "statistic" and table.produced_by_step
+            and record.get("produced_by_step") == table.produced_by_step
+            and record.get("generation_mode") == "deterministic_standard"
+            and str(record.get("relative_path") or "").endswith("__step_summary.json")
+        ]
+        if len(sources) != 1:
+            return None
+        summary = _step_summary(run_dir, sources[0])
+        receipt = read_landmark_spline_receipt(summary)
+        outputs = summary.get("output_files") or {}
+        if receipt is None or not isinstance(outputs, Mapping) or not any(
+            key.startswith("table:") and Path(table.relative_path).name == f"{table.evidence_id}__{value}"
+            for key, value in outputs.items()
+        ):
+            return None
+        predicate = receipt.eligibility_predicate
+        if predicate is None:
+            contexts = [
+                EvidenceRecord.model_validate(record) for record in records if isinstance(record, Mapping)
+                and tuple(record.get(key) for key in ("evidence_id", "kind", "producer", "generation_mode", "produced_by_step"))
+                == ("research_context", "log", "pipeline", "system", None)
+            ]
+            if len(contexts) != 1:
+                return None
+            context = parse_research_context_json(_verified_bytes(run_dir, contexts[0]))
+            specs = getattr(context.user_preferences, "sensitivity_specs", ())
+            matched = legacy_landmark_predicate(specs, receipt.landmark_hours)
+            if matched is None:
+                return None
+            _, predicate = matched
+        return next(iter(landmark_sensitivity_table_row({header: None}, predicate.observation_clock,
+                                                        receipt.landmark_hours)))
+    except (OSError, ValueError):
+        return None
 
 
 def build_manuscript_tables(

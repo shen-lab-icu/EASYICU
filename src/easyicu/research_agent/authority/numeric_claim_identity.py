@@ -7,7 +7,7 @@ import functools
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Literal, Optional, Sequence, Set, Tuple
 
 
 class NumericEffectScale(str, enum.Enum):
@@ -124,6 +124,25 @@ def infer_numeric_claim_identity(
     return scale, estimand
 
 
+CohortCountRole = Literal["source", "eligible", "analysed", "events"]
+
+
+def registered_cohort_count_role(source_field: str) -> CohortCountRole | None:
+    fields = {
+        "scientific_runtime_receipt.population_flow[0].n": "source",
+        "scientific_runtime_receipt.population_flow[1].n": "eligible",
+        "scientific_runtime_receipt.population_flow[3].n": "analysed",
+        "scientific_runtime_receipt.eligibility_exclusions.source_n": "source",
+        "scientific_runtime_receipt.complete_case_n": "analysed",
+        "scientific_runtime_receipt.events": "events",
+        "n_source": "source",
+        "n_eligible": "eligible",
+        "n_complete_case": "analysed",
+        "n_events": "events",
+    }
+    return fields.get(source_field)
+
+
 @dataclass
 class NumericClaim:
     """One manuscript-bindable numeric leaf and its source identity."""
@@ -139,8 +158,10 @@ class NumericClaim:
     formula: Optional[str] = None
     explanation: Optional[str] = None
     derived_from: List[Tuple[str, str]] = field(default_factory=list)
+    count_role: CohortCountRole | None = None
 
     def __post_init__(self) -> None:
+        self.count_role = self.count_role or registered_cohort_count_role(self.source_field)
         declared_scale = coerce_numeric_effect_scale(self.effect_scale)
         inferred_scale, inferred_estimand = infer_numeric_claim_identity(
             self.source_field,
@@ -192,6 +213,8 @@ class NumericClaim:
             payload.pop("formula", None)
             payload.pop("explanation", None)
             payload.pop("derived_from", None)
+        if self.count_role is None:
+            payload.pop("count_role", None)
         return payload
 
     @classmethod

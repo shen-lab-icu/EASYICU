@@ -27,6 +27,10 @@ from ...contracts.figure_plan import (
     cohort_flow_figure_executor_declares_step,
     population_flow_input as _population_flow_input,
 )
+from ...contracts.landmark_spline_validation import (
+    LandmarkEligibilityPredicate, LandmarkObservationClock,
+    landmark_eligibility_text, landmark_observation_label,
+)
 from ...figures.publication import (
     PALETTE_CLINICAL,
     apply_publication_style,
@@ -445,14 +449,26 @@ def _landmark_flow_scope(frame: pd.DataFrame) -> str:
     return "recorded_stages"
 
 
+def _flow_observation_clock(frame: pd.DataFrame) -> LandmarkObservationClock | None:
+    fields = ("observation_clock", "observation_unit")
+    if not any(field in frame for field in fields):
+        return None
+    if not all(field in frame and frame[field].nunique(dropna=False) == 1 for field in fields):
+        raise ValueError("cohort-flow eligibility predicate is inconsistent")
+    return LandmarkEligibilityPredicate.model_validate(frame.loc[:, list(fields)].iloc[0].to_dict()).observation_clock
+
+
 def _landmark_scope_caption(frame: pd.DataFrame, scope: str) -> str | None:
     if scope == "recorded_stages":
         return None
     hours = _landmark_hours(frame)
-    timing = (
-        f"Eligibility is assessed at the {hours:g} h landmark. "
-        if hours is not None else "The landmark time is not recorded. "
-    )
+    clock = _flow_observation_clock(frame)
+    if hours is not None and clock is not None:
+        timing = f"{landmark_eligibility_text(hours, clock)}. "
+    elif hours is not None:
+        timing = f"Eligibility is assessed at the {hours:g} h landmark. "
+    else:
+        timing = "The landmark time is not recorded. " if scope == "eligibility_only" else ""
     eligible = int(frame.loc[
         frame["predicate_kind"].astype(str).str.strip().isin(_LANDMARK_STAGES),
         "n_remaining",
@@ -476,6 +492,7 @@ def _landmark_scope_caption(frame: pd.DataFrame, scope: str) -> str | None:
 
 def _display_labels(
     frame: pd.DataFrame, *, complete: bool, reader_labels: Mapping[str, str] | None = None,
+    reader_projection: bool = False,
 ) -> list[str]:
     """Reader names for each stage, from the ledger's own predicates.
 
@@ -484,9 +501,10 @@ def _display_labels(
     population from a separately established model population.
     """
     hours = _landmark_hours(frame)
+    clock = _flow_observation_clock(frame)
     landmark = (
         f"the {hours:g} h landmark" if hours is not None
-        else "landmark (time not recorded)"
+        else "the landmark" if reader_projection else "landmark (time not recorded)"
     )
     scope = _landmark_flow_scope(frame)
     if not complete:
@@ -514,6 +532,8 @@ def _display_labels(
                 "observed_at_landmark": "Observed",
                 "alive_and_under_observation_at_landmark": "Alive and under observation",
             }[kind]
+            if kind == "alive_and_under_observation_at_landmark" and clock is not None:
+                state = f"Alive and under {landmark_observation_label(clock)}"
             if index == len(frame) - 1 and scope == "eligibility_only":
                 state = "Eligible"
             label = f"{state} at {landmark}"
@@ -1076,6 +1096,7 @@ def run_cohort_flow_figure(
     labels = _display_labels(
         frame, complete=complete,
         reader_labels=figure_language_labels({**descriptions, **(display_labels or {})}, descriptions),
+        reader_projection=scope != "eligibility_only",
     )
     # The normalized columns above are plotting coordinates, not new emitted
     # results. Preserve the upstream value columns exactly so every exported
@@ -1169,6 +1190,7 @@ def run_cohort_flow_figure(
                     "source_data": [source_path.name],
                     "accounting_completeness": completeness,
                     "cohort_flow_scope": scope,
+                    "landmark_hours": _landmark_hours(frame) if scope != "recorded_stages" else None,
                     "paper_grade_cohort_accounting": paper_grade,
                 },
             }

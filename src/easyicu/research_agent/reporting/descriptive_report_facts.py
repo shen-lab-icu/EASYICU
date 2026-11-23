@@ -642,7 +642,7 @@ def concise_results_word_floor(
     return min(200, sum(len(re.findall(r"\b[\w'-]+\b", text)) for text in sentences))
 
 
-def _compile_grouped_table_one_cohort_report_facts(projected, evidence, *, context=None):
+def _compile_grouped_table_one_cohort_report_facts(projected, evidence, *, context=None, plan=None):
     """Copy the cohort count from a verified grouped Table 1 result.
 
     The sentence names the cohort Table 1 read: the closed analysis cohort when
@@ -651,6 +651,9 @@ def _compile_grouped_table_one_cohort_report_facts(projected, evidence, *, conte
     """
 
 
+    from .manuscript_tables import source_landmark_table_one_counts
+
+    source_table_one_ids = source_landmark_table_one_counts(plan, evidence, projected)
     facts = []
     for row in projected:
         summary = row.get("step_summary", {})
@@ -689,6 +692,7 @@ def _compile_grouped_table_one_cohort_report_facts(projected, evidence, *, conte
                 code="table_one_owner_mismatch",
             )
         cohort = (
+            "The source cohort" if source_id in source_table_one_ids else
             "The analysis cohort"
             if is_closed_cohort_product_key(str(source.get("cohort_input_key") or ""))
             else "The study cohort"
@@ -1017,7 +1021,7 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
         plan=plan, include_repair_facts=include_repair_facts, label_spans=label_spans,
     )
     return (
-        *_compile_grouped_table_one_cohort_report_facts(projected, evidence, context=context),
+        *_compile_grouped_table_one_cohort_report_facts(projected, evidence, context=context, plan=plan),
         *compile_cohort_attrition_report_facts(
             projected, evidence, reader_display_labels, context=context, manuscript_language=manuscript_language,
             label_spans=label_spans,

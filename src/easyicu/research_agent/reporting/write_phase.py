@@ -666,6 +666,8 @@ def _persist_manuscript_quality_artifacts(
 ) -> tuple[ManuscriptQualityFinding, ...]:
     """Persist a non-authoritative reader view and its deterministic audit."""
 
+    from .manuscript_finding_classes import LANDMARK_REGISTRATION_MISSING
+
     audit = audit_manuscript_quality(
         bound,
         analysis_plan=analysis_plan,
@@ -677,6 +679,15 @@ def _persist_manuscript_quality_artifacts(
         registered_diagnostic_kinds=registered_diagnostic_kinds,
         context=context,
     )
+    if any(
+        item.validator == "manuscript_figure_projection"
+        and (item.detail or {}).get("reason_code") == LANDMARK_REGISTRATION_MISSING
+        for item in findings
+    ):
+        audit = replace(audit, status="changes_required", findings=(*audit.findings, ManuscriptQualityFinding(
+            code=LANDMARK_REGISTRATION_MISSING, severity="error", section="Figures",
+            message="The cohort flow figure requires a registered landmark and observation clock.",
+        )))
     quality_audit_path = run_dir / "manuscript_quality_audit.json"
     quality_audit_path.write_text(
         json.dumps(
@@ -2817,8 +2828,9 @@ def _project_registered_report_content(
     from .manuscript_quality import repair_registered_display_callouts
     from .prediction_manuscript_methods import place_prediction_methods
 
+    landmark_facts = tuple(fact for fact in primary_result_facts if fact.product_id == "landmark_population")
     scaffold = render_descriptive_report_claims(
-        place_descriptive_report_facts(scaffold, selected_question_facts), primary_result_facts,
+        place_descriptive_report_facts(scaffold, (*selected_question_facts, *landmark_facts)), primary_result_facts,
     )
     scaffold = place_prediction_methods(scaffold, evidence=evidence, records=records, plan=plan, roster_projected=True)
     scaffold, placed_diagnostic_facts = place_methods_promised_result_facts(
@@ -2850,15 +2862,18 @@ def _audit_bound_reader_labels(
     findings: List[ValidationFinding],
 ) -> tuple[ReaderLabelFinding, ...]:
     from .manuscript_figures import ManuscriptFigureProjectionError
+    from .manuscript_finding_classes import LANDMARK_REGISTRATION_MISSING
 
     try:
-        _, _, label_findings = project_and_audit_reader_displays(
+        _, gallery, label_findings = project_and_audit_reader_displays(
             bound, plan=plan, context=context, records=evidence.current_verified_records(per_step_records),
             run_dir=run_dir, language=language,
         )
     except (ManuscriptTableProjectionError, ManuscriptFigureProjectionError):
         # The existing provenance and document projection audits own these failures.
         return ()
+    findings.extend(finding for finding in gallery.findings
+                    if (finding.detail or {}).get("reason_code") == LANDMARK_REGISTRATION_MISSING)
     _record_reader_label_findings(findings, label_findings)
     return label_findings
 
@@ -2990,7 +3005,7 @@ def _bind_and_review_manuscript(
     )
     scaffold, editorial_feedback = adjudicate_registered_sentences(
         writer_scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=None,
-        unregistered_evidence=unregistered_evidence, host_model_rosters=True,
+        unregistered_evidence=unregistered_evidence, host_model_rosters=True, plan=plan,
     )
     demo_source = registered_demo_source(context)
     if demo_source is not None:

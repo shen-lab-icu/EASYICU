@@ -55,7 +55,7 @@ from ..research_context.typed import (
     parse_research_context,
 )
 from ..schema import EvidenceRecord, RESEARCH_CONTEXT_SCHEMA_VERSION
-from .landmark_manuscript_methods import landmark_methods, read_landmark_spline_receipt
+from .landmark_manuscript_methods import executed_landmark_methods, landmark_methods, read_landmark_spline_receipt
 from .numeric_claim_identity import NumericClaim
 from .runtime_artifacts import verified_run_evidence_path
 from .target_trial_claim_terms import TARGET_TRIAL_ASSUMPTION_PHRASE, ordinal
@@ -694,7 +694,19 @@ def _executed_design_facts(
             summary = json.loads(payload)
             if isinstance(summary, dict):
                 if receipt := read_landmark_spline_receipt(summary):
-                    spline_landmarks.add(receipt.landmark_hours)
+                    if receipt.eligibility_predicate is None:
+                        spline_landmarks.add(receipt.landmark_hours)
+                    else:
+                        facts.extend(
+                            ManuscriptMethodFact(
+                                source_field=rule.field, text=rule.text, source_sha256=record.sha256,
+                                evidence_id=record.evidence_id, typed_values=rule.typed_values, section="cohort",
+                            )
+                            for rule in executed_landmark_methods(
+                                receipt.landmark_hours, receipt.eligibility_predicate.observation_clock,
+                                "scientific_runtime_receipt", clock_field="eligibility_predicate.observation_clock",
+                            )
+                        )
                 if (
                     summary.get("status") == "ok"
                     and summary.get("analysis_family") == "grouped_table_one"

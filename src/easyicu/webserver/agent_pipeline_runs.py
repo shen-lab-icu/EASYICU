@@ -4470,6 +4470,25 @@ def _table_projection(
         evidence_id = str(record.get("evidence_id") or "")
         verified = bool(digest and re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", evidence_id)
                         and evidence_id_counts.get(evidence_id) == 1)
+        landmark_open_item = None
+        legacy_header = "icu_observation_shorter_than_landmark_n"
+        if legacy_header in headers:
+            from easyicu.research_agent.reporting.manuscript_finding_classes import (
+                LANDMARK_REGISTRATION_MISSING, editorial_open_item_instruction,
+            )
+            from easyicu.research_agent.reporting.manuscript_tables import registered_landmark_sensitivity_label
+
+            source_record = {key: value for key, value in record.items() if key not in {"_projection_order", "is_source_copy"}}
+            label = (
+                registered_landmark_sensitivity_label(run_dir, source_record, evidence, legacy_header)
+                if verified else None
+            )
+            headers[headers.index(legacy_header)] = label or "Observation shorter than the landmark"
+            if label is None:
+                landmark_open_item = {
+                    "code": LANDMARK_REGISTRATION_MISSING, "section": "Tables",
+                    "instruction": editorial_open_item_instruction(LANDMARK_REGISTRATION_MISSING, section="Tables"),
+                }
         # Answer aggregates come from the complete verified snapshot, not a
         # display preview that may stop before later groups or their units.
         try:
@@ -4500,6 +4519,7 @@ def _table_projection(
                 **({"sha256": digest} if verified else {}),
                 **({"descriptive_summary": summary} if summary is not None else {}),
                 **({"stratified_summary": stratified} if stratified is not None else {}),
+                **({"editorial_open_items": [landmark_open_item]} if landmark_open_item is not None else {}),
                 "headers": [_clean_text(value, 160) for value in headers],
                 "rows": [[_clean_text(value, 500) for value in row] for row in rows[:_MAX_TABLE_ROWS]],
                 "preview_truncated": len(rows) > _MAX_TABLE_ROWS,
