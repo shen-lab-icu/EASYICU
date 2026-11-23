@@ -781,13 +781,25 @@ def build_manuscript_provenance(
         claim_payload["lineage"] = lineage.build(claim, record, method_summary)
         claims.append(claim_payload)
 
-    from .manuscript_surface import repair_indefinite_articles, strip_audit_and_provenance_for_reader
+    from .manuscript_surface import (
+        EDITORIAL_APPENDIX_RE, EDITORIAL_APPENDIX_TITLE, repair_indefinite_articles,
+        strip_audit_and_provenance_for_reader,
+    )
 
     reader_prose, _relocated = strip_audit_and_provenance_for_reader(
         manuscript, preserve_numeric_markers=True,
     )
     reader_prose, _article_repairs = repair_indefinite_articles(reader_prose)
+    appendix = EDITORIAL_APPENDIX_RE.search(reader_prose)
+    if appendix:
+        reader_prose = reader_prose[:appendix.start()] + reader_prose[appendix.end():]
     blocks = _reader_blocks(reader_prose)
+    if appendix:
+        notice, _, entries = appendix["body"].strip().partition("\n\n")
+        blocks.append({
+            "kind": "editorial_appendix", "title": EDITORIAL_APPENDIX_TITLE, "notice": notice,
+            "items": [line[2:].replace("**", "") for line in entries.splitlines() if line.startswith("- ")],
+        })
     notes = _safe_reader_notes(reader_notes)
     if notes:
         blocks.append({"kind": "verification_notes", "notes": notes})

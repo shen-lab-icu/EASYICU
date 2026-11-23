@@ -278,6 +278,12 @@
     const displayInsert = figureContext + tables + (reportFigures
       ? `<section class="gpi-article-figure-insert"><div class="gpi-article-figure-head"><h2>${esc(t('Result figures', '结果图件'))}</h2><p>${esc(p.figure_gallery && p.figure_gallery.presentation_variant ? t('Re-rendered from digest-verified source tables. Original run figures remain unchanged.', '根据摘要核验后的源数据表重新排版；原始运行图件保持不变。') : t('Figures registered by this run.', '本次运行登记的图件。'))}</p></div>${reportFigures}</section>` : '');
     const article = blocks.map(block => {
+      if (block && block.kind === 'editorial_appendix') {
+        const items = Array.isArray(block.items) ? block.items : [];
+        const list = items.map(item => `<li>${esc(item)}</li>`).join('');
+        return `<aside class="gpi-editorial-appendix"><h2>${esc(block.title || '')}</h2>
+          <p>${esc(block.notice || '')}</p><ul>${list}</ul></aside>`;
+      }
       if (block && block.kind === 'verification_notes') {
         const notes = Array.isArray(block.notes) ? block.notes.slice(0, 24) : [];
         if (!notes.length) return '';

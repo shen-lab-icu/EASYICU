@@ -713,7 +713,7 @@ def _ensure_section_heading(spec: ManuscriptSectionSpec, text: str) -> str:
 
 
 def disclose_executed_models(manuscript: str, models: Sequence[str], *, language: str = "en") -> str:
-    """Place run-owned model identities inside the existing Methods section."""
+    """Render the legacy disclosure format for archived manuscript replay."""
     methods = re.search(r"^##[ \t]+(?:Methods|方法)[ \t]*$", manuscript, flags=re.MULTILINE | re.IGNORECASE)
     if not methods or not models:
         return manuscript
