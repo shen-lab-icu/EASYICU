@@ -25,6 +25,7 @@ from ..contracts.manuscript_sentence_context import (
     coalesced_sentence_deletions, contextual_sentence_deletion, manuscript_regions, prose_label_end, prose_sentences,
     sentence_deletion_bounds,
 )
+from .cohort_and_diagnostic_facts import registered_cohort_result_replacement
 from .descriptive_report_facts import (
     fill_baseline_cohort_subsection_from_facts,
     insert_question_fact_tokens,
@@ -36,7 +37,8 @@ from .manuscript_baseline import (
     fill_missing_baseline_methods_statement,
 )
 from .manuscript_finding_classes import (
-    METHOD_SENTENCE_REMOVED, REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM, classify_finding_code,
+    METHOD_SENTENCE_REMOVED, METHOD_SENTENCE_REWRITTEN, REQUIRED_SECTION_INCOMPLETE, UNSUPPORTED_RESULT_CLAIM,
+    RegisteredSentenceDecision, classify_finding_code,
     classify_registered_sentence,
 )
 from .manuscript_labels import (
@@ -1053,11 +1055,12 @@ def _bound_disk_is_stale(run_dir: Path | None, binding: Any) -> bool:
 
 
 def _required_refill_sections(errors: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
+    primary_coverage = "MANUSCRIPT_PRIMARY_RESULT_COVERAGE_INCOMPLETE"
     eligible = {
         "abstract": {REQUIRED_SECTION_INCOMPLETE, "MANUSCRIPT_SECTION_MISSING", "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
                      "MANUSCRIPT_ABSTRACT_CONCLUSION_DUPLICATES_RESULTS", "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION",
-                     "MANUSCRIPT_SECTION_TRUNCATED"},
-        "results": {REQUIRED_SECTION_INCOMPLETE},
+                     "MANUSCRIPT_SECTION_TRUNCATED", primary_coverage},
+        "results": {REQUIRED_SECTION_INCOMPLETE, primary_coverage},
         "conclusion": {REQUIRED_SECTION_INCOMPLETE, "MANUSCRIPT_CONCLUSION_WITHOUT_INTERPRETATION"},
     }
     return tuple(section for section, codes in eligible.items()
@@ -2581,6 +2584,10 @@ def adjudicate_registered_sentences(
     for span in sentence_spans(text, inline_sections=True):
         raw = text[span.start:span.end]
         decision = classify_registered_sentence(raw, span.section, facts)
+        if decision is None and not audit_only and span.section == "results":
+            replacement = registered_cohort_result_replacement(raw, evidence=evidence, records=per_step_records)
+            if replacement and (not replacement[1] or has_method_fact_section(text, replacement[1])):
+                decision = RegisteredSentenceDecision(METHOD_SENTENCE_REWRITTEN, *replacement)
         if decision is None:
             continue
         if classify_finding_code(decision.code) == "integrity":

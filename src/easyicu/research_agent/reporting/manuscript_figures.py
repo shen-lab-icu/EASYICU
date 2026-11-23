@@ -360,7 +360,9 @@ def reader_figure_text(
         except (ET.ParseError, OSError):
             continue
 
-        def visit(node, scope=None, is_tick=False):
+        variable_panel = set(figure.panel_roles) == {"data_quality"}
+
+        def visit(node, scope=None, tick_axis=None):
             identity = node.get("id", "")
             if identity.startswith("matplotlib.axis_"):
                 # Matplotlib puts the axis title under a separate text group
@@ -375,7 +377,7 @@ def reader_figure_text(
                 }
                 scope = next(iter(known)) if len(known) == 1 else None
             elif identity.startswith(("xtick_", "ytick_")):
-                is_tick = True
+                tick_axis = identity[0]
             alt = node.get("aria-label")
             if alt:
                 result.append(ReaderFigureText(alt))
@@ -384,10 +386,13 @@ def reader_figure_text(
                 result.append(ReaderFigureText(content(node)))
                 return
             if tag == "text":
-                result.append(ReaderFigureText(content(node), scope, is_tick))
+                result.append(ReaderFigureText(
+                    content(node), scope, tick_axis is not None,
+                    is_variable_axis=variable_panel and tick_axis == "y" and scope is None,
+                ))
                 return
             for child in node:
-                visit(child, scope, is_tick)
+                visit(child, scope, tick_axis)
 
         visit(root)
     return tuple(result)

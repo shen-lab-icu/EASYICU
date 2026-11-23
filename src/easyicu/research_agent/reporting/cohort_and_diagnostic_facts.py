@@ -25,7 +25,7 @@ from ..authority.numeric_claim_identity import (
     NumericEffectScale,
     NumericEstimand,
 )
-from ..authority.manuscript_claim_policy import fact_sentence_visible
+from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion, fact_sentence_visible
 from ..authority.manuscript_method_facts import read_registered_landmark_cohort_flow
 from ..authority.runtime_artifacts import (
     current_successful_step_records,
@@ -38,10 +38,13 @@ from ..contracts.manuscript_sentence_context import (
     prose_sentences,
     sentence_deletion_bounds,
 )
+from ..contracts.registered_event_labels import display_level_code
 from ..research_context.export_selection import export_selection_counts
 from ..authority.reader_numeric_display import round_reader_numeric_display
-from .manuscript_surface import _strip_audit_markup, render_reader_manuscript
+from .manuscript_labels import host_fact_display_labels
+from .manuscript_surface import _strip_audit_markup, in_sentence_label, render_reader_manuscript
 from .report_fact import DescriptiveReportFact
+from .registered_plan_sources import _registered_context
 
 METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED_CODE = (
     "MANUSCRIPT_METHODS_PROMISED_DIAGNOSTIC_UNREGISTERED"
@@ -95,18 +98,11 @@ def _format_p_value(value: float) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") or "0"
 
 
-def _humanize_label(
-    raw: str,
-    reader_display_labels: Mapping[str, str] | None = None,
-) -> str:
-    key = str(raw or "").strip()
-    labels = reader_display_labels or {}
-    candidate = str(labels.get(key) or "").strip()
-    if not candidate:
-        candidate = re.sub(r"[_-]+", " ", key).strip()
-    candidate = _UNSAFE_LABEL_RE.sub(" ", candidate)
-    candidate = " ".join(candidate.split())
-    return candidate or "cohort criterion"
+def _fact_label(key: str, labels: Mapping[str, str]) -> str | None:
+    label = labels.get(key)
+    if label and not _UNSAFE_LABEL_RE.search(label):
+        return in_sentence_label(label)
+    return None
 
 
 def _analysis_unit(context: Any) -> str:
@@ -175,6 +171,58 @@ def _find_step_table_record(
         == wanted_stem
     ]
     return matches[-1] if matches else None
+
+
+_BASELINE_TABLE_CALLOUT = re.compile(r"Baseline distributions are presented in Table 1", re.I)
+_BASELINE_TABLE_SUMMARY = re.compile(
+    r"Baseline characteristics were summarized by [\w -]+(?: for [\w ,()-]+)?", re.I,
+)
+_UNRECORDED_COHORT_SELECTION = re.compile(
+    r"The source export had no recorded selection criteria(?:, and the analysis plan did not filter input rows)?"
+    r"|No exclusion steps were recorded between the source export and the analysis cohort", re.I,
+)
+
+
+def registered_cohort_result_replacement(raw, *, evidence, records):
+    """Route display references and source-selection prose to verified owners."""
+    from ..research_context.export_selection import export_applied_selection
+
+    match = re.fullmatch(r"(?P<prose>.+?) \{evidence:(?P<ref>[\w.-]+)\}\.", raw.strip())
+    if not match:
+        return None
+    prose, ref = match.group("prose", "ref")
+    table_callout = _BASELINE_TABLE_CALLOUT.fullmatch(prose)
+    # Versioned labels are permitted. A reported number or additional clause
+    # belongs to STRICT scientific admission, even when its citation resolves.
+    summary_prose = re.sub(r"\b[^\W\d_]+-\d+\b", "label", prose)
+    table_summary = (
+        _BASELINE_TABLE_SUMMARY.fullmatch(summary_prose) and not re.search(r"\d", summary_prose)
+        and not _looks_qualitative_scientific_assertion(prose)
+    )
+    selection = _UNRECORDED_COHORT_SELECTION.fullmatch(prose)
+    if not (table_callout or table_summary or selection):
+        return None
+    record = evidence.get(ref)
+    if record is None or ref not in evidence.current_resolvable_names(records):
+        return None
+    if selection:
+        context_record, context = _registered_context(evidence, evidence.current_verified_records(records))
+        if record == context_record and context is not None and not export_applied_selection(context).recorded:
+            return f"The source export's selection criteria were not documented {{evidence:{ref}}}.", "cohort"
+        return None
+    if table_callout and record.kind == "table" and evidence_artifact_basename_stem(
+        Path(record.relative_path), record.evidence_id,
+    ) == "table_one":
+        return f"See Table 1 {{evidence:{ref}}}.", None
+    if (table_summary or table_callout) and record.kind == "statistic" and record.produced_by_step:
+        summary = _verified_json(evidence, record.evidence_id) or {}
+        outputs = summary.get("output_files")
+        filename = outputs.get("table:table_one") if isinstance(outputs, Mapping) else None
+        if summary.get("analysis_family") == "grouped_table_one" and summary.get("status") == "ok" and isinstance(filename, str):
+            table = _find_step_table_record(evidence, step_id=record.produced_by_step, output_filename=filename)
+            if table is not None and table.evidence_id in evidence.current_resolvable_names(records):
+                return f"See Table 1 {{evidence:{ref}}} {{evidence:{table.evidence_id}}}.", None
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -359,10 +407,12 @@ def compile_cohort_attrition_report_facts(
     reader_display_labels: Mapping[str, str] | None = None,
     *,
     context: Any = None,
+    manuscript_language: str = "en",
 ) -> tuple[DescriptiveReportFact, ...]:
     """Compile evidence-bound stepwise cohort attrition facts for Results."""
 
     unit = _analysis_unit(context) if context is not None else "ICU stays"
+    labels = host_fact_display_labels(context, reader_display_labels, language=manuscript_language)
     facts: list[DescriptiveReportFact] = []
     covered_steps: set[str] = set()
 
@@ -388,7 +438,7 @@ def compile_cohort_attrition_report_facts(
             if n_excluded <= 0:
                 continue
             label = _LANDMARK_STAGE_LABELS.get(stage) if signed else None
-            label = label or _humanize_label(stage, reader_display_labels)
+            label = label or _fact_label(stage, labels) or "a cohort selection step"
             facts.append(
                 DescriptiveReportFact(
                     subsection="Cohort characteristics",
@@ -438,7 +488,7 @@ def compile_cohort_attrition_report_facts(
         for idx, stage, excl_key, n_excluded, rem_key, n_remaining in entries:
             if n_excluded <= 0:
                 continue
-            label = _humanize_label(stage, reader_display_labels)
+            label = _fact_label(stage, labels) or "a cohort selection step"
             facts.append(
                 DescriptiveReportFact(
                     subsection="Cohort characteristics",
@@ -477,10 +527,8 @@ def compile_cohort_attrition_report_facts(
                     or round(float(step.n_remaining), 9) not in ctx_claim_values
                 ):
                     continue
-                label = _SELECTION_CRITERION_LABELS.get(
-                    step.criterion,
-                    f"the {_humanize_label(step.criterion, reader_display_labels)} selection rule",
-                )
+                label = _SELECTION_CRITERION_LABELS.get(step.criterion)
+                label = label or _fact_label(step.criterion, labels) or "a cohort selection step"
                 facts.append(
                     DescriptiveReportFact(
                         subsection="Cohort characteristics",
@@ -654,10 +702,12 @@ def compile_baseline_distribution_report_facts(
     reader_display_labels: Mapping[str, str] | None = None,
     *,
     context: Any = None,
+    manuscript_language: str = "en",
 ) -> tuple[DescriptiveReportFact, ...]:
     """Compile evidence-bound main baseline distribution summary facts from Table 1."""
 
     units = _variable_units(context)
+    labels = host_fact_display_labels(context, reader_display_labels, language=manuscript_language)
     facts: list[DescriptiveReportFact] = []
     for step_id, table_rec, overall_rows in _iter_verified_table_one_overall_rows(
         projected, evidence
@@ -673,14 +723,14 @@ def compile_baseline_distribution_report_facts(
                 ord_val = _nonneg_int(csv_row.get("variable_order"))
                 var_order[var_name] = (ord_val if ord_val is not None else 10**6, seq_idx)
 
-        ordered_vars = sorted(by_var, key=lambda name: var_order[name])[
-            :_MAX_BASELINE_VARIABLES
-        ]
+        ordered_vars = sorted(by_var, key=var_order.__getitem__)[:_MAX_BASELINE_VARIABLES]
         clauses: list[str] = []
         source_fields: list[str] = []
         for var_name in ordered_vars:
+            label = _fact_label(var_name, labels)
+            if not label:
+                continue
             entries = by_var[var_name]
-            label = _humanize_label(var_name, reader_display_labels)
             unit = units.get(var_name, "")
             unit_suffix = f" {unit}" if unit else ""
             # Check continuous summary first (single row per variable).
@@ -726,11 +776,11 @@ def compile_baseline_distribution_report_facts(
             if cat_candidates:
                 cat_candidates.sort(key=lambda item: (-item[0], item[1]))
                 cnt, c_idx, cat, pct = cat_candidates[0]
-                cat_coord = f"{var_name}={cat}"
-                cat_label = _humanize_label(
-                    cat_coord if (reader_display_labels or {}).get(cat_coord) else cat,
-                    reader_display_labels,
+                cat_label = _fact_label(f"{var_name}={cat}", labels) or _fact_label(
+                    f"{var_name}={display_level_code(cat)}", labels,
                 )
+                if not cat_label:
+                    continue
                 clauses.append(
                     f"{cat_label} accounted for {cnt:,} ({_format_reader_number(pct, max_decimals=2)}%) for {label}"
                 )
@@ -1398,7 +1448,7 @@ def compile_registered_diagnostic_report_facts(
 ) -> dict[str, tuple[DescriptiveReportFact, ...]]:
     """Compile verified diagnostic and sensitivity facts keyed by canonical kind."""
 
-    del context
+    labels = host_fact_display_labels(context, reader_display_labels)
     by_kind: dict[str, list[DescriptiveReportFact]] = {}
     summaries: dict[str, Mapping[str, Any]] = {}
 
@@ -1430,8 +1480,8 @@ def compile_registered_diagnostic_report_facts(
                             if name.startswith("table:") and Path(rec.relative_path).name == f"{rec.evidence_id}__{path}"), None)
             target = first.get("target_column")
             if product and target and target == summary.get("target_column"):
-                label = _humanize_label(target, reader_display_labels)
-                text, keys = _nested_model_test(first, explicit_comparison=True, target=f" for {label}")
+                label = _fact_label(target, labels)
+                text, keys = _nested_model_test(first, explicit_comparison=True, target=f" for {label}" if label else "")
                 by_kind.setdefault("nested_functional_form_sensitivity", []).append(
                     DescriptiveReportFact(
                         subsection="Sensitivity and subgroup analyses", text=text,
