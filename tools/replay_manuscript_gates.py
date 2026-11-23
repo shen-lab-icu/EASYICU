@@ -67,6 +67,7 @@ from easyicu.research_agent.reporting.descriptive_report_facts import (
     DescriptiveReportFactError,
     compile_primary_counts_only_report_facts,
 )
+from easyicu.research_agent.reporting import administrative_authority
 from easyicu.research_agent.reporting.manuscript_baseline import baseline_reporting_mentions
 from easyicu.research_agent.reporting.manuscript_draft_delivery import (
     OPEN_ITEMS_APPENDIX_HEADING,
@@ -217,12 +218,10 @@ _DIAGNOSTIC_FOOTNOTE = re.compile(r"\[\^(?P<id>[\w.-]+)\]")
 _DIAGNOSTIC_DEFINITION = re.compile(r"(?m)^\[\^(?P<id>[\w.-]+)\]:[^\r\n]*?; evidence=(?P<evidence>[\w.-]+)(?=;|$)")
 _EVIDENCE_LINK = re.compile(r'\[(?P<alias>[^\]\n]+)\]\((?P<path>evidence/[^\s)]+)(?:\s+"sha256=(?P<sha>[0-9a-fA-F]+)")?\)')
 _AUTHORITY_MARKUP = re.compile(r"\{(?:evidence|claim)\s*:|<!--\s*(?:UNTRACED|MISCITED|AMBIGUOUS|EVIDENCE MISSING):", re.I)
-_METHODS_HEADING = re.compile(r"^##[ \t]+(?:Methods|方法)[ \t]*$", re.MULTILINE | re.IGNORECASE)
+_METHODS_HEADING = re.compile(r"^##[ \t]+(?:Methods|方法)[ \t]*$", re.M | re.I)
 _MODEL_ID = r"`[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}`"
 _MODEL_IDS = rf"{_MODEL_ID}(?:, {_MODEL_ID})*"
-# The host adds this paragraph after binding. Keep these templates aligned
-# with manuscript_sections.disclose_executed_models.
-_MODEL_DISCLOSURE = re.compile(
+_LEGACY_MODEL_DISCLOSURE = re.compile(
     rf"\n\n(?:The language model identities recorded for this EasyICU run were {_MODEL_IDS}\."
     rf"|本次运行记录的语言模型为 {_MODEL_IDS}。)(?=\n[ \t]*\n|\n?\Z)"
 )
@@ -821,8 +820,12 @@ def _explain_primary_failure(exc, evidence, steps):
 
 
 def _without_model_disclosure(text):
+    # Calibration loads the producer's reporting package with the current replay tool.
+    current = getattr(administrative_authority, "without_executed_model_disclosure", None)
+    if current is not None:
+        return current(text)
     heading = _METHODS_HEADING.search(text)
-    if heading is not None and (disclosure := _MODEL_DISCLOSURE.match(text, heading.end())) is not None:
+    if heading and (disclosure := _LEGACY_MODEL_DISCLOSURE.match(text, heading.end())) is not None:
         return text[:disclosure.start()] + text[disclosure.end():]
     return text
 

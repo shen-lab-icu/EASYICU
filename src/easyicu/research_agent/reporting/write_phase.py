@@ -146,7 +146,7 @@ from .manuscript_surface import (
     repair_filtered_section_openers,
     write_manuscript_audit_appendix,
 )
-from .administrative_authority import load_manuscript_administrative_authority
+from .administrative_authority import load_manuscript_administrative_authority, place_executed_model_disclosure
 from .manuscript_provenance import (
     ManuscriptProvenanceError,
 )
@@ -2972,7 +2972,7 @@ def _bind_and_review_manuscript(
     run_dir: Path,
     reader_display_labels: Mapping[str, str],
     manuscript_language: str,
-    executed_models: Sequence[str] = (),
+    executed_models: Sequence[str] | Mapping[str, str] = (),
     context: ResearchContext | None = None,
     plan: AnalysisPlan | None = None,
     reader_tables: Sequence[ReaderTableCallout] = (),
@@ -3226,13 +3226,11 @@ def _bind_and_review_manuscript(
         findings.extend(numeric_binding_findings)
     if writer_probe_mode:
         bound = _writer_probe_banner(writer_probe_failed_steps) + "\n\n" + bound
-    from .manuscript_sections import disclose_executed_models
-
-    bound = disclose_executed_models(bound, executed_models, language=manuscript_language)
     # Source lines keep their exact spelling through numeric binding. Apply
     # reader names to the bound lines and to host prose inserted after the
     # first projection. The projector preserves numbers and authority markup.
     bound = label_spans.release(project_text(bound))
+    bound = place_executed_model_disclosure(bound, executed_models, language=manuscript_language)
     # Review the scientific draft before projecting the registered demo metadata.
     if host_writer_fallback:
         manuscript_critique = CritiqueReport(
@@ -4426,7 +4424,7 @@ def _draft_bind_and_repair_manuscript(
             reader_display_labels=dict(execute_result.plan.display_labels or {}),
             manuscript_language=run_language,
             executed_models=(
-                getattr(plan_result, "repro_envelope", None).executed_models()
+                getattr(plan_result, "repro_envelope", None).executed_model_display_names()
                 if getattr(plan_result, "repro_envelope", None) else ()
             ),
             context=context,

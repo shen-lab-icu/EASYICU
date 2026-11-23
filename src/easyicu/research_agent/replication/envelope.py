@@ -281,6 +281,17 @@ class ReproEnvelope:
             and redact_text_secrets(model) == model
         })
 
+    def executed_model_display_names(self) -> dict[str, str]:
+        """Use a display name recorded with the executed model when unambiguous."""
+        names: dict[str, set[str]] = {model: set() for model in self.executed_models()}
+        for call in self.calls:
+            display = (call.model_provenance or {}).get("display_name")
+            if call.actual_model in names and isinstance(display, str):
+                display = " ".join(display.split())
+                if display and redact_text_secrets(display) == display:
+                    names[call.actual_model].add(display)
+        return {model: next(iter(displays)) if len(displays) == 1 else model for model, displays in names.items()}
+
     def to_manifest_summary(self) -> Dict[str, Any]:
         """Compact summary suitable for ``AnalysisManifest.reproducibility``."""
         by_role: Dict[str, Dict[str, Any]] = {}

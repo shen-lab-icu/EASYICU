@@ -527,7 +527,7 @@ def _registered_reader_text_projector(
 ) -> Callable[[str], str]:
     """Resolve names in prose while preserving numeric values and audit syntax."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
-    from .manuscript_surface import READER_INTERNAL_TERMS
+    from .manuscript_surface import READER_INTERNAL_TERMS, omit_existing_label_qualifier
 
     names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
     sources: dict[str, set[str]] = {}
@@ -580,6 +580,8 @@ def _registered_reader_text_projector(
             return token
         before = match.string[:match.start()].rstrip(" \t*_`\"“(")
         rendered = label if not before or before[-1] in ".!?:\n-|" else in_sentence_label(label)
+        if registered:
+            rendered = omit_existing_label_qualifier(rendered, match.string[:match.start()])
         return label_spans.mark(rendered) if registered and label_spans is not None else rendered
 
     return lambda text: pattern.sub(replace, text)
@@ -598,6 +600,7 @@ def audit_reader_display_labels(
 ) -> tuple[ReaderLabelFinding, ...]:
     """Audit reader text and typed display slots without interpreting outcome numbers as levels."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
+    from .administrative_authority import without_executed_model_disclosure
     from .manuscript_surface import (
         READER_INTERNAL_TERMS_RE, strip_audit_and_provenance_for_reader, strip_hash_notes,
     )
@@ -727,7 +730,7 @@ def audit_reader_display_labels(
                     check_level(surface, choices[0], token[0])
 
     reader, _ = strip_audit_and_provenance_for_reader(
-        manuscript, preserve_numeric_markers=True,
+        without_executed_model_disclosure(manuscript), preserve_numeric_markers=True,
     )
     for paragraph in re.split(r"\n\s*\n", reader):
         line = " ".join(paragraph.splitlines())

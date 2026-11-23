@@ -20,6 +20,7 @@ from ..contracts.manuscript_sentence_context import (
     prose_sentences,
     sentence_deletion_bounds,
 )
+from .administrative_authority import project_legacy_model_disclosure
 
 EDITORIAL_APPENDIX_TITLE = "Items for the researcher to complete"
 RESEARCHER_COMPLETION_PLACEHOLDER_RE = re.compile(
@@ -27,20 +28,34 @@ RESEARCHER_COMPLETION_PLACEHOLDER_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _EDITORIAL_CODE_PREFIX = re.compile(
-    r"(?m)^- `?[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9_]+`? \(([^\)\n]+)\): "
+    r"(?m)^- `?(?P<code>[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9_]+)`? \((?P<section>[^)\n]+)\): "
 )
+EDITORIAL_APPENDIX_RE = re.compile(
+    rf"(?ms)^## {EDITORIAL_APPENDIX_TITLE}[ \t]*\n(?P<body>.*?)(?=^#{{1,2}}[ \t]+|\Z)",
+)
+_EDITORIAL_ENTRY = re.compile(_EDITORIAL_CODE_PREFIX.pattern + r"[^\n]*\n?")
+
+
+def _remove_stray_editorial_entries(text: str) -> str:
+    from .manuscript_finding_classes import EDITORIAL_OPEN_ITEM_INSTRUCTIONS
+
+    return _EDITORIAL_ENTRY.sub(
+        lambda entry: "" if entry["code"] in EDITORIAL_OPEN_ITEM_INSTRUCTIONS else entry[0], text,
+    )
 
 
 def clean_editorial_markers(text: str) -> str:
     """Hide host completion markers and legacy diagnostic labels in reader views."""
     text = RESEARCHER_COMPLETION_PLACEHOLDER_RE.sub("", text)
-    appendix = re.search(
-        rf"(?ms)^## {EDITORIAL_APPENDIX_TITLE}[ \t]*\n(?P<body>.*?)(?=^## |\Z)", text,
+    appendix = EDITORIAL_APPENDIX_RE.search(text)
+    if not appendix:
+        return _remove_stray_editorial_entries(text)
+    start, end = appendix.span("body")
+    return (
+        _remove_stray_editorial_entries(text[:start])
+        + _EDITORIAL_CODE_PREFIX.sub(r"- **\g<section>.** ", text[start:end])
+        + _remove_stray_editorial_entries(text[end:])
     )
-    if appendix:
-        start, end = appendix.span("body")
-        text = text[:start] + _EDITORIAL_CODE_PREFIX.sub(r"- **\1.** ", text[start:end]) + text[end:]
-    return text
 
 
 _AUDIT_SECTION_HEADING_RE = re.compile(
@@ -74,6 +89,47 @@ _PDF_AUDIT_HEADING_LINE_RE = re.compile(
 _CLAIM_OR_EVIDENCE_HIT_RE = re.compile(
     r"\[\^[^\]]+\]|\{evidence:[^}\n]+\}|\{claim:[^}\n]+\}"
 )
+_ALPHABETIC_WORD = r"[^\W\d_]+"
+_QUALIFIER = rf"{_ALPHABETIC_WORD}(?:[ -]{_ALPHABETIC_WORD})+"
+_SOFT_SPACE = r"(?:[ \t]+|[ \t]*\n[ \t]*)"
+_REPEATED_QUALIFIER = re.compile(
+    rf"(?<![\w-])(?P<qualifier>{_QUALIFIER}){_SOFT_SPACE}(?P=qualifier)(?![\w-])", re.I,
+)
+_INLINE_MARKUP = re.compile(r"(`+[^`\n]+`+|\[[^\]\n]+\](?:\([^\n)]*\))?)")
+
+
+def omit_existing_label_qualifier(label: str, preceding: str) -> str:
+    """Expand a registered label without restating a qualifier already present."""
+    if not preceding.endswith((" ", "\t", "\n")):
+        return label
+    for split in reversed(tuple(re.finditer(r" ", label))):
+        prefix = label[:split.start()]
+        if re.fullmatch(_QUALIFIER, prefix) and re.search(
+            rf"(?<![\w-]){re.escape(prefix)}{_SOFT_SPACE}\Z", preceding, re.I,
+        ):
+            return label[split.end():]
+    return label
+
+
+def _collapse_reader_qualifiers(text: str) -> str:
+    """Collapse adjacent spelling-identical qualifiers in visible prose."""
+    pieces = []
+    cursor = 0
+    for region in manuscript_regions(text):
+        pieces.append(text[cursor:region.start])
+        paragraph = text[region.start:region.end]
+        if region.kind == "prose":
+            runs = _INLINE_MARKUP.split(paragraph)
+            for index in range(0, len(runs), 2):
+                previous = None
+                while previous != runs[index]:
+                    previous = runs[index]
+                    runs[index] = _REPEATED_QUALIFIER.sub(r"\g<qualifier>", previous)
+            paragraph = "".join(runs)
+        pieces.append(paragraph)
+        cursor = region.end
+    return "".join((*pieces, text[cursor:]))
+
 READER_INTERNAL_TERMS = (
     (r"locked[\s-]+specification(?:s|[\s-]+grid)", "prespecified sensitivity analyses"),
     (r"locked[\s-]+specification", "prespecified sensitivity analysis"),
@@ -139,7 +195,7 @@ def strip_audit_and_provenance_for_reader(
     caller can write it to ``manuscript_audit_appendix.md`` without losing data.
     """
 
-    text = str(bound_text or "")
+    text = project_legacy_model_disclosure(str(bound_text or ""))
     relocated_sections: list[str] = []
     relocated_footnotes: list[str] = []
     relocated_hashes: list[str] = []
@@ -188,6 +244,7 @@ def strip_audit_and_provenance_for_reader(
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n[ \t]+", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
+    text = _collapse_reader_qualifiers(text)
 
     return text, {
         "audit_sections": tuple(relocated_sections),

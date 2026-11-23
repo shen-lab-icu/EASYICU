@@ -296,6 +296,7 @@ def displayed_stratification_variables(plan, context, records) -> tuple[str, ...
 def category_definition_facts(*, context, source, tables, distribution_groups, display_labels=None, language="en"):
     """Reproduce registered category definitions for the variables the reader sees."""
     names = dict.fromkeys((*(name for table in tables for name in table.categorical_variables), *distribution_groups))
+    unlabeled = {name for table in tables for name, _ in getattr(table, "unlabeled_levels", ())}
     by_name = {variable.name: (index, variable) for index, variable in enumerate(getattr(context, "variables", ()))}
     provenance = getattr(getattr(context, "cohort", None), "provenance", None) or {}
     grouped = {item.get("variable") for item in provenance.get(EXPOSURE_GROUP_LABELS_KEY, ()) or ()
@@ -326,6 +327,8 @@ def category_definition_facts(*, context, source, tables, distribution_groups, d
         except MethodFactAuthorityError:
             gaps.append(name)
             continue
+        if name in unlabeled:
+            gaps.append(name)
         if source is not None:
             text = (f"{subject}的登记分类定义为{definition}" if normalize_paper_language(language) == "zh"
                     else f"Recorded category definition for {subject}: {definition}")
