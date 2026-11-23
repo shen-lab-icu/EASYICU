@@ -34,7 +34,7 @@ from .readiness import _blocked_outcome_step_ids
 from .manuscript_provenance import verified_evidence_json as _verified_evidence_json
 from .manuscript_sentence_context import sentence_spans
 from .robustness_consistency import (
-    SENSITIVITY_COUNT_FIELD, SENSITIVITY_COUNT_MENTION,
+    SENSITIVITY_COUNT_FIELD, SENSITIVITY_COUNT_MENTION, SENSITIVITY_COUNT_UNAVAILABLE,
     sensitivity_sentence_counts,
     independent_panel_rows, independent_registered_rows, robustness_consistency,
     writer_lines as consistency_writer_lines,
@@ -1916,11 +1916,13 @@ def _render_robustness_panel_block(
             "placeholder is not evidence that a primary model was executed "
             "or failed to converge."
         )
+    independent = independent_panel_rows(panel)
+    if independent is None:
+        return [*lines, SENSITIVITY_COUNT_UNAVAILABLE]
     not_estimable = not_estimable_locked_specs(panel)
     # A variant its data could not answer has no fit that could converge, so
     # the convergence wording below never covers it.
     not_estimable_ids = {spec_id for spec_id, _reason in not_estimable}
-    independent = independent_panel_rows(panel)
     variant_rows = [row for row in independent if row.spec_id not in not_estimable_ids]
     n_estimated = sum(row_was_estimated(row) for row in variant_rows)
     lines.append(
@@ -2065,7 +2067,7 @@ def _render_executed_robustness_authority(
 
 @dataclass(frozen=True)
 class _RegisteredSensitivityCount:
-    count: int
+    count: int | None
     step_id: str
     evidence_id: str
 
@@ -2099,9 +2101,9 @@ def _registered_sensitivity_count(
         return None
     if panel is None or not any(row.evidence_id or row.point_estimate is not None for row in panel.rows):
         return None
-    return _RegisteredSensitivityCount(
-        len(independent_panel_rows(panel)), "robustness_panel", record.evidence_id,
-    )
+    independent = independent_panel_rows(panel)
+    count = len(independent) if independent is not None else None
+    return _RegisteredSensitivityCount(count, "robustness_panel", record.evidence_id)
 
 
 def repair_writer_sensitivity_counts(
@@ -2121,6 +2123,19 @@ def repair_writer_sensitivity_counts(
         return scaffold
 
     expected = authority.count
+    if expected is None:
+        for span in owners:
+            sentence = scaffold[span.start:span.end]
+            for count in sensitivity_sentence_counts(sentence):
+                if count.is_grid_total:
+                    findings.append(ValidationFinding(
+                        validator="manuscript_numeric_auditor", severity="error",
+                        message=SENSITIVITY_COUNT_UNAVAILABLE,
+                        evidence_ids=[authority.evidence_id],
+                        detail={"metric": SENSITIVITY_COUNT_FIELD, "claimed": count.value,
+                                "registered": None, "section": span.section, "sentence": sentence},
+                    ))
+        return scaffold
     token = f"{{evidence:{authority.evidence_id}}}"
     noun = "variant" if expected == 1 else "variants"
     phrase = f"{expected or 'no'} independent sensitivity {noun}"

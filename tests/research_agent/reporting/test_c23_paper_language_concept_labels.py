@@ -12,8 +12,8 @@ import pytest
 from easyicu.concept import catalog, loader
 from easyicu.research_agent.execution.runners.bound_variable_display import load_bound_variable_display
 from easyicu.research_agent.execution.runners.robustness_figure_executor import (
-    _bound_identity_legend,
     _draw_specification_table,
+    _reader_legend,
 )
 from easyicu.research_agent.figures.association import _concept_label
 from easyicu.research_agent.reporting.latex import scaffold_to_latex
@@ -65,19 +65,28 @@ def test_locked_contrast_caption_and_drawn_text_use_english_label(tmp_path, cont
     label = load_bound_variable_display(
         run_dir=tmp_path, manifest=manifest, step_id="sensitivity", column=_COLUMN,
     )
-    rows = pd.DataFrame([{
+    variant = {
+        "axis": "functional_form",
         "spec_label": "Nonlinear contrast", "contrast_label": f"{label.label}: 8 vs 4",
         "effect_unit": label.unit, "__label": "Nonlinear contrast",
         "__drawable": True, "__estimate": 1.2, "__low": 1.1, "__high": 1.3,
-    }])
+    }
+    primary = dict(variant, axis="primary", spec_label="Primary contrast", __label="Primary contrast")
+    rows = pd.DataFrame([primary, variant])
     ax = Figure().subplots()
     _draw_specification_table(ax, rows, "OR", False, None)
     drawn = " ".join(" ".join(artist.get_text().split()) for artist in ax.texts)
-    caption = " ".join(_bound_identity_legend(rows))
+    caption = _reader_legend(
+        panel_title="Specification estimates", chart_type="specification_grid", effect_scale="OR",
+        declared_identity=True, multiplicative_axis=False, null_value_shown=False,
+        anchor_line_shown=False, has_nonestimable_row=False, narrow_rows=(),
+        axis_authorized=False, complete_case_n=None, rows=rows,
+    )
     expected = registry_label or "Synthetic marker max 24h"
     assert not _CJK.search(drawn + caption), "reader figure contains CJK"
     assert f"{expected}: 8 vs 4" in drawn
     assert f"{expected}: 8 vs 4 (mg/L)" in caption
+    assert "The figure shows 1 independent sensitivity variant." in caption
     assert _concept_label(context, _COLUMN, {_COLUMN: _ZH}) == f"{expected} (mg/L)"
 
 

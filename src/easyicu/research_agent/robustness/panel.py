@@ -337,7 +337,7 @@ class RobustnessPanel:
     rows: tuple[RobustnessPanelRow, ...]
     range_low: Optional[float]
     range_high: Optional[float]
-    n_variants: int
+    n_variants: Optional[int]
     locked_at: str
 
     @classmethod
@@ -349,8 +349,11 @@ class RobustnessPanel:
         locked_at: Optional[str] = None,
     ) -> "RobustnessPanel":
         row_tuple = tuple(rows)
+        # Older panels can contain a blank axis from an unvalidated step summary.
+        # A known primary ID establishes its own role. Other rows need an axis.
+        axes_known = all(row.axis.strip() for row in row_tuple if row.spec_id != primary_spec_id)
         claimable_rows = [row for row in row_tuple if _row_has_claimable_estimate(row) and row.independent_variant]
-        if not _share_effect_identity(claimable_rows):
+        if not axes_known or not _share_effect_identity(claimable_rows):
             claimable_rows = []
         converged_lows = [r.ci_low for r in claimable_rows if r.ci_low is not None]
         converged_highs = [r.ci_high for r in claimable_rows if r.ci_high is not None]
@@ -367,7 +370,7 @@ class RobustnessPanel:
                 if r.spec_id != primary_spec_id
                 and r.independent_variant
                 and row_was_estimated(r)
-            ),
+            ) if axes_known else None,
             locked_at=locked_at or datetime.now(timezone.utc).isoformat(),
         )
 
@@ -832,9 +835,9 @@ def numeric_digest_for_panel(panel: RobustnessPanel) -> Dict[str, Any]:
         digest[key] = value
 
     _add_unique("n_variants", panel.n_variants)
-    if panel.n_variants > 0 and panel.range_low is not None:
+    if panel.n_variants and panel.range_low is not None:
         _add_unique("range_low", panel.range_low)
-    if panel.n_variants > 0 and panel.range_high is not None:
+    if panel.n_variants and panel.range_high is not None:
         _add_unique("range_high", panel.range_high)
     primary_is_claimable = bool(
         primary is not None
@@ -875,7 +878,7 @@ def _share_effect_identity(rows: Sequence[RobustnessPanelRow]) -> bool:
 def worst_rows_by_axis(panel: RobustnessPanel) -> Dict[str, RobustnessPanelRow]:
     selected: Dict[str, RobustnessPanelRow] = {}
     eligible = [row for row in panel.rows if row.independent_variant and _row_has_claimable_estimate(row)]
-    if not _share_effect_identity(eligible):
+    if panel.n_variants is None or not _share_effect_identity(eligible):
         return selected
     for row in panel.rows:
         if row.spec_id == panel.primary_spec_id or not row.independent_variant or not _row_has_claimable_estimate(row):

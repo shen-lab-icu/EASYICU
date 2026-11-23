@@ -1258,6 +1258,8 @@ class PublicationFigureSkill:
         panel: RobustnessPanel,
         prompt_pack_version: Optional[str],
     ) -> PublicationFigureSkillResult:
+        if panel.n_variants is None:
+            raise ValueError("a registered robustness row lacks an axis")
         import matplotlib
 
         matplotlib.use("Agg")

@@ -2893,9 +2893,12 @@ def repair_single_variant_robustness_metric_prose(
 
     if not scaffold or panel is None:
         return scaffold, []
+    rows = independent_panel_rows(panel)
+    if rows is None:
+        return scaffold, []
     variants = [
         row
-        for row in independent_panel_rows(panel)
+        for row in rows
         if row.converged
         and row.point_estimate is not None
         and row.ci_low is not None
