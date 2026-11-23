@@ -20,6 +20,7 @@ from ..contracts.prediction_execution import (
     PREDICTION_INTERNAL_VALIDATION_PRODUCT,
     PREDICTION_MODEL_ANALYSIS_KIND,
     PREDICTION_PERFORMANCE_PRODUCT,
+    PREDICTION_PRIMARY_ACTION,
     STATIC_PREDICTION_ACTION_OUTPUTS,
 )
 from ..methods.auc_interval import CLUSTER_BOOTSTRAP_METHOD, DELONG_METHOD
@@ -166,6 +167,29 @@ def _primary_output(evidence, records, plan):
         if not primary_steps or output.step_id in primary_steps
     ]
     return outputs[0] if len(outputs) == 1 else None
+
+
+def planned_prediction_metric_owner(evidence, records, plan, owners):
+    """Resolve a citation collision using the plan's primary prediction step."""
+    planned_steps = {
+        step.step_id for step in getattr(plan, "steps", ())
+        if step.planned_analysis_role == "primary" and (
+            step.scientific_action_id == PREDICTION_PRIMARY_ACTION
+            or PREDICTION_PERFORMANCE_PRODUCT in step.expected_outputs
+        )
+    }
+    if len(planned_steps) != 1:
+        return None
+    candidates = {evidence_id for evidence_id, step_id in owners.items() if step_id in planned_steps}
+    if len(candidates) == 1:
+        return next(iter(candidates))
+    if candidates:
+        # The verified plan-declared product takes precedence over other
+        # records (such as the step summary) carrying the same displayed value.
+        output = _primary_output(evidence, records, plan)
+        if output is not None and output.table.evidence_id in candidates:
+            return output.table.evidence_id
+    return None
 
 
 def _value(row, field):
