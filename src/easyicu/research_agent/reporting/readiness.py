@@ -1891,12 +1891,9 @@ def current_validation_findings(
         and not writer_probe_mode
         and not stop_after_analysis
     ):
-        from ..audits.manuscript_claims import audit_manuscript_numeric_claims
+        from .prediction_report_facts import audit_registered_manuscript_numeric_claims
 
-        current_numeric_findings = audit_manuscript_numeric_claims(
-            manuscript_text,
-            per_step_records=per_step_records,
-        )
+        current_numeric_findings = audit_registered_manuscript_numeric_claims(manuscript_text, evidence, per_step_records)
         current_gate_state["manuscript_numeric_audit_clean"] = not any(
             finding.severity == "error" for finding in current_numeric_findings
         )

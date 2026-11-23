@@ -26,6 +26,7 @@ import re
 from enum import Enum
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from ..authority.numeric_claim_identity import NumericClaim
 from ..authority.runtime_artifacts import current_successful_step_records
 from ..schema import ValidationFinding
 
@@ -96,6 +97,7 @@ def audit_manuscript_numeric_claims(
     bound_manuscript: str,
     *,
     per_step_records: Sequence[Dict[str, Any]] | None = None,
+    prediction_claims: Sequence[NumericClaim] = (),
 ) -> List[ValidationFinding]:
     """Block manuscript claims that drift from registered numeric evidence.
 
@@ -320,18 +322,22 @@ def audit_manuscript_numeric_claims(
                 )
             )
 
+    brier_footnotes = _registered_metric_footnotes(
+        bound_manuscript, prediction_claims, PredictionMetricId.BRIER_SCORE,
+    )
     registered_briers = _all_summary_scalars(summaries, _BRIER_SUMMARY_KEYS)
-    if registered_briers:
+    if registered_briers or brier_footnotes:
         footnote_steps = footnote_step_ids(bound_manuscript)
         for claimed, footnote_id in _extract_metric_claims_with_footnote(
             bound_manuscript, r"\bBrier(?: score)?\b"
         ):
-            scope = _scoped_registered_values(
-                summaries=summaries,
-                summary_owners=summary_owners,
-                keys=_BRIER_SUMMARY_KEYS,
-                footnote_steps=footnote_steps,
-                footnote_id=footnote_id,
+            registered = brier_footnotes.get(footnote_id)
+            scope = (
+                _ScopedMetric([registered.canonical], registered.step_id, registered.step_id)
+                if registered is not None else _scoped_registered_values(
+                    summaries=summaries, summary_owners=summary_owners, keys=_BRIER_SUMMARY_KEYS,
+                    footnote_steps=footnote_steps, footnote_id=footnote_id,
+                )
             )
             if scope.cited_step_lacks_metric:
                 findings.append(
@@ -345,6 +351,8 @@ def audit_manuscript_numeric_claims(
                 continue
             scoped, step_id = scope.values, scope.step_id
             comparison = scoped or registered_briers
+            if not comparison:
+                continue
             nearest = min(comparison, key=lambda r: abs(claimed - r))
             if abs(claimed - nearest) > _METRIC_TOLERANCE:
                 findings.append(
@@ -661,6 +669,23 @@ def footnote_step_ids(bound_manuscript: str) -> Dict[str, str]:
                 mapping[match.group("fid")] = value.strip()
                 break
     return mapping
+
+
+def _registered_metric_footnotes(text, claims, metric):
+    """Resolve exact binder coordinates against independently verified claims."""
+    coordinates = {
+        (claim.step_id, claim.evidence_id, claim.source_field): claim for claim in claims
+        if registered_prediction_metric_id(claim.source_field) is metric
+    }
+    if not coordinates:
+        return {}
+    resolved = {}
+    for match in _FOOTNOTE_DEFINITION_RE.finditer(text):
+        fields = dict(part.strip().split("=", 1) for part in match["fields"].split(";") if "=" in part)
+        coordinate = tuple(fields.get(field) for field in ("step", "evidence", "field"))
+        if coordinate in coordinates:
+            resolved[match["fid"]] = coordinates[coordinate]
+    return resolved
 
 
 def _extract_metric_claims(text: str, metric_pattern: str) -> List[float]:

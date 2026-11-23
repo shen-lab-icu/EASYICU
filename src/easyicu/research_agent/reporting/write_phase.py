@@ -23,7 +23,6 @@ from dataclasses import dataclass, field as dataclass_field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..agents.core import CriticAgent, ManuscriptAgent
-from ..audits.manuscript_claims import audit_manuscript_numeric_claims
 from ..audits.envelope_consumers import RegisteredOutputEnvelopeConsumer
 from .bibtex import render_bibtex
 from .descriptive_report_facts import (
@@ -162,6 +161,7 @@ from ..orchestration.profiles import is_paper_facing_profile
 from ..providers.mocks import MockLLMClient
 from ..providers.prompt_budget import budgeted_vlm_client
 from .manuscript_post import (
+    PREDICTION_SENTENCE_REPLACED,
     _apply_writer_evidence_repair_decisions,
     _writer_repair_target_span,
     bind_numeric_values,
@@ -232,6 +232,7 @@ from ..gates.figure_egress import (
 )
 from ..gates.visual_qa import VLMVisualQAAdapter, VisualQAAuditor
 from .pdf_render import render_pdf_for_run
+from .prediction_report_facts import audit_registered_manuscript_numeric_claims
 
 
 class RuntimeProvenanceMismatchError(RuntimeError):
@@ -2634,6 +2635,20 @@ def _record_binding_filter(findings, feedback, *, validator, reason_code, remove
     ))
 
 
+def _append_binding_audit_notes(bound, findings, metric_citation_findings):
+    notes = []
+    counts = [
+        finding.detail["removed_sentence_count"] for finding in findings
+        if (finding.detail or {}).get("reason_code") in FILTER_FINDING_CODES
+    ]
+    if counts:
+        notes.append(f"{sum(counts)} sentence(s) were removed for unbindable values.")
+    if any((finding.detail or {}).get("reason_code") == PREDICTION_SENTENCE_REPLACED
+           for finding in metric_citation_findings):
+        notes.append("The host replaced unresolved prediction claims with verified primary performance.")
+    return bound.rstrip() + "\n\n## Audit\n\n" + "\n\n".join(notes) + "\n" if notes else bound
+
+
 def _filter_manuscript_numbers(
     bound, *, strict, writer_scaffold, evidence_drops, evidence, per_step_records,
     literature, plan, primary_result_facts, claim_labels, run_dir, findings,
@@ -3023,6 +3038,10 @@ def _bind_and_review_manuscript(
     editorial_feedback += _registered_label_repairs(
         evidence_bound_scaffold, projected, context, reader_display_labels, manuscript_language,
     )
+    projected, metric_citation_findings = rebind_prediction_metric_citations(
+        projected, evidence=evidence, per_step_records=per_step_records, plan=plan, registered_facts=primary_result_facts,
+    )
+    findings.extend(metric_citation_findings)
     evidence_bound_scaffold, primary_result_facts, registered_diagnostic_kinds = _project_registered_report_content(
         projected, evidence=evidence, records=per_step_records, plan=plan, context=context,
         primary_result_facts=primary_result_facts, selected_question_facts=selected_question_facts,
@@ -3030,10 +3049,6 @@ def _bind_and_review_manuscript(
         host_refill_sections=host_refill_sections, current_evidence_names=current_evidence_names,
         reader_tables=reader_tables, reader_figures=reader_figures,
     )
-    evidence_bound_scaffold, metric_citation_findings = rebind_prediction_metric_citations(
-        evidence_bound_scaffold, evidence=evidence, per_step_records=per_step_records, plan=plan,
-    )
-    findings.extend(metric_citation_findings)
     try:
         bound_unfiltered = evidence.bind_manuscript(
             evidence_bound_scaffold, per_step_records=per_step_records, reader_labels=claim_labels,
@@ -3166,12 +3181,7 @@ def _bind_and_review_manuscript(
             literature=literature,
             **method_fact_binding(evidence, per_step_records),
         )
-    filter_counts = [
-        finding.detail["removed_sentence_count"] for finding in findings
-        if (finding.detail or {}).get("reason_code") in FILTER_FINDING_CODES
-    ]
-    if filter_counts:
-        bound = bound.rstrip() + f"\n\n## Audit\n\n{sum(filter_counts)} sentence(s) were removed for unbindable values.\n"
+    bound = _append_binding_audit_notes(bound, findings, metric_citation_findings)
     numeric_binding_findings: List[ValidationFinding] = []
     if untraced_numerics:
         numeric_binding_findings.append(
@@ -3261,7 +3271,7 @@ def _bind_and_review_manuscript(
                 detail={"removed_sentences": removed_tbd_sentences},
             )
         )
-    manuscript_value_findings = audit_manuscript_numeric_claims(bound, per_step_records=per_step_records)
+    manuscript_value_findings = audit_registered_manuscript_numeric_claims(bound, evidence, per_step_records)
     findings.extend(manuscript_value_findings)
     manuscript_numeric_findings = [
         *numeric_binding_findings,

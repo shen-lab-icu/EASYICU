@@ -277,7 +277,7 @@ def bind_registered_report_numbers(run_dir: Path, manuscript: str) -> tuple[str,
 
     from .manuscript_post import bind_numeric_values
     from .prediction_manuscript_methods import place_prediction_methods
-    from ..audits.manuscript_claims import audit_manuscript_numeric_claims
+    from .prediction_report_facts import audit_registered_manuscript_numeric_claims
 
     evidence = ReadOnlyReportEvidence(run_dir)
     records = json.loads((run_dir / "manifest.json").read_text())["per_step_records"]
@@ -321,7 +321,7 @@ def bind_registered_report_numbers(run_dir: Path, manuscript: str) -> tuple[str,
         # Report-only repair carries source facts as unbound scaffolds.
         method_facts=load_manuscript_method_facts(root=run_dir, records=evidence.records()),
     )
-    findings = audit_manuscript_numeric_claims(bound, per_step_records=records)
+    findings = audit_registered_manuscript_numeric_claims(bound, evidence, records)
     findings.extend(writer_question_coverage(
         bound, plan=plan, facts=facts, evidence=evidence, claims=claims, claim_labels=claim_labels,
     ))
