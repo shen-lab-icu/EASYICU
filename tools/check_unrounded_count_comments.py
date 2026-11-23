@@ -155,6 +155,10 @@ def display_count(value):
     return "<10" if value < 10 else str((value + 5) // 10 * 10)
 
 
+
+def is_allowlisted(path, allowlist):
+    return any(path.startswith(entry) if entry.endswith("/") else path == entry for entry in allowlist)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -190,7 +194,7 @@ def main():
     print(f"lines={display_count(sum(counts.values()))} files={display_count(len(counts))}")
     for path, count in sorted(counts.items()):
         print(f"{display_count(count)}\t{path}")
-    return int(any(path not in allowlist for path in counts))
+    return int(any(not is_allowlisted(path, allowlist) for path in counts))
 
 
 if __name__ == "__main__":

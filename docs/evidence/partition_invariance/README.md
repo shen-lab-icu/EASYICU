@@ -35,3 +35,5 @@ scale (~94k stays) is not measured.**
 The pytest harness is `tests/core/test_sofa_partition_invariance.py` (13 cases,
 `needs_real_data`); it is skipped without `--run-real` and a real
 `EASYICU_DATA_PATH`, so ordinary CI does not execute it.
+
+The identifiers in the partition-invariance evidence fixtures are synthetic.

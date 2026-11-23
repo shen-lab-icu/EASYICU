@@ -1,0 +1,179 @@
+{
+ "schema": "easyicu.id_provenance_allowlist/1",
+ "verified_on": "2026-11-23",
+ "method": "Deterministic count-only scripts on the private server: public_demo = membership in the official MIMIC-IV Clinical Database Demo 2.2 copy; synthetic = absent from every full-release identity column. No model read the values. Only these two verified classes are listed.",
+ "entries": [
+  {
+   "value": "30057454",
+   "class": "public_demo",
+   "column": "stay_id",
+   "source": "MIMIC-IV Clinical Database Demo 2.2, icu/icustays.csv.gz stay_id (file checked against the demo's SHA256SUMS.txt)"
+  },
+  {
+   "value": "30101877",
+   "class": "public_demo",
+   "column": "stay_id",
+   "source": "MIMIC-IV Clinical Database Demo 2.2, icu/icustays.csv.gz stay_id (file checked against the demo's SHA256SUMS.txt)"
+  },
+  {
+   "value": "30425410",
+   "class": "public_demo",
+   "column": "stay_id",
+   "source": "MIMIC-IV Clinical Database Demo 2.2, icu/icustays.csv.gz stay_id (file checked against the demo's SHA256SUMS.txt)"
+  },
+  {
+   "value": "int64",
+   "class": "synthetic",
+   "column": "patientunitstayid",
+   "paths": [
+    "docs/evidence/partition_invariance/eicu_3000.json",
+    "docs/evidence/partition_invariance/miiv_3000.json"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-0",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-1",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-10",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-11",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-12",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-13",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-14",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-15",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-2",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-3",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-4",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-5",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-6",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-7",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-8",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  },
+  {
+   "value": "subject-9",
+   "class": "synthetic",
+   "column": "subject_id",
+   "paths": [
+    "tests/research_agent/data/oracle_prediction_validation.csv"
+   ],
+   "source": "absent from the identity columns of MIMIC-IV 3.1, eICU-CRD 2.0, AUMCdb, HiRID and SICdb full releases"
+  }
+ ]
+}

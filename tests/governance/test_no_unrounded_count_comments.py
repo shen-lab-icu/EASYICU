@@ -52,3 +52,10 @@ def test_comment_extractors_ignore_strings():
     assert len([x for _, x in checker.slash_comments(source) if checker.matches(x, True)]) == 2
     source = 'x="# 517 stays" # 517 stays\n'
     assert len([x for _, x in checker.hash_comments(source) if checker.matches(x, True)]) == 1
+
+
+def test_allowlist_matches_directory_boundaries():
+    checker = load_checker()
+    allowlist = {"baselines/": "third-party"}
+    assert checker.is_allowlisted("baselines/example.py", allowlist)
+    assert not checker.is_allowlisted("baselines_extra/example.py", allowlist)
