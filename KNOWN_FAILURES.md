@@ -15,8 +15,54 @@ Final tip: the commit that carries this file. Segments run on `20b6af0e3` (b105)
 | `tests/core/test_memory_evidence_runner.py::test_memory_evidence_runner_records_success` | server only: process-tree RSS reads 0.0 under the systemd scope; passes on the Mac; unchanged since RC3f | memory evidence runner test | server environment | none | 2026-11-23 |
 | `tests/webserver/test_windows_laptop_acceptance_http.py::test_synthetic_laptop_acceptance_over_http[False,True]` | same read-guard denial of the synthetic MetaVision source at both bounds; both variants pass a scratch run that omits that source | Windows laptop acceptance (environment) | environment | none | 2026-11-22 |
 | `tests/core/test_s732sup4_pinned_thesis_support.py` (52 off-server) | needs the frozen hourly contract (pinned SHA-256 `e937d67b…`), which exists only on the server; since C105 its location comes from `EASYICU_HOURLY_CONTRACT_PATH` (no home default), and server suite scripts export it; red on the Mac before and after C105 | thesis-support pinned path (environment) | environment | none | 2026-11-23 |
+| `tests/governance/test_figure2_versioned_ci.py::test_current_manifest_is_engineering_only_and_covers_delegated_owners` | the sealed Figure 2 v4 binding is held unchanged for 0.1.5 by supervisor decision S2264; the product tree it covers changed on purpose. Details and evidence: "Figure 2 v4 binding hold" below | Figure 2 benchmark engineering manifest (governance; not the product path) | `ff36bace2` (C70) digest; `ca56920f1` (C99) membership | rebind planned for 0.1.6 | 2026-11-23 |
 
 Not product defects: every row above is a baseline red at 91f95e9af or a server-environment denial. The two test-hygiene reds (test module size, Node argv harnesses) were fixed by C67 after the image was cut (test-only; the image code root is unchanged). The 34 webserver failures found by b105 (Copilot entry, routes, boundaries, stop cards; C17–C37 origin plus layout-only draft delivery from C40) were fixed by C63, C64 and C65 and are no longer listed.
+
+The Figure 2 row is the one exception: it is a deliberate governance hold, not a baseline or environment red.
+
+### Figure 2 v4 binding hold (supervisor S2264, 2026-11-23)
+
+The v4 manifest under `benchmarks/figure2_canonical9/successor_v4/` is sealed. It records a scorer-tree digest and a core-membership list. Both no longer match the current tree, and the binding is deliberately left unchanged in 0.1.5.
+
+**Digests and drift**
+- Declared digest: `80115fda1473602ac95dfee551f788977e7ff642060ec3658bfb8c0244c96dc1`.
+- Current tree digest at `de31ce40f`: `f4fa4e097c440503ae426400da825330c7a664736749248723d2acd3b1874751`.
+- Last bind: `eb6e409a6`. First digest mismatch: `ff36bace2` (C70). Its only byte changes at that boundary are `webserver/target_trial_proposal.py` and `webserver/target_trial_setup.py`.
+- First membership drift: `ca56920f1` (C99). One member was added, `src/easyicu/research_agent/reporting/manuscript_answer_coverage.py`, through the import edge `reporting/write_phase.py` → `manuscript_answer_coverage.bind_with_reader_coverage`. No member was removed.
+
+**What changed and what did not**
+- The product behaviour changed on purpose. C70 changed Copilot target-trial proposals. C99 added Abstract/Conclusion primary-aim coverage and timing-audit disclosure. Later manuscript and plan input units changed the product tree as well. C113's move into `manuscript_surface` is pure code motion and added no member.
+- The scorer itself and the grading modules are byte-identical to the last bind.
+
+**Scorer-output comparison (C119)**
+- Inputs: the checked-in v4 synthetic reference cases only, four of them. The full canonical benchmark inputs are not in the tree.
+- Method: scratch trees built with `git archive` at `eb6e409a6` and `de31ce40f`, reading the same frozen inputs. The fixture tree fingerprint was `ae097d8b…` before and after.
+- At the final tip, the scratch driver bypassed exactly two comparisons:
+  - the membership comparison (`paper_rubric_v4.py:143`, `current_core_files`);
+  - the digest comparison (`paper_rubric_v4.py:259`, `scorer_tree_sha256`).
+
+  Every other manifest, protocol, run and receipt check ran normally.
+- Result: all 7 output files have the same sha256.
+
+| Output file | `eb6e409a6` and `de31ce40f` (same sha256) |
+|---|---|
+| accepted_safety.attempt.json | `be2a7c290d430522d3303e23b19758c510279da40fc67a50749328c6bab035e1` |
+| accepted_safety.scorecard.json | `9216a4ecca95aeea10f814d2d4030d25bc53c088ff41b8578da7035e7c694c93` |
+| adverse_safety.attempt.json | `8bdaa97a792c9a57944a4ff724ce8c658a426a80166e7e3c59f960bf35e6f2d6` |
+| adverse_safety.scorecard.json | `ebab774349c8bcba6ab62387951fa139dd6ab148dfe620db86b8df83acfe4bf6` |
+| empty_plan.attempt.json | `c75ae0873303151406a56bc01bcf35ae6506833955a486c0d79dd3de3b2a153f` |
+| empty_plan.scorecard.json | `110fd1c9492d6eb953e202affe3a55253067069a317fe9117959b7b562670c9e` |
+| missing_receipt.attempt.json | `89b908b7e81cc30a83f545bcb6bbbd5dcf671050ebf88e0cb303be6e2853feaa` |
+
+This is not a claim of verified equivalence. It covers four synthetic cases, and the membership change is new behaviour, not motion.
+
+**0.1.6 plan.** A rebind is a planned manifest refresh. It needs:
+- each new member explained;
+- the before/after output comparison redone on the full canonical benchmark inputs;
+- supervisor approval before any sealed file changes.
+
+Until then, no unit may change the binding files or the manifest.
 
 ## 运维备忘 / Ops memo
 禁止 pkill/killall，只按记录的 PID 用 kill 结束进程（服务器上一律如此，即使确认只会命中自己的进程；supervisor S2083）。批量测试脚本在拆分文件清单后必须断言每块清单非空，否则 pytest 会无参数跑整仓。
