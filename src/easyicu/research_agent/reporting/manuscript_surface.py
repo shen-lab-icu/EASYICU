@@ -190,9 +190,18 @@ def clean_editorial_markers(text: str) -> str:
     if not appendix:
         return _remove_stray_editorial_entries(text)
     start, end = appendix.span("body")
+    items = _EDITORIAL_CODE_PREFIX.sub(r"- **\g<section>.** ", text[start:end])
+    seen: set[str] = set()
+    lines = []
+    for line in items.splitlines(keepends=True):
+        if line.startswith("- "):
+            if line in seen:
+                continue
+            seen.add(line)
+        lines.append(line)
     return (
         _remove_stray_editorial_entries(text[:start])
-        + _EDITORIAL_CODE_PREFIX.sub(r"- **\g<section>.** ", text[start:end])
+        + "".join(lines)
         + _remove_stray_editorial_entries(text[end:])
     )
 
@@ -719,6 +728,31 @@ def render_reader_manuscript(bound_text: str, *, deduplicate_contrasts: bool = T
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     cleaned, _repairs = repair_indefinite_articles(cleaned)
     return mark_report(cleaned.strip() + "\n")
+
+
+def omit_repeated_abstract_conclusions(text: str) -> str:
+    """Keep verbatim conclusions once in the typeset article."""
+    conclusion = re.search(r"(?ms)^## Conclusion[ \t]*\n(?P<body>.*?)(?=^## |\Z)", text)
+    abstract = re.search(r"(?ms)^## Abstract[ \t]*\n(?P<body>.*?)(?=^## |\Z)", text)
+    if conclusion is None or abstract is None:
+        return text
+    label = re.search(r"(?mis)^\*\*Conclusions?:\*\*(?P<body>.*?)(?=^\*\*[^*\n]+:\*\*|\Z)",
+                      abstract["body"])
+    if label is None:
+        return text
+
+    def sentences(prose):
+        return [prose[item.start:item.end] for item in prose_sentences(prose)]
+
+    main = {" ".join(line.split()) for line in sentences(conclusion["body"])}
+    summary = sentences(label["body"])
+    retained = [line for line in summary if " ".join(line.split()) not in main]
+    if retained == summary:
+        return text
+    start = abstract.start("body") + label.start()
+    end = abstract.start("body") + label.end()
+    kept = f"**Conclusions:** {' '.join(retained)}\n\n" if retained else ""
+    return text[:start] + kept + text[end:]
 
 
 def manuscript_section_prose_metrics(manuscript: str) -> dict[str, dict[str, int]]:

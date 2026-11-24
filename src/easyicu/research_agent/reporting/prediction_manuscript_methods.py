@@ -27,6 +27,8 @@ from ..research_context.concept_population import context_data_constraints
 from ..research_context.materialization_window import host_materialization_window_hours
 from .cohort_and_diagnostic_facts import _format_reader_number
 from .manuscript_labels import paper_language_display_labels
+from .manuscript_source_name import registered_source_database_name
+from .manuscript_text_primitives import _replace_section_body_safe, _sections
 from .prediction_report_facts import _case_failed, _case_results, _primary_output, _value
 
 _COHORT_HEADING = "Study design and cohort"
@@ -267,17 +269,45 @@ def admission_prediction_sentence(sentence):
     return bool(_ADMISSION.search(wording))
 
 
+def _place_prediction_abstract_aim(scaffold, context_source, plan):
+    record, context = context_source
+    abstract = _sections(scaffold).get("Abstract")
+    if context is None or abstract is None:
+        return scaffold
+    outcome = context.target_outcome
+    labels = paper_language_display_labels(context, getattr(plan, "display_labels", None), include_unlabeled=True)
+    label = labels.get(outcome, str(outcome or "").replace("_", " ")).strip()
+    if not re.fullmatch(r"[A-Za-z][A-Za-z '\-]*", label):
+        return scaffold
+    cohort = context.cohort
+    provenance = cohort.provenance or {}
+    unit = {"icu_stay": "ICU stays", "patient": "patients"}.get(provenance.get("analysis_unit"))
+    database = registered_source_database_name(cohort.database, include_demo_release=False)
+    population = f"eligible {unit}" if unit else "the eligible study cohort"
+    if database:
+        population += f" in {database}"
+    background = re.search(r"(?mis)^\*\*Background:\*\*(?P<body>.*?)(?=^\*\*[^*\n]+:\*\*|\Z)", abstract)
+    if background and label.casefold() in background["body"].casefold() and _PREDICTION.search(background["body"]):
+        return scaffold
+    aim = f"The aim was to predict {label} among {population} {{evidence:{record.evidence_id}}}."
+    if background:
+        index = background.start("body")
+        abstract = f"{abstract[:index]} {aim}\n\n{abstract[index:].lstrip()}"
+    else:
+        abstract = f"**Background:** {aim}\n\n{abstract}"
+    return _replace_section_body_safe(scaffold, "Abstract", abstract)
+
+
 def place_prediction_methods(scaffold, *, evidence, records, plan, roster_projected=False):
     output = _primary_output(evidence, records, plan)
     if output is None:
         return scaffold
     from .registered_plan_sources import _registered_context, _registered_plan
-    from .manuscript_text_primitives import _replace_section_body_safe
-    from .manuscript_text_primitives import _sections
 
     evidence_records = evidence.records()
     context_source = _registered_context(evidence, evidence_records)
     plan_source = _registered_plan(evidence, evidence_records)
+    scaffold = _place_prediction_abstract_aim(scaffold, context_source, plan)
     cohort_rules, landmark = prediction_cohort_methods(plan_source, context_source)
     methods = _sections(scaffold).get("Methods")
     if methods is not None:

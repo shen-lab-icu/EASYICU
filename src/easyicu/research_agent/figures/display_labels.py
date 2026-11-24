@@ -177,6 +177,8 @@ def _sentence_case(text: str) -> str:
         word = match.group()
         if word.casefold() in _CLINICAL_ACRONYMS:
             return _CLINICAL_ACRONYMS[word.casefold()]
+        if version := re.fullmatch(r"(SOFA|APACHE)([1-9][0-9]*)", word, re.I):
+            return f"{version[1].upper()}-{version[2]}"
         # Keep unknown acronyms and mixed-case notation (e.g. CRP, eGFR).
         if word.isupper() or (not word.islower() and not word.istitle()):
             return word
@@ -402,7 +404,6 @@ def display_label(
         "rrt": "RRT",
         "sep3": "Sepsis-3",
         "sofa": "SOFA",
-        "sofa2": "SOFA-2",
         "spo2": "SpO2",
         "susp": "Suspected",
         "temp": "Temperature",

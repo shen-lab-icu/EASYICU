@@ -871,30 +871,26 @@ def _recorded_share(row: Mapping[str, Any], count: int, denominator: int):
 
 
 def _compile_study_population_occurrence_report_facts(
-    projected, evidence, reader_display_labels, *, context=None, label_spans=None,
+    projected, evidence, reader_display_labels, *, context=None, label_spans=None, plan=None,
 ):
-    """Copy how often each exposure level occurs in the study cohort.
-
-    A plan that asks how often its exposure occurs answers it on the host's
-    republished study cohort (``STUDY_POPULATION_PRODUCTS``), not the narrower
-    analysis cohort.  Each level's recorded count, share and interval become
-    one Abstract and Results sentence, so the answer does not depend on the
-    Writer quoting a secondary table.  The Writer's projection keeps typed
-    scalars only, so the executor's interpretation class is read from the
-    digest-verified source summary.
-    """
-
+    """Carry the distribution owner's recorded denominator and shares."""
+    primary = {step.step_id: step.exposure_outcome_distribution_spec for step in getattr(plan, "steps", ())
+               if step.planned_analysis_role == "primary" and step.exposure_outcome_distribution_spec is not None}
 
     facts = []
     for row in projected:
         summary = row.get("step_summary", {})
+        spec = primary.get(row.get("step_id"))
         if not (
             row.get("status") == "ok"
             and isinstance(summary, dict)
             and summary.get("status") == "ok"
             and "descriptive_estimates" in summary
-            and summary.get("typed_cohort_input") in STUDY_POPULATION_PRODUCTS
         ):
+            continue
+        cohort_input = summary.get("typed_cohort_input")
+        study_population = cohort_input in STUDY_POPULATION_PRODUCTS
+        if not study_population and not (spec is not None and cohort_input == "artifact:analysis_cohort"):
             continue
         source_id = str(row.get("step_summary_evidence_id") or "")
         source = _verified_evidence_json(
@@ -908,11 +904,21 @@ def _compile_study_population_occurrence_report_facts(
                 "Occurrence source does not belong to the verified step",
                 code="occurrence_source_owner_mismatch",
             )
-        if source.get("typed_cohort_input") not in STUDY_POPULATION_PRODUCTS:
+        if source.get("typed_cohort_input") != cohort_input:
             raise DescriptiveReportFactError(
-                "Occurrence source lost its study-cohort binding",
+                "Occurrence source lost its recorded cohort binding",
                 code="occurrence_study_cohort_binding_lost",
             )
+        if not study_population and (
+            source.get("analysis_role") != "primary" or source.get("exposure") != spec.exposure
+            or source.get("outcome") != spec.outcome or not _writer_distribution_receipt(source)
+        ):
+            continue
+        population = "study cohort" if study_population else (
+            "analysis cohort with observed exposure"
+            if source.get("analysis_set") == "exposure_observed_rows_within_bound_typed_cohort"
+            else "analysis cohort"
+        )
         estimates = source.get("descriptive_estimates")
         if not isinstance(estimates, dict) or estimates.get("schema_version") != (
             "easyicu.exposure_outcome_descriptive_estimates/1"
@@ -966,16 +972,22 @@ def _compile_study_population_occurrence_report_facts(
                 low, high, confidence = interval
                 recorded += f"; {100 * confidence:g}% CI, {low:.2f}% to {high:.2f}%"
                 fields += ("ci_low_pct", "ci_high_pct", "confidence_level")
+            source_fields = tuple(f"{prefix}.{key}" for key in fields)
+            if not study_population and source.get("cohort_n") == denominator:
+                # The binder can resolve a repeated denominator via the
+                # summary's exact cohort-size coordinate.
+                source_fields += ("cohort_n",)
             facts.append(DescriptiveReportFact(
                 subsection="Cohort characteristics",
                 text=(
-                    f"In the study cohort, {count:,} of {denominator:,} {_analysis_unit(context)} "
+                    f"In the {population}, {count:,} of {denominator:,} {_analysis_unit(context)} "
                     f"({recorded}) were in the {label} group"
                 ),
                 evidence_id=record.evidence_id, source_sha256=record.sha256,
-                source_fields=tuple(f"{prefix}.{key}" for key in fields),
+                source_fields=source_fields,
                 step_id=row["step_id"], product_id="table:exposure_outcome_distribution",
                 outcome="exposure_distribution",
+                required_result_sections=("Abstract", "Results") if study_population else (),
             ))
         if len(denominators) != 1 or sum(counts) != denominators.pop():
             raise DescriptiveReportFactError(
