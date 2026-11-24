@@ -24,10 +24,11 @@ import time
 import ctypes
 import json
 import logging
+import math
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, List, Union, Dict
+from typing import Optional, List, Literal, Union, Dict
 
 import pandas as pd
 
@@ -210,6 +211,53 @@ def get_effective_memory_info(
         cgroup_limit_mb=limit_mb,
         cgroup_current_mb=current_mb,
     )
+
+
+def positive_memory_budget_mb(value) -> float:
+    """Parse a finite, positive memory budget in MiB."""
+    if isinstance(value, bool):
+        raise ValueError("memory budget must be a positive number of MiB")
+    budget = float(value)
+    if not math.isfinite(budget) or budget <= 0:
+        raise ValueError("memory budget must be a positive number of MiB")
+    return budget
+
+
+@dataclass(frozen=True)
+class ExtractionMemoryBudget:
+    budget_mb: float
+    source: Literal["detected_default", "user_setting", "cli_flag", "explicit_argument"]
+    effective_memory: EffectiveMemoryInfo
+
+    @property
+    def planning_available_mb(self) -> float:
+        """Use current headroom for automatic planning within the safe budget."""
+        if self.source == "detected_default":
+            return min(self.budget_mb, self.effective_memory.effective_available_mb)
+        return self.budget_mb
+
+    def to_manifest_dict(self) -> Dict:
+        return {
+            "budget_mb": self.budget_mb,
+            "source": self.source,
+            "effective_memory": self.effective_memory.to_manifest_dict(),
+        }
+
+
+def resolve_extraction_memory_budget(
+    budget_mb: float | None = None, *,
+    source: Literal["user_setting", "cli_flag", "explicit_argument"] = "explicit_argument",
+) -> ExtractionMemoryBudget:
+    """Resolve the extraction budget from the effective total memory envelope."""
+    memory = get_effective_memory_info()
+    if budget_mb is None:
+        return ExtractionMemoryBudget(
+            positive_memory_budget_mb(memory.effective_total_mb * 0.75),
+            "detected_default",
+            memory,
+        )
+    return ExtractionMemoryBudget(positive_memory_budget_mb(budget_mb), source, memory)
+
 
 # ============================================================
 # 内存释放

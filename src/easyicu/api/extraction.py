@@ -53,6 +53,7 @@ from ..concept.merge_time_index import merge_fill_scope
 from ..concept.native_events import NATIVE_EVENT_MODULES
 from ..config import DATABASE_ID_CONFIG
 from ..resources import load_dictionary
+from ..runtime.memory_manager import ExtractionMemoryBudget, resolve_extraction_memory_budget
 from ..utils.death_time_semantics import (
     DEATH_STATUS,
     DEATH_TIME_COMPANION,
@@ -1337,6 +1338,32 @@ class ExtractionResourceBudgetExceeded(RuntimeError):
         self.rss_guard = rss_guard
 
 
+class ExtractionWorkerCancelled(RuntimeError):
+    """An export was cancelled while its extraction worker was active."""
+
+
+def _stop_bound_execution(database, modules, num_patients, budget_mb) -> bool:
+    return budget_mb is not None and bool(
+        _dominant_oneshot_stop_bound_mb(database, modules, num_patients)
+    )
+
+
+def _rss_threshold(budget_mb, *, stop_bound=False) -> Optional[float]:
+    if budget_mb is None:
+        return None
+    fraction = (
+        _RSS_GUARD_STOP_BOUND_BUDGET_FRACTION if stop_bound else _RSS_GUARD_BUDGET_FRACTION
+    )
+    return float(budget_mb) * fraction
+
+
+def _rss_retry_batch_size(size, threshold_mb, peak_mb, *, first_retry):
+    next_size = size // 2
+    if first_retry:
+        next_size = min(next_size, int(size * (threshold_mb / peak_mb) * 0.6))
+    return max(_RSS_GUARD_BATCH_FLOOR, next_size)
+
+
 def _stop_extraction_worker_tree(proc) -> None:
     """Stop the attempt and all of its isolated batch workers before cleanup."""
     if os.name == "posix":
@@ -1371,7 +1398,9 @@ def _stop_extraction_worker_tree(proc) -> None:
     proc.join()
 
 
-def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> tuple[bool, Dict]:
+def _join_extraction_worker(
+    proc, rss_threshold_mb: Optional[float], *, cancelled=None,
+) -> tuple[bool, Dict]:
     """Join the worker, returning whether the caller-tree guard stopped it."""
     if rss_threshold_mb is None or getattr(proc, "pid", None) is None:
         proc.join()
@@ -1388,6 +1417,10 @@ def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> tuple[bo
     while True:
         # A worker that exits before the first poll still needs a receipt.
         running = proc.exitcode is None
+        if cancelled is not None and cancelled():
+            if running:
+                _stop_extraction_worker_tree(proc)
+            raise ExtractionWorkerCancelled
         if observation and not running:
             break
         poll = time.monotonic()
@@ -1425,6 +1458,105 @@ def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> tuple[bo
     if max(longest_period, longest_read) >= 2 * _RSS_GUARD_POLL_SECONDS:
         observation["effective_poll_ms"] = round(max(longest_period, longest_read) * 1000, 2)
     return tripped, observation
+
+
+def _guarded_publication_worker(operation, size, directory, budget_mb, stop_bound, data_path):
+    import pickle
+
+    _prepare_budgeted_worker_directory(str(directory))
+    _extract_worker_env_setup(data_path, budget_mb, stop_bound=stop_bound)
+    try:
+        payload = (True, operation(size, directory))
+    except Exception as exc:
+        payload = (False, (type(exc), exc.args, vars(exc)))
+    with (directory / "result.pickle").open("wb") as handle:
+        pickle.dump(payload, handle)
+
+
+def run_guarded_extraction(
+    operation, *, database, module, cohort_size, batch_size, budget, data_path,
+    publish, cancelled=None,
+):
+    """Run one publication attempt in an isolated worker and commit only on success.
+
+    The operation writes private files and returns compact publication metadata.
+    The parent retains the destination, cancellation and publication authority.
+    """
+    import multiprocessing as mp
+    import pickle
+    from tempfile import TemporaryDirectory
+
+    stop_bound = _stop_bound_execution(database, (module,), cohort_size, budget.budget_mb)
+    threshold = _rss_threshold(budget.budget_mb, stop_bound=stop_bound)
+    limits = _resource_budget_execution_limits(budget.budget_mb, stop_bound=stop_bound)
+    context = _get_extraction_mp_context(mp)
+    downgrades = []
+    peak = {}
+    size = batch_size
+    spill_parent = os.environ.get("EASYICU_DUCKDB_TEMP_DIR")
+    if spill_parent:
+        spill_parent = Path(spill_parent).expanduser().resolve()
+        spill_parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        if cancelled is not None and cancelled():
+            raise ExtractionWorkerCancelled
+        with TemporaryDirectory(prefix="easyicu_guard_", dir=spill_parent) as tmp:
+            directory = Path(tmp)
+            proc = context.Process(
+                target=_guarded_publication_worker,
+                args=(operation, size, directory, budget.budget_mb, stop_bound, data_path),
+                daemon=False,
+            )
+            proc.start()
+            try:
+                tripped, observation = _join_extraction_worker(proc, threshold, cancelled=cancelled)
+                if observation.get("process_tree_peak_rss_mb", 0) >= peak.get("process_tree_peak_rss_mb", 0):
+                    peak = observation
+                receipt = {
+                    **peak,
+                    "measured_tree": _RSS_MEASURED_TREE,
+                    "threshold_mb": threshold,
+                    "resource_execution_limits": limits,
+                    "downgrades": downgrades,
+                    "final_batch_size": size,
+                }
+                if tripped:
+                    if size <= _RSS_GUARD_BATCH_FLOOR:
+                        reason = "resource_budget_rss_floor_exhausted"
+                        raise ExtractionResourceBudgetExceeded(
+                            module, reason, size, {**receipt, "guard_code": reason},
+                        )
+                    next_size = _rss_retry_batch_size(
+                        size, threshold, observation["process_tree_peak_rss_mb"],
+                        first_retry=not downgrades,
+                    )
+                    downgrades.append({
+                        **observation,
+                        "reason_code": _RSS_DOWNGRADE_REASON,
+                        "previous_batch_size": size,
+                        "retry_batch_size": next_size,
+                    })
+                    size = next_size
+                    continue
+                if proc.exitcode != 0:
+                    raise RuntimeError(f"extraction_worker_failed: {module} (exit={proc.exitcode})")
+                with (directory / "result.pickle").open("rb") as handle:
+                    ok, value = pickle.load(handle)
+                if not ok:
+                    error_type, args, fields = value
+                    error = error_type.__new__(error_type, *args)
+                    BaseException.__init__(error, *args)
+                    vars(error).update(fields)
+                    raise error
+                publish(directory, value)
+                receipt["guard_code"] = (
+                    _RSS_DOWNGRADE_REASON if downgrades else "resource_budget_rss_monitored"
+                )
+                return value, receipt
+            finally:
+                if proc.exitcode is None:
+                    _stop_extraction_worker_tree(proc)
+                proc.close()
 
 
 class _RSSPeakSampler:
@@ -2559,6 +2691,18 @@ def _extract_worker_env_setup(
     )
     if _src_dir not in sys.path:
         sys.path.insert(0, _src_dir)
+
+
+def _prepare_budgeted_worker_directory(output_root: str) -> None:
+    import multiprocessing as mp
+    import tempfile
+
+    if mp.parent_process() is not None:
+        if os.name == "posix":
+            os.setsid()
+        # The owner can remove partial publications and spill after a stop.
+        os.environ["TMPDIR"] = tempfile.tempdir = output_root
+        os.environ["EASYICU_DUCKDB_TEMP_DIR"] = output_root
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -5892,17 +6036,11 @@ def _extract_module_group_worker(
     worker adopts it, so the run's recorded values are the worker's.
     """
     import os
-    import multiprocessing as mp
-    import tempfile
     import traceback
     from contextlib import nullcontext
 
-    if resource_budget_mb is not None and mp.parent_process() is not None:
-        if os.name == "posix":
-            os.setsid()
-        # The parent can remove every partial and spill after a forced stop.
-        os.environ["TMPDIR"] = tempfile.tempdir = output_root
-        os.environ["EASYICU_DUCKDB_TEMP_DIR"] = output_root
+    if resource_budget_mb is not None:
+        _prepare_budgeted_worker_directory(output_root)
 
     if resolver_pool_config is not None:
         from easyicu.resolver_pool import adopt_resolver_pool_config
@@ -5910,9 +6048,7 @@ def _extract_module_group_worker(
         adopt_resolver_pool_config(resolver_pool_config)
     group_modules = [module for module, _ in module_specs] + special_modules
     cohort_size = len(next(iter((patient_ids_filter or {}).values()), ()))
-    if resource_budget_mb is not None and _dominant_oneshot_stop_bound_mb(
-        database, group_modules, cohort_size,
-    ):
+    if _stop_bound_execution(database, group_modules, cohort_size, resource_budget_mb):
         _extract_worker_env_setup(data_path, resource_budget_mb, max_workers=max_workers, stop_bound=True)
     elif max_workers is None:
         _extract_worker_env_setup(data_path, resource_budget_mb)
@@ -9275,6 +9411,7 @@ def _publish_native_export_v2(
         "resource_plan": result.get("resource_plan"),
         "module_resource_plans": result.get("module_resource_plans"),
         "resource_budget_mb": result.get("resource_budget_mb"),
+        **({"resource_budget": result["resource_budget"]} if "resource_budget" in result else {}),
         "resource_execution_limits": result.get("resource_execution_limits"),
         "time_window_authority": time_window_authority,
         "runtime_provenance": {
@@ -9605,6 +9742,7 @@ def extract_database(
     *,
     pinned_inputs: Mapping[str, Sequence[PinnedModuleInput]] | None = None,
     frozen_release_parameter: FrozenReleaseParameter | None = None,
+    resource_budget_provenance: ExtractionMemoryBudget | None = None,
 ) -> Dict:
     """按 20 个模块分组、子进程隔离地提取整个数据库的全部特征。
 
@@ -9664,10 +9802,12 @@ def extract_database(
         verbose: 是否打印进度
         adaptive_stream_batches: None/False 固定执行资源计划。True 仅供没有显式
             resource_budget_mb 的自适应试验；固定预算禁止运行中增批。
-        resource_budget_mb: 资源规划可使用的内存预算（MiB）。None 使用当前
-            可用内存；可复现的正式 release 应显式传入其资源合同（例如 8192），
-            避免同一任务仅因换到大内存服务器就绕过已验证的分批边界。显式预算
-            同时限制 worker、Arrow/DuckDB 线程、DuckDB buffer 与 resolver cache。
+        resource_budget_mb: Memory budget in MiB. By default, extraction uses 75%
+            of effective total memory (cgroup limit or host RAM), with stop-bound
+            execution limits and a process-tree RSS guard. Override it with this
+            argument, the CLI's --memory-budget-mb, or the app's advanced
+            extraction memory setting. Explicit adaptive streaming uses the
+            experimental available-memory planner and cannot take a fixed budget.
 
     Note:
         提取 worker 在所有平台均使用 ``spawn`` 以隔离 Arrow/DuckDB 原生状态。
@@ -9836,19 +9976,26 @@ def extract_database(
             "use adaptive_stream_batches=False to execute the reviewed batch plan"
         )
 
+    explicit_budget = resource_budget_mb is not None
+    budget_provenance = resource_budget_provenance
+    if resource_budget_mb is None and not adaptive_stream_batches:
+        budget_provenance = resolve_extraction_memory_budget()
+        resource_budget_mb = budget_provenance.budget_mb
+    elif budget_provenance is not None and budget_provenance.budget_mb != resource_budget_mb:
+        raise ValueError("resource_budget_provenance must describe resource_budget_mb")
     automatic_batch = batch_size is None
     if resource_budget_mb is not None and float(resource_budget_mb) <= 0:
         raise ValueError("resource_budget_mb must be positive")
-    planning_available_mb = (
-        _available_memory_mb()
-        if resource_budget_mb is None
-        else float(resource_budget_mb)
-    )
+    if budget_provenance is not None:
+        planning_available_mb = budget_provenance.planning_available_mb
+    else:
+        planning_available_mb = (
+            _available_memory_mb() if resource_budget_mb is None else float(resource_budget_mb)
+        )
     resource_execution_limits = None
-    rss_guard_threshold_mb = None
+    rss_guard_threshold_mb = _rss_threshold(resource_budget_mb)
     if resource_budget_mb is not None:
         resource_execution_limits = _resource_budget_execution_limits(resource_budget_mb, max_workers=max_workers)
-        rss_guard_threshold_mb = float(resource_budget_mb) * _RSS_GUARD_BUDGET_FRACTION
     elif max_workers is not None:
         resource_execution_limits = _cpu_execution_limits(max(1, int(max_workers)), max_workers=max_workers)
     resource_plan = plan_extraction_resources(
@@ -9879,7 +10026,7 @@ def extract_database(
         stream_output_batches = output_dir is not None and has_patient_batches
     if adaptive_stream_batches and not stream_output_batches:
         raise ValueError("adaptive_stream_batches requires stream_output_batches=True")
-    if resource_budget_mb is not None and has_patient_batches and (
+    if explicit_budget and has_patient_batches and (
         output_dir is None or not stream_output_batches
     ):
         raise ValueError(
@@ -9966,7 +10113,10 @@ def extract_database(
             for module, plan in module_resource_plans.items()
         },
         "module_batch_size_overrides": dict(normalized_module_batch_sizes),
-        "resource_budget_mb": round(planning_available_mb, 1),
+        "resource_budget_mb": round(
+            planning_available_mb if resource_budget_mb is None else float(resource_budget_mb), 1,
+        ),
+        **({"resource_budget": budget_provenance.to_manifest_dict()} if budget_provenance else {}),
         "resource_execution_limits": resource_execution_limits,
         "modules": {},
         "worker_failures": [],
@@ -10056,8 +10206,8 @@ def extract_database(
     rss_downgrades = {module: [] for module in modules}
     rss_observations = {module: [] for module in modules}
     stop_bound_modules = {
-        module for module in modules if rss_guard_threshold_mb is not None
-        and _dominant_oneshot_stop_bound_mb(database, (module,), num_patients)
+        module for module in modules
+        if _stop_bound_execution(database, (module,), num_patients, resource_budget_mb)
     }
     stop_bound_limits = (
         _resource_budget_execution_limits(resource_budget_mb, max_workers=max_workers, stop_bound=True)
@@ -10066,7 +10216,7 @@ def extract_database(
 
     def _guard_threshold(module: str) -> Optional[float]:
         if module in stop_bound_modules:
-            return float(resource_budget_mb) * _RSS_GUARD_STOP_BOUND_BUDGET_FRACTION
+            return _rss_threshold(resource_budget_mb, stop_bound=True)
         return rss_guard_threshold_mb
 
     def _partition_count(size: int) -> int:
@@ -10539,11 +10689,9 @@ def extract_database(
                 _refuse_extraction(ExtractionResourceBudgetExceeded(
                     module, reason, group_batch_size, receipt,
                 ))
-            next_size = group_batch_size // 2
-            if not history:
-                ratio = group_threshold / peak
-                next_size = min(next_size, int(group_batch_size * ratio * 0.6))
-            next_size = max(_RSS_GUARD_BATCH_FLOOR, next_size)
+            next_size = _rss_retry_batch_size(
+                group_batch_size, group_threshold, peak, first_retry=not history,
+            )
             event = {
                 "modules": [module],
                 "level": "module_worker",
@@ -10614,7 +10762,7 @@ def extract_database(
         # A one-shot the planner chose from a stale or optimistic profile may
         # be streamed instead whenever the caller allowed streamed output.
         group_may_stream = group_stream_output_batches or oom_stream_fallback_allowed
-        if rss_guard_threshold_mb is not None and any(
+        if explicit_budget and any(
             module_resource_plans[module].reason_code == "explicit_batch_size"
             for module in group_mods + group_special
         ):

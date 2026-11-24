@@ -19,14 +19,18 @@ Exit codes (consistent across extract, import, setup and download):
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
+from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Dict, Iterable, Mapping, Optional, Sequence
 
 import pandas as pd
 
 from easyicu import ConceptDictionary, ConceptResolver, DataSourceRegistry, ICUDataSource
+from easyicu.concept.catalog import CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.minute_resolution import (
     SUBHOUR_MODULE_INTERVALS,
     SubhourSelectionError,
@@ -34,6 +38,7 @@ from easyicu.concept.minute_resolution import (
     subhour_module_coverage,
 )
 from easyicu.resources import load_data_sources, load_dictionary
+from easyicu.runtime.memory_manager import positive_memory_budget_mb, resolve_extraction_memory_budget
 
 LOGGER = logging.getLogger(__name__)
 
@@ -140,6 +145,8 @@ def extract_groups(
     resolver: ConceptResolver,
     datasource: ICUDataSource,
     groups: Mapping[str, Iterable[str]],
+    *,
+    patient_ids=None,
 ) -> Dict[str, pd.DataFrame]:
     """Resolve grouped concepts for a single data source."""
 
@@ -147,9 +154,11 @@ def extract_groups(
     for group_name, concepts in groups.items():
         try:
             LOGGER.info("Loading concept group '%s': %s", group_name, ", ".join(concepts))
-            frame = resolver.load_concepts(concepts, datasource)
+            frame = resolver.load_concepts(concepts, datasource, patient_ids=patient_ids)
             results[group_name] = frame
         except NotImplementedError as exc:
+            if patient_ids is not None:
+                raise
             LOGGER.warning("Concept group '%s' skipped (%s)", group_name, exc)
         except KNOWN_INPUT_ERRORS:
             # Reported once, as a single line, by the CLI; no traceback here.
@@ -172,6 +181,94 @@ def export_groups(
         out_path = destination / f"{prefix}_{name}.csv"
         frame.to_csv(out_path, index=False)
         LOGGER.info("Wrote %s (%d rows)", out_path, len(frame))
+
+
+_load_csv_groups = extract_groups
+
+
+def _stage_csv_group(batch_size, directory, *, group, concepts, dictionary, config, data_dir, prefix, cohort):
+    from easyicu.runtime.memory_manager import _merge_buffered_batches
+
+    source = ICUDataSource(config, base_path=data_dir)
+    resolver = ConceptResolver(dictionary)
+    frames = extract_groups(resolver, source, {group: concepts}) if cohort is None else {}
+    if cohort is not None:
+        id_column, ids = cohort
+        batches = []
+        for start in range(0, len(ids), batch_size):
+            frame = extract_groups(
+                resolver, source, {group: concepts},
+                patient_ids={id_column: ids[start:start + batch_size]},
+            )[group]
+            frames[group] = frame
+            if not frame.empty:
+                batches.append(frame)
+            resolver.drop_source_caches()
+            source.clear_cache()
+        if batches:
+            frames[group] = _merge_buffered_batches(batches)
+    export_groups(frames, directory, prefix)
+    return bool(frames) and any(frame is not None and len(frame) for frame in frames.values())
+
+
+def _export_guarded_csv_groups(resolver, datasource, groups, destination, prefix, budget, *, packaged):
+    from shutil import move
+
+    from easyicu.api import extraction, get_all_patient_ids
+
+    receipts = {}
+    any_rows = False
+    all_ids = id_column = None
+    with TemporaryDirectory(prefix="easyicu_csv_") as tmp:
+        staging = Path(tmp)
+
+        def collect(directory, _result):
+            for member in directory.glob("*.csv"):
+                move(member, staging / member.name)
+
+        for group, concepts in groups.items():
+            concepts = tuple(concepts)
+            module, size, cohort_size, cohort = group, 1, 0, None
+            # A measured module can cover a projection of its own concepts.
+            # Custom dictionaries and unmeasured groups retain the original
+            # whole-source resolver call inside the RSS guard.
+            if packaged and concepts:
+                candidates = [
+                    name for name, registered in CONCEPT_GROUPS_INTERNAL.items()
+                    if set(concepts).issubset(registered)
+                ]
+                if extraction._dominant_oneshot_stop_bound_mb(prefix, candidates, sys.maxsize):
+                    if all_ids is None:
+                        all_ids, id_column = get_all_patient_ids(datasource.base_path, database=prefix)
+                        all_ids = sorted(all_ids)
+                    module = max(candidates, key=lambda name: extraction._dominant_oneshot_stop_bound_mb(
+                        prefix, (name,), len(all_ids),
+                    ))
+                    if extraction._dominant_oneshot_stop_bound_mb(prefix, (module,), len(all_ids)):
+                        cohort_size = len(all_ids)
+                        cohort = id_column, all_ids
+                        size = extraction.plan_extraction_resources(
+                            prefix, [module], cohort_size, available_memory_mb=budget.planning_available_mb,
+                        ).batch_size
+            operation = partial(
+                _stage_csv_group, group=group, concepts=concepts, dictionary=resolver.dictionary,
+                config=datasource.config, data_dir=datasource.base_path, prefix=prefix, cohort=cohort,
+            )
+            has_rows, receipts[group] = extraction.run_guarded_extraction(
+                operation, database=prefix, module=module, cohort_size=cohort_size, batch_size=size,
+                budget=budget, data_path=str(datasource.base_path), publish=collect,
+            )
+            if cohort is None:
+                receipts[group]["final_batch_size"] = None
+            any_rows |= has_rows
+        if any_rows:
+            destination.mkdir(parents=True, exist_ok=True)
+            for member in staging.iterdir():
+                move(member, destination / member.name)
+            (destination / f"{prefix}_resource_receipt.json").write_text(json.dumps({
+                "resource_budget": budget.to_manifest_dict(), "rss_guard": receipts,
+            }, indent=2), encoding="utf-8")
+    return any_rows
 
 
 def resolve_datasource(
@@ -273,13 +370,19 @@ def build_parser() -> argparse.ArgumentParser:
     extract_parser.add_argument(
         "--modules",
         nargs="+",
-        choices=tuple(SUBHOUR_MODULE_INTERVALS),
+        choices=tuple(dict.fromkeys([*CONCEPT_GROUPS_INTERNAL, *SUBHOUR_MODULE_INTERVALS])),
         metavar="MODULE",
         help=(
             f"Select opt-in minute-resolution modules: {', '.join(SUBHOUR_MODULE_INTERVALS)}. "
-            "Writes Parquet and a manifest per source, including outcome for ICU stay bounds. "
+            "Also accepts registered hourly modules. Writes Parquet and a manifest per source. "
+            "Include outcome for ICU stay bounds with hourly longitudinal modules. "
             "Minute exports can be larger and take longer."
         ),
+    )
+    extract_parser.add_argument(
+        "--memory-budget-mb",
+        type=positive_memory_budget_mb,
+        help="Positive budget in MiB. Defaults to 75%% of detected effective memory.",
     )
     extract_parser.add_argument(
         "--groups-json",
@@ -402,8 +505,6 @@ def build_parser() -> argparse.ArgumentParser:
 def load_groups(groups_json: Path | None) -> Mapping[str, Iterable[str]]:
     if groups_json is None:
         return DEFAULT_GROUPS
-    import json
-
     with groups_json.open("r", encoding="utf8") as handle:
         payload = json.load(handle)
     return {key: tuple(value) for key, value in payload.items()}
@@ -598,18 +699,24 @@ def handle_extract(args) -> int:
         LOGGER.error("Number of --sources must match number of --data-dirs.")
         return EXIT_USAGE
 
-    minute_modules = getattr(args, "modules", None)
-    if minute_modules and (args.dictionary or args.registry):
+    from easyicu.api.extraction import ExtractionResourceBudgetExceeded
+
+    modules = getattr(args, "modules", None) or []
+    minute_modules = [module for module in modules if module in SUBHOUR_MODULE_INTERVALS]
+    if modules and (args.dictionary or args.registry):
         LOGGER.error("--modules uses the packaged dictionary and source registry.")
         return EXIT_USAGE
     try:
+        budget = resolve_extraction_memory_budget(getattr(args, "memory_budget_mb", None), source="cli_flag")
         registry = load_data_sources(args.registry) if args.registry else load_data_sources()
         groups = load_groups(args.groups_json) if hasattr(args, 'groups_json') else load_groups(None)
         if minute_modules:
             minute_projections = _plan_minute_extraction(
                 args.sources, minute_modules, groups if args.groups_json else None,
             )
-        else:
+        elif modules and args.groups_json:
+            raise ValueError("--groups-json narrows minute signals or defines ordinary CSV groups")
+        elif not modules:
             dictionary = load_dictionary(args.dictionary) if args.dictionary else load_dictionary()
             resolver = ConceptResolver(dictionary)
     except SubhourSelectionError as exc:
@@ -636,7 +743,7 @@ def handle_extract(args) -> int:
     # S778: a requested source that is skipped or yields no rows makes the run
     # fail (exit 2) instead of reporting success with nothing written for it.
     incomplete = []
-    minute_export_failed = False
+    module_export_failed = False
     for source_name, dir_name in zip(args.sources, args.data_dirs):
         data_dir = Path(dir_name)
         if not data_dir.exists():
@@ -657,31 +764,47 @@ def handle_extract(args) -> int:
 
         LOGGER.info("Processing %s @ %s", source_name, data_dir)
         try:
-            if minute_modules:
+            if modules:
                 from easyicu.api import extract_database
 
-                projection = minute_projections[source_name]
+                projection = minute_projections[source_name] if minute_modules else {}
+                selected = list(dict.fromkeys(["outcome", *modules] if minute_modules else modules))
                 extract_database(
                     source_name, data_path=data_dir, output_dir=args.output / source_name,
-                    modules=["outcome", *projection], subhour_concepts=projection,
+                    modules=selected, subhour_concepts=projection or None,
+                    resource_budget_mb=budget.budget_mb, resource_budget_provenance=budget,
+                    verbose=False,
                 )
                 continue
-            frames = extract_groups(resolver, datasource, groups)
+            if extract_groups is _load_csv_groups:
+                has_rows = _export_guarded_csv_groups(
+                    resolver, datasource, groups, args.output, source_name, budget,
+                    packaged=not (args.dictionary or args.registry),
+                )
+            else:
+                # An embedded caller may supply a resolver that owns local state.
+                frames = extract_groups(resolver, datasource, groups)
+                has_rows = any(frame is not None and len(frame) for frame in frames.values())
+                if has_rows:
+                    export_groups(frames, args.output, prefix=source_name)
         except (*KNOWN_INPUT_ERRORS, SubhourSelectionError) as exc:
             LOGGER.error("Extraction refused for %s in %s: %s", source_name, data_dir, exc)
             incomplete.append(f"{source_name}: {exc}")
             continue
-        except (OSError, ValueError) as exc:
-            if not minute_modules:
-                raise
-            LOGGER.error("Minute export failed for %s: %s", source_name, exc)
-            minute_export_failed = True
+        except ExtractionResourceBudgetExceeded as exc:
+            LOGGER.error("Extraction exceeded its memory budget for %s: %s", source_name, exc)
+            module_export_failed = True
             continue
-        if not frames or all(frame is None or len(frame) == 0 for frame in frames.values()):
+        except (OSError, ValueError) as exc:
+            if not modules:
+                raise
+            LOGGER.error("Module export failed for %s: %s", source_name, exc)
+            module_export_failed = True
+            continue
+        if not has_rows:
             LOGGER.error("No concept rows extracted for %s; nothing written for it.", source_name)
             incomplete.append(f"{source_name}: no concept rows")
             continue
-        export_groups(frames, args.output, prefix=source_name)
 
     if snapshot is not None:
         from ..formal_inputs import InputSnapshotError, verify_snapshot, write_snapshot
@@ -691,7 +814,7 @@ def handle_extract(args) -> int:
         except InputSnapshotError as error:
             LOGGER.error("Inputs changed during the run; the outputs are not valid: %s", error)
             return EXIT_INPUT_CHANGED
-    if minute_export_failed:
+    if module_export_failed:
         return EXIT_FAILURE
     # Every incomplete source has already been reported by its own error line.
     if incomplete:
