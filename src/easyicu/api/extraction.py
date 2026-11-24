@@ -11,6 +11,7 @@ from easyicu.runtime import duckdb_spill
 import logging
 
 import os
+import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -203,23 +204,24 @@ _RESOURCE_BUDGET_MAX_ENGINE_THREADS = 8
 _RESOURCE_BUDGET_SINGLE_WORKER_TOTAL_GB = 12
 
 
+def _execution_env_cap(name: str, default: int) -> int:
+    try:
+        return min(default, max(1, int(os.environ.get(name, default))))
+    except (TypeError, ValueError):
+        return default
+
+
 def _cpu_execution_limits(worker_cap: int, *, max_workers: Optional[int] = None) -> Dict[str, int]:
     """Clamp a memory tier by explicit worker and per-engine CPU ceilings."""
-    def cpu_cap(name: str, default: int) -> int:
-        try:
-            return min(default, max(1, int(os.environ.get(name, default))))
-        except (TypeError, ValueError):
-            return default
-
     # An argument takes precedence over the environment, matching the runtime
     # planner. Neither may raise the memory tier's worker ceiling.
     workers = (min(worker_cap, max(1, int(max_workers))) if max_workers is not None
-               else cpu_cap("EASYICU_PARALLEL_MAX_WORKERS", worker_cap))
+               else _execution_env_cap("EASYICU_PARALLEL_MAX_WORKERS", worker_cap))
     threads = max(1, min(_RESOURCE_BUDGET_MAX_ENGINE_THREADS, workers))
     return {
         "parallel_max_workers": workers,
-        "arrow_threads": cpu_cap("EASYICU_ARROW_THREADS", threads),
-        "duckdb_threads": cpu_cap("EASYICU_DUCKDB_THREADS", threads),
+        "arrow_threads": _execution_env_cap("EASYICU_ARROW_THREADS", threads),
+        "duckdb_threads": _execution_env_cap("EASYICU_DUCKDB_THREADS", threads),
     }
 
 
@@ -227,6 +229,7 @@ def _resource_budget_execution_limits(
     resource_budget_mb: float,
     *,
     max_workers: Optional[int] = None,
+    stop_bound: bool = False,
 ) -> Dict[str, object]:
     """Return memory ceilings clamped by explicit worker/engine CPU limits."""
 
@@ -265,6 +268,11 @@ def _resource_budget_execution_limits(
             int(budget_mb * 0.25),
         ),
     )
+    if stop_bound:
+        # A small stay batch can still open a full engine buffer. Use the
+        # single-engine 8 GiB ceilings for these unverified peaks at any tier.
+        worker_cap = 1
+        duckdb_memory_mb = min(duckdb_memory_mb, 2048)
     cache_budget_mb = (
         _RESOURCE_BUDGET_LOW_MEMORY_CACHE_MB
         if modeled_total_gb <= 24
@@ -279,6 +287,12 @@ def _resource_budget_execution_limits(
         **_cpu_execution_limits(worker_cap, max_workers=max_workers),
         "duckdb_memory_limit_mb": duckdb_memory_mb,
         "resolver_cache_budget_mb": cache_budget_mb,
+        # Wide MEDIAN state can exceed the DuckDB buffer limit. Reuse the
+        # two-column query shape of the single-worker memory tier.
+        **(
+            {"wide_column_batch_size": _execution_env_cap("EASYICU_WIDE_COLUMN_BATCH_SIZE", 2)}
+            if stop_bound else {}
+        ),
     }
 
 # A full-cohort one-shot is not admitted merely because the generic
@@ -318,11 +332,17 @@ _MEASURED_ONESHOT_HEADROOM = 1.10
 # whose reported count was rounded down to ten.
 _EICU_RSS_STOP_COHORT_MIN = 200_850
 _EICU_ONESHOT_RSS_STOP_GIB = {
-    "vitals": 7.30,
     "chemistry": 7.29,
-    "ventilator": 7.36,
     "vasopressors": 7.28,
+    # 19cc25dba, 12 GiB no-swap cgroup, four workers. The ventilator
+    # external stop and vitals one-shot guard trip supersede the 8 GiB bounds.
+    "ventilator": 11.14,
+    "vitals": 10.74,
 }
+# Vitals completed with 12,550 stays per batch in that envelope after larger
+# attempts tripped. Use it as a pilot ceiling and scale down against the stop
+# bound. The lower bound alone gives no reliable per-stay memory estimate.
+_STOP_BOUND_PILOT_MAX_STAYS = 12_550
 _MEASURED_ONESHOT_PROFILES: Mapping[str, Mapping[str, Mapping[str, float]]] = {
     "hirid": {},
     "aumc": {
@@ -346,19 +366,19 @@ _MEASURED_ONESHOT_PROFILES: Mapping[str, Mapping[str, Mapping[str, float]]] = {
         "sepsis_shared": {"cohort_stays": 23_106, "peak_rss_mb": 1_531.7, "seconds": 1.3},
     },
     "eicu": {
-        "demographics": {"cohort_stays": 200_859, "peak_rss_mb": 1_194.6, "seconds": 2.951},
-        "outcome": {"cohort_stays": 200_859, "peak_rss_mb": 1_114.3, "seconds": 2.624},
-        "blood_gas": {"cohort_stays": 200_859, "peak_rss_mb": 1_104.6, "seconds": 7.293},
-        "hematology": {"cohort_stays": 200_859, "peak_rss_mb": 3_024.5, "seconds": 18.537},
-        "chemistry": {"cohort_stays": 200_859, "peak_rss_mb": 5_381.2, "seconds": 38.103},
+        # Maxima include the completed caller-tree peaks at 19cc25dba
+        # (full cohort, 12 GiB no swap, four workers).
+        "demographics": {"cohort_stays": 200_859, "peak_rss_mb": 1.58 * 1024},
+        "outcome": {"cohort_stays": 200_859, "peak_rss_mb": 1.12 * 1024},
+        "blood_gas": {"cohort_stays": 200_859, "peak_rss_mb": 6.45 * 1024},
+        "hematology": {"cohort_stays": 200_859, "peak_rss_mb": 4.61 * 1024},
+        "chemistry": {"cohort_stays": 200_859, "peak_rss_mb": 9.17 * 1024},
+        "renal_urine_chem": {"cohort_stays": 200_859, "peak_rss_mb": 2.29 * 1024},
         "vasopressors": {"cohort_stays": 200_859, "peak_rss_mb": 5_517.3, "seconds": 21.048},
         "ventilator": {"cohort_stays": 200_859, "peak_rss_mb": 7_435.9, "seconds": 105.388},
         "vitals": {"cohort_stays": 200_859, "peak_rss_mb": 5_362.4, "seconds": 158.082},
         "neurological": {"cohort_stays": 200_859, "peak_rss_mb": 5_073.9, "seconds": 88.829},
         "sepsis_shared": {"cohort_stays": 200_859, "peak_rss_mb": 4_977.7, "seconds": 11.817},
-        # lead-r13 (2026-11-05): full-cohort one-module measurement of the
-        # 20th module, local profile (MemoryMax 14G, 4 cores).
-        "renal_urine_chem": {"cohort_stays": 200_859, "peak_rss_mb": 1_150.8, "seconds": 3.6},
         # ``sofa2_score`` and ``sepsis3_sofa2`` remain excluded from the
         # one-shot registry after the 2026-09-04 eICU IMV ascertainment update.
         # Their replacement 25k streamed measurements live below.
@@ -874,6 +894,7 @@ class ExtractionResourcePlan:
     modules: tuple[str, ...]
     advisory: Optional[str] = None
     advisory_zh: Optional[str] = None
+    one_shot_stop_lower_bound_mb: Optional[float] = None
 
     def to_dict(self) -> Dict[str, object]:
         return {
@@ -894,6 +915,10 @@ class ExtractionResourcePlan:
             "modules": list(self.modules),
             "advisory": self.advisory,
             "advisory_zh": self.advisory_zh,
+            **(
+                {"one_shot_stop_lower_bound_mb": round(self.one_shot_stop_lower_bound_mb, 1)}
+                if self.one_shot_stop_lower_bound_mb is not None else {}
+            ),
         }
 
 
@@ -929,6 +954,25 @@ def _stream_calibration(database: str) -> Optional[tuple[int, float]]:
     return _STREAM_CALIBRATED_REFERENCE.get(_normalise_stream_database(database))
 
 
+def _dominant_oneshot_stop_bound_mb(
+    database: str, modules: Sequence[str], num_patients: int,
+) -> float:
+    """Return the largest stop bound that exceeds completed evidence."""
+    if _normalise_stream_database(database) != "eicu" or num_patients < _EICU_RSS_STOP_COHORT_MIN:
+        return 0.0
+    profiles = _MEASURED_ONESHOT_PROFILES.get("eicu", {})
+    largest_bound = 0.0
+    for module in modules:
+        bound = _EICU_ONESHOT_RSS_STOP_GIB.get(module, 0) * 1024
+        profile = profiles.get(module, {})
+        completed_peak = (
+            profile["peak_rss_mb"] if num_patients <= profile.get("cohort_stays", 0) else 0.0
+        )
+        if bound > completed_peak:
+            largest_bound = max(largest_bound, bound)
+    return largest_bound
+
+
 def _measured_oneshot_requirement(
     database: str,
     modules: Optional[Sequence[str]],
@@ -942,7 +986,9 @@ def _measured_oneshot_requirement(
     """
 
     requested_modules = tuple(dict.fromkeys(str(module) for module in modules or ()))
-    if not requested_modules:
+    if not requested_modules or _dominant_oneshot_stop_bound_mb(
+        database, requested_modules, num_patients,
+    ):
         return None
     normalized_database = _normalise_stream_database(database)
     profiles = _MEASURED_ONESHOT_PROFILES.get(normalized_database, {})
@@ -953,11 +999,6 @@ def _measured_oneshot_requirement(
             return None
         selected.append(profile)
     measured_peak_mb = max(float(profile["peak_rss_mb"]) for profile in selected)
-    if normalized_database == "eicu" and num_patients >= _EICU_RSS_STOP_COHORT_MIN:
-        measured_peak_mb = max(
-            measured_peak_mb,
-            max(_EICU_ONESHOT_RSS_STOP_GIB.get(module, 0) for module in requested_modules) * 1024,
-        )
     return measured_peak_mb * _MEASURED_ONESHOT_HEADROOM, measured_peak_mb
 
 
@@ -1082,49 +1123,167 @@ def _scale_measured_batch_above_baseline(
     return min(int(total_patients), scaled)
 
 
-def _process_tree_rss_mb(root_pid: Optional[int] = None) -> float:
-    """Return current RSS for the specified process tree, defaulting to this process."""
-    if root_pid is None:
-        root_pid = os.getpid()
-    try:
-        import psutil
+_PROCFS_ROOT = Path("/proc")
+_CGROUP_V2_ROOT = Path("/sys/fs/cgroup")
 
-        root = psutil.Process(root_pid)
-        processes = [root, *root.children(recursive=True)]
-        rss = 0
-        seen = set()
-        for process in processes:
-            if process.pid in seen:
-                continue
-            seen.add(process.pid)
+
+@dataclass
+class _ProcessTreeSnapshot:
+    rss_by_pid: dict[int, float]
+    children_by_pid: dict[int, list[int]]
+
+    def subtree_rss_mb(self, root_pid: int) -> float:
+        pending = [root_pid]
+        for pid in pending:
+            pending.extend(self.children_by_pid.get(pid, ()))
+        return sum(self.rss_by_pid.get(pid, 0.0) for pid in pending)
+
+
+def _procfs_process_tree_snapshot(root_pid: int) -> Optional[_ProcessTreeSnapshot]:
+    """Walk Linux task children and read each process's resident pages once."""
+    rss_by_pid: dict[int, float] = {}
+    children_by_pid: dict[int, list[int]] = {}
+    seen = {root_pid}
+    pending = [root_pid]
+    try:
+        mib_per_page = os.sysconf("SC_PAGE_SIZE") / (1024.0**2)
+        for pid in pending:
+            process = _PROCFS_ROOT / str(pid)
             try:
-                rss += int(process.memory_info().rss)
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                threads = list((process / "task").iterdir())
+            except (FileNotFoundError, ProcessLookupError):
+                if pid == root_pid:
+                    return None
                 continue
-        return rss / (1024.0**2)
+            # A child may have been created by any thread in the process.
+            for thread in threads:
+                try:
+                    children = (thread / "children").read_text(encoding="ascii").split()
+                except (FileNotFoundError, ProcessLookupError):
+                    if thread.is_dir():
+                        # A live task without this file indicates missing procfs support.
+                        return None
+                    continue
+                for child in map(int, children):
+                    if child not in seen:
+                        seen.add(child)
+                        pending.append(child)
+                        children_by_pid.setdefault(pid, []).append(child)
+            try:
+                resident_pages = int((process / "statm").read_text(encoding="ascii").split()[1])
+            except (FileNotFoundError, ProcessLookupError):
+                if pid == root_pid:
+                    return None
+                continue
+            rss_by_pid[pid] = resident_pages * mib_per_page
+    except (OSError, IndexError, ValueError):
+        return None
+    return _ProcessTreeSnapshot(rss_by_pid, children_by_pid)
+
+
+def _psutil_process_tree_snapshot(root_pid: int) -> _ProcessTreeSnapshot:
+    import psutil
+
+    root = psutil.Process(root_pid)
+    rss_by_pid: dict[int, float] = {}
+    children_by_pid: dict[int, list[int]] = {}
+    seen = set()
+    for process in [root, *root.children(recursive=True)]:
+        pid = process.pid
+        if pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            if pid != root_pid:
+                children_by_pid.setdefault(process.ppid(), []).append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+        try:
+            rss_by_pid[pid] = process.memory_info().rss / (1024.0**2)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return _ProcessTreeSnapshot(rss_by_pid, children_by_pid)
+
+
+def _process_tree_snapshot(root_pid: int) -> _ProcessTreeSnapshot:
+    if sys.platform.startswith("linux"):
+        snapshot = _procfs_process_tree_snapshot(root_pid)
+        if snapshot is not None:
+            return snapshot
+    try:
+        return _psutil_process_tree_snapshot(root_pid)
     except Exception:
         if os.name == "posix":
-            # The core API can be installed without the webapp's psutil
-            # dependency. A self-only rusage peak misses the module worker.
+            # The core API can be installed without psutil. Using only the
+            # caller's rusage peak would miss the worker processes.
             import subprocess
 
             try:
-                snapshot = subprocess.check_output(
+                table = subprocess.check_output(
                     ["ps", "-A", "-o", "pid=,ppid=,rss="], text=True, timeout=1,
                 )
                 rss_by_pid = {}
                 children_by_pid = {}
-                for line in snapshot.splitlines():
+                for line in table.splitlines():
                     pid, parent, resident_kib = map(int, line.split())
-                    rss_by_pid[pid] = resident_kib
+                    rss_by_pid[pid] = resident_kib / 1024.0
                     children_by_pid.setdefault(parent, []).append(pid)
                 tree = [root_pid]
                 for pid in tree:
                     tree.extend(children_by_pid.get(pid, ()))
-                return sum(rss_by_pid.get(pid, 0) for pid in tree) / 1024.0
+                return _ProcessTreeSnapshot(
+                    {pid: rss_by_pid[pid] for pid in tree if pid in rss_by_pid},
+                    {pid: children_by_pid[pid] for pid in tree if pid in children_by_pid},
+                )
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-    return 0.0
+    return _ProcessTreeSnapshot({}, {})
+
+
+def _process_tree_rss_mb(root_pid: Optional[int] = None) -> float:
+    """Return current RSS for the specified process tree, defaulting to this process."""
+    snapshot = _process_tree_snapshot(os.getpid() if root_pid is None else root_pid)
+    return sum(snapshot.rss_by_pid.values(), 0.0)
+
+
+def _read_cgroup_memory_mb(path: Path) -> Optional[float]:
+    try:
+        value = int(path.read_text(encoding="ascii"))
+        if value >= 0:
+            return round(value / (1024.0**2), 1)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _caller_cgroup_memory_sample() -> Dict:
+    """Read cgroup v2 accounting from the caller's own unified hierarchy."""
+    def unavailable(reason: str) -> Dict:
+        return {
+            "cgroup_memory_current_mb": None,
+            "cgroup_memory_peak_mb": None,
+            "cgroup_memory_unavailable_reason": reason,
+        }
+
+    if not sys.platform.startswith("linux"):
+        return unavailable("cgroup_v2_unsupported_platform")
+    try:
+        membership = (_PROCFS_ROOT / "self" / "cgroup").read_text(
+            encoding="utf-8", errors="surrogateescape",
+        ).splitlines()
+    except OSError:
+        return unavailable("cgroup_membership_unreadable")
+    for line in membership:
+        hierarchy, _, path = line.partition("::")
+        if hierarchy == "0" and path.startswith("/"):
+            directory = _CGROUP_V2_ROOT / path.lstrip("/")
+            current = _read_cgroup_memory_mb(directory / "memory.current")
+            peak = _read_cgroup_memory_mb(directory / "memory.peak")
+            sample = {"cgroup_memory_current_mb": current, "cgroup_memory_peak_mb": peak}
+            if current is None:
+                sample["cgroup_memory_unavailable_reason"] = "cgroup_memory_current_unreadable"
+            return sample
+    return unavailable("cgroup_v2_membership_missing")
 
 
 def _available_memory_mb() -> float:
@@ -1137,9 +1296,14 @@ def _available_memory_mb() -> float:
 
 
 _RSS_GUARD_BUDGET_FRACTION = 0.875
+# The observed stop-bound attempts overshot a worker-only threshold by
+# 453.3 MiB. At 8 and 12 GiB, 84% leaves 558.7 and 838.1 MiB respectively
+# before the observed external stops, even before the projection contributes.
+_RSS_GUARD_STOP_BOUND_BUDGET_FRACTION = 0.84
 _RSS_GUARD_POLL_SECONDS = 0.05
 _RSS_GUARD_BATCH_FLOOR = 1
 _RSS_DOWNGRADE_REASON = "resource_budget_rss_downgrade"
+_RSS_MEASURED_TREE = "caller_process_tree"
 
 
 class ExtractionResourceBudgetExceeded(RuntimeError):
@@ -1187,19 +1351,60 @@ def _stop_extraction_worker_tree(proc) -> None:
     proc.join()
 
 
-def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> Optional[float]:
-    """Join the worker, or return the RSS sample that stopped the attempt."""
+def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> tuple[bool, Dict]:
+    """Join the worker, returning whether the caller-tree guard stopped it."""
     if rss_threshold_mb is None or getattr(proc, "pid", None) is None:
         proc.join()
-        return None
-    while proc.exitcode is None:
-        rss_mb = _process_tree_rss_mb(proc.pid)
-        if rss_mb >= rss_threshold_mb:
+        return False, {}
+
+    import time
+    caller_pid = os.getpid()
+    previous_rss = None
+    previous_poll = None
+    longest_period = longest_read = 0.0
+    peak = 0.0
+    observation: Dict = {}
+    tripped = False
+    while True:
+        # A worker that exits before the first poll still needs a receipt.
+        running = proc.exitcode is None
+        if observation and not running:
+            break
+        poll = time.monotonic()
+        snapshot = _process_tree_snapshot(caller_pid)
+        cgroup_sample = _caller_cgroup_memory_sample()
+        rss_mb = sum(snapshot.rss_by_pid.values(), 0.0)
+        longest_read = max(longest_read, time.monotonic() - poll)
+        if previous_poll is not None:
+            longest_period = max(longest_period, poll - previous_poll)
+        growth = max(0.0, rss_mb - previous_rss) if previous_rss is not None else 0.0
+        projected_rss = rss_mb + growth
+        tripped = running and projected_rss >= rss_threshold_mb
+        if not observation or tripped or rss_mb > peak:
+            peak = max(peak, rss_mb)
+            observation = dict(
+                measured_tree=_RSS_MEASURED_TREE,
+                process_tree_rss_mb=round(rss_mb, 1),
+                process_tree_peak_rss_mb=round(peak, 1),
+                parent_rss_mb=round(snapshot.rss_by_pid.get(caller_pid, 0.0), 1),
+                worker_tree_rss_mb=round(snapshot.subtree_rss_mb(proc.pid), 1),
+                **cgroup_sample,
+            )
+            longest_period = max(longest_period, time.monotonic() - poll)
+        if tripped:
+            observation["projected_rss_mb"] = round(projected_rss, 1)
             _stop_extraction_worker_tree(proc)
-            return rss_mb
+            break
+        if not running:
+            break
+        previous_rss, previous_poll = rss_mb, poll
         proc.join(timeout=_RSS_GUARD_POLL_SECONDS)
-    proc.join()
-    return None
+    if not tripped:
+        proc.join()
+    observation["rss_sample_ms"] = round(longest_read * 1000, 2)
+    if max(longest_period, longest_read) >= 2 * _RSS_GUARD_POLL_SECONDS:
+        observation["effective_poll_ms"] = round(max(longest_period, longest_read) * 1000, 2)
+    return tripped, observation
 
 
 class _RSSPeakSampler:
@@ -1341,6 +1546,15 @@ def _resolve_stream_batch_size(
 
         available_memory_mb = get_available_memory_mb()
     available = max(0.0, float(available_memory_mb))
+
+    stop_bound_mb = _dominant_oneshot_stop_bound_mb(database, modules or (), total)
+    if stop_bound_mb:
+        usable_mb = available * _RSS_GUARD_STOP_BOUND_BUDGET_FRACTION
+        pilot = int(_STOP_BOUND_PILOT_MAX_STAYS * min(1.0, usable_mb / stop_bound_mb))
+        measured_batch = _measured_batch_recommendation(database, modules, total)
+        if measured_batch is not None:
+            pilot = min(pilot, measured_batch[0])
+        return max(1, min(pilot, total - 1))
 
     measured_requirement = _measured_oneshot_requirement(
         database,
@@ -1500,6 +1714,40 @@ def plan_extraction_resources(
             required_available_memory_mb=None,
             measured_peak_rss_mb=None,
             modules=selected_modules,
+        )
+
+    stop_bound_mb = _dominant_oneshot_stop_bound_mb(database, selected_modules, total)
+    if stop_bound_mb:
+        normalized = _normalise_stream_database(database)
+        profiles = {
+            **_MEASURED_ONESHOT_PROFILES.get(normalized, {}),
+            **_MEASURED_BATCH_PROFILES.get(normalized, {}),
+        }
+        fully_covered = all(
+            total <= profiles.get(module, {}).get("cohort_stays", 0)
+            or _dominant_oneshot_stop_bound_mb(database, (module,), total)
+            for module in selected_modules
+        )
+        return ExtractionResourcePlan(
+            mode=mode,
+            reason_code=(
+                "measured_profile_insufficient_memory" if fully_covered
+                else "unmeasured_profile_memory_guard"
+            ),
+            batch_size=batch_size,
+            available_memory_mb=available,
+            required_available_memory_mb=None,
+            measured_peak_rss_mb=None,
+            modules=selected_modules,
+            advisory=(
+                f"The full-cohort one-shot was stopped at an observed lower bound "
+                f"of {stop_bound_mb / 1024:.2f} GiB. EasyICU will start with patient batches."
+            ),
+            advisory_zh=(
+                f"全队列 one-shot 在实测内存下界 {stop_bound_mb / 1024:.2f} GiB "
+                "时停止。EasyICU 将从患者分批开始。"
+            ),
+            one_shot_stop_lower_bound_mb=stop_bound_mb,
         )
 
     measured_requirement = _measured_oneshot_requirement(
@@ -2229,6 +2477,7 @@ def _extract_worker_env_setup(
     resource_budget_mb: Optional[float] = None,
     *,
     max_workers: Optional[int] = None,
+    stop_bound: bool = False,
 ) -> None:
     """提取子进程入口的共享环境准备。
 
@@ -2243,7 +2492,9 @@ def _extract_worker_env_setup(
     os.environ.setdefault("EASYICU_DATA_PATH", data_path)
     os.environ.setdefault("EASYICU_FORCE_INPROCESS_BATCH", "1")
     if resource_budget_mb is not None:
-        limits = _resource_budget_execution_limits(resource_budget_mb, max_workers=max_workers)
+        limits = _resource_budget_execution_limits(
+            resource_budget_mb, max_workers=max_workers, stop_bound=stop_bound,
+        )
         os.environ["EASYICU_RESOURCE_BUDGET_MB"] = str(
             limits["resource_budget_mb"]
         )
@@ -2261,6 +2512,8 @@ def _extract_worker_env_setup(
         os.environ["EASYICU_CACHE_BUDGET_MB"] = str(
             limits["resolver_cache_budget_mb"]
         )
+        if stop_bound:
+            os.environ["EASYICU_WIDE_COLUMN_BATCH_SIZE"] = str(limits["wide_column_batch_size"])
         # A compatibility caller may invoke worker setup after importing the
         # cached planner.  Reset it so the explicit contract, not an earlier
         # host-sized decision, owns all subsequent loader choices.
@@ -2755,6 +3008,8 @@ _ISOLATED_STREAM_BATCH_TARGETS = frozenset(
         # the peak by one batch.
         ("eicu", "circulatory"),
         ("eicu", "vitals"),
+        # Stop-bound ventilator attempts need the same per-batch teardown.
+        ("eicu", "ventilator"),
         # The current KDIGO/episode-bound implementation crossed 8 GiB when
         # the stale full-cohort profile admitted all about 200,860 stays at once.
         # A fresh interpreter per patient partition prevents native allocator
@@ -2780,6 +3035,9 @@ _DEFERRED_STREAM_MERGE_TARGETS = frozenset(
         ("aumc", "respiratory"),
         ("miiv", "medications"),
         ("eicu", "renal"),
+        # Keep the extraction children's working set separate from assembly.
+        ("eicu", "vitals"),
+        ("eicu", "ventilator"),
         ("mimic", "renal"),
         ("miiv", "renal"),
     }
@@ -5630,7 +5888,13 @@ def _extract_module_group_worker(
         from easyicu.resolver_pool import adopt_resolver_pool_config
 
         adopt_resolver_pool_config(resolver_pool_config)
-    if max_workers is None:
+    group_modules = [module for module, _ in module_specs] + special_modules
+    cohort_size = len(next(iter((patient_ids_filter or {}).values()), ()))
+    if resource_budget_mb is not None and _dominant_oneshot_stop_bound_mb(
+        database, group_modules, cohort_size,
+    ):
+        _extract_worker_env_setup(data_path, resource_budget_mb, max_workers=max_workers, stop_bound=True)
+    elif max_workers is None:
         _extract_worker_env_setup(data_path, resource_budget_mb)
     else:
         _extract_worker_env_setup(data_path, resource_budget_mb, max_workers=max_workers)
@@ -7784,7 +8048,7 @@ def _native_export_time_window_authority(
         if m not in static_modules and m not in SUPPORT_MODULE_FIELDS
     ]
     if required and longitudinal and not stay_time_upper_bounds:
-        raise ValueError(
+        raise NativeExportTimeBoundsDependencyError(
             "native_export_v2 requires outcome.los_icu time bounds before "
             "publishing longitudinal modules"
         )
@@ -9066,6 +9330,16 @@ class NativeExportPublicationError(ValueError):
         self.quarantine = quarantine
 
 
+class NativeExportTimeBoundsDependencyError(NativeExportPublicationError):
+    """Longitudinal native-v2 publication needs valid ICU length of stay."""
+
+    reason_code = "native_export_time_bounds_dependency_missing"
+    dependency_module = "outcome"
+
+    def __init__(self, message: str):
+        super().__init__(message, quarantine=None)
+
+
 _UNPUBLISHED_DIRNAME = ".easyicu-unpublished"
 
 
@@ -9728,18 +10002,48 @@ def extract_database(
     units_done = 0
     dependency_failures = {}
     rss_downgrades = {module: [] for module in modules}
+    rss_observations = {module: [] for module in modules}
+    stop_bound_modules = {
+        module for module in modules if rss_guard_threshold_mb is not None
+        and _dominant_oneshot_stop_bound_mb(database, (module,), num_patients)
+    }
+    stop_bound_limits = (
+        _resource_budget_execution_limits(resource_budget_mb, max_workers=max_workers, stop_bound=True)
+        if stop_bound_modules else None
+    )
+
+    def _guard_threshold(module: str) -> Optional[float]:
+        if module in stop_bound_modules:
+            return float(resource_budget_mb) * _RSS_GUARD_STOP_BOUND_BUDGET_FRACTION
+        return rss_guard_threshold_mb
 
     def _partition_count(size: int) -> int:
         return (num_patients + size - 1) // size if size else 0
 
     def _rss_guard_receipt(module: str, size: int, executed: int, planned: int) -> Dict:
+        observations = rss_observations[module]
+        peak_sample = max(
+            observations, key=lambda sample: sample.get("process_tree_peak_rss_mb", 0), default={},
+        )
+        receipt = dict(peak_sample)
+        for field in ("rss_sample_ms", "effective_poll_ms"):
+            maximum = max((sample.get(field, 0.0) for sample in observations), default=0.0)
+            if maximum:
+                receipt[field] = maximum
         return {
-            "threshold_mb": rss_guard_threshold_mb,
+            **receipt,
+            "measured_tree": _RSS_MEASURED_TREE,
+            "threshold_mb": _guard_threshold(module),
+            "guard_code": _RSS_DOWNGRADE_REASON if rss_downgrades[module] else "resource_budget_rss_monitored",
+            "resource_execution_limits": _module_execution_limits(module),
             "downgrades": rss_downgrades[module],
             "final_batch_size": size,
             "executed_batch_count": executed,
             "planned_batch_count": planned,
         }
+
+    def _module_execution_limits(module: str):
+        return stop_bound_limits if module in stop_bound_modules else resource_execution_limits
 
     def _record_rss_guard(module, mod_result, output_manifest, size, executed, planned) -> None:
         if rss_guard_threshold_mb is not None:
@@ -9850,7 +10154,7 @@ def extract_database(
                 "initial_planned_partition_count"
             ),
             "resource_plan": module_resource_plans[mod_name].to_dict(),
-            "resource_execution_limits": resource_execution_limits,
+            "resource_execution_limits": _module_execution_limits(mod_name),
         }
         _record_rss_guard(
             mod_name, mod_result, output_manifest, size,
@@ -10016,7 +10320,7 @@ def extract_database(
                         "initial_planned_partition_count"
                     ),
                     "resource_plan": module_resource_plans[mod_name].to_dict(),
-                    "resource_execution_limits": resource_execution_limits,
+                    "resource_execution_limits": _module_execution_limits(mod_name),
                 }
                 _record_rss_guard(
                     mod_name, mod_result, output_manifest, manifest.get("batch_size") or size,
@@ -10126,6 +10430,7 @@ def extract_database(
             _requires_isolated_stream_batch(database, module)
             for module in _special_dependency_modules(group_special)
         )
+        module = (group_mods + group_special)[0]
         proc = mp_ctx.Process(
             target=_extract_module_group_worker,
             args=(
@@ -10150,14 +10455,19 @@ def extract_database(
             daemon=not requires_batch_process_isolation,
         )
         oom_kills_before = _cgroup_oom_kills()
-        group_rss_sampler = _RSSPeakSampler(interval_seconds=0.5).start()
+        # Budgeted groups own one module and already sample the caller tree.
+        group_threshold = _guard_threshold(module)
+        group_rss_sampler = None if group_threshold is not None else _RSSPeakSampler(interval_seconds=0.5).start()
         try:
             proc.start()
-            tripped_rss_mb = _join_extraction_worker(proc, rss_guard_threshold_mb)
+            tripped, observation = _join_extraction_worker(proc, group_threshold)
         finally:
-            group_rss = group_rss_sampler.stop()
-        if tripped_rss_mb is not None:
-            module = (group_mods + group_special)[0]  # budgeted groups own one module
+            if group_rss_sampler is not None:
+                group_rss = group_rss_sampler.stop()
+        if group_threshold is not None:
+            rss_observations[module].append(observation)
+            group_rss = {"peak_rss_mb": observation.get("process_tree_peak_rss_mb", 0.0)}
+        if tripped:
             planned = _partition_count(group_batch_size)
             history = rss_downgrades[module]
             shutil.rmtree(tmp_root)
@@ -10169,16 +10479,17 @@ def extract_database(
                 reason = "resource_budget_rss_floor_exhausted"
             else:
                 reason = None
-            peak = round(tripped_rss_mb, 1)
+            peak = observation["process_tree_peak_rss_mb"]
             if reason:
                 receipt = _rss_guard_receipt(module, group_batch_size, 0, planned)
-                receipt["process_tree_peak_rss_mb"] = peak
+                receipt.pop("cgroup_memory_unavailable_reason", None)
+                receipt.update(observation, guard_code=reason)
                 _refuse_extraction(ExtractionResourceBudgetExceeded(
                     module, reason, group_batch_size, receipt,
                 ))
             next_size = group_batch_size // 2
             if not history:
-                ratio = rss_guard_threshold_mb / peak
+                ratio = group_threshold / peak
                 next_size = min(next_size, int(group_batch_size * ratio * 0.6))
             next_size = max(_RSS_GUARD_BATCH_FLOOR, next_size)
             event = {
@@ -10189,8 +10500,8 @@ def extract_database(
                 "previous_planned_batch_count": planned,
                 "retry_batch_size": next_size,
                 "retry_planned_batch_count": _partition_count(next_size),
-                "process_tree_peak_rss_mb": peak,
-                "threshold_mb": rss_guard_threshold_mb,
+                **observation,
+                "threshold_mb": group_threshold,
                 "from_one_shot": not group_stream_output_batches,
             }
             history.append(event)
@@ -10549,15 +10860,21 @@ def extract_database(
                 # The typed refusal itself, unpublished (no root manifest).
                 exc.quarantine = quarantine
                 raise
-            error = NativeExportPublicationError(
-                f"{exc} [unpublished files moved to {quarantine}]",
-                quarantine=quarantine,
+            error = (
+                exc if isinstance(exc, NativeExportTimeBoundsDependencyError)
+                else NativeExportPublicationError(
+                    f"{exc} [unpublished files moved to {quarantine}]",
+                    quarantine=quarantine,
+                )
             )
+            error.quarantine = quarantine
             # The run's storage evidence survives the refusal (D10D).
             error.storage_evidence = {
                 "storage_consumed": list(result.get("storage_consumed", [])),
                 "storage_fallbacks": list(result.get("storage_fallbacks", [])),
             }
+            if error is exc:
+                raise
             raise error from exc
         finish_native_export(output_dir)
 

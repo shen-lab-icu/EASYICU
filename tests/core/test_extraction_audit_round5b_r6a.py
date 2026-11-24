@@ -58,6 +58,7 @@ def _assert_native_columns(database, table, frame):
 
 def _published(tmp_path, monkeypatch, database, module, id_column, extra_modules=()):
     from easyicu.api.extraction import extract_database
+    from easyicu.runtime.memory_manager import get_rss_mb
 
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
     for variable in ("TMPDIR", "EASYICU_DUCKDB_TEMP_DIR"):
@@ -66,12 +67,15 @@ def _published(tmp_path, monkeypatch, database, module, id_column, extra_modules
         else:
             monkeypatch.delenv(variable, raising=False)
     output = tmp_path / "published"
+    # Keep the fixture's worker allowance while charging the live pytest caller.
+    budget_mb = get_rss_mb() + 512
     result = extract_database(
         database, data_path=str(tmp_path), output_dir=str(output),
         modules=["demographics", "outcome", module, *extra_modules], patient_ids={id_column: [1]},
-        native_export_v2=True, resource_budget_mb=512, verbose=False,
+        native_export_v2=True, resource_budget_mb=budget_mb, verbose=False,
     )
     assert not result["modules"][module].get("errors")
+    assert result["modules"][module]["rss_guard"]["parent_rss_mb"] > 0
     return pd.read_parquet(output / f"{module}.parquet")
 
 

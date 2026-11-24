@@ -43,17 +43,20 @@ def _hours(table, name, *, stay=1, value=True):
 def _native(source, names, output, monkeypatch, module="respiratory"):
     from easyicu.api import extraction
     from easyicu.api.concepts import clear_global_loader
+    from easyicu.runtime.memory_manager import get_rss_mb
 
     monkeypatch.setitem(extraction.EXTRACT_MODULES, module, names)
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "outcome", ["los_icu"])
     identifier = {"miiv": "stay_id", "mimic": "icustay_id", "hirid": "patientid"}[source.config.name]
     try:
+        budget_mb = get_rss_mb() + 1024
         result = extraction.extract_database(
             source.config.name, data_path=str(source.base_path), output_dir=str(output),
             modules=[module, "outcome"], patient_ids={identifier: [1, 2, 3]},
-            native_export_v2=True, verbose=False, resource_budget_mb=1024,
+            native_export_v2=True, verbose=False, resource_budget_mb=budget_mb,
         )
         assert not {key: state["errors"] for key, state in result["modules"].items() if state.get("errors")}
+        assert result["modules"][module]["rss_guard"]["parent_rss_mb"] > 0
         return pd.read_parquet(output / f"{module}.parquet")
     finally:
         clear_global_loader()

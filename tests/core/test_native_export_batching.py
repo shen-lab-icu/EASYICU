@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import json
 import os
 import sys
@@ -12,6 +13,31 @@ import pytest
 
 from easyicu.api import extraction as extraction_api
 from tests.support.desktop_renal_cohort import desktop_renal_cohort as desktop_renal_cohort
+
+
+_MODULE_GROUP_WORKER = extraction_api._extract_module_group_worker
+_STREAM_BATCH_WORKER = extraction_api._write_isolated_stream_batch
+
+
+def _observe_stream_batch(
+    module, concepts, load_kwargs, batch_ids, *args, batch_log, id_col, last_id, worker_exit,
+):
+    assert os.environ["EASYICU_FORCE_INPROCESS_BATCH"] == "1"
+    if module == "renal":
+        # Record the actual inner load size and patient partition in the child.
+        positions = batch_ids[id_col]
+        with batch_log.open("a", encoding="utf-8") as log:
+            log.write(json.dumps([load_kwargs["batch_size"], positions[0], positions[-1]]) + "\n")
+        if worker_exit and last_id in positions:
+            raise SystemExit(worker_exit)
+    _STREAM_BATCH_WORKER(module, concepts, load_kwargs, batch_ids, *args)
+
+
+def _observe_module_group(*args, stream_worker):
+    # The module group starts isolated stream batches in separate processes.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(extraction_api, "_write_isolated_stream_batch", stream_worker)
+        _MODULE_GROUP_WORKER(*args)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs a forked worker to inject an exit")
@@ -124,7 +150,6 @@ def test_desktop_renal_automatically_uses_nested_batches(
         )
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs a forked worker to inject an exit")
 @pytest.mark.parametrize("worker_exit", [0, 9], ids=["clean", "exit-9"])
 def test_desktop_native_export_reports_stream_batch_exit(
     tmp_path, monkeypatch, desktop_renal_cohort, worker_exit,
@@ -136,21 +161,17 @@ def test_desktop_native_export_reports_stream_batch_exit(
 
     source, patient_ids = desktop_renal_cohort
     id_col, ids = next(iter(patient_ids.items()))
-    stream_worker = extraction_api._write_isolated_stream_batch
     batch_log = tmp_path / "stream-batches.jsonl"
-
-    def run_stream_batch(module, concepts, load_kwargs, batch_ids, *args):
-        assert os.environ["EASYICU_FORCE_INPROCESS_BATCH"] == "1"
-        if module == "renal":
-            # Record the actual inner load size and patient partition in the child.
-            positions = batch_ids[id_col]
-            with batch_log.open("a", encoding="utf-8") as log:
-                log.write(json.dumps([load_kwargs["batch_size"], positions[0], positions[-1]]) + "\n")
-            if worker_exit and ids[-1] in positions:
-                raise SystemExit(worker_exit)
-        stream_worker(module, concepts, load_kwargs, batch_ids, *args)
-
-    monkeypatch.setattr(extraction_api, "_write_isolated_stream_batch", run_stream_batch)
+    stream_worker = partial(
+        _observe_stream_batch, batch_log=batch_log, id_col=id_col,
+        last_id=ids[-1], worker_exit=worker_exit,
+    )
+    monkeypatch.setenv("EASYICU_MP_START_METHOD", "spawn")
+    monkeypatch.setattr(extraction_api, "_write_isolated_stream_batch", stream_worker)
+    monkeypatch.setattr(
+        extraction_api, "_extract_module_group_worker",
+        partial(_observe_module_group, stream_worker=stream_worker),
+    )
     monkeypatch.setattr(extraction_api, "_get_all_patient_ids", lambda *args: (ids, id_col))
     summary_dir = tmp_path / "eicu"
     summary_dir.mkdir()

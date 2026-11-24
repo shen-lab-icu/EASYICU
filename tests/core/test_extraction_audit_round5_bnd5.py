@@ -338,6 +338,7 @@ def test_explicit_audit_module_runs_through_native_worker(tmp_path, monkeypatch,
     import os
     import tempfile
     from easyicu.api.extraction import extract_database
+    from easyicu.runtime.memory_manager import get_rss_mb
     from easyicu.synthetic_sources import generate_source
 
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
@@ -348,11 +349,14 @@ def test_explicit_audit_module_runs_through_native_worker(tmp_path, monkeypatch,
             monkeypatch.delenv(key, raising=False)
     source, output = tmp_path / "source", tmp_path / "out"
     generate_source(source, database, stays=3)
+    # Keep the fixture's worker allowance while charging the live pytest caller.
+    budget_mb = get_rss_mb() + 512
     result = extract_database(
         database, data_path=source, output_dir=output, modules=["outcome", "bounds_audit"],
-        native_export_v2=True, resource_budget_mb=512, verbose=False,
+        native_export_v2=True, resource_budget_mb=budget_mb, verbose=False,
     )
     assert not result["modules"]["bounds_audit"].get("errors")
+    assert result["modules"]["bounds_audit"]["rss_guard"]["parent_rss_mb"] > 0
     assert (output / "_manifest.json").exists()
     frame = pd.read_parquet(output / "bounds_audit.parquet")
     assert {"hgb_raw", "hgb_qc", "etco2_raw", "etco2_qc"} <= set(frame)
