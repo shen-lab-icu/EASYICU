@@ -200,7 +200,9 @@ def paper_language_display_labels(
     cleaned: dict[str, str] = {}
     for key, val in resolved.items():
         label = " ".join(str(val or "").split())
-        if key.casefold() == label.casefold() and key in variables and not _is_row_identity(variables[key]):
+        # A supplied label identical to its identifier is the author's choice (C30);
+        # a case-changed rendering of the identifier is a code, so expand it (C145).
+        if label != key and key.casefold() == label.casefold() and key in variables and not _is_row_identity(variables[key]):
             variable = variables[key]
             definition = _dictionary_concept_label(variable.source_concept or key, language="en")
             description = " ".join(str(variable.description or "").split())

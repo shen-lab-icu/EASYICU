@@ -140,7 +140,10 @@ def test_budget_fallback_delivers_reviewed_scope_with_editorial_items(tmp_path, 
     assert is_delivered_with_open_items(tmp_path, binding.bound)
     assert PLAN_REVIEW_LIMITATION_SENTENCES[limitation] in binding.bound
     assert "### Statistical analysis\n\nThe registered" in binding.bound
-    assert "**Keywords:** [to be completed by the researcher:" in binding.bound
+    # C145: keywords come from the registered exposure/outcome reader labels,
+    # never left as a researcher placeholder when those labels exist.
+    assert "**Keywords:** exposure band, recovery" in binding.bound
+    assert "**Keywords:** [to be completed by the researcher:" not in binding.bound
     assert "Funding information requires author verification before submission." in binding.bound
     receipt = json.loads((tmp_path / "manuscript_audit_repair.json").read_text())
     assert receipt["delivered_with_open_items"]["manuscript_outcome"] == "draft_with_open_items"
@@ -156,13 +159,13 @@ def test_budget_fallback_delivers_reviewed_scope_with_editorial_items(tmp_path, 
     items = {(item["code"], item["section"]) for item in axes["manuscript_open_editorial_items"]}
     assert {
         ("writer_provider_failed", "Manuscript"),
-        ("MANUSCRIPT_KEYWORDS_MISSING", "Title"),
         ("MANUSCRIPT_SECTION_MISSING", "Data and code availability"),
         ("MANUSCRIPT_SECTION_MISSING", "Ethics approval"),
         ("MANUSCRIPT_SECTION_MISSING", "Funding"),
         ("MANUSCRIPT_SECTION_MISSING", "Conflicts of interest"),
         ("MANUSCRIPT_SECTION_EMPTY", "Discussion"),
     } <= items
+    assert ("MANUSCRIPT_KEYWORDS_MISSING", "Title") not in items
     assert {"Cohort characteristics", "Secondary analyses"} <= {
         item.get("slot") for item in axes["manuscript_open_editorial_items"]
         if item["code"] == "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY" and item["section"] == "Results"
