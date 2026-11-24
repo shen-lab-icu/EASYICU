@@ -425,7 +425,11 @@ def _autodiscovered_paths(*, planning_metadata_only: bool = False) -> List[str]:
 
 
 @_registry_locked
-def load_registry(*, planning_metadata_only: bool = False) -> Dict[str, Any]:
+def load_registry(
+    *, planning_metadata_only: bool = False, registered_only: bool = False,
+) -> Dict[str, Any]:
+    """Validate saved registrations and optionally include discovered exports."""
+
     raw = _read_raw()
     removed_paths = set(_raw_removed_paths(raw))
     stored = raw.get("sources") if isinstance(raw.get("sources"), list) else []
@@ -446,10 +450,11 @@ def load_registry(*, planning_metadata_only: bool = False) -> Dict[str, Any]:
         source.update(_registration_fields(item))
         source.update(_kept_nonce(item))
         by_path[source["path"]] = source
-    for path in _autodiscovered_paths(**({"planning_metadata_only": True} if planning_metadata_only else {})):
-        if _norm_path(path) in removed_paths:
-            continue
-        by_path.setdefault(path, _source_from_path(path, **({"planning_metadata_only": True} if planning_metadata_only else {})))
+    if not registered_only:
+        for path in _autodiscovered_paths(**({"planning_metadata_only": True} if planning_metadata_only else {})):
+            if _norm_path(path) in removed_paths:
+                continue
+            by_path.setdefault(path, _source_from_path(path, **({"planning_metadata_only": True} if planning_metadata_only else {})))
 
     sources = sorted(
         by_path.values(),

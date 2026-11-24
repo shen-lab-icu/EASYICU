@@ -1563,7 +1563,7 @@ async function promptSession(requestId, params) {
       : await currentTurnOwnerContext(sessionId);
     record.researchContext.beginTurn(ownerContext);
     const prompt = modelPrompt(message, record.language, ownerContext, hostReplan ? HOST_EXPOSURE_REPLAN_INTENT : intent, params.idea_source, params.attached_skill_context, params.mentioned_objects, quickQuestion);
-    if (intent === "advance_after_data_source_confirmation") {
+    if (intent === "advance_after_data_source_confirmation" && params.message_origin !== "typed") {
       await record.session.sendCustomMessage({
         customType: "easyicu_host_transition",
         content: prompt,

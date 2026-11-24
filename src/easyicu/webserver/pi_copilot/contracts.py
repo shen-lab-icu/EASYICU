@@ -233,6 +233,19 @@ class PiSessionDataSourceReference(BaseModel):
     study_revision: int = Field(ge=0)
 
 
+class PiQuestionSourceChoice(BaseModel):
+    """A path-free choice from the question's registered-source matches."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    database: str
+    source_id: str
+    label: str
+    generated_date: Optional[str] = None
+    stays: Optional[int] = None
+    module_count: int
+
+
 class PiSessionDataSourceAuthorization(BaseModel):
     """Conversation-level consent; never a replacement for StudyContext."""
 
@@ -260,6 +273,7 @@ class PiSessionDataSourceAuthorization(BaseModel):
             "reuse_project_source",
             "select_local_source",
             "select_registered_source",
+            "resolved_from_question",
             "legacy_session",
         ]
     ] = "legacy_session"
@@ -268,6 +282,9 @@ class PiSessionDataSourceAuthorization(BaseModel):
     ] = "reuse_prepared_full"
     source: Optional[PiSessionDataSourceReference] = None
     confirmed_at: Optional[str] = None
+    question_source_choices: Optional[list[PiQuestionSourceChoice]] = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class PiSessionResearchJob(BaseModel):

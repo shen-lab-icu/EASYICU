@@ -19,6 +19,9 @@ from easyicu.databases.profiles import get_database_profile
 from easyicu.webserver import sources
 from easyicu.webserver.sources import source_reader_label
 
+from .contracts import PiQuestionSourceChoice
+from .turn_authority import declines_registered_source, source_names_in
+
 SelectionReason = Literal[
     "most_complete_local_dataset",
     "active_local_dataset",
@@ -210,6 +213,40 @@ def registered_source_choice(row: Mapping[str, Any]) -> Dict[str, Any]:
         "stays": (row.get("aggregate") or {}).get("stays"),
         "module_count": row.get("module_count"),
     }
+
+
+def registered_sources_named_in_question(
+    registry: Mapping[str, Any], question: str,
+) -> list[PiQuestionSourceChoice]:
+    """Return every validated export named by exact label or database family."""
+
+    if declines_registered_source(question):
+        return []
+    registered = [
+        row for row in registry.get("sources") or []
+        if isinstance(row, Mapping) and row.get("ok") and row.get("id") and row.get("path")
+    ]
+    labels = tuple(str(row.get("label") or "") for row in registered)
+    databases, named_labels = source_names_in(question, labels)
+    named_ids = {row["id"] for row, label in zip(registered, labels) if label in named_labels}
+    choices = {}
+    for row, label in zip(registered, labels):
+        try:
+            profile = get_database_profile(str(row.get("database") or ""))
+        except KeyError:
+            continue
+        explicitly_named = row["id"] in named_ids
+        family_matches = profile.key in databases and (
+            not profile.is_public or not sources.is_official_demo_source(row)
+        )
+        if explicitly_named or family_matches:
+            projection = _registered_source_projection(row, active_path=None)
+            if label.strip() and "/" not in label and "\\" not in label:
+                projection["label"] = label.strip()[:160]
+            choices[row["id"]] = PiQuestionSourceChoice(
+                database=profile.key, **registered_source_choice(projection),
+            )
+    return list(choices.values())
 
 
 def official_demo_exports(

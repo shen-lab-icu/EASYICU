@@ -2742,6 +2742,14 @@ def _explain_blocker(
 def _update_study_context(
     context: ToolExecutionContext, params: Mapping[str, Any]
 ) -> Dict[str, Any]:
+    authorization = context.session.data_source_authorization
+    if (authorization.status == "pending" and authorization.question_source_choices is not None
+            and (params.get("bind_source_id") or params.get("bind_active_export"))):
+        return _result(
+            context, status="blocked", code="pi_session_data_source_confirmation_required",
+            summary="Choose a registered data source through the conversation's data-source card.",
+            owner="easyicu.webserver.pi_copilot",
+        )
     # This reply hint permits a design discussion before data selection. It is
     # deliberately stripped at the adapter: the scientific owner, its Configure
     # grant, source confirmation and execution gates receive no new authority.
@@ -2767,8 +2775,13 @@ def _update_study_context(
         load_context=_bound_context,
         project_workflow=_workflow_snapshot,
     )
-    if discussion_only and result.get("status") == "ok" and result.get("code") == "study_context_updated":
-        result = {**result, "details": {**result.get("details", {}), "discussion_only": True}}
+    if result.get("status") == "ok" and result.get("code") == "study_context_updated":
+        if authorization.status == "pending" and authorization.question_source_choices:
+            result = {**result, "details": {**result.get("details", {}), "question_source_choice_required": True}}
+        elif discussion_only or (
+            authorization.status == "pending" and authorization.question_source_choices == []
+        ):
+            result = {**result, "details": {**result.get("details", {}), "discussion_only": True}}
     return result
 
 
