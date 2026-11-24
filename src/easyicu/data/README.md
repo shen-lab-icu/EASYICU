@@ -5,6 +5,9 @@ dictionary-driven concept layer. They are loaded via
 `easyicu.concept_loader.load_dictionary()` and
 `easyicu.resources.load_concept_dictionaries(...)`.
 
+See the [registered concept variants skill card](registered-concept-variants.md)
+for the offline lookup and analysis workflow.
+
 The primary concept and data-source configuration includes modified material
 derived from the GPL-3-licensed
 [ricu](https://github.com/eth-mds/ricu) project. The combined EasyICU

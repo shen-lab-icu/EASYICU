@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 import hashlib
+import re
 from contextlib import contextmanager
+from difflib import SequenceMatcher
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from typing import Iterator, Optional, Sequence, Mapping, Any
 
 from .concept import ConceptDictionary
+from .concept.catalog import CONCEPT_DICTIONARY
+from .concept.schema import ConceptDefinition
 from .config import DataSourceRegistry
 
 _DATA_PACKAGE = "easyicu.data"
@@ -189,3 +194,85 @@ def load_dictionary(
             dictionary["cvp_raw"].minimum = dictionary["cvp_raw"].maximum = None
 
     return dictionary
+
+
+@lru_cache(maxsize=1)
+def _registered_dictionary() -> ConceptDictionary:
+    # The SIC overlay adds distinct IDs; its source support is still resolved
+    # by each database's capability profile.
+    return load_dictionary(include_sofa2=True, source_name="sic")
+
+
+def registered_variant_ids() -> frozenset[str]:
+    """Return the registered IDs without evaluating database mappings."""
+    return frozenset(_registered_dictionary().keys())
+
+
+@lru_cache(maxsize=1)
+def registered_derived_outcome_ids() -> frozenset[str]:
+    """IDs registered by the outcome producer, available when materialized."""
+    return frozenset(_load_json_payload("derived-outcome-dict"))
+
+
+def registered_definition(variant_id: str) -> ConceptDefinition | None:
+    """Resolve an exact registered ID without evaluating database mappings."""
+    return _registered_dictionary().get(variant_id)
+
+
+def _terms(text: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+
+
+@lru_cache(maxsize=1)
+def _search_terms() -> dict[str, tuple[str, ...]]:
+    return {
+        name: tuple(_terms(text) for text in (
+            name, definition.description or "", *CONCEPT_DICTIONARY.get(name, ())[:2],
+        ) if text)
+        for name, definition in _registered_dictionary().items()
+    }
+
+
+def matching_concept_variants(text: str) -> list[str]:
+    query = _terms(text)
+    if not query:
+        return []
+    tokens = set(query.split())
+    ranked = []
+    for name, terms in _search_terms().items():
+        rank = max(3 if term == query else 2 if query in term
+                   else int(tokens <= set(term.split())) for term in terms)
+        if rank:
+            ranked.append((-rank, _terms(name) != query, name))
+    return [name for _, _, name in sorted(ranked)]
+
+
+def nearest_variants(text: str, *, limit: int = 3) -> tuple[str, ...]:
+    """Suggest registered IDs without resolving a misspelled definition."""
+    query = _terms(text)
+    if not query:
+        return ()
+    matches = matching_concept_variants(text)
+    tokens = set(query.split())
+    remaining = sorted(
+        registered_variant_ids() - set(matches),
+        key=lambda name: (
+            -int(set(_terms(name).split()) <= tokens),
+            -SequenceMatcher(None, query, _terms(name)).ratio(), name,
+        ),
+    )
+    return tuple((matches + remaining)[:limit])
+
+
+class UnregisteredDefinitionError(ValueError):
+    """An exact definition ID was requested and could not be resolved."""
+
+    reason_code = "unregistered_definition"
+
+    def __init__(self, identifier: str):
+        self.identifier = identifier
+        self.suggestions = nearest_variants(identifier)
+        super().__init__(
+            f"unknown concept_id: {identifier}. Registered variants: "
+            + ", ".join(self.suggestions)
+        )
