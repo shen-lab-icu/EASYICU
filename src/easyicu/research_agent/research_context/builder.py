@@ -22,12 +22,16 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from easyicu.concept.catalog import RRT_DETAIL_CONCEPTS
+from easyicu.resources import registered_definition
+
 logger = logging.getLogger(__name__)
 
 from ..icu_rules import (
     ICU_RULES,
     VariableKind,
     aggregation_rule_for,
+    concept_methodology_profile,
     default_time_windows,
 )
 from .concept_hints import classify_variable
@@ -1253,6 +1257,16 @@ def build_research_context(
             planned=planning_catalog_provenance["exposure_groups"],
         )
     descriptors = compile_wide_representation_semantics(descriptors)
+    exact_zero_counts = {
+        descriptor.name: count
+        for descriptor in descriptors
+        if (count := _registered_exact_zero_count(df[descriptor.name], descriptor)) is not None
+    }
+    if exact_zero_counts:
+        cohort_desc = cohort_desc.model_copy(update={"provenance": {
+            **cohort_desc.provenance,
+            "registered_exact_zero_counts": exact_zero_counts,
+        }})
     prefs_obj = (
         user_preferences
         if isinstance(user_preferences, UserPreferences)
@@ -1344,6 +1358,45 @@ def build_research_context(
 # ---------------------------------------------------------------------------
 # Column-level reasoning
 # ---------------------------------------------------------------------------
+
+
+def _registered_exact_zero_count(
+    values: pd.Series, descriptor: ConceptDescriptor,
+) -> int | str | None:
+    source = descriptor.source_concept
+    if (
+        not source
+        or descriptor.is_ordinal
+        or descriptor.role in {VariableRole.ID, VariableRole.TIME, VariableRole.META, VariableRole.INTERVENTION}
+        or not pd.api.types.is_numeric_dtype(values.dtype)
+        or pd.api.types.is_bool_dtype(values.dtype)
+    ):
+        return None
+    if not _registered_zero_bound_measurement(source):
+        return None
+    count = int(values.eq(0).sum())
+    if not count:
+        return None
+    return "suppressed" if count < 10 else (count + 5) // 10 * 10
+
+
+def _registered_zero_bound_measurement(source: str) -> bool:
+    definition = registered_definition(source)
+    if definition is None or definition.minimum != 0 or definition.levels:
+        return False
+    # These dictionary categories can contain treatment delivery alongside
+    # measurements. The catalog's modality, definition and units distinguish them.
+    if (
+        source in RRT_DETAIL_CONCEPTS
+        or (definition.category == "output" and "input" in source.split("_"))
+        or (definition.category == "respiratory" and "delivered" in (definition.description or "").casefold().split())
+        or any(re.fullmatch(r"[a-zμ]*g/kg/(?:min|h|hr)", unit.casefold()) for unit in definition.units or ())
+    ):
+        return False
+    profile = concept_methodology_profile(
+        source, category=definition.category, dictionary={source: definition},
+    )
+    return "measurement" in profile.roles and "ordinal_score" not in profile.roles
 
 
 def _describe_column(

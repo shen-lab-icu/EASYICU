@@ -165,6 +165,34 @@ class ManuscriptQualityFinding:
 
 
 @dataclass(frozen=True)
+class PhysiologicZeroOpenItem:
+    code: str
+    column: str
+    variant_id: str
+    exact_zero_n: int | str
+
+
+def _physiologic_zero_open_items(context: ResearchContext | None) -> tuple[PhysiologicZeroOpenItem, ...]:
+    if context is None:
+        return ()
+    counts = context.cohort.provenance.get("registered_exact_zero_counts")
+    if not isinstance(counts, Mapping):
+        return ()
+    return tuple(
+        PhysiologicZeroOpenItem(
+            code="REGISTERED_PHYSIOLOGIC_EXACT_ZERO",
+            column=variable.name,
+            variant_id=variable.source_concept,
+            exact_zero_n=count,
+        )
+        for variable in context.variables
+        if variable.source_concept
+        and ((count := counts.get(variable.name)) == "suppressed"
+             or (type(count) is int and count >= 10 and count % 10 == 0))
+    )
+
+
+@dataclass(frozen=True)
 class ManuscriptQualityAudit:
     """Serializable result of the deterministic manuscript audit."""
 
@@ -179,9 +207,13 @@ class ManuscriptQualityAudit:
     expected_display_labels: tuple[str, ...]
     observed_display_labels: tuple[str, ...]
     findings: tuple[ManuscriptQualityFinding, ...]
+    open_items: tuple[PhysiologicZeroOpenItem, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if not self.open_items:
+            payload.pop("open_items")
+        return payload
 
 
 def _sha256(text: str) -> str:
@@ -2267,6 +2299,7 @@ def audit_manuscript_quality(
         expected_display_labels=normalized_expected_displays,
         observed_display_labels=observed_displays,
         findings=tuple(findings),
+        open_items=_physiologic_zero_open_items(context),
     )
 
 

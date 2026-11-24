@@ -43,7 +43,7 @@ from ..providers.cost import CostMeter
 from ..providers.factory import provider_authorization_manifest
 from ..authority.evidence_store import EvidenceStore
 from ..authority.execution_identity import execution_identity_for_pipeline
-from ..authority.plan_input_closure import resolve_registered_plan_authority
+from ..authority.plan_input_closure import RegisteredPlanAuthority, resolve_registered_plan_authority
 from ..methods.multiple_testing import build_multiple_testing_report
 from ..methods.sensitivity import compute_e_value
 from ..replication.report import _literature_provenance_note
@@ -109,6 +109,48 @@ def _concept_dictionary_manifest_fields(run_dir: Optional[Path] = None,
         "sofa2_dict_sha": fingerprint.sofa2_dict_sha,
         "concept_dict_fingerprint": fingerprint.to_dict(),
     }
+
+
+def _register_concept_variant_selection(
+    evidence: EvidenceStore,
+    *,
+    plan: AnalysisPlan,
+    plan_authority: RegisteredPlanAuthority,
+    context: ResearchContext,
+) -> str | None:
+    from easyicu.resources import registered_definition
+    from ..methods.descriptive_inputs import plan_value_columns
+    from ..planning.cohort_contract import cohort_definition_concept_ids
+
+    definitions = (plan.cohort, *(spec.cohort_override for spec in plan.robustness_specs))
+    predicates = {concept for cohort in definitions for concept in cohort_definition_concept_ids(cohort)}
+    selected = {}
+    for column in sorted(set(plan_value_columns(plan)) | predicates):
+        variable = context.variable(column)
+        if variable is None and column not in predicates:
+            continue
+        concept = (variable.source_concept if variable is not None else None) or column
+        if registered_definition(concept) is not None:
+            selected[column] = concept
+    if not selected:
+        return None
+    record = evidence.register_text(
+        kind="log",
+        description="Registered concept variants selected by the executed plan.",
+        text=json.dumps({
+            "schema_version": "easyicu.concept_variant_selection/1",
+            "plan_sha256": plan_authority.sha256,
+            "concept_variant_ids": selected,
+        }, sort_keys=True),
+        filename="concept_variant_selection.json",
+        evidence_id="concept_variant_selection",
+        inputs=["research_context", plan_authority.evidence_id],
+        producer="pipeline",
+        generation_mode="system",
+        publish_aliases=False,
+        on_sha_change="new_id",
+    )
+    return record.relative_path
 
 
 def _active_step_evidence_ids(
@@ -1221,6 +1263,9 @@ def finalise_success(
         plan=plan,
         plan_path=plan_result.plan_path,
     )
+    concept_variant_selection = _register_concept_variant_selection(
+        evidence, plan=plan, plan_authority=current_plan_authority, context=context,
+    )
 
     readiness, artifact_paths = write_readiness_artifacts(
         context=context,
@@ -1244,6 +1289,8 @@ def finalise_success(
             pipeline, "_scientific_runtime_projection_sha256", None,
         ),
     )
+    if concept_variant_selection is not None:
+        artifact_paths["concept_variant_selection"] = concept_variant_selection
 
     report_path.write_text(
         render_report(

@@ -11,18 +11,40 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Sequence
 
+from pydantic import ValidationError
+
 from ..schema import AnalysisPlan, ResearchContext
 from ..contracts.descriptive_execution import (
     DESCRIPTIVE_EXPOSURE_OUTCOME_CAPABILITY_ID,
 )
 from ..contracts.table_one_semantics import validate_table_one_semantic_roles
 from .baseline_requirements import baseline_outline_coverage
+from .cohort_contract import (
+    UnregisteredCohortDefinitionError,
+    cohort_concept_id_scope,
+    sealed_cohort_concept_ids,
+)
 from .progressive_contract import ProgressivePlanCompileError
 from .scientific_review import post_baseline_exposure
 
 
 class PlannerOutputContractError(ValueError):
     """A fresh Planner response omitted required typed scientific authority."""
+
+
+def parse_planner_plan(payload: Mapping[str, Any], context: ResearchContext) -> AnalysisPlan:
+    """Bind registered definitions and sealed physical columns for a fresh plan."""
+    with cohort_concept_id_scope(sealed_cohort_concept_ids(context)):
+        try:
+            return AnalysisPlan.model_validate(payload)
+        except ValidationError as exc:
+            for issue in exc.errors(include_url=False, include_input=False):
+                error = issue.get("ctx", {}).get("error")
+                # Pydantic retains the sealed validator's ValueError and its cause.
+                cause = getattr(error, "__cause__", None)
+                if isinstance(cause, UnregisteredCohortDefinitionError):
+                    raise cause from None
+            raise
 
 
 def _method_head(value: object) -> str:

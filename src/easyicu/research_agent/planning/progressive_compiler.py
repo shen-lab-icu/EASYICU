@@ -582,10 +582,14 @@ def _validate_progressive_cohort_intent(
             cohort = _compile_cohort_intent(cohort_intent)
             validate_cohort_definition(cohort)
     except CohortSchemaError as exc:
+        from easyicu.resources import UnregisteredDefinitionError
+
         raise _fail(
             "progressive_foundation_cohort_invalid",
             str(exc),
             path="cohort",
+            detail={"cause_code": exc.reason_code, "suggestions": exc.suggestions}
+            if isinstance(exc, UnregisteredDefinitionError) else None,
         ) from exc
     return cohort
 
