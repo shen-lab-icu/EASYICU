@@ -9,8 +9,8 @@ Pi's unsandboxed built-in filesystem and shell tools remain disabled.
 ## Pin and attribution
 
 - upstream: <https://github.com/earendil-works/pi>
-- reviewed source commit: `9dd90a49711d088b86fdd9b4aea575913a8328a8`
-- npm package: `@earendil-works/pi-coding-agent@0.84.1`
+- source commit from npm release provenance: `faac585884ae2c013a6b1400f3e9e77f10b34bac`
+- npm package: `@earendil-works/pi-coding-agent@1.6.0`
 - upstream license: MIT (see `THIRD_PARTY_NOTICES.md`)
 
 The lockfile is authoritative. From an installed EasyICU wheel, create the
@@ -41,6 +41,10 @@ export EASYICU_PI_API_KEY='...'
 export EASYICU_PI_BASE_URL='http://127.0.0.1:8317/v1'
 export EASYICU_PI_MODEL='gpt-5.6-luna'
 ```
+
+The `easyicu-local` OpenAI-compatible provider sends a stable conversation
+cache key through CLIProxyAPI. Background cache warming is disabled so each
+provider request passes through the EasyICU call budget.
 
 Optional variables:
 

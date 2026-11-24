@@ -677,6 +677,31 @@ export function quickAnswerTurn(context) {
   return { result, afterRepair, repair: !afterRepair && quickAnswerReadingNeedsRepair(result) };
 }
 
+const isQuickAnswerTool = tool => tool.name === "easyicu_quick_answer";
+
+export function quickAnswerToolEnabled(context) {
+  if (context.tools) return context.tools.some(isQuickAnswerTool);
+  for (let index = context.messages.length - 1; index >= 0; index -= 1) {
+    const message = context.messages[index];
+    if (message.role !== "system") continue;
+    if (message.toolsAdded?.some(isQuickAnswerTool)) return true;
+    if (message.toolsRemoved?.some(isQuickAnswerTool)) return false;
+  }
+  return false;
+}
+
+export function restrictToQuickAnswerTool(context) {
+  if (context.tools) return { ...context, tools: context.tools.filter(isQuickAnswerTool) };
+  return {
+    ...context,
+    messages: context.messages.map(message => message.role !== "system" ? message : {
+      ...message,
+      toolsAdded: message.toolsAdded?.filter(isQuickAnswerTool),
+      toolsRemoved: message.toolsRemoved?.filter(isQuickAnswerTool),
+    }),
+  };
+}
+
 function quickAnswerRefusalText(result, language) {
   const code = boundedLabel(result.details?.code || "quick_reading_invalid");
   return language === "zh" ? `快速回答已停止（${code}）。` : `The quick answer was stopped (${code}).`;

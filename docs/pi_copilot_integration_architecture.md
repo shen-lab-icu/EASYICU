@@ -7,13 +7,25 @@ Date: 2026-08-08
 
 Original first-slice baseline: `a9610bf5dea50dfced80eba804959f8ba0e086f9`
 
-Pi package: `@earendil-works/pi-coding-agent@0.84.1`
+Pi package: `@earendil-works/pi-coding-agent@1.6.0`
 
-Pi source reviewed at: `9dd90a49711d088b86fdd9b4aea575913a8328a8`
+Pi source commit from npm release provenance: `faac585884ae2c013a6b1400f3e9e77f10b34bac`
+
+## Pi SDK upgrade (2026-11-24)
+
+The guarded stream receives Pi transcript messages, including system messages
+that carry tool declarations. EasyICU retains those messages for the provider
+and budget accounting. Host finalization reads the conversation messages and
+tool receipts. The browser receives the existing text, tool and timing events.
+
+The `easyicu-local` OpenAI-compatible route sends a conversation-scoped
+`prompt_cache_key` through CLIProxyAPI. Cache warming is off because Pi can
+open those requests outside the guarded stream. The Codex account route uses
+SSE so EasyICU owns provider retries and their reservations.
 
 ## Current runtime increment (2026-10-23)
 
-The pinned Pi SDK remains unchanged. The discovery-free ResourceLoader now
+The discovery-free ResourceLoader
 loads one in-process host-owned `context` extension. Every active turn starts
 with a fresh workflow receipt. A bounded, non-persisted projection survives
 conversation compaction, rejects foreign or older study revisions, and becomes

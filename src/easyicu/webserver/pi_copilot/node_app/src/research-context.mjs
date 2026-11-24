@@ -211,7 +211,7 @@ export class ResearchContextMemory {
   }
 
   extension() {
-    // Public Pi 0.84.1 Extension shape consumed by ResourceLoader.getExtensions.
+    // Public Pi Extension shape consumed by ResourceLoader.getExtensions.
     const path = "easyicu:current-research-state";
     return {
       path, resolvedPath: path, hidden: true,
