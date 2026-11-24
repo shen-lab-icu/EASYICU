@@ -8557,10 +8557,36 @@ def module_results_from_producer_manifests(
             entry["source_bounds"] = dict(manifest["source_bounds"])
         if isinstance(manifest.get("typed_absence_reasons"), Mapping):
             entry["typed_absence_reasons"] = dict(manifest["typed_absence_reasons"])
+        if isinstance(manifest.get("stream_failure"), Mapping):
+            entry["stream_failure"] = dict(manifest["stream_failure"])
+        if manifest.get("reason_code"):
+            entry["reason_code"] = manifest["reason_code"]
         if manifest.get("resource_plan") is not None:
             entry["resource_plan"] = manifest["resource_plan"]
         results[module] = entry
     return results
+
+
+_NATIVE_EXPORT_FIRST_ERROR_LIMIT = 240
+
+
+def _native_export_module_failure(module_result: Mapping, first_error: object) -> Dict[str, str]:
+    if isinstance(first_error, Mapping):
+        reason_code = first_error.get("reason_code")
+        message = first_error.get("message") or first_error.get("error") or first_error
+    else:
+        reason_code = getattr(first_error, "reason_code", None) or getattr(first_error, "failure_class", None)
+        message = first_error
+    stream_failure = module_result.get("stream_failure") or {}
+    reason_code = (
+        reason_code or module_result.get("reason_code")
+        or stream_failure.get("reason_code") or stream_failure.get("failure_class")
+        or "module_extraction_failed"
+    )
+    error_text = str(message)
+    if len(error_text) > _NATIVE_EXPORT_FIRST_ERROR_LIMIT:
+        error_text = error_text[:_NATIVE_EXPORT_FIRST_ERROR_LIMIT - 3] + "..."
+    return {"reason_code": str(reason_code), "first_error": error_text}
 
 
 def _publish_native_export_v2(
@@ -8606,20 +8632,26 @@ def _publish_native_export_v2(
             "use a fresh output directory"
         )
 
-    failures = {
-        module: list((result.get("modules", {}).get(module) or {}).get("errors") or [])
-        for module in modules
-        if list((result.get("modules", {}).get(module) or {}).get("errors") or [])
-    }
-    missing_module_results = [
-        module for module in modules if module not in result.get("modules", {})
-    ]
+    module_results = result.get("modules", {})
+    failures = {}
+    cause = None
+    for module in sorted(modules):
+        module_result = module_results.get(module) or {}
+        errors = list(module_result.get("errors") or [])
+        if errors:
+            first_error = errors[0]
+            failures[module] = _native_export_module_failure(module_result, first_error)
+            if cause is None and isinstance(first_error, BaseException):
+                cause = first_error
+    missing_module_results = sorted(module for module in modules if module not in module_results)
     if failures or missing_module_results:
+        # Worker manifests carry serialized diagnostics. Only an in-process
+        # exception object can supply a Python cause at this boundary.
         raise ValueError(
             "native_export_v2 requires every requested module to finish before "
-            f"publication (failures={sorted(failures)}, "
-            f"missing_results={missing_module_results})"
-        )
+            f"publication (failures={list(failures)}, missing_results={missing_module_results}, "
+            f"failure_details={failures})"
+        ) from cause
 
     # Structural non-availability (for example, a database without a Sepsis-3
     # source) is not an extraction failure. It has no physical file and must not
