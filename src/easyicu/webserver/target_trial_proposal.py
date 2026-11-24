@@ -28,6 +28,14 @@ from easyicu.research_agent.contracts.target_trial_design import (
     MIN_TIME_ZERO_HOURS,
     TARGET_TRIAL_HOST_POLICY,
 )
+from easyicu.research_agent.planning.primary_result_contract import (
+    PROPENSITY_REQUEST,
+    PROPENSITY_WORDS,
+    has_baseline_propensity_timing,
+    named_propensity_estimators,
+    propensity_effect_scale,
+    propensity_estimand_supported,
+)
 from easyicu.research_agent.planning.target_trial_spec import MAX_TREATMENT_CONCEPTS
 from easyicu.research_agent.planning.treatment_capture import (
     CaptureEntry,
@@ -111,13 +119,9 @@ _STATED_ADJUSTMENT = re.compile(
 _TRIAL_METHOD_SUFFIX = re.compile(
     r"\busing\s+target[\s-]+trial(?:\s+emulation)?(?=[.?!;]|$)", re.IGNORECASE,
 )
-_PSM_WORDS = r"\b(?:PSM|propensity[\s-]+score\s+matching)\b|倾向评分匹配"
-_IPTW_WORDS = r"\b(?:IPTW|inverse\s+probability\s+of\s+treatment\s+weighting)\b|逆概率(?:治疗)?加权"
-_WEIGHTING_REQUEST = re.compile(rf"(?P<psm>{_PSM_WORDS})|(?P<iptw>{_IPTW_WORDS})", re.IGNORECASE)
-_WEIGHTING_WORDS = rf"(?:{_PSM_WORDS}|{_IPTW_WORDS})"
 _WEIGHTING_SENTENCE = re.compile(
     rf"(?:(?:^|(?<=[.。?!;；]))\s*(?:use\s+|(?:采用|使用)\s*)|(?<!without )\busing\s+)"
-    rf"{_WEIGHTING_WORDS}(?:\s*(?:or|或)\s*{_WEIGHTING_WORDS})?(?=[.。?!;；]|$)",
+    rf"{PROPENSITY_WORDS}(?:\s*(?:or|或)\s*{PROPENSITY_WORDS})?(?=[.。?!;；]|$)",
     re.IGNORECASE,
 )
 _ANCILLARY_TREATMENT = re.compile(
@@ -722,8 +726,8 @@ def _method_confirmation(requested: dict[str, str], *, has_alternative: bool, gr
         en = "Treatment can start during the grace period. A baseline propensity score cannot assign those strategies at time zero. Clone, censor and weight accounts for adherence after time zero."
         zh = "治疗可在宽限期内启动，基线倾向评分无法在零时点分配这些策略。克隆、删失和加权可处理零时点后的策略依从性。"
     else:
-        en = "The propensity kernel prepares matches or weights. This design also needs a verified binary treatment, pretreatment adjustment set and a separate outcome estimator."
-        zh = "倾向评分内核可生成匹配或权重。该设计还需要已核验的二分类治疗、治疗前调整集及独立结局估计器。"
+        en = "The baseline propensity analysis requires verified binary treatment at time zero, a pretreatment adjustment set and a compatible outcome and effect scale."
+        zh = "基线倾向评分分析需要已核验的零时点二分类治疗、治疗前调整集，以及受支持的结局与效应尺度。"
     options = [
         revise_option(
             key, f"Keep {quote} and revise the design", f"保留 {quote} 并修订设计",
@@ -735,6 +739,7 @@ def _method_confirmation(requested: dict[str, str], *, has_alternative: bool, gr
     metadata: dict[str, Any] = {
         "recommendation_reason": {"en": en, "zh": zh},
         "forward_action": options[0]["option_id"],
+        "propensity_unavailable_reason": "post_baseline_strategy" if grace_period else "baseline_coordinates_unverified",
     }
     if has_alternative:
         alternate = TARGET_TRIAL_HOST_POLICY["method"]
@@ -747,6 +752,51 @@ def _method_confirmation(requested: dict[str, str], *, has_alternative: bool, gr
             "effect_zh": "记录估计方法变更，并编译试验供审核。",
         })
     return {"requested_methods": list(requested), "options": options, **metadata}
+
+
+def baseline_propensity_choice(study: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Preview the baseline method using source and study metadata only."""
+    question = str(study.get("question") or "")
+    methods = named_propensity_estimators(question)
+    source = study.get("data_source")
+    if (len(methods) != 1 or not has_baseline_propensity_timing(question)
+            or not propensity_estimand_supported(question, methods[0]) or not isinstance(source, Mapping)):
+        return None
+    from easyicu.research_agent.acquisition.catalog import build_database_capability_catalog, catalog_endpoint
+    from easyicu.webserver import study_contexts
+    from easyicu.webserver.catalog import _registered_source_concepts
+    from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
+
+    configuration = ScientificConfiguration.inspect(study)
+    treatment = configuration.executable_primary_exposure()
+    outcome = configuration.executable_target_outcome()
+    covariates = configuration.covariates()
+    roles = study.get("covariate_temporal_roles") or {}
+    if (
+        not treatment or not outcome or treatment == outcome
+        or configuration.covariate_selection() != "exact" or not covariates
+        or not set(covariates) <= set(roles)
+        or any(roles[name] not in {"baseline_static", "at_or_before_time_zero"} for name in covariates)
+        or {treatment, outcome} & set(covariates)
+        or study_contexts.primary_cohort_selection_mode(study) != "all_input_rows"
+    ):
+        return None
+    try:
+        database = normalize_database_key(str(source.get("database") or ""))
+    except KeyError:
+        return None
+    available = _registered_source_concepts(dict(source))
+    if available is None or not {treatment, outcome, *covariates} <= available:
+        return None
+    catalog = {item.concept_id: item for item in build_database_capability_catalog(database).concepts}
+    if treatment not in catalog or catalog[treatment].column_role != "event_status" or outcome not in catalog:
+        return None
+    endpoint = catalog_endpoint(catalog[outcome], column=outcome)
+    scale = propensity_effect_scale(question, endpoint.kind if endpoint else None)
+    if scale is None:
+        return None
+    method = methods[0]
+    return {"estimator": method, "effect_scale": scale}
 
 
 def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | None:
@@ -1016,9 +1066,13 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
     requested: dict[str, str] = {}
     for clause in _WEIGHTING_SENTENCE.finditer(question):
         covered.append(clause.span())
-        for match in _WEIGHTING_REQUEST.finditer(question, *clause.span()):
+        for match in PROPENSITY_REQUEST.finditer(question, *clause.span()):
             if match.lastgroup:
                 requested.setdefault(match.lastgroup, wording.quote(*match.span()))
+    named_methods = named_propensity_estimators(question)
+    for match in PROPENSITY_REQUEST.finditer(question):
+        if match.lastgroup in named_methods:
+            requested.setdefault(match.lastgroup, wording.quote(*match.span()))
     drafted_values = bool(concepts and {"time_zero", "grace_period", "outcome"} & spec.keys())
     if drafted_values:
         if endpoint and "time_zero" in spec:
@@ -1080,7 +1134,8 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
         treatment_choices=treatment_choices, limitations=limitations,
         method_choice=_method_confirmation(
             requested, has_alternative=statement is not None,
-            grace_period={"strategies", "grace_period"} <= spec.keys(),
+            grace_period={"strategies", "grace_period"} <= spec.keys()
+            and not has_baseline_propensity_timing(question),
         ) if requested else None,
         alternative_statement=statement if requested else None,
     )

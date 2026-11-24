@@ -210,6 +210,29 @@ def _design(study: Mapping[str, Any]) -> Optional[TargetTrialDesign]:
     return design
 
 
+def _confirmed_with_proposal(study_id: str, design: _ApprovedTrial) -> Optional[ConfirmedTargetTrial]:
+    from .target_trial_setup import latest_target_trial_compile
+
+    confirmed = design.confirmed()
+    if confirmed is None:
+        return None
+    latest = latest_target_trial_compile(study_id) or {}
+    proposal = latest.get("proposal_confirmation")
+    if (
+        latest.get("status") == "compiled"
+        and latest.get("compile_sha256") == design.compile_sha256
+        and isinstance(proposal, Mapping)
+        and proposal.get("method_switch") is not None
+    ):
+        payload = confirmed.model_dump(mode="json")
+        payload["method_switch"] = {
+            **proposal["method_switch"], "proposal_sha256": proposal.get("proposal_sha256"),
+            "compile_sha256": design.compile_sha256,
+        }
+        confirmed = ConfirmedTargetTrial.model_validate(payload)
+    return confirmed
+
+
 def approved_target_trial(study: Mapping[str, Any]) -> Optional[ConfirmedTargetTrial]:
     """The trial the study's researcher approved, as a run binds it.
 
@@ -223,7 +246,8 @@ def approved_target_trial(study: Mapping[str, Any]) -> Optional[ConfirmedTargetT
     section = _design(study)
     if section is None or section.approval is None:
         return None
-    return _kept(str(study.get("id")), section).confirmed()
+    study_id = str(study.get("id"))
+    return _confirmed_with_proposal(study_id, _kept(study_id, section))
 
 
 def _mismatch(design: _ApprovedTrial, message: str, **details: Any) -> None:
@@ -556,7 +580,7 @@ def compile_target_trial_runtime_projection(
         return None
     # ``_design`` refuses an approval without the study it was minted for.
     design = _kept(str(study.get("id")), section)
-    confirmed = design.confirmed()
+    confirmed = _confirmed_with_proposal(str(study.get("id")), design)
     if confirmed is None:  # pragma: no cover - the approval was checked above
         return None
     verified = _verified(Path(universe_path), design)

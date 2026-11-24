@@ -34,7 +34,8 @@ from typing import Any, Literal, Mapping, Optional
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..canonical_json import canonical_sha256
-from ..schema import ResearchContext
+from ..contracts.family_primary import TargetTrialMethodSwitch
+from ..schema import AnalysisPlan, ResearchContext
 from .population_compile import compile_population
 from .population_spec import PopulationSpec
 from .target_trial_compile import (
@@ -250,6 +251,9 @@ class ConfirmedTargetTrial(_Closed):
     compile_sha256: str = Field(pattern=_SHA256)
     confirmation_lines: int = Field(ge=1)
     approval: TargetTrialApproval
+    method_switch: TargetTrialMethodSwitch | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def _approved_record(self) -> "ConfirmedTargetTrial":
@@ -259,7 +263,24 @@ class ConfirmedTargetTrial(_Closed):
             raise ValueError(
                 "the approval confirms another number of lines than the record lists"
             )
+        if self.method_switch and self.method_switch.compile_sha256 != self.compile_sha256:
+            raise ValueError("the method switch is for another compile record")
         return self
+
+
+def bind_target_trial_method_switch(
+    plan: AnalysisPlan, trial: ConfirmedTargetTrial | Mapping[str, Any] | None,
+) -> AnalysisPlan:
+    """Persist only the switch that accompanied the approved target trial."""
+    receipt = ConfirmedTargetTrial.model_validate(trial).method_switch if trial is not None else None
+    if receipt is not None and not any(
+        step.planned_analysis_role == "primary" and step.method == "signed_target_trial_suite"
+        for step in plan.steps
+    ):
+        raise ValueError("a confirmed method switch requires the signed clone-censor-weight primary")
+    if plan.target_trial_method_switch != receipt:
+        return plan.model_copy(update={"target_trial_method_switch": receipt})
+    return plan
 
 
 def _first_error_field(exc: ValidationError, *, root: str = "target_trial_design") -> str:

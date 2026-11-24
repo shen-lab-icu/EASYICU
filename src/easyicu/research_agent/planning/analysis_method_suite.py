@@ -42,6 +42,8 @@ it stays a light, unit-testable declaration a reviewer can read top-to-bottom.
 
 from __future__ import annotations
 
+from ..contracts.family_primary import PROPENSITY_PRIMARY_METHOD
+
 from dataclasses import dataclass, field
 from typing import Literal, Optional, Tuple
 
@@ -502,14 +504,15 @@ _CAUSAL = MethodSuite(
     methods=(
         AnalysisMethod(
             key="iptw_or",
-            name="Stabilised-IPTW marginal odds ratio",
-            purpose="Primary marginal causal contrast under a target-trial protocol.",
+            name="Baseline propensity weighting or matching",
+            purpose="Primary marginal causal contrast for treatment assigned at time zero.",
             tier="primary",
-            implementation="llm_coded",
-            produces="agent-declared causal effect table + target-trial/identification protocol",
-            runner="causal_emulation",
+            implementation="deterministic",
+            produces="Causal effect with robust confidence interval, propensity overlap, and SMD before and after adjustment",
+            runner=PROPENSITY_PRIMARY_METHOD,
             reporting_items=("STROBE 16",),
-            notes="The agent owns the estimator, exposure/outcome, covariates, and identification assumptions; deterministic code renders registered products only.",
+            notes="Stabilized IPTW or one-to-one matching precedes the marginal OR, RR, RD or mean-difference model.",
+            kernel_modules=("propensity_weighting",),
         ),
         AnalysisMethod(
             key="covariate_balance",
@@ -1099,6 +1102,9 @@ METHOD_SUITE_REGISTRY: Tuple[MethodSuite, ...] = (
 def _known_primary_runner_names() -> frozenset:
     names = {c.primary_runner for c in CAPABILITY_REGISTRY if c.primary_runner}
     names |= {a.name for a in AUXILIARY_DETERMINISTIC_RUNNERS}
+    # This primary is selected by the standard executor registry. The legacy
+    # primary-runner field is reserved for the shared final-validation ladder.
+    names.add(PROPENSITY_PRIMARY_METHOD)
     return frozenset(names)
 
 

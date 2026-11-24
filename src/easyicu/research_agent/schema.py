@@ -50,7 +50,7 @@ from .contracts.endpoint import EndpointAbsenceSemantics, EndpointKind, Endpoint
 from .contracts.exposure_outcome_distribution import (
     ExposureOutcomeDistributionSpec,
 )
-from .contracts.family_primary import FamilyPrimaryResultRequirement
+from .contracts.family_primary import FamilyPrimaryResultRequirement, TargetTrialMethodSwitch
 from .contracts.figure_plan import PlannedFigurePanelSpec
 from .contracts.model_terms import (  # noqa: F401 - compatibility identities
     ADJUSTED_ASSOCIATION_BINARY_METHOD_FAMILIES,
@@ -2268,6 +2268,10 @@ class AnalysisPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     research_question: str
+    target_trial_method_switch: SkipJsonSchema[TargetTrialMethodSwitch | None] = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Host-bound receipt of the researcher-confirmed switch to clone, censor and weight.",
+    )
     deliverables: SkipJsonSchema[PlanDeliverables | None] = Field(
         default=None, exclude_if=lambda value: value is None,
         description="Host-owned deliverable selection bound to the plan's approval.",
@@ -2337,13 +2341,8 @@ class AnalysisPlan(BaseModel):
     )
     design_selection: Optional[ResearchDesignSelection] = Field(default=None, exclude_if=lambda value: value is None)
     adjustment_proposal: Optional[AdjustmentProposal] = Field(
-        default=None,
-        exclude_if=lambda value: value is None,
-        description=(
-            "Host-retained copy of the reviewed primary model's adjustment roster, "
-            "rationales, and temporal roles, written when a signed runtime owner "
-            "replaces the generic primary model; never Planner-authored directly."
-        ),
+        default=None, exclude_if=lambda value: value is None,
+        description="Reviewed adjustment roster, rationales and temporal roles retained by a signed runtime owner.",
     )
     rationale: Optional[str] = None
     revision: int = 1

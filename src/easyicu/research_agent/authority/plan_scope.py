@@ -371,6 +371,7 @@ _ANALYSIS_PLAN_STRUCTURED_SCIENTIFIC_AUTHORITY_FIELDS = frozenset(
         # The reviewed adjustment roster a signed owner retained plan-wide is
         # scientific scope: changing it changes the primary model.
         "adjustment_proposal",
+        "target_trial_method_switch",
     }
 )
 _ANALYSIS_PLAN_DELIVERY_AUTHORITY_FIELDS = frozenset({"deliverables"})

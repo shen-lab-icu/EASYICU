@@ -181,7 +181,7 @@ _DISCLAIMER = re.compile(
 _CAUSAL_METHOD = re.compile(
     r"target[\s-]+trial(?:\s+emulation)?|trial\s+emulation"
     r"|\bcausal(?:ly)?(?:\s+(?:effect|effects|inference|difference|estimate))?\b"
-    r"|treatment\s+effects?|propensity(?:\s+scores?)?|\biptw?\b"
+    r"|treatment\s+effects?|propensity(?:\s+scores?)?|\b(?:iptw?|psm)\b"
     r"|inverse\s+probability(?:\s+(?:of\s+treatment\s+)?weight(?:ing|s)?)?"
     r"|g-?formula|g-?computation|instrumental\s+variables?|marginal\s+structural"
     r"|clone[\s-]+censor|doubly\s+robust|\btmle\b"

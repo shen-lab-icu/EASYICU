@@ -1041,8 +1041,10 @@
       const project = host.projectId();
       const isCurrent = currentTrialSelection(session.session_id, project);
       const body = owner?.approvalRequest(host.workflow(), session, project);
+      const switchedMethod = host.workflow()?.target_trial_card?.method_switch;
       const api = host.api();
       if (!body || typeof api.approvePiCopilotTargetTrial !== 'function') return;
+      let approved = false;
       setPending(true);
       try {
         await api.approvePiCopilotTargetTrial(session.session_id, body);
@@ -1050,6 +1052,7 @@
         await host.refreshSession(true);
         if (!isCurrent()) return;
         await host.loadWorkflow();
+        approved = true;
       } catch (error) {
         if (!isCurrent()) return;
         await Promise.resolve(host.loadWorkflow()).catch(() => null);
@@ -1057,6 +1060,9 @@
         host.setError(owner.refusalText(error, tr) || host.errorText(error));
       } finally {
         if (isCurrent()) setPending(false);
+      }
+      if (approved && switchedMethod && isCurrent() && workflowCode() === 'target_trial_plan_ready') {
+        await startFormalPlanGeneration('target_trial_plan_ready');
       }
     }
 

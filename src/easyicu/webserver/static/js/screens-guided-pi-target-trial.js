@@ -167,6 +167,17 @@
       note: copyLine(code, tr),
       editLabel: tr('State it in the conversation', '在对话里说明'),
     };
+    if (code === 'target_trial_plan_ready' && card?.propensity_plan) {
+      const matching = card.propensity_plan.estimator === 'psm';
+      return {
+        ...base, grants: ['provider_run', 'literature'], hideEdit: true,
+        title: matching ? tr('Propensity-score matching', '倾向评分匹配')
+          : tr('Inverse probability of treatment weighting', '逆概率治疗加权'),
+        note: tr('The plan will use the requested estimator and show covariate balance before and after adjustment.',
+          '方案将使用所请求的估计方法，并展示调整前后的协变量平衡。'),
+        approve: tr('Generate the analysis plan', '生成分析方案'),
+      };
+    }
     if (code === 'target_trial_plan_ready') return {
       ...base, grants: ['provider_run', 'literature'], hideEdit: true,
       title: tr('The target trial is approved', '目标试验已批准'),
