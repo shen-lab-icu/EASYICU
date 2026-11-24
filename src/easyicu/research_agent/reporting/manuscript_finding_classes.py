@@ -39,6 +39,7 @@ from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_as
 from easyicu.databases.profiles import get_database_profile
 
 from ..contracts.manuscript_sentence_context import SENTENCE_CITATIONS_RE
+from ..contracts.association_execution import PRIMARY_ADJUSTED_MODEL_OPEN_ITEM
 from ..contracts.model_tokens import (
     ASSOCIATION_GLM_BINOMIAL_ESTIMATOR,
     ASSOCIATION_LOGIT_ESTIMATOR,
@@ -92,6 +93,7 @@ EDITORIAL_FINDING_CODES: frozenset[str] = frozenset(
         REGISTERED_LABEL_REPLACED,
         CRITIC_REVIEW_UNAVAILABLE,
         PRIMARY_AIM_RESULT_UNAVAILABLE,
+        PRIMARY_ADJUSTED_MODEL_OPEN_ITEM,
         TIMING_AUDIT_RESULT_UNAVAILABLE,
         TIMING_HANDLING_UNRECORDED,
         LANDMARK_REGISTRATION_MISSING,

@@ -129,6 +129,7 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         REGISTERED_LABEL_REPLACED: "Confirm the registered display labels in the revised prose.",
         CRITIC_REVIEW_UNAVAILABLE: "Complete the independent manuscript review before submission.",
         PRIMARY_AIM_RESULT_UNAVAILABLE: "State the missing primary aim result in {section} using its registered estimate and denominator.",
+        "primary_adjusted_model_not_estimable": "Review the prespecified primary model and record an approved resolution before drawing an adjusted conclusion.",
         TIMING_AUDIT_RESULT_UNAVAILABLE: "Report the flagged primary timing results in Methods using the registered audit counts.",
         TIMING_HANDLING_UNRECORDED: "Register and report how the primary comparison handled flagged timestamps and any shortened observation windows.",
         LANDMARK_REGISTRATION_MISSING: "Register the executed eligibility landmark and observation clock for the reader displays.",

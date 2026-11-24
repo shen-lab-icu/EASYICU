@@ -30,9 +30,14 @@ from ..gates.visual_qa_classes import (
     visual_qa_layout_open_item_instruction,
 )
 from ..authority.evidence_store import EvidenceEnforcementError
-from ..bounded_repair import BoundedRepair, bound_feedback_excerpt
+from ..bounded_repair import BoundedRepair, RepairFeedback, bound_feedback_excerpt
+from ..authority.runtime_artifacts import current_step_records
+from ..contracts.association_execution import (
+    PRIMARY_ADJUSTED_MODEL_OPEN_ITEM,
+    adjusted_model_non_estimability,
+)
 from .administrative_authority import render_manuscript_administrative_sections
-from .completion import count_missing_evidence_markers
+from .completion import adjusted_model_completion_projection, count_missing_evidence_markers
 from .writer_stop import writer_stop
 from .manuscript_finding_classes import (
     CAUSAL_ASSOCIATIONAL_CLAIM,
@@ -59,6 +64,7 @@ from .manuscript_finding_classes import (
     is_writer_fallback_literature_pending,
 )
 from .manuscript_host_convergence import fill_empty_slots_for_delivered_draft
+from .manuscript_provenance import verified_evidence_json
 from .manuscript_labels import (
     DEFINITION_ABSENT_FROM_DICTIONARY,
     MISSING_CATEGORY_DEFINITION,
@@ -87,6 +93,80 @@ _EXISTING_APPENDIX_RE = re.compile(
 _ALLOWED_EDITORIAL_ERROR_VALIDATORS = frozenset(
     {"manuscript_quality", "writer_question_coverage", "critic_agent"}
 )
+
+
+_NON_ESTIMABILITY_REASONS = {
+    "adjusted_model_not_estimable_separation": ("separation of the binary outcome", "二分类结局出现分离"),
+    "adjusted_model_not_estimable_insufficient_events": ("too few outcome events or non-events for the number of model parameters", "结局事件或非事件数不足以支持模型参数数量"),
+    "adjusted_model_not_estimable_nonconvergence": ("the regression did not converge", "回归模型未收敛"),
+    "adjusted_model_not_estimable_singular_cluster_covariance": ("the cluster-robust covariance was singular", "聚类稳健协方差矩阵奇异"),
+}
+
+
+def project_adjusted_model_disclosures(scaffold, *, plan, records, evidence, language="en"):
+    """Add verified qualitative no-estimate statements before manuscript binding."""
+    if plan is None:
+        return scaffold, ()
+    latest = {row["step_id"]: row for row in current_step_records(records)}
+    unavailable, _ = adjusted_model_completion_projection(plan, latest)
+    steps = {step.step_id: step for step in plan.execution_steps}
+    feedback = []
+    results, limitations, primary_results = [], [], []
+    for state in unavailable:
+        step_id = state["step_id"]
+        record = latest[step_id]
+        evidence_id = record.get("step_summary_evidence_id")
+        result = adjusted_model_non_estimability(steps[step_id], record["step_summary"])
+        try:
+            source = evidence.get(evidence_id) if evidence_id else None
+            if source is None or source.produced_by_step != step_id or evidence_id not in record.get("evidence_ids", ()):
+                raise RuntimeError("adjusted model receipt is not bound to its step")
+            payload = verified_evidence_json(evidence, evidence_id, exact_evidence_id=True, expected_kind="statistic")
+            if adjusted_model_non_estimability(steps[step_id], payload) != result:
+                raise RuntimeError("adjusted model receipt disagrees with the execution record")
+        except RuntimeError as exc:
+            raise stop_for_integrity_codes((UNVERIFIED_EVIDENCE,), body=BlockedBody(scaffold, "writer_scaffold")) from exc
+        role = result.analysis_role
+        reason, reason_zh = _NON_ESTIMABILITY_REASONS[result.reason_code]
+        role_zh = {"primary": "主要", "secondary": "次要", "sensitivity": "敏感性分析"}[role]
+        citation = f"{{evidence:{evidence_id}}}"
+        results.append(
+            f"预先登记的{role_zh}调整模型无法估计，原因是{reason_zh}。 {citation}"
+            if language == "zh" else
+            f"The registered {role} adjusted model could not be estimated owing to {reason}. {citation}"
+        )
+        limitations.append(
+            f"{role_zh}调整模型缺少可报告的效应估计，原因是{reason_zh}。 {citation}"
+            if language == "zh" else
+            f"The {role} adjusted effect could not be reported because of {reason}. {citation}"
+        )
+        if role == "primary":
+            primary_results.append(results[-1])
+            if not feedback:
+                feedback.append(RepairFeedback(PRIMARY_ADJUSTED_MODEL_OPEN_ITEM, "results"))
+    for heading, new_lines in (
+        (r"## Results", results),
+        (r"#{2,3} Limitations" if re.search(r"^#{2,3} Limitations[ \t]*$", scaffold, re.M) else r"## Discussion", limitations),
+    ):
+        if new_lines:
+            lines = [line for line in new_lines if line not in scaffold]
+            if lines:
+                disclosure = "\n\n" + "\n\n".join(lines)
+                scaffold, inserted = re.subn(rf"^(?:{heading})[ \t]*$", lambda match: match[0] + disclosure,
+                                              scaffold, count=1, flags=re.M)
+                if not inserted:
+                    scaffold = scaffold.rstrip() + "\n\n" + heading + disclosure + "\n"
+    if primary_results:
+        from .descriptive_report_facts import _primary_result_regions
+
+        for section, start, end in _primary_result_regions(scaffold):
+            if section == "Abstract":
+                lines = [line for line in primary_results if line not in scaffold[start:end]]
+                if lines:
+                    scaffold = scaffold[:start] + " " + " ".join(lines) + " " + scaffold[start:].lstrip(" ")
+                break
+    return scaffold, tuple(feedback)
+
 _MAX_OPEN_EDITORIAL_ITEMS = 32
 _DISCARDED_ATTEMPT_HISTORY_CODES = frozenset(
     {
@@ -600,7 +680,7 @@ def evaluate_editorial_draft_eligibility(
     # Keep every required-section gap visible within the bounded appendix.
     deduped = _dedupe_open_items(sorted(
         open_items or rejection_editorial_items,
-        key=lambda item: item.code != REQUIRED_SECTION_INCOMPLETE,
+        key=lambda item: (item.code != PRIMARY_ADJUSTED_MODEL_OPEN_ITEM, item.code != REQUIRED_SECTION_INCOMPLETE),
     ))
     if not deduped:
         return _reject_delivery("no_open_editorial_items")

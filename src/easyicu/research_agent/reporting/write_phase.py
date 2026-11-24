@@ -2852,14 +2852,15 @@ def _project_registered_report_content(
     reader_display_labels: Mapping[str, str], claim_labels: Mapping[str, str],
     host_refill_sections: Sequence[str], current_evidence_names: Sequence[str],
     reader_tables: Sequence[ReaderTableCallout], reader_figures: Sequence[ReaderFigureCallout],
-    label_spans: RegisteredLabelSpans,
-) -> tuple[str, tuple[Any, ...], frozenset[str]]:
+    label_spans: RegisteredLabelSpans, language: str,
+) -> tuple[str, tuple[Any, ...], frozenset[str], tuple[RepairFeedback, ...]]:
     """Project verified host content after Writer filtering and before binding."""
     from .cohort_and_diagnostic_facts import (
         place_methods_promised_result_facts,
         registered_diagnostic_kinds_from_records,
     )
     from .manuscript_quality import repair_registered_display_callouts
+    from .manuscript_draft_delivery import project_adjusted_model_disclosures
     from .prediction_manuscript_methods import place_prediction_methods
 
     landmark_facts = tuple(fact for fact in primary_result_facts if fact.product_id == "landmark_population")
@@ -2887,7 +2888,10 @@ def _project_registered_report_content(
             current_evidence_names, reader_tables, reader_figures=reader_figures,
         ),
     )
-    return scaffold, primary_result_facts, diagnostic_kinds
+    scaffold, open_items = project_adjusted_model_disclosures(
+        scaffold, plan=plan, records=records, evidence=evidence, language=language,
+    )
+    return scaffold, primary_result_facts, diagnostic_kinds, open_items
 
 
 def _audit_bound_reader_labels(
@@ -3114,12 +3118,12 @@ def _bind_and_review_manuscript(
         projected, evidence=evidence, per_step_records=per_step_records, plan=plan, registered_facts=primary_result_facts,
     )
     findings.extend(metric_citation_findings)
-    evidence_bound_scaffold, primary_result_facts, registered_diagnostic_kinds = _project_registered_report_content(
+    evidence_bound_scaffold, primary_result_facts, registered_diagnostic_kinds, model_open_items = _project_registered_report_content(
         projected, evidence=evidence, records=per_step_records, plan=plan, context=context,
         primary_result_facts=primary_result_facts, selected_question_facts=selected_question_facts,
         reader_display_labels=reader_display_labels, claim_labels=claim_labels,
         host_refill_sections=host_refill_sections, current_evidence_names=current_evidence_names,
-        reader_tables=reader_tables, reader_figures=reader_figures, label_spans=label_spans,
+        reader_tables=reader_tables, reader_figures=reader_figures, label_spans=label_spans, language=manuscript_language,
     )
     evidence_bound_scaffold, _ = place_manuscript_method_facts(evidence_bound_scaffold, availability)
     numeric_sources = method_fact_binding(evidence, per_step_records, extra_facts=availability, label_spans=label_spans)
@@ -3441,7 +3445,7 @@ def _bind_and_review_manuscript(
         repair_scaffold=repair_scaffold,
         reader_label_findings=reader_label_findings,
         review_critique_blocked=bool(critique_integrity_codes),
-        editorial_feedback=editorial_feedback,
+        editorial_feedback=editorial_feedback + model_open_items,
         integrity_codes=() if manuscript_output_blockers else critique_integrity_codes + _binding_integrity_codes(
             manuscript_quality_errors, findings[finding_start:], bound=bound, numeric_binding_map=numeric_binding_map,
         ),

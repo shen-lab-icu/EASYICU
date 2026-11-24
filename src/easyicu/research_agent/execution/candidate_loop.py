@@ -1704,6 +1704,7 @@ def _candidate_contract_setup_transition(
         completed_step_records=completed_records_snapshot,
         resolved_input_bindings=attempt.resolved_input_bindings,
         semantic_stub_injected=attempt.step_record.get("semantic_stub_injected"),
+        deterministic_standard_analysis=attempt.step_record.get("deterministic_standard_analysis"),
         effect_output_is_authorized=effect_output_authorized(
             attempt.step,
             step_record=attempt.step_record,

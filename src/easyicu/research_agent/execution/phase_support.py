@@ -46,6 +46,10 @@ from ..cohort.schema import (
     assert_cohort_definition_locked,
 )
 from ..contracts.declared_product import typed_product
+from ..contracts.association_execution import (
+    ADJUSTED_MODEL_DEPENDENCY_SKIPPED,
+    is_completed_adjusted_model_non_estimability,
+)
 from ..contracts.runtime import ValidationFinding
 
 if TYPE_CHECKING:
@@ -1373,13 +1377,7 @@ def _step_failed_dependency_record(
     shared_lock: Any,
     step_outputs_supplier: Any = None,
 ) -> Optional[Dict[str, Any]]:
-    """Name the failed producer a step can no longer consume, if any.
-
-    Two explicit edges are honored: the structural figure→parent edge and the
-    Planner-declared typed ``kind:product`` input edge. Both are checked against
-    the latest record per step, so a step skipped after its own producer failed
-    also blocks its consumers. No edge is guessed from free-text intent.
-    """
+    """Resolve unavailable current figure parents and declared product producers."""
 
     parent_step_id = _parent_step_id_for_figure_step(step)
     with shared_lock:
@@ -1388,39 +1386,38 @@ def _step_failed_dependency_record(
         str(record.get("step_id") or ""): record
         for record in current_step_records(records)
     }
+
+    def blocked(record):
+        status = record.get("status")
+        if status == ADJUSTED_MODEL_DEPENDENCY_SKIPPED or is_completed_adjusted_model_non_estimability(record):
+            return {**record, "dependency_status": ADJUSTED_MODEL_DEPENDENCY_SKIPPED}
+        return dict(record) if str(status or "").lower() != "ok" else None
+
+    unavailable = None
     if parent_step_id is not None:
         record = latest.get(parent_step_id)
-        if record is not None and (
-            str(record.get("status") or "").lower() != "ok"
-        ):
-            return dict(record)
-    if step_outputs_supplier is None:
-        return None
-    wanted = {
-        product
-        for raw in step.inputs or ()
-        if (product := typed_product(raw)) is not None
-    }
-    if not wanted:
-        return None
+        if record is not None and (unavailable := blocked(record)) is not None:
+            if "dependency_status" not in unavailable:
+                return unavailable
+    wanted = set(map(typed_product, step.inputs)) - {None}
+    if not wanted or step_outputs_supplier is None:
+        return unavailable
     outputs_by_step = step_outputs_supplier() or {}
     for producer_step_id, record in latest.items():
         if producer_step_id == str(step.step_id):
             # A step is never its own dependency: on a retry its own stale
             # record must not skip it, whatever its self-edge looks like.
             continue
-        if str(record.get("status") or "").lower() == "ok":
+        dependency_record = blocked(record)
+        if dependency_record is None:
             continue
-        produced = {
-            product
-            for raw in outputs_by_step.get(producer_step_id, ())
-            if (product := typed_product(raw)) is not None
-        }
+        produced = set(map(typed_product, outputs_by_step.get(producer_step_id, ()))) - {None}
         if wanted & produced:
-            dependency_record = dict(record)
             dependency_record["dependency_match"] = "typed_product"
-            return dependency_record
-    return None
+            if "dependency_status" not in dependency_record:
+                return dependency_record
+            unavailable = dependency_record
+    return unavailable
 
 
 def _step_try_materialize_cohort_from_prose(

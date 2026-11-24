@@ -14,7 +14,7 @@ from ..authority.evidence_store import EvidenceEnforcementError, EvidenceEnforce
 from ..authority.manuscript_claim_policy import fact_sentence_visible
 from ..authority.numeric_claim_identity import NumericClaim
 from ..authority.reported_numbers import sentence_numbers
-from ..authority.runtime_artifacts import current_evidence_records, verified_run_evidence_path
+from ..authority.runtime_artifacts import current_evidence_records, current_step_records, verified_run_evidence_path
 from ..bounded_repair import RepairFeedback
 from ..contracts.prediction_execution import PREDICTION_PERFORMANCE_PRODUCT
 from ..planning.question_requirements import (
@@ -231,7 +231,8 @@ def _insert(text, end, lines):
     return text[:position] + "\n\n" + "\n\n".join(lines) + "\n\n" + text[end:]
 
 
-def _aim_projection(text, aims, *, evidence, records, facts, verified, variables, labels, validate):
+def _aim_projection(text, aims, *, evidence, records, facts, verified, variables, labels, validate,
+                    unavailable_adjusted_owners=frozenset()):
     if not aims:
         return text, (), frozenset()
     claims = evidence.authoritative_scientific_claims(records)
@@ -245,6 +246,8 @@ def _aim_projection(text, aims, *, evidence, records, facts, verified, variables
     repairs = {}
     editorial = []
     for aim in aims:
+        if aim.kind in {"analysis", "estimand"} and aim.owners & unavailable_adjusted_owners:
+            continue
         answers = _answers(aim, facts=facts, claims=claims, verified=verified,
                            exposure=variables[0], outcome=variables[1], labels=labels, root=evidence.root)
         for section in ("Abstract", "Conclusion"):
@@ -451,9 +454,16 @@ def bind_with_reader_coverage(
     verified = {row.evidence_id: row for row in current_evidence_records(evidence.records(), records)}
     labels = numeric_sources.get("label_spans")
     reader_labels = {key: labels.mark(value) for key, value in claim_labels.items()} if labels else claim_labels
+    from .completion import adjusted_model_completion_projection
+
+    latest = {row["step_id"]: row for row in current_step_records(records)}
+    unavailable, _ = adjusted_model_completion_projection(plan, latest) if plan is not None else ((), ())
     projected, unresolved, answer_lines = _aim_projection(
         text, aims, evidence=evidence, records=records, facts=facts, verified=verified,
         variables=_primary_variables(plan, context), labels=reader_labels,
+        unavailable_adjusted_owners=frozenset(
+            row["step_id"] for row in unavailable if row["analysis_role"] == "primary"
+        ),
         validate=lambda answer, section: _valid_answer(
             answer, section, evidence=evidence, records=records, labels=reader_labels,
             numeric_sources=numeric_sources, literature=literature,

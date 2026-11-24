@@ -694,6 +694,7 @@ def _step_deterministic_contract_findings(
     resolved_input_bindings: Mapping[str, Mapping[str, Any]],
     effect_output_is_authorized: bool,
     semantic_stub_injected: Optional[str] = None,
+    deterministic_standard_analysis: str | None = None,
     out_dir: Path,
     run_dir: Path,
     universe_path: Path,
@@ -741,6 +742,14 @@ def _step_deterministic_contract_findings(
     any verdict.  The gate never touches the orchestration record itself.
     """
 
+    from ..contracts.association_execution import adjusted_model_non_estimability
+    from ..contracts.model_tokens import ADJUSTED_ASSOCIATION_ANALYSIS_KIND
+
+    unavailable_adjusted_model_product = (
+        deterministic_standard_analysis == ADJUSTED_ASSOCIATION_ANALYSIS_KIND
+        and adjusted_model_non_estimability(step, step_summary) is not None
+        and not any(out_dir.glob("*.csv"))
+    )
     findings: List[ValidationFinding] = _step_contract_findings(
         step=step,
         step_summary=step_summary,
@@ -750,6 +759,7 @@ def _step_deterministic_contract_findings(
         semantic_stub_injected=semantic_stub_injected,
         effect_output_is_authorized=effect_output_is_authorized,
         out_dir=out_dir,
+        unavailable_adjusted_model_product=unavailable_adjusted_model_product,
         trajectory_role_contract_applies=trajectory_plan_contract_applies(
             plan=plan,
             context=context,
@@ -841,14 +851,15 @@ def _step_deterministic_contract_findings(
         step_summary=step_summary,
         completed_step_records=completed_step_records,
     )
-    findings += primary_model_contract_validator.audit(
-        step=step,
-        step_summary=step_summary,
-        context=context,
-        completed_step_records=completed_step_records,
-        out_dir=out_dir,
-        cohort_path=integrity_universe_path,
-    )
+    if not unavailable_adjusted_model_product:
+        findings += primary_model_contract_validator.audit(
+            step=step,
+            step_summary=step_summary,
+            context=context,
+            completed_step_records=completed_step_records,
+            out_dir=out_dir,
+            cohort_path=integrity_universe_path,
+        )
     findings += family_primary_result_reconciliation_findings(
         step=step,
         plan=plan,

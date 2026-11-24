@@ -508,8 +508,12 @@ def execution_gate_status(
         else set()
     )
 
+    from .completion import adjusted_model_completion_projection
+
+    unavailable_models, inapplicable_dependents = adjusted_model_completion_projection(plan, record_by_step)
+
     def _step_ok(step_id: str) -> bool:
-        return status_by_step.get(step_id) == "ok" or (step_id in repaired_figures)
+        return status_by_step.get(step_id) == "ok" or step_id in repaired_figures or step_id in inapplicable_dependents
 
     completion = step_completion_projection(
         plan=plan,
@@ -551,6 +555,7 @@ def execution_gate_status(
         "optional_render_failures": optional_render_failures,
         "scientific_incomplete_steps": scientific_incomplete_steps,
         "step_completion_states": completion["step_completion_states"],
+        **({"adjusted_model_non_estimable": unavailable_models} if unavailable_models else {}),
     }
 
 
@@ -1638,6 +1643,7 @@ def _replan_budget_demotes(
     numeric_verified: bool,
     primary_estimate_bound: bool,
     no_deterministic_primary_expected: bool = False,
+    primary_adjusted_model_unavailable: bool = False,
 ) -> bool:
     """Outcome-aware replan-budget rule.
 
@@ -1653,8 +1659,8 @@ def _replan_budget_demotes(
     """
     if not hit:
         return False
-    has_publishable_primary = (
-        primary_estimate_bound or no_deterministic_primary_expected
+    primary_disposition_resolved = (
+        primary_estimate_bound or no_deterministic_primary_expected or primary_adjusted_model_unavailable
     )
     converged_clean = (
         execution_complete
@@ -1662,7 +1668,7 @@ def _replan_budget_demotes(
         and not has_base_errors
         and evidence_complete
         and numeric_verified
-        and has_publishable_primary
+        and primary_disposition_resolved
     )
     return not converged_clean
 
@@ -2232,6 +2238,9 @@ def _compute_readiness_gates(
         selected_capability is not None
         and selected_capability.primary_analysis != "deterministic"
     )
+    primary_adjusted_model_unavailable = any(
+        item["analysis_role"] == "primary" for item in execution.get("adjusted_model_non_estimable", ())
+    )
     replan_budget_exhausted = _replan_budget_demotes(
         hit=replan_budget_hit,
         execution_complete=bool(execution["execution_complete"]),
@@ -2243,6 +2252,7 @@ def _compute_readiness_gates(
             per_step_records, plan
         ),
         no_deterministic_primary_expected=_no_det_primary_expected,
+        primary_adjusted_model_unavailable=primary_adjusted_model_unavailable,
     )
     analysis_errors = base_analysis_errors + (
         replan_budget_errors if replan_budget_exhausted else []
@@ -2336,6 +2346,7 @@ def _compute_readiness_gates(
         execution_paper_eligible=execution_paper_eligible and not analysis_only_tier,
         plan_authority_verified=plan_authority_verified,
         plan_authority_sha256=plan_authority_sha256,
+        registered_primary_adjusted_model_unavailable=primary_adjusted_model_unavailable,
         manuscript_editorial_draft_delivered=(
             manuscript_generated and is_delivered_with_open_items(run_dir, manuscript_text)
         ),

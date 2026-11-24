@@ -2343,7 +2343,7 @@ def _step_prepare_execution_authority(
         parent_step_id = str(dependency_record.get("step_id") or "")
         step_record.update(
             {
-                "status": "skipped_dependency_failed",
+                "status": dependency_record.get("dependency_status", "skipped_dependency_failed"),
                 "dependency_step_id": parent_step_id,
                 "diagnostic_only": True,
                 "generation_mode": "system",
@@ -2356,7 +2356,7 @@ def _step_prepare_execution_authority(
                     severity="warning",
                     message=(
                         f"Skipped downstream step {step.step_id} because "
-                        f"required step {parent_step_id} did not pass."
+                        f"required step {parent_step_id} provided no usable result."
                     ),
                     detail={
                         "step_id": step.step_id,
@@ -2370,7 +2370,7 @@ def _step_prepare_execution_authority(
             _flush_partial_manifest()
         emit_progress(
             "step",
-            f"Skipped {step.step_id}; required step {parent_step_id} failed.",
+            f"Skipped {step.step_id}; required step {parent_step_id} provided no usable result.",
             status="skipped",
             run_id=run_id,
             step_id=step.step_id,

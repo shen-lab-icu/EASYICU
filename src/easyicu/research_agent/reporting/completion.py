@@ -14,9 +14,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from easyicu.synthetic_source_provenance import active_provenance
 
 from ..contracts.executor_stop import executor_stop_codes
+from ..contracts.association_execution import (
+    ADJUSTED_MODEL_DEPENDENCY_SKIPPED,
+    adjusted_model_non_estimability,
+    is_completed_adjusted_model_non_estimability,
+)
+from ..contracts.declared_product import typed_product
 from ..contracts.execution_result import runtime_failure_codes, standard_executor_failure_codes
 from ..gates.visual_qa_classes import LAYOUT_VISUAL_QA_CODES
-from ..planning.figure_step_contract import _output_declares_figure
+from ..planning.figure_step_contract import _output_declares_figure, _parent_step_id_for_figure_step
 from ..schema import AnalysisPlan
 from .manuscript_finding_classes import classify_finding_code
 from .manuscript_surface import WRITER_REWRITE_ACTION
@@ -474,6 +480,31 @@ def has_figure_only_output_contract(step: Any) -> bool:
     return True
 
 
+def adjusted_model_completion_projection(plan, records):
+    """Credit only host-owned no-estimate receipts and their exact dependency chain."""
+    steps = {step.step_id: step for step in getattr(plan, "execution_steps", plan.steps)}
+    absent = []
+    skipped = set()
+    for step_id, step in steps.items():
+        record = records.get(step_id, {})
+        if is_completed_adjusted_model_non_estimability(record):
+            result = adjusted_model_non_estimability(step, record.get("step_summary"))
+            if result is not None:
+                absent.append({
+                    "step_id": step_id, "requirement_id": result.requirement_id,
+                    "analysis_role": result.analysis_role, "reason_code": result.reason_code,
+                })
+        elif record.get("status") == ADJUSTED_MODEL_DEPENDENCY_SKIPPED and record.get("generation_mode") == "system":
+            parent_id = record.get("dependency_step_id")
+            parent = steps.get(parent_id)
+            if parent is None or (parent_id not in skipped and not any(row["step_id"] == parent_id for row in absent)):
+                continue
+            products = {typed_product(value) for value in parent.expected_outputs} - {None}
+            if parent_id == _parent_step_id_for_figure_step(step) or products.intersection(map(typed_product, step.inputs)):
+                skipped.add(step_id)
+    return absent, skipped
+
+
 def step_completion_projection(
     *,
     required_step_ids: Sequence[str],
@@ -622,6 +653,7 @@ class RunCompletionDecision:
     plan_authority_verified: bool = False
     plan_authority_sha256: str | None = None
     manuscript_editorial_draft_delivered: bool = False
+    registered_primary_adjusted_model_unavailable: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.facts, RunCompletionFacts):
@@ -631,6 +663,7 @@ class RunCompletionDecision:
             "execution_paper_eligible",
             "plan_authority_verified",
             "manuscript_editorial_draft_delivered",
+            "registered_primary_adjusted_model_unavailable",
         ):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"completion_authority_requires_boolean: {name}")
@@ -650,6 +683,7 @@ class RunCompletionDecision:
             and self.facts.analysis_validated
             and not self.facts.publication_figure_layout_qa_open
             and not self.manuscript_editorial_draft_delivered
+            and not self.registered_primary_adjusted_model_unavailable
         )
 
     @property

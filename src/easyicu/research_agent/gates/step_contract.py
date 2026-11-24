@@ -49,6 +49,7 @@ def _step_contract_findings(
     semantic_stub_injected: Optional[str] = None,
     out_dir: Optional[Path] = None,
     trajectory_role_contract_applies: bool = True,
+    unavailable_adjusted_model_product: bool = False,
 ) -> List[ValidationFinding]:
     if not isinstance(step_summary, dict) or not step_summary:
         return [
@@ -156,6 +157,7 @@ def _step_contract_findings(
             ),
             out_dir=out_dir,
             trajectory_role_contract_applies=trajectory_role_contract_applies,
+            unavailable_adjusted_model_product=unavailable_adjusted_model_product,
         )
     )
     from ..figures.distribution_availability import (
@@ -257,7 +259,7 @@ def _step_contract_findings(
         )
 
     effect_required = not figure_only_step and _effect_contract_applies(step)
-    if effect_required:
+    if effect_required and not unavailable_adjusted_model_product:
         effect_value = _primary_effect_from_summary(step_summary)
         if effect_value is None:
             _append_missing(
