@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from ..authority.runtime_artifacts import verified_run_evidence_path
+from ..authority.runtime_artifacts import read_verified_run_evidence
 from ..literature import LiteratureBundle, build_preplan_literature_bundle
 from ..schema import ResearchContext
 
@@ -15,10 +15,10 @@ def load_registered_preplan_literature(
 ) -> LiteratureBundle:
     """Read an approved run's exact bundle without retrieval or regeneration."""
     record = evidence.get("preplan_literature_bundle")
-    verified = verified_run_evidence_path(run_dir, record) if record is not None else None
+    verified = read_verified_run_evidence(run_dir, record) if record is not None else None
     if verified is None:
         raise ValueError("exact literature resume requires registered digest-verified evidence")
-    bundle = LiteratureBundle.model_validate_json(verified.read_bytes())
+    bundle = LiteratureBundle.model_validate_json(verified[1])
     if bundle.research_question.strip() != context.research_question.strip():
         raise ValueError("exact literature resume requires question-matched evidence")
     return bundle

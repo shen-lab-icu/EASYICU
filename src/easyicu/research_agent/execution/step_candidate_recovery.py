@@ -225,7 +225,7 @@ class StepCandidateRecovery:
         request = self.request
         coordinates = request.step_attempt_state.coordinates
         try:
-            return request.coder.repair(
+            repaired = request.coder.repair(
                 context=context,
                 step=step,
                 host_authority=request.coder_authority,
@@ -259,6 +259,14 @@ class StepCandidateRecovery:
                 logical_repair_attempt_id
             )
             raise
+        if repaired == code and failure_status in {
+            "contract_failed", "critic_failed", "runtime_failed", "visual_failed",
+        }:
+            request.checkpoint_authority.reject_completed_repair_candidate(
+                repaired, reason="repair_candidate_unchanged",
+            )
+            raise RuntimeError("Coder repair returned the unchanged candidate for active findings.")
+        return repaired
 
     def reserve_compatibility_repair(
         self,

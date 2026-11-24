@@ -31,11 +31,10 @@ from .plan_scope import (
     _serializable_plan_scientific_scope_signature,
     completed_step_record_matches_plan,
     verified_plan_evidence_rank,
-    verified_plan_scientific_scope_count,
 )
 from .runtime_artifacts import (
     current_successful_step_records,
-    verified_run_evidence_path,
+    read_verified_run_evidence,
 )
 
 __all__ = [
@@ -53,25 +52,33 @@ def resume_plan_candidate_paths(
     """Return digest-verified immutable plan evidence, newest first."""
 
     del resume_state  # Evidence authority supersedes a mutable manifest path.
-    records = list(load_current_evidence_snapshot(run_dir).records)
-    ranked: List[tuple[int, int, Path]] = []
+    return [
+        path for path, _ in _ranked_plan_candidates(run_dir, load_current_evidence_snapshot(run_dir).records)
+    ]
+
+
+def _ranked_plan_candidates(run_dir: Path, records: Sequence[Any]) -> list[tuple[Path, bytes]]:
+    ranked: list[tuple[int, int, dict[str, Any]]] = []
     for index, record in enumerate(records):
         if not isinstance(record, dict):
             continue
         revision = verified_plan_evidence_rank(record)
         if revision is None:
             continue
-        verified_path = verified_run_evidence_path(run_dir, record)
-        if verified_path is not None:
-            ranked.append((revision, index, verified_path))
+        ranked.append((revision, index, record))
 
-    unique: List[Path] = []
+    unique: list[tuple[Path, bytes]] = []
     seen: set[Path] = set()
-    for _revision, _index, candidate in sorted(ranked, reverse=True):
-        resolved = candidate.resolve()
-        if resolved not in seen:
-            seen.add(resolved)
-            unique.append(candidate)
+    read: set[tuple[str, str]] = set()
+    for _revision, _index, record in sorted(ranked, reverse=True):
+        identity = str(record.get("relative_path")), str(record.get("sha256"))
+        if identity in read:
+            continue
+        read.add(identity)
+        verified = read_verified_run_evidence(run_dir, record)
+        if verified is not None and (candidate := verified[0]) not in seen:
+            seen.add(candidate)
+            unique.append(verified)
     return unique
 
 
@@ -114,13 +121,12 @@ def _plan_matches_completed_steps(
 
 
 def _read_candidate(
-    path: Path, cohort_concept_ids: Sequence[str] = ()
+    payload: bytes, cohort_concept_ids: Sequence[str] = (),
 ) -> Optional[AnalysisPlan]:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
         with cohort_concept_id_scope(cohort_concept_ids):
-            return AnalysisPlan.model_validate(payload)
-    except (OSError, TypeError, ValueError):
+            return AnalysisPlan.model_validate_json(payload)
+    except (TypeError, ValueError):
         return None
 
 
@@ -150,17 +156,20 @@ def review_bound_plan_sha256(run_dir: Path) -> Optional[str]:
     may only select a candidate bound by that review.
     """
 
-    records = list(load_current_evidence_snapshot(run_dir).records)
+    return _review_bound_plan_digest(run_dir, load_current_evidence_snapshot(run_dir).records)
+
+
+def _review_bound_plan_digest(run_dir: Path, records: Sequence[Any]) -> Optional[str]:
     for record in reversed(records):
         if not isinstance(record, dict) or str(record.get("evidence_id") or "") != (
             "scientific_plan_review"
         ):
             continue
-        path = verified_run_evidence_path(run_dir, record)
-        if path is None:
+        verified = read_verified_run_evidence(run_dir, record)
+        if verified is None:
             continue
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(verified[1])
         except (OSError, TypeError, ValueError):
             return None
         digest = str(payload.get("plan_sha256") or "").strip().lower()
@@ -197,19 +206,17 @@ def load_compatible_resume_plan(
         if record.get("step_id") and record.get("step_id") != "00_probe"
     ]
     completed_step_ids = {str(record.get("step_id")) for record in completed_records}
-    candidates = resume_plan_candidate_paths(
-        run_dir=run_dir,
-        resume_state=resume_state,
-    )
-    plan_scope_count = verified_plan_scientific_scope_count(
-        candidates, cohort_concept_ids=cohort_concept_ids
-    )
+    records = load_current_evidence_snapshot(run_dir).records
     parsed_candidates = [
         (plan, candidate)
-        for candidate in candidates
-        if (plan := _read_candidate(candidate, cohort_concept_ids)) is not None
+        for candidate, content in _ranked_plan_candidates(run_dir, records)
+        if (plan := _read_candidate(content, cohort_concept_ids)) is not None
     ]
-    reviewed_plan_sha256 = review_bound_plan_sha256(run_dir)
+    plan_scope_count = len({
+        tuple(_serializable_plan_scientific_scope_signature(plan))
+        for plan, _ in parsed_candidates
+    })
+    reviewed_plan_sha256 = _review_bound_plan_digest(run_dir, records)
     if reviewed_plan_sha256 is not None:
         parsed_candidates = [
             (plan, candidate)

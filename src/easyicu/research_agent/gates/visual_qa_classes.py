@@ -172,7 +172,7 @@ _LEGACY_DATA_MESSAGE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # Data-integrity signals that override any layout code claim in message text.
 _DATA_INTEGRITY_MESSAGE_RE = re.compile(
     r"\b(?:blank|missing|absent|numeric|mismatch|disagree|wrong\s+axis|"
-    r"wrong\s+unit|corrupt|truncat(?:ed|ion)|unparsable|no\s+data[- ]backed|"
+    r"wrong\s+unit|corrupt|truncat(?:ed|ion)|unreadable|unparsable|no\s+data[- ]backed|"
     r"empty\s+plot|could\s+not\s+(?:open|parse)|source\s+mismatch|"
     r"panel\s+evidence)\b",
     re.IGNORECASE,
@@ -279,14 +279,18 @@ def classify_visual_qa_finding(finding: Any) -> VisualQAFindingClassification:
             return VisualQAFindingClassification(code, "data", "data_integrity_detail_present")
     if message and _DATA_INTEGRITY_MESSAGE_RE.search(message):
         return VisualQAFindingClassification(code, "data", "data_integrity_signal_in_message")
+    if code == "svg_text_overlap_spacing" and re.search(
+        r"\b(?:clip(?:ped|ping)?|crop(?:ped|ping)?|overflow)\b", message, re.IGNORECASE,
+    ):
+        return VisualQAFindingClassification(code, "data", "mixed_layout_signal_in_message")
 
     return VisualQAFindingClassification(code, "layout", "classified_layout")
 
 
 def is_layout_only_visual_qa_finding(finding: Any) -> bool:
-    """Return True iff ``finding`` is a visual-QA error classified strictly as LAYOUT."""
+    """Recognize actionable layout warnings and errors from visual QA."""
 
-    if str(_field(finding, "severity", "") or "").strip().lower() != "error":
+    if str(_field(finding, "severity", "") or "").strip().lower() not in {"error", "warning"}:
         return False
     validator = str(_field(finding, "validator", "") or "").strip()
     if validator not in VISUAL_QA_VALIDATORS:
@@ -334,12 +338,13 @@ def summarize_visual_qa_findings(
 
 
 def has_open_layout_visual_qa_findings(findings: Sequence[Any]) -> bool:
-    """Return True iff active visual-QA error findings fail strictly on layout."""
+    """Recognize open figure layout work when visual data checks are clear."""
 
-    return summarize_visual_qa_findings(
+    summary = summarize_visual_qa_findings(
         findings,
         validators=VISUAL_QA_VALIDATORS,
-    ).layout_only_failure
+    )
+    return not summary.data_errors and any(is_layout_only_visual_qa_finding(finding) for finding in findings)
 
 
 def visual_qa_layout_open_item_instruction(code: str) -> str:

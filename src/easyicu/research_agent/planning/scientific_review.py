@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Literal, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Sequence
 
 
 from ..canonical_json import canonical_sha256
@@ -3969,6 +3969,10 @@ def robustness_override_event_window_findings(
     ]
 
 
+if TYPE_CHECKING:
+    from .literature_source_integrity import SourceIntegrityIssue
+
+
 def build_plan_scientific_review(
     *,
     context: ResearchContext,
@@ -3979,6 +3983,7 @@ def build_plan_scientific_review(
     runtime_authority: CurrentCaseScientificRuntimeAuthority | None = None,
     model_retention: Optional[PrimaryModelRetentionEvidence] = None,
     bound_plan_revision_contract: str = "",
+    observe_literature_source_issues: Callable[[tuple[SourceIntegrityIssue, ...]], None] | None = None,
 ) -> PlanScientificReview:
     """Score and adjudicate the exact proposed plan before human approval."""
 
@@ -4078,9 +4083,12 @@ def build_plan_scientific_review(
             ))
     from .literature_source_integrity import inspect_plan_literature_sources
 
-    for source_issue in inspect_plan_literature_sources(
+    source_issues = inspect_plan_literature_sources(
         plan, literature, database=context.cohort.database,
-    ):
+    )
+    if observe_literature_source_issues is not None:
+        observe_literature_source_issues(source_issues)
+    for source_issue in source_issues:
         findings.append(PlanScientificFinding(
             code="LITERATURE_SOURCE_INTEGRITY_INVALID" if source_issue.severity == "error"
                  else "LITERATURE_SOURCE_EVIDENCE_UNVERIFIED",

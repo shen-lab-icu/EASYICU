@@ -76,6 +76,18 @@ PER_CHANGE_EDITORIAL_CODES = frozenset({
     METHOD_SENTENCE_REWRITTEN, METHOD_SENTENCE_REMOVED,
 })
 
+# Presentation findings can stand as researcher open items without requesting
+# a new draft. Their excerpts still undergo the usual integrity classification.
+ADVISORY_STYLE_CODES = frozenset({
+    "MANUSCRIPT_ABSTRACT_CONCLUSION_DUPLICATES_RESULTS",
+    "MANUSCRIPT_DISPLAY_NOT_CALLED_OUT",
+    "MANUSCRIPT_TITLE_MISSING",
+    "MANUSCRIPT_KEYWORDS_MISSING",
+    "MANUSCRIPT_NUMERIC_OVERPRECISION",
+    "MANUSCRIPT_REPEATED_PARAGRAPH",
+    "MANUSCRIPT_REPEATED_SENTENCE",
+})
+
 # Quality/prose findings that a researcher can complete in a delivered DRAFT
 # provided the draft passes every unchanged numeric and evidence check and the
 # finding facts contain no integrity breach.
@@ -174,6 +186,7 @@ INTEGRITY_FINDING_CODES: frozenset[str] = frozenset(
 )
 
 assert EDITORIAL_FINDING_CODES.isdisjoint(INTEGRITY_FINDING_CODES)
+assert ADVISORY_STYLE_CODES <= EDITORIAL_FINDING_CODES
 
 # Repair-loop / binding-filter history codes that describe past deterministic
 # sentence removal rather than a remaining defect once host removal has cleaned

@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 import re
-from typing import Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from .administrative_authority import (
     ManuscriptAdministrativeAuthority,
@@ -35,6 +35,9 @@ from ..bounded_repair import (
 from ..contracts.control_signals import RETRYABLE_WRITER_OUTCOMES
 from ..providers.structured_retry import automatic_retry_limit
 from ..schema import AnalysisPlan
+
+if TYPE_CHECKING:
+    from .manuscript_quality import ManuscriptQualityFinding
 
 
 @dataclass(frozen=True)
@@ -800,6 +803,7 @@ def _quality_repair_specs(
     repairable_warning_codes: frozenset[str] = frozenset(),
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
     require_section_completeness: bool = False,
+    review_findings: Sequence[ManuscriptQualityFinding] | None = None,
 ) -> tuple[tuple[ManuscriptSectionSpec, str], ...]:
     """Map deterministic manuscript findings to their section owners."""
 
@@ -817,7 +821,9 @@ def _quality_repair_specs(
         "Conclusion": ("conclusion",),
         "Methods/Results": ("methods", "results"),
     }
-    findings = audit_manuscript_quality(
+    from .manuscript_finding_classes import ADVISORY_STYLE_CODES
+
+    findings = review_findings if review_findings is not None else audit_manuscript_quality(
         scientific,
         expected_primary_result_facts=expected_primary_result_facts,
         analysis_plan=analysis_plan,
@@ -831,12 +837,15 @@ def _quality_repair_specs(
     repair_findings = [
         finding for finding in findings
         if finding.severity == "error" and finding.section in section_keys
+        and (review_findings is None or finding.code not in ADVISORY_STYLE_CODES)
     ]
     # An allowlisted warning can use the revision already prompted by an error.
     if repair_findings and repairable_warning_codes:
         repair_findings.extend(
             finding for finding in findings
-            if finding.severity == "warning" and finding.code in repairable_warning_codes
+            if (finding.severity == "warning" and finding.code in repairable_warning_codes)
+            or (review_findings is not None and finding.severity == "error"
+                and finding.code in ADVISORY_STYLE_CODES)
         )
     messages: dict[str, list[str]] = {}
     for finding in repair_findings:
@@ -903,6 +912,7 @@ def quality_repair_section_errors(
     repairable_warning_codes: frozenset[str] = frozenset(),
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
     require_section_completeness: bool = False,
+    review_findings: Sequence[ManuscriptQualityFinding] | None = None,
 ) -> dict[str, tuple[str, ...]]:
     """Map errors and any accompanying allowed warnings to their section owners."""
 
@@ -918,6 +928,7 @@ def quality_repair_section_errors(
             repairable_warning_codes=repairable_warning_codes,
             registered_diagnostic_kinds=registered_diagnostic_kinds,
             require_section_completeness=require_section_completeness,
+            review_findings=review_findings,
         )
     }
 

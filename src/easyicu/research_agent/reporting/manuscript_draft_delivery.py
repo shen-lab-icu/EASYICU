@@ -40,6 +40,7 @@ from .administrative_authority import render_manuscript_administrative_sections
 from .completion import adjusted_model_completion_projection, count_missing_evidence_markers
 from .writer_stop import writer_stop
 from .manuscript_finding_classes import (
+    ADVISORY_STYLE_CODES,
     CAUSAL_ASSOCIATIONAL_CLAIM,
     CLINICAL_RECOMMENDATION,
     COHORT_RECORD_CONTRADICTION,
@@ -441,27 +442,26 @@ def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditoria
 
 
 def _active_quality_error_entries(findings: Sequence[Any]) -> list[Mapping[str, Any]]:
-    """Return error findings from the latest manuscript_quality ValidationFinding."""
+    """Return actionable entries from the latest manuscript audit."""
 
-    latest_quality = None
-    for finding in findings:
-        if getattr(finding, "validator", None) == "manuscript_quality" and getattr(
-            finding, "severity", None
-        ) == "error":
-            latest_quality = finding
-    if latest_quality is None:
-        return []
-    detail = getattr(latest_quality, "detail", None)
-    if not isinstance(detail, Mapping):
-        return []
-    raw = detail.get("findings")
-    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
-        return []
-    return [
-        entry
-        for entry in raw
-        if isinstance(entry, Mapping) and str(entry.get("severity") or "") == "error"
-    ]
+    style_items: list[Mapping[str, Any]] | None = None
+    for finding in reversed(findings):
+        if getattr(finding, "validator", None) != "manuscript_quality":
+            continue
+        detail = getattr(finding, "detail", None)
+        entries = detail.get("findings") if isinstance(detail, Mapping) else None
+        if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
+            continue
+        rows = [entry for entry in entries if isinstance(entry, Mapping)]
+        if style_items is None:
+            style_items = [
+                entry for entry in rows if entry.get("code") in ADVISORY_STYLE_CODES
+                and entry.get("severity") in {"error", "warning"}
+            ]
+        if getattr(finding, "severity", None) == "error":
+            errors = [entry for entry in rows if entry.get("severity") == "error"]
+            return [*errors, *(entry for entry in style_items if entry not in errors)]
+    return style_items or []
 
 
 def _classify_rejection_item(
@@ -576,6 +576,9 @@ def evaluate_editorial_draft_eligibility(
         severity = str(getattr(finding, "severity", "") or "")
         detail = getattr(finding, "detail", None)
         detail_map = detail if isinstance(detail, Mapping) else {}
+        if is_layout_only_visual_qa_finding(finding):
+            open_items.append(_bounded_open_item(classify_visual_qa_finding(finding).code, "Figures"))
+            continue
         if validator in {"manuscript_numeric_auditor", "evidence_bound_writer"} and (
             severity == "error"
             or detail_map.get("missing_evidence_ids")
@@ -1145,17 +1148,16 @@ def readiness_editorial_draft_state(
 
     figure_layout_items: list[OpenEditorialItem] = []
     for finding in active_findings:
+        if is_layout_only_visual_qa_finding(finding):
+            figure_layout_items.append(_bounded_open_item(classify_visual_qa_finding(finding).code, "Figures"))
+            continue
         if getattr(finding, "severity", None) != "error":
             continue
         if _writer_fallback_item(finding) is not None:
             continue
         validator = str(getattr(finding, "validator", "") or "")
         if validator in VISUAL_QA_VALIDATORS:
-            if not is_layout_only_visual_qa_finding(finding):
-                return empty
-            verdict = classify_visual_qa_finding(finding)
-            figure_layout_items.append(_bounded_open_item(verdict.code, "Figures"))
-            continue
+            return empty
         if validator not in _ALLOWED_EDITORIAL_ERROR_VALIDATORS:
             return empty
         detail = getattr(finding, "detail", None)
