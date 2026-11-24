@@ -660,16 +660,17 @@ def persist_approved_executable_plan(
             f"unregistered approved plan path already exists: {path.name}"
         )
     path.write_text(approved.model_dump_json(indent=2), encoding="utf-8")
+    decision_record = evidence.get("human_review_decisions")
     evidence.register_file(
         kind="log",
         description=(
             "Exact normalized analysis plan released to Execute by the "
-            "digest-bound human decision set."
+            "digest-bound plan review decision set."
         ),
         source_path=path,
         evidence_id=evidence_id,
         producer="plan_lifecycle_authority",
-        generation_mode="human_confirmed",
+        generation_mode="system" if decision_record is not None and decision_record.generation_mode == "system" else "human_confirmed",
         metadata={
             "plan_revision": plan.revision,
             "plan_sha256": approved.plan_sha256,

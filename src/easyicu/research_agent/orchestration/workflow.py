@@ -54,7 +54,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..authority.plan_lifecycle import load_approved_executable_plan
 from ..authority.plan_review import (
-    HumanReviewDecision, HumanReviewRequest, PlanReviewAuthority, ReviewExecutionAuthority,
+    ExhaustedPlanReview, HumanReviewDecision, HumanReviewRequest, PlanReviewAuthority,
+    PlanReviewOpenItem, ReviewExecutionAuthority,
+    exhausted_plan_review,
 )
 from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..canonical_json import canonical_sha256
@@ -375,6 +377,7 @@ def human_review_requests_for_plan(
     changes, so a stale approval cannot be replayed onto revised work.
     """
 
+    phase_findings = tuple(findings or ())
     root = getattr(evidence, "root", None)
     if isinstance(plan, AnalysisPlan) and root is not None:
         # The requests offer this plan, which the pipeline shaped after the
@@ -503,6 +506,7 @@ def human_review_requests_for_plan(
         seen.add(request.review_id)
         requests.append(request)
 
+    restored = ()
     if root is not None:
         restored = check_plan_requirements_for_repair(
             Path(root), requests, plan=plan, question=question,
@@ -514,7 +518,142 @@ def human_review_requests_for_plan(
                 for request in requests
             ):
                 requests.append(restored_request)
+    state = _ACTIVE_REPAIR.get()
+    if (
+        state is not None and state.offer_exhausted_review and state.planner_started
+        and execution_authority is not None and article_allowed
+        and isinstance(plan, AnalysisPlan) and plan.execution_steps
+    ):
+        card = _exhausted_plan_items(
+            reviewable=reviewable, restored=restored, evidence=evidence,
+            plan_sha256=plan_authority["plan_review_authority"]["plan_sha256"],
+        )
+        if card is not None:
+            if state.receipt is None and state.retry(_Feedback(card.open_items[0].reason_code)):
+                raise _RetryPlan()
+            payload = {
+                **plan_authority,
+                "validator": "exhausted_plan_review",
+                "reason": "operator_plan_approval_required",
+                "approval_allowed": True,
+                "exhausted_plan_review": card.model_dump(mode="json"),
+                "open_finding_sha256": _open_plan_finding_digests(
+                    phase_findings, card=card, evidence=evidence,
+                    plan_sha256=plan_authority["plan_review_authority"]["plan_sha256"],
+                ),
+            }
+            return (HumanReviewRequest.create(
+                kind="scientific_stop",
+                summary="Confirm the covered portion of the plan and carry the unanswered clauses into the draft as open items.",
+                authority_sha256=_review_digest(payload),
+                payload=payload,
+            ),)
     return tuple(requests)
+
+
+# This finding records an absent supplemental result. It does not change
+# the cohort, exposure definition, or method of any executable step.
+_OMISSION_ONLY_SCIENTIFIC_CODES = frozenset({"REQUESTED_OCCURRENCE_COVERAGE_INCOMPLETE"})
+
+
+def scientific_omissions(review: PlanScientificReview) -> tuple[PlanReviewOpenItem, ...]:
+    if any(finding.requires_user_authorization for finding in review.findings):
+        return ()
+    blockers = [finding for finding in review.findings if finding.severity == "blocker"]
+    if any(finding.code not in _OMISSION_ONLY_SCIENTIFIC_CODES for finding in blockers):
+        return ()
+    return tuple(
+        PlanReviewOpenItem(clause=finding.message, reason_code=finding.code, reason=finding.remediation)
+        for finding in blockers
+    )
+
+
+def _registered_scientific_omissions(detail, evidence, plan_sha256):
+    if detail.get("review_evidence_id") != "scientific_plan_review" or evidence is None:
+        return ()
+    record = evidence.get("scientific_plan_review")
+    if record is None or record.evidence_id != "scientific_plan_review" or record.producer != "plan_scientific_review":
+        return ()
+    try:
+        path = verified_run_evidence_path(Path(evidence.root), record)
+        review = PlanScientificReview.model_validate_json(path.read_bytes()) if path is not None else None
+    except (OSError, ValueError):
+        return ()
+    if review is None or review.plan_sha256 != plan_sha256 or review.approval_allowed:
+        return ()
+    return scientific_omissions(review)
+
+
+def _clause_item(row: Mapping, summary: str) -> PlanReviewOpenItem | None:
+    from ..planning.question_requirements import EFFECT_MEASURE_UNREQUESTED_REASON, QUESTION_REQUIREMENT_APPROVAL_STOPS
+
+    quote = row.get("quote")
+    reason_code = row.get("reason_code") or QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"]
+    if (
+        not isinstance(quote, str) or not quote.strip()
+        or reason_code == EFFECT_MEASURE_UNREQUESTED_REASON
+        or row.get("exposure_choice")
+        or row.get("gap")
+    ):
+        return None
+    reason = row.get("fact") or row.get("host_fact") or summary
+    return PlanReviewOpenItem(clause=quote, reason_code=reason_code, reason=reason)
+
+
+def _exhausted_plan_items(
+    *, reviewable: Sequence, restored: Sequence[Mapping], evidence, plan_sha256: str,
+) -> ExhaustedPlanReview | None:
+    """Keep the original refusal if any concurrent gate needs new authority."""
+    from ..planning.question_requirements import EFFECT_MEASURE_UNREQUESTED_REASON, QUESTION_REQUIREMENT_APPROVAL_STOPS
+
+    items = []
+    for finding, reason, _kind, detail in reviewable:
+        if reason == "plan_scientific_changes_required":
+            if not (omissions := _registered_scientific_omissions(detail, evidence, plan_sha256)):
+                return None
+            items.extend(omissions)
+            continue
+        if (
+            reason != QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"]
+            or detail.get("reason_code") == EFFECT_MEASURE_UNREQUESTED_REASON
+            or detail.get("user_authorization_requests")
+        ):
+            return None
+        rows = detail.get("requirements") or [
+            {"quote": kind, "reason_code": reason} for kind in detail.get("deliverable_kinds", ())
+        ]
+        if not rows:
+            return None
+        for row in rows:
+            item = _clause_item(row, finding.message)
+            if item is None:
+                return None
+            items.append(item)
+    for row in restored:
+        for quote in row.get("uncovered_clauses") or (row["quote"],):
+            item = _clause_item({**row, "quote": quote}, "The latest plan does not cover this clause.")
+            if item is None:
+                return None
+            items.append(item)
+    return ExhaustedPlanReview(open_items=tuple(items)) if items else None
+
+
+def _open_plan_finding_digests(
+    findings: Sequence[ValidationFinding], *, card: ExhaustedPlanReview, evidence: Any, plan_sha256: str,
+) -> list[str]:
+    offered = {(item.clause, item.reason_code) for item in card.open_items}
+    digests = []
+    for finding in findings:
+        if finding.severity != "error" or finding.validator not in {"question_requirements", "plan_scientific_review"}:
+            continue
+        detail = finding.detail or {}
+        covered = _exhausted_plan_items(
+            reviewable=((finding, detail.get("reason"), "scientific_stop", detail),),
+            restored=(), evidence=evidence, plan_sha256=plan_sha256,
+        )
+        if covered is not None and all((item.clause, item.reason_code) in offered for item in covered.open_items):
+            digests.append(canonical_sha256(finding.model_dump(mode="json")))
+    return digests
 
 
 def _bound_outcome_requirements(
@@ -628,22 +767,25 @@ def _human_review_decision_record(
 
     request_payload = request.model_dump(mode="json")
     decision_payload = decision.model_dump(mode="json")
+    system = decision.confirmation_source == "system"
     record: dict[str, Any] = {
         "schema": "easyicu.human_review_decision/1",
         "review_id": decision.review_id,
         "authority_sha256": decision.authority_sha256,
         "decision": decision.decision,
-        "claimed_reviewer": decision.reviewer,
-        "claimed_decided_at": decision.decided_at,
-        "reviewer_identity": reviewer_identity,
+        "claimed_reviewer": None if system else decision.reviewer,
+        "claimed_decided_at": None if system else decision.decided_at,
+        "reviewer_identity": None if system else reviewer_identity,
         "reviewer_identity_source": (
-            "authenticated" if reviewer_identity else "unauthenticated_client_claim"
+            "system" if system else "authenticated" if reviewer_identity else "unauthenticated_client_claim"
         ),
         "server_decided_at": datetime.now(timezone.utc).isoformat(),
         "note": decision.note,
         "request_sha256": canonical_sha256(request_payload),
         "decision_sha256": canonical_sha256(decision_payload),
     }
+    if decision.decision == "approved" and (card := exhausted_plan_review((request,))):
+        record["plan_review_open_items"] = card.model_dump(mode="json")["open_items"]
     if decision.population_criterion_acceptances:
         from ..planning.population_review import acceptance_record
 
@@ -944,6 +1086,12 @@ class PipelineWorkflow:
         ordered = tuple(observed[request.review_id] for request in self._requests)
         from ..planning.population_review import request_allows_approval
 
+        if any(decision.confirmation_source == "system" for decision in ordered) and (
+            exhausted_plan_review(self._requests) is None
+            or ordered[0].decision != "approved"
+            or ordered[0].population_criterion_acceptances
+        ):
+            raise ValueError("system confirmation requires the exact recommended plan review")
         for request, decision in zip(self._requests, ordered):
             if decision.authority_sha256 != request.authority_sha256:
                 raise ValueError("human review decision authority digest mismatch")
@@ -1324,6 +1472,7 @@ class PipelineWorkflow:
         reviewer_identity = (
             self._reviewer_identity_resolver()
             if self._reviewer_identity_resolver is not None
+            and all(decision.confirmation_source is None for decision in ordered)
             else None
         )
         records = [
@@ -1376,6 +1525,16 @@ class PipelineWorkflow:
     ) -> WorkflowCompleted:
         if self._plan_result is None:
             raise RuntimeError("workflow cannot execute without a plan result")
+        if decisions and exhausted_plan_review(self._requests) is not None:
+            open_digests = frozenset(self._requests[0].payload["open_finding_sha256"])
+            self._plan_result.findings = [
+                finding.model_copy(update={
+                    "severity": "warning",
+                    "detail": {**finding.detail, "confirmed_open_plan_item": True},
+                })
+                if canonical_sha256(finding.model_dump(mode="json")) in open_digests else finding
+                for finding in self._plan_result.findings
+            ]
         if self._human_review_execution_start is not None:
             self._human_review_execution_start()
         execute_result = self._execute_invoker(self._plan_result)
@@ -2082,6 +2241,7 @@ class _RetryPlan(Exception):
 @dataclass
 class _Repair:
     limit: int
+    offer_exhausted_review: bool = False
     history: list[_Feedback] = field(default_factory=list)
     observed: list[dict[_RequirementKey, list[_ObservedRequirement]]] = field(default_factory=list)
     pending_observed: dict[_RequirementKey, list[_ObservedRequirement]] | None = None
@@ -2417,12 +2577,13 @@ def run_plan_with_repairs(
     check_failure: Callable[[Exception], Mapping[str, Any]],
     notify: Callable[[int], None],
     enabled: bool = True,
+    offer_exhausted_review: bool = False,
 ) -> tuple[_T, PlanRepairReceipt | None]:
     """Keep the child job and provider task while trying fresh internal drafts."""
     limit = automatic_retry_limit(PLAN_REPAIR_LIMIT) if enabled else 0
     if not limit:
         return run(), None
-    state = _Repair(limit)
+    state = _Repair(limit, offer_exhausted_review=offer_exhausted_review)
     token = _ACTIVE_REPAIR.set(state)
     try:
         while True:

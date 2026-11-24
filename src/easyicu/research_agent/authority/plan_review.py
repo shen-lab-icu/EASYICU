@@ -9,7 +9,8 @@ of step ids or a finding message.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_serializer, model_validator
@@ -154,7 +155,7 @@ class HumanReviewRequest(BaseModel):
 
 
 class HumanReviewDecision(BaseModel):
-    """Explicit operator decision bound to the paused request."""
+    """An operator decision or system confirmation bound to the paused request."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -167,6 +168,7 @@ class HumanReviewDecision(BaseModel):
     population_criterion_acceptances: tuple[str, ...] = Field(
         default=(), max_length=100,
     )
+    confirmation_source: Literal["system"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_serializer(mode="wrap")
     def _serialize_decision(self, handler):
@@ -176,9 +178,61 @@ class HumanReviewDecision(BaseModel):
         return result
 
 
+class PlanReviewOpenItem(BaseModel):
+    """A clause or gate left unresolved by the executable plan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    clause: str = Field(min_length=1)
+    reason_code: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class ExhaustedPlanReview(BaseModel):
+    """Digest-bound review of the covered portion of a plan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    recommended_option: Literal["proceed_with_covered_plan"] = "proceed_with_covered_plan"
+    confirm_action: Literal["confirm_plan_review"] = "confirm_plan_review"
+    open_items: tuple[PlanReviewOpenItem, ...] = Field(min_length=1)
+
+
+def exhausted_plan_review(requests: Sequence[HumanReviewRequest]) -> ExhaustedPlanReview | None:
+    """Recognize the host's sole partial-plan review request."""
+
+    if len(requests) != 1:
+        return None
+    request = requests[0]
+    payload = request.payload
+    if payload.get("reason") != "operator_plan_approval_required" or payload.get("approval_allowed") is not True:
+        return None
+    raw = payload.get("exhausted_plan_review")
+    return ExhaustedPlanReview.model_validate(raw) if raw is not None else None
+
+
+def recommended_plan_review_decision(request: HumanReviewRequest) -> HumanReviewDecision:
+    """Choose the offered recommendation under the host's system identity."""
+
+    if exhausted_plan_review((request,)) is None:
+        raise ValueError("no recommended plan review is available")
+    return HumanReviewDecision(
+        review_id=request.review_id,
+        authority_sha256=request.authority_sha256,
+        decision="approved",
+        reviewer="easyicu_system",
+        decided_at=datetime.now(timezone.utc).isoformat(),
+        confirmation_source="system",
+    )
+
+
 __all__ = [
+    "ExhaustedPlanReview",
     "HumanReviewDecision",
     "HumanReviewRequest",
     "PlanReviewAuthority",
+    "PlanReviewOpenItem",
     "ReviewExecutionAuthority",
+    "exhausted_plan_review",
+    "recommended_plan_review_decision",
 ]

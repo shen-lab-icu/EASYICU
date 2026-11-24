@@ -310,9 +310,13 @@ class ConversationWalk:
             bound_run = (session.get("binding") or {}).get("run_id")
             if bound_run and bound_run != rid:
                 raise WalkStop(Status.REFUSED, "review_run_binding_mismatch", metrics)
+            review = (snapshot.get("workflow") or {}).get("plan_review_summary") or {}
+            card = review.get("exhausted_plan_review") or {}
             result = self.request("POST", "/api/jobs/agent-run-review", {
                 "run_id": rid, "study_context_id": state["study_context_id"],
-                "decision": "approved", "external_llm_opt_in": True, "host_action": action})
+                "decision": "approved", "external_llm_opt_in": True, "host_action": action,
+                **({"confirm_recommended_default": True} if card.get("confirm_action") == "confirm_plan_review" else {}),
+            })
             self._save_item(key, {"execution_job_id": _job_identity(result.get("job_id")), "run_id": rid})
         job_id = _job_identity(self._state(key)["execution_job_id"])
         try:
