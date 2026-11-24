@@ -211,13 +211,25 @@ def _execution_env_cap(name: str, default: int) -> int:
         return default
 
 
-def _cpu_execution_limits(worker_cap: int, *, max_workers: Optional[int] = None) -> Dict[str, int]:
+def _cpu_execution_limits(
+    worker_cap: int,
+    *,
+    max_workers: Optional[int] = None,
+    stop_bound: bool = False,
+) -> Dict[str, int]:
     """Clamp a memory tier by explicit worker and per-engine CPU ceilings."""
     # An argument takes precedence over the environment, matching the runtime
     # planner. Neither may raise the memory tier's worker ceiling.
     workers = (min(worker_cap, max(1, int(max_workers))) if max_workers is not None
                else _execution_env_cap("EASYICU_PARALLEL_MAX_WORKERS", worker_cap))
-    threads = max(1, min(_RESOURCE_BUDGET_MAX_ENGINE_THREADS, workers))
+    engine_cap = workers
+    if stop_bound:
+        from ..runtime.parallel_config import get_cpu_count
+
+        engine_cap = min(get_cpu_count(), 4)
+        if max_workers is not None:
+            engine_cap = min(engine_cap, int(max_workers))
+    threads = max(1, min(_RESOURCE_BUDGET_MAX_ENGINE_THREADS, engine_cap))
     return {
         "parallel_max_workers": workers,
         "arrow_threads": _execution_env_cap("EASYICU_ARROW_THREADS", threads),
@@ -246,8 +258,8 @@ def _resource_budget_execution_limits(
     # MIMIC-IV medications worker at both 30k and 20k stays while this tier
     # allowed two bucket/Arrow/DuckDB workers.  The module itself was the only
     # active module process, so database-level serialization could not protect
-    # the envelope.  Keep small formal workers single-threaded at the data
-    # engine boundary; patient batching remains the independent scale lever.
+    # the envelope. Default small formal workers to one engine thread.
+    # Patient batching remains the independent scale lever.
     if modeled_total_gb <= _RESOURCE_BUDGET_SINGLE_WORKER_TOTAL_GB:
         worker_cap = 1
     elif modeled_total_gb >= 128:
@@ -269,8 +281,8 @@ def _resource_budget_execution_limits(
         ),
     )
     if stop_bound:
-        # A small stay batch can still open a full engine buffer. Use the
-        # single-engine 8 GiB ceilings for these unverified peaks at any tier.
+        # A small stay batch can still open a full engine buffer. Keep one
+        # worker and the low-memory DuckDB buffer ceiling at every tier.
         worker_cap = 1
         duckdb_memory_mb = min(duckdb_memory_mb, 2048)
     cache_budget_mb = (
@@ -281,18 +293,23 @@ def _resource_budget_execution_limits(
             int(budget_mb * 0.25),
         )
     )
+    cpu_limits = _cpu_execution_limits(worker_cap, max_workers=max_workers, stop_bound=stop_bound)
+    if stop_bound:
+        engine_threads = max(cpu_limits["arrow_threads"], cpu_limits["duckdb_threads"])
+        stop_bound_limits = {
+            # Wide MEDIAN state can exceed the DuckDB buffer limit.
+            "wide_column_batch_size": _execution_env_cap("EASYICU_WIDE_COLUMN_BATCH_SIZE", 2),
+            "reason": f"stop_bound_single_worker_engine_threads={engine_threads}",
+        }
+    else:
+        stop_bound_limits = {}
     return {
         "resource_budget_mb": round(budget_mb, 1),
         "modeled_total_memory_gb": round(modeled_total_gb, 6),
-        **_cpu_execution_limits(worker_cap, max_workers=max_workers),
+        **cpu_limits,
         "duckdb_memory_limit_mb": duckdb_memory_mb,
         "resolver_cache_budget_mb": cache_budget_mb,
-        # Wide MEDIAN state can exceed the DuckDB buffer limit. Reuse the
-        # two-column query shape of the single-worker memory tier.
-        **(
-            {"wide_column_batch_size": _execution_env_cap("EASYICU_WIDE_COLUMN_BATCH_SIZE", 2)}
-            if stop_bound else {}
-        ),
+        **stop_bound_limits,
     }
 
 # A full-cohort one-shot is not admitted merely because the generic
