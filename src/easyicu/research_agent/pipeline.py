@@ -3341,7 +3341,7 @@ class ResearchAgentPipeline:
             self._capability_runtime.approved_resources
         )
         register_run_metadata(
-            run_dir=run_dir, evidence=evidence,
+            run_dir=run_dir, evidence=evidence, runtime_bundle=self._validated_runtime_bundle,
             write_fingerprint=write_concept_dict_fingerprint,
             assert_matches=assert_concept_dict_matches,
             expected_concept_dict_sha=self._expected_concept_dict_sha,

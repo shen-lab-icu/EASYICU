@@ -142,7 +142,7 @@ _LEDGER_FILES = {
 # Arbitrary JSON datasets and tabular interchange files stay out.
 _AGGREGATE_FILES = re.compile(
     r"(?:step_summary|probe_summary|robustness_panel|research_context|analysis_plan|"
-    r"data_provenance|exposure_groupings|cohort_(?:locked|provenance|analysis_provenance)|"
+    r"data_provenance|run_reproducibility|exposure_groupings|cohort_(?:locked|provenance|analysis_provenance)|"
     r"clinical_semantics_resolution|"
     r"provenance_sources|concept_dict_fingerprint|"
     r"article_(?:analysis_contract|contract_audit|figure_strategy|figure_strategy_audit)|"
