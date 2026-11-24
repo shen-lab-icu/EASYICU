@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from easyicu.api import extraction as api
+from easyicu.runtime import parallel_config
 
 
 class _Worker:
@@ -124,17 +125,22 @@ def test_registered_eicu_stop_and_completed_evidence():
 
 
 def test_stop_bound_execution_limits_bound_batch_independent_engine_memory(monkeypatch):
+    monkeypatch.setattr(parallel_config, "get_cpu_count", lambda: 4)
     monkeypatch.setenv("EASYICU_DUCKDB_THREADS", "4")
     monkeypatch.setenv("EASYICU_ARROW_THREADS", "4")
     monkeypatch.setenv("EASYICU_WIDE_COLUMN_BATCH_SIZE", "6")
     limits = api._resource_budget_execution_limits(12288, max_workers=4, stop_bound=True)
-    assert limits["parallel_max_workers"] == limits["arrow_threads"] == limits["duckdb_threads"] == 1
+    assert limits["parallel_max_workers"] == 1
+    assert limits["arrow_threads"] == limits["duckdb_threads"] == 4
     assert limits["duckdb_memory_limit_mb"] == 2048
     assert limits["wide_column_batch_size"] == 2
     assert api._RSS_GUARD_STOP_BOUND_BUDGET_FRACTION * 8192 + 453.3 < 7440
     assert api._RSS_GUARD_STOP_BOUND_BUDGET_FRACTION * 12288 + 453.3 < 11160
     assert api._requires_isolated_stream_batch("eicu", "ventilator")
     assert {("eicu", "ventilator"), ("eicu", "vitals")} <= api._DEFERRED_STREAM_MERGE_TARGETS
+
+    limits = api._resource_budget_execution_limits(8192, max_workers=4, stop_bound=True)
+    assert limits["parallel_max_workers"] == limits["arrow_threads"] == limits["duckdb_threads"] == 1
 
 
 @pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="fork fixture")
