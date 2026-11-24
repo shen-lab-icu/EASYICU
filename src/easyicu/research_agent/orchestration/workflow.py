@@ -2291,35 +2291,41 @@ def run_plan_with_repairs(
     check_failure: Callable[[Exception], Mapping[str, Any]],
     notify: Callable[[int], None],
     enabled: bool = True,
+    max_repairs: int = PLAN_REPAIR_LIMIT,
 ) -> tuple[_T, PlanRepairReceipt | None]:
     """Keep the child job and provider task while trying fresh internal drafts."""
-    limit = automatic_retry_limit(PLAN_REPAIR_LIMIT) if enabled else 0
+    if not 0 <= max_repairs <= PLAN_REPAIR_LIMIT:
+        raise ValueError("plan repair budget exceeds its allowed range")
+    limit = automatic_retry_limit(max_repairs) if enabled else 0
     if not limit:
         return run(), None
+    from ..planning.preplan_literature import preplan_literature_repair_scope
+
     state = _Repair(limit)
     token = _ACTIVE_REPAIR.set(state)
     try:
-        while True:
-            state.planner_started = False
-            state.pending_observed = None
-            try:
-                return run(), state.receipt
-            except _RetryPlan:
-                pass
-            except Exception as error:
-                if not state.planner_started or plan_repair_receipt(error):
-                    raise
-                check = check_failure(error)
-                if not check:
-                    raise
-                if not state.retry(_check_feedback(check, state)):
-                    error.easyicu_plan_repair = state.receipt
-                    raise
-                if state.pending_observed:
-                    state.observed.append(state.pending_observed)
-                    state.pending_observed = None
-            # Report the repair before sending another Planner request. A
-            # cancellation raised by the host here never starts a new draft.
-            notify(len(state.history))
+        with preplan_literature_repair_scope():
+            while True:
+                state.planner_started = False
+                state.pending_observed = None
+                try:
+                    return run(), state.receipt
+                except _RetryPlan:
+                    pass
+                except Exception as error:
+                    if not state.planner_started or plan_repair_receipt(error):
+                        raise
+                    check = check_failure(error)
+                    if not check:
+                        raise
+                    if not state.retry(_check_feedback(check, state)):
+                        error.easyicu_plan_repair = state.receipt
+                        raise
+                    if state.pending_observed:
+                        state.observed.append(state.pending_observed)
+                        state.pending_observed = None
+                # Report the repair before sending another Planner request. A
+                # cancellation raised by the host here never starts a new draft.
+                notify(len(state.history))
     finally:
         _ACTIVE_REPAIR.reset(token)
