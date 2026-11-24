@@ -42,23 +42,36 @@ Patient batching is a fallback for insufficient memory, not the normal path.
    A budgeted batched request requires an output directory and streaming;
    leaving `stream_output_batches=None` automatically enables streaming for
    batched disk exports. An in-memory full-module return is not covered by the
-   measured streaming contract. The parent polls each isolated module
-   worker's process tree on a 50 ms interval. At 87.5% of the fixed budget
-   (7,168 MiB at 8,192 MiB) it stops the worker and its batch children and
-   removes the attempt's unpublished output and spill files. The reserve
-   leaves room for the caller process and growth between samples.
+   measured streaming contract. The guard polls the calling Python process
+   and all its descendants, including the module worker and its batch
+   children. After each sample it waits up to 50 ms. It stops the worker
+   when current RSS plus any increase since the previous sample reaches
+   87.5% of the fixed budget (7,168 MiB at 8,192 MiB). For modules whose
+   strongest full-cohort evidence is a stop bound, the threshold is 84%.
+   This leaves 559 MiB at the 8 GiB tier and 838 MiB at the 12 GiB tier
+   before the respective external stop lines, compared with an observed
+   overshoot of 453.3 MiB. These modules use one resolver worker, one
+   Arrow/DuckDB thread and a DuckDB memory ceiling of 2,048 MiB.
+   Wide-table median queries process at most two value columns at a time
+   to limit aggregate state outside the DuckDB buffer ceiling.
+   The guard removes the stopped attempt's unpublished output and spill files.
    The first retry uses the smaller of half the attempted batch and
    `floor(attempted_size * 0.60 * threshold / observed_peak)`. Each later trip
    halves the batch, with a floor of one stay. Retries always use fixed
    boundaries and restart the module. A trip at the floor, on an explicit
    batch size, or without a streaming destination raises a typed error.
-   Module manifests and execution telemetry include the threshold, tripped
-   peaks, retry sizes, and planned and executed batch counts. An external
+   Module manifests and downgrade events include the measured tree, its RSS
+   peak, and separate caller RSS and worker-subtree RSS samples. The receipt
+   records the maximum RSS read duration as `rss_sample_ms` and reports
+   `effective_poll_ms` when the measured period reaches 100 ms. It also
+   includes `guard_code`, the threshold, retry sizes, and planned and
+   executed batch counts. A guarded run that completes without a trip records
+   `resource_budget_rss_monitored`. An external
    enforced stop remains necessary for formal profiling because RSS sampling
    cannot bound allocations between polls.
-10. Deferred merging is restricted to `aumc/respiratory`. `eicu/sofa2_score`
-    retains its established append-after-each-child schedule. Both isolation
-    and deferred-merge flags are included in module manifests.
+10. eICU vitals and ventilator use fresh processes for streamed batches and
+    defer assembly until the last child exits. Module manifests record batch
+    isolation and deferred assembly.
 11. Sepsis-3 reads the completed score and suspected-infection outputs by stay,
     including when any producer or the derivation uses fixed batches. An
     incomplete upstream producer raises a typed dependency error naming the
@@ -81,12 +94,34 @@ Its stable reason codes are:
 The legacy reason code `measured_profile_fastest_safe_batch` remains stable
 for callers; it denotes the registered measured plan, not an optimality proof.
 
-For full-cohort eICU-CRD planning, full-cohort one-shot attempts were stopped
-externally at 7,440 MiB process-tree RSS (8 GiB no-swap cgroup, `d93795ce4`,
-2026-11-23). Those stops supply newer lower bounds for vitals, chemistry,
-ventilator and vasopressors. With launch headroom,
-these bounds exceed the 8,192 MiB budget, so these modules start with patient
-batches. The live RSS guard checks each attempt against its execution budget.
+At full eICU-CRD cohort scale (200,850 stays and above), an externally stopped
+or guard-stopped one-shot supplies a lower bound on peak RSS. When the bound
+exceeds a completed peak or is the only evidence, the module starts batched.
+The planner scales the 12,550-stay completed vitals pilot down by the ratio of
+the guard threshold to the stop bound, capped at the pilot size. The receipt
+stores the bound in `one_shot_stop_lower_bound_mb`. Completed chemistry at
+9.17 GiB supersedes the prior 7.29 GiB bound and qualifies for one-shot under
+a 12 GiB budget.
+
+The full-cohort measurements at `19cc25dba` used a 12 GiB no-swap cgroup and
+four workers. The older chemistry and vasopressor stops came from the 8 GiB
+no-swap cgroup at `d93795ce4`.
+
+| Module | Completed peak (GiB) | Stop lower bound (GiB) |
+|---|---:|---:|
+| Chemistry | 9.17 | 7.29 |
+| Blood gas | 6.45 | |
+| Hematology | 4.61 | |
+| Demographics | 1.58 | |
+| Renal urine chemistry | 2.29 | |
+| Outcome | 1.12 | |
+| Ventilator | | 11.14 |
+| Vitals | | 10.74 |
+| Vasopressors | | 7.28 |
+
+Longitudinal native-v2 publication requires ICU length-of-stay evidence.
+If `outcome.los_icu` is unavailable, publication raises
+`NativeExportTimeBoundsDependencyError` with dependency module `outcome`.
 
 ## MIMIC-IV v3.1 full-cohort measurements
 
