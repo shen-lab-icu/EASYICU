@@ -189,6 +189,7 @@ def test_rr_07_repeated_real_emar_rows_are_counted_once_in_complete_concept(tmp_
 
     from easyicu.api import extraction
     from easyicu.api.concepts import clear_global_loader
+    from easyicu.runtime.memory_manager import get_rss_mb
     from tests.support.mimic_synthetic_source import mimic_synthetic_source
 
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
@@ -226,12 +227,14 @@ def test_rr_07_repeated_real_emar_rows_are_counted_once_in_complete_concept(tmp_
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "medications", [name])
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "outcome", ["los_icu"])
     try:
+        budget_mb = get_rss_mb() + 1024
         result = extraction.extract_database(
             "miiv", data_path=str(tmp_path), output_dir=str(tmp_path / "native"),
             modules=["medications", "outcome"], native_export_v2=True,
-            verbose=False, resource_budget_mb=1024,
+            verbose=False, resource_budget_mb=budget_mb,
         )
         assert not {module: state["errors"] for module, state in result["modules"].items() if state.get("errors")}
+        assert result["modules"]["medications"]["rss_guard"]["parent_rss_mb"] > 0
         published = pd.read_parquet(tmp_path / "native/medications.parquet")
         kept = published.loc[published[name].notna()]
         assert kept.set_index("charttime")[name].to_dict() == {0.: 80., 3.: 20.}
@@ -268,6 +271,7 @@ def test_rr_01_rr_04_native_modules_keep_specimen_and_medication_evidence(tmp_pa
 
     from easyicu.api import extraction
     from easyicu.api.concepts import clear_global_loader
+    from easyicu.runtime.memory_manager import get_rss_mb
 
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
     for variable in ("TMPDIR", "EASYICU_DUCKDB_TEMP_DIR"):
@@ -314,12 +318,15 @@ def test_rr_01_rr_04_native_modules_keep_specimen_and_medication_evidence(tmp_pa
     for module, names in (("blood_gas", gas_names), ("medications", drugs), ("outcome", ["los_icu"])):
         monkeypatch.setitem(extraction.EXTRACT_MODULES, module, names)
     try:
+        budget_mb = get_rss_mb() + 1024
         result = extraction.extract_database(
             database, data_path=str(source.base_path), output_dir=str(tmp_path / "native"),
             modules=["blood_gas", "medications", "outcome"], native_export_v2=True,
-            verbose=False, resource_budget_mb=1024,
+            verbose=False, resource_budget_mb=budget_mb,
         )
         assert not {module: state["errors"] for module, state in result["modules"].items() if state.get("errors")}
+        assert result["modules"]["blood_gas"]["rss_guard"]["parent_rss_mb"] > 0
+        assert result["modules"]["medications"]["rss_guard"]["parent_rss_mb"] > 0
         gases = pd.read_parquet(tmp_path / "native/blood_gas.parquet").sort_values("charttime")
         for name in ("ph", "be", "sao2"):
             kept = gases.loc[gases[name].notna()]

@@ -53,16 +53,19 @@ def hirid_native(root, names, output, monkeypatch, module):
     """Publish only the requested synthetic concepts through native-v2."""
     from easyicu.api import extraction
     from easyicu.api.concepts import clear_global_loader
+    from easyicu.runtime.memory_manager import get_rss_mb
 
     monkeypatch.setitem(extraction.EXTRACT_MODULES, module, names)
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "outcome", ["los_icu"])
     try:
+        budget_mb = get_rss_mb() + 1024
         result = extraction.extract_database(
             "hirid", data_path=str(root), output_dir=str(output),
             modules=[module, "outcome"], patient_ids={"patientid": [1, 2, 3]},
-            native_export_v2=True, verbose=False, resource_budget_mb=1024,
+            native_export_v2=True, verbose=False, resource_budget_mb=budget_mb,
         )
         assert not {key: state["errors"] for key, state in result["modules"].items() if state.get("errors")}
+        assert result["modules"][module]["rss_guard"]["parent_rss_mb"] > 0
         return pd.read_parquet(output / f"{module}.parquet")
     finally:
         clear_global_loader()

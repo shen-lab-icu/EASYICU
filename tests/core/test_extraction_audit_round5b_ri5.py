@@ -513,6 +513,7 @@ def _publish_synthetic_subset(source, names, output, monkeypatch):
     import os
     import tempfile
     from easyicu.api import extraction
+    from easyicu.runtime.memory_manager import get_rss_mb
 
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
     for name in ("TMPDIR", "EASYICU_DUCKDB_TEMP_DIR"):
@@ -522,12 +523,14 @@ def _publish_synthetic_subset(source, names, output, monkeypatch):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "vitals", names)
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "outcome", ["los_icu"])
+    budget_mb = get_rss_mb() + 1024
     result = extraction.extract_database(
         source.config.name, data_path=str(source.base_path), output_dir=str(output),
         modules=["vitals", "outcome"], native_export_v2=True, verbose=False,
-        resource_budget_mb=1024,
+        resource_budget_mb=budget_mb,
     )
     assert not result["modules"]["vitals"].get("errors")
+    assert result["modules"]["vitals"]["rss_guard"]["parent_rss_mb"] > 0
     return pd.read_parquet(output / "vitals.parquet")
 
 

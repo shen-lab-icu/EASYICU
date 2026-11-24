@@ -139,6 +139,7 @@ def test_published_blood_gas_module_carries_the_status(tmp_path, monkeypatch):
     import tempfile
 
     from easyicu.api import extraction
+    from easyicu.runtime.memory_manager import get_rss_mb
 
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
     for name in ("TMPDIR", "EASYICU_DUCKDB_TEMP_DIR"):
@@ -147,12 +148,14 @@ def test_published_blood_gas_module_carries_the_status(tmp_path, monkeypatch):
     source = _eicu_panel(tmp_path / "source")
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "blood_gas", ["po2", "ph"])
     monkeypatch.setitem(extraction.EXTRACT_MODULES, "outcome", ["los_icu"])
+    budget_mb = get_rss_mb() + 1024
     result = extraction.extract_database(
         source.config.name, data_path=str(source.base_path), output_dir=str(tmp_path / "out"),
         modules=["blood_gas", "outcome"], native_export_v2=True, verbose=False,
-        resource_budget_mb=1024,
+        resource_budget_mb=budget_mb,
     )
     assert not result["modules"]["blood_gas"].get("errors")
+    assert result["modules"]["blood_gas"]["rss_guard"]["parent_rss_mb"] > 0
     published = pd.read_parquet(tmp_path / "out" / "blood_gas.parquet").sort_values("charttime")
     rows = published.loc[published.po2.notna()]
     assert rows.po2_specimen_status.tolist() == ["label_defined_arterial"] * 2
