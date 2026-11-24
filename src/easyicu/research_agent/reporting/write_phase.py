@@ -1934,6 +1934,8 @@ def _adjudicate_writer_scaffold(
     scaffold, *, evidence, per_step_records, run_dir, findings,
     unregistered_evidence, host_model_rosters, plan=None, language="en",
 ):
+    from .manuscript_method_facts import project_registered_estimand_methods
+
     sensitivity_findings: list[ValidationFinding] = []
     scaffold = repair_writer_sensitivity_counts(
         scaffold, evidence=evidence, records=per_step_records, findings=sensitivity_findings, language=language,
@@ -1945,10 +1947,12 @@ def _adjudicate_writer_scaffold(
         raise stop_for_integrity_codes(
             (NUMERIC_REMOVAL,), {"numeric_mismatches": mismatches}, body=BlockedBody(scaffold, "writer_scaffold"),
         )
-    return adjudicate_registered_sentences(
+    scaffold, feedback = adjudicate_registered_sentences(
         scaffold, evidence=evidence, per_step_records=per_step_records, run_dir=run_dir,
         unregistered_evidence=unregistered_evidence, host_model_rosters=host_model_rosters, plan=plan,
     )
+    scaffold, open_items = project_registered_estimand_methods(scaffold, evidence=evidence)
+    return scaffold, feedback + open_items
 
 
 def _registered_edits_or_rejections(
@@ -2492,15 +2496,29 @@ def _store_raw_scaffold(run_dir: Path, scaffold: str, *, evidence, prompt_versio
     )
 
 
-def _repair_bound_display_language(
+def _repair_bound_reader_prose(
     bound: str,
     *,
     reader_display_labels: Mapping[str, str],
     manuscript_language: str,
     findings: List[ValidationFinding],
+    plan: AnalysisPlan | None,
 ) -> str:
+    from ..planning.analysis_types import canonical_analysis_family
+    from ..review.causal_audit import repair_estimator_interpretation
     from .manuscript_quality import repair_incompatible_reader_labels
 
+    design = plan.design_selection.selected if plan and plan.design_selection else plan
+    family = canonical_analysis_family(design.analysis_type) if design else None
+    bound, interpretation_repairs = repair_estimator_interpretation(bound, analysis_family=family)
+    if interpretation_repairs:
+        findings.append(ValidationFinding(
+            validator="causal_audit", severity="warning",
+            message="Repaired reader interpretation to match the registered estimator.",
+            detail={"interpretation_repairs": [
+                {"code": item.code, "section": item.section} for item in interpretation_repairs
+            ]},
+        ))
     repaired, repairs = repair_incompatible_reader_labels(
         bound,
         reader_display_labels=reader_display_labels,
@@ -3159,11 +3177,11 @@ def _bind_and_review_manuscript(
     if not writer_error_message:
         findings.extend(_bound_host_fact_findings(
             label_spans.release(bound), evidence, per_step_records, reader_display_labels, context, manuscript_language))
-    bound = _repair_bound_display_language(
+    bound = _repair_bound_reader_prose(
         bound,
         reader_display_labels=reader_display_labels,
         manuscript_language=manuscript_language,
-        findings=findings,
+        findings=findings, plan=plan,
     )
     if bound and context is not None and not writer_error_message and demo_source is None:
         bound, _bound_source_db_repairs = ensure_registered_source_database_facts(

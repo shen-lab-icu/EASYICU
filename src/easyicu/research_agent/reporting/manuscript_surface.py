@@ -108,6 +108,7 @@ METHOD_SENTENCE_REMOVED = "method_sentence_removed_unsupported"
 PRIMARY_AIM_RESULT_UNAVAILABLE = "MANUSCRIPT_PRIMARY_AIM_RESULT_UNAVAILABLE"
 TIMING_AUDIT_RESULT_UNAVAILABLE = "MANUSCRIPT_TIMING_AUDIT_RESULT_UNAVAILABLE"
 TIMING_HANDLING_UNRECORDED = "MANUSCRIPT_TIMING_HANDLING_UNRECORDED"
+DERIVED_FLAG_HANDLING_UNREGISTERED = "derived_flag_missing_component_handling_unregistered"
 LANDMARK_REGISTRATION_MISSING = "MANUSCRIPT_LANDMARK_REGISTRATION_MISSING"
 LANDMARK_POPULATION_REPORT_MISSING = "MANUSCRIPT_LANDMARK_POPULATION_REPORT_MISSING"
 COHORT_COUNT_ROLE_REPAIRED = "MANUSCRIPT_COHORT_COUNT_ROLE_REPAIRED"
@@ -131,6 +132,7 @@ EDITORIAL_OPEN_ITEM_INSTRUCTIONS: Mapping[str, str] = MappingProxyType(
         PRIMARY_AIM_RESULT_UNAVAILABLE: "State the missing primary aim result in {section} using its registered estimate and denominator.",
         TIMING_AUDIT_RESULT_UNAVAILABLE: "Report the flagged primary timing results in Methods using the registered audit counts.",
         TIMING_HANDLING_UNRECORDED: "Register and report how the primary comparison handled flagged timestamps and any shortened observation windows.",
+        DERIVED_FLAG_HANDLING_UNREGISTERED: "Register how the derived flag handles missing components and how its baseline component score is set.",
         LANDMARK_REGISTRATION_MISSING: "Register the executed eligibility landmark and observation clock for the reader displays.",
         LANDMARK_POPULATION_REPORT_MISSING: "State the missing landmark population count or exclusions using the registered ledger.",
         COHORT_COUNT_ROLE_REPAIRED: "Review the cohort label corrected from the registered population count.",
@@ -833,6 +835,8 @@ def in_sentence_label(label: str) -> str:
 
     words = str(label).split(" ")
     first = words[0]
+    if first == "Recorded" and str(label).endswith((" flag", " flag status")):
+        return "recorded" + str(label)[len(first):]
     if (
         not re.fullmatch(r"[A-Z][a-z]+(?:-[a-z]+)*", first)
         or first.split("-")[0] in _PROPER_LABEL_WORDS

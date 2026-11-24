@@ -14,7 +14,9 @@ from ..authority.manuscript_method_facts import (
     baseline_availability_text as _availability_text,
 )
 from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
+from ..bounded_repair import RepairFeedback
 from ..contracts.exposure_group_rules import EXPOSURE_GROUP_LABELS_KEY
+from ..contracts.manuscript_sentence_context import prose_sentences
 from ..contracts.executed_method_design import (
     DataPreparationDesign, LandmarkContinuousSurvivalDesign, LandmarkSurvivalDesign, TargetTrialDesign,
 )
@@ -25,13 +27,14 @@ from ..research_context.export_selection import SourceIdentity
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
 from .manuscript_labels import (
     RegisteredLabelSpans, _dictionary_concept_label, has_cjk, host_fact_display_labels,
-    normalize_paper_language, paper_language_display_labels, project_internal_display_label,
+    is_derived_flag, normalize_paper_language, paper_language_display_labels, project_internal_display_label,
 )
 from .manuscript_finding_classes import (
     CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
 )
 from .manuscript_state import RegisteredRecord
 from .manuscript_source_name import registered_demo_source
+from .manuscript_surface import DERIVED_FLAG_HANDLING_UNREGISTERED
 from .registered_plan_sources import _registered_context, _registered_plan
 
 
@@ -431,6 +434,90 @@ def _bound_template(prose: str, record) -> str | None:
     if record is None or not prose or re.search(r"[\d%{}\[\]<>\x60\\\n]", prose):
         return None
     return f"{prose.rstrip('.')} {{evidence:{record.evidence_id}}}."
+
+
+_FLAG_MISSING_COMPONENT = re.compile(
+    r"\b(?:missing|unavailable|unobserved)\b.{0,30}?\bcomponents?\b"
+    r"|\bcomponents?\b.{0,25}?\b(?:missing|unavailable|unobserved)\b", re.I,
+)
+_FLAG_COMPONENT_RULE = re.compile(
+    r"\b(?:null|unknown|not met|unclassified|excluded|imput\w+|zero|negative|unscored|omitted)\b", re.I,
+)
+_FLAG_BASELINE_RULE = re.compile(
+    r"\bbaseline\b.{0,60}\b(?:set|assum\w+|defin\w+|assign\w+|measur\w+|obtain\w+|"
+    r"calculat\w+|select\w+|came from|was taken|used|equal\w+|fixed|derived)\b", re.I,
+)
+_CLUSTERED_VARIANCE_SENTENCE = (
+    "Clustering accounts for within-patient dependence in the uncertainty estimate "
+    "and does not address confounding"
+)
+
+
+def _registered_flag_policy(variable):
+    fields = [("missingness_semantics", variable.missingness_semantics)]
+    definition = variable.clinical_definition
+    if definition is not None:
+        fields.extend((f"clinical_definition.ascertainment_limitations[{i}]", value)
+                      for i, value in enumerate(definition.ascertainment_limitations))
+    for field, value in fields:
+        prose = " ".join(str(value or "").split())
+        component = _FLAG_MISSING_COMPONENT.search(prose)
+        baseline = _FLAG_BASELINE_RULE.search(prose)
+        if (component and baseline and len(tuple(prose_sentences(prose))) == 1
+                and _FLAG_COMPONENT_RULE.search(
+                    prose, component.end(), baseline.start() if component.end() < baseline.start() else len(prose),
+                )):
+            yield field, prose
+
+
+def _flag_policy_facts(context, source, plan):
+    if context is None:
+        return (), ()
+    analysis_variables = {context.primary_exposure, context.target_outcome}
+    if plan is not None:
+        analysis_variables.update(name for step in plan.execution_steps for name in step.inputs)
+    facts, open_items = [], []
+    for index, variable in enumerate(context.variables):
+        if variable.name not in analysis_variables or not is_derived_flag(variable):
+            continue
+        for field, prose in _registered_flag_policy(variable):
+            if template := _bound_template(prose, source):
+                facts.append(_RegisteredMethodLine(template, "timing", f"variables[{index}].{field}", source.sha256))
+                break
+        else:
+            open_items.append(RepairFeedback(DERIVED_FLAG_HANDLING_UNREGISTERED, "Methods"))
+    return tuple(facts), tuple(open_items)
+
+
+def _clustered_variance_field(plan):
+    if plan is None:
+        return None
+    for index, step in enumerate(plan.steps):
+        if step.runtime_dependence_contract is not None:
+            return f"steps[{index}].runtime_dependence_contract.dependence"
+        distribution = step.exposure_outcome_distribution_spec
+        if distribution is not None and distribution.dependence is not None:
+            return f"steps[{index}].exposure_outcome_distribution_spec.dependence"
+        for model_index, model in enumerate(step.model_requirements):
+            if model.dependence is not None:
+                return f"steps[{index}].model_requirements[{model_index}].dependence"
+    return None
+
+
+def project_registered_estimand_methods(scaffold, *, evidence):
+    """Bind derived-flag handling and patient-clustered variance to run authority."""
+    records = evidence.records()
+    source, context = _registered_context(evidence, records)
+    registered = _registered_plan(evidence, records, with_model=True)
+    plan = registered[1] if registered else None
+    facts, open_items = _flag_policy_facts(context, source, plan)
+    if field := _clustered_variance_field(plan):
+        record, _, prefix = registered[0]
+        section = "limitations" if _limitations_span(scaffold) else "timing"
+        template = _bound_template(_CLUSTERED_VARIANCE_SENTENCE, record)
+        if not re.search(rf"(?m)^{re.escape(_CLUSTERED_VARIANCE_SENTENCE)}\.$", scaffold):
+            facts = (*facts, _RegisteredMethodLine(template, section, prefix + field, record.sha256))
+    return place_manuscript_method_facts(scaffold, facts)[0], open_items
 
 
 def _source_names(context):

@@ -95,6 +95,37 @@ def _dictionary_concept_label(
     return None
 
 
+def is_derived_flag(variable: Any) -> bool:
+    """Recognize a binary variable with declared upstream concepts."""
+    if _is_row_identity(variable):
+        return False
+    concept = getattr(variable, "source_concept", None) or variable.name
+    from easyicu.concept.loader import _load_concept_dict_cached
+
+    metadata = _load_concept_dict_cached().get(concept, {})
+    components = getattr(variable, "derived_from_concepts", ()) or metadata.get("concepts", ())
+    domain = getattr(variable, "observed_domain", None) or {}
+    binary = (domain.get("is_binary") is True
+              or str(getattr(variable, "dtype", "")).lower() in {"bool", "boolean"}
+              or metadata.get("outcome_type") == "binary")
+    return bool(binary and any(component != concept for component in components))
+
+
+def _recorded_flag_labels(variables, labels, language):
+    result = dict(labels)
+    for name, variable in variables.items():
+        if name not in labels or not is_derived_flag(variable):
+            continue
+        label = labels[name]
+        if language == "zh":
+            term = label.removeprefix("记录的").removesuffix("标志").strip()
+            result[name] = f"记录的{term}标志"
+        elif not has_cjk(label):
+            term = re.sub(r"^recorded\s+|\s+(?:flag(?: status)?|status)$", "", label, flags=re.I).strip()
+            result[name] = f"Recorded {term} flag"
+    return result
+
+
 def paper_language_display_labels(
     context: Any,
     labels: Mapping[str, str] | None,
@@ -142,7 +173,7 @@ def paper_language_display_labels(
                         zh_label = _dictionary_concept_label(sc, language="zh")
                 if zh_label:
                     result[name] = zh_label
-        return result
+        return _recorded_flag_labels(variables, result, lang)
 
     resolved = source_bound_manuscript_labels(
         context, raw_labels, language="en", include_unlabeled=include_unlabeled,
@@ -187,7 +218,7 @@ def paper_language_display_labels(
         )
         if replacement:
             cleaned[key] = replacement
-    return cleaned
+    return _recorded_flag_labels(variables, cleaned, lang)
 
 
 def host_fact_display_labels(context, labels, *, language="en") -> dict[str, str]:
@@ -269,9 +300,19 @@ def paper_display_text_projector(
             replacements[source] = next(iter(targets))
     if registered_codes:
         labels = paper_language_display_labels(context, supplied, language=lang, include_unlabeled=True)
+        flag_alias_candidates: dict[str, set[str]] = {}
+        for var in (getattr(context, "variables", ()) or ()):
+            target = labels.get(var.name)
+            if not target or not is_derived_flag(var):
+                continue
+            term = target.removeprefix("Recorded ").removesuffix(" flag")
+            for source in (supplied.get(var.name), var.description, term, f"Recorded {term} status", f"{term} flag"):
+                if source and source.casefold() != target.casefold():
+                    flag_alias_candidates.setdefault(source.casefold(), set()).add(target)
         return _registered_reader_text_projector(
             labels, replacements, language=lang, protected_lines=protected_lines, label_spans=label_spans,
             internal_aliases=_reader_internal_aliases(context, supplied, labels),
+            flag_aliases={key: next(iter(values)) for key, values in flag_alias_candidates.items() if len(values) == 1},
         )
     if not replacements:
         return lambda text: text
@@ -524,6 +565,7 @@ def _registered_reader_text_projector(
     labels: Mapping[str, str], aliases: Mapping[str, str], *, language: PaperLanguage,
     protected_lines: Collection[str], label_spans: RegisteredLabelSpans | None,
     internal_aliases: Mapping[str, str | None],
+    flag_aliases: Mapping[str, str],
 ) -> Callable[[str], str]:
     """Resolve names in prose while preserving numeric values and audit syntax."""
     from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
@@ -531,7 +573,7 @@ def _registered_reader_text_projector(
 
     names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
     sources: dict[str, set[str]] = {}
-    for key, label in {**names, **aliases}.items():
+    for key, label in {**names, **aliases, **flag_aliases}.items():
         scope, sep, level = key.partition("=")
         source = level if sep else scope
         if not source or source.casefold() == label.casefold():
@@ -576,15 +618,34 @@ def _registered_reader_text_projector(
         label = registered or next(
             (label for regex, label in internal if regex.fullmatch(token)), None,
         )
-        if label is None:
-            return token
         before = match.string[:match.start()].rstrip(" \t*_`\"“(")
+        if label is None:
+            label = token
         rendered = label if not before or before[-1] in ".!?:\n-|" else in_sentence_label(label)
+        if label == token:
+            rendered = token
+        if (re.search(r"\b(?:completeness|availability) of(?: the)?$", before[-25:], re.I)
+                and re.fullmatch(r"Recorded .+ flag", rendered, re.I)
+                and not re.match(r"\s+status\b", match.string[match.end():], re.I)):
+            rendered += " status"
         if registered:
             rendered = omit_existing_label_qualifier(rendered, match.string[:match.start()])
         return label_spans.mark(rendered) if registered and label_spans is not None else rendered
 
-    return lambda text: pattern.sub(replace, text)
+    def project(text: str) -> str:
+        # A clinical term can independently name a condition elsewhere in full
+        # manuscript prose. Qualify display-name aliases in Methods and exhibits.
+        headings = list(re.finditer(r"(?m)^##[ \t]+([^\n]+)", text)) if flag_aliases else []
+        if not headings:
+            return pattern.sub(replace, text)
+        method_spans = [(heading.end(), headings[index + 1].start() if index + 1 < len(headings) else len(text))
+                        for index, heading in enumerate(headings) if heading[1].strip() in {"Methods", "方法"}]
+        method_spans.extend(match.span() for match in re.finditer(r"(?mi)^\*\*(?:Methods[:：]|方法[:：])\*\*[^\n]*", text))
+        return pattern.sub(lambda match: match[0] if (
+            match[0].casefold() in flag_aliases and not any(start <= match.start() < end for start, end in method_spans)
+        ) else replace(match), text)
+
+    return project
 
 
 def audit_reader_display_labels(
