@@ -1,12 +1,14 @@
 """Coverage for the host's registered audit and grouped descriptive products."""
 
+import json
+
 import pytest
 
 from easyicu.research_agent.planning.question_requirements import (
     QuestionRequirement,
     judge_question_requirements,
 )
-from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep
+from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep, MeasurementAuditSpec
 
 
 def _judge(requirement, *steps):
@@ -52,6 +54,12 @@ def test_generic_missingness_audit_uses_the_registered_missingness_product():
     assert _judge(named, audit).disposition == "not_covered"
     unrelated = audit.model_copy(update={"measurement_audit_spec": None})
     assert _judge(requirement, unrelated).disposition == "not_covered"
+    process_only = audit.model_copy(update={
+        "measurement_audit_spec": MeasurementAuditSpec.model_validate({
+            "products": [{"product_id": "signal_audit", "audit": "measurement_process"}],
+        }),
+    })
+    assert _judge(requirement, process_only).disposition == "not_covered"
 
 
 def test_subtype_comparison_binds_features_and_outcome_to_the_grouped_roster():
@@ -100,6 +108,10 @@ def test_subtype_comparison_binds_features_and_outcome_to_the_grouped_roster():
     assert [clause["disposition"] for clause in judgment.clauses] == ["covered", "covered"]
     generic_read = grouped.model_copy(update={"phenotype_comparison_spec": None})
     assert _judge(requirement, generic_read).disposition == "not_covered"
+    ungrouped = grouped.model_copy(update={
+        "inputs": [name for name in grouped.inputs if name != "table:phenotype_assignments"],
+    })
+    assert _judge(requirement, ungrouped).disposition == "not_covered"
     changed_outcome = requirement.model_copy(update={
         "quote": features + "与院内死亡情况",
         "clauses": [features, "与院内死亡情况"],
@@ -121,8 +133,6 @@ def test_restores_invalid_sentence_when_covered_quotes_account_for_every_clause(
         QUESTION_REQUIREMENTS_REVIEW_FILENAME,
     )
     from easyicu.research_agent.schema import CohortDescriptor, ResearchContext
-
-    import json
 
     first = "Audit missingness for signal_q"
     second = "Audit measurement for signal_q"
