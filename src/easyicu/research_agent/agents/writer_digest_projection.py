@@ -173,6 +173,43 @@ def _optional_evidence_rows(lines, cited_ids, protected_steps, *, results):
                 yield index
 
 
+def writer_initial_section_uses_prior_citations(spec, common, scaffold, advisory, limits) -> bool:
+    """Determine whether another section can change a first-attempt request."""
+    from ..research_context.outbound import project_outbound_count_text
+
+    literature = common.get("literature_digest") or ""
+    if literature and (spec.key == "results" or len(literature.encode()) > limits["literature"]):
+        return True
+    return _writer_evidence_uses_prior_citations(
+        spec.section_name, project_outbound_count_text(common.get("evidence_digest") or ""),
+        existing_citations=writer_evidence_citations(scaffold, spec.instruction, advisory),
+        protected_steps=tuple(
+            step.step_id for step in getattr(common.get("analysis_plan"), "steps", ())
+            if step.planned_analysis_role in {"primary", "secondary"}
+        ),
+        byte_limit=limits["evidence"],
+    )
+
+
+def _writer_evidence_uses_prior_citations(
+    section_name: str, digest: str, *, existing_citations: set[str],
+    protected_steps: Sequence[str], byte_limit: int,
+) -> bool:
+    """Check whether another section can change the initial evidence block."""
+    lines = _without_duplicate_reportable_values([
+        _compact_evidence_row(line) for line in _evidence_lines(digest)
+    ])
+    results = section_name.strip().casefold() in {"abstract", "results"}
+    if results and sum(len(line.encode()) for line in lines) <= byte_limit:
+        return False
+    return any(
+        _EVIDENCE_TOKEN.search(lines[index])
+        for index in _optional_evidence_rows(
+            lines, existing_citations, set(protected_steps), results=results,
+        )
+    )
+
+
 def _fit_rows(lines: list[str], optional: list[int], limit: int, *, kind: str) -> str:
     """Allocate room for mandatory rows first, then whole optional rows in priority order."""
     keep = set(range(len(lines))).difference(optional)

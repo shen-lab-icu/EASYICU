@@ -33,6 +33,7 @@ class ManuscriptAgent:
         self.nature_writing_enabled = bool(nature_writing_enabled)
         self.user_writing_advisory = str(user_writing_advisory or "")
         self.request_receipts = request_receipts
+        self.failed_request_receipt = None
 
     def build_packet(
         self,
@@ -71,16 +72,19 @@ class ManuscriptAgent:
             user_writing_advisory=self.user_writing_advisory,
             request_receipts=self.request_receipts,
         )
-        scaffold = writer.run(
-            checkpoint=checkpoint,
-            analysis_plan=analysis_plan,
-            context=context,
-            evidence_ids=evidence_ids,
-            evidence_digest=evidence_digest,
-            literature_digest=literature_digest,
-            reader_display_labels=reader_display_labels,
-            administrative_authority=administrative_authority,
-        )
+        try:
+            scaffold = writer.run(
+                checkpoint=checkpoint,
+                analysis_plan=analysis_plan,
+                context=context,
+                evidence_ids=evidence_ids,
+                evidence_digest=evidence_digest,
+                literature_digest=literature_digest,
+                reader_display_labels=reader_display_labels,
+                administrative_authority=administrative_authority,
+            )
+        finally:
+            self.failed_request_receipt = getattr(writer, "failed_request_receipt", None)
         self.structural_repair_receipts = getattr(writer, "structural_repair_receipts", ())
         return scaffold
 

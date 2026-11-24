@@ -45,7 +45,6 @@ import shutil
 import textwrap
 import threading
 import warnings
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
@@ -249,7 +248,7 @@ from .orchestration.progress import (
     planner_retry_progress_callback,
 )
 from .orchestration.scientific_runtime import ScientificRuntimeAuthorities
-from .orchestration.workflow import PipelineRunOutcome, PlannerDesignCanaryComplete
+from .orchestration.workflow import PipelineRunOutcome, PlannerDesignCanaryComplete, preplan_design_requests
 from .resources.capability_runtime import CapabilityWorkflowRuntime
 from .contracts.runtime import (
     RunResult,
@@ -3478,158 +3477,159 @@ class ResearchAgentPipeline:
                     generation_mode="system",
                 )
 
-        (
-            preplan_terminal_result,
-            agent_context,
-            allowed_literature_citation_keys,
-            direct_comparator_literature_keys,
-            preplan_literature,
-        ) = _run_preplan_literature_and_hypothesis(
-            self,
-            skill_obj=skill_obj,
-            emit_progress=emit_progress,
-            run_id=run_id,
-            agent_context=agent_context,
-            run_dir=run_dir,
-            evidence=evidence,
-            findings=findings,
-            context=context,
-            context_path=context_path,
-            llm=llm,
-            resume_state=resume_state,
-        )
-        if preplan_terminal_result is not None:
-            return preplan_terminal_result
-
-        planner_prompt_metrics: Optional[Dict[str, Any]] = None
-        know_how_binding = PlannerKnowHowBinding()
-        if self._enable_know_how and skill_obj is None:
-            prepared_know_how = prepare_preplan_know_how(
-                context=agent_context,
+        with preplan_design_requests(context, brief=build_study_design_brief,
+                                    figure_strategy=build_article_figure_strategy, execution_tier=self._config.execution_tier) as prepared_design:
+            (
+                preplan_terminal_result,
+                agent_context,
+                allowed_literature_citation_keys,
+                direct_comparator_literature_keys,
+                preplan_literature,
+            ) = _run_preplan_literature_and_hypothesis(
+                self,
+                skill_obj=skill_obj,
+                emit_progress=emit_progress,
+                run_id=run_id,
+                agent_context=agent_context,
                 run_dir=run_dir,
                 evidence=evidence,
-                database=database,
-                paths=self._know_how_paths,
-                top_k=self._know_how_top_k,
-                min_score=self._know_how_min_score,
-                allow_curated_mvp=self._allow_curated_mvp_know_how,
+                findings=findings,
+                context=context,
+                context_path=context_path,
+                llm=llm,
+                resume_state=resume_state,
             )
-            know_how_binding = PlannerKnowHowBinding.from_prepared(prepared_know_how)
+            if preplan_terminal_result is not None:
+                return preplan_terminal_result
 
-        study_design_brief = None
-        article_contract = None
-        article_figure_strategy = None
-        analysis_blueprint = None
-        planning_contract_context = ""
-        try:
-            # Contract scope comes only from the frozen user/data context.
-            # Prompt-enrichment notes include generic examples such as
-            # "external validation" and "transportability"; feeding those
-            # generated notes back into adaptive trigger inference would
-            # silently widen a single-database study.
-            study_design_brief = build_study_design_brief(context, execution_tier=self._config.execution_tier)
-            study_design_path = run_dir / "study_design_brief.json"
-            study_design_path.write_text(
-                study_design_brief.model_dump_json(indent=2),
-                encoding="utf-8",
-            )
-            if evidence.get("study_design_brief") is None:
-                evidence.register_file(
-                    kind="log",
-                    description=(
-                        "Pre-plan study-design brief: analysis family, expected "
-                        "methods, main-text displays, supplementary displays, "
-                        "sensitivity requirements, and covariate strategy."
-                    ),
-                    source_path=study_design_path,
-                    evidence_id="study_design_brief",
-                    producer="study_design_scout",
-                    generation_mode="deterministic_skill",
+            know_how_binding = PlannerKnowHowBinding()
+            if self._enable_know_how and skill_obj is None:
+                prepared_know_how = prepare_preplan_know_how(
+                    context=agent_context,
+                    run_dir=run_dir,
+                    evidence=evidence,
+                    database=database,
+                    paths=self._know_how_paths,
+                    top_k=self._know_how_top_k,
+                    min_score=self._know_how_min_score,
+                    allow_curated_mvp=self._allow_curated_mvp_know_how,
                 )
-            article_contract = build_article_analysis_contract(
-                context,
-                brief=study_design_brief,
-            )
-            article_contract_path = run_dir / "article_analysis_contract.json"
-            article_contract_path.write_text(
-                article_contract.model_dump_json(indent=2),
-                encoding="utf-8",
-            )
-            if evidence.get("article_analysis_contract") is None:
-                evidence.register_file(
-                    kind="log",
-                    description=(
-                        "Pre-plan article analysis contract: required "
-                        "article-level roles and display modules derived from "
-                        "the study-design brief."
-                    ),
-                    source_path=article_contract_path,
-                    evidence_id="article_analysis_contract",
-                    producer="study_design_scout",
-                    generation_mode="deterministic_skill",
+                know_how_binding = PlannerKnowHowBinding.from_prepared(prepared_know_how)
+
+            study_design_brief = None
+            article_contract = None
+            article_figure_strategy = None
+            analysis_blueprint = None
+            planning_contract_context = ""
+            try:
+                # Contract scope comes only from the frozen user/data context.
+                # Prompt-enrichment notes include generic examples such as
+                # "external validation" and "transportability"; feeding those
+                # generated notes back into adaptive trigger inference would
+                # silently widen a single-database study.
+                study_design_brief = prepared_design["brief"]()
+                study_design_path = run_dir / "study_design_brief.json"
+                study_design_path.write_text(
+                    study_design_brief.model_dump_json(indent=2),
+                    encoding="utf-8",
                 )
-            article_figure_strategy = build_article_figure_strategy(context)
-            figure_strategy_path = run_dir / "article_figure_strategy.json"
-            figure_strategy_path.write_text(
-                article_figure_strategy.model_dump_json(indent=2),
-                encoding="utf-8",
-            )
-            if evidence.get("article_figure_strategy") is None:
-                evidence.register_file(
-                    kind="log",
-                    description=(
-                        "Pre-plan article figure strategy: required visual "
-                        "roles, chart families, hero-role expectation, and "
-                        "figure anti-patterns derived from the study-design family."
-                    ),
-                    source_path=figure_strategy_path,
-                    evidence_id="article_figure_strategy",
-                    producer="study_design_scout",
-                    generation_mode="deterministic_skill",
+                if evidence.get("study_design_brief") is None:
+                    evidence.register_file(
+                        kind="log",
+                        description=(
+                            "Pre-plan study-design brief: analysis family, expected "
+                            "methods, main-text displays, supplementary displays, "
+                            "sensitivity requirements, and covariate strategy."
+                        ),
+                        source_path=study_design_path,
+                        evidence_id="study_design_brief",
+                        producer="study_design_scout",
+                        generation_mode="deterministic_skill",
+                    )
+                article_contract = build_article_analysis_contract(
+                    context,
+                    brief=study_design_brief,
                 )
-            analysis_blueprint = build_analysis_blueprint(
-                context,
-                brief=study_design_brief,
-                contract=article_contract,
-                figure_strategy=article_figure_strategy,
-            )
-            analysis_blueprint_path = run_dir / "analysis_blueprint.json"
-            analysis_blueprint_path.write_text(
-                analysis_blueprint.model_dump_json(indent=2),
-                encoding="utf-8",
-            )
-            if evidence.get("analysis_blueprint") is None:
-                evidence.register_file(
-                    kind="log",
-                    description=(
-                        "Pre-plan analysis blueprint: question family, prior-art "
-                        "design brief, article roles, figure strategy, and "
-                        "validation gates used to shape planner output."
-                    ),
-                    source_path=analysis_blueprint_path,
-                    evidence_id="analysis_blueprint",
-                    producer="study_design_scout",
-                    generation_mode="deterministic_skill",
+                article_contract_path = run_dir / "article_analysis_contract.json"
+                article_contract_path.write_text(
+                    article_contract.model_dump_json(indent=2),
+                    encoding="utf-8",
                 )
-            design_note = "\n".join(study_design_brief.planner_instructions) if self._config.execution_tier == "first_result" else render_analysis_blueprint_for_prompt(analysis_blueprint)
-            planning_contract_context = design_note
-            agent_notes = (
-                f"{agent_context.notes}\n\n{design_note}"
-                if agent_context.notes
-                else design_note
-            )
-            agent_context = agent_context.model_copy(update={"notes": agent_notes})
-        except Exception as exc:
-            findings.append(
-                ValidationFinding(
-                    validator="study_design_brief",
-                    severity="warning",
-                    message=(
-                        "Study-design brief failed; planner will use context only: "
-                        f"{type(exc).__name__}: {exc}"
-                    ),
+                if evidence.get("article_analysis_contract") is None:
+                    evidence.register_file(
+                        kind="log",
+                        description=(
+                            "Pre-plan article analysis contract: required "
+                            "article-level roles and display modules derived from "
+                            "the study-design brief."
+                        ),
+                        source_path=article_contract_path,
+                        evidence_id="article_analysis_contract",
+                        producer="study_design_scout",
+                        generation_mode="deterministic_skill",
+                    )
+                article_figure_strategy = prepared_design["figure_strategy"]()
+                figure_strategy_path = run_dir / "article_figure_strategy.json"
+                figure_strategy_path.write_text(
+                    article_figure_strategy.model_dump_json(indent=2),
+                    encoding="utf-8",
                 )
-            )
+                if evidence.get("article_figure_strategy") is None:
+                    evidence.register_file(
+                        kind="log",
+                        description=(
+                            "Pre-plan article figure strategy: required visual "
+                            "roles, chart families, hero-role expectation, and "
+                            "figure anti-patterns derived from the study-design family."
+                        ),
+                        source_path=figure_strategy_path,
+                        evidence_id="article_figure_strategy",
+                        producer="study_design_scout",
+                        generation_mode="deterministic_skill",
+                    )
+                analysis_blueprint = build_analysis_blueprint(
+                    context,
+                    brief=study_design_brief,
+                    contract=article_contract,
+                    figure_strategy=article_figure_strategy,
+                )
+                analysis_blueprint_path = run_dir / "analysis_blueprint.json"
+                analysis_blueprint_path.write_text(
+                    analysis_blueprint.model_dump_json(indent=2),
+                    encoding="utf-8",
+                )
+                if evidence.get("analysis_blueprint") is None:
+                    evidence.register_file(
+                        kind="log",
+                        description=(
+                            "Pre-plan analysis blueprint: question family, prior-art "
+                            "design brief, article roles, figure strategy, and "
+                            "validation gates used to shape planner output."
+                        ),
+                        source_path=analysis_blueprint_path,
+                        evidence_id="analysis_blueprint",
+                        producer="study_design_scout",
+                        generation_mode="deterministic_skill",
+                    )
+                design_note = "\n".join(study_design_brief.planner_instructions) if self._config.execution_tier == "first_result" else render_analysis_blueprint_for_prompt(analysis_blueprint)
+                planning_contract_context = design_note
+                agent_notes = (
+                    f"{agent_context.notes}\n\n{design_note}"
+                    if agent_context.notes
+                    else design_note
+                )
+                agent_context = agent_context.model_copy(update={"notes": agent_notes})
+            except Exception as exc:
+                findings.append(
+                    ValidationFinding(
+                        validator="study_design_brief",
+                        severity="warning",
+                        message=(
+                            "Study-design brief failed; planner will use context only: "
+                            f"{type(exc).__name__}: {exc}"
+                        ),
+                    )
+                )
         scientific_plan_guardrails = render_plan_scientific_guardrails(agent_context, execution_tier=self._config.execution_tier)
         planning_contract_context = "\n\n".join(
             value
@@ -3720,7 +3720,7 @@ class ResearchAgentPipeline:
             llm_signature=llm_signature,
             planning_contract_context=planning_contract_context,
             preplan_literature=preplan_literature,
-            planner_prompt_metrics=planner_prompt_metrics,
+            planner_prompt_metrics=None,
             prompt_version=prompt_version,
             resume_from_step_id=resume_from_step_id,
             resume_state=resume_state,

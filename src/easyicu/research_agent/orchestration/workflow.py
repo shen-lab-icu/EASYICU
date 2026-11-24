@@ -32,10 +32,13 @@ import re
 import os
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import (
     Any,
@@ -59,6 +62,7 @@ from ..authority.plan_review import (
 from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..canonical_json import canonical_sha256
 from ..contracts.analysis_design import PlanScientificReview
+from ..contracts.control_signals import scientific_stage_concurrency
 from ..contracts.product_files import neutral_delivery_kinds
 from ..contracts.runtime import (
     ExecutePhaseResult,
@@ -2416,6 +2420,26 @@ def _check_feedback(check: Mapping[str, Any], state: _Repair) -> _Feedback:
             state.observed.append({key: [_ObservedRequirement.from_feedback(requirement, verified=False)]})
         rows = (requirement,)
     return _Feedback(str(check["reason_code"]), requirements=rows, check=receipt)
+
+
+@contextmanager
+def preplan_design_requests(context, *, brief, figure_strategy, execution_tier):
+    """Compute independent frozen-context products while the host prepares planning inputs."""
+    requests = {
+        "brief": partial(brief, context, execution_tier=execution_tier),
+        "figure_strategy": partial(figure_strategy, context),
+    }
+    workers = scientific_stage_concurrency() - 1  # The caller handles literature and know-how.
+    if workers == 0:
+        yield requests
+        return
+    with ThreadPoolExecutor(max_workers=min(workers, len(requests))) as executor:
+        futures = {name: executor.submit(copy_context().run, run) for name, run in requests.items()}
+        try:
+            yield {name: future.result for name, future in futures.items()}
+        finally:
+            for future in futures.values():
+                future.cancel()
 
 
 def run_plan_with_repairs(
