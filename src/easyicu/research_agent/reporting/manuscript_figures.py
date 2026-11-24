@@ -29,7 +29,9 @@ from ..figures.contracts import (
 )
 from ..figures.publication import FigureContract
 from ..schema import AnalysisPlan, ValidationFinding
-from .manuscript_labels import ReaderFigureText, normalize_paper_language, paper_display_text_projector
+from .manuscript_labels import (
+    ReaderFigureText, normalize_paper_language, paper_display_text_projector, paper_language_display_labels,
+)
 
 
 class ManuscriptFigureProjectionError(ValueError):
@@ -357,6 +359,41 @@ def _reader_caption(contract: FigureContract) -> str | None:
     return caption
 
 
+_PREDICTION_PANEL_ROLES = {"calibration", "model_performance", "validation", "validation_design", "clinical_utility"}
+_ENDPOINT_WINDOW_LABEL = re.compile(
+    r"\b(?:in[- ]hospital|in[- ]ICU|\d+(?:\.\d+)?[- ](?:hour|day|week|month|year)s?)\b", re.I,
+)
+
+
+def _prediction_endpoint_label(context, plan):
+    if context is None or getattr(plan, "analysis_type", None) != "prediction_model":
+        return None
+    endpoint = getattr(context, "endpoint", None)
+    name = getattr(endpoint, "name", None) or context.target_outcome
+    if not name or (plan.endpoint and plan.endpoint.name != name):
+        return None
+    labels = paper_language_display_labels(context, plan.display_labels)
+    variable = next((variable for variable in context.variables if variable.name == name), None)
+    label = next((value for value in (labels.get(name), getattr(variable, "description", None))
+                  if value and _ENDPOINT_WINDOW_LABEL.search(value)
+                  and re.fullmatch(r"[\w .()/-]+", value) and "_" not in value), None)
+    if label:
+        return label
+    window_name = getattr(variable, "analysis_window", None)
+    window = next((window for window in context.time_windows if window.name == window_name), None)
+    label = labels.get(name)
+    if window and label and window.start_hours == 0 and window.end_hours > 0:
+        duration = window.end_hours
+        unit = "hours"
+        if duration % 24 == 0:
+            duration /= 24
+            unit = "days"
+        anchor = "ICU admission" if window.anchor == "icu_admission" else window.anchor.replace("_", " ")
+        unit = unit.removesuffix("s") if duration == 1 else unit
+        return f"{label} within {duration:g} {unit} of {anchor}"
+    return None
+
+
 def project_figure_reader_labels(
     gallery: ManuscriptFigures,
     *,
@@ -368,9 +405,18 @@ def project_figure_reader_labels(
     project_text = paper_display_text_projector(
         context, plan.display_labels if plan else {}, language=language, registered_codes=True,
     )
+    endpoint = _prediction_endpoint_label(context, plan) if normalize_paper_language(language) == "en" else None
+
+    def project_caption(figure):
+        caption = project_text(figure.caption)
+        if (endpoint and _PREDICTION_PANEL_ROLES.intersection(figure.panel_roles)
+                and endpoint.casefold() not in caption.casefold()):
+            caption = f"Prediction endpoint: {endpoint[:1].lower() + endpoint[1:]}. {caption}"
+        return replace(figure, caption=caption)
+
     return replace(
         gallery,
-        figures=tuple(replace(figure, caption=project_text(figure.caption)) for figure in gallery.figures),
+        figures=tuple(project_caption(figure) for figure in gallery.figures),
         context_notes=tuple({**note, "text": project_text(note["text"])} for note in gallery.context_notes),
     )
 

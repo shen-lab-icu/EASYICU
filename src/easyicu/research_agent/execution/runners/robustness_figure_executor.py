@@ -762,7 +762,14 @@ def _declared_label(row, key, fallback):
     value = str(row.get(key, "")).strip()
     declared = value if value and value.lower() not in {"nan", "none"} else None
     if key == "spec_label":
-        return project_internal_display_label(fallback, declared)
+        label = project_internal_display_label(fallback, declared)
+        if label == "Unnamed study label":
+            return {
+                "primary": "Primary analysis", "missing": "Missing-data specification",
+                "cohort": "Cohort specification", "outcome": "Outcome specification",
+                "functional_form": "Functional-form specification",
+            }.get(str(row.get("axis")), "Sensitivity specification")
+        return label
     return declared or fallback
 
 

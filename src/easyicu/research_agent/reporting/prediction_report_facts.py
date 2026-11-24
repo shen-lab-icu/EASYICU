@@ -10,7 +10,10 @@ import math
 from pathlib import Path
 import re
 
-from ..audits.manuscript_claims import audit_manuscript_numeric_claims
+from ..audits.manuscript_claims import (
+    MetricDirection, PredictionMetricId, audit_calibration_directions,
+    audit_manuscript_numeric_claims, calibration_direction,
+)
 from ..authority.evidence_store import evidence_artifact_basename_stem
 from ..authority.numeric_claim_identity import NumericClaim
 from ..authority.runtime_artifacts import current_successful_step_records, verified_run_evidence_path
@@ -22,6 +25,7 @@ from ..contracts.prediction_execution import (
     PREDICTION_MODEL_ANALYSIS_KIND,
     PREDICTION_PERFORMANCE_PRODUCT,
     PREDICTION_PRIMARY_ACTION,
+    PREDICTION_SCORES_PRODUCT,
     STATIC_PREDICTION_ACTION_OUTPUTS,
 )
 from ..methods.auc_interval import CLUSTER_BOOTSTRAP_METHOD, DELONG_METHOD
@@ -268,6 +272,17 @@ def _auc_interpretation(row, has_interval):
     )
 
 
+def _calibration_interpretation(metric: PredictionMetricId, value: float) -> str:
+    slope = metric is PredictionMetricId.CALIBRATION_SLOPE
+    direction = calibration_direction(metric, value)
+    relation = "close to" if direction is MetricDirection.CLOSE else direction.value
+    reference = "one" if slope else "zero"
+    interpretation = f"{_METRICS[metric.value][0].capitalize()} was {relation} the ideal value of {reference}"
+    if slope and direction is MetricDirection.BELOW:
+        interpretation += ", consistent with overfitting"
+    return interpretation
+
+
 def prediction_conclusion(evidence, records, plan, reported, claim_labels):
     """Interpret only primary metrics already carried into Results."""
     if getattr(plan, "analysis_type", None) != "prediction_model" or not reported:
@@ -289,14 +304,9 @@ def prediction_conclusion(evidence, records, plan, reported, claim_labels):
         observations.append(_auc_interpretation(row, {"auroc_ci_low", "auroc_ci_high"} <= fields))
     elif "average_precision" in fields:
         observations.append("Average precision summarized how the model ranked stays with the outcome")
-    if "calibration_slope" in fields:
-        slope = float(_format_reader_number(_value(row, "calibration_slope")).replace(",", ""))
-        relation = "below" if slope < 1 else "above" if slope > 1 else "at"
-        observations.append(f"The calibration slope was {relation} the ideal")
-    if "calibration_intercept" in fields:
-        intercept = float(_format_reader_number(_value(row, "calibration_intercept")).replace(",", ""))
-        direction = "negative" if intercept < 0 else "positive" if intercept > 0 else "zero"
-        observations.append(f"The calibration intercept was {direction} at the reported precision")
+    for metric in (PredictionMetricId.CALIBRATION_SLOPE, PredictionMetricId.CALIBRATION_INTERCEPT):
+        if metric.value in fields and (value := _value(row, metric.value)) is not None:
+            observations.append(_calibration_interpretation(metric, value))
     if "brier_score" in fields:
         observations.append("The Brier score summarized prediction error in the same evaluation")
     citation = f"{{evidence:{output.table.evidence_id}}}"
@@ -414,22 +424,34 @@ def prediction_performance_numeric_claims(evidence, records):
 
 
 def audit_registered_manuscript_numeric_claims(manuscript, evidence, records):
-    return audit_manuscript_numeric_claims(
-        manuscript, per_step_records=records,
-        prediction_claims=prediction_performance_numeric_claims(evidence, records),
-    )
+    claims = prediction_performance_numeric_claims(evidence, records)
+    findings = audit_manuscript_numeric_claims(manuscript, per_step_records=records, prediction_claims=claims)
+    if claims:
+        paths = {record.relative_path: record.evidence_id for record in evidence.records()}
+        findings.extend(audit_calibration_directions(manuscript, claims, evidence_by_path=paths))
+    return findings
 
 
-def _calibration_result(rows):
+def _calibration_result(rows, *, already_reported=None):
     summaries = [(index, row) for index, row in enumerate(rows) if row.get("row_role") == "summary"]
     if len(summaries) != 1:
         return None
     index, row = summaries[0]
     fields = ("brier_score", "calibration_intercept", "calibration_slope")
-    values = {field: value for field in fields if (value := _value(row, field)) is not None}
+    values = {}
+    for field in fields:
+        value = _value(row, field)
+        if value is None:
+            continue
+        display = _format_reader_number(value)
+        prior = _value(already_reported, field) if already_reported is not None else None
+        # The downstream table re-evaluates serialized scores. Floating-point
+        # differences can leave the same value at manuscript precision.
+        if prior is None or display != _format_reader_number(prior):
+            values[field] = display
     if not values:
         return None
-    clauses = [f"{_METRICS[field][0]} was {_format_reader_number(value)}" for field, value in values.items()]
+    clauses = [f"{_METRICS[field][0]} was {display}" for field, display in values.items()]
     return "In the held-out calibration assessment, " + ", and ".join(clauses), tuple(
         (index, field) for field in values
     )
@@ -478,18 +500,48 @@ def _secondary_results(evidence, records):
             yield product, output, text, coordinates
 
 
+def _shares_primary_evaluation(output, primary, evidence):
+    """Require the secondary step's recorded input to identify the primary evaluation."""
+    if primary is None:
+        return False
+    bound = {
+        (item.get("input_key"), item.get("evidence_id"), item.get("sha256"))
+        for item in output.summary.get("input_bindings", ()) if isinstance(item, dict) and item.get("loaded") is True
+    }
+    if (PREDICTION_PERFORMANCE_PRODUCT, primary.table.evidence_id, primary.table.sha256) in bound:
+        return True
+    scores = primary.summary["output_files"].get(PREDICTION_SCORES_PRODUCT)
+    if not isinstance(scores, str):
+        return False
+    # Compare the verified registration coordinates. The score file contains
+    # row-level data and is unnecessary for this prose projection.
+    return any(
+        record.kind == "table" and record.evidence_id in primary.active_ids
+        and record.produced_by_step == primary.step_id
+        and evidence_artifact_basename_stem(Path(record.relative_path), record.evidence_id) == Path(scores).stem
+        and (PREDICTION_SCORES_PRODUCT, record.evidence_id, record.sha256) in bound
+        for record in evidence.records()
+    )
+
+
 def prediction_secondary_report_facts(evidence, records, *, plan):
     """Project only current, registered results of typed secondary or sensitivity steps."""
     steps = {step.step_id: step for step in getattr(plan, "steps", ())
              if step.planned_analysis_role in RESULT_HEADINGS_BY_ROLE}
     if not steps:
         return ()
+    primary = _primary_output(evidence, records, plan)
     facts = []
     for product, output, text, coordinates in _secondary_results(evidence, records):
         step = steps.get(output.step_id)
         if (step is None or step.scientific_action_id != _SECONDARY_PRODUCTS[product]
                 or tuple(step.expected_outputs) != (product,)):
             continue
+        if product == PREDICTION_CALIBRATION_PRODUCT and _shares_primary_evaluation(output, primary, evidence):
+            distinct = _calibration_result(output.rows, already_reported=primary.row)
+            if distinct is None:
+                continue
+            text, coordinates = distinct
         facts.append(DescriptiveReportFact(
             subsection=RESULT_HEADINGS_BY_ROLE[step.planned_analysis_role], text=text,
             evidence_id=output.table.evidence_id, source_sha256=output.table.sha256,

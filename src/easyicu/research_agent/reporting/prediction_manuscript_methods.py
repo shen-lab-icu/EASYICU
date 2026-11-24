@@ -32,6 +32,7 @@ from .manuscript_text_primitives import _replace_section_body_safe, _sections
 from .prediction_report_facts import _case_failed, _case_results, _primary_output, _value
 
 _COHORT_HEADING = "Study design and cohort"
+_PREDICTION_ESTIMATOR_LABELS = {"logistic_regression_l2": "L2-penalised logistic regression"}
 _ADMISSION = re.compile(
     r"\b(?:at|on)\s+(?:(?:the|ICU|hospital)\s+){0,2}(?:admission|arrival|entry)\b"
     r"|\b(?:admission|arrival)[- ]time\s+(?:predictions?|risk scores?)", re.I,
@@ -336,6 +337,9 @@ def place_prediction_methods(scaffold, *, evidence, records, plan, roster_projec
         statements = []
         table_token = f"{{evidence:{output.table.evidence_id}}}"
         summary_token = f"{{evidence:{output.summary_record.evidence_id}}}"
+        estimator = _PREDICTION_ESTIMATOR_LABELS.get(row.get("model"))
+        if estimator and estimator.casefold() not in methods.casefold():
+            statements.append(f"The primary prediction model used {estimator} {table_token}.")
         if str(row.get("patient_overlap_n")) == "0" and row.get("split_seed"):
             statements.append(f"{_PATIENT_SPLIT} {table_token}.")
             fraction = _value(row, "validation_fraction")
