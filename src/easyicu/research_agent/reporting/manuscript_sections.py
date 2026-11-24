@@ -10,6 +10,7 @@ model-facing class from also becoming a manuscript workflow coordinator.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -32,7 +33,7 @@ from ..bounded_repair import (
     bound_feedback_excerpt,
     bound_feedback_excerpts,
 )
-from ..contracts.control_signals import RETRYABLE_WRITER_OUTCOMES
+from ..contracts.control_signals import ProgressControlSignal, RETRYABLE_WRITER_OUTCOMES
 from ..providers.structured_retry import automatic_retry_limit
 from ..schema import AnalysisPlan
 
@@ -1514,6 +1515,49 @@ def _repair_section_structure(
     return section
 
 
+def manuscript_attempt_batches(specs, workers, depends_on_prefix):
+    """Keep citation-dependent attempts behind the prefix they can consume."""
+    remaining = iter(specs)
+    spec = next(remaining, None)
+    while spec is not None:
+        batch = [spec]
+        spec = next(remaining, None)
+        while spec is not None and len(batch) < workers and not depends_on_prefix(spec):
+            batch.append(spec)
+            spec = next(remaining, None)
+        yield batch
+
+
+def use_prefetched_manuscript_section(future, receipts, call_section, request_receipts, remember):
+    """Resolve one prefetched attempt and send any retries through the regular caller."""
+    first = iter((future,))
+
+    def consume(**kwargs):
+        prefetched = next(first, None)
+        if prefetched is None:
+            return call_section(**kwargs)
+        try:
+            cleaned = prefetched.result()
+        finally:
+            request_receipts.extend(receipts)
+        remember(cleaned)
+        return cleaned
+
+    return consume
+
+
+def drain_prefetched_manuscript_sections(pool, pending, request_receipts):
+    """Retain receipts for sent work and let a control stop abort the run."""
+    for future, _ in pending:
+        future.cancel()
+    pool.shutdown(wait=True)
+    for _, receipts in pending:
+        request_receipts.extend(receipts)
+    for future, _ in pending:
+        if not future.cancelled() and isinstance(error := future.exception(), ProgressControlSignal):
+            raise error
+
+
 def render_manuscript_sections(
     *,
     call_section: Callable[..., str],
@@ -1521,16 +1565,9 @@ def render_manuscript_sections(
     administrative_authority: ManuscriptAdministrativeAuthority | None = None,
     checkpoint: Callable[[str], None] | None = None,
     repair_receipts: list[Mapping[str, Any]] | None = None,
+    dispatch_initial_sections: Callable[..., Any] | None = None,
 ) -> str:
-    """Dispatch scientific sections and append host-owned administrative facts.
-
-    Section calls are deliberately sequential.  A Provider transport whose
-    output cap is not enforceable must reserve its conservative worst-case
-    usage before every request.  Dispatching all sections concurrently makes
-    those reservations overlap and can exhaust a run stop-loss even when the
-    completed sections are inexpensive.  Fixed-order dispatch keeps at most
-    one reservation in flight and stops immediately on the first failure.
-    """
+    """Resolve section drafts in publication order before manuscript-wide checks."""
 
     call_section = _leading_with_analyzed_population(call_section, common)
     sections: dict[str, str] = {}
@@ -1539,23 +1576,26 @@ def render_manuscript_sections(
     display_labels = expected_manuscript_display_labels(
         tuple(common.get("evidence_ids") or ())
     )
-    for spec in manuscript_section_specs(common.get("analysis_plan")):
-        section = _ensure_section_heading(
-            spec,
-            _call_section_with_truncation_recovery(
+    specs = manuscript_section_specs(common.get("analysis_plan"))
+    dispatch = (
+        dispatch_initial_sections(specs, call_section, common) if dispatch_initial_sections
+        else nullcontext((spec, call_section) for spec in specs)
+    )
+    with dispatch as scheduled:
+        for spec, section_call in scheduled:
+            section = _ensure_section_heading(spec, _call_section_with_truncation_recovery(
                 spec,
-                call_section=call_section,
+                call_section=section_call,
                 instruction=spec.instruction,
                 max_tokens=spec.max_tokens,
                 common=common,
                 receipts=repair_receipts,
-            ),
-        )
-        sections[spec.key] = _repair_section_structure(
-            spec, section, call_section=call_section, common=common, receipts=repair_receipts,
-        )
-        if checkpoint:
-            checkpoint(_assemble_scientific_sections(sections))
+            ))
+            sections[spec.key] = _repair_section_structure(
+                spec, section, call_section=call_section, common=common, receipts=repair_receipts,
+            )
+            if checkpoint:
+                checkpoint(_assemble_scientific_sections(sections))
 
     scientific = _assemble_scientific_sections(sections)
     from .manuscript_quality import (

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import copy_context
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
 from ..providers.protocol import LLMClient, LLMMessage
@@ -12,8 +15,9 @@ from ..providers.clients import (
     safe_provider_finish_reason,
 )
 from ..providers.factory import authorized_complete
+from ..providers.llm import llm_is_mockish
 from ..providers.structured_diagnostics import safe_provider_request_error_category
-from ..contracts.control_signals import ProgressControlSignal, WriterEmptyOutput
+from ..contracts.control_signals import ProgressControlSignal, WriterEmptyOutput, scientific_stage_concurrency
 from ..research_context.prompt_scope import (
     scoped_coder_context,
     scoped_reporting_context,
@@ -32,9 +36,12 @@ from ..schema import (
 from ..reporting.manuscript_literature import normalize_literature_citation_wrappers
 from ..reporting.manuscript_sections import (
     ManuscriptSectionTruncatedError,
+    drain_prefetched_manuscript_sections,
+    manuscript_attempt_batches,
     repair_named_manuscript_sections,
     repair_existing_manuscript_sections,
     render_manuscript_sections,
+    use_prefetched_manuscript_section,
 )
 from ..reporting.administrative_authority import ManuscriptAdministrativeAuthority
 
@@ -54,6 +61,7 @@ from .writer_digest_projection import (
     _project_writer_evidence_digest,
     _project_writer_literature_digest,
     writer_evidence_citations,
+    writer_initial_section_uses_prior_citations,
     writer_request_receipt,
 )
 
@@ -149,6 +157,7 @@ class WriterAgent:
         self.user_writing_advisory = str(user_writing_advisory or "")
         self.request_receipts = [] if request_receipts is None else request_receipts
         self._scaffold_citations = ""
+        self.failed_request_receipt = None
 
     def _build_section_request(
         self,
@@ -165,12 +174,14 @@ class WriterAgent:
         analysis_plan: AnalysisPlan | None = None,
         repair_feedback: str = "",
         compact_for_prompt_budget: bool = False,
+        scaffold_snapshot: str | None = None,
     ) -> tuple[list[LLMMessage], dict]:
         from ..research_context.outbound import project_outbound_count_text
 
         evidence_digest = project_outbound_count_text(evidence_digest or "")
         repair_feedback = project_outbound_count_text(repair_feedback)
-        citation_sources = (self._scaffold_citations, instruction, repair_feedback, self.user_writing_advisory)
+        scaffold = self._scaffold_citations if scaffold_snapshot is None else scaffold_snapshot
+        citation_sources = (scaffold, instruction, repair_feedback, self.user_writing_advisory)
         if compact_for_prompt_budget:
             evidence_ids = _cited_writer_evidence_ids(
                 evidence_ids, evidence_digest, *citation_sources,
@@ -296,11 +307,14 @@ class WriterAgent:
         )
         return messages, receipt
 
-    def _call_section(self, *, context: ResearchContext, max_tokens: int = 2048, **kwargs: Any) -> str:
+    def _call_section(
+        self, *, context: ResearchContext, max_tokens: int = 2048,
+        scaffold_snapshot: str | None = None, receipts: list[dict] | None = None, **kwargs: Any,
+    ) -> str:
         require_context_clearance(context, self.llm)
         clear_provider_call_receipt()
-        messages, receipt = self._build_section_request(context=context, **kwargs)
-        self.request_receipts.append(receipt)
+        messages, receipt = self._build_section_request(context=context, scaffold_snapshot=scaffold_snapshot, **kwargs)
+        (self.request_receipts if receipts is None else receipts).append(receipt)
         feedback_bytes = len(messages[-1].content.encode()) if len(messages) == 3 else 0
         stop, overflow = self._request_budget_overflow(receipt, feedback_bytes=feedback_bytes)
         try:
@@ -345,8 +359,57 @@ class WriterAgent:
             )
         if not cleaned.strip():
             raise WriterEmptyOutput()
-        self._scaffold_citations += "\n" + cleaned
+        if scaffold_snapshot is None:
+            self._remember_section(cleaned)
         return cleaned
+
+    def _remember_section(self, response: str) -> None:
+        self._scaffold_citations += "\n" + response
+
+    @contextmanager
+    def _dispatch_initial_sections(self, specs, call_section, common):
+        workers = scientific_stage_concurrency()
+        # Ordered fixtures consume a shared response queue. An active task
+        # stop-loss reserves across calls, so its admitted requests are ordered.
+        if workers == 1 or llm_is_mockish(self.llm) or getattr(self.llm, "_task", None) is not None:
+            yield ((spec, call_section) for spec in specs)
+            return
+
+        pending = {}
+
+        def depends_on_prefix(spec):
+            return writer_initial_section_uses_prior_citations(
+                spec, common, self._scaffold_citations, self.user_writing_advisory, _WRITER_BLOCK_BYTE_LIMITS,
+            )
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            def dispatch():
+                for batch in manuscript_attempt_batches(specs, workers, depends_on_prefix):
+                    if len(batch) == 1:
+                        yield batch[0], call_section
+                        continue
+                    for item in batch:
+                        receipts: list[dict] = []
+                        future = pool.submit(
+                            copy_context().run, call_section,
+                            section_name=item.section_name, instruction=item.instruction, max_tokens=item.max_tokens,
+                            scaffold_snapshot=self._scaffold_citations, receipts=receipts, **common,
+                        )
+                        pending[item.key] = (future, receipts)
+                    for item in batch:
+                        future, receipts = pending.pop(item.key)
+                        yield item, use_prefetched_manuscript_section(
+                            future, receipts, call_section, self.request_receipts, self._remember_section,
+                        )
+
+            try:
+                yield dispatch()
+            except BaseException:
+                self.failed_request_receipt = self.request_receipts[-1] if self.request_receipts else None
+                raise
+            finally:
+                if pending:
+                    drain_prefetched_manuscript_sections(pool, pending.values(), self.request_receipts)
 
     @staticmethod
     def _request_budget_overflow(receipt: dict, *, feedback_bytes: int = 0):
@@ -380,8 +443,10 @@ class WriterAgent:
     ) -> str:
         self.structural_repair_receipts = []
         self._scaffold_citations = ""
+        self.failed_request_receipt = None
         return render_manuscript_sections(
             checkpoint=checkpoint, call_section=self._call_section, repair_receipts=self.structural_repair_receipts,
+            dispatch_initial_sections=self._dispatch_initial_sections,
             common=self._section_inputs(
                 context, analysis_plan, evidence_ids, evidence_digest, literature_digest, reader_display_labels,
             ),

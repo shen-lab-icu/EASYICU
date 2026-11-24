@@ -879,6 +879,7 @@ class _DraftStageResult:
     unregistered_evidence: tuple[UnregisteredEvidence, ...] = ()
     host_refill_sections: tuple[str, ...] = ()
     writer_failure: Mapping[str, Any] | None = None
+    writer_failure_request: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -2201,7 +2202,7 @@ def _draft_manuscript(
         return _DraftStageResult(
             current_verified_evidence_records, current_evidence_names, manuscript_packet,
             writer_error_message, "", reader_tables=reader_tables, reader_figures=reader_figures,
-            writer_failure=writer_failure,
+            writer_failure=writer_failure, writer_failure_request=getattr(writer, "failed_request_receipt", None),
         )
     if section_repair is not None and not writer_error_message:
         from .manuscript_audit_repair import require_preserved_section_tokens, splice_manuscript_sections
@@ -4477,7 +4478,7 @@ def _draft_bind_and_repair_manuscript(
                     claim_labels=dict(execute_result.plan.display_labels or {}), language=run_language,
                 ):
                     if request_receipts:
-                        request_receipts[-1]["fallback"] = True
+                        (getattr(candidate, "writer_failure_request", None) or request_receipts[-1])["fallback"] = True
                     candidate = replace(
                         candidate, scaffold=scaffold, host_refill_sections=("abstract", "results", "conclusion"),
                     )

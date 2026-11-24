@@ -1193,7 +1193,7 @@ class OpenAIClient:
         # (choices/message validated upstream in _do_call → retried with
         # backoff. By the time we get here resp.choices[0].message is non-None.)
         choice = resp.choices[0]
-        self.last_finish_reason = getattr(choice, "finish_reason", None)
+        finish_reason = self.last_finish_reason = getattr(choice, "finish_reason", None)
         msg = choice.message
         raw_refusal = getattr(msg, "refusal", None)
         refusal_reason = (
@@ -1204,9 +1204,9 @@ class OpenAIClient:
         if refusal_reason:
             refusal_reason = _truncated_debug_text(refusal_reason)
             _record_provider_call_receipt(
-                finish_reason=self.last_finish_reason,
+                finish_reason=finish_reason,
                 usage=call_usage,
-                transport_attempts=self.last_transport_attempts,
+                transport_attempts=dispatched_attempts,
                 transport_retry_reasons=recovery_reasons,
             )
             receipt = current_provider_call_receipt()
@@ -1219,7 +1219,7 @@ class OpenAIClient:
                 transport_attempts=(
                     receipt.transport_attempts
                     if receipt is not None
-                    else self.last_transport_attempts
+                    else dispatched_attempts
                 ),
             )
         raw_msg_content = (getattr(msg, "content", None) or "").strip()
@@ -1321,9 +1321,9 @@ class OpenAIClient:
                 pass
 
         _record_provider_call_receipt(
-            finish_reason=self.last_finish_reason,
+            finish_reason=finish_reason,
             usage=call_usage,
-            transport_attempts=self.last_transport_attempts,
+            transport_attempts=dispatched_attempts,
             transport_retry_reasons=recovery_reasons,
         )
         return content, call_usage
@@ -1685,7 +1685,7 @@ class AnthropicMessagesClient:
             call_usage["actual_model"] = actual_model
         self.last_usage = call_usage
         raw_stop_reason = getattr(response, "stop_reason", None)
-        self.last_finish_reason = _anthropic_finish_reason(raw_stop_reason)
+        finish_reason = self.last_finish_reason = _anthropic_finish_reason(raw_stop_reason)
         text_parts: list[str] = []
         for block in list(getattr(response, "content", None) or []):
             if str(getattr(block, "type", "") or "") == "text":
@@ -1694,22 +1694,22 @@ class AnthropicMessagesClient:
                     text_parts.append(value)
         text = "\n".join(text_parts).strip()
         _record_provider_call_receipt(
-            finish_reason=self.last_finish_reason,
+            finish_reason=finish_reason,
             usage=call_usage,
-            transport_attempts=self.last_transport_attempts,
+            transport_attempts=attempt + 1,
         )
         if str(raw_stop_reason or "").strip().lower() == "refusal":
             raise ProviderRefusal(
                 _truncated_debug_text(
                     redact_text_secrets(text or "Anthropic provider refusal")
                 ),
-                finish_reason=self.last_finish_reason,
+                finish_reason=finish_reason,
                 usage_summary=call_usage,
-                transport_attempts=self.last_transport_attempts,
+                transport_attempts=attempt + 1,
             )
         if not text:
             error = RuntimeError("Anthropic provider returned no text content")
-            error.easyicu_transport_attempts = self.last_transport_attempts
+            error.easyicu_transport_attempts = attempt + 1
             raise error
         return text, call_usage
 
