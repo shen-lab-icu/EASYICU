@@ -1760,6 +1760,9 @@ def _foundation_selection_failure(selection: Any, wrapper_dir: Path) -> dict[str
     }
 
 
+_WEB_PLAN_REPAIR_LIMIT = 1
+
+
 def _repairable_plan_check(exc: Exception) -> Mapping[str, Any]:
     """Feed back only checks owned by the plan compiler or host plan validator."""
     from easyicu.research_agent.planning.capability_gap import CapabilityGapDiagnostic
@@ -1780,8 +1783,9 @@ def _repairable_plan_check(exc: Exception) -> Mapping[str, Any]:
     if check.get("reason_code") in {
         "progressive_family_result_contract_unwritable",
         "progressive_capability_gap_confirmation_required",
+        "progressive_outline_repair_authority_changed",
     }:
-        return {}  # This is owned by the study's explicit design decision.
+        return {}  # The Planner cannot change sealed authority or human decisions.
     for error in _pipeline_exception_chain(exc):
         gap = getattr(error, "easyicu_rejected_planning_capability_gap", None) or getattr(
             error, "easyicu_planning_capability_gap", None,
@@ -9702,9 +9706,10 @@ def make_research_pipeline_run_runner(
                     check_failure=_repairable_plan_check,
                     notify=lambda attempt: _progress(
                         job, step="planning", label="Revising the candidate plan after an EasyICU check.",
-                        current=attempt, total=PLAN_REPAIR_LIMIT, actor="system",
+                        current=attempt, total=_WEB_PLAN_REPAIR_LIMIT, actor="system",
                         planning_unit="plan", retry_phase="rejected",
                     ),
+                    max_repairs=_WEB_PLAN_REPAIR_LIMIT,
                     enabled=(
                         config.require_human_plan_review and not config.no_automatic_retries
                         and execution_resume_target is None and development_resume_binding is None
