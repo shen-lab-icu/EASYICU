@@ -107,8 +107,12 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
+from easyicu.official_demo_sources import SOURCE_BY_ID
+
 from ..canonical_json import canonical_sha256
 from ..contracts.association_execution import primary_binary_effect_measure
+from ..contracts.cohort_product_keys import sole_typed_cohort_input
+from ..contracts.descriptive_execution import exposure_outcome_distribution_execution_verdict
 from ..contracts.scientific_runtime_ownership import declared_runtime_outcomes
 from ..contracts.model_tokens import BinaryEffectMeasure
 from ..contracts.product_files import (
@@ -120,6 +124,7 @@ from ..research_context.question_abbreviations import (
     ph_diagnostics_requested,
     statistical_only_clinical_alias,
 )
+from ..research_context.export_selection import source_identity_provenance
 from ..schema import AnalysisPlan, AnalysisStep, ResearchContext, ValidationFinding
 from .analysis_types import canonical_analysis_family
 from .outcome_requirements import RequestedOutcomeRequirement
@@ -1069,6 +1074,7 @@ class JudgedRequirement:
             "kind": item.kind,
             "quote": self.quoted_text,
             **({"aim_role": item.aim_role} if item.aim_role else {}),
+            **({"analysis_exposures": list(item.analysis_exposures)} if item.analysis_exposures else {}),
             **({"quote_span": {"start": self.quote_span.start, "end": self.quote_span.end}}
                if self.quote_span is not None else {}),
             "concepts": list(item.concepts),
@@ -1175,8 +1181,23 @@ _SOURCE_ICU_POPULATION = re.compile(
     r"(?:(?:study )?population\s*:?\s*|研究人群[:：]?)?"
     r"(?:(?:(?:in|among) )?(?P<before>.+?)\s+icu(?:\s+(?:stays|admissions|patients))?"
     r"|icu (?:stays|admissions) (?:from|in) (?P<after>.+)"
-    r"|(?:在)?(?P<zh>.+?)的?\s*icu(?:(?:住院|入住)(?:记录|病例)?|(?:患者|病人|人群)(?:中)?))"
+    r"|(?:在)?(?P<zh>.+?)(?:数据(?:库|集)?)?的?\s*icu\s*(?:(?:住院|入住)(?:记录|病例)?|(?:患者|病人|人群)(?:中)?))"
 )
+_SOURCE_PREFIX = re.compile(
+    r"^(?P<scope>在.+?中)[,，\s]*(?=评估|估计|描述|报告|计算)"
+    r"|^(?P<english>(?:in|among) .+?),\s*",
+)
+_SOURCE_DATASET = re.compile(r"在(?:官方(?=.+演示数据))?(?P<name>.+?)(?P<demo>演示)?(?:数据(?:库|集)?)?中")
+_OCCURRENCE_ASK = re.compile(
+    r"(?:评估|估计|描述|报告|计算)\s*(?P<zh>.+?)(?:在\s*icu\s*(?:人群|患者|病人)中)?的?"
+    r"(?:发生比例|发生率|患病率)"
+    r"|(?:estimate|describe|report|calculate) (?:the )?(?:prevalence|occurrence|proportion) of (?P<english>.+)",
+)
+_OUTCOME_CONTRAST = re.compile(
+    r"(?:并)?比较\s*(?P<group>.+?)\s*(?:与|和|及)\s*(?:非|无|未发生)(?P=group)\s*"
+    r"(?:患者|人群|组)(?:之间|间)?的\s*(?P<outcome>.+?)(?:情况)?",
+)
+_JOIN_OUTCOME_CONTRAST = re.compile(r"[,，]?\s*(?=并比较)")
 _ASSOCIATION_LEAD = re.compile(r"^(?:and |with |(?:the )?(?:association|relationship) (?:of|between|with) |与|和|及|以及)")
 _ASSOCIATION_TAIL = re.compile(r"(?:的?(?:有什么|有何)?(?:关联|关系)|\s+(?:association|relationship))$")
 _ASSOCIATION_JOIN = re.compile(r"\s+(?:with|and)\s+|与|和|及|以及")
@@ -1250,7 +1271,7 @@ def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
     hide an unanswered one. A single-element clause list that merely repeats
     an atomic non-methods quote is treated as atomic rather than compound.
     """
-    if item.kind not in {"analysis", "delivery"} or item.gap or item.analysis_exposures:
+    if item.kind not in {"analysis", "delivery"} or item.gap:
         return ()
     if not item.clauses and not item.concepts:
         # Older records can quote an entire delivery list and editorial policy
@@ -1381,7 +1402,7 @@ def question_requirement_host_facts(
         for item in requirements
     )
     has_source_population = any(
-        source_icu_population_database(clause)
+        source_icu_population_database(clause) or _analysis_source_prefix(clause)[0]
         for item in requirements if item.kind in {"definition", "analysis"} and not item.gap
         for clause in (requirement_clauses(item) or (item.quote,))
     )
@@ -1436,8 +1457,16 @@ def question_requirement_host_facts(
                 declared.update(column for column in stay_columns if isinstance(column, str))
             scoped = sorted(declared.intersection(context.cohort.id_columns))
             if scoped:
+                identity = source_identity_provenance(context.user_preferences).get("source_identity", {})
+                demo = SOURCE_BY_ID.get(identity.get("source_id"))
                 add(_SOURCE_ICU_POPULATION_FACT, [], "research_context.json.cohort", {
                     "database": profile.key, "stay_id_columns": scoped,
+                    **({"official_demo": True} if (
+                        demo is not None and demo.database == profile.key == identity.get("database")
+                        and demo.version == identity.get("version")
+                        and identity.get("archive_sha256")
+                        and (demo.archive_sha256 is None or demo.archive_sha256 == identity["archive_sha256"])
+                    ) else {}),
                 }, source="host_verified")
     if not has_clauses:
         return tuple(facts)
@@ -1530,6 +1559,25 @@ def source_icu_population_database(quote: str) -> str | None:
         return normalize_database_key(next(value for value in match.groups() if value is not None))
     except KeyError:
         return None
+
+
+def _analysis_source_prefix(clause: str) -> tuple[str | None, str, bool]:
+    text = normalize_question_quote(clause).rstrip(".。?？！")
+    match = _SOURCE_PREFIX.match(text)
+    if match is None:
+        return None, text, False
+    scope = match["scope"] or match["english"]
+    database = source_icu_population_database(scope)
+    demo = False
+    if database is None and (dataset := _SOURCE_DATASET.fullmatch(scope)):
+        from easyicu.databases.profiles import normalize_database_key
+
+        try:
+            database = normalize_database_key(dataset["name"].strip("\"'* "))
+        except KeyError:
+            return None, text, False
+        demo = bool(dataset["demo"])
+    return (database, text[match.end():], demo) if database else (None, text, False)
 
 
 def _source_population_owners(
@@ -1756,6 +1804,83 @@ def _analysis_role_clause_evidence(
     return None
 
 
+def _descriptive_analysis_owners(
+    clauses: Sequence[str], *, plan: AnalysisPlan, denoted: Sequence[frozenset[str]],
+    source_population: Mapping[str, Any] | None,
+) -> dict[str, tuple[str, ...]]:
+    """Bind occurrence and binary group comparisons to the same typed distribution."""
+    if len(denoted) != 2:
+        return {}
+    portions = {
+        clause: (database, demo, _JOIN_OUTCOME_CONTRAST.split(text, maxsplit=1))
+        for clause in clauses
+        for database, text, demo in [_analysis_source_prefix(clause)]
+    }
+    occurrences = {
+        clause: (database, next(value for value in match.groups() if value is not None), demo)
+        for clause, (database, demo, parts) in portions.items()
+        if (match := _OCCURRENCE_ASK.fullmatch(parts[0]))
+    }
+    contrasts = {
+        clause: match for clause, (_, _, parts) in portions.items()
+        if (match := _OUTCOME_CONTRAST.fullmatch(parts[-1]))
+    }
+    owners: dict[str, tuple[str, ...]] = {}
+    for step in plan.steps:
+        spec = step.exposure_outcome_distribution_spec
+        if spec is None or not exposure_outcome_distribution_execution_verdict(step).claimed:
+            continue
+        if not {spec.exposure, spec.outcome}.issubset(step.inputs):
+            continue
+        if not any(spec.exposure in first and spec.outcome in second for first, second in (
+            denoted, denoted[::-1],
+        )):
+            continue
+        labels = {normalize_question_quote(label) for label in _concept_names(spec.outcome, plan)}
+        terms = {
+            normalize_question_quote(term)
+            for term in _exposure_surface_terms(spec.exposure, requirements=(), plan=plan, named=())
+        }
+        comparison_labels = {
+            match["group"] for match in contrasts.values() if match["outcome"] in labels
+        }
+        matched_occurrences = set()
+        subjects: dict[str, tuple[str, ...]] = {}
+        for clause, (database, subject, demo) in occurrences.items():
+            if demo and not (source_population and source_population.get("official_demo") is True):
+                continue
+            scope = _source_population_owners(database, plan=plan, source=source_population) if database else ()
+            if database and not any(
+                owner.step_id in scope and sole_typed_cohort_input(step) in owner.expected_outputs
+                for owner in plan.steps
+            ):
+                continue
+            evidence = (*scope, step.step_id)
+            if subject in terms:
+                subjects[subject] = evidence
+            else:
+                # A bilingual label can put the registered name before its local name.
+                bilingual = re.fullmatch(r"([a-z][a-z0-9 -]*?)([\u3400-\u9fff]+)", subject)
+                if (
+                    bilingual is None or bilingual[1].strip() not in terms
+                    or bilingual[2] not in comparison_labels
+                ):
+                    continue
+                subjects[bilingual[2]] = evidence
+            matched_occurrences.add(clause)
+            if len(portions[clause][2]) == 1:
+                owners[clause] = evidence
+        for clause, match in contrasts.items():
+            database, _, parts = portions[clause]
+            has_scope = database or (len(parts) == 2 and parts[0])
+            if (
+                match["group"] in subjects and match["outcome"] in labels
+                and (not has_scope or clause in matched_occurrences)
+            ):
+                owners[clause] = subjects[match["group"]]
+    return owners
+
+
 def _standard_report_clause(clause: str, *, plan: AnalysisPlan) -> dict[str, Any] | None:
     """Credit a standard report surface only where its typed product is planned."""
     text = _REPORT_LEAD.sub("", normalize_question_quote(clause).strip(" ,.;?!"))
@@ -1859,6 +1984,9 @@ def _judge_clauses(
     proposal_present = bool(proposal and proposal.source_step_id in step_ids)
     registered_columns = set().union(*registered.values())
     quote_span = matcher.find(item.quote)
+    descriptive_owners = _descriptive_analysis_owners(
+        clauses, plan=plan, denoted=denoted, source_population=source_population,
+    ) if item.kind == "analysis" else {}
     for index, clause in enumerate(clauses):
         # A compound item can carry coordinates from its other clauses.
         local_inputs = _measured_input_groups(denoted, matcher=QuestionQuoteMatcher(clause), plan=plan)
@@ -1878,6 +2006,14 @@ def _judge_clauses(
             continue
         if any(not columns & registered_columns for columns in local_inputs):
             rows.append({"quote": clause, "disposition": "not_covered", "evidence": None})
+            continue
+        if owners := descriptive_owners.get(clause):
+            rows.append({
+                "quote": clause, "disposition": "covered",
+                "evidence": {"source": "host_verified", "source_ref": "analysis_plan.json",
+                             "owner_step_ids": list(owners),
+                             "statement": "The typed distribution reports the named groups and outcome."},
+            })
             continue
         if (report := _standard_report_clause(clause, plan=plan)) is not None:
             rows.append({"quote": clause, "disposition": "not_covered", "evidence": None} if missing_named_input else report)
@@ -1900,8 +2036,12 @@ def _judge_clauses(
                 } if ph_owners else None,
             })
             continue
-        if not item.concepts:
-            atom = item.model_copy(update={"quote": clause, "clauses": [], "deliverable_kinds": []})
+        delivery_only = bool(neutral_delivery_kinds(clause) or manuscript_request_only(clause))
+        if not item.concepts or delivery_only:
+            atom = item.model_copy(update={
+                "quote": clause, "clauses": [], "deliverable_kinds": [],
+                "concepts": [], "analysis_exposures": [],
+            })
             judgment = _judge_claim_boundary(atom) or _judge_run_delivery(atom, plan=plan)
             if judgment is not None:
                 rows.append({
