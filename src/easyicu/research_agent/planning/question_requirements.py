@@ -120,7 +120,7 @@ from ..research_context.question_abbreviations import (
     ph_diagnostics_requested,
     statistical_only_clinical_alias,
 )
-from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
+from ..schema import AnalysisPlan, AnalysisStep, ResearchContext, ValidationFinding
 from .analysis_types import canonical_analysis_family
 from .outcome_requirements import RequestedOutcomeRequirement
 from .progressive_contract import (
@@ -1703,40 +1703,48 @@ def _typed_clause_owner_evidence(
     return None
 
 
+def _analysis_role_columns(step: AnalysisStep, *, plan: AnalysisPlan, sealed: Sequence[str]) -> set[str]:
+    from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
+
+    if not isinstance(step, AnalysisStep) or step.planned_analysis_role not in ANALYSIS_ROLES:
+        return set()
+    columns = {
+        name for model in step.model_requirements
+        if model.required_for_step_success and model.analysis_role == step.planned_analysis_role
+        for name in (model.exposure_source, model.outcome)
+    }
+    if ordered := ordered_stratified_spec_for_step(step, plan=plan):
+        columns.update(filter(None, (ordered.ordered_exposure, ordered.binary_outcome, ordered.continuous_outcome)))
+    if outcomes := declared_runtime_outcomes(step):
+        columns.update(outcomes)
+        if sealed and sealed[0] in step.inputs and step.planned_analysis_role == "primary":
+            columns.add(sealed[0])
+    return columns
+
+
+def _concept_names(column: str, plan: AnalysisPlan) -> tuple[str, ...]:
+    from easyicu.concept.catalog import CONCEPT_DICTIONARY
+
+    return tuple(filter(None, (
+        column, column.replace("_", " "), getattr(plan, "display_labels", {}).get(column),
+        *(CONCEPT_DICTIONARY.get(column) or ())[:2],
+    )))
+
+
 def _analysis_role_clause_evidence(
     clause: str, *, plan: AnalysisPlan, denoted: Sequence[frozenset[str]], sealed: Sequence[str],
 ) -> dict[str, Any] | None:
     """Match an unqualified analysis coordinate to the step declaring its role."""
-    from easyicu.concept.catalog import CONCEPT_DICTIONARY
-
-    from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
-
     text = _ASSOCIATION_TAIL.sub("", _ASSOCIATION_LEAD.sub("", normalize_question_quote(clause).rstrip(".?!")))
     names = [name.strip() for name in _ASSOCIATION_JOIN.split(text)]
     eligible = set().union(*denoted)
     owners = []
     for step in plan.steps:
-        if step.planned_analysis_role not in ANALYSIS_ROLES:
-            continue
-        columns = {
-            name for model in step.model_requirements
-            if model.required_for_step_success and model.analysis_role == step.planned_analysis_role
-            for name in (model.exposure_source, model.outcome)
-        }
-        if ordered := ordered_stratified_spec_for_step(step, plan=plan):
-            columns.update(filter(None, (ordered.ordered_exposure, ordered.binary_outcome, ordered.continuous_outcome)))
-        if outcomes := declared_runtime_outcomes(step):
-            columns.update(outcomes)
-            if sealed and step.planned_analysis_role == "primary":
-                columns.add(sealed[0])
-        columns.intersection_update(step.inputs)
+        columns = _analysis_role_columns(step, plan=plan, sealed=sealed).intersection(step.inputs)
         aliases = {
             normalize_question_quote(alias)
             for column in columns if not eligible or column in eligible
-            for alias in (
-                column, column.replace("_", " "), plan.display_labels.get(column),
-                *(CONCEPT_DICTIONARY.get(column) or ())[:2],
-            ) if alias
+            for alias in _concept_names(column, plan)
         }
         if text in aliases or all(name in aliases for name in names):
             owners.append(step.step_id)
@@ -1787,12 +1795,29 @@ def _standard_report_clause(clause: str, *, plan: AnalysisPlan) -> dict[str, Any
     }
 
 
+def _measured_input_groups(
+    denoted: Sequence[frozenset[str]], *, matcher: QuestionQuoteMatcher,
+    plan: AnalysisPlan, named_only: bool = True,
+) -> tuple[frozenset[str], ...]:
+    if not denoted:
+        return ()
+    statistical_aliases = {
+        statistical_only_clinical_alias(matcher.question, term)
+        for term in ("proportional_hazards", "hazard_ratio", "positive_likelihood_ratio")
+    }
+    return tuple(
+        columns for columns in denoted if not statistical_aliases.intersection(columns)
+        and (not named_only or any(matcher.find(alias) for column in columns for alias in _concept_names(column, plan)))
+    )
+
+
 def _ph_diagnostics_owners(
     quote: str,
     *,
     matcher: QuestionQuoteMatcher,
     plan: AnalysisPlan,
-    denoted: Sequence[frozenset[str]],
+    inputs: Sequence[frozenset[str]],
+    registered: Mapping[str, set[str]],
     offset: int = 0,
 ) -> tuple[str, ...] | None:
     """Return the PH owners, or None when the quote requests a different analysis."""
@@ -1804,25 +1829,19 @@ def _ph_diagnostics_owners(
         requested = ph_diagnostics_requested(matcher.question, start=span.start, end=span.end)
     if not requested:
         return None
-    # A compound parent can carry inputs from sibling clauses. Keep inputs
-    # named in this clause and resolve statistical abbreviations locally.
-    statistical_aliases = {
-        statistical_only_clinical_alias(quote, "proportional_hazards"),
-        statistical_only_clinical_alias(quote, "hazard_ratio"),
-    }
-    local = QuestionQuoteMatcher(quote)
-    inputs = [
-        columns for columns in denoted if not statistical_aliases.intersection(columns)
-        and any(local.find(column) or local.find(column.replace("_", " ")) for column in columns)
-    ]
-    return survival_ph_diagnostics_owner_steps(plan, inputs)
+    return tuple(
+        owner for owner in survival_ph_diagnostics_owner_steps(plan)
+        if all(columns & registered[owner] for columns in inputs)
+    )
 
 
 def _judge_clauses(
     item: QuestionRequirement, *, requirements: Sequence[QuestionRequirement],
     plan: AnalysisPlan, host_facts: Sequence[Mapping[str, Any]],
     matcher: QuestionQuoteMatcher,
-    relatives: Callable[[str], frozenset[str]] | None = None,
+    denoted: Sequence[frozenset[str]],
+    registered: Mapping[str, set[str]],
+    missing_named_input: bool,
     sealed_owner_concepts: Mapping[str, Collection[str]] | None = None,
     compiled_plan_sha256: str | None = None,
     survival_design: Mapping[str, Any] | None = None,
@@ -1838,17 +1857,16 @@ def _judge_clauses(
     step_ids = {step.step_id for step in plan.steps}
     proposal = getattr(plan, "adjustment_proposal", None)
     proposal_present = bool(proposal and proposal.source_step_id in step_ids)
-    denoted = [
-        relatives(concept) if relatives is not None else frozenset({concept})
-        for concept in item.concepts
-    ]
+    registered_columns = set().union(*registered.values())
     quote_span = matcher.find(item.quote)
     for index, clause in enumerate(clauses):
+        # A compound item can carry coordinates from its other clauses.
+        local_inputs = _measured_input_groups(denoted, matcher=QuestionQuoteMatcher(clause), plan=plan)
         if item.kind == "analysis" and (survival_facet := _survival_design_facet(clause)):
             rows.append(_survival_clause_row(survival_facet, clause, survival_design))
             continue
         if item.kind == "analysis" and (database := source_icu_population_database(clause)):
-            owners = _source_population_owners(database, plan=plan, source=source_population)
+            owners = _source_population_owners(database, plan=plan, source=source_population, denoted=local_inputs)
             rows.append({
                 "quote": clause, "disposition": "covered" if owners else "not_covered",
                 "evidence": {
@@ -1858,14 +1876,19 @@ def _judge_clauses(
                 } if owners else None,
             })
             continue
+        if any(not columns & registered_columns for columns in local_inputs):
+            rows.append({"quote": clause, "disposition": "not_covered", "evidence": None})
+            continue
         if (report := _standard_report_clause(clause, plan=plan)) is not None:
-            rows.append(report)
+            rows.append({"quote": clause, "disposition": "not_covered", "evidence": None} if missing_named_input else report)
             continue
         ph_owners = _ph_diagnostics_owners(
-            clause, matcher=matcher, plan=plan, denoted=denoted,
+            clause, matcher=matcher, plan=plan, inputs=local_inputs, registered=registered,
             offset=quote_span.start if quote_span else 0,
         )
         if ph_owners is not None:
+            if missing_named_input:
+                ph_owners = ()
             rows.append({
                 "quote": clause,
                 "disposition": "covered" if ph_owners else "not_covered",
@@ -1896,7 +1919,7 @@ def _judge_clauses(
         # Planner attached to their parent do not narrow their stated scope.
         planned = requested_plan_deliverables(clause, checks_only=bool(item.concepts))
         if planned:
-            delivery = planned_delivery_evidence(planned, plan=plan)
+            delivery = None if missing_named_input else planned_delivery_evidence(planned, plan=plan)
             rows.append({
                 "quote": clause, "disposition": "covered" if delivery else "not_covered",
                 "evidence": {**delivery, "source_ref": "analysis_plan.json"} if delivery else None,
@@ -2321,6 +2344,12 @@ def judge_question_requirements(
     contract = _recorded_host_statement(_SURVIVAL_DESIGN_FACT, host_facts, valid_digests)
     survival_design = landmark_survival_design_evidence(plan, contract) if contract is not None else None
     source_population = _recorded_host_statement(_SOURCE_ICU_POPULATION_FACT, host_facts, valid_digests)
+    registered = {
+        step.step_id: set(step.inputs) | _analysis_role_columns(step, plan=plan, sealed=sealed)
+        | set((sealed_owner_concepts or {}).get(str(getattr(step, "method", None) or "").strip(), ()))
+        for step in plan.steps
+    }
+    registered_columns = set().union(*registered.values())
     judged = tuple(
         _judge(
             item,
@@ -2336,6 +2365,8 @@ def judge_question_requirements(
             matcher=matcher,
             survival_design=survival_design,
             source_population=source_population,
+            registered=registered,
+            registered_columns=registered_columns,
         )
         for item in requirements
     )
@@ -2432,6 +2463,8 @@ def _judge(
     host_facts: Sequence[Mapping[str, Any]],
     sealed: Sequence[str],
     matcher: QuestionQuoteMatcher,
+    registered: Mapping[str, set[str]],
+    registered_columns: set[str],
     decisions: Sequence[ExposureArrangementDecision] = (),
     compiled_plan_sha256: str | None = None,
     named: Sequence[NamedQuestionConcept] = (),
@@ -2461,8 +2494,17 @@ def _judge(
             fact=f"Covered by default report section: {default_section}.",
             default_section=default_section,
         )
+    denoted = [relatives(concept) for concept in item.concepts]
+    missing_named_input = any(
+        not columns & registered_columns
+        for columns in _measured_input_groups(denoted, matcher=matcher, plan=plan)
+    )
     if item.kind in {"analysis", "delivery"} and not item.gap and not requirement_clauses(item):
         if (surface := _standard_report_clause(item.quote, plan=plan)) is not None:
+            if missing_named_input:
+                return JudgedRequirement(
+                    item, "not_covered", QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"], host_judged=True,
+                )
             return JudgedRequirement(
                 item, surface["disposition"], surface["reason_code"], host_judged=True,
                 default_section=surface.get("default_section"),
@@ -2478,7 +2520,7 @@ def _judge(
         if item.kind in {"analysis", "delivery"}
         and (item.gap is None or (not item.concepts and item.gap.concept is None)) else ()
     )
-    delivery = planned_delivery_evidence(planned, plan=plan) if planned else None
+    delivery = planned_delivery_evidence(planned, plan=plan) if planned and not missing_named_input else None
     if delivery is not None:
         return JudgedRequirement(
             item, "covered", HOST_DELIVERY_REASON, host_judged=True,
@@ -2497,7 +2539,6 @@ def _judge(
             item, exposures, plan=plan, sealed=sealed, relatives=relatives, decision=decision,
             decided_primary=primary,
         )
-    denoted = [relatives(concept) for concept in item.concepts]
     if survival_design is not None and not any(
         step.step_id in survival_design["owner_step_ids"]
         and all(columns.intersection(step.inputs) for columns in denoted)
@@ -2510,7 +2551,9 @@ def _judge(
         plan=plan,
         host_facts=host_facts,
         matcher=matcher,
-        relatives=relatives,
+        denoted=denoted,
+        registered=registered,
+        missing_named_input=missing_named_input,
         sealed_owner_concepts=sealed_owner_concepts,
         compiled_plan_sha256=compiled_plan_sha256,
         survival_design=survival_design,
@@ -2552,7 +2595,9 @@ def _judge(
                 clauses=(_survival_clause_row(survival_facet, item.quote, survival_design),),
             )
     if item.kind in {"analysis", "claim_boundary_statement"} and item.gap is None:
-        ph_owners = _ph_diagnostics_owners(item.quote, matcher=matcher, plan=plan, denoted=denoted)
+        # An atomic diagnostic inherits its attached inputs from the whole question.
+        inputs = _measured_input_groups(denoted, matcher=matcher, plan=plan, named_only=False)
+        ph_owners = _ph_diagnostics_owners(item.quote, matcher=matcher, plan=plan, inputs=inputs, registered=registered)
         if ph_owners is not None:
             return JudgedRequirement(
                 item, "covered" if ph_owners else "not_covered",
