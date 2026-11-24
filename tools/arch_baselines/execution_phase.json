@@ -250,8 +250,8 @@
       "shim_bypass_violations": []
     },
     "schema.py": {
-      "loc": 3185,
-      "sha256": "704c044307ccb021a837da5571a54ddd70af0e016afde4e029614a24b4fd7e56",
+      "loc": 3196,
+      "sha256": "2aa78e2c557df990a79a31f34619a745e8c84253d80995e4ebdbab52c4bf3c36",
       "intra_package_import_edges": 25,
       "shim_bypass_violations": []
     },
@@ -412,7 +412,7 @@
       "callable_closure_captured_names": 1
     }
   },
-  "baseline_reason": "Supervisor-approved C156 reseal (2026-11-24): additions-only schema.py change (host-only SkipJsonSchema AnalysisPlan.target_trial_method_switch receipt plus its import; Planner-facing descriptions kept byte for byte): schema.py +4 LOC (3181->3185), intra_package_import_edges unchanged at 25. Targeted hand move of this entry only; every other file and function entry, the tool digest and thresholds stay as they were.",
+  "baseline_reason": "Supervisor-approved C155 reseal #2 (2026-11-24): additions-only schema.py change (one AnalysisStep model_requirements clause that admits a separate secondary/sensitivity signed_landmark_restricted_cubic_spline owner with exactly one matching requirement and a runtime outcome contract bound to its ICU rules; every other case re-raises the original rejection, pinned by test_s732c155_schema_clause_bounds.py): schema.py +11 LOC (3185->3196), intra_package_import_edges unchanged at 25. Targeted hand move of this entry only; every other file and function entry, the tool digest and thresholds stay as they were.",
   "baseline_history": [
     {
       "reason": "Re-baselined after the 2026-07-24..2026-07-27 external-review hardening batch (19 commits): fail-closed concept outcomes, human-review state drift + payload-tamper guards, provider budget/resume accounting, three deterministic executors, scientific-table validation. All growth is reviewed hardening, not drift. Decomposing pipeline.py / execution/phase.py / repairs/source.py remains the open architectural workstream and is NOT authorized by this refresh.",
@@ -1304,6 +1304,15 @@
         "schema.py": {
           "loc_was": 3181,
           "loc_now": 3185
+        }
+      }
+    },
+    {
+      "reason": "Supervisor-approved C155 reseal #2 (2026-11-24): additions-only schema.py change (one AnalysisStep model_requirements clause that admits a separate secondary/sensitivity signed_landmark_restricted_cubic_spline owner with exactly one matching requirement and a runtime outcome contract bound to its ICU rules; every other case re-raises the original rejection, pinned by test_s732c155_schema_clause_bounds.py): schema.py +11 LOC (3185->3196), intra_package_import_edges unchanged at 25. Targeted hand move of this entry only; every other file and function entry, the tool digest and thresholds stay as they were.",
+      "accepted_growth": {
+        "schema.py": {
+          "loc_was": 3185,
+          "loc_now": 3196
         }
       }
     }
