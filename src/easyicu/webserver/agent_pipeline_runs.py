@@ -1966,6 +1966,7 @@ def _record_pipeline_failure(
     if execution_retry_id is None:
         # The allowlisted owner projection has already validated the code.
         typed = _receipt_typed_failure(exc, code)
+        from easyicu.webserver.pi_copilot.baseline_plan_decision import baseline_stop_decision
         from easyicu.webserver.pi_copilot.plan_decisions import (
             capability_gap_stop_decision,
             covariate_operationalization_stop_decision,
@@ -1980,6 +1981,7 @@ def _record_pipeline_failure(
             or covariate_operationalization_stop_decision(
                 study, code=code, exc=exc,
             )
+            or baseline_stop_decision(study, run_id=wrapper_dir.name, code=code, exc=exc)
         )
         reason_code = typed.get("reason_code")
         cause_code = typed.get("cause_code")
@@ -8328,6 +8330,16 @@ def make_research_pipeline_run_runner(
                 raw = development_resume_requirement(execution.development_resume_scope, name, current)
                 restored.append(model.model_validate(raw) if raw is not None else None)
             bound_baseline_requirements, bound_population_requirements, bound_analysis_inputs = restored
+        elif metadata_only_planning and execution_resume_inputs is None and bound_baseline_requirements is not None:
+            from easyicu.webserver.pi_copilot.baseline_plan_decision import baseline_after_confirmation
+
+            retained_baseline = baseline_after_confirmation(study, bound_baseline_requirements)
+            if retained_baseline is None:
+                bound_plan_revision_contract += (
+                    "\n\nThe researcher confirmed using the signed design's baseline scope. "
+                    "The previous baseline roster is no longer a requirement for this candidate."
+                )
+            bound_baseline_requirements = retained_baseline
         _progress(job, step="provider", label="Research Agent provider authorized")
         request_timeout, request_hard_timeout = _provider_request_timeouts_for_budget(
             selected_budget_mode
@@ -9779,12 +9791,14 @@ def make_research_pipeline_run_runner(
                     str(job.id) if execution_resume_target is not None else None
                 ),
             )
+            from easyicu.webserver.pi_copilot.baseline_plan_decision import baseline_stop_result
             from easyicu.webserver.pi_copilot.plan_decisions import capability_gap_stop_result
             from easyicu.webserver.pi_copilot.survival_plan_decision import family_stop_result
 
             decision_result = (
                 family_stop_result(wrapper_dir)
                 or capability_gap_stop_result(wrapper_dir)
+                or baseline_stop_result(wrapper_dir)
             )
             if decision_result is not None:
                 return decision_result

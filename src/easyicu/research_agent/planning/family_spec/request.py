@@ -20,6 +20,7 @@ from easyicu.utils.death_time_semantics import (
 )
 
 from ...authority.declared_levels import closed_planning_levels_for
+from ...canonical_json import canonical_sha256
 from ...concept_availability import concept_records_one_value_per_stay, variable_source_unavailability
 from ...contracts.model_terms import level_spelling
 from ...contracts.primary_cohort import study_population_product_for
@@ -52,7 +53,7 @@ from ..analysis_types import (
     longitudinal_trajectory_requested,
     requested_exposure_occurrence_cues,
 )
-from ..baseline_requirements import baseline_requirement_projection
+from ..baseline_requirements import baseline_requirement_projection, context_baseline_requirements
 from ..cohort_contract import event_status_reading
 from ..cohort_predicate_domain import authorized_population_mode, population_grouping_resolution
 from ..exposure_group_compile import exposure_group_contrast
@@ -1654,7 +1655,17 @@ def _bind_accepted_baseline_rows(
     if request.family_id in SEALED_SUITE_FAMILY_IDS and any(
         table["variables"] for table in projection["tables"]
     ):
-        _require_sealed_table_one(request, projection)
+        try:
+            _require_sealed_table_one(request, projection)
+        except FamilySpecError as exc:
+            if exc.reason_code == "family_spec_accepted_baseline_unsatisfiable" and (
+                request.sealed_trajectory is not None
+                or request.sealed_feasibility is not None
+                or request.sealed_survival_suite is not None
+            ):
+                conflict = "no_table" if request.sealed_survival_suite is None else "outside_table"
+                raise AcceptedBaselineSuiteConflict(context, conflict, exc) from exc
+            raise
         return request
     group_column = table_one_group_column(request)
     if group_column is None:
@@ -1699,6 +1710,19 @@ def _bind_accepted_baseline_rows(
     )
 
 
+class AcceptedBaselineSuiteConflict(FamilySpecError):
+    """An inherited roster needs a researcher choice before fresh planning."""
+
+    def __init__(self, context: ResearchContext, conflict: str, error: FamilySpecError) -> None:
+        roster = context_baseline_requirements(context)
+        assert roster is not None
+        self.roster_sha256 = canonical_sha256(roster.model_dump(mode="json"))
+        self.conflict = conflict
+        super().__init__(
+            error.reason_code, str(error).removeprefix(f"{error.reason_code}: "), path=error.path,
+        )
+
+
 def _require_sealed_table_one(request: FamilySpecRequest, projection: Mapping[str, Any]) -> None:
     """Refuse an accepted roster a sealed suite's own Table 1 does not describe.
 
@@ -1706,9 +1730,8 @@ def _require_sealed_table_one(request: FamilySpecRequest, projection: Mapping[st
     by exposure status, in the template's baseline step and again on the
     landmark risk set.  A reviewed candidate's roster therefore survives the
     replan when it is grouped by that exposure and every row binds one of
-    those columns.  A row outside the sealed roster could not be kept, and the
-    trajectory and feasibility suites replace the plan's steps with no Table 1
-    at all; both are refused before any Provider call.
+    those columns. An incompatible inherited roster needs a review decision
+    before planning can proceed on the signed suite.
     """
 
     sealed = request.sealed_survival_suite

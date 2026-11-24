@@ -1685,6 +1685,28 @@ def _enrich_plan_review(
 
     payloads = review.get("artifact_payloads")
     payloads = payloads if isinstance(payloads, Mapping) else {}
+    from .baseline_plan_decision import baseline_choice_confirmed, pending_baseline_question
+
+    if snapshot.next_action_code in {"failed_pipeline_requires_fresh_plan", "plan_scientific_changes_required"}:
+        baseline_question = pending_baseline_question(study, payloads)
+        if baseline_question is not None:
+            return snapshot.model_copy(update={
+                "next_action_code": "plan_scientific_changes_required",
+                "next_actions": [],
+                "plan_execution_ready": False,
+                "stages": [
+                    stage.model_copy(update={
+                        "status": "review_required", "reason_code": "plan_scientific_changes_required",
+                    }) if stage.id == "plan" else stage
+                    for stage in snapshot.stages
+                ],
+                "plan_review_summary": {"authorization_questions": [baseline_question]},
+            })
+        if baseline_choice_confirmed(study, payloads):
+            return snapshot.model_copy(update={
+                "next_action_code": "plan_configuration_superseded", "plan_execution_ready": False,
+                "next_actions": [], "plan_review_summary": None,
+            })
     decision = pending_survival_decision(
         study, payloads, wrapper_dir=Path(review["project_dir"]) if review.get("project_dir") else None,
     )
