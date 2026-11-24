@@ -28,6 +28,7 @@ verified the complete typed phase handoff; legacy/test pauses remain honestly
 from __future__ import annotations
 
 import json
+import re
 import os
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -66,7 +67,7 @@ from ..contracts.runtime import (
 )
 from ..planning.approval_stops import DELIVERY_APPROVAL_STOPS, delivery_approval_stop, judged_on_plan_under_review
 from ..planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT, RequestedOutcomeRequirement
-from ..planning.question_quote import normalize_question_quote
+from ..planning.question_quote import QuestionQuoteMatcher, normalize_question_quote
 from ..providers.structured_retry import automatic_retry_limit
 from ..schema import AnalysisPlan, PipelineResult, ValidationFinding
 
@@ -1503,7 +1504,7 @@ def _requirement_key(row: Mapping[str, Any]) -> _RequirementKey:
 class _CarriedRequirement:
     """Host-captured prior claim and citing-step digests for revision carry-forward."""
 
-    prior_disposition: Literal["attested", "covered"]
+    prior_disposition: str
     citing_step_hashes: tuple[tuple[str, str], ...]
     stated: Mapping[str, Any]
     judged_row: Mapping[str, Any]
@@ -1615,7 +1616,7 @@ def _extract_planning_context(planning_record: Mapping[str, Any]) -> dict[str, A
         "sealed": list(planning_record.get("sealed") or ()),
         "context_sha256": str(coverage["context_sha256"]),
     }
-    for optional_key in ("sealed_owner_concepts", "host_facts", "exposure_decisions"):
+    for optional_key in ("sealed_owner_concepts", "host_facts", "exposure_decisions", "named_concepts"):
         if optional_key in planning_record and planning_record[optional_key]:
             context[optional_key] = deepcopy(planning_record[optional_key])
     return context
@@ -1648,16 +1649,9 @@ def _build_carry_candidate(
     planning_context: Mapping[str, Any] | None,
 ) -> _CarriedRequirement | None:
     disposition = row.get("disposition")
-    if (
-        disposition not in _CARRYABLE_DISPOSITIONS
-        or row.get("restored_by_host")
-        or not plan_hashes
-        or planning_context is None
-    ):
+    if not isinstance(disposition, str) or planning_context is None:
         return None
     citing = _citing_step_ids(row)
-    if not citing or any(step_id not in plan_hashes for step_id in citing):
-        return None
     stated_items = planning_record.get("stated")
     if not isinstance(stated_items, Sequence):
         return None
@@ -1666,7 +1660,8 @@ def _build_carry_candidate(
         return None
     return _CarriedRequirement(
         prior_disposition=disposition,
-        citing_step_hashes=tuple((step_id, plan_hashes[step_id]) for step_id in citing),
+        citing_step_hashes=tuple((step_id, plan_hashes[step_id]) for step_id in citing)
+        if all(step_id in plan_hashes for step_id in citing) else (),
         stated=deepcopy(dict(stated)),
         judged_row=deepcopy(dict(row)),
         planning_context=deepcopy(dict(planning_context)),
@@ -1683,6 +1678,8 @@ def _attempt_carry_forward(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
     """Verify citing step identity and re-judge a carried-forward requirement on the revised plan."""
 
+    if candidate.prior_disposition not in _CARRYABLE_DISPOSITIONS or not candidate.citing_step_hashes:
+        return None, None, None
     if revised_plan is None or not revised_plan_hashes:
         return (
             None,
@@ -1714,10 +1711,30 @@ def _attempt_carry_forward(
             + ".",
         )
 
-    from ..planning.question_requirements import (
-        QuestionRequirementsError,
-        judge_recorded_requirements,
+    row, record, failure = _rejudge_omitted_requirement(
+        candidate, revised_plan=revised_plan, revised_planning_record=revised_planning_record, question=question,
     )
+    if row is None:
+        return None, None, failure
+    allowed = {"covered"} if candidate.prior_disposition == "covered" else _CARRYABLE_DISPOSITIONS
+    if row["disposition"] not in allowed:
+        return (
+            None, None, "Omitted requirement failed re-judgment on the revised plan "
+            f"(disposition={row['disposition']}, reason={row['reason_code']}).",
+        )
+    if not _citing_step_ids(row):
+        return None, None, "Omitted requirement failed re-judgment on the revised plan (no citing steps confirmed)."
+    return {**row, "carried_forward_by_host": True}, record, None
+
+
+def _rejudge_omitted_requirement(
+    candidate: _CarriedRequirement,
+    *,
+    revised_plan: AnalysisPlan,
+    revised_planning_record: Mapping[str, Any],
+    question: str | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+    from ..planning.question_requirements import QuestionRequirementsError, judge_recorded_requirements
 
     ctx = candidate.planning_context
     denoted: dict[str, list[str]] = {
@@ -1751,12 +1768,13 @@ def _attempt_carry_forward(
         "route": ctx["route"],
         "question": ctx.get("question") or question or revised_plan.research_question,
         "stated": [stated_copy],
-        "named_concepts": [],
+        "named_concepts": list(revised_planning_record.get("named_concepts") or ctx.get("named_concepts") or ()),
         "denoted_columns": denoted,
         "sealed": list(ctx.get("sealed") or ()),
         **({"sealed_owner_concepts": sealed_owner_concepts} if sealed_owner_concepts else {}),
         **({"host_facts": host_facts} if host_facts else {}),
-        **({"exposure_decisions": list(ctx["exposure_decisions"])} if ctx.get("exposure_decisions") else {}),
+        "exposure_decisions": revised_planning_record.get("exposure_decisions", ctx.get("exposure_decisions", [])),
+        "compiled_plan_sha256": revised_planning_record.get("compiled_plan_sha256"),
         "question_effect_measures": [],
         "judged": [judged_seed],
         "coverage": {"context_sha256": ctx["context_sha256"]},
@@ -1779,27 +1797,7 @@ def _attempt_carry_forward(
             None,
             "Omitted requirement failed re-judgment on the revised plan (unexpected judgment cardinality).",
         )
-    rejudged = judgment.judged[0]
-    if candidate.prior_disposition == "covered":
-        passed = rejudged.disposition == "covered"
-    else:
-        passed = rejudged.disposition in _CARRYABLE_DISPOSITIONS
-    if not passed:
-        return (
-            None,
-            None,
-            f"Omitted requirement failed re-judgment on the revised plan "
-            f"(disposition={rejudged.disposition}, reason={rejudged.reason_code}).",
-        )
-    rejudged_row = rejudged.row()
-    if not _citing_step_ids(rejudged_row):
-        return (
-            None,
-            None,
-            "Omitted requirement failed re-judgment on the revised plan (no citing steps confirmed).",
-        )
-    rejudged_row["carried_forward_by_host"] = True
-    return rejudged_row, judgment.record, None
+    return judgment.judged[0].row(), judgment.record, None
 
 
 def _next_available_requirement_id(preferred: str, used_ids: set[str]) -> str:
@@ -1813,6 +1811,93 @@ def _next_available_requirement_id(preferred: str, used_ids: set[str]) -> str:
     while f"r{suffix}" in used_ids:
         suffix += 1
     return f"r{suffix}"
+
+
+def _restore_decomposed_sentence(
+    candidate: _CarriedRequirement,
+    *,
+    revised_plan: AnalysisPlan,
+    revised_planning_record: Mapping[str, Any],
+    question: str | None,
+) -> dict[str, Any] | None:
+    """Recover a failed extraction from complete, freshly verified child quotes."""
+    from ..planning.question_requirements import (
+        INVALID_REQUIREMENT_CLAUSES,
+        QuestionRequirement,
+        QuestionRequirementsError,
+        judge_recorded_requirements,
+    )
+
+    stated = candidate.stated
+    if (
+        stated.get("extraction_issue") != INVALID_REQUIREMENT_CLAUSES
+        or stated.get("analysis_exposures")
+        or stated.get("gap")
+    ):
+        return None
+    source = QuestionQuoteMatcher(question or revised_plan.research_question).find_unique(stated["quote"])
+    if source is None:
+        return None
+    try:
+        revised = judge_recorded_requirements(revised_planning_record, plan=revised_plan, question=question)
+    except (QuestionRequirementsError, KeyError, TypeError, ValueError):
+        return None
+    matcher = QuestionQuoteMatcher(stated["quote"])
+    fragments = []
+    for entry in revised.judged:
+        if entry.disposition != "covered" or not entry.verified_by_host or not entry.owner_step_ids:
+            continue
+        span = matcher.find_unique(entry.quoted_text)
+        if span is not None:
+            fragments.append((span.start, span.end, entry))
+    fragments.sort(key=lambda fragment: (fragment[0], -fragment[1]))
+    clauses = []
+    kinds = set()
+    cursor = 0
+    for start, end, entry in fragments:
+        if start < cursor:
+            continue
+        cursor = end
+        kinds.add(entry.requirement.kind)
+        clauses.append({
+            "quote": entry.quoted_text, "disposition": "covered", "reason_code": entry.reason_code,
+            "evidence": {
+                "source": "host_verified",
+                "source_ref": "question_requirements.json",
+                "owner_step_ids": list(entry.owner_step_ids),
+            },
+        })
+    if len(clauses) < 2 or ("analysis" != stated["kind"] and stated["kind"] not in kinds):
+        return None
+    try:
+        QuestionRequirement.model_validate({
+            "id": stated["id"], "kind": "analysis", "quote": stated["quote"], "coverage": "plan",
+            "clauses": [clause["quote"] for clause in clauses],
+        })
+    except ValidationError:
+        # The source-span validator rejects any substantive text left between quotes.
+        return None
+    return {
+        **candidate.judged_row,
+        "disposition": "covered", "reason_code": "question_methods_clauses_covered",
+        "verified_by_host": True, "restored_by_host": True, "clauses": clauses,
+        "quote": source.text, "quote_span": {"start": source.start, "end": source.end},
+        "gap_fact": None,
+        "owner_step_ids": list(dict.fromkeys(
+            step_id for clause in clauses for step_id in clause["evidence"]["owner_step_ids"]
+        )),
+    }
+
+
+def _attested_row_index(judged: Sequence[Mapping[str, Any]], key: _RequirementKey) -> int | None:
+    return next((
+        index for index, row in enumerate(judged)
+        if row.get("disposition") == "attested"
+        and row.get("verified_by_host") is not True
+        and not row.get("restored_by_host")
+        and isinstance(row.get("quote"), str)
+        and _requirement_key(row) == key
+    ), None)
 
 
 def _persist_carried_rows(
@@ -1837,9 +1922,23 @@ def _persist_carried_rows(
     )
     for carried_row, judgment_record in carried_entries:
         original_id = str(carried_row.get("id") or "")
-        assigned_id = _next_available_requirement_id(original_id, used_ids)
+        attested = (
+            _attested_row_index(judged, _requirement_key(carried_row)) if carried_row.get("restored_by_host") else None
+        )
+        replaced_id = judged[attested].get("id") if attested is not None else None
+        assigned_id = replaced_id or _next_available_requirement_id(original_id, used_ids)
         used_ids.add(assigned_id)
-        judged.append({**carried_row, "id": assigned_id, "carried_forward_by_host": True})
+        row = {**carried_row, "id": assigned_id}
+        if attested is None:
+            judged.append(row)
+        else:
+            judged[attested] = {**row, "plan_claim": _plan_claim(judged[attested])}
+            if coverage_records is not None and replaced_id:
+                prefix = f"question:{replaced_id}:"
+                coverage_records = [
+                    value for value in coverage_records
+                    if not str(value.get("requirement_id") or "").startswith(prefix)
+                ]
         if coverage_records is not None and isinstance(judgment_record.get("coverage"), Mapping):
             for cov_row in judgment_record["coverage"].get("records") or ():
                 if not isinstance(cov_row, Mapping):
@@ -1886,7 +1985,10 @@ class _ObservedRequirement:
     ) -> _ObservedRequirement:
         return cls(
             feedback=feedback,
-            clauses=frozenset(map(normalize_question_quote, feedback.get("clause_quotes") or ())),
+            clauses=frozenset(
+                re.sub(r"^(?:and |并)", "", normalize_question_quote(clause))
+                for clause in feedback.get("clause_quotes") or ()
+            ),
             verified=verified,
             kind=feedback.get("kind") or "",
             deliverable_kinds=tuple(sorted(feedback.get("deliverable_kinds") or ())),
@@ -2093,12 +2195,10 @@ def check_plan_requirements_for_repair(
 ) -> tuple[_RequirementRepair, ...]:
     """Read the host's judgment of the final shaped plan before it can pause.
 
-    Previously ``attested`` or ``covered`` requirements omitted by a revised draft
-    whose citing steps still exist with unchanged identity in the revised plan
-    are carried forward by the host and re-judged by the unchanged judge on the
-    revised plan (flagged ``carried_forward_by_host``). Requirements whose citing
-    steps changed or vanished, or whose re-judgment fails, remain real omissions
-    that retry with located feedback and otherwise restore as approval stops.
+    The host re-judges dropped requirements on the revised plan. Unchanged citing
+    steps can carry forward a prior attestation. A fresh host-verified judgment
+    can restore a covered statement after its owners have changed. Remaining
+    omissions retry with located feedback and restore as approval stops.
     """
     from ..planning.question_requirements import (
         QUESTION_REQUIREMENTS_FILENAME,
@@ -2146,6 +2246,7 @@ def check_plan_requirements_for_repair(
     # pass re-judgment by the unchanged judge on the revised plan.
     carried_entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
     carry_failure_facts: dict[tuple[_RequirementKey, str], str] = {}
+    restoration_rows: dict[tuple[_RequirementKey, str], dict[str, Any]] = {}
     for snapshot in reversed(state.observed):
         for key, previous in snapshot.items():
             missing_obs = _unmatched_observed(previous, present.get(key, ()))
@@ -2160,6 +2261,34 @@ def check_plan_requirements_for_repair(
                     revised_planning_record=planning_record,
                     question=question,
                 )
+                if rejudged_row is None and revised_plan is not None:
+                    rejudged_row = _restore_decomposed_sentence(
+                        candidate, revised_plan=revised_plan,
+                        revised_planning_record=planning_record, question=question,
+                    )
+                    if rejudged_row is not None:
+                        # Each child already contributes its own coverage rows.
+                        judgment_record = {}
+                if rejudged_row is None and revised_plan is not None and not candidate.stated.get("gap"):
+                    row, fresh_record, _ = _rejudge_omitted_requirement(
+                        candidate, revised_plan=revised_plan, revised_planning_record=planning_record,
+                        question=question,
+                    )
+                    if row is not None:
+                        if stated_clauses := candidate.stated.get("clauses"):
+                            row["stated_clauses"] = stated_clauses
+                        if row["disposition"] in {"covered", "covered_by_default_section"}:
+                            rejudged_row = {**row, "restored_by_host": True}
+                            judgment_record = fresh_record
+                        else:
+                            restoration_rows[(key, prior.feedback["requirement_id"])] = row
+                if rejudged_row is None:
+                    restored = restoration_rows.setdefault((key, prior.feedback["requirement_id"]), {})
+                    for field in ("concepts", "aim_role", "analysis_exposures"):
+                        if value := candidate.stated.get(field):
+                            restored[field] = value
+                    if clauses := candidate.stated.get("clauses"):
+                        restored["stated_clauses"] = clauses
                 if rejudged_row is not None and judgment_record is not None:
                     carried_entries.append((rejudged_row, judgment_record))
                     carried_obs = _row_to_observed(
@@ -2200,7 +2329,7 @@ def check_plan_requirements_for_repair(
         state.pending_observed = None
         raise _RetryPlan()
     if omitted:
-        _restore_omitted_rows(path, record, omitted)
+        _restore_omitted_rows(path, record, omitted, restoration_rows)
         return tuple(omitted)
     return ()
 
@@ -2219,7 +2348,10 @@ def _plan_claim(row: Mapping[str, Any]) -> dict[str, Any]:
     return claim
 
 
-def _restore_omitted_rows(path: Path, record: Mapping[str, Any], omitted: Sequence[_RequirementRepair]) -> None:
+def _restore_omitted_rows(
+    path: Path, record: Mapping[str, Any], omitted: Sequence[_RequirementRepair],
+    restoration_rows: Mapping[tuple[_RequirementKey, str], Mapping[str, Any]] | None = None,
+) -> None:
     """Put each dropped requirement back into the review record, marked as the host's doing."""
 
     from ..planning.question_requirements import QUESTION_REQUIREMENT_APPROVAL_STOPS
@@ -2229,29 +2361,23 @@ def _restore_omitted_rows(path: Path, record: Mapping[str, Any], omitted: Sequen
     for item in omitted:
         gap = item.get("gap")
         item_key = _requirement_key(item)
-        attested_index = next(
-            (
-                index
-                for index, existing in enumerate(judged)
-                if existing.get("disposition") == "attested"
-                and existing.get("verified_by_host") is not True
-                and not existing.get("restored_by_host")
-                and isinstance(existing.get("quote"), str)
-                and _requirement_key(existing) == item_key
-            ),
-            None,
-        )
+        attested_index = _attested_row_index(judged, item_key)
         assigned_id = (
             (judged[attested_index].get("id") if attested_index is not None else None)
             or _next_available_requirement_id(item["requirement_id"], used_ids)
         )
         used_ids.add(str(assigned_id))
+        current = (restoration_rows or {}).get((item_key, item["requirement_id"]), {})
         row: dict[str, Any] = {
+            **current,
             "id": assigned_id,
             "quote": item["quote"],
             "disposition": "capability_gap" if gap is not None else "not_covered",
             "verified_by_host": gap is None, "restored_by_host": True,
-            "clauses": [{"quote": quote, "disposition": "not_covered"} for quote in item.get("uncovered_clauses", ())],
+            "clauses": current.get("clauses") or [
+                {"quote": quote, "disposition": "not_covered"}
+                for quote in item.get("uncovered_clauses", ())
+            ],
         }
         if gap is not None:
             row.update(gap=gap, gap_verification=item["host_verdict"], gap_fact=item.get("host_fact"))

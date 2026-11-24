@@ -182,7 +182,7 @@ RUN_DELIVERY_ARTIFACT_NAMES = tuple(dict.fromkeys(
 # Neutral delivery grammar only. Unknown words (methods, data requests,
 # destinations, formats, etc.) leave a residue and keep ordinary gap handling.
 _DELIVERY_VERB = (
-    r"(?:\b(?:provide|include|deliver|(?:give|send)\s+me|export|generate|supply|share|render)\b"
+    r"(?:\b(?:provide|include|deliver|give(?:\s+me)?|send\s+me|export|generate|supply|share|render)\b"
     r"|\bincluding\b|提供|包含|包括|交付|导出|生成|给出)"
 )
 # Asking for the paper itself names no product kind; the card and the named
