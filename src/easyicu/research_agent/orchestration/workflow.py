@@ -67,7 +67,7 @@ from ..contracts.runtime import (
 )
 from ..planning.approval_stops import DELIVERY_APPROVAL_STOPS, delivery_approval_stop, judged_on_plan_under_review
 from ..planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT, RequestedOutcomeRequirement
-from ..planning.question_quote import normalize_question_quote
+from ..planning.question_quote import QuestionQuoteMatcher, normalize_question_quote
 from ..providers.structured_retry import automatic_retry_limit
 from ..schema import AnalysisPlan, PipelineResult, ValidationFinding
 
@@ -1813,6 +1813,82 @@ def _next_available_requirement_id(preferred: str, used_ids: set[str]) -> str:
     return f"r{suffix}"
 
 
+def _restore_decomposed_sentence(
+    candidate: _CarriedRequirement,
+    *,
+    revised_plan: AnalysisPlan,
+    revised_planning_record: Mapping[str, Any],
+    question: str | None,
+) -> dict[str, Any] | None:
+    """Recover a failed extraction from complete, freshly verified child quotes."""
+    from ..planning.question_requirements import (
+        INVALID_REQUIREMENT_CLAUSES,
+        QuestionRequirement,
+        QuestionRequirementsError,
+        judge_recorded_requirements,
+    )
+
+    stated = candidate.stated
+    if (
+        stated.get("extraction_issue") != INVALID_REQUIREMENT_CLAUSES
+        or stated.get("analysis_exposures")
+        or stated.get("gap")
+    ):
+        return None
+    source = QuestionQuoteMatcher(question or revised_plan.research_question).find_unique(stated["quote"])
+    if source is None:
+        return None
+    try:
+        revised = judge_recorded_requirements(revised_planning_record, plan=revised_plan, question=question)
+    except (QuestionRequirementsError, KeyError, TypeError, ValueError):
+        return None
+    matcher = QuestionQuoteMatcher(stated["quote"])
+    fragments = []
+    for entry in revised.judged:
+        if entry.disposition != "covered" or not entry.verified_by_host or not entry.owner_step_ids:
+            continue
+        span = matcher.find_unique(entry.quoted_text)
+        if span is not None:
+            fragments.append((span.start, span.end, entry))
+    fragments.sort(key=lambda fragment: (fragment[0], -fragment[1]))
+    clauses = []
+    kinds = set()
+    cursor = 0
+    for start, end, entry in fragments:
+        if start < cursor:
+            continue
+        cursor = end
+        kinds.add(entry.requirement.kind)
+        clauses.append({
+            "quote": entry.quoted_text, "disposition": "covered", "reason_code": entry.reason_code,
+            "evidence": {
+                "source": "host_verified",
+                "source_ref": "question_requirements.json",
+                "owner_step_ids": list(entry.owner_step_ids),
+            },
+        })
+    if len(clauses) < 2 or ("analysis" != stated["kind"] and stated["kind"] not in kinds):
+        return None
+    try:
+        QuestionRequirement.model_validate({
+            "id": stated["id"], "kind": "analysis", "quote": stated["quote"], "coverage": "plan",
+            "clauses": [clause["quote"] for clause in clauses],
+        })
+    except ValidationError:
+        # The source-span validator rejects any substantive text left between quotes.
+        return None
+    return {
+        **candidate.judged_row,
+        "disposition": "covered", "reason_code": "question_methods_clauses_covered",
+        "verified_by_host": True, "restored_by_host": True, "clauses": clauses,
+        "quote": source.text, "quote_span": {"start": source.start, "end": source.end},
+        "gap_fact": None,
+        "owner_step_ids": list(dict.fromkeys(
+            step_id for clause in clauses for step_id in clause["evidence"]["owner_step_ids"]
+        )),
+    }
+
+
 def _attested_row_index(judged: Sequence[Mapping[str, Any]], key: _RequirementKey) -> int | None:
     return next((
         index for index, row in enumerate(judged)
@@ -2185,6 +2261,14 @@ def check_plan_requirements_for_repair(
                     revised_planning_record=planning_record,
                     question=question,
                 )
+                if rejudged_row is None and revised_plan is not None:
+                    rejudged_row = _restore_decomposed_sentence(
+                        candidate, revised_plan=revised_plan,
+                        revised_planning_record=planning_record, question=question,
+                    )
+                    if rejudged_row is not None:
+                        # Each child already contributes its own coverage rows.
+                        judgment_record = {}
                 if rejudged_row is None and revised_plan is not None and not candidate.stated.get("gap"):
                     row, fresh_record, _ = _rejudge_omitted_requirement(
                         candidate, revised_plan=revised_plan, revised_planning_record=planning_record,

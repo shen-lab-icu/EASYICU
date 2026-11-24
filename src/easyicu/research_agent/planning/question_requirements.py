@@ -113,6 +113,7 @@ from ..canonical_json import canonical_sha256
 from ..contracts.association_execution import primary_binary_effect_measure
 from ..contracts.cohort_product_keys import sole_typed_cohort_input
 from ..contracts.descriptive_execution import exposure_outcome_distribution_execution_verdict
+from ..contracts.phenotype_comparison import is_host_comparison_step
 from ..contracts.scientific_runtime_ownership import declared_runtime_outcomes
 from ..contracts.model_tokens import BinaryEffectMeasure
 from ..contracts.primary_cohort import is_host_bound_cohort_publisher
@@ -1216,6 +1217,10 @@ _MEASUREMENT_AUDIT_CLAUSE_RE = re.compile(
     r"\b(?:missing(?:ness)?|measurement)\s+audit\b|\baudit\s+missing(?:ness)?\b|缺失审计|审计缺失|测量审计",
     re.IGNORECASE,
 )
+_UNSCOPED_MISSINGNESS_AUDIT = re.compile(
+    r"(?:(?:please )?(?:audit missingness|(?:perform |run )?(?:a )?missingness audit)"
+    r"|(?:请|并)?(?:重点)?(?:审计缺失|缺失审计))"
+)
 _SENSITIVITY_CLAUSE_RE = re.compile(
     r"\b(?:complete[- ]case|missing[- ]data)\s+sensitivity\b|\bsensitivity\s+analy(?:sis|ses)\b|缺失(?:处理|值)?敏感性|完整病例敏感性",
     re.IGNORECASE,
@@ -1227,6 +1232,16 @@ _COHORT_ATTRITION_CLAUSE_RE = re.compile(
 _PHENOTYPING_CLAUSE_RE = re.compile(
     r"\b(?:clinical\s+)?(?:subtypes?|phenotypes?|clusters?)\b|临床亚型|表型|聚类分型",
     re.IGNORECASE,
+)
+_PHENOTYPE_CHARACTERISTICS = re.compile(
+    r"(?:(?:and |please )?compar(?:e|ing) (?:the )?clinical characteristics "
+    r"(?:across|between|by) (?:the )?(?:subtypes|phenotypes|clusters)"
+    r"|(?:请|并)?比较各(?:临床)?(?:亚型|表型|聚类)的临床特征)"
+    r"(?P<outcome>(?: and | with |与|和|及|以及).+)?"
+)
+_PHENOTYPE_OUTCOME_LEAD = re.compile(r"^(?:and |with |与|和|及|以及)")
+_MORTALITY_LABEL = re.compile(
+    r"(?:(?:(?:in[- ]hospital|icu|hospital) )?(?:death|mortality)|(?:院内|住院|icu)?死亡)"
 )
 _ALTERNATIVE_CONJUNCTION_RE = re.compile(
     r"\b(?:or|vs\.?|versus)\b|或者|还是|或", re.IGNORECASE
@@ -1294,6 +1309,10 @@ def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
         return ()
     match = _METHOD_REQUEST.match(item.quote)
     if not match or not any(re.search(p, item.quote, re.IGNORECASE) for p in _METHOD_FACETS.values()):
+        if not item.clauses and _PHENOTYPE_CHARACTERISTICS.fullmatch(
+            normalize_question_quote(item.quote).rstrip(".?!")
+        ):
+            return (item.quote,)
         if (
             len(item.clauses) == 1
             and normalize_question_quote(item.clauses[0]) == normalize_question_quote(item.quote)
@@ -1704,6 +1723,19 @@ def _fact_matches_clause(fact: Mapping[str, Any], clause: str, facet: str) -> bo
     return True
 
 
+def _measurement_audit_owners(
+    quote: str, *, plan: AnalysisPlan, denoted: Sequence[frozenset[str]],
+) -> tuple[str, ...]:
+    if not _UNSCOPED_MISSINGNESS_AUDIT.fullmatch(normalize_question_quote(quote).rstrip(".?!")):
+        return measurement_audit_owner_steps(plan, denoted)
+    owners = set(measurement_audit_owner_steps(plan))
+    return tuple(
+        step.step_id for step in plan.steps if step.step_id in owners
+        and any(product.audit in {"measurement_missingness", "missingness_profile"}
+                for product in step.measurement_audit_spec.products)
+    )
+
+
 def _typed_clause_owner_evidence(
     clause: str,
     *,
@@ -1721,7 +1753,7 @@ def _typed_clause_owner_evidence(
         ),
         (
             _MEASUREMENT_AUDIT_CLAUSE_RE,
-            lambda: measurement_audit_owner_steps(plan, denoted),
+            lambda: _measurement_audit_owners(clause, plan=plan, denoted=denoted),
             "Typed measurement-audit step covers the requested missingness/measurement audit.",
         ),
         (
@@ -1782,6 +1814,46 @@ def _concept_names(column: str, plan: AnalysisPlan) -> tuple[str, ...]:
         column, column.replace("_", " "), getattr(plan, "display_labels", {}).get(column),
         *(CONCEPT_DICTIONARY.get(column) or ())[:2],
     )))
+
+
+def _phenotype_comparison_evidence(
+    clause: str, previous: str, *, plan: AnalysisPlan, inputs: Sequence[frozenset[str]],
+) -> dict[str, Any] | None:
+    """Bind clinical characteristics and their linked outcome to the frozen-group roster."""
+    text = normalize_question_quote(clause).rstrip(".?!")
+    features = _PHENOTYPE_CHARACTERISTICS.fullmatch(text)
+    outcome = features["outcome"] if features else (
+        text if _PHENOTYPE_OUTCOME_LEAD.match(text) and _PHENOTYPE_CHARACTERISTICS.fullmatch(
+            normalize_question_quote(previous)
+        ) else None
+    )
+    if features is None and outcome is None:
+        return None
+    target = _PHENOTYPE_OUTCOME_LEAD.sub("", (outcome or "").strip()).removesuffix("情况")
+    owners = []
+    for step in plan.steps:
+        if not is_host_comparison_step(step):
+            continue
+        spec = step.phenotype_comparison_spec
+        roster = {variable.name for variable in spec.variables}
+        outcomes = set(spec.outcome_columns)
+        if any(not group.intersection(roster) for group in inputs) or (features and not roster - outcomes):
+            continue
+        if target:
+            labels = {normalize_question_quote(name) for column in outcomes for name in _concept_names(column, plan)}
+            if target not in labels and not (
+                target in {"死亡", "death", "mortality"} and any(_MORTALITY_LABEL.fullmatch(label) for label in labels)
+            ):
+                continue
+        owners.append(step.step_id)
+    return {
+        "quote": clause, "disposition": "covered" if owners else "not_covered",
+        "evidence": {
+            "source": "host_verified", "source_ref": "analysis_plan.json",
+            "owner_step_ids": owners,
+            "statement": "The typed comparison describes the registered variables by frozen subtype.",
+        } if owners else None,
+    }
 
 
 def _analysis_role_clause_evidence(
@@ -2018,6 +2090,11 @@ def _judge_clauses(
             continue
         if any(not columns & registered_columns for columns in local_inputs):
             rows.append({"quote": clause, "disposition": "not_covered", "evidence": None})
+            continue
+        if item.kind == "analysis" and (comparison := _phenotype_comparison_evidence(
+            clause, clauses[index - 1] if index else "", plan=plan, inputs=local_inputs,
+        )) is not None:
+            rows.append(comparison)
             continue
         if owners := descriptive_owners.get(clause):
             rows.append({
@@ -2810,7 +2887,7 @@ def _judge(
         )
     if item.kind in {"measurement_audit", "sensitivity_analysis", "prediction_model", "phenotyping"} and item.gap is None:
         if item.kind == "measurement_audit":
-            owners = measurement_audit_owner_steps(plan, denoted)
+            owners = _measurement_audit_owners(item.quote, plan=plan, denoted=denoted)
         elif item.kind == "sensitivity_analysis":
             owners = sensitivity_analysis_owner_steps(plan, denoted)
         elif item.kind == "prediction_model":
