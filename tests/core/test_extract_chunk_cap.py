@@ -391,7 +391,8 @@ def test_measured_eicu_profile_can_authorize_full_cohort_above_legacy_size_cap()
     assert plan.mode == "one_shot"
     assert plan.reason_code == "measured_profile_fast_path"
     assert plan.batch_size == 200_859
-    assert plan.measured_peak_rss_mb == pytest.approx(1_104.6)
+    assert plan.measured_peak_rss_mb == pytest.approx(6.45 * 1024)
+    assert plan.required_available_memory_mb == pytest.approx(6.45 * 1024 * 1.10)
     assert plan.advisory is None
 
 
@@ -555,11 +556,13 @@ def test_eicu_full_request_uses_complete_measured_batch_coverage():
         available_memory_mb=8 * 1024,
     )
 
-    assert plan.reason_code == "measured_profile_fastest_safe_batch"
-    assert plan.batch_size == 25_000
-    assert plan.measured_peak_rss_mb == pytest.approx(7_435.9)
-    assert plan.required_available_memory_mb == pytest.approx(8_179.49)
-    assert plan.advisory is None
+    assert plan.mode == "patient_batches"
+    assert plan.reason_code == "measured_profile_insufficient_memory"
+    assert plan.batch_size == 7_570
+    assert plan.one_shot_stop_lower_bound_mb == pytest.approx(11.14 * 1024)
+    assert plan.measured_peak_rss_mb is None
+    assert plan.required_available_memory_mb is None
+    assert plan.advisory and plan.advisory_zh
 
 
 @pytest.mark.parametrize(("database", "total"), [("eicu", 200_859), ("miiv", 94_458)])

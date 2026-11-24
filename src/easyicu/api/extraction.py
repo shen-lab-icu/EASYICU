@@ -11,6 +11,7 @@ from easyicu.runtime import duckdb_spill
 import logging
 
 import os
+import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -1122,49 +1123,167 @@ def _scale_measured_batch_above_baseline(
     return min(int(total_patients), scaled)
 
 
-def _process_tree_rss_mb(root_pid: Optional[int] = None) -> float:
-    """Return current RSS for the specified process tree, defaulting to this process."""
-    if root_pid is None:
-        root_pid = os.getpid()
-    try:
-        import psutil
+_PROCFS_ROOT = Path("/proc")
+_CGROUP_V2_ROOT = Path("/sys/fs/cgroup")
 
-        root = psutil.Process(root_pid)
-        processes = [root, *root.children(recursive=True)]
-        rss = 0
-        seen = set()
-        for process in processes:
-            if process.pid in seen:
-                continue
-            seen.add(process.pid)
+
+@dataclass
+class _ProcessTreeSnapshot:
+    rss_by_pid: dict[int, float]
+    children_by_pid: dict[int, list[int]]
+
+    def subtree_rss_mb(self, root_pid: int) -> float:
+        pending = [root_pid]
+        for pid in pending:
+            pending.extend(self.children_by_pid.get(pid, ()))
+        return sum(self.rss_by_pid.get(pid, 0.0) for pid in pending)
+
+
+def _procfs_process_tree_snapshot(root_pid: int) -> Optional[_ProcessTreeSnapshot]:
+    """Walk Linux task children and read each process's resident pages once."""
+    rss_by_pid: dict[int, float] = {}
+    children_by_pid: dict[int, list[int]] = {}
+    seen = {root_pid}
+    pending = [root_pid]
+    try:
+        mib_per_page = os.sysconf("SC_PAGE_SIZE") / (1024.0**2)
+        for pid in pending:
+            process = _PROCFS_ROOT / str(pid)
             try:
-                rss += int(process.memory_info().rss)
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                threads = list((process / "task").iterdir())
+            except (FileNotFoundError, ProcessLookupError):
+                if pid == root_pid:
+                    return None
                 continue
-        return rss / (1024.0**2)
+            # A child may have been created by any thread in the process.
+            for thread in threads:
+                try:
+                    children = (thread / "children").read_text(encoding="ascii").split()
+                except (FileNotFoundError, ProcessLookupError):
+                    if thread.is_dir():
+                        # A live task without this file indicates missing procfs support.
+                        return None
+                    continue
+                for child in map(int, children):
+                    if child not in seen:
+                        seen.add(child)
+                        pending.append(child)
+                        children_by_pid.setdefault(pid, []).append(child)
+            try:
+                resident_pages = int((process / "statm").read_text(encoding="ascii").split()[1])
+            except (FileNotFoundError, ProcessLookupError):
+                if pid == root_pid:
+                    return None
+                continue
+            rss_by_pid[pid] = resident_pages * mib_per_page
+    except (OSError, IndexError, ValueError):
+        return None
+    return _ProcessTreeSnapshot(rss_by_pid, children_by_pid)
+
+
+def _psutil_process_tree_snapshot(root_pid: int) -> _ProcessTreeSnapshot:
+    import psutil
+
+    root = psutil.Process(root_pid)
+    rss_by_pid: dict[int, float] = {}
+    children_by_pid: dict[int, list[int]] = {}
+    seen = set()
+    for process in [root, *root.children(recursive=True)]:
+        pid = process.pid
+        if pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            if pid != root_pid:
+                children_by_pid.setdefault(process.ppid(), []).append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+        try:
+            rss_by_pid[pid] = process.memory_info().rss / (1024.0**2)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return _ProcessTreeSnapshot(rss_by_pid, children_by_pid)
+
+
+def _process_tree_snapshot(root_pid: int) -> _ProcessTreeSnapshot:
+    if sys.platform.startswith("linux"):
+        snapshot = _procfs_process_tree_snapshot(root_pid)
+        if snapshot is not None:
+            return snapshot
+    try:
+        return _psutil_process_tree_snapshot(root_pid)
     except Exception:
         if os.name == "posix":
-            # The core API can be installed without the webapp's psutil
-            # dependency. A self-only rusage peak misses the module worker.
+            # The core API can be installed without psutil. Using only the
+            # caller's rusage peak would miss the worker processes.
             import subprocess
 
             try:
-                snapshot = subprocess.check_output(
+                table = subprocess.check_output(
                     ["ps", "-A", "-o", "pid=,ppid=,rss="], text=True, timeout=1,
                 )
                 rss_by_pid = {}
                 children_by_pid = {}
-                for line in snapshot.splitlines():
+                for line in table.splitlines():
                     pid, parent, resident_kib = map(int, line.split())
-                    rss_by_pid[pid] = resident_kib
+                    rss_by_pid[pid] = resident_kib / 1024.0
                     children_by_pid.setdefault(parent, []).append(pid)
                 tree = [root_pid]
                 for pid in tree:
                     tree.extend(children_by_pid.get(pid, ()))
-                return sum(rss_by_pid.get(pid, 0) for pid in tree) / 1024.0
+                return _ProcessTreeSnapshot(
+                    {pid: rss_by_pid[pid] for pid in tree if pid in rss_by_pid},
+                    {pid: children_by_pid[pid] for pid in tree if pid in children_by_pid},
+                )
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-    return 0.0
+    return _ProcessTreeSnapshot({}, {})
+
+
+def _process_tree_rss_mb(root_pid: Optional[int] = None) -> float:
+    """Return current RSS for the specified process tree, defaulting to this process."""
+    snapshot = _process_tree_snapshot(os.getpid() if root_pid is None else root_pid)
+    return sum(snapshot.rss_by_pid.values(), 0.0)
+
+
+def _read_cgroup_memory_mb(path: Path) -> Optional[float]:
+    try:
+        value = int(path.read_text(encoding="ascii"))
+        if value >= 0:
+            return round(value / (1024.0**2), 1)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _caller_cgroup_memory_sample() -> Dict:
+    """Read cgroup v2 accounting from the caller's own unified hierarchy."""
+    def unavailable(reason: str) -> Dict:
+        return {
+            "cgroup_memory_current_mb": None,
+            "cgroup_memory_peak_mb": None,
+            "cgroup_memory_unavailable_reason": reason,
+        }
+
+    if not sys.platform.startswith("linux"):
+        return unavailable("cgroup_v2_unsupported_platform")
+    try:
+        membership = (_PROCFS_ROOT / "self" / "cgroup").read_text(
+            encoding="utf-8", errors="surrogateescape",
+        ).splitlines()
+    except OSError:
+        return unavailable("cgroup_membership_unreadable")
+    for line in membership:
+        hierarchy, _, path = line.partition("::")
+        if hierarchy == "0" and path.startswith("/"):
+            directory = _CGROUP_V2_ROOT / path.lstrip("/")
+            current = _read_cgroup_memory_mb(directory / "memory.current")
+            peak = _read_cgroup_memory_mb(directory / "memory.peak")
+            sample = {"cgroup_memory_current_mb": current, "cgroup_memory_peak_mb": peak}
+            if current is None:
+                sample["cgroup_memory_unavailable_reason"] = "cgroup_memory_current_unreadable"
+            return sample
+    return unavailable("cgroup_v2_membership_missing")
 
 
 def _available_memory_mb() -> float:
@@ -1239,8 +1358,6 @@ def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> tuple[bo
         return False, {}
 
     import time
-    from ..runtime.memory_manager import get_rss_mb
-
     caller_pid = os.getpid()
     previous_rss = None
     previous_poll = None
@@ -1248,28 +1365,37 @@ def _join_extraction_worker(proc, rss_threshold_mb: Optional[float]) -> tuple[bo
     peak = 0.0
     observation: Dict = {}
     tripped = False
-    while proc.exitcode is None:
+    while True:
+        # A worker that exits before the first poll still needs a receipt.
+        running = proc.exitcode is None
+        if observation and not running:
+            break
         poll = time.monotonic()
-        rss_mb = _process_tree_rss_mb(caller_pid)
+        snapshot = _process_tree_snapshot(caller_pid)
+        cgroup_sample = _caller_cgroup_memory_sample()
+        rss_mb = sum(snapshot.rss_by_pid.values(), 0.0)
         longest_read = max(longest_read, time.monotonic() - poll)
         if previous_poll is not None:
             longest_period = max(longest_period, poll - previous_poll)
         growth = max(0.0, rss_mb - previous_rss) if previous_rss is not None else 0.0
         projected_rss = rss_mb + growth
-        tripped = projected_rss >= rss_threshold_mb
-        if tripped or rss_mb > peak:
+        tripped = running and projected_rss >= rss_threshold_mb
+        if not observation or tripped or rss_mb > peak:
             peak = max(peak, rss_mb)
-            observation.update(
+            observation = dict(
                 measured_tree=_RSS_MEASURED_TREE,
                 process_tree_rss_mb=round(rss_mb, 1),
                 process_tree_peak_rss_mb=round(peak, 1),
-                parent_rss_mb=round(get_rss_mb(), 1),
-                worker_tree_rss_mb=round(_process_tree_rss_mb(proc.pid), 1),
+                parent_rss_mb=round(snapshot.rss_by_pid.get(caller_pid, 0.0), 1),
+                worker_tree_rss_mb=round(snapshot.subtree_rss_mb(proc.pid), 1),
+                **cgroup_sample,
             )
             longest_period = max(longest_period, time.monotonic() - poll)
         if tripped:
             observation["projected_rss_mb"] = round(projected_rss, 1)
             _stop_extraction_worker_tree(proc)
+            break
+        if not running:
             break
         previous_rss, previous_poll = rss_mb, poll
         proc.join(timeout=_RSS_GUARD_POLL_SECONDS)

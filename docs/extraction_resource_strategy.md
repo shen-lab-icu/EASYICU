@@ -42,9 +42,13 @@ Patient batching is a fallback for insufficient memory, not the normal path.
    A budgeted batched request requires an output directory and streaming;
    leaving `stream_output_batches=None` automatically enables streaming for
    batched disk exports. An in-memory full-module return is not covered by the
-   measured streaming contract. The guard polls the calling Python process
-   and all its descendants, including the module worker and its batch
-   children. After each sample it waits up to 50 ms. It stops the worker
+   measured streaming contract. `resource_budget_mb` covers the whole caller
+   process tree, as an external cgroup counts the job's processes. The guard
+   samples the caller, the module worker and all other descendants in one
+   snapshot per poll. On Linux it follows every thread's procfs children and
+   sums resident `statm` pages, including shared pages in each process's RSS.
+   It uses psutil on macOS, Windows or Linux without procfs children support.
+   After each sample it waits up to 50 ms. It stops the worker
    when current RSS plus any increase since the previous sample reaches
    87.5% of the fixed budget (7,168 MiB at 8,192 MiB). For modules whose
    strongest full-cohort evidence is a stop bound, the threshold is 84%.
@@ -61,8 +65,13 @@ Patient batching is a fallback for insufficient memory, not the normal path.
    boundaries and restart the module. A trip at the floor, on an explicit
    batch size, or without a streaming destination raises a typed error.
    Module manifests and downgrade events include the measured tree, its RSS
-   peak, and separate caller RSS and worker-subtree RSS samples. The receipt
-   records the maximum RSS read duration as `rss_sample_ms` and reports
+   peak, and separate caller RSS and worker-subtree RSS samples from the
+   same poll. The caller's own cgroup v2 `memory.current` and `memory.peak`
+   appear as `cgroup_memory_current_mb` and `cgroup_memory_peak_mb`. An
+   unavailable current value is null and carries
+   `cgroup_memory_unavailable_reason`. Cgroup values are diagnostic and the
+   projected tree RSS drives the stop decision. The receipt records the
+   maximum sample duration as `rss_sample_ms` and reports
    `effective_poll_ms` when the measured period reaches 100 ms. It also
    includes `guard_code`, the threshold, retry sizes, and planned and
    executed batch counts. A guarded run that completes without a trip records
