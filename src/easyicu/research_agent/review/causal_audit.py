@@ -57,6 +57,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from ..contracts.manuscript_sentence_context import (
+    SENTENCE_CITATIONS_RE, manuscript_regions, prose_label_end, prose_sentences,
+)
+
 
 # ---------------------------------------------------------------------------
 # Keyword lists
@@ -427,6 +431,82 @@ def label_effects(
 
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+")
+_MECHANISM_EXPLANATION = re.compile(
+    r"\b(?:may|might|could|can)\s+(?:(?:partly|partially|plausibly|help)\s+)*explain\b"
+    r"|\b(?:explains? why|is explained by)\b", re.I,
+)
+_SPECULATIVE_RELATIVE_CLAUSE = re.compile(r"[,;]\s+(?:which|and (?:this|that))\s*$", re.I)
+_CLUSTERING = re.compile(r"\bcluster(?:ing|ed|[- ]robust)\b", re.I)
+_CONFOUNDING_CONTROL = re.compile(
+    r"\b(?:(?P<denial>(?:does|do|did|would|can|could|may|might)\s+not|cannot|never)\s+)?"
+    r"(?:address|adjust\s+for|account\s+for|control(?:\s+for)?|mitigat|reduc|limit|remov|minimiz|eliminat)"
+    r"(?:e[sd]?|s|ed|ing)?\s+(?:\w+\s+){0,3}confound(?:ing|ers?)\b", re.I,
+)
+_PASSIVE_CONFOUNDING_CONTROL = re.compile(
+    r"\bconfounding\b\s+(?:is|was|can be|could be|may be)\s+(?:partly\s+|partially\s+)?"
+    r"(?:addressed|controlled|mitigated|reduced|limited|removed|minimized|eliminated)\s+by\s+"
+    r"(?:(?:patient|within-patient)\s+)?cluster(?:ing|ed|[- ]robust)\b", re.I,
+)
+_INDEPENDENT_ESTIMATOR_CLAUSE = re.compile(r"[,;.]|\b(?:and|but|whereas|while|however)\b", re.I)
+_TRAILING_SPACE = re.compile(r"[ \t]*")
+_READER_INTERPRETATION_HEADINGS = frozenset({
+    "abstract", "introduction", "methods", "results", "discussion", "limitations", "conclusion", "conclusions",
+})
+
+
+@dataclass(frozen=True)
+class EstimatorInterpretationFinding:
+    code: str
+    section: str
+
+
+def repair_estimator_interpretation(
+    scaffold: str, *, analysis_family: str | None,
+) -> tuple[str, tuple[EstimatorInterpretationFinding, ...]]:
+    """Remove unsupported interpretation in one local pass before STRICT binding."""
+    association = analysis_family in {"descriptive_epidemiology", "association_study"}
+    section = ""
+    edits, findings = [], []
+    for region in manuscript_regions(scaffold):
+        if region.heading is not None:
+            section = region.heading.strip().casefold()
+            continue
+        if region.kind != "prose" or section not in _READER_INTERPRETATION_HEADINGS:
+            continue
+        raw = scaffold[region.start:region.end]
+        offset = region.start + prose_label_end(raw)
+        body = scaffold[offset:region.end]
+        for sentence in prose_sentences(body):
+            text = body[sentence.start:sentence.end]
+            prose = SENTENCE_CITATIONS_RE.sub(lambda match: " " * len(match[0]), text)
+            mechanism = _MECHANISM_EXPLANATION.search(prose) if association else None
+            clustering = _CLUSTERING.search(prose)
+            overstates_variance = clustering and (
+                _PASSIVE_CONFOUNDING_CONTROL.search(prose)
+                or any(not match["denial"]
+                       and not _INDEPENDENT_ESTIMATOR_CLAUSE.search(prose, clustering.end(), match.start())
+                       for match in _CONFOUNDING_CONTROL.finditer(prose, clustering.end()))
+            )
+            if not (mechanism or overstates_variance):
+                continue
+            replacement = ""
+            if overstates_variance:
+                code = "clustering_confounds_estimator_interpretation"
+            else:
+                code = "untested_mechanism_explanation"
+                if clause := _SPECULATIVE_RELATIVE_CLAUSE.search(prose[:mechanism.start()]):
+                    replacement = text[:clause.start()].rstrip() + "."
+            end = sentence.end if replacement else _TRAILING_SPACE.match(body, sentence.end).end()
+            start = offset + sentence.start
+            if not replacement and (start == 0 or scaffold[start - 1] == "\n"):
+                end += int(scaffold[offset + end:offset + end + 1] == "\n")
+            edits.append((start, offset + end, replacement))
+            findings.append(EstimatorInterpretationFinding(code, section))
+    for start, end, replacement in reversed(edits):
+        scaffold = scaffold[:start] + replacement + scaffold[end:]
+    return scaffold, tuple(findings)
+
+
 # A sentence cites its evidence as a ``{evidence:<id>}`` placeholder before
 # binding and as the compact ``[<id>](evidence/...)`` link after it.  The
 # write phase scans the bound manuscript, so both must link the effect.

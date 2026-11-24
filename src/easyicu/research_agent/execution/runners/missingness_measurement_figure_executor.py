@@ -27,9 +27,9 @@ import textwrap
 from typing import Any, Mapping
 
 import pandas as pd
-from ...figures.display_labels import display_label, figure_language_labels
+from ...figures.display_labels import display_label
 from ...figures.presentation import wrap_figure_label
-from .bound_variable_display import load_bound_variable_descriptions
+from .bound_variable_display import load_bound_missingness_display_labels
 
 from ...figures.publication import (
     add_panel_label,
@@ -932,11 +932,8 @@ def run_measurement_missingness_figure(
         raise ValueError("unsafe or malformed figure product id")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    display_labels = figure_language_labels(
-        display_labels,
-        load_bound_variable_descriptions(
-            run_dir=Path(run_dir), resolved_inputs=resolved_inputs
-        ),
+    display_labels = load_bound_missingness_display_labels(
+        run_dir=Path(run_dir), resolved_inputs=resolved_inputs, display_labels=display_labels,
     )
     audit_frame, audit_binding, audit_table = _load_single_measurement_binding(
         run_dir=Path(run_dir),
@@ -1225,11 +1222,8 @@ def run_missingness_measurement_figure(
         raise ValueError("unsafe or malformed figure product id")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    display_labels = figure_language_labels(
-        display_labels,
-        load_bound_variable_descriptions(
-            run_dir=Path(run_dir), resolved_inputs=resolved_inputs
-        ),
+    display_labels = load_bound_missingness_display_labels(
+        run_dir=Path(run_dir), resolved_inputs=resolved_inputs, display_labels=display_labels,
     )
     bindings = _load_bindings(
         run_dir=Path(run_dir),

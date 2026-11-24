@@ -10,7 +10,7 @@ from typing import Any, Mapping
 from ...figures.display_labels import figure_language_labels
 from ...planning.exposure_group_reader_names import exposure_group_reader_names
 from ...research_context.typed import parse_research_context_json
-from ...reporting.manuscript_labels import paper_language_display_labels
+from ...reporting.manuscript_labels import is_derived_flag, paper_language_display_labels
 from .typed_input_binding import contained_regular_file, sha256_file
 
 
@@ -52,15 +52,23 @@ def load_bound_variable_descriptions(
     event ("Time to <outcome> (<unit>)"), so the outcome and its timing never
     share one name.
     """
+    context = _optional_bound_context(run_dir, resolved_inputs)
+    return _variable_descriptions(context) if context is not None else {}
+
+
+def _optional_bound_context(run_dir, resolved_inputs):
     manifest = (
         resolved_inputs
         if isinstance(resolved_inputs, Mapping)
         else json.loads(Path(resolved_inputs).read_text(encoding="utf-8"))
     )
     if not isinstance(manifest, Mapping) or manifest.get("context") is None:
-        return {}
+        return None
     context_bytes, _context_sha = _bound_bytes(run_dir, manifest, "context")
-    context = parse_research_context_json(context_bytes)
+    return parse_research_context_json(context_bytes)
+
+
+def _variable_descriptions(context):
     described = [
         (variable, " ".join(str(variable.description or "").split()))
         for variable in context.variables
@@ -85,6 +93,21 @@ def load_bound_variable_descriptions(
     result = paper_language_display_labels(context, result)
     result.update(exposure_group_reader_names(context))
     return result
+
+
+def load_bound_missingness_display_labels(*, run_dir, resolved_inputs, display_labels):
+    """Name derived binary fields by their recorded status in missingness panels."""
+    context = _optional_bound_context(run_dir, resolved_inputs)
+    if context is None:
+        return figure_language_labels(display_labels)
+    descriptions = _variable_descriptions(context)
+    labels = figure_language_labels(display_labels, descriptions)
+    qualified = paper_language_display_labels(
+        context, {**descriptions, **(display_labels or {})}, include_unlabeled=True,
+    )
+    labels.update({variable.name: qualified[variable.name] + " status" for variable in context.variables
+                   if qualified.get(variable.name, "").endswith(" flag") and is_derived_flag(variable)})
+    return labels
 
 
 def load_bound_grouping_variable(
