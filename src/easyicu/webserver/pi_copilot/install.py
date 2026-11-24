@@ -16,7 +16,8 @@ from typing import Mapping, Optional, Sequence
 
 from easyicu.webserver import state_paths
 
-PI_PACKAGE_VERSION = "0.84.1"
+PI_PACKAGE_VERSION = "1.6.0"
+PI_SOURCE_COMMIT = "faac585884ae2c013a6b1400f3e9e77f10b34bac"
 RUNTIME_FILES = (
     "package.json",
     "package-lock.json",
@@ -336,7 +337,17 @@ def codex_conversation_models(app_dir: Optional[Path] = None) -> Optional[frozen
         models = payload["openai-codex-responses"]
     except (OSError, KeyError, TypeError, ValueError):
         return None
-    return frozenset(str(model) for model in models) if isinstance(models, Mapping) else None
+    if not isinstance(models, Mapping):
+        return None
+    # Pi 1.6 indexes models by type and ID. Older bundles used bare chat IDs.
+    identifiers = set()
+    for key, metadata in models.items():
+        if not isinstance(metadata, Mapping) or metadata.get("type", "chat") != "chat":
+            continue
+        model_id = metadata.get("id", key if ":" not in key else None)
+        if isinstance(model_id, str) and model_id:
+            identifiers.add(model_id)
+    return frozenset(identifiers)
 
 
 def _installer_environment(source: Mapping[str, str]) -> dict[str, str]:
@@ -458,6 +469,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 __all__ = [
     "PI_PACKAGE_VERSION",
+    "PI_SOURCE_COMMIT",
     "PI_RUNTIME_REVISION",
     "RUNTIME_MANIFEST_FILE",
     "codex_conversation_models",

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 
-import { InMemoryCredentialStore, lazyStream } from "@earendil-works/pi-ai";
+import { getCurrentTools, InMemoryCredentialStore, lazyStream } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   createExtensionRuntime,
@@ -59,6 +59,8 @@ import {
 } from "./session-lifecycle.mjs";
 
 const PROTOCOL_VERSION = "easyicu.pi-copilot/1";
+const PI_PACKAGE_VERSION = "1.6.0";
+const PI_SOURCE_COMMIT = "faac585884ae2c013a6b1400f3e9e77f10b34bac";
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_TEXT_CHARS = 12000;
 const MAX_CODEX_AUTH_BYTES = 256 * 1024;
@@ -542,12 +544,15 @@ async function getModelRuntime() {
     } else {
       temporaryModelDir = mkdtempSync(join(tmpdir(), "easyicu-pi-model-"));
       const modelsPath = join(temporaryModelDir, "models.json");
+      const openAICompatible = config.api === "openai-completions" || config.api === "openai-responses";
       const payload = {
         providers: {
           [config.provider]: {
             baseUrl: config.baseUrl,
             api: config.api,
-            authHeader: config.api === "openai-completions" || config.api === "openai-responses",
+            authHeader: openAICompatible,
+            ...(openAICompatible && config.provider === "easyicu-local"
+              ? { compat: { promptCacheKeyMode: "enabled" } } : {}),
             models: [
               {
                 id: config.model,
@@ -1335,7 +1340,7 @@ function sessionState(record, options = {}) {
     session_file: session.sessionFile,
     model: session.model ? { provider: session.model.provider, id: session.model.id } : null,
     thinking_level: session.thinkingLevel,
-    message_count: session.messages.length,
+    message_count: session.messages.filter(message => message.role !== "system").length,
     streaming: session.isStreaming,
     enabled_tools: session.getActiveToolNames().filter((name) => ALL_TOOL_NAMES.includes(name)),
     transcript: transcript.items,
@@ -1398,6 +1403,8 @@ async function createSession(params) {
   const thinkingLevel = thinkingLevelParam(params.thinking_level);
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: true },
+    // Cache warming calls the model runtime outside the host stream guard.
+    cacheWarming: "off",
     // Hidden provider retries bypass host call accounting. EasyICU therefore
     // disables them and lets every outbound call cross ShellBudgetGuard once.
     retry: { enabled: false, maxRetries: 0 },
@@ -1464,10 +1471,20 @@ async function createSession(params) {
     session.agent.streamFunction = (model, context, options = {}) => lazyStream(
       model,
       async () => {
-        const hostFinalization = record.draftRepairActive ? null : hostPostToolFinalization(model, context, record.language);
+        // Pi 1.6 interleaves system and tool-declaration entries with turns.
+        // Host finalizers reason over conversation messages, including tool receipts.
+        const conversation = { messages: context.messages.filter(message => message.role !== "system") };
+        const hostFinalization = record.draftRepairActive ? null : hostPostToolFinalization(model, conversation, record.language);
         if (hostFinalization) return hostFinalization;
-        const { repair } = quickAnswerTurn(context);
-        if (repair) context = { ...context, tools: context.tools?.filter(tool => tool.name === "easyicu_quick_answer") };
+        const { repair } = quickAnswerTurn(conversation);
+        const quickAnswerTool = tool => tool.name === "easyicu_quick_answer";
+        if (repair) {
+          context = { messages: context.messages.map(message => message.role !== "system" ? message : {
+            ...message,
+            toolsAdded: message.toolsAdded?.filter(quickAnswerTool),
+            toolsRemoved: message.toolsRemoved?.filter(quickAnswerTool),
+          }) };
+        }
         const open = () => retryTransientProviderStream(async () => {
           const reservation = record.budgetGuard.authorize(context, options);
           const budgetReceipt = record.budgetGuard.receipt();
@@ -1478,6 +1495,8 @@ async function createSession(params) {
           appendModelRequestReceipt(SESSION_DIR, externalId, model, context);
           return await record.usageLedger.track(() => originalStreamFunction(model, context, {
             ...options,
+            // Codex's WebSocket reconnects and SSE fallback are independent of maxRetries.
+            ...(model.api === CODEX_API ? { transport: "sse" } : {}),
             maxRetries: 0,
           }), reservation, record.budgetGuard.pricing);
         }, {
@@ -1487,10 +1506,10 @@ async function createSession(params) {
         });
         // The data-source transition's quick-answer offer: the model decides
         // whether to submit a reading; the host writes the reply.
-        const offerReply = record.draftRepairActive || repair ? "" : quickAnswerOfferReply(context, record.language);
+        const offerReply = record.draftRepairActive || repair ? "" : quickAnswerOfferReply(conversation, record.language);
         if (repair || offerReply) return await settleQuickAnswerOffer(model, open, offerReply, options.signal);
         const stream = await open();
-        return context.tools?.some(tool => tool.name === "easyicu_quick_answer")
+        return getCurrentTools(context.messages).some(quickAnswerTool)
           ? limitQuickAnswerToolStream(stream) : stream;
       },
     );
@@ -1778,8 +1797,8 @@ async function handleRequest(request) {
       assertExactKeys(params, new Set(), "pi_runtime_status_invalid");
       return {
         gateway: "ready",
-        pi_package_version: "0.84.1",
-        pi_source_commit: "9dd90a49711d088b86fdd9b4aea575913a8328a8",
+        pi_package_version: PI_PACKAGE_VERSION,
+        pi_source_commit: PI_SOURCE_COMMIT,
         model_configured: Boolean(
           String(process.env.EASYICU_PI_MODEL || "").trim()
           && (
