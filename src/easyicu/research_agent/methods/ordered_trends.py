@@ -538,7 +538,7 @@ class OutcomeFit:
     converged: bool = True
     n_events: None = None
     separation_detected: None = None
-    coefficient_covariance: tuple[tuple[float, ...], ...] = ()
+    cluster_covariance: tuple[tuple[float, ...], ...] = ()
 
     @property
     def point_estimate(self):
@@ -693,7 +693,7 @@ def fit_outcome_model(
     return OutcomeFit(primary.estimate, primary.ci_low, primary.ci_high, primary.se, len(y), terms,
                       diagnostics, variance_estimator, len(pd.unique(groups)) if groups is not None else None,
                       "Proportional-odds assumption violated; common OR is model-dependent." if violated else "",
-                      coefficient_covariance=(
+                      cluster_covariance=(
                           tuple(tuple(map(float, row)) for row in np.asarray(fit.cov_params()))
                           if groups is not None else ()
                       ))

@@ -667,7 +667,7 @@ def _post_fit_reason(kind: str, result: Any, design: Any, outcome: Any, groups: 
     if kind == "logistic" and _separated_binary_design(design, outcome):
         return "adjusted_model_not_estimable_separation"
     if groups is not None:
-        covariance = np.asarray(getattr(result, "coefficient_covariance", ()))
+        covariance = np.asarray(getattr(result, "coefficient_covariance", getattr(result, "cluster_covariance", ())))
         if (
             covariance.size and (
                 not np.isfinite(covariance).all()
