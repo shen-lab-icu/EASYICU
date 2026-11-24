@@ -213,10 +213,6 @@ class NumericSourceFact(SourceFact, Protocol):
     @property
     def typed_values(self) -> tuple[float, ...]: ...
 
-    @property
-    def verbatim(self) -> bool: ...
-
-
 @dataclass(frozen=True)
 class _RegisteredMethodLine:
     scaffold: str
@@ -343,7 +339,7 @@ def released_fact_lines(
         by_line = {
             (bind(fact.scaffold) if bind is not None else fact.scaffold): fact
             for fact in facts
-            if fact.section == section and (fact.numeric_claims or fact.typed_values or fact.verbatim or (
+            if fact.section == section and (fact.numeric_claims or fact.typed_values or is_verbatim_method_fact(fact) or (
                 fact.source_field.endswith((".description", ".clinical_definition.definition"))
                 and re.search(r"\d", fact.text)
             ))
@@ -359,6 +355,10 @@ def released_fact_lines(
                 found.append((position, position + len(bare), fact))
             position += len(line)
     return tuple(found)
+
+
+def is_verbatim_method_fact(fact: NumericSourceFact) -> bool:
+    return isinstance(fact, ManuscriptMethodFact) and fact.verbatim
 
 
 def method_fact_binding(
