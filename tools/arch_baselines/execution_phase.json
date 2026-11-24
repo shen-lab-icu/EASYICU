@@ -412,7 +412,7 @@
       "callable_closure_captured_names": 1
     }
   },
-  "baseline_reason": "Supervisor-approved C156 reseal (2026-11-24): additions-only schema.py change (host-only SkipJsonSchema AnalysisPlan.target_trial_method_switch receipt plus its import; Planner-facing descriptions kept byte for byte): schema.py +4 LOC (3181->3185), intra_package_import_edges unchanged at 25. Targeted hand move of this entry only; every other file and function entry, the tool digest and thresholds stay as they were. Previous: S1400 approved additions-only schema.py change (e2e1 deliverables): schema.py +16 LOC vs this baseline (plan deliverables, host delivery step kind and their validation; Planner-facing descriptions kept byte for byte). intra_package_import_edges 22->25: +1 e2e1 contracts.product_files; +2 pre-existing since before 8cf58fc6c (ungated). Targeted hand move of this entry only (supervisor S1404/S1405); every other file and function entry, the tool digest and thresholds stay as they were.",
+  "baseline_reason": "Supervisor-approved C156 reseal (2026-11-24): additions-only schema.py change (host-only SkipJsonSchema AnalysisPlan.target_trial_method_switch receipt plus its import; Planner-facing descriptions kept byte for byte): schema.py +4 LOC (3181->3185), intra_package_import_edges unchanged at 25. Targeted hand move of this entry only; every other file and function entry, the tool digest and thresholds stay as they were.",
   "baseline_history": [
     {
       "reason": "Re-baselined after the 2026-07-24..2026-07-27 external-review hardening batch (19 commits): fail-closed concept outcomes, human-review state drift + payload-tamper guards, provider budget/resume accounting, three deterministic executors, scientific-table validation. All growth is reviewed hardening, not drift. Decomposing pipeline.py / execution/phase.py / repairs/source.py remains the open architectural workstream and is NOT authorized by this refresh.",
@@ -1295,6 +1295,15 @@
         "schema.py": {
           "loc_was": 3165,
           "loc_now": 3181
+        }
+      }
+    },
+    {
+      "reason": "Supervisor-approved C156 reseal (2026-11-24): additions-only schema.py change (host-only SkipJsonSchema AnalysisPlan.target_trial_method_switch receipt plus its import; Planner-facing descriptions kept byte for byte): schema.py +4 LOC (3181->3185), intra_package_import_edges unchanged at 25. Targeted hand move of this entry only; every other file and function entry, the tool digest and thresholds stay as they were.",
+      "accepted_growth": {
+        "schema.py": {
+          "loc_was": 3181,
+          "loc_now": 3185
         }
       }
     }
