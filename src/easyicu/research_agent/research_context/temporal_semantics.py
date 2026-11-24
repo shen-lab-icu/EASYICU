@@ -1083,6 +1083,7 @@ class TemporalAlignmentEngine:
                 if (
                     constraint.relation == "first_window"
                     and constraint.end_hours is not None
+                    and constraint.anchor_event != "unresolved"
                 ):
                     windows.append(
                         TimeWindow(
