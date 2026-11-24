@@ -4312,11 +4312,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     ) -> Dict[str, Any]:
         """Persist one host-rendered scientific choice without a provider turn."""
 
+        from .baseline_plan_decision import DECISION_CODE as BASELINE_DECISION, confirm_baseline_choice
         from .population_spec_review import POPULATION_DECISION, population_missing_policy_question
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
 
         clean_code = str(decision_code or "").strip()
         preplan_card_codes = {
+            BASELINE_DECISION,
             DECISION_CODE,
             plan_decisions.CAPABILITY_GAP_CONFIRMATION_DECISION_CODE,
             plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION,
@@ -4383,6 +4385,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
         payloads = review.get("artifact_payloads")
         payloads = payloads if isinstance(payloads, Mapping) else {}
+        if clean_code == BASELINE_DECISION:
+            try:
+                return confirm_baseline_choice(
+                    context, run=row, payloads=payloads, option_id=option_id, card_sha256=card_sha256,
+                )
+            except plan_decisions.PlanDecisionError as exc:
+                raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
         pending_decision = (
             pending_survival_decision(context, payloads, wrapper_dir=Path(row["project_dir"]))
             or plan_decisions.pending_capability_gap_decision(context, payloads)
