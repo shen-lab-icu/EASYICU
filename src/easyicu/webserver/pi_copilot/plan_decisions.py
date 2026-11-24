@@ -5528,6 +5528,31 @@ def pending_roster_arrangement_question(
         additional_columns=additional,
         role=role,
     )
+    limitation = None
+    readings = []
+    source = study.get("data_source")
+    if role == "exposure" and isinstance(source, Mapping) and source.get("path"):
+        from easyicu.webserver.research_launch_scientific import (
+            checked_stated_variables,
+            source_authority_export_path,
+        )
+
+        try:
+            readings = checked_stated_variables(
+                [], question=evidence_text, source={**source, "path": source_authority_export_path(study)},
+                operational_columns=(primary, *additional),
+            )
+        except (OSError, ValueError):
+            readings = []
+        missing = [row["variable"] for row in readings if row["source_status"] == "unavailable"]
+        if missing:
+            limitation = {"reason_code": "exposure_arrangement_source_unavailable", "missing_concepts": missing}
+            available_options = {
+                option for option, column in (("use_first_only", primary), ("use_second_only", additional[0]))
+                if column not in missing
+            }
+            options = [option for option in options if option["option_id"] in available_options]
+            question_text = f"The bound data source cannot supply {', '.join(missing)} for this exposure analysis."
     decision_context: Dict[str, Any] = {
         "decision_code": ROSTER_ARRANGEMENT_DECISION,
         "role": role,
@@ -5535,7 +5560,13 @@ def pending_roster_arrangement_question(
         "additional_columns": additional,
         "options": options,
     }
-    available = _roster_source_concepts(study)
+    if limitation is not None:
+        decision_context["limitation"] = limitation
+    available = (
+        frozenset(row["variable"] for row in readings if row["source_status"] == "available")
+        if readings
+        else _roster_source_concepts(study)
+    )
     if available is not None and primary not in available:
         revise = revise_option(
             "prepare_primary_exposure", "Prepare data for the primary variable", "准备主要变量的数据",
@@ -5543,6 +5574,12 @@ def pending_roster_arrangement_question(
             "请准备可核验主要变量输入的数据源：",
         )
         decision_context.update(options=[*options, revise], forward_action=revise["option_id"])
+    elif limitation is not None:
+        decision_context.update(confirm_choice(
+            "use_first_only",
+            "The source supports the primary exposure. Confirm to omit the unavailable exposures.",
+            "当前数据源支持主要暴露。确认后将省略数据源无法提供的暴露。",
+        ))
     elif role == "exposure":
         all_available = available is not None and all(column in available for column in additional)
         arrangement = next(row for row in options if row["option_id"] == "primary_and_secondary")
@@ -5571,7 +5608,7 @@ def pending_roster_arrangement_question(
         or f"How should {primary} and {others} be arranged in the analysis plan?",
         "evidence": evidence_text
         or f"The question names related columns {primary} and {others}.",
-        "remediation": (
+        "remediation": "Review the source or select an available exposure." if limitation else (
             "Choose whether to analyse both, keep the first primary and the second "
             "secondary, or use one column only."
         ),
@@ -5691,7 +5728,13 @@ def _compile_roster_arrangement_decision(
                     "expected_card_sha256": expected_sha,
                 },
             )
-    if option_id not in _ROSTER_ARRANGEMENT_CONFIRMATION_KEYS:
+    if option_id not in _ROSTER_ARRANGEMENT_CONFIRMATION_KEYS or (
+        isinstance(decision_card, Mapping)
+        and decision_card.get("limitation")
+        and not any(
+            option.get("option_id") == option_id for option in decision_card.get("options", ())
+        )
+    ):
         raise PlanDecisionError(
             "plan_decision_option_unknown",
             "The selected option is not available for this arrangement decision.",

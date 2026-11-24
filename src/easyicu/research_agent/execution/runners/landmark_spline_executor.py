@@ -48,6 +48,9 @@ def landmark_spline_executor_owns_step(
     sealed = load_current_case_scientific_runtime_authority(authority)
     if not isinstance(sealed, LandmarkSplineRuntimeAuthority):
         return False
+    if sealed.separate_model_for_step(step.step_id) is not None:
+        sealed.validate_plan(plan)
+        return step in plan.steps
     return sealed.governed_step(plan) == step
 
 
@@ -66,6 +69,7 @@ def landmark_spline_executor_scaffold(
     typed_cohort_input = sole_typed_cohort_input(step)
     if typed_cohort_input is None:
         raise ValueError("landmark spline step requires one typed cohort input")
+    model = sealed.separate_model_for_step(step.step_id)
     receipt_code = (
         render_standard_plausibility_receipt_code(
             plausibility_scope, frame_name="frame"
@@ -104,6 +108,7 @@ def landmark_spline_executor_scaffold(
             runtime_projection_sha256={runtime_projection_sha256!r},
             out_dir=Path(os.environ["STEP_OUT_DIR"]),
             source_cohort=cohort_path,
+            additional_exposure={model.column if model is not None else None!r},
         )
         """
     ).strip()
@@ -152,6 +157,7 @@ def run_landmark_spline_association(
     runtime_projection_sha256: str,
     out_dir: Path,
     source_cohort: Any = None,
+    additional_exposure: str | None = None,
 ) -> dict[str, Any]:
     """Fit exactly the signed 24-hour RCS primary and linear sensitivity."""
 
@@ -166,6 +172,9 @@ def run_landmark_spline_association(
     sealed = load_current_case_scientific_runtime_authority(authority)
     if not isinstance(sealed, LandmarkSplineRuntimeAuthority):
         raise TypeError("landmark executor received the wrong authority kind")
+    parent_contract = sealed.execution_contract_sha256
+    if additional_exposure is not None:
+        sealed = sealed.for_separate_exposure(additional_exposure)
     if sealed.schema_version.endswith("/3"):
         raise ValueError(
             "landmark clustered execution requires a newly reviewed v4 "
@@ -674,6 +683,9 @@ def run_landmark_spline_association(
         receipt["cluster_count"] = primary_cluster_count
     if variable_opportunity_summary is not None:
         receipt["variable_opportunity_sensitivity"] = variable_opportunity_summary
+    if additional_exposure is not None:
+        receipt["parent_execution_contract_sha256"] = parent_contract
+        receipt["exposure_column"] = additional_exposure
     receipt_path = _product_path(out_dir, sealed.receipt_product)
     receipt_path.write_text(
         json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False),
@@ -703,6 +715,8 @@ def run_landmark_spline_association(
         output_files[sealed.variable_opportunity_sensitivity_product] = (
             variable_opportunity_path.name
         )
+    if additional_exposure is not None:
+        output_files = {f"{key}__{additional_exposure}": name for key, name in output_files.items()}
     return {
         "status": "ok",
         "analysis_family": "association",
