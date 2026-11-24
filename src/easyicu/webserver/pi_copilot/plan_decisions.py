@@ -34,8 +34,10 @@ from easyicu.research_agent.research_context.concept_hints import classify_varia
 from easyicu.research_agent.schema import AggregationRule, EndpointSpec, ResearchContext
 from easyicu.webserver import primary_cohort
 from easyicu.webserver.study_scientific_configuration import (
+    GENERIC_MORTALITY_LABEL,
     ScientificConfiguration,
     ScientificConfigurationError,
+    stated_mortality_scope,
 )
 
 
@@ -2444,11 +2446,12 @@ def capability_gap_stop_result(wrapper_dir: Path) -> dict[str, Any] | None:
     }
 
 
-def _requested_endpoint_coordinates(study: Mapping[str, Any]) -> Dict[str, Any]:
+def _requested_endpoint_coordinates(study: Mapping[str, Any], *, scope_only: bool = False) -> Dict[str, Any]:
     from easyicu.webserver.research_launch_scientific import (
         _metadata_only_planning_coordinates,
         study_design_family,
     )
+    from easyicu.webserver.research_pipeline_run_errors import ResearchPipelineRunError
 
     source = study.get("data_source")
     database = str(source.get("database") or "").strip() if isinstance(source, Mapping) else ""
@@ -2457,14 +2460,21 @@ def _requested_endpoint_coordinates(study: Mapping[str, Any]) -> Dict[str, Any]:
     configured = ScientificConfiguration.inspect(study).executable_target_outcome()
     try:
         coordinates = _metadata_only_planning_coordinates(
-            question=str(study.get("question") or ""), database=database, configured_outcome=configured,
-            stated_exposure=str(study.get("primary_exposure") or ""),
-            stated_exposure_concept=study.get("primary_exposure_concept"),
+            question=str(study.get("question") or ""), database=database,
+            configured_outcome=configured,
+            stated_exposure=None if scope_only else str(study.get("primary_exposure") or ""),
+            stated_exposure_concept=None if scope_only else study.get("primary_exposure_concept"),
             export_path=source.get("path"), analysis_family=study_design_family(study),
-            study=study,
+            study=study, outcome_scope_only=scope_only,
         )
     except (KeyError, ValueError):
         return {}
+    except ResearchPipelineRunError:
+        if not scope_only:
+            raise
+        return {"recorded_outcome_events": frozenset()}
+    if scope_only:
+        return coordinates
     if configured and coordinates.get("target_outcome") != configured:
         return {"target_outcome": configured, "endpoint": None}
     return coordinates
@@ -2473,14 +2483,7 @@ def _requested_endpoint_coordinates(study: Mapping[str, Any]) -> Dict[str, Any]:
 PRIMARY_OUTCOME_CONFIRMATION = "study_primary_outcome_confirmation_required"
 PRIMARY_OUTCOME_SCOPE = "study_primary_outcome_scope_required"
 PRIMARY_OUTCOME_SCOPE_EDIT = "study_primary_outcome_scope_edit_required"
-
-_GENERIC_MORTALITY_LABEL = re.compile(
-    r"(?:(?:all[-\s]+cause|overall|observed)\s+)?(?:deaths?|mortality|case[-\s]+fatality)"
-    r"(?:\s+(?:status|rate|outcome))?|(?:患者|全因|总体)?(?:死亡|病死)(?:情况|状态|结局|率)?",
-    re.IGNORECASE,
-)
-_ICU_ADMISSION_ORIGIN = re.compile(r"(?:from|after)\s+icu\s+admission|(?:自|从)入\s*icu\s*起(?:算)?", re.I)
-
+CONFIRM_RECOMMENDED_OUTCOME = "confirm_recommended_outcome"
 
 def is_mortality_scope_answer(text: str) -> bool:
     return bool(re.search(r"\b(?:deaths?|mortality|case[-\s]+fatality)\b|死亡|病死", text, re.I))
@@ -2500,41 +2503,59 @@ class PrimaryOutcomeConfirmation(BaseModel):
     ]
     outcome: str
     scope_options: list[OutcomeScopeOption] = Field(default_factory=list)
+    recommended_concept: str | None = None
+    recommendation_reason: dict[str, str] | None = None
+    capability_record: Literal["database_capability", "export_column_metadata"] | None = None
+    forward_action: Literal["confirm_recommended_outcome", "begin_local_selection"] | None = None
     composer_prefill: dict[str, str] = Field(
         default_factory=lambda: {"en": "Primary outcome: ", "zh": "主要结局："},
     )
 
 
+def _mortality_scope_capability(
+    study: Mapping[str, Any], concepts: tuple[str, ...],
+) -> tuple[set[str], Literal["database_capability", "export_column_metadata"]]:
+    from easyicu.research_agent.concept_availability import explain_concept_availability
+
+    source = study.get("data_source")
+    database = str(source.get("database") or "").strip() if isinstance(source, Mapping) else ""
+    available = {
+        concept for concept in concepts
+        if database and explain_concept_availability(concept=concept, database=database).available
+    }
+    if isinstance(source, Mapping) and source.get("path"):
+        recorded = _requested_endpoint_coordinates(study, scope_only=True).get("recorded_outcome_events")
+        if recorded is not None:
+            return available & recorded, "export_column_metadata"
+    return available, "database_capability"
+
+
 def primary_outcome_confirmation(study: Mapping[str, Any]) -> PrimaryOutcomeConfirmation | None:
-    """Project a pending label or the source-supported definitions it needs."""
+    """Offer a source-supported mortality definition for explicit confirmation."""
     from easyicu.outcome_availability import (
         FIXED_HORIZON_MORTALITY_ENDPOINTS,
         ICU_DEATH,
         stated_mortality_horizons,
         stated_mortality_settings,
     )
-    from easyicu.research_agent.concept_availability import explain_concept_availability
     from easyicu.webserver.study_intent import explicit_outcome_concepts
 
-    label = str(study.get("unconfirmed_outcome") or "").strip()
+    configuration = ScientificConfiguration.inspect(study)
+    label = configuration.pending_primary_outcome()
     if not label:
         return None
-    if not _GENERIC_MORTALITY_LABEL.fullmatch(label):
+    if not GENERIC_MORTALITY_LABEL.fullmatch(label):
         return PrimaryOutcomeConfirmation(code=PRIMARY_OUTCOME_CONFIRMATION, outcome=label)
 
     fixed = FIXED_HORIZON_MORTALITY_ENDPOINTS
-    mortality_concepts = ("death", ICU_DEATH, *fixed)
-    source = study.get("data_source")
-    database = str(source.get("database") or "") if isinstance(source, Mapping) else ""
-    available = {
-        concept for concept in mortality_concepts
-        if database and explain_concept_availability(concept=concept, database=database).available
-    }
+    episode_deaths = {"death": ("in-hospital death", "院内死亡"), ICU_DEATH: ("ICU death", "ICU 死亡")}
+    mortality_concepts = (*episode_deaths, *fixed)
+    available, capability_record = _mortality_scope_capability(study, mortality_concepts)
     question = str(study.get("question") or "")
     stated = explicit_outcome_concepts(question)
     settings = stated_mortality_settings(question)
     horizons = stated_mortality_horizons(question)
-    outcome = ScientificConfiguration.inspect(study).executable_target_outcome()
+    outcome = configuration.executable_target_outcome()
     already_bound = outcome in available and label == study.get("outcome")
     scope_in_question = len(stated) == 1 and stated[0] in available and (
         (len(settings) == 1 and not horizons and stated[0] in ("death", ICU_DEATH))
@@ -2548,7 +2569,7 @@ def primary_outcome_confirmation(study: Mapping[str, Any]) -> PrimaryOutcomeConf
     for concept in mortality_concepts:
         if concept not in available:
             continue
-        en, zh = _reader_labels(concept)
+        en, zh = episode_deaths[concept] if concept in episode_deaths else _reader_labels(concept)
         endpoint = fixed.get(concept)
         options.append(OutcomeScopeOption(
             concept=concept,
@@ -2557,46 +2578,41 @@ def primary_outcome_confirmation(study: Mapping[str, Any]) -> PrimaryOutcomeConf
             horizon_days=endpoint.horizon_days if endpoint else None,
             time_origin=endpoint.time_origin if endpoint else None,
         ))
-    return PrimaryOutcomeConfirmation(code=PRIMARY_OUTCOME_SCOPE, outcome=label, scope_options=options)
-
-
-def _stated_scope_concept(label: str) -> str | None:
-    """Read a whole mortality definition without discarding extra qualifiers."""
-    from easyicu.outcome_availability import (
-        HOSPITAL_DEATH,
-        fixed_horizon_mortality_endpoint_stated_by,
-        stated_mortality_horizon_mentions,
-        stated_mortality_setting_mentions,
+    recommended = next((option for option in options if option.concept in episode_deaths), None)
+    return PrimaryOutcomeConfirmation(
+        code=PRIMARY_OUTCOME_SCOPE, outcome=label, scope_options=options,
+        recommended_concept=recommended.concept if recommended else None,
+        recommendation_reason={
+            "en": f"Recommended because the selected data records {recommended.label_en}.",
+            "zh": f"所选数据记录了{recommended.label_zh}，因此推荐此定义。",
+        } if recommended else None,
+        capability_record=capability_record,
+        forward_action=CONFIRM_RECOMMENDED_OUTCOME if recommended else "begin_local_selection",
     )
-
-    settings = stated_mortality_setting_mentions(label)
-    horizons = stated_mortality_horizon_mentions(label, exact_mortality=True)
-    mentions = (*settings, *horizons)
-    if len(mentions) != 1:
-        return None
-    mention = mentions[0]
-    suffix = label[mention.end:].strip().lstrip("率").rstrip(".。").strip()
-    if label[:mention.start].strip() or (suffix and not (horizons and _ICU_ADMISSION_ORIGIN.fullmatch(suffix))):
-        return None
-    if settings:
-        return "death" if settings[0].endpoint == HOSPITAL_DEATH else settings[0].endpoint
-    endpoint = fixed_horizon_mortality_endpoint_stated_by(horizons[0].horizon)
-    return endpoint.event_concept if endpoint else None
 
 
 def compile_primary_outcome_confirmation(
     study: Mapping[str, Any], *, option_id: str = "", outcome_text: str = "",
 ) -> dict[str, Any]:
-    """Compile the current offer. A repeat of the bare confirmation cannot save it."""
+    """Compile a researcher's explicit response against the current offer."""
     card = primary_outcome_confirmation(study)
     if card is None:
         raise PlanDecisionError("study_primary_outcome_confirmation_stale", "Reload the current study setup.")
     label = outcome_text or card.outcome
     if card.code == PRIMARY_OUTCOME_SCOPE:
-        wanted = _stated_scope_concept(outcome_text) if outcome_text else option_id
+        recommendation_prefix = f"{CONFIRM_RECOMMENDED_OUTCOME}:"
+        accepts_recommendation = not outcome_text and option_id.startswith(recommendation_prefix)
+        wanted = stated_mortality_scope(outcome_text) if outcome_text else (
+            option_id.removeprefix(recommendation_prefix) if accepts_recommendation else option_id
+        )
         selected = next((row for row in card.scope_options if row.concept == wanted), None)
+        if accepts_recommendation and (selected is None or wanted != card.recommended_concept):
+            raise PlanDecisionError(
+                PRIMARY_OUTCOME_SCOPE, "The recommendation changed. Review the current definition.",
+                details={"outcome_confirmation": card.model_dump(mode="json")},
+            )
         if selected is None:
-            repeated_confirmation = option_id == "confirm" or _GENERIC_MORTALITY_LABEL.fullmatch(outcome_text)
+            repeated_confirmation = option_id == "confirm" or GENERIC_MORTALITY_LABEL.fullmatch(outcome_text)
             raise PlanDecisionError(
                 PRIMARY_OUTCOME_SCOPE if repeated_confirmation else PRIMARY_OUTCOME_SCOPE_EDIT,
                 "Choose a supported mortality definition or state a different outcome scope.",
@@ -2614,9 +2630,20 @@ def compile_primary_outcome_confirmation(
     execution = dict(study.get("execution_concepts") or {})
     if selected is not None:
         execution["outcome"] = selected.concept
+        patch["confirmed_outcome_scope"] = {
+            "concept": selected.concept,
+            "definition": selected.label_en,
+            "confirmed_by": "researcher",
+            "basis": "recommended_from_source_capability" if accepts_recommendation else "researcher_selection",
+            "capability_record": card.capability_record,
+            "reason": (
+                card.recommendation_reason["en"] if card.recommendation_reason and accepts_recommendation
+                else "The researcher selected a definition available in the selected data."
+            ),
+        }
     elif label != study.get("outcome"):
         execution.pop("outcome", None)
-    if execution != (study.get("execution_concepts") or {}):
+    if selected is not None or execution != (study.get("execution_concepts") or {}):
         patch["execution_concepts"] = execution
     return patch
 

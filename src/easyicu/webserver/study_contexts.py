@@ -105,6 +105,7 @@ _CONTEXT_FIELDS = {
     "modules",
     "outcome",
     "unconfirmed_outcome",
+    "confirmed_outcome_scope",
     "primary_exposure",
     "primary_exposure_concept",
     "covariates",
@@ -361,6 +362,7 @@ _SCIENTIFIC_CONFIGURATION_FIELDS = (
     "stated_subgroups",
     "stated_variables_unread",
     "unconfirmed_outcome",
+    "confirmed_outcome_scope",
     "primary_exposure_concept",
 )
 
@@ -1540,6 +1542,15 @@ def _sanitize_patch(
         if not allow_question_wording:
             raise StudyContextError({"error": "study_unconfirmed_outcome_server_owned", "field": "unconfirmed_outcome"})
         patch["unconfirmed_outcome"] = _text(raw.get("unconfirmed_outcome"), field="unconfirmed_outcome", max_length=500)
+    if "confirmed_outcome_scope" in raw:
+        if not allow_question_wording:
+            raise StudyContextError({
+                "error": "study_confirmed_outcome_scope_server_owned", "field": "confirmed_outcome_scope",
+            })
+        patch["confirmed_outcome_scope"] = _schema_object(
+            raw["confirmed_outcome_scope"], field="confirmed_outcome_scope",
+            schema=dict.fromkeys(("concept", "definition", "confirmed_by", "basis", "capability_record", "reason"), "text"),
+        )
     if "primary_exposure_concept" in raw:
         if not allow_question_wording:
             raise StudyContextError({
@@ -2596,6 +2607,13 @@ def upsert_context(
             None if _server_skill_attachments_write and "question_family_check" in patch else current,
         )
         proposed_context.update(patch)
+        if current and current.get("confirmed_outcome_scope") and "confirmed_outcome_scope" not in patch:
+            if (
+                any(proposed_context.get(field) != current.get(field) for field in ("question", "outcome", "unconfirmed_outcome"))
+                or (proposed_context.get("execution_concepts") or {}).get("outcome")
+                != current["confirmed_outcome_scope"].get("concept")
+            ):
+                patch["confirmed_outcome_scope"] = proposed_context["confirmed_outcome_scope"] = {}
         if (current and current.get("demo_planning_authority_ref")
                 and not (_server_demo_planning_authority_write or _server_plan_deliverables_write)
                 and scientific_configuration_sha256(current) != scientific_configuration_sha256(proposed_context)):
@@ -3141,7 +3159,7 @@ def _scientific_fields_sha256(
     for field in (
         COVARIATE_OPERATIONALIZATION_OMISSIONS,
         "stated_adjustments", "stated_subgroups", "stated_variables_unread",
-        "primary_exposure_concept",
+        "primary_exposure_concept", "confirmed_outcome_scope",
     ):
         if not sanitized.get(field):
             sanitized.pop(field, None)

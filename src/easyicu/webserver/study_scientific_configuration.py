@@ -46,6 +46,12 @@ class ScientificSetupAssessment:
 # launch refuses it (study_primary_outcome_confirmation_required), so the plan
 # step asks for it first instead of offering a plan that will be refused.
 _PLANNING_PREREQUISITE_FIELDS = frozenset({"question", "data_source", "outcome_confirmation"})
+GENERIC_MORTALITY_LABEL = re.compile(
+    r"(?:(?:all[-\s]+cause|overall|observed)\s+)?(?:deaths?|mortality|case[-\s]+fatality)"
+    r"(?:\s+(?:status|rate|outcome))?|(?:患者|全因|总体)?(?:死亡|病死)(?:情况|状态|结局|率)?",
+    re.IGNORECASE,
+)
+_ICU_ADMISSION_ORIGIN = re.compile(r"(?:from|after)\s+icu\s+admission|(?:自|从)入\s*icu\s*起(?:算)?", re.I)
 _NOT_APPLICABLE_OUTCOMES = frozenset(
     {
         "none",
@@ -68,6 +74,30 @@ def _clean(value: Any, limit: int) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
 
+def stated_mortality_scope(label: str) -> str | None:
+    """Read a whole mortality definition without discarding extra qualifiers."""
+    from easyicu.outcome_availability import (
+        HOSPITAL_DEATH,
+        fixed_horizon_mortality_endpoint_stated_by,
+        stated_mortality_horizon_mentions,
+        stated_mortality_setting_mentions,
+    )
+
+    settings = stated_mortality_setting_mentions(label)
+    horizons = stated_mortality_horizon_mentions(label, exact_mortality=True)
+    mentions = (*settings, *horizons)
+    if len(mentions) != 1:
+        return None
+    mention = mentions[0]
+    suffix = label[mention.end:].strip().lstrip("率").rstrip(".。").strip()
+    if label[:mention.start].strip() or (suffix and not (horizons and _ICU_ADMISSION_ORIGIN.fullmatch(suffix))):
+        return None
+    if settings:
+        return "death" if settings[0].endpoint == HOSPITAL_DEATH else settings[0].endpoint
+    endpoint = fixed_horizon_mortality_endpoint_stated_by(horizons[0].horizon)
+    return endpoint.event_concept if endpoint else None
+
+
 @dataclass(frozen=True)
 class ScientificConfiguration:
     study: Mapping[str, Any]
@@ -87,6 +117,29 @@ class ScientificConfiguration:
         execution = _mapping(self.study.get("execution_concepts"))
         value = _clean(execution.get("outcome"), 160)
         return None if value.casefold() in _NOT_APPLICABLE_OUTCOMES else value or None
+
+    def pending_primary_outcome(self) -> str:
+        """A generic reading adds no decision when the question fixes the horizon."""
+        label = _clean(self.study.get("unconfirmed_outcome"), 500)
+        if not label:
+            return label
+        from easyicu.outcome_availability import (
+            FIXED_HORIZON_MORTALITY_ENDPOINTS,
+            stated_mortality_horizons,
+            stated_mortality_settings,
+        )
+        from easyicu.webserver.study_intent import explicit_outcome_concepts
+
+        question = str(self.study.get("question") or "")
+        stated = explicit_outcome_concepts(question)
+        if (
+            len(stated) == 1 and stated[0] in FIXED_HORIZON_MORTALITY_ENDPOINTS
+            and len(stated_mortality_horizons(question)) == 1 and not stated_mortality_settings(question)
+            and self.executable_target_outcome() in (None, stated[0])
+            and (GENERIC_MORTALITY_LABEL.fullmatch(label) or stated_mortality_scope(label) == stated[0])
+        ):
+            return ""
+        return label
 
     def primary_exposure(self) -> Optional[str]:
         execution = _mapping(self.study.get("execution_concepts"))
@@ -405,7 +458,7 @@ class ScientificConfiguration:
             ("cohort", bool(_mapping(self.study.get("cohort")))),
             ("cohort_eligibility", facts.eligibility_stated),
             ("outcome", human_outcome),
-            ("outcome_confirmation", not _clean(self.study.get("unconfirmed_outcome"), 500)),
+            ("outcome_confirmation", not self.pending_primary_outcome()),
             *(((("primary_exposure", human_exposure),)) if exposure_required else ()),
             ("analysis_goal", bool(_clean(self.study.get("analysis_goal"), 500))),
             *(

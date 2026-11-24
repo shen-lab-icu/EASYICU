@@ -31,7 +31,7 @@ from .plan_graph import (
     cap_plan_preserving_figure_steps,
     typed_plan_dag_findings,
 )
-from .endpoint_contract import endpoint_contract_findings
+from .endpoint_contract import bind_confirmed_outcome, endpoint_contract_findings
 from .figure_plan_shaping import (
     augment_report_typed_product_inputs,
 )
@@ -94,6 +94,7 @@ def validate_final_plan_shape(plan: AnalysisPlan) -> None:
 
 __all__ = [
     "PlanShapeValidationError",
+    "bind_confirmed_outcome",
     "_augment_report_typed_product_inputs",
     "_cap_plan_preserving_figure_steps",
     "_clustering_contract_applies",

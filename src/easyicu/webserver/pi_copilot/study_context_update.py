@@ -350,12 +350,25 @@ def save_primary_outcome_confirmation(
     patch = plan_decisions.compile_primary_outcome_confirmation(
         study, option_id=option_id, outcome_text=outcome_text,
     )
+    authority = {}
+    if "confirmed_outcome_scope" in patch and study.get("demo_planning_authority_ref"):
+        from easyicu.research_agent.authority.filesystem import AuthorityFilesystemError
+        from .demo_planning_authority import follow_outcome_confirmation
+
+        try:
+            patch["demo_planning_authority_ref"] = follow_outcome_confirmation(study, patch)
+        except (ValueError, OSError, KeyError, TypeError, AuthorityFilesystemError) as exc:
+            raise plan_decisions.PlanDecisionError(
+                "demo_planning_source_reconfirm_required", "The selected Demo changed. Confirm the data source again.",
+            ) from exc
+        authority["_server_demo_planning_authority_write"] = True
     return study_contexts.upsert_context(
         {"id": study["id"], **patch},
         expected_revision=int(study["revision"]),
         require_revision=True,
         lifecycle_write=False,
         _server_question_wording_write=True,
+        **authority,
     )
 
 
