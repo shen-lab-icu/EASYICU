@@ -29,6 +29,7 @@ from ..contracts.model_terms import PreparationRefusal, preparation_for_step
 from ..contracts.prediction_subgroup import prediction_subgroup_step_matches
 from ..contracts.primary_cohort import (
     is_host_bound_cohort_publisher,
+    locked_primary_cohort_product,
     primary_analysis_cohort_producer_uses_universe,
     sole_typed_cohort_input,
 )
@@ -683,7 +684,7 @@ def source_population_owner_steps(plan: AnalysisPlan, stay_id_column: str) -> tu
     spec = owner.cohort_definition_spec
     if is_host_bound_cohort_publisher(owner) or (
         spec is not None and spec.identity_column == stay_id_column
-        and primary_analysis_cohort_producer_uses_universe(step=owner, plan=plan)
+        and locked_primary_cohort_product(next(iter(inputs)), locked_cohort_name=plan.cohort.name)
     ):
         return (owner.step_id,)
     return ()
@@ -823,13 +824,12 @@ def survival_ph_diagnostics_owner_steps(
     plan: AnalysisPlan,
     denoted: Sequence[frozenset[str]] = (),
 ) -> tuple[str, ...]:
-    """Sealed survival primaries declaring PH diagnostics, RMST, and time-varying outputs."""
+    """Sealed survival primaries declaring PH diagnostics and nonconstant effects."""
 
-    required_outputs = {
-        "table:landmark_ph_diagnostics",
-        "table:landmark_rmst_summary",
-        "table:landmark_time_varying_cox_summary",
-    }
+    required_outputs = (
+        {"table:landmark_ph_diagnostics", "table:landmark_rmst_summary", "table:landmark_time_varying_cox_summary"},
+        {"table:landmark_continuous_ph_diagnostics", "table:landmark_continuous_time_varying_cox_summary"},
+    )
     owners: list[str] = []
     for step in plan.steps:
         if (
@@ -839,7 +839,7 @@ def survival_ph_diagnostics_owner_steps(
             or not str(getattr(step, "method", None) or "").startswith("signed_")
         ):
             continue
-        if not required_outputs <= set(step.expected_outputs):
+        if not any(products <= set(step.expected_outputs) for products in required_outputs):
             continue
         if denoted and not _step_consumes_all(denoted, set(step.inputs)):
             continue
