@@ -44,6 +44,33 @@ def verified_run_evidence_path(
     ``None`` is the fail-closed result for malformed, stale, or escaped records.
     """
 
+    location = _run_evidence_file(run_dir, record)
+    if location is None:
+        return None
+    candidate, expected_digest = location
+    try:
+        return candidate if _sha256_of_file(candidate) == expected_digest else None
+    except OSError:
+        return None
+
+
+def read_verified_run_evidence(
+    run_dir: str | Path, record: Any,
+) -> tuple[Path, bytes] | None:
+    """Read a small evidence artifact and verify the exact bytes the caller parses."""
+
+    location = _run_evidence_file(run_dir, record)
+    if location is None:
+        return None
+    candidate, expected_digest = location
+    try:
+        content = candidate.read_bytes()
+    except OSError:
+        return None
+    return (candidate, content) if hashlib.sha256(content).hexdigest() == expected_digest else None
+
+
+def _run_evidence_file(run_dir: str | Path, record: Any) -> tuple[Path, str] | None:
     relative_text = str(_record_field(record, "relative_path") or "").strip()
     expected_digest = str(_record_field(record, "sha256") or "").strip().lower()
     relative = Path(relative_text)
@@ -82,11 +109,9 @@ def verified_run_evidence_path(
         resolved.relative_to(evidence_root_resolved)
         if not stat.S_ISREG(candidate.stat(follow_symlinks=False).st_mode):
             return None
-        if _sha256_of_file(candidate) != expected_digest:
-            return None
     except (FileNotFoundError, OSError, ValueError):
         return None
-    return candidate
+    return candidate, expected_digest
 
 
 def current_step_records(

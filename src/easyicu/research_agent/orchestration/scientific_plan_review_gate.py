@@ -33,7 +33,7 @@ from ..planning.literature_design_authority import (
     validate_selected_design_against_literature,
 )
 from ..planning.literature_retrieval_contract import contract_for_plan_finalization
-from ..planning.literature_source_integrity import inspect_plan_literature_sources
+from ..planning.literature_source_integrity import SourceIntegrityIssue, inspect_plan_literature_sources
 from ..planning.preplan_literature import load_registered_preplan_literature
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
 from ..providers.llm import resolve_role_client
@@ -140,11 +140,13 @@ def defer_preplan_literature(
 def append_required_literature_findings(
     config: PipelineConfig, findings: list[ValidationFinding],
     plan: AnalysisPlan, literature: Optional[LiteratureBundle],
+    source_issues: tuple[SourceIntegrityIssue, ...] | None = None,
 ) -> None:
     """After sealing, only the plan's tier can defer article evidence gates."""
     if first_result(plan):
         return
-    source_issues = inspect_plan_literature_sources(plan, literature)
+    if source_issues is None:
+        source_issues = inspect_plan_literature_sources(plan, literature)
     for severity in ("error", "warning"):
         group = [issue for issue in source_issues if issue.severity == severity]
         if group:
@@ -435,6 +437,7 @@ def prepare_scientific_plan_review_gate(
     case_duration_attestor: Any = None,
     case_duration_metadata_attestor: Any = None,
     bound_plan_revision_contract: str = "",
+    literature_validation: tuple[PipelineConfig, list[ValidationFinding]] | None = None,
 ) -> ScientificPlanReviewGate:
     """Build, bind, and project the exact review offered to a human.
 
@@ -443,6 +446,17 @@ def prepare_scientific_plan_review_gate(
     (``execution.primary_model_retention``); ``None`` means nothing was
     measured.  A resumed review must have measured the same cohort.
     """
+
+    def project_literature(source_issues: tuple[SourceIntegrityIssue, ...]) -> None:
+        if literature_validation is not None:
+            config, findings = literature_validation
+            # The general applicability finding lacks a selected database.
+            general_issues = tuple(
+                SourceIntegrityIssue(issue.citation_key, "registered_dataset_version_not_assessed", "warning")
+                if issue.reason == "source_resource_database_mismatch" else issue
+                for issue in source_issues
+            )
+            append_required_literature_findings(config, findings, plan, literature, general_issues)
 
     current_review = build_plan_scientific_review(
         context=context,
@@ -453,6 +467,7 @@ def prepare_scientific_plan_review_gate(
         runtime_authority=runtime_authority,
         model_retention=model_retention,
         bound_plan_revision_contract=bound_plan_revision_contract,
+        observe_literature_source_issues=project_literature if literature_validation is not None else None,
     )
     from ..planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT
     from ..planning.question_requirements import (

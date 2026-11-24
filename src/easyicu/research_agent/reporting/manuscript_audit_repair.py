@@ -1655,6 +1655,7 @@ def _run_manuscript_audit_repair(
     repair: BoundedRepair, write_editorial_body,
 ):
     from .manuscript_draft_delivery import maybe_deliver_editorial_draft
+    from .manuscript_finding_classes import ADVISORY_STYLE_CODES
 
     deliver_editorial_draft = partial(maybe_deliver_editorial_draft, write_body=write_editorial_body)
     start = len(findings)
@@ -2129,9 +2130,9 @@ def _run_manuscript_audit_repair(
         raise EvidenceEnforcementError("MANUSCRIPT_AUDIT_NON_REPAIRABLE: numeric or evidence checks failed.")
     _accept_binding(findings, binding)
     if not errors and not absent_open_feedback:
-        if getattr(binding, "editorial_feedback", ()) or getattr(
-            getattr(binding, "manuscript_critique", None), "status", None
-        ) == "blocked":
+        if (getattr(binding, "editorial_feedback", ())
+                or getattr(getattr(binding, "manuscript_critique", None), "status", None) == "blocked"
+                or any(item.code in ADVISORY_STYLE_CODES for item in getattr(binding, "quality_findings", ()) or ())):
             delivered, binding = deliver_editorial_draft(
                 current=current, binding=binding, prior_feedback=prior_feedback,
                 last_rejection=(), findings=findings, start=start, run_dir=run_dir,

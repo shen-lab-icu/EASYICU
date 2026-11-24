@@ -3033,9 +3033,6 @@ class ResearchAgentPipeline:
         # The scientific review runs on the cohort execution will bind, so it
         # can count the rows the primary model would fit (not just its labels).
         if self._config.require_human_plan_review:
-            _scientific_plan_gate.append_required_literature_findings(
-                self._config, findings, plan, preplan_literature
-            )
             with self._services.deferred_review_scope(context=context):
                 review_gate = _scientific_plan_gate.prepare_scientific_plan_review_gate(
                     context=context,
@@ -3044,6 +3041,7 @@ class ResearchAgentPipeline:
                     figure_strategy=article_figure_strategy,
                     run_dir=run_dir,
                     evidence=evidence,
+                    literature_validation=(self._config, findings),
                     bound_plan_revision_contract=self._bound_plan_revision_contract,
                     require_reportable_capability=(
                         self._config.require_reportable_scientific_capability

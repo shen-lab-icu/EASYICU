@@ -1668,14 +1668,16 @@ def _build_carry_candidate(
     )
 
 
+_RequirementJudgment = tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]
+
+
 def _attempt_carry_forward(
     candidate: _CarriedRequirement,
     *,
     revised_plan: AnalysisPlan | None,
     revised_plan_hashes: Mapping[str, str],
-    revised_planning_record: Mapping[str, Any],
-    question: str | None,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+    rejudge: Callable[[_CarriedRequirement], _RequirementJudgment],
+) -> _RequirementJudgment:
     """Verify citing step identity and re-judge a carried-forward requirement on the revised plan."""
 
     if candidate.prior_disposition not in _CARRYABLE_DISPOSITIONS or not candidate.citing_step_hashes:
@@ -1711,9 +1713,7 @@ def _attempt_carry_forward(
             + ".",
         )
 
-    row, record, failure = _rejudge_omitted_requirement(
-        candidate, revised_plan=revised_plan, revised_planning_record=revised_planning_record, question=question,
-    )
+    row, record, failure = rejudge(candidate)
     if row is None:
         return None, None, failure
     allowed = {"covered"} if candidate.prior_disposition == "covered" else _CARRYABLE_DISPOSITIONS
@@ -1733,7 +1733,7 @@ def _rejudge_omitted_requirement(
     revised_plan: AnalysisPlan,
     revised_planning_record: Mapping[str, Any],
     question: str | None,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+) -> _RequirementJudgment:
     from ..planning.question_requirements import QuestionRequirementsError, judge_recorded_requirements
 
     ctx = candidate.planning_context
@@ -2247,6 +2247,17 @@ def check_plan_requirements_for_repair(
     carried_entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
     carry_failure_facts: dict[tuple[_RequirementKey, str], str] = {}
     restoration_rows: dict[tuple[_RequirementKey, str], dict[str, Any]] = {}
+    judgments: dict[str, _RequirementJudgment] = {}
+
+    def rejudge(candidate: _CarriedRequirement) -> _RequirementJudgment:
+        assert revised_plan is not None
+        key = canonical_sha256((candidate.stated, candidate.judged_row, candidate.planning_context))
+        if key not in judgments:
+            judgments[key] = _rejudge_omitted_requirement(
+                candidate, revised_plan=revised_plan, revised_planning_record=planning_record, question=question,
+            )
+        return judgments[key]
+
     for snapshot in reversed(state.observed):
         for key, previous in snapshot.items():
             missing_obs = _unmatched_observed(previous, present.get(key, ()))
@@ -2258,8 +2269,7 @@ def check_plan_requirements_for_repair(
                     candidate,
                     revised_plan=revised_plan,
                     revised_plan_hashes=plan_hashes,
-                    revised_planning_record=planning_record,
-                    question=question,
+                    rejudge=rejudge,
                 )
                 if rejudged_row is None and revised_plan is not None:
                     rejudged_row = _restore_decomposed_sentence(
@@ -2270,13 +2280,10 @@ def check_plan_requirements_for_repair(
                         # Each child already contributes its own coverage rows.
                         judgment_record = {}
                 if rejudged_row is None and revised_plan is not None and not candidate.stated.get("gap"):
-                    row, fresh_record, _ = _rejudge_omitted_requirement(
-                        candidate, revised_plan=revised_plan, revised_planning_record=planning_record,
-                        question=question,
-                    )
+                    row, fresh_record, _ = rejudge(candidate)
                     if row is not None:
                         if stated_clauses := candidate.stated.get("clauses"):
-                            row["stated_clauses"] = stated_clauses
+                            row = {**row, "stated_clauses": stated_clauses}
                         if row["disposition"] in {"covered", "covered_by_default_section"}:
                             rejudged_row = {**row, "restored_by_host": True}
                             judgment_record = fresh_record

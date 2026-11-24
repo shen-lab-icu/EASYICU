@@ -16,7 +16,6 @@ visual_qa) so there is no import cycle with execution.phase.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -26,6 +25,7 @@ from ..contracts.runtime import ValidationFinding
 from ..repairs.reasons import typed_repair_ticket
 from ..scalar_utils import _expected_numeric_annotations_for_step
 from .visual_qa import VisualQAAuditor
+from .visual_qa_classes import is_layout_only_visual_qa_finding
 
 
 def _visual_repair_request_log(
@@ -53,34 +53,10 @@ def _visual_repair_request_log(
     )
 
 
-_COSMETIC_VISUAL_REASON = "svg_text_overlap_spacing"
-_LEGACY_COSMETIC_VISUAL_MESSAGE = re.compile(
-    r"^svg figure '[^']+' has overlapping text elements; "
-    r"multi-panel labels, annotations or axis text need more spacing\.?$",
-    re.IGNORECASE,
-)
-_HARD_VISUAL_MESSAGE = re.compile(
-    r"\b(?:blank|clip(?:ped|ping)?|crop(?:ped|ping)?|missing|absent|"
-    r"unreadable|overflow|truncat(?:ed|ion)|numeric|mismatch|disagree)\b",
-    re.IGNORECASE,
-)
-
-
 def _is_cosmetic_visual_finding(finding: ValidationFinding) -> bool:
-    """Return true only for the closed SVG spacing reason safe to demote."""
+    """Use the publication classifier's layout vocabulary and integrity overrides."""
 
-    if finding.severity != "error" or finding.validator != "visual_qa":
-        return False
-    message = str(finding.message or "").strip()
-    if _HARD_VISUAL_MESSAGE.search(message):
-        return False
-    detail = finding.detail if isinstance(finding.detail, Mapping) else {}
-    if str(detail.get("reason") or "").strip() == _COSMETIC_VISUAL_REASON:
-        return True
-    # Preserve readiness for historical deterministic findings that predate
-    # the reason enum, but require the complete canonical message rather than
-    # two permissive substrings.
-    return _LEGACY_COSMETIC_VISUAL_MESSAGE.fullmatch(message) is not None
+    return finding.severity == "error" and is_layout_only_visual_qa_finding(finding)
 
 
 def _demote_cosmetic_visual_findings(

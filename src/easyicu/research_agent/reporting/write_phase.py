@@ -17,7 +17,7 @@ from easyicu.synthetic_source_provenance import write_report
 import json
 import re
 import hashlib
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from dataclasses import dataclass, field as dataclass_field, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -128,6 +128,7 @@ from .manuscript_labels import (
     paper_language_display_labels, reader_claim_labels,
 )
 from .manuscript_finding_classes import (
+    ADVISORY_STYLE_CODES,
     CAUSAL_ASSOCIATIONAL_CLAIM, CRITIC_REVIEW_UNAVAILABLE, CRITIC_RESULT_CONCERN,
     CRITIQUE_UNCLASSIFIED, FINDING_INTEGRITY_BREACH, NUMERIC_PROVENANCE_FAILED, REGISTERED_LABEL_REPLACED,
     UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE, apply_binding_findings_to_critique,
@@ -665,6 +666,7 @@ def _persist_manuscript_quality_artifacts(
     registered_diagnostic_kinds: Sequence[str] | frozenset[str] | set[str] | None = None,
     context: ResearchContext | None = None,
     publish_reader: bool = True,
+    review_findings: list[ManuscriptQualityFinding] | None = None,
 ) -> tuple[ManuscriptQualityFinding, ...]:
     """Persist a non-authoritative reader view and its deterministic audit."""
 
@@ -735,15 +737,20 @@ def _persist_manuscript_quality_artifacts(
             on_sha_change="new_id",
         )
         audit_ids.append(reader_record.evidence_id)
+    if review_findings is not None:
+        review_findings.extend(audit.findings)
     errors = tuple(item for item in audit.findings if item.severity == "error")
-    if errors:
+    style = [item for item in audit.findings if item.code in ADVISORY_STYLE_CODES]
+    required = [item for item in errors if item.code not in ADVISORY_STYLE_CODES]
+    if errors or style:
         findings.append(
             ValidationFinding(
                 validator="manuscript_quality",
-                severity="error",
+                severity="error" if required else "warning",
                 message=(
-                    "Deterministic manuscript quality audit requires changes: "
-                    + "; ".join(f"{item.code} ({item.section})" for item in errors[:8])
+                    ("Deterministic manuscript quality audit requires changes: " if required
+                     else "Deterministic manuscript quality audit found presentation issues: ")
+                    + "; ".join(f"{item.code} ({item.section})" for item in (required or style)[:8])
                 ),
                 evidence_ids=audit_ids,
                 detail=audit.to_dict(),
@@ -899,6 +906,7 @@ class _BindingStageResult:
     review_critique_blocked: bool = False
     editorial_feedback: tuple[RepairFeedback, ...] = ()
     integrity_codes: tuple[str, ...] = ()
+    quality_findings: tuple[ManuscriptQualityFinding, ...] | None = None
 
 
 def _record_reader_label_findings(
@@ -2978,6 +2986,16 @@ def _binding_integrity_codes(quality_errors, findings, *, bound, numeric_binding
     return tuple(sorted(codes))
 
 
+def _bound_review_baseline_mentions(context, labels, plan):
+    return baseline_reporting_mentions(
+        context, labels,
+        table_one_variables=tuple(
+            item.name for step in plan.steps if step.table_one_spec is not None
+            for item in step.table_one_spec.variables
+        ) if plan is not None and any(step.table_one_spec is not None for step in plan.steps) else None,
+    )
+
+
 def _links_match_verified_evidence(bound, records, resolve):
     by_path = {record.relative_path: record for record in records}
     for link in _EVIDENCE_LINK_RE.finditer(bound):
@@ -3059,6 +3077,7 @@ def _bind_and_review_manuscript(
     unregistered_evidence: Sequence[UnregisteredEvidence] = (),
     host_refill_sections: Sequence[str] = (),
     host_writer_fallback: bool = False,
+    review_critic: Callable | None = None,
 ) -> _BindingStageResult:
     """Bind manuscript claims to current evidence and persist the critique."""
     finding_start = len(findings)
@@ -3318,8 +3337,10 @@ def _bind_and_review_manuscript(
         )
         critic_review_error, critic_changes, critique_integrity_codes = None, (), ()
     else:
-        bound, manuscript_critique, critic_review_error, critic_changes, critique_integrity_codes = _classify_critic_review(
-            critic, bound, current_evidence_names,
+        bound, manuscript_critique, critic_review_error, critic_changes, critique_integrity_codes = (
+            review_critic or partial(_classify_critic_review, critic)
+        )(
+            bound, tuple(current_evidence_names),
         )
     editorial_feedback += critic_changes
     if demo_source is not None and not manuscript_output_blockers:
@@ -3402,6 +3423,7 @@ def _bind_and_review_manuscript(
         if not writer_probe_mode and not manuscript_output_blockers else ()
     )
     reader_label_blocked = any(finding.blocking for finding in reader_label_findings)
+    review_findings: list[ManuscriptQualityFinding] = []
     manuscript_quality_errors = _persist_manuscript_quality_artifacts(
         bound=bound,
         analysis_plan=plan,
@@ -3414,24 +3436,9 @@ def _bind_and_review_manuscript(
             current_evidence_names, reader_tables, reader_figures=reader_figures
         ),
         reader_display_labels=reader_display_labels,
-        expected_baseline_mentions=baseline_reporting_mentions(
-            context,
-            reader_display_labels,
-            table_one_variables=(
-                tuple(
-                    item.name
-                    for step in plan.steps
-                    if step.table_one_spec is not None
-                    for item in step.table_one_spec.variables
-                )
-                if plan is not None
-                and any(step.table_one_spec is not None for step in plan.steps)
-                else None
-            ),
-        ),
+        expected_baseline_mentions=_bound_review_baseline_mentions(context, reader_display_labels, plan),
         registered_diagnostic_kinds=registered_diagnostic_kinds,
-        context=context,
-        publish_reader=not reader_label_blocked,
+        context=context, publish_reader=not reader_label_blocked, review_findings=review_findings,
     )
     if not writer_probe_mode and not reader_label_blocked and not manuscript_output_blockers and not host_writer_fallback:
         _persist_reader_artifacts(
@@ -3449,7 +3456,9 @@ def _bind_and_review_manuscript(
         caveat_finding=caveat_finding,
         manuscript_numeric_findings=manuscript_numeric_findings,
         reader_label_blocked=reader_label_blocked,
-        manuscript_quality_repairs=[item.message for item in manuscript_quality_errors[:8]],
+        manuscript_quality_repairs=[
+            item.message for item in manuscript_quality_errors if item.code not in ADVISORY_STYLE_CODES
+        ][:8],
         question_coverage_findings=question_coverage_findings,
     )
     _persist_manuscript_critique(
@@ -3472,8 +3481,11 @@ def _bind_and_review_manuscript(
         reader_label_findings=reader_label_findings,
         review_critique_blocked=bool(critique_integrity_codes),
         editorial_feedback=editorial_feedback + _adjusted_model_open_feedback(plan, per_step_records),
+        quality_findings=tuple(review_findings),
         integrity_codes=() if manuscript_output_blockers else critique_integrity_codes + _binding_integrity_codes(
-            manuscript_quality_errors, findings[finding_start:], bound=bound, numeric_binding_map=numeric_binding_map,
+            (*manuscript_quality_errors, *(item for item in review_findings
+                                           if item.severity == "warning" and item.code in ADVISORY_STYLE_CODES)),
+            findings[finding_start:], bound=bound, numeric_binding_map=numeric_binding_map,
         ),
     )
 
@@ -4440,6 +4452,7 @@ def _draft_bind_and_repair_manuscript(
 
     initial_draft = None
     request_receipts: list[dict] = []
+    review_critic = cache(partial(_classify_critic_review, critic))
 
     def draft_candidate(section_repair):
         nonlocal initial_draft
@@ -4513,11 +4526,13 @@ def _draft_bind_and_repair_manuscript(
             unregistered_evidence=getattr(draft, "unregistered_evidence", ()),
             host_refill_sections=getattr(draft, "host_refill_sections", ()),
             host_writer_fallback=host_fallback,
+            review_critic=review_critic,
         )
 
     def section_errors(draft, binding):
         from .cohort_and_diagnostic_facts import registered_diagnostic_kinds_from_records
 
+        review_findings = getattr(binding, "quality_findings", None)
         errors = quality_repair_section_errors(
             mask_registered_demo_identifier(binding.bound, context),
             analysis_plan=execute_result.plan,
@@ -4528,23 +4543,13 @@ def _draft_bind_and_repair_manuscript(
                 draft.current_evidence_names, draft.reader_tables, reader_figures=draft.reader_figures,
             ),
             reader_display_labels=dict(execute_result.plan.display_labels or {}),
-            expected_baseline_mentions=baseline_reporting_mentions(
-                context,
-                execute_result.plan.display_labels,
-                table_one_variables=(
-                    tuple(
-                        item.name
-                        for step in execute_result.plan.steps
-                        if step.table_one_spec is not None
-                        for item in step.table_one_spec.variables
-                    )
-                    if any(step.table_one_spec is not None for step in execute_result.plan.steps)
-                    else None
-                ),
+            expected_baseline_mentions=_bound_review_baseline_mentions(
+                context, execute_result.plan.display_labels, execute_result.plan,
             ),
-            registered_diagnostic_kinds=registered_diagnostic_kinds_from_records(
+            registered_diagnostic_kinds=None if review_findings is not None else registered_diagnostic_kinds_from_records(
                 per_step_records, evidence=evidence
             ),
+            review_findings=review_findings,
         )
         for finding in binding.question_coverage_findings:
             if finding.detail.get("reason_code") == PLAN_REVIEW_OUTCOME_RESULT_MISSING:

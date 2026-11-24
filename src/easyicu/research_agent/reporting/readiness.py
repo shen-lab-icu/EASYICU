@@ -863,7 +863,11 @@ def _publication_figure_bundle_ready(
         or {"svg", "png", "pdf", "tif"} <= suffixes
     ]
     visual_qa_passed = not visual_errors
-    layout_only_failure = bool(layout_visual_errors) and not data_visual_errors
+    layout_only_failure = not data_visual_errors and any(
+        is_layout_only_visual_qa_finding(finding)
+        for finding in findings or ()
+        if finding.validator in _PUBLICATION_FIGURE_VISUAL_ERROR_VALIDATORS
+    )
     contract_complete = contract_ready and source_ready and visual_qa_passed
     if not contract_complete:
         ready_stems = []
