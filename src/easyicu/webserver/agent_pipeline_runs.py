@@ -9134,6 +9134,8 @@ def make_research_pipeline_run_runner(
                 )
                 runtime_projection = compile_web_scientific_runtime_projection(
                     exposure_groupings=bound_exposure_groupings,
+                    exposure_decisions=carried_exposure_decisions,
+                    exposure_analysis_columns=getattr(acquisition, "analysis_columns", None),
                     study=candidate_planning_study,
                     source_study=study,
                     sensitivity_specs=runtime_projection_specs,

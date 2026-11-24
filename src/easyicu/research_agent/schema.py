@@ -2167,27 +2167,22 @@ class AnalysisStep(RuntimeDependencePlanFields):
                         _normalise_model_contract_token(output_name),
                     )
                 )
-            model_requirement_methods = {
-                PLANNED_MODEL_REQUIREMENTS_STEP_METHOD,
-                # The signed landmark route preserves the same explicit
-                # adjusted-association requirement and changes only the
-                # cohort/executor authority. It must survive a plan
-                # serialize/rehydrate boundary after host binding.
-                "signed_landmark_categorical_association",
-            }
-            if (
-                method not in model_requirement_methods
-                or (
-                    PLANNED_MODEL_REQUIREMENTS_OUTPUT_KIND,
-                    PLANNED_MODEL_REQUIREMENTS_OUTPUT,
-                )
-                not in outputs
-            ):
+            adjusted_association = (
+                method in {PLANNED_MODEL_REQUIREMENTS_STEP_METHOD, "signed_landmark_categorical_association"}
+                and (PLANNED_MODEL_REQUIREMENTS_OUTPUT_KIND, PLANNED_MODEL_REQUIREMENTS_OUTPUT) in outputs
+            )
+            signed_separate_landmark = (
+                method == "signed_landmark_restricted_cubic_spline"
+                and self.planned_analysis_role in {"secondary", "sensitivity"}
+                and len(self.model_requirements) == 1
+                and self.runtime_outcome_contract is not None
+                and self.runtime_outcome_contract.owner_ref in self.icu_rule_refs
+            )
+            if not (adjusted_association or signed_separate_landmark):
                 raise ValueError(
                     "model_requirements are currently supported only on "
-                    "the adjusted-association or signed categorical-landmark "
-                    "methods when they declare "
-                    "expected output 'table:adjusted_association_estimates'; "
+                    "adjusted-association methods with "
+                    "'table:adjusted_association_estimates' or a signed separate landmark model; "
                     "other analysis families must use their family-specific "
                     "planning and validation contracts"
                 )
