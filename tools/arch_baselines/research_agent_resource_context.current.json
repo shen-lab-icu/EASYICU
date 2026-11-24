@@ -1,8 +1,8 @@
 {
   "baseline_change_summary": {
     "source_digest_changes": [
-      "src/easyicu/research_agent/agents/planner.py",
-      "src/easyicu/research_agent/research_context/outbound.py"
+      "src/easyicu/research_agent/planning/analysis_method_suite.py",
+      "src/easyicu/research_agent/schema.py"
     ],
     "summary_changes": {}
   },
@@ -419,9 +419,17 @@
         "src/easyicu/research_agent/research_context/outbound.py"
       ],
       "summary_changes": {}
+    },
+    {
+      "reason": "Supervisor-approved C156 reseal (2026-11-24): sealed schema.py gains the host-only SkipJsonSchema AnalysisPlan.target_trial_method_switch receipt plus its import (additions only; Planner JSON schema byte-identical). Accepted 84-byte Planner prompt growth from the method-suite declaration of the executable stated PSM/IPTW primary (analysis_method_suite.py:506): one fixture 55587->55671 bytes without resources and 60028->60112 with resources; historical maxima 59074/63482 unchanged. Rebound for the schema.py identity and that declaration only.",
+      "source_digest_changes": [
+        "src/easyicu/research_agent/planning/analysis_method_suite.py",
+        "src/easyicu/research_agent/schema.py"
+      ],
+      "summary_changes": {}
     }
   ],
-  "baseline_reason": "C116 refreshes source digests after planner comment rounding (90d5a6fc644) and Writer context budgets (ee1c700bbce).",
+  "baseline_reason": "Supervisor-approved C156 reseal (2026-11-24): sealed schema.py gains the host-only SkipJsonSchema AnalysisPlan.target_trial_method_switch receipt plus its import (additions only; Planner JSON schema byte-identical). Accepted 84-byte Planner prompt growth from the method-suite declaration of the executable stated PSM/IPTW primary (analysis_method_suite.py:506): one fixture 55587->55671 bytes without resources and 60028->60112 with resources; historical maxima 59074/63482 unchanged. Rebound for the schema.py identity and that declaration only.",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -444,7 +452,7 @@
     "src/easyicu/research_agent/learning/runtime.py": "87743106defc0df92c826bcc5a16e9156c89877517ce1d29ce5be9654840925a",
     "src/easyicu/research_agent/learning/store.py": "2a951e221b413c6e0c251382224acd3bba7bde8e23cca25812def65df0ef26d0",
     "src/easyicu/research_agent/planning/analysis_blueprint.py": "5330a604f9894c879ba400bee3b3ac1b617de1ce24425506139a5a29bb4020b2",
-    "src/easyicu/research_agent/planning/analysis_method_suite.py": "2b4eaed80f523388c75a6b8d9636819941e63febb84bd84d7c646fd99bee10dd",
+    "src/easyicu/research_agent/planning/analysis_method_suite.py": "d5beadfcb78f0dad6ce5b30d557c7a96786418bfecccf1cfd12d924783873307",
     "src/easyicu/research_agent/planning/analysis_types.py": "019e3fd4bc15c78efc1679d3d9c316d6c97035d591772df0b7e0a43605fa6aa4",
     "src/easyicu/research_agent/planning/cohort_contract.py": "5f084cb050bfb83a6614dfec40e766b8707f624ea7ff4c3754f6c6c5fcf88831",
     "src/easyicu/research_agent/planning/figure_strategy.py": "42b617ad40d993c585df27598613731ceedc2e4645f197a2cb96c54645f7cec2",
@@ -462,7 +470,7 @@
     "src/easyicu/research_agent/resources/context.py": "8ce42accd83398ff9972b8e50f2f64f9ac926ad610d2c386f2b763adf77af2e1",
     "src/easyicu/research_agent/resources/scheduler.py": "50d836934c0f079c35265004495a067a543ed575e2ed1757319fe619c9c7a280",
     "src/easyicu/research_agent/resources/schema.py": "456053a9d96a8ee5fe0b3e8b2cfa22187f6bb0d8cc81b43d28569ffd311fd288",
-    "src/easyicu/research_agent/schema.py": "53d75d247bbb90dda1f8deabdb47c1ce28d7c4d9854f0dd6166981ae31973c35",
+    "src/easyicu/research_agent/schema.py": "704c044307ccb021a837da5571a54ddd70af0e016afde4e029614a24b4fd7e56",
     "src/easyicu/resources.py": "f0f30158c9a39285e6b146fd652a180df352b5a32dfaa095ce5faf91d4a2842c",
     "tools/research_agent_resource_baseline.py": "643dd67bf97f51cf8ad87179404c6b29fbee7dffbb986fd7c1c15801b8d380e4"
   },
@@ -1290,15 +1298,15 @@
       "know_how_prompt_bytes": 3905,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 15007,
+        "approx_input_tokens": 15028,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47143,
+            "bytes": 47227,
             "included": true,
             "required": true,
-            "sha256": "a606811c6e3a6aaf3f96229cb1fcc49a28124f720de34edc8a674495060a5002"
+            "sha256": "16ff2c56459b1b68fc9849d455790d8655f214cae90634299aed6e194bc419e4"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -1309,27 +1317,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 60028,
+        "total_bytes": 60112,
         "truncated_strings": false,
-        "user_bytes": 51584
+        "user_bytes": 51668
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 13897,
+        "approx_input_tokens": 13918,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 47143,
+            "bytes": 47227,
             "included": true,
             "required": true,
-            "sha256": "a606811c6e3a6aaf3f96229cb1fcc49a28124f720de34edc8a674495060a5002"
+            "sha256": "16ff2c56459b1b68fc9849d455790d8655f214cae90634299aed6e194bc419e4"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 55587,
+        "total_bytes": 55671,
         "truncated_strings": false,
-        "user_bytes": 47143
+        "user_bytes": 47227
       },
       "planning_contract_bytes": 7064,
       "planning_contract_sha256": "aafe0c660d3095ecd5bb1da2d748f729f6bb180d98012f6af64edc302a9de199",
