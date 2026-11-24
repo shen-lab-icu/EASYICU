@@ -2174,6 +2174,11 @@ _CLASS_A_FORWARD_ACTION_PATTERNS: Mapping[str, Mapping[str, Any]] = {
                     "不使用未封存的纵向轨迹聚类，然后重新生成计划。"
                 ),
             },
+            revise_option(
+                "narrow_research_question", "Narrow the research question", "缩小研究问题范围",
+                "Revise the primary aim to use an executable analysis on the registered source: ",
+                "请将主要研究目标调整为可在已登记数据源上执行的分析：",
+            ),
         ),
     },
 }
@@ -2226,8 +2231,13 @@ _AUTHORIZATION_DECISION_SPECS = {
 }
 
 
-# These choices close the named finding on the existing plan or source.
+# These are the registry's recommended actions for the named finding.
 _AUTHORIZATION_RECOMMENDATIONS = {
+    _TRAJECTORY_OWNER_FINDING: (
+        "narrow_research_question",
+        "Choose an executable primary aim before planning again.",
+        "重新规划之前，请先确定可执行的主要研究目标。",
+    ),
     CAPABILITY_GAP_CONFIRMATION_DECISION_CODE: (
         "confirm_capability_gap_continue",
         "The source cannot verify this requested analysis. The remaining analyses can be planned with that limitation.",
@@ -2293,8 +2303,8 @@ def _registered_choice_context(code: str) -> Dict[str, Any]:
     context: Dict[str, Any] = {"options": options}
     if default := _AUTHORIZATION_RECOMMENDATIONS.get(code):
         context.update(confirm_choice(*default))
-    elif all(option["kind"] == "prefill" for option in options):
-        context["forward_action"] = options[0]["option_id"]
+    if all(option["kind"] == "prefill" for option in options):
+        context["forward_action"] = context.get("recommended_option_id", options[0]["option_id"])
     return context
 
 
@@ -4152,19 +4162,6 @@ def blocker_forward_action_item(
     context = plan_decision_context(plan, code, study)
     if not context.get("options"):
         return None
-    if code == _TRAJECTORY_OWNER_FINDING:
-        narrow = revise_option(
-            "narrow_research_question", "Narrow the research question", "缩小研究问题范围",
-            "Revise the primary aim to use an executable analysis on the registered source: ",
-            "请将主要研究目标调整为可在已登记数据源上执行的分析：",
-        )
-        context = {
-            **context, "options": [*context["options"], narrow],
-            **confirm_choice(narrow["option_id"],
-                             "Choose an executable primary aim before planning again.",
-                             "重新规划之前，请先确定可执行的主要研究目标。"),
-            "forward_action": narrow["option_id"],
-        }
     spec = _AUTHORIZATION_DECISION_SPECS[code]
     question = (
         str(finding.get("authorization_question") or "").strip()
