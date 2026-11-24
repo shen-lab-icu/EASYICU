@@ -9276,6 +9276,9 @@ def _publish_native_export_v2(
         "module_resource_plans": result.get("module_resource_plans"),
         "resource_budget_mb": result.get("resource_budget_mb"),
         "resource_execution_limits": result.get("resource_execution_limits"),
+        "resource_execution_limits_scope": result.get("resource_execution_limits_scope"),
+        "module_execution_limits": result.get("module_execution_limits"),
+        "overridden_modules": result.get("overridden_modules"),
         "time_window_authority": time_window_authority,
         "runtime_provenance": {
             **_native_export_runtime_provenance(source_name=normalized_database),
@@ -9682,6 +9685,7 @@ def extract_database(
             'total_elapsed': float,
             'output_dir': str or None,
         }
+        ``resource_execution_limits`` is the run default for the effective limits in ``module_execution_limits``.
 
     Examples:
         >>> # 提取 AUMC 全部特征到目录
@@ -9968,6 +9972,7 @@ def extract_database(
         "module_batch_size_overrides": dict(normalized_module_batch_sizes),
         "resource_budget_mb": round(planning_available_mb, 1),
         "resource_execution_limits": resource_execution_limits,
+        "resource_execution_limits_scope": "run_default",
         "modules": {},
         "worker_failures": [],
         "total_elapsed": 0,
@@ -10846,6 +10851,14 @@ def extract_database(
 
         # 清理临时目录
         shutil.rmtree(tmp_root, ignore_errors=True)
+
+    result["module_execution_limits"] = {
+        module: _module_execution_limits(module) for module in sorted(result["modules"])
+    }
+    result["overridden_modules"] = [
+        module for module, limits in result["module_execution_limits"].items()
+        if limits != resource_execution_limits
+    ]
 
     result["storage_fallbacks"] = list(read_scan_fallback_log(scan_fallback_log))
     # Per table actually read: the layout the storage policy used, with the
