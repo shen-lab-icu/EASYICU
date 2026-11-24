@@ -598,7 +598,6 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    logging.getLogger("easyicu").setLevel(logging.WARNING)
     out_dir = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -659,4 +658,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    logging.getLogger("easyicu").setLevel(logging.WARNING)
     raise SystemExit(main())

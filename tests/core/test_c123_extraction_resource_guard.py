@@ -35,14 +35,17 @@ def test_guard_stops_on_caller_tree_or_projected_rss(
     worker = _Worker()
     stopped = []
 
-    def read_rss(root_pid=None):
-        return samples[worker.poll] if root_pid == os.getpid() else 500
+    def read_snapshot(root_pid):
+        if root_pid == os.getpid():
+            return api._ProcessTreeSnapshot(
+                {root_pid: samples[worker.poll] - 500, worker.pid: 500},
+                {root_pid: [worker.pid]},
+            )
+        return api._ProcessTreeSnapshot({worker.pid: 500}, {})
 
-    monkeypatch.setattr(api, "_process_tree_rss_mb", read_rss)
+    monkeypatch.setattr(api, "_process_tree_snapshot", read_snapshot)
+    monkeypatch.setattr(api, "_caller_cgroup_memory_sample", lambda: {})
     monkeypatch.setattr(api, "_stop_extraction_worker_tree", stopped.append)
-    monkeypatch.setattr(
-        "easyicu.runtime.memory_manager.get_rss_mb", lambda: samples[worker.poll] - 500,
-    )
 
     result = api._join_extraction_worker(worker, threshold)
 
@@ -61,15 +64,18 @@ def test_guard_records_a_slow_rss_read(monkeypatch):
     worker = _Worker()
     now = 0.0
 
-    def read_rss(root_pid=None):
+    def read_snapshot(root_pid):
         nonlocal now
         if root_pid == os.getpid():
             now += 0.125
-            return 800
-        return 500
+            return api._ProcessTreeSnapshot(
+                {root_pid: 300, worker.pid: 500}, {root_pid: [worker.pid]},
+            )
+        return api._ProcessTreeSnapshot({worker.pid: 500}, {})
 
     monkeypatch.setattr(time, "monotonic", lambda: now)
-    monkeypatch.setattr(api, "_process_tree_rss_mb", read_rss)
+    monkeypatch.setattr(api, "_process_tree_snapshot", read_snapshot)
+    monkeypatch.setattr(api, "_caller_cgroup_memory_sample", lambda: {})
     monkeypatch.setattr(api, "_stop_extraction_worker_tree", lambda proc: None)
 
     result = api._join_extraction_worker(worker, 750)
