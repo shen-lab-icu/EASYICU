@@ -238,9 +238,33 @@ def follow_launch_timing(before: Mapping[str, Any], landmark_patch: Mapping[str,
     host_landmark = agent_post_baseline_landmark_patch(before)
     if canonical_json(dict(landmark_patch)) != canonical_json(host_landmark):
         raise ValueError("demo_planning_authority_stale")
-    body = {**original, "scientific_configuration_sha256": _source_study_sha256({**dict(before), **host_landmark}),
+    return _publish_follow(before, host_landmark, original, field="follows")
+
+
+def follow_outcome_confirmation(before: Mapping[str, Any], patch: Mapping[str, Any]) -> str:
+    """Retain the signed data choice through the host's outcome-only write."""
+    ref = str(before.get("demo_planning_authority_ref") or "")
+    original = _signed_body(ref)
+    if (
+        resolve_choice(before) is None or "follows_outcome_confirmation" in original
+        or not before.get("unconfirmed_outcome")
+        or set(patch) != {"outcome", "unconfirmed_outcome", "execution_concepts", "confirmed_outcome_scope"}
+        or patch["unconfirmed_outcome"] != ""
+        or patch["execution_concepts"] != {
+            **dict(before.get("execution_concepts") or {}), "outcome": patch["confirmed_outcome_scope"]["concept"],
+        }
+    ):
+        raise ValueError("demo_planning_authority_stale")
+    return _publish_follow(before, patch, original, field="follows_outcome_confirmation")
+
+
+def _publish_follow(
+    before: Mapping[str, Any], patch: Mapping[str, Any], original: Mapping[str, Any], *, field: str,
+) -> str:
+    ref = str(before["demo_planning_authority_ref"])
+    body = {**original, "scientific_configuration_sha256": _source_study_sha256({**dict(before), **patch}),
             "nonce": hashlib.sha256(b"easyicu.demo-planning-follow/1\0" + ref.encode()).hexdigest(),
-            "follows": ref}
+            field: ref}
     raw = canonical_json({"body": body, "signature": _signature(body)}).encode()
     followed = hashlib.sha256(raw).hexdigest()
     with AnchoredDirectory.open(_private_directory()) as directory:

@@ -1100,24 +1100,33 @@
       }
     }
 
-    // A chosen outcome scope is saved by its own server route, not as a plan decision.
+    // The bound outcome route records the choice before candidate planning.
     async function confirmPrimaryOutcome(selection) {
       const session = host.session() || {};
       const expectedRevision = Number((session.binding || {}).study_revision || 0);
       const api = host.api();
       if (!expectedRevision || typeof api.confirmPiCopilotPrimaryOutcome !== 'function') return;
+      const project = host.projectId();
+      const selectionRevision = host.selectionRevision?.();
+      const stillCurrent = () => host.projectId() === project && host.session()?.session_id === session.session_id
+        && host.selectionRevision?.() === selectionRevision;
       setPending(true);
       try {
         await api.confirmPiCopilotPrimaryOutcome(session.session_id, {
-          project_id: host.projectId(), expected_revision: expectedRevision, option_id: selection.option_id,
+          project_id: project, expected_revision: expectedRevision, option_id: selection.option_id,
         });
+        if (!stillCurrent()) return;
         if (typeof host.setDraft === 'function') host.setDraft('');
         await host.refreshSession(true);
         await host.loadWorkflow();
+        if (!stillCurrent()) return;
         host.setBusy(false);
+        if (workflowCode() === 'provider_ready_to_generate_plan' && await continueSystemOwnedPlanProgression()) return;
         host.render();
       } catch (error) {
+        if (!stillCurrent()) return;
         await Promise.resolve().then(() => host.refreshSession(true)).then(() => host.loadWorkflow()).catch(() => null);
+        if (!stillCurrent()) return;
         host.setBusy(false);
         host.setError(host.errorText(error));
         host.render();

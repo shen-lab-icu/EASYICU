@@ -2,10 +2,29 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal, Mapping, Optional
 
+from ..research_context.concept_population import context_data_constraints
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
 from .analysis_types import required_endpoint_kind_for_family
+
+
+def bind_confirmed_outcome(plan: AnalysisPlan, *, context: ResearchContext) -> AnalysisPlan:
+    """Carry the host's confirmation onto the plan's sealed endpoint projection."""
+    receipt = context_data_constraints(context).get("confirmed_outcome_scope")
+    if not isinstance(receipt, Mapping) or receipt.get("confirmed_by") != "researcher":
+        return plan
+    endpoint = context.endpoint
+    if endpoint is None or (plan.endpoint is not None and plan.endpoint != endpoint):
+        return plan
+    definition, reason = receipt.get("definition"), receipt.get("reason")
+    if not isinstance(definition, str) or not definition or not isinstance(reason, str) or not reason:
+        return plan
+    confirmation = f"The researcher confirmed {definition} as the primary outcome. {reason}"
+    rationale = plan.rationale or ""
+    if not rationale.startswith(confirmation):
+        rationale = "\n\n".join(filter(None, (confirmation, rationale)))
+    return plan.model_copy(update={"endpoint": endpoint, "rationale": rationale})
 
 
 def endpoint_contract_findings(
@@ -89,4 +108,4 @@ def endpoint_contract_findings(
     ]
 
 
-__all__ = ["endpoint_contract_findings"]
+__all__ = ["bind_confirmed_outcome", "endpoint_contract_findings"]

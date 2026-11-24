@@ -1206,7 +1206,22 @@ def _observability_preserving_exposure(
     return alternative
 
 
-def _bound_source_column(export_path: Optional[str], *, database: str | None = None):
+@dataclasses.dataclass(frozen=True)
+class _BoundSourceColumns:
+    concepts: frozenset[str]
+    recorded_events: frozenset[str] | None
+
+    def __call__(self, concept: Optional[str]) -> Optional[str]:
+        from easyicu.concept_output_sources import resolve_composite_concept_output
+
+        if not concept:
+            return concept
+        return resolve_composite_concept_output(concept, self.concepts) or concept
+
+
+def _bound_source_column(
+    export_path: Optional[str], *, database: str | None = None, metadata_only: bool = False,
+) -> _BoundSourceColumns:
     """Read a named concept as the bound source's owner-declared output column.
 
     Some public concepts are published by a versioned composite output under a
@@ -1216,10 +1231,10 @@ def _bound_source_column(export_path: Optional[str], *, database: str | None = N
     and no plan can bind it. Absent or ambiguous outputs leave the name as is.
     """
 
-    from easyicu.concept_output_sources import resolve_composite_concept_output
     from easyicu.research_agent.acquisition.catalog import build_available_catalog
 
     available: frozenset[str] = frozenset()
+    recorded_events = None
     if export_path:
         path = Path(export_path).expanduser()
         from easyicu.research_agent.intake.export_package import ExportPackageError
@@ -1238,9 +1253,13 @@ def _bound_source_column(export_path: Optional[str], *, database: str | None = N
             native, unreadable = None, True
         except (ExportCohortError, ExportPackageError, OSError, ValueError, KeyError, TypeError):
             native, unreadable = None, True
+            recorded_events = frozenset()
         if native is not None:
             available = frozenset(item.concept_id for item in native["catalog"].concepts)
-        elif not unreadable:
+            recorded_events = frozenset(
+                item.concept_id for item in native["catalog"].concepts if item.column_role == "event_status"
+            )
+        elif not unreadable and not metadata_only:
             # No native package: the existing catalog contract. A package whose
             # native metadata cannot be read leaves the name as is (Carbon
             # b14r1) and is never snapshotted: this is proposal context, and the
@@ -1252,12 +1271,7 @@ def _bound_source_column(export_path: Optional[str], *, database: str | None = N
             if source is not None:
                 available = frozenset(item.concept_id for item in source.concepts)
 
-    def column(concept: Optional[str]) -> Optional[str]:
-        if not concept:
-            return concept
-        return resolve_composite_concept_output(concept, available) or concept
-
-    return column
+    return _BoundSourceColumns(available, recorded_events)
 
 
 def _stated_exposure_concept(
@@ -1733,6 +1747,7 @@ def _metadata_only_planning_coordinates(
     stated_subgroups: Sequence[Mapping[str, Any]] = (),
     analysis_family: Optional[str] = None,
     study: Optional[Mapping[str, Any]] = None,
+    outcome_scope_only: bool = False,
 ) -> Dict[str, Any]:
     """Project only concepts the researcher explicitly named into planning.
 
@@ -1950,8 +1965,10 @@ def _metadata_only_planning_coordinates(
     # The source's package answers these two (S1540 sweep): a raw official-Demo
     # study's own folder reads its registered export, as the catalog does.
     package_path = bound_source_authority_path(export_path, study) if export_path and study else export_path
-    primary_exposure = _observability_preserving_exposure(named_exposure, package_path)
-    source_column = _bound_source_column(package_path, database=database)
+    primary_exposure = None if outcome_scope_only else _observability_preserving_exposure(named_exposure, package_path)
+    source_column = _bound_source_column(package_path, database=database, metadata_only=outcome_scope_only)
+    if outcome_scope_only:
+        return {"recorded_outcome_events": source_column.recorded_events}
     # A host-derived window reading is already one value per stay; an
     # aggregation phrase in the question applies only to a named source concept.
     exposure_operation = (

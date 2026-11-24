@@ -3392,6 +3392,9 @@ def _research_user_preferences(
     candidate_outcome = _clean_text(study.get("outcome"), 500)
     executable = study.get("execution_concepts")
     executable_outcome = executable.get("outcome") if isinstance(executable, Mapping) else None
+    confirmed_scope = study.get("confirmed_outcome_scope")
+    if isinstance(confirmed_scope, Mapping) and executable_outcome and confirmed_scope.get("concept") == executable_outcome:
+        constraints["confirmed_outcome_scope"] = dict(confirmed_scope)
     if candidate_outcome and not executable_outcome:
         # A user-facing research label remains useful for searching prior art
         # when no source-backed executable outcome column exists. This is not

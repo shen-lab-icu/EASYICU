@@ -259,8 +259,10 @@ def _prepare_scientific_launch(
     *,
     stated_trial: Optional[_StatedTrial] = None,
 ) -> PreparedScientificLaunch:
+    from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
+
     study = dict(request.study_context)
-    if study.get("unconfirmed_outcome"):
+    if ScientificConfiguration.inspect(study).pending_primary_outcome():
         raise ResearchPipelineRunError(
             "study_primary_outcome_confirmation_required",
             "A proposed outcome was not saved; resolve it before planning or running with an older outcome.",
@@ -355,8 +357,6 @@ def _prepare_scientific_launch(
         configured_target = _target_outcome(study)
     materialization_study = _neutral_materialization_scope(study, export_path=request.export_path)
     covariates = _configured_covariates(study)
-    from easyicu.webserver.study_scientific_configuration import ScientificConfiguration
-
     planning_coordinates = _metadata_only_planning_coordinates(
         question=question,
         database=database,
