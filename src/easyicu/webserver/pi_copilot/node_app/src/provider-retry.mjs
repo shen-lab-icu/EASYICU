@@ -5,6 +5,15 @@ import { modelErrorCode } from "./event-projection.mjs";
 const RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 30000, 30000, 30000];
 const RETRY_WINDOW_MS = 120000;
 
+export function guardedProviderOptions(api, options) {
+  // Codex's WebSocket reconnects and SSE fallback are independent of maxRetries.
+  return {
+    ...options,
+    ...(api === "openai-codex-responses" ? { transport: "sse" } : {}),
+    maxRetries: 0,
+  };
+}
+
 function hasContent(event) {
   // Opening a content block commits this attempt even before its first delta.
   if (/^(text|thinking|toolcall)_(start|delta|end)$/.test(event?.type || "")) return true;

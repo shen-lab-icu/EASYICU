@@ -74,6 +74,7 @@ from .conversation_status import (
 )
 from .decision_records import conversation_job_ids, project_decision_records
 from .gateway import DEFAULT_REQUEST_TIMEOUT_SECONDS, PiGatewayClient
+from .install import PI_PACKAGE_VERSION, PI_SOURCE_COMMIT
 from .followup_queue import FollowupQueue
 from .reply_continuation import project_recovery_state
 from .message_input import prepare_user_message
@@ -788,8 +789,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "status": runtime_state,
                 "shell_ready": shell_ready,
                 "blockers": blockers,
-                "pi_package_version": "0.84.1",
-                "pi_source_commit": "9dd90a49711d088b86fdd9b4aea575913a8328a8",
+                "pi_package_version": PI_PACKAGE_VERSION,
+                "pi_source_commit": PI_SOURCE_COMMIT,
                 "provider": install["provider"],
                 "model": install["model"],
                 "api_transport": install["api_transport"],

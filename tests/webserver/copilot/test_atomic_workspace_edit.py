@@ -186,7 +186,7 @@ import {Check} from 'typebox/value';
 import {Type} from 'typebox';
 import {defineTool} from '@earendil-works/pi-coding-agent';
 import {wrapToolDefinition} from './node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js';
-import {runAgentLoop} from './node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js';
+import {runAgentLoop} from './node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js';
 import assert from 'node:assert/strict';
 const source=readFileSync('./src/main.mjs','utf8');
 const toolName=__TOOL_NAME__;

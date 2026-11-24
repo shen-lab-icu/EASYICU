@@ -16,10 +16,12 @@ export function appendModelRequestReceipt(sessionRoot, sessionId, model, context
     throw new Error("model_request_receipt_path_invalid");
   }
   const name = createHash("sha256").update(sessionId, "utf8").digest("hex") + ".jsonl";
+  const hasSchema = context?.tools?.length
+    || context?.messages?.some(message => message.role === "system" && message.toolsAdded?.length);
   const row = {
     schema_version: "easyicu.model-request/1", purpose: "conversation",
     provider: RECEIPT_PROVIDERS.has(model?.provider) ? model.provider : "unknown",
-    data_classes: ["text", ...(context?.tools?.length ? ["schema"] : [])],
+    data_classes: hasSchema ? ["text", "schema"] : ["text"],
     byte_size: Buffer.byteLength(JSON.stringify(context ?? {}), "utf8"),
     byte_size_basis: "context_json_utf8", redaction_status: "not_recorded",
     state: "in_progress",
