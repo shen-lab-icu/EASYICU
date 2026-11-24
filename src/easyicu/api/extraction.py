@@ -10482,6 +10482,7 @@ def extract_database(
             peak = observation["process_tree_peak_rss_mb"]
             if reason:
                 receipt = _rss_guard_receipt(module, group_batch_size, 0, planned)
+                receipt.pop("cgroup_memory_unavailable_reason", None)
                 receipt.update(observation, guard_code=reason)
                 _refuse_extraction(ExtractionResourceBudgetExceeded(
                     module, reason, group_batch_size, receipt,
