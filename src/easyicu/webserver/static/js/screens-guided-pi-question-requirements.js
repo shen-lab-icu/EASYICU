@@ -115,7 +115,13 @@
 
   function exposureArrangement(workflow, tr) {
     if (workflow?.next_action_code !== 'question_requirement_not_covered') return null;
-    const offer = workflow.plan_review_summary?.exposure_arrangement;
+    const summary = workflow.plan_review_summary;
+    const questions = Array.isArray(summary?.authorization_questions) ? summary.authorization_questions : [];
+    const typed = questions.some(item =>
+      item?.code === 'ROSTER_ARRANGEMENT_CHOICE'
+      && (item.decision_context?.confirm_action || item.decision_context?.forward_action));
+    if (typed) return null;
+    const offer = summary?.exposure_arrangement;
     if (!offer?.primary || !Array.isArray(offer.additional) || !offer.additional.length) return null;
     const labels = {
       primary_and_secondary: tr('Use primary and secondary exposures', '区分主要和次要暴露'),

@@ -200,6 +200,9 @@ def target_trial_card(
         state = "approved"
     else:
         state = "approvable" if kept.approvable else "blocked"
+    proposal_confirmation = (latest or {}).get("proposal_confirmation") or {}
+    if section is not None and (latest or {}).get("compile_sha256") != section.compile_sha256:
+        proposal_confirmation = {}
     return {
         "schema_version": TARGET_TRIAL_CARD_SCHEMA_VERSION,
         "state": state,
@@ -216,7 +219,12 @@ def target_trial_card(
         ),
         "protocol": list(record.get("protocol") or ()),
         "confirmations": list(record.get("confirmations") or ()),
-        "limitations": list(record.get("limitations") or ()),
+        "limitations": [
+            *(record.get("limitations") or ()),
+            *(proposal_confirmation.get("limitations") or ()),
+        ],
+        **({"method_switch": proposal_confirmation["method_switch"]}
+           if proposal_confirmation.get("method_switch") else {}),
         "evidence_ceiling": record.get("evidence_ceiling"),
         "approvable": approvable,
         "confirm_all_on_approval": bool(state == "approvable" and latest and latest.get("host_proposal") is True),
@@ -304,12 +312,24 @@ def compile_target_trial_proposal(
             "study_context_revision_conflict", "The proposal changed. Review the current card."
         )
     proposal = target_trial_proposal(study)
-    statement = proposal.statement if proposal else None
-    if statement is None or statement.request()["request_sha256"] != proposal_sha256:
+    if proposal is None or proposal.confirmation_digest() != proposal_sha256:
         raise TargetTrialSetupError(
             "target_trial_statement_invalid", "Review the current target trial proposal."
         )
-    job = submit_target_trial_compile(study, statement, host_proposal=True)
+    statement = proposal.statement or proposal.alternative_statement
+    if statement is None:
+        raise TargetTrialSetupError(
+            "target_trial_statement_invalid", "Review the current target trial proposal."
+        )
+    method_switch = proposal.method_switch_receipt()
+    receipt = {
+        **({"method_switch": method_switch} if method_switch else {}),
+        **({"limitations": proposal.limitations} if proposal.limitations else {}),
+    }
+    job = submit_target_trial_compile(
+        study, statement, host_proposal=True,
+        **({"proposal_details": {"proposal_sha256": proposal_sha256, **receipt}} if receipt else {}),
+    )
     return {"ok": True, "job_id": job.id}
 
 

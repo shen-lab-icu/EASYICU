@@ -1105,9 +1105,12 @@
         tr, esc, disabled: host.busy(),
       }) || '';
       const failureNotice = latestAttemptFailureHtml();
-      const decisionActions = firstDecisionCopy && Array.isArray(firstDecisionCopy.options)
+      const typedDecisionActions = window.EasyICU.guidedPi.optional('planDecisions')?.preferredOptionsHtml?.(
+        firstDecisionItem, firstDecisionCopy, { tr, esc, disabled: host.busy() },
+      );
+      const decisionActions = typedDecisionActions || (firstDecisionCopy && Array.isArray(firstDecisionCopy.options)
         ? firstDecisionCopy.options.map(option => `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(String(firstDecisionItem && firstDecisionItem.code || ''))}" data-gpi-plan-decision-option="${esc(option.optionId)}"${firstDecisionCopy.cardSha256 ? ` data-gpi-plan-decision-card="${esc(firstDecisionCopy.cardSha256)}"` : ''}><strong>${esc(option.label)}</strong><span>${esc(option.effect)}</span>${option.requirement ? `<small>${esc(option.requirement)}</small>` : ''}</button>`).join('')
-        : '';
+        : '');
       const timingAlternatives = timingAlternativesHtml(firstDecisionCopy);
       // Plan-card extras owned by planDecisions: the review's forward actions and host-derived bindings.
       const { forwardActions: planForward = '', bindings: hostBindings = '' } = window.EasyICU.guidedPi.optional('planDecisions')?.cardExtras?.(review, confirmation.code, { tr, esc, disabled: host.busy(), skipForward: Boolean(timingAlternatives) }) || {};

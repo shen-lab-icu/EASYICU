@@ -87,6 +87,13 @@ CONTRACTS: dict[str, list[str]] = {
     ],
     # Loads its four guided PI owners directly; takes no arguments.
     "guided_pi_target_trial_treatment_choice.test.js": [],
+    "guided_pi_typed_clarification_defaults.test.js": [
+        "screens-guided-pi-plan-decisions.js",
+        "screens-guided-pi-target-trial.js",
+        "screens-guided-pi-question-requirements.js",
+        "screens-guided-pi-confirmation-data.js",
+        "screens-guided-pi-confirmation.js",
+    ],
     "guided_pi_plan_card_forward_actions.test.js": [
         "html-escape.js",
         "screens-agent-reader-vocab.js",

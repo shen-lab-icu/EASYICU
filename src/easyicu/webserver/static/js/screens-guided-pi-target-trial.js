@@ -100,6 +100,7 @@
     eligibility_at_zero: ['Eligibility at time zero', '时间零点的纳入条件'],
     adjustment: ['Baseline adjustment set', '基线调整变量'],
     method: ['Estimation method', '估计方法'],
+    requested_method: ['Requested estimation method', '请求的估计方法'],
     diagnostics: ['Diagnostics and interpretation', '诊断和结果解释'],
     protocol: ['Protocol details', '试验方案细节'],
   };
@@ -128,7 +129,8 @@
 
   function proposalConfirmation(base, card, tr) {
     const clarification = card.state === 'clarification';
-    const compileTrialProposal = card.state === 'proposal' && DIGEST.test(card.proposal.digest || '');
+    const switchMethod = card.proposal.method_choice?.confirm_action === 'clone_censor_weight';
+    const compileTrialProposal = (card.state === 'proposal' || switchMethod) && DIGEST.test(card.proposal.digest || '');
     const continueInConversation = clarification && card.proposal.continue_in_conversation === true;
     const hasAction = compileTrialProposal || continueInConversation;
     return {
@@ -143,7 +145,9 @@
         : clarification
           ? tr('Review the draft below and answer the remaining questions in the conversation.', '核对以下草案，并在对话里回答尚待明确的问题。')
         : tr('Continue to check this specification against the selected data. You can review and approve the compiled trial before planning.', '继续后将用所选数据核验此方案。生成计划前，你可以审阅并批准编译完成的试验。'),
-      approve: continueInConversation && !proposalElements(card.proposal).length
+      approve: switchMethod
+        ? tr('Confirm switch to clone, censor and weight', '确认改用克隆、删失和加权')
+        : continueInConversation && !proposalElements(card.proposal).length
         ? tr('Continue with open decisions', '继续处理待定事项')
         : tr('Use the proposed values and continue', '采用建议值并继续'),
       editLabel: clarification ? tr('Answer in the conversation', '在对话中回答') : tr('Revise in the conversation', '在对话里修改'),
@@ -255,8 +259,10 @@
     const ceiling = String((card && card.evidence_ceiling) || '');
     if (!limitations.length && !ceiling) return '';
     const items = limitations.map(row => {
-      const name = label('limitation', row.code, tr);
-      return `<li>${name ? `<strong>${esc(name)}</strong>` : ''}<span lang="en">${esc(String(row.text || ''))}</span></li>`;
+      const name = row.code === 'ancillary_treatment_unavailable'
+        ? tr('Ancillary treatment unavailable', '辅助治疗不可用') : label('limitation', row.code, tr);
+      const detail = String(row.text || '');
+      return `<li>${name ? `<strong>${esc(name)}</strong>` : ''}<span${row.text_zh ? '' : ' lang="en"'}>${esc(tr(detail, row.text_zh || detail))}</span></li>`;
     }).join('');
     // The compiled record lists its evidence ceiling among its limitations;
     // only a card whose limitations do not carry it states it in one line.
@@ -305,7 +311,8 @@
   }
 
   function proposalElements(proposal) {
-    return rows(proposal.elements).filter(row => Object.hasOwn(PROPOSAL_FIELDS, row.key));
+    return rows(proposal.elements).filter(row =>
+      Object.hasOwn(PROPOSAL_FIELDS, row.key) && row.basis !== 'method_alternative');
   }
 
   function proposalPrompts(proposal) {
@@ -381,7 +388,14 @@
           ? `<li><details><summary>${prompt}</summary><ul>${quotes}</ul></details></li>`
           : `<li>${prompt}</li>`;
       }).join('');
-    return `<div class="gpi-trial">${treatmentChoicesHtml(proposal, { tr, esc })}${details ? `<dl class="gpi-trial-protocol">${details}</dl>` : ''}${prompts ? `<ul>${prompts}</ul>` : ''}</div>`;
+    const choice = proposal.method_choice;
+    const reason = choice?.recommendation_reason
+      ? tr(choice.recommendation_reason.en, choice.recommendation_reason.zh) : '';
+    const alternateActions = rows(choice?.options).filter(option => option.kind === 'prefill').map(option =>
+      `<button class="btn sm" type="button" data-gpi-composer-prefill="${esc(tr(option.draft_en, option.draft_zh))}">${esc(tr(option.label_en, option.label_zh))}</button>`).join('');
+    const limitations = rows(proposal.limitations).map(row =>
+      `<li>${esc(tr(row.text, row.text_zh || row.text))}</li>`).join('');
+    return `<div class="gpi-trial">${reason ? `<p>${esc(reason)}</p>` : ''}${alternateActions}${limitations ? `<ul>${limitations}</ul>` : ''}${treatmentChoicesHtml(proposal, { tr, esc })}${details ? `<dl class="gpi-trial-protocol">${details}</dl>` : ''}${prompts ? `<ul>${prompts}</ul>` : ''}</div>`;
   }
 
   // The card's body under the confirmation's title and note.
@@ -395,7 +409,11 @@
     const previous = card.stale === true && (card.protocol || []).length
       ? `<p class="gpi-trial-stale">${esc(tr('Below is the previous version of the trial; it cannot be approved until the new statement compiles.', '下面是上一版试验；新的陈述编好之前不能批准。'))}</p>`
       : '';
-    return `<div class="gpi-trial">${reading}${previous}${reasonHtml(card, helpers)}${blockingHtml(card, helpers)}${approvalHtml(card, helpers)}${protocolHtml(card, helpers, editable)}${confirmationsHtml(card, helpers, editable)}${limitationsHtml(card, helpers)}</div>`;
+    const switchBasis = card.method_switch?.basis;
+    const methodSwitch = switchBasis ? `<p>${esc(tr(
+      'You confirmed clone, censor and weight.', '你已确认采用克隆、删失和加权。',
+    ))} ${esc(switchBasis)}</p>` : '';
+    return `<div class="gpi-trial">${reading}${previous}${methodSwitch}${reasonHtml(card, helpers)}${blockingHtml(card, helpers)}${approvalHtml(card, helpers)}${protocolHtml(card, helpers, editable)}${confirmationsHtml(card, helpers, editable)}${limitationsHtml(card, helpers)}</div>`;
   }
 
   function proposalRequest(workflow, session, projectId) {
@@ -403,7 +421,8 @@
     const binding = session?.binding || {};
     const proposal = card?.proposal;
     if (workflow?.next_action_code !== 'target_trial_statement_needed'
-      || card?.state !== 'proposal' || !DIGEST.test(proposal?.digest || '')
+      || (card?.state !== 'proposal' && proposal?.method_choice?.confirm_action !== 'clone_censor_weight')
+      || !DIGEST.test(proposal?.digest || '')
       || !binding.study_context_id || Number(binding.study_revision) !== proposal.expected_revision) return null;
     return {
       project_id: projectId, study_context_id: binding.study_context_id,
