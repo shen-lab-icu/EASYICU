@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 from ..authority.analysis_cohort import ExecutionCohortSchemaError
 from ..authority.provider_hard_stop import ProviderHardStopError
 from ..contracts.runtime import RunExecutionState, RunTransition
-from ..contracts.association_execution import ADJUSTED_MODEL_DEPENDENCY_SKIPPED
+from ..contracts.association_execution import is_adjusted_model_dependency_skip
 from ..schema import AgentRuntimeState, AnalysisStep
 from .replan_review import (
     _successful_run_transition_requests_replan as _successful_run_transition_requests_replan,
@@ -84,8 +84,7 @@ class RunCoordinator:
                 if halt is not None and halt.kind in {"stop", "pause"}:
                     state.stop_reason = halt.reason
                     break
-            if (isinstance(record, dict) and record.get("generation_mode") == "system"
-                    and record.get("status") == ADJUSTED_MODEL_DEPENDENCY_SKIPPED):
+            if isinstance(record, dict) and is_adjusted_model_dependency_skip(record):
                 if state.stop_after_step_id == step.step_id:
                     state.stop_reason = "requested_stop_after_step"
                     break

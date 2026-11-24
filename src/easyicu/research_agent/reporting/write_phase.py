@@ -2852,8 +2852,8 @@ def _project_registered_report_content(
     reader_display_labels: Mapping[str, str], claim_labels: Mapping[str, str],
     host_refill_sections: Sequence[str], current_evidence_names: Sequence[str],
     reader_tables: Sequence[ReaderTableCallout], reader_figures: Sequence[ReaderFigureCallout],
-    label_spans: RegisteredLabelSpans, language: str,
-) -> tuple[str, tuple[Any, ...], frozenset[str], tuple[RepairFeedback, ...]]:
+    label_spans: RegisteredLabelSpans, language: str = "en",
+) -> tuple[str, tuple[Any, ...], frozenset[str]]:
     """Project verified host content after Writer filtering and before binding."""
     from .cohort_and_diagnostic_facts import (
         place_methods_promised_result_facts,
@@ -2888,10 +2888,16 @@ def _project_registered_report_content(
             current_evidence_names, reader_tables, reader_figures=reader_figures,
         ),
     )
-    scaffold, open_items = project_adjusted_model_disclosures(
+    scaffold = project_adjusted_model_disclosures(
         scaffold, plan=plan, records=records, evidence=evidence, language=language,
     )
-    return scaffold, primary_result_facts, diagnostic_kinds, open_items
+    return scaffold, primary_result_facts, diagnostic_kinds
+
+
+def _adjusted_model_open_feedback(plan, records):
+    from .manuscript_draft_delivery import adjusted_model_open_feedback
+
+    return adjusted_model_open_feedback(plan, records)
 
 
 def _audit_bound_reader_labels(
@@ -3118,7 +3124,7 @@ def _bind_and_review_manuscript(
         projected, evidence=evidence, per_step_records=per_step_records, plan=plan, registered_facts=primary_result_facts,
     )
     findings.extend(metric_citation_findings)
-    evidence_bound_scaffold, primary_result_facts, registered_diagnostic_kinds, model_open_items = _project_registered_report_content(
+    evidence_bound_scaffold, primary_result_facts, registered_diagnostic_kinds = _project_registered_report_content(
         projected, evidence=evidence, records=per_step_records, plan=plan, context=context,
         primary_result_facts=primary_result_facts, selected_question_facts=selected_question_facts,
         reader_display_labels=reader_display_labels, claim_labels=claim_labels,
@@ -3445,7 +3451,7 @@ def _bind_and_review_manuscript(
         repair_scaffold=repair_scaffold,
         reader_label_findings=reader_label_findings,
         review_critique_blocked=bool(critique_integrity_codes),
-        editorial_feedback=editorial_feedback + model_open_items,
+        editorial_feedback=editorial_feedback + _adjusted_model_open_feedback(plan, per_step_records),
         integrity_codes=() if manuscript_output_blockers else critique_integrity_codes + _binding_integrity_codes(
             manuscript_quality_errors, findings[finding_start:], bound=bound, numeric_binding_map=numeric_binding_map,
         ),

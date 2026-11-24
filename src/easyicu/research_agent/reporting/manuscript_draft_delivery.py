@@ -103,14 +103,27 @@ _NON_ESTIMABILITY_REASONS = {
 }
 
 
+def _current_adjusted_model_dispositions(plan, records):
+    latest = {row["step_id"]: row for row in current_step_records(records)}
+    unavailable, _ = adjusted_model_completion_projection(plan, latest) if plan is not None else ((), ())
+    return latest, unavailable
+
+
+def adjusted_model_open_feedback(plan, records):
+    _, unavailable = _current_adjusted_model_dispositions(plan, records)
+    return (RepairFeedback(PRIMARY_ADJUSTED_MODEL_OPEN_ITEM, "results"),) if any(
+        item["analysis_role"] == "primary" for item in unavailable
+    ) else ()
+
+
 def project_adjusted_model_disclosures(scaffold, *, plan, records, evidence, language="en"):
     """Add verified qualitative no-estimate statements before manuscript binding."""
     if plan is None:
-        return scaffold, ()
-    latest = {row["step_id"]: row for row in current_step_records(records)}
-    unavailable, _ = adjusted_model_completion_projection(plan, latest)
-    steps = {step.step_id: step for step in plan.execution_steps}
-    feedback = []
+        return scaffold
+    latest, unavailable = _current_adjusted_model_dispositions(plan, records)
+    if not unavailable:
+        return scaffold
+    steps = {step.step_id: step for step in getattr(plan, "execution_steps", plan.steps)}
     results, limitations, primary_results = [], [], []
     for state in unavailable:
         step_id = state["step_id"]
@@ -142,8 +155,6 @@ def project_adjusted_model_disclosures(scaffold, *, plan, records, evidence, lan
         )
         if role == "primary":
             primary_results.append(results[-1])
-            if not feedback:
-                feedback.append(RepairFeedback(PRIMARY_ADJUSTED_MODEL_OPEN_ITEM, "results"))
     for heading, new_lines in (
         (r"## Results", results),
         (r"#{2,3} Limitations" if re.search(r"^#{2,3} Limitations[ \t]*$", scaffold, re.M) else r"## Discussion", limitations),
@@ -165,7 +176,7 @@ def project_adjusted_model_disclosures(scaffold, *, plan, records, evidence, lan
                 if lines:
                     scaffold = scaffold[:start] + " " + " ".join(lines) + " " + scaffold[start:].lstrip(" ")
                 break
-    return scaffold, tuple(feedback)
+    return scaffold
 
 _MAX_OPEN_EDITORIAL_ITEMS = 32
 _DISCARDED_ATTEMPT_HISTORY_CODES = frozenset(

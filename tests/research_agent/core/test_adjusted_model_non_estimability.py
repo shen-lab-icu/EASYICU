@@ -20,6 +20,7 @@ from easyicu.research_agent.audits.cross_step_source_status import CrossStepSour
 from easyicu.research_agent.audits.step_summary_integrity import StepSummaryIntegrityValidator
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.contracts.runtime import RunExecutionState, RunTransition
+from easyicu.research_agent.execution.phase import record_session_step_outcomes
 from easyicu.research_agent.execution.phase_support import _step_failed_dependency_record
 from easyicu.research_agent.execution.run_coordination import RunCoordinator
 from easyicu.research_agent.execution.runners import adjusted_association_executor
@@ -160,6 +161,17 @@ def test_separated_secondary_completes_and_defers_its_consumer(tmp_path, monkeyp
     assert visited == [child.step_id, tail.step_id]
     assert not state.failed_step_ids
 
+    session_outcomes = []
+    session_log = SimpleNamespace(
+        log_failure_reason=lambda *args, **kwargs: session_outcomes.append("failed"),
+        complete_session=lambda *args: session_outcomes.append("completed"),
+    )
+    record_session_step_outcomes(
+        session_event_log=session_log, session_key=("synthetic", "study", "session"),
+        per_step_records=[record, skipped],
+    )
+    assert session_outcomes == ["completed"]
+
 
 def test_sparse_primary_delivers_typed_open_item_without_crude_substitution(tmp_path):
     step, record = _model(tmp_path, lambda frame: np.arange(len(frame)) < 3, role="primary")
@@ -182,10 +194,11 @@ def test_sparse_primary_delivers_typed_open_item_without_crude_substitution(tmp_
     record["evidence_ids"] = [summary_source.evidence_id]
     scaffold, removed = evidence.enforce_evidence_bound_scaffold("## Results\n\n## Discussion\n")
     assert not removed
-    scaffold, feedback = manuscript_draft_delivery.project_adjusted_model_disclosures(
+    scaffold = manuscript_draft_delivery.project_adjusted_model_disclosures(
         scaffold,
         plan=plan, records=[record, crude], evidence=evidence,
     )
+    feedback = manuscript_draft_delivery.adjusted_model_open_feedback(plan, [record, crude])
     assert "registered primary adjusted model could not be estimated" in scaffold
     assert "too few outcome events" in scaffold
     assert "2.75" not in scaffold

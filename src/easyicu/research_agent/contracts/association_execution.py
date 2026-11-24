@@ -144,6 +144,13 @@ def is_completed_adjusted_model_non_estimability(record: Mapping[str, Any]) -> b
     )
 
 
+def is_adjusted_model_dependency_skip(record: Mapping[str, Any]) -> bool:
+    return (
+        record.get("status") == ADJUSTED_MODEL_DEPENDENCY_SKIPPED
+        and record.get("generation_mode") == "system"
+    )
+
+
 def headline_association_row(rows: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     """The uniquely nominated primary contrast of an aggregate model table.
 

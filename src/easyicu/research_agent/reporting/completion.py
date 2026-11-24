@@ -15,8 +15,8 @@ from easyicu.synthetic_source_provenance import active_provenance
 
 from ..contracts.executor_stop import executor_stop_codes
 from ..contracts.association_execution import (
-    ADJUSTED_MODEL_DEPENDENCY_SKIPPED,
     adjusted_model_non_estimability,
+    is_adjusted_model_dependency_skip,
     is_completed_adjusted_model_non_estimability,
 )
 from ..contracts.declared_product import typed_product
@@ -494,7 +494,7 @@ def adjusted_model_completion_projection(plan, records):
                     "step_id": step_id, "requirement_id": result.requirement_id,
                     "analysis_role": result.analysis_role, "reason_code": result.reason_code,
                 })
-        elif record.get("status") == ADJUSTED_MODEL_DEPENDENCY_SKIPPED and record.get("generation_mode") == "system":
+        elif is_adjusted_model_dependency_skip(record):
             parent_id = record.get("dependency_step_id")
             parent = steps.get(parent_id)
             if parent is None or (parent_id not in skipped and not any(row["step_id"] == parent_id for row in absent)):

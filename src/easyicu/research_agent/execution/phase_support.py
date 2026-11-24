@@ -48,6 +48,7 @@ from ..cohort.schema import (
 from ..contracts.declared_product import typed_product
 from ..contracts.association_execution import (
     ADJUSTED_MODEL_DEPENDENCY_SKIPPED,
+    is_adjusted_model_dependency_skip,
     is_completed_adjusted_model_non_estimability,
 )
 from ..contracts.runtime import ValidationFinding
@@ -1389,7 +1390,7 @@ def _step_failed_dependency_record(
 
     def blocked(record):
         status = record.get("status")
-        if status == ADJUSTED_MODEL_DEPENDENCY_SKIPPED or is_completed_adjusted_model_non_estimability(record):
+        if is_adjusted_model_dependency_skip(record) or is_completed_adjusted_model_non_estimability(record):
             return {**record, "dependency_status": ADJUSTED_MODEL_DEPENDENCY_SKIPPED}
         return dict(record) if str(status or "").lower() != "ok" else None
 

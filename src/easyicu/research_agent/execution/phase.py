@@ -560,6 +560,7 @@ from ..authority.step_attempt import (
 )
 from .step_execution import LockedStepExecutionRequest, StepExecutor
 from .step_worker_state import StepWorkerProgress
+from ..contracts.association_execution import is_adjusted_model_dependency_skip
 from .phase_support import _parallel_evidence_isolation_available, prepare_parallel_wave
 from ..repairs.summary import salvage_step_summary
 from ..viability import (
@@ -6098,7 +6099,7 @@ def record_session_step_outcomes(
                     evidence_id=evidence_id,
                     produced_by_step=step_id,
                 )
-        elif step_id not in failed:
+        elif step_id not in failed and not is_adjusted_model_dependency_skip(record):
             failed.append(step_id)
     if failed:
         session_event_log.log_failure_reason(
