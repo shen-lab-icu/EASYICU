@@ -91,6 +91,7 @@ from .provider_config import (
 )
 from .resource_lifecycle import WebMemoryAdmission
 from .registered_source_offer import bind_offered_registered_source, registered_source_offer
+from .source_recommendation import registered_sources_named_in_question
 from .projections import (
     project_archived_job_stop,
     project_job_for_replay as project_job,
@@ -2208,11 +2209,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "Select and validate a local data folder before confirming this conversation.",
                 status_code=409,
             )
-        if clean_action in {"use_registered_source", demo_planning_action}:
+        if clean_action == "use_registered_source":
+            self._confirm_bound_registered_source(record, context, source)
+            return {"ok": True, "session": self._public_session(record), "resource": None}
+        if clean_action == demo_planning_action:
             record.binding = self._binding_for_context(context, run_id=record.binding.run_id)
-            confirmation_mode = (
-                "reuse_project_source" if clean_action == demo_planning_action else "select_registered_source"
-            )
+            confirmation_mode = "reuse_project_source"
             extraction_scope = "study_required"
         elif clean_action == "confirm_selected_source":
             if record.data_source_authorization.status != "selection_in_progress":
@@ -2268,6 +2270,46 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 else None
             ),
         }
+
+    def _confirm_bound_registered_source(
+        self, record: PiSessionRecord, context: Mapping[str, Any],
+        source: PiSessionDataSourceReference, *, from_question: bool = False,
+    ) -> None:
+        record.binding = self._binding_for_context(context, run_id=record.binding.run_id)
+        record.data_source_authorization = PiSessionDataSourceAuthorization(
+            status="confirmed", confirmation_mode=(
+                "resolved_from_question" if from_question else "select_registered_source"
+            ), extraction_scope="study_required", source=source, confirmed_at=utc_now(),
+        )
+        self._save_record(record)
+
+    def _resolve_question_data_source(self, record: PiSessionRecord, question: str) -> bool:
+        registry = sources.load_registry(planning_metadata_only=True, registered_only=True)
+        choices = registered_sources_named_in_question(registry, question)
+        record.data_source_authorization = record.data_source_authorization.model_copy(
+            update={"question_source_choices": choices},
+        )
+        if len(choices) != 1:
+            self._save_record(record)
+            return False
+        context = self._bound_study_context(record)
+        if not context:
+            raise PiCopilotError(
+                "study_context_not_found", "The project study could not be loaded.", status_code=409,
+            )
+        choice = choices[0]
+        updated = bind_offered_registered_source(
+            record, context, database=choice.database, source_id=choice.source_id,
+            stale=self._stale_details(record), question=question, registry=registry,
+        )
+        source = self._session_source_reference(updated)
+        if source is None:
+            raise PiCopilotError(
+                "pi_session_data_source_unavailable",
+                "The registered source could not be projected into session authority.", status_code=409,
+            )
+        self._confirm_bound_registered_source(record, updated, source, from_question=True)
+        return True
 
     @staticmethod
     def _bound_study_context(record: PiSessionRecord) -> Optional[Mapping[str, Any]]:
@@ -2669,6 +2711,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # The study's registered source as this turn found it: a turn that
         # binds another one ends an abandoned folder selection.
         source_before_turn = self._registered_source_identity(record)
+        resolve_question_source = (
+            record.agent_mode == "research"
+            and record.data_source_authorization.status == "pending"
+            and message_origin == "typed"
+            and not regenerate_user_entry_id
+            and _followup_delivery is None
+            and prepared_input.registered_source is None
+            and message_intent in {None, "implement_scientific_question"}
+            and infer_research_entry_intent(provider_text) in {"implement_scientific_question", "data_first_entry"}
+        )
         if prepared_input.registered_source is not None:
             record = self._bind_registered_source_from_message(
                 record,
@@ -2680,10 +2732,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # action, instead of forcing a second identical confirmation click.
         # The helper still requires an exact validated registry-path match.
         prior_authorization = record.data_source_authorization.model_dump(mode="json")
-        self._confirm_registered_source_selected_in_turn(
-            record,
-            user_message=provider_text,
-        )
+        if not resolve_question_source:
+            self._confirm_registered_source_selected_in_turn(record, user_message=provider_text)
         self._end_selection_superseded_in_turn(
             record,
             source_before=source_before_turn,
@@ -2877,6 +2927,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         start_gate = threading.Event()
         start_abort: Dict[str, str] = {}
         tool_context: Optional[ToolExecutionContext] = None
+        source_resolved_from_question = False
 
         def runner(job: jobs.Job) -> Dict[str, Any]:
             # JobManager starts its thread immediately.  Hold the accepted job
@@ -2990,7 +3041,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 wording_origin = message_origin or "unknown"
                 if regenerate_target is not None and unchanged_message:
                     wording_origin = str(regenerate_target.get("message_origin") or "unknown")
-                if message_intent == "advance_after_data_source_confirmation":
+                if message_intent == "advance_after_data_source_confirmation" and not source_resolved_from_question:
                     wording_origin = "host_transition"
                 wording_turn = {
                     "text": provider_text if wording_origin != "host_transition" else "",
@@ -3080,10 +3131,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 refreshed.pi_session_file = (
                     str(state.get("session_file") or "") or refreshed.pi_session_file
                 )
-                self._confirm_registered_source_selected_in_turn(
-                    refreshed,
-                    user_message=provider_text,
-                )
+                if not resolve_question_source:
+                    self._confirm_registered_source_selected_in_turn(refreshed, user_message=provider_text)
                 self._end_selection_superseded_in_turn(
                     refreshed,
                     source_before=source_before_turn,
@@ -3196,6 +3245,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 self._busy_sessions.discard(record.session_id)
             raise
         try:
+            if resolve_question_source:
+                source_resolved_from_question = self._resolve_question_data_source(record, provider_text)
+                if source_resolved_from_question:
+                    message_intent = "advance_after_data_source_confirmation"
             if (
                 regenerate_target is not None
                 and regeneration_intent != "replace_plan_response_preserve_study"

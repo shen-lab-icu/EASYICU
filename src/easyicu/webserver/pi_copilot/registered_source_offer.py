@@ -83,12 +83,17 @@ def registered_source_offer(
 
 def bind_offered_registered_source(
     record: PiSessionRecord, study: Mapping[str, Any], *, database: Optional[str],
-    source_id: Optional[str], stale: Mapping[str, Any],
+    source_id: Optional[str], stale: Mapping[str, Any], question: str = "",
+    registry: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Bind an eligible choice through the same owner as the Copilot tool."""
 
-    registry = sources.load_registry()
-    offer = registered_source_offer(record, database, registry=registry)
+    authorization = record.data_source_authorization
+    question_choices = authorization.question_source_choices if authorization.status == "pending" else None
+    if registry is None:
+        registry = (sources.load_registry(planning_metadata_only=True, registered_only=True)
+                    if question_choices else sources.load_registry())
+    offer = None if question_choices else registered_source_offer(record, database, registry=registry)
     if study.get("active_job_id"):
         raise PiCopilotError(
             "study_context_active_job_conflict",
@@ -116,14 +121,18 @@ def bind_offered_registered_source(
             "pi_data_source_database_mismatch", "Choose an export of the exact requested database.",
             status_code=409,
         )
-    eligible = ([offer["recommended"]] if offer["recommended"] else offer["choices"])
-    demo = offer.get("official_demo")
-    if demo and demo["database"] == database:
-        # The named demo's own export, offered by its release identity.
-        demo_offer = demo["registered_offer"]
-        eligible = [*eligible, *([demo_offer["recommended"]] if demo_offer["recommended"]
-                                 else demo_offer["choices"])]
-    if selected_id not in {row["source_id"] for row in eligible}:
+    if question_choices:
+        eligible_ids = {row.source_id for row in question_choices if row.database == database}
+    else:
+        eligible = ([offer["recommended"]] if offer["recommended"] else offer["choices"])
+        demo = offer.get("official_demo")
+        if demo and demo["database"] == database:
+            # The named demo's own export, offered by its release identity.
+            demo_offer = demo["registered_offer"]
+            eligible = [*eligible, *([demo_offer["recommended"]] if demo_offer["recommended"]
+                                     else demo_offer["choices"])]
+        eligible_ids = {row["source_id"] for row in eligible}
+    if selected_id not in eligible_ids:
         raise PiCopilotError(
             "pi_data_source_not_offered", "This export is no longer offered. Refresh and choose again.",
             status_code=409,
@@ -137,9 +146,13 @@ def bind_offered_registered_source(
         updated.update(study_override)
         return {}
 
+    save_question = bool(question and not str(study.get("question") or "").strip())
     result = study_context_update.update_study_context(
-        ToolExecutionContext(session=record, allowed_actions={"configure"}),
-        {"bind_source_id": selected_id},
+        ToolExecutionContext(
+            session=record, allowed_actions={"configure"}, user_message=question,
+            user_turns=[{"text": question, "message_origin": "typed"}] if save_question else [],
+        ),
+        {"bind_source_id": selected_id, **({"question": question} if save_question else {})},
         load_context=lambda _binding: dict(study), project_workflow=capture_context,
         source_registry=registry,
     )

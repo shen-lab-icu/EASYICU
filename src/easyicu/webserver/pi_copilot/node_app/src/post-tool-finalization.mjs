@@ -736,6 +736,11 @@ export function hostPostToolFinalization(model, context, language) {
     return toolCallStream(model, "easyicu_update_study_context", choice);
   }
   const update = latestStudyContextUpdate(context);
+  if (update?.receipt?.details?.question_source_choice_required === true) {
+    return completedStream(finalizedMessage(model, language === "zh"
+      ? "研究问题已保存。请在数据源卡片中选择本研究使用的数据。"
+      : "The research question is saved. Choose the study data on the data-source card."));
+  }
   // A host-validated reply hint returns advisory design discussion to the
   // model. It changes neither scientific state nor any action authority.
   if (update?.receipt?.details?.discussion_only === true) return null;

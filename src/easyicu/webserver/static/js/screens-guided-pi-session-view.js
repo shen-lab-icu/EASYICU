@@ -411,8 +411,10 @@
       const discussionDraft = MODULES.optional('researchDraft')?.current(state.messages);
       const namedDemo = HOST_JOBS?.namedDemo?.();
       const namedDatabase = HOST_JOBS?.namedDatabase?.();
-      const sourceDecision = dataConsentRequired && (namedDemo || namedDatabase
-        || DATA_CONSENT.authorization(session).reason === 'project_source_confirmation_required');
+      const authorization = DATA_CONSENT?.authorization?.(session) || {};
+      const matches = authorization.question_source_choices;
+      const sourceDecision = dataConsentRequired && (Array.isArray(matches) ? matches.length > 0
+        : namedDemo || namedDatabase || authorization.reason === 'project_source_confirmation_required');
       const fullTimeline = freshTask ? [] : withQuickAnswers(withDecisionRecords(RUN_FILES.timeline(state.messages.concat(state.workflowReceipts))));
       const timeline = state.regenerating && REGENERATION
         ? REGENERATION.visibleRows(fullTimeline, state.regeneration)

@@ -262,20 +262,50 @@ def infer_explicit_turn_actions(message: str) -> frozenset[str]:
 def database_named_in(message: str) -> str | None:
     """The database key the researcher's words name, else ``None``."""
 
-    text = str(message or "").casefold()
-    for database, pattern in (
-        ("eicu_demo", r"\beicu[\s_-]+demo\b"),
-        ("mimic_demo", r"\bmimic[\s_-]*(?:iii|3)[\s_-]+demo\b"),
-        ("miiv", r"\bmimic[\s_-]*(?:iv|4)\b"),
-        ("mimic", r"\bmimic[\s_-]*(?:iii|3)\b"),
-        ("eicu", r"\beicu\b"),
-        ("aumc", r"\b(?:amsterdamumcdb|aumc)\b"),
-        ("hirid", r"\bhirid\b"),
-        ("sic", r"\b(?:sicdb|sic)\b"),
-    ):
-        if re.search(pattern, text):
-            return database
-    return None
+    databases, _ = source_names_in(message)
+    return next(iter(databases), None)
+
+
+_DATABASE_NAME_PATTERNS = {
+    "eicu_demo": r"eicu[\s_-]+demo",
+    "mimic_demo": r"mimic[\s_-]*(?:iii|3)[\s_-]+demo",
+    "miiv_demo": r"mimic[\s_-]*(?:iv|4)[\s_-]+demo",
+    "miiv": r"mimic[\s_-]*(?:iv|4)",
+    "mimic": r"mimic[\s_-]*(?:iii|3)",
+    "eicu": r"eicu",
+    "aumc": r"amsterdamumcdb|aumc",
+    "hirid": r"hirid",
+    "sic": r"sicdb|sic",
+}
+
+
+def source_names_in(
+    message: str, registered_labels: tuple[str, ...] = (),
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Recognize literal export names and database aliases in the same text."""
+
+    labels = {}
+    for label in registered_labels:
+        name = _normalize(label)
+        if name and not any(re.fullmatch(alias, name) for alias in _DATABASE_NAME_PATTERNS.values()):
+            labels.setdefault(name, []).append(label)
+    names = sorted(labels, key=len, reverse=True)
+    patterns = [*(re.escape(name) for name in names), *_DATABASE_NAME_PATTERNS.values()]
+    # A specific export or Demo name consumes its contained database alias.
+    # Every distinct name elsewhere in the question is retained.
+    pattern = r"(?<![a-z0-9_])(?:" + "|".join(
+        f"(?P<name_{index}>{name})" for index, name in enumerate(patterns)
+    ) + r")(?![a-z0-9_])"
+    matches = {int(match.lastgroup.removeprefix("name_")) for match in re.finditer(pattern, _normalize(message))}
+    return (
+        tuple(key for index, key in enumerate(_DATABASE_NAME_PATTERNS, start=len(names)) if index in matches),
+        tuple(label for index, name in enumerate(names) if index in matches for label in labels[name]),
+    )
+
+
+def declines_registered_source(message: str) -> bool:
+    text = _normalize(message)
+    return bool(_PREPARED_SOURCE_DENIAL.search(text))
 
 
 def _names_what_it_studies(message: str) -> bool:

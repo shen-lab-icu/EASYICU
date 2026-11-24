@@ -7,7 +7,7 @@
 
   // Confirmations the researcher made on a validated source EasyICU offered:
   // the project's own, or a registered export of the database they named.
-  const CHOSEN_SOURCE_MODES = new Set(['reuse_project_source', 'select_registered_source']);
+  const CHOSEN_SOURCE_MODES = new Set(['reuse_project_source', 'select_registered_source', 'resolved_from_question']);
 
   function authorization(session) {
     return session && session.data_source_authorization
@@ -59,6 +59,7 @@
     const how = {
       select_local_source: ctx.tr('This source was selected in the data picker and confirmed for this conversation.', '这份数据已在数据选择器中选定，并确认用于本次会话。'),
       select_registered_source: ctx.tr('You chose this validated export EasyICU already held for this conversation.', '这是 EasyICU 中已验证的数据，已按你的选择用于本次会话。'),
+      resolved_from_question: ctx.tr('EasyICU matched your question to this registered data source.', 'EasyICU 已将你的问题匹配到这份已登记的数据。'),
     }[current.confirmation_mode];
     if (current.status !== 'confirmed' || !how) return '';
     const label = sourceLabel(current);
@@ -137,9 +138,20 @@
   function render(session, ctx) {
     const current = authorization(session);
     const hasDraft = Boolean(ctx.discussionDraft);
+    const matches = current.question_source_choices;
+    if (current.status === 'pending' && matches?.length) {
+      return `<section class="gpi-data-consent" aria-label="${ctx.tr('Bind data source', '绑定数据源')}"><div class="gpi-data-consent-body">
+        <strong>${ctx.tr('Which registered data should this study use?', '这项研究使用哪份已登记的数据？')}</strong>
+        <ul class="gpi-data-consent-choices">${matches.map(row => `<li>
+          <span>${ctx.esc(exportFacts(row, ctx))}</span>
+          ${useExportButton({ key: row.database }, row, ctx, ctx.tr('Use this one', '使用这份'), 'btn sm')}
+        </li>`).join('')}</ul>
+      </div></section>`;
+    }
     // A source the question names stays the visible next step even after a
     // draft appears: the reply points at this card.
-    if (current.status !== 'pending' || ctx.namedDemo || ctx.namedDatabase || (!hasDraft && current.source)) {
+    if (current.status !== 'pending' || (!Array.isArray(matches)
+        && (ctx.namedDemo || ctx.namedDatabase || (!hasDraft && current.source)))) {
       return renderSourceOptions(session, ctx);
     }
     // Once a draft is visible, the existing next-step choices and composer
