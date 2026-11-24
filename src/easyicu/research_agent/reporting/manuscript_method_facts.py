@@ -16,7 +16,10 @@ from ..authority.manuscript_method_facts import (
     ManuscriptMethodFact, MethodFactAuthorityError, _quoted_source, baseline_availability_rows,
     baseline_availability_text as _availability_text,
 )
-from ..authority.provenance import RunDataProvenanceV2
+from ..authority.provenance import (
+    RUN_REPRODUCIBILITY_EVIDENCE_ID, RunDataProvenance, RunDataProvenanceV2,
+    read_run_reproducibility, registered_database_release,
+)
 from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
 from ..bounded_repair import RepairFeedback
@@ -67,30 +70,74 @@ def _study_definition(study):
     yield index, "time_zero", "The prespecified time origin was", design.get("time_zero"), ("abstract", "statistics")
 
 
-def _registered_source_facts(evidence, source, context, labels, names):
-    identity = SourceIdentity.from_record(context.cohort.provenance.get("source_identity"))
-    if identity is not None and identity.database == context.cohort.database:
-        database = registered_source_database_name(identity.database) or identity.database
-        release = f", release {identity.version}" if identity.version else " (release unrecorded)"
-        yield _fact(source, "cohort.provenance.source_identity",
-                    f"The registered database was {database}{release}", "software")
+def _registered_data_provenance(evidence, context_sha256, *, include_v1):
     record = evidence.get("data_provenance")
-    if record and (record.kind, record.producer, record.generation_mode) == ("log", "pipeline", "system"):
-        path = verified_run_evidence_path(evidence.root, record)
-        if path:
-            payload = path.read_bytes()
-            if hashlib.sha256(payload).hexdigest() != record.sha256:
-                return
-            provenance = json.loads(payload)
-            if provenance.get("schema_version") == "easyicu.run-data-provenance/2":
-                data = RunDataProvenanceV2.model_validate(provenance)
-                if data.research_context_sha256 == source.sha256:
-                    yield _fact(
-                        record, "materialization.producer_implementation_sha256",
-                        f"The cohort materialization implementation is identified by the digest recorded in the run data provenance "
-                        f"{data.materialization.producer_implementation_sha256}",
-                        "software",
-                    )
+    if record is None or (record.kind, record.producer, record.generation_mode, record.produced_by_step) != (
+        "log", "pipeline", "system", None,
+    ):
+        return None, None
+    path = verified_run_evidence_path(evidence.root, record)
+    if path is None:
+        return None, None
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != record.sha256:
+        return None, None
+    provenance = json.loads(payload)
+    schema = provenance.get("schema_version")
+    if schema == "easyicu.run-data-provenance/2":
+        model = RunDataProvenanceV2
+    elif include_v1 and schema == "easyicu.run-data-provenance/1":
+        model = RunDataProvenance
+    else:
+        return None, None
+    data = model.model_validate(provenance)
+    return (record, data) if data.research_context_sha256 == context_sha256 else (None, None)
+
+
+def _run_reproducibility_facts(evidence, source, context):
+    source_identity = context.cohort.provenance.get("source_identity")
+    identity = SourceIdentity.from_record(source_identity)
+    record = evidence.get(RUN_REPRODUCIBILITY_EVIDENCE_ID)
+    data_record, data = _registered_data_provenance(evidence, source.sha256, include_v1=record is not None)
+    if record is None:
+        if identity is not None and identity.database == context.cohort.database:
+            database = registered_source_database_name(identity.database) or identity.database
+            release = f", release {identity.version}" if identity.version else " (release unrecorded)"
+            yield _fact(source, "cohort.provenance.source_identity",
+                        f"The registered database was {database}{release}", "software")
+    elif data_record is not None and (registered := read_run_reproducibility(
+        evidence, record, context_sha256=source.sha256, provenance_sha256=data_record.sha256,
+    )) is not None and registered.database_release == registered_database_release(context.cohort.database, source_identity):
+        database = registered_source_database_name(context.cohort.database) or context.cohort.database
+        release = registered.database_release
+        if database:
+            wording = f", release {release}" if isinstance(release, str) else " (release not recorded by the source)"
+            yield _fact(record, "database_release", f"The registered database was {database}{wording}", "software")
+        if isinstance(registered.easyicu_version, str):
+            yield _fact(record, "easyicu_version", f"The EasyICU version was {registered.easyicu_version}", "software")
+        if isinstance(registered.source_commit, str):
+            modified = " with recorded source modifications" if registered.source_tree_modified else ""
+            yield _fact(record, "source_commit",
+                        f"The EasyICU source commit was {registered.source_commit[:12]} (abbreviated){modified}", "software")
+        if isinstance(registered.runner_image, str):
+            image_id = registered.runner_image.partition(":")[2][:12]
+            yield _fact(record, "runner_image",
+                        f"The validated analysis runner image ID at run initialization was {image_id} (abbreviated)", "software")
+        if isinstance(registered.easyicu_version, str) or isinstance(registered.source_commit, str):
+            return
+    else:
+        return
+    if isinstance(data, RunDataProvenanceV2):
+        yield _fact(
+            data_record, "materialization.producer_implementation_sha256",
+            f"The cohort materialization implementation is identified by the digest recorded in the run data provenance "
+            f"{data.materialization.producer_implementation_sha256}",
+            "software",
+        )
+
+
+def _registered_source_facts(evidence, source, context, labels, names):
+    yield from _run_reproducibility_facts(evidence, source, context)
     for index, variable in enumerate(context.variables):
         if variable.name not in names or variable.name not in labels or variable.role == "id":
             continue

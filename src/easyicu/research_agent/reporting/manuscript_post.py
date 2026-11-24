@@ -47,6 +47,7 @@ from ..authority.numeric_claim_identity import (
     quantity_kind_refuses_claim,
     unnamed_fact_identity,
 )
+from ..authority.provenance import RUN_REPRODUCIBILITY_EVIDENCE_ID
 from ..contracts.exposure_group_rules import EXPOSURE_GROUP_LABELS_KEY
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
 from .manuscript_sentence_context import (
@@ -1423,6 +1424,22 @@ def _cited_evidence_ids(context: str) -> frozenset[str]:
     return frozenset(value for value in cited if value)
 
 
+def _verify_reproducibility_citations(manuscript, released):
+    """Textual identifiers also require an exact line in their owning section."""
+    identifier = RUN_REPRODUCIBILITY_EVIDENCE_ID
+    if identifier not in manuscript:
+        return
+    verified_starts = {start for start, _, fact in released if fact.evidence_id == identifier}
+    position = 0
+    for line in manuscript.splitlines(keepends=True):
+        if position not in verified_starts and identifier in line and any(
+            identifier in (item.strip() for item in citation.split(","))
+            for citation in _cited_evidence_ids(line)
+        ):
+            raise EvidenceEnforcementError("Software identity does not match its registered run provenance.")
+        position += len(line)
+
+
 def _evidence_lineage(evidence: EvidenceStore) -> Dict[str, frozenset[str]]:
     """Map each evidence id to itself plus its declared ancestor ids.
 
@@ -2489,6 +2506,8 @@ def bind_numeric_values(
     opaque_labels = label_spans.spans(manuscript) if label_spans is not None else []
     skip_spans = sorted(_spans_to_skip(manuscript) + bibliographic_year_spans(manuscript, literature) + opaque_labels)
     released = released_fact_lines(manuscript, method_facts, bind_fact)
+    if mode is EvidenceEnforcementMode.STRICT:
+        _verify_reproducibility_citations(manuscript, released)
     definitions, extra_occurrences = registered_definition_spans(
         manuscript, evidence, sentence_bounds=_numeric_sentence_bounds,
         parse_literal=_parsed_numeric_literal, skip_spans=skip_spans,

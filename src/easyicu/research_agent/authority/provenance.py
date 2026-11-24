@@ -40,13 +40,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Literal, Optional, Sequence, Tuple, Union
+from typing import Annotated, Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from easyicu.concept.provenance import Digest, ExportDataProvenance
 from ..intake.materialized_metadata import VerifiedMaterializedCohortAuthority
@@ -415,6 +416,96 @@ class RunDataProvenanceV2(RunDataProvenance):
         return self
 
 
+class ReproducibilityUnavailable(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    reason_code: Literal[
+        "code_identity_unavailable", "code_identity_stamp_invalid", "easyicu_version_not_recorded",
+        "source_commit_not_recorded", "runner_image_not_recorded", "source_identity_not_registered",
+        "source_identity_database_mismatch", "database_release_not_recorded_by_source",
+    ]
+
+
+_RELEASE = r"^[A-Za-z0-9_.-]{1,160}$"
+_VERSION = r"^[A-Za-z0-9][A-Za-z0-9._+!-]{0,159}$"
+_COMMIT = r"^[0-9a-f]{40}$"
+_IMAGE = r"^sha256:[0-9a-f]{64}$"
+RUN_REPRODUCIBILITY_EVIDENCE_ID = "run_reproducibility"
+
+
+class RunReproducibility(BaseModel):
+    """Sibling of run data provenance, frozen at the same registration boundary."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["easyicu.run-reproducibility/1"] = "easyicu.run-reproducibility/1"
+    research_context_sha256: Digest
+    data_provenance_sha256: Digest
+    database_release: Annotated[str, Field(pattern=_RELEASE)] | ReproducibilityUnavailable
+    easyicu_version: Annotated[str, Field(pattern=_VERSION)] | ReproducibilityUnavailable
+    source_commit: Annotated[str, Field(pattern=_COMMIT)] | ReproducibilityUnavailable
+    source_tree_modified: bool | None
+    runner_image: Annotated[str, Field(pattern=_IMAGE)] | ReproducibilityUnavailable
+
+
+def registered_database_release(database: str | None, source_identity: Any):
+    from ..research_context.export_selection import SourceIdentity
+
+    identity = SourceIdentity.from_record(source_identity)
+    if identity is None:
+        return ReproducibilityUnavailable(reason_code="source_identity_not_registered")
+    if identity.database != database:
+        return ReproducibilityUnavailable(reason_code="source_identity_database_mismatch")
+    return identity.version or ReproducibilityUnavailable(reason_code="database_release_not_recorded_by_source")
+
+
+def _capture_run_reproducibility(context, *, context_sha256, provenance_sha256, runtime_bundle):
+    from easyicu.code_identity import resolve_code_identity
+
+    code = resolve_code_identity(Path(__file__).resolve().parents[2])
+    runtime = (runtime_bundle or {}).get("provenance")
+    image = (runtime.get("image_id") if (runtime_bundle or {}).get("schema") == "easyicu.docker_runtime_preflight/3"
+             and isinstance(runtime, Mapping) and runtime.get("runtime") == "docker" else None)
+    version, commit = code.get("version"), code.get("commit")
+    code_reason = code.get("reason_code")
+    cohort = context.get("cohort") or {}
+    return RunReproducibility(
+        research_context_sha256=context_sha256, data_provenance_sha256=provenance_sha256,
+        database_release=registered_database_release(
+            cohort.get("database"), (cohort.get("provenance") or {}).get("source_identity"),
+        ),
+        easyicu_version=version if isinstance(version, str) and re.fullmatch(_VERSION, version)
+        else ReproducibilityUnavailable(reason_code=code_reason or "easyicu_version_not_recorded"),
+        source_commit=commit if isinstance(commit, str) and re.fullmatch(_COMMIT, commit)
+        else ReproducibilityUnavailable(reason_code=code_reason or "source_commit_not_recorded"),
+        source_tree_modified=code.get("dirty"),
+        runner_image=image if isinstance(image, str) and re.fullmatch(_IMAGE, image)
+        else ReproducibilityUnavailable(reason_code="runner_image_not_recorded"),
+    )
+
+
+def read_run_reproducibility(evidence: EvidenceStore, record, *, context_sha256, provenance_sha256):
+    """Verify the sibling record's authority and both lineage hashes."""
+    from .runtime_artifacts import verified_run_evidence_path
+
+    if (record.kind, record.producer, record.generation_mode, record.produced_by_step, record.inputs) != (
+        "log", "pipeline", "system", None, ["research_context"],
+    ):
+        return None
+    path = verified_run_evidence_path(evidence.root, record)
+    if path is None:
+        return None
+    try:
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() == record.sha256:
+            identity = RunReproducibility.model_validate_json(raw)
+            if (identity.research_context_sha256, identity.data_provenance_sha256) == (
+                context_sha256, provenance_sha256,
+            ):
+                return identity
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def provenance_from_verified_cohort(
     verified: VerifiedMaterializedCohortAuthority | None,
     legacy_provenance: dict | None = None,
@@ -462,7 +553,7 @@ def provenance_from_verified_cohort(
     return result
 
 
-def publish_run_data_provenance(*, run_dir: Path, evidence: EvidenceStore):
+def publish_run_data_provenance(*, run_dir: Path, evidence: EvidenceStore, runtime_bundle=None):
     """Register one immutable metadata artifact, including explicit legacy absence."""
     context_record = evidence.get("research_context")
     if context_record is None:
@@ -472,7 +563,10 @@ def publish_run_data_provenance(*, run_dir: Path, evidence: EvidenceStore):
     context_path = verified_run_evidence_path(run_dir, context_record)
     if context_path is None:
         raise ValueError("registered research context digest mismatch")
-    context = json.loads(context_path.read_text(encoding="utf-8"))
+    context_bytes = context_path.read_bytes()
+    if hashlib.sha256(context_bytes).hexdigest() != context_record.sha256:
+        raise ValueError("registered research context digest mismatch")
+    context = json.loads(context_bytes)
     provenance = context.get("cohort", {}).get("provenance") or {}
     captured = provenance.get("data_provenance")
     materialization = provenance.get("data_provenance_materialization")
@@ -522,13 +616,30 @@ def publish_run_data_provenance(*, run_dir: Path, evidence: EvidenceStore):
         **({"materialization": materialization} if materialization is not None else {}),
     )
     raw = payload.model_dump_json().encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()
+    reproducibility = evidence.get(RUN_REPRODUCIBILITY_EVIDENCE_ID)
+    if reproducibility is not None and read_run_reproducibility(
+        evidence, reproducibility, context_sha256=context_record.sha256, provenance_sha256=digest,
+    ) is None:
+        raise ValueError("registered run reproducibility digest or lineage mismatch")
     existing = evidence.get("data_provenance")
     if existing is not None:
-        if existing.sha256 != hashlib.sha256(raw).hexdigest():
+        if existing.sha256 != digest:
             raise ValueError("run data provenance changed from its registered digest")
         if verified_run_evidence_path(run_dir, existing) is None:
             raise ValueError("registered data provenance digest mismatch")
         return existing
+    if reproducibility is None:
+        # Publish first so a retry can complete the pair without resampling the host.
+        identity = _capture_run_reproducibility(
+            context, context_sha256=context_record.sha256, provenance_sha256=digest, runtime_bundle=runtime_bundle,
+        )
+        evidence.register_text(
+            kind="log", description="Frozen software and source release identity at run initialization.",
+            text=identity.model_dump_json(), filename="run_reproducibility.json",
+            evidence_id=RUN_REPRODUCIBILITY_EVIDENCE_ID, inputs=["research_context"],
+            producer="pipeline", generation_mode="system",
+        )
     path = run_dir / "data_provenance.json"
     path.write_bytes(raw)
     return evidence.register_file(
@@ -604,7 +715,7 @@ def dictionary_guarded_context_builder(builder, run_dir, evidence):
 
 def register_run_metadata(
     *, run_dir, evidence, write_fingerprint, assert_matches,
-    expected_concept_dict_sha, expected_sofa2_dict_sha, expected_sic_case_overlay_sha=None,
+    expected_concept_dict_sha, expected_sofa2_dict_sha, expected_sic_case_overlay_sha=None, runtime_bundle=None,
 ):
     """Recheck the initial dictionary authority and publish context provenance."""
     register_run_dictionary(
@@ -613,4 +724,4 @@ def register_run_metadata(
         expected_sofa2_dict_sha=expected_sofa2_dict_sha,
         expected_sic_case_overlay_sha=expected_sic_case_overlay_sha,
     )
-    publish_run_data_provenance(run_dir=run_dir, evidence=evidence)
+    publish_run_data_provenance(run_dir=run_dir, evidence=evidence, runtime_bundle=runtime_bundle)
