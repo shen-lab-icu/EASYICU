@@ -409,9 +409,12 @@ from .reporting.writer_evidence import (
 )
 from .planning import figure_plan_shaping as _figure_plan
 from .planning import final_plan_shape as _final_plan
-from .planning.primary_result_contract import named_propensity_plan
-from .planning.target_trial_configuration import bind_target_trial_method_switch
 from .orchestration.experiment_spec import ExperimentSpec, dump_experiment_spec
+from .orchestration.reviewed_requirements import (
+    bind_reviewed_requirements,
+    bind_reviewed_trial_method,
+    build_reviewed_propensity_plan,
+)
 from .orchestration import scientific_plan_review_gate as _scientific_plan_gate
 from .orchestration.development_locked_plan import read_development_locked_plan, bind_development_plan_capability
 from .figures.skill import PublicationFigureSkill
@@ -2413,15 +2416,12 @@ class ResearchAgentPipeline:
             plan, development_authority_finding = development_authority_plan
             findings.append(development_authority_finding)
             plan_generation_mode = "development_execution_only_runtime_authority"
-        elif (
-            self._scientific_runtime_authorities.current_case is None
-            and self._config.bound_target_trial is None
-            and not self._config.development_stop_after_planner_outline
-            and self._config.development_progressive_resume_checkpoint_path is None
-            and (propensity_plan := named_propensity_plan(
-                agent_context, required_selection_mode=self._required_primary_cohort_selection_mode,
-            )) is not None
-        ):
+        elif (propensity_plan := build_reviewed_propensity_plan(
+            agent_context,
+            self._config,
+            has_case_authority=self._scientific_runtime_authorities.current_case is not None,
+            required_selection_mode=self._required_primary_cohort_selection_mode,
+        )) is not None:
             plan = propensity_plan
             plan_generation_mode = "host_baseline_propensity"
         elif skill_obj is not None:
@@ -2773,7 +2773,7 @@ class ResearchAgentPipeline:
             findings.extend(scientific_runtime_compile_findings)
             plan = _figure_plan.apply_runtime_bound_figure_contracts(plan, findings)
             plan = self._services.normalize_deferred_review_interval(plan=plan, context=agent_context)
-            plan = bind_target_trial_method_switch(plan, self._config.bound_target_trial)
+            plan = bind_reviewed_trial_method(plan, self._config)
         self._services.validate_plan_revision(plan=plan, context=agent_context, run_dir=run_dir)
         # The endpoint half of the same declaration, checked for every plan
         # rather than only inside the cohort branch above: a family can require
@@ -3174,8 +3174,6 @@ class ResearchAgentPipeline:
         # after its last revision, so it never got to satisfy it.
         long_trajectory_bound = long_trajectory_is_bound(trajectory_binding)
         context_path, evidence = prepare_context_dictionary_authority(run_dir, self)
-        from .orchestration.reviewed_requirements import bind_reviewed_requirements
-
         # Built before the first Provider call the phase can make.
         provider_clients = plan_provider_clients(
             llm=llm,
