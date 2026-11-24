@@ -109,6 +109,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from ..canonical_json import canonical_sha256
 from ..contracts.association_execution import primary_binary_effect_measure
+from ..contracts.scientific_runtime_ownership import declared_runtime_outcomes
 from ..contracts.model_tokens import BinaryEffectMeasure
 from ..contracts.product_files import (
     DeliverableKind, HOST_DELIVERY_CLARIFICATION, HOST_DELIVERY_CLARIFICATION_MESSAGE, HOST_DELIVERY_KINDS,
@@ -1133,7 +1134,7 @@ _DEFAULT_CLAIM = re.compile(r"\b(?:host|system)(?:'s)?\s+defaults?\b|(?:宿主|�
 _PREDICTION_CLAUSE_RE = re.compile(
     r"\bprediction\s+model\b|\bpredict(?:ive|ion)\b|预测模型|风险预测", re.IGNORECASE
 )
-_PH_DIAGNOSTIC_EVIDENCE = "Sealed survival suite declares PH diagnostics, RMST, and time-varying summaries."
+_PH_DIAGNOSTIC_EVIDENCE = "Sealed survival suite declares PH diagnostics and a nonconstant-effect policy."
 _FOLLOWUP_START = r"随访(?:起点|起始|开始)(?:时间)?|(?:follow[- ]?up (?:start|entry)|start of follow[- ]?up)"
 _SURVIVAL_DESIGN_CLAUSES = {
     "alignment": (
@@ -1149,7 +1150,8 @@ _SURVIVAL_DESIGN_CLAUSES = {
         r" (?:based on|using|from) (?:future|later) events"
     ),
     "prevalence": (
-        rf"(?:区分并)?排除(?:(?:在)?(?:{_FOLLOWUP_START})前已(?:发生|出现)暴露的)?(?:现患暴露|现患病例|既往暴露)"
+        rf"(?:区分并排除|排除并区分|排除)(?:(?:在)?(?:{_FOLLOWUP_START})前(?:已)?(?:发生|出现)(?:暴露)?的)?"
+        r"(?:现患暴露|现患病例|既往暴露)"
         rf"|(?:(?:distinguish|separate) and )?exclude prevalent (?:exposure|cases)"
         rf"(?: (?:with )?exposure (?:already )?(?:present|occurring) before (?:{_FOLLOWUP_START})s?"
         rf"| before (?:{_FOLLOWUP_START})s?)?"
@@ -1171,10 +1173,23 @@ DESIGN_CLAUSE_UNSATISFIABLE = "design_clause_unsatisfiable_under_design"
 _SOURCE_ICU_POPULATION_FACT = "source_icu_population"
 _SOURCE_ICU_POPULATION = re.compile(
     r"(?:(?:study )?population\s*:?\s*|研究人群[:：]?)?"
-    r"(?:(?P<before>.+?)\s+icu(?:\s+(?:stays|admissions))?"
+    r"(?:(?:(?:in|among) )?(?P<before>.+?)\s+icu(?:\s+(?:stays|admissions|patients))?"
     r"|icu (?:stays|admissions) (?:from|in) (?P<after>.+)"
-    r"|(?P<zh>.+?)的?\s*icu(?:住院|入住)(?:记录|病例)?)"
+    r"|(?:在)?(?P<zh>.+?)的?\s*icu(?:(?:住院|入住)(?:记录|病例)?|(?:患者|病人|人群)(?:中)?))"
 )
+_ASSOCIATION_LEAD = re.compile(r"^(?:and |with |(?:the )?(?:association|relationship) (?:of|between|with) |与|和|及|以及)")
+_ASSOCIATION_TAIL = re.compile(r"(?:的?(?:有什么|有何)?(?:关联|关系)|\s+(?:association|relationship))$")
+_ASSOCIATION_JOIN = re.compile(r"\s+(?:with|and)\s+|与|和|及|以及")
+_REPORT_LEAD = re.compile(
+    r"^(?:(?:please )?(?:provide|include|report|show|present) (?:the )?"
+    r"|(?:请|并|计划)?(?:提供|包含|包括|报告|展示|给出|输出))"
+)
+_REPORT_JOIN = re.compile(r"\s*,\s*(?:and )?|\s+and\s+|以及|和|及")
+_STANDARD_REPORT_SURFACES = {
+    "baseline": re.compile(r"(?:table\s*1|表\s*1|基线特征表)(?:\s*\((?:baseline characteristics|基线特征)\))?"),
+    "km": re.compile(r"(?:kaplan-meier|km)(?:\s+(?:survival )?(?:curves?|plots?))?(?:生存)?(?:曲线)?图?"),
+    "cox": re.compile(r"cox(?:\s+(?:model|regression))?(?:\s+(?:summary|results|effect))?(?:\s+(?:figures?|plots?))?(?:模型)?(?:结果|汇总)?(?:图表?|森林图)?"),
+}
 _MEASUREMENT_AUDIT_CLAUSE_RE = re.compile(
     r"\b(?:missing(?:ness)?|measurement)\s+audit\b|\baudit\s+missing(?:ness)?\b|缺失审计|审计缺失|测量审计",
     re.IGNORECASE,
@@ -1366,8 +1381,9 @@ def question_requirement_host_facts(
         for item in requirements
     )
     has_source_population = any(
-        item.kind == "definition" and _source_icu_population_database(item.quote)
-        for item in requirements
+        source_icu_population_database(clause)
+        for item in requirements if item.kind in {"definition", "analysis"} and not item.gap
+        for clause in (requirement_clauses(item) or (item.quote,))
     )
     if not (has_clauses or adopted_default or has_survival_design or has_source_population):
         return ()
@@ -1412,10 +1428,17 @@ def question_requirement_host_facts(
             profile = get_database_profile(context.cohort.database)
         except KeyError:
             profile = None
-        if profile is not None and profile.stay_id_col in context.cohort.id_columns:
-            add(_SOURCE_ICU_POPULATION_FACT, [], "research_context.json.cohort", {
-                "database": profile.key, "stay_id_column": profile.stay_id_col,
-            }, source="host_verified")
+        if profile is not None:
+            granularity = context.cohort.provenance
+            declared = {profile.stay_id_col}
+            stay_columns = granularity.get("stay_id_columns")
+            if granularity.get("analysis_unit") == "icu_stay" and isinstance(stay_columns, list):
+                declared.update(column for column in stay_columns if isinstance(column, str))
+            scoped = sorted(declared.intersection(context.cohort.id_columns))
+            if scoped:
+                add(_SOURCE_ICU_POPULATION_FACT, [], "research_context.json.cohort", {
+                    "database": profile.key, "stay_id_columns": scoped,
+                }, source="host_verified")
     if not has_clauses:
         return tuple(facts)
 
@@ -1496,16 +1519,37 @@ def _survival_design_facet(clause: str) -> str | None:
     return next((facet for facet, pattern in _SURVIVAL_DESIGN_CLAUSES.items() if re.fullmatch(pattern, text)), None)
 
 
-def _source_icu_population_database(quote: str) -> str | None:
+def source_icu_population_database(quote: str) -> str | None:
+    """Resolve a whole dataset/ICU scope phrase through the database registry."""
     from easyicu.databases.profiles import normalize_database_key
 
-    match = _SOURCE_ICU_POPULATION.fullmatch(normalize_question_quote(quote).rstrip(".。"))
+    match = _SOURCE_ICU_POPULATION.fullmatch(normalize_question_quote(quote).rstrip(".?,;"))
     if match is None:
         return None
     try:
         return normalize_database_key(next(value for value in match.groups() if value is not None))
     except KeyError:
         return None
+
+
+def _source_population_owners(
+    database: str, *, plan: AnalysisPlan, source: Mapping[str, Any] | None,
+    denoted: Sequence[frozenset[str]] = (),
+) -> tuple[str, ...]:
+    if source is None or source.get("database") != database:
+        return ()
+    from easyicu.databases.profiles import get_database_profile
+
+    profile = get_database_profile(database)
+    columns = source.get("stay_id_columns", [source.get("stay_id_column")])
+    if not isinstance(columns, list):
+        return ()
+    terms = {database, profile.display_name, *profile.aliases, profile.stay_id_col, *columns}
+    normalized = {normalize_question_quote(term) for term in terms if isinstance(term, str)}
+    if not all(any(normalize_question_quote(column) in normalized for column in group) for group in denoted):
+        return ()
+    return next((owners for column in columns if isinstance(column, str)
+                 and (owners := source_population_owner_steps(plan, column))), ())
 
 
 def _recorded_host_statement(
@@ -1659,6 +1703,90 @@ def _typed_clause_owner_evidence(
     return None
 
 
+def _analysis_role_clause_evidence(
+    clause: str, *, plan: AnalysisPlan, denoted: Sequence[frozenset[str]], sealed: Sequence[str],
+) -> dict[str, Any] | None:
+    """Match an unqualified analysis coordinate to the step declaring its role."""
+    from easyicu.concept.catalog import CONCEPT_DICTIONARY
+
+    from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
+
+    text = _ASSOCIATION_TAIL.sub("", _ASSOCIATION_LEAD.sub("", normalize_question_quote(clause).rstrip(".?!")))
+    names = [name.strip() for name in _ASSOCIATION_JOIN.split(text)]
+    eligible = set().union(*denoted)
+    owners = []
+    for step in plan.steps:
+        if step.planned_analysis_role not in ANALYSIS_ROLES:
+            continue
+        columns = {
+            name for model in step.model_requirements
+            if model.required_for_step_success and model.analysis_role == step.planned_analysis_role
+            for name in (model.exposure_source, model.outcome)
+        }
+        if ordered := ordered_stratified_spec_for_step(step, plan=plan):
+            columns.update(filter(None, (ordered.ordered_exposure, ordered.binary_outcome, ordered.continuous_outcome)))
+        if outcomes := declared_runtime_outcomes(step):
+            columns.update(outcomes)
+            if sealed and step.planned_analysis_role == "primary":
+                columns.add(sealed[0])
+        columns.intersection_update(step.inputs)
+        aliases = {
+            normalize_question_quote(alias)
+            for column in columns if not eligible or column in eligible
+            for alias in (
+                column, column.replace("_", " "), plan.display_labels.get(column),
+                *(CONCEPT_DICTIONARY.get(column) or ())[:2],
+            ) if alias
+        }
+        if text in aliases or all(name in aliases for name in names):
+            owners.append(step.step_id)
+    if owners:
+        return {
+            "source": "host_verified", "source_ref": f"analysis_plan.json.steps[{owners[0]}]",
+            "owner_step_ids": owners, "statement": "The plan registers the stated analysis roles.",
+        }
+    return None
+
+
+def _standard_report_clause(clause: str, *, plan: AnalysisPlan) -> dict[str, Any] | None:
+    """Credit a standard report surface only where its typed product is planned."""
+    text = _REPORT_LEAD.sub("", normalize_question_quote(clause).strip(" ,.;?!"))
+    parts = _REPORT_JOIN.split(text)
+    requested = {
+        kind for kind, pattern in _STANDARD_REPORT_SURFACES.items()
+        if any(pattern.fullmatch(part) for part in parts)
+    }
+    if not requested or any(
+        not any(_STANDARD_REPORT_SURFACES[kind].fullmatch(part) for kind in requested) for part in parts
+    ):
+        return None
+    outputs = {output for step in plan.steps for output in step.expected_outputs}
+    available = {
+        "baseline": any(step.table_one_spec is not None or (
+            declared_runtime_outcomes(step) and (
+                {"table:landmark_table_one", "table:landmark_continuous_table_one"} & set(step.expected_outputs)
+            )
+        ) for step in plan.steps),
+        "km": any(
+            panel.chart_type == "kaplan_meier_curve" and panel.figure_output in step.expected_outputs
+            and set(panel.source_products) <= outputs
+            for step in plan.steps for panel in step.figure_panels
+        ),
+        "cox": any(
+            panel.article_role == "survival_effect" and panel.figure_output in step.expected_outputs
+            and {"table:landmark_cox_summary", "table:landmark_continuous_cox_summary"}.intersection(panel.source_products, outputs)
+            for step in plan.steps for panel in step.figure_panels
+        ),
+    }
+    covered = all(available[kind] for kind in requested)
+    return {
+        "quote": clause, "disposition": "covered_by_default_section" if covered else "not_covered",
+        "reason_code": DEFAULT_SECTION_REASON if covered else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
+        "evidence": None,
+        **({"default_section": "Results — Baseline Characteristics and Survival Results"} if covered else {}),
+    }
+
+
 def _ph_diagnostics_owners(
     quote: str,
     *,
@@ -1676,10 +1804,17 @@ def _ph_diagnostics_owners(
         requested = ph_diagnostics_requested(matcher.question, start=span.start, end=span.end)
     if not requested:
         return None
-    # Older requirements can carry an abbreviation as a clinical column.
-    # Keep every input with clinical or unresolved evidence in the question.
-    statistical_alias = statistical_only_clinical_alias(matcher.question, "proportional_hazards")
-    inputs = [columns for columns in denoted if statistical_alias not in columns]
+    # A compound parent can carry inputs from sibling clauses. Keep inputs
+    # named in this clause and resolve statistical abbreviations locally.
+    statistical_aliases = {
+        statistical_only_clinical_alias(quote, "proportional_hazards"),
+        statistical_only_clinical_alias(quote, "hazard_ratio"),
+    }
+    local = QuestionQuoteMatcher(quote)
+    inputs = [
+        columns for columns in denoted if not statistical_aliases.intersection(columns)
+        and any(local.find(column) or local.find(column.replace("_", " ")) for column in columns)
+    ]
     return survival_ph_diagnostics_owner_steps(plan, inputs)
 
 
@@ -1691,6 +1826,8 @@ def _judge_clauses(
     sealed_owner_concepts: Mapping[str, Collection[str]] | None = None,
     compiled_plan_sha256: str | None = None,
     survival_design: Mapping[str, Any] | None = None,
+    source_population: Mapping[str, Any] | None = None,
+    sealed: Sequence[str] = (),
 ) -> tuple[dict[str, Any], ...]:
     clauses = requirement_clauses(item)
     if not clauses:
@@ -1709,6 +1846,20 @@ def _judge_clauses(
     for index, clause in enumerate(clauses):
         if item.kind == "analysis" and (survival_facet := _survival_design_facet(clause)):
             rows.append(_survival_clause_row(survival_facet, clause, survival_design))
+            continue
+        if item.kind == "analysis" and (database := source_icu_population_database(clause)):
+            owners = _source_population_owners(database, plan=plan, source=source_population)
+            rows.append({
+                "quote": clause, "disposition": "covered" if owners else "not_covered",
+                "evidence": {
+                    "source": "host_verified", "source_ref": "research_context.json.cohort",
+                    "owner_step_ids": list(owners),
+                    "statement": "The cohort owner binds the selected database's ICU stays.",
+                } if owners else None,
+            })
+            continue
+        if (report := _standard_report_clause(clause, plan=plan)) is not None:
+            rows.append(report)
             continue
         ph_owners = _ph_diagnostics_owners(
             clause, matcher=matcher, plan=plan, denoted=denoted,
@@ -1809,6 +1960,7 @@ def _judge_clauses(
                 denoted=denoted,
                 sealed_owner_concepts=sealed_owner_concepts or {},
             )
+            or _analysis_role_clause_evidence(clause, plan=plan, denoted=denoted, sealed=sealed)
         )
         rows.append({
             "quote": clause, "disposition": "covered" if evidence else "not_covered",
@@ -2309,6 +2461,12 @@ def _judge(
             fact=f"Covered by default report section: {default_section}.",
             default_section=default_section,
         )
+    if item.kind in {"analysis", "delivery"} and not item.gap and not requirement_clauses(item):
+        if (surface := _standard_report_clause(item.quote, plan=plan)) is not None:
+            return JudgedRequirement(
+                item, surface["disposition"], surface["reason_code"], host_judged=True,
+                default_section=surface.get("default_section"),
+            )
     judgment = _judge_claim_boundary(item) or _judge_run_delivery(item, plan=plan)
     if judgment is not None:
         return judgment
@@ -2356,6 +2514,8 @@ def _judge(
         sealed_owner_concepts=sealed_owner_concepts,
         compiled_plan_sha256=compiled_plan_sha256,
         survival_design=survival_design,
+        source_population=source_population,
+        sealed=sealed,
     )
     if clauses:
         pending = next((row for row in clauses if row["disposition"] == "needs_clarification"), None)
@@ -2372,8 +2532,8 @@ def _judge(
         return JudgedRequirement(
             item, "covered", "question_methods_clauses_covered",
             owner_step_ids=tuple(dict.fromkeys(
-                owner for row in clauses if row.get("reason_code") == _SURVIVAL_DESIGN_REASON
-                for owner in row["evidence"]["owner_step_ids"]
+                owner for row in clauses
+                for owner in (row.get("evidence") or {}).get("owner_step_ids", ())
             )), host_judged=True, clauses=clauses,
         )
     if planned and item.gap is None:
@@ -2391,6 +2551,7 @@ def _judge(
                 fact="Signed landmark survival authority declares this design." if evidence else None,
                 clauses=(_survival_clause_row(survival_facet, item.quote, survival_design),),
             )
+    if item.kind in {"analysis", "claim_boundary_statement"} and item.gap is None:
         ph_owners = _ph_diagnostics_owners(item.quote, matcher=matcher, plan=plan, denoted=denoted)
         if ph_owners is not None:
             return JudgedRequirement(
@@ -2413,18 +2574,8 @@ def _judge(
         if any(columns & reads(step) for columns in denoted)
     )
     if item.kind == "definition":
-        if database := _source_icu_population_database(item.quote):
-            owners = ()
-            if source_population is not None and source_population.get("database") == database:
-                from easyicu.databases.profiles import get_database_profile
-
-                profile = get_database_profile(database)
-                terms = {profile.stay_id_col, database, profile.display_name, *profile.aliases}
-                normalized = {normalize_question_quote(term) for term in terms}
-                if source_population.get("stay_id_column") == profile.stay_id_col and all(
-                    {normalize_question_quote(column) for column in columns} & normalized for columns in denoted
-                ):
-                    owners = source_population_owner_steps(plan, profile.stay_id_col)
+        if database := source_icu_population_database(item.quote):
+            owners = _source_population_owners(database, plan=plan, source=source_population, denoted=denoted)
             return JudgedRequirement(
                 item, "covered" if owners else "not_covered",
                 "typed_plan_owner_present" if owners else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"],
@@ -2890,8 +3041,8 @@ def _coverage(
                     concept_identity=identity,
                     source_ref="research_context.json.research_question",
                     status=status[disposition],
-                    owner_step_ids=tuple(evidence["owner_step_ids"]) if reason == _SURVIVAL_DESIGN_REASON and evidence else (),
-                    statement_ref=str(evidence["source_ref"]) if evidence and reason != _SURVIVAL_DESIGN_REASON else None,
+                    owner_step_ids=tuple(evidence.get("owner_step_ids", ())) if evidence else (),
+                    statement_ref=str(evidence["source_ref"]) if evidence and not evidence.get("owner_step_ids") else None,
                     reason_code=reason or (
                         "question_method_clause_stated" if evidence else QUESTION_REQUIREMENT_APPROVAL_STOPS["not_covered"]
                     ),
@@ -3873,6 +4024,7 @@ __all__ = [
     "question_requirement_coverage",
     "question_requirement_findings",
     "question_requirement_host_facts",
+    "source_icu_population_database",
     "question_analysis_exposures",
     "requirement_clauses",
     "question_effect_measures",

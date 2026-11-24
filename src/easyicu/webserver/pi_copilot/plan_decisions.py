@@ -2832,10 +2832,20 @@ def unlisted_question_population(
     """
 
     from easyicu.webserver.study_intent import stated_population_restrictions
+    from easyicu.databases.profiles import normalize_database_key
+    from easyicu.research_agent.planning.question_requirements import source_icu_population_database
 
     question = str(study.get("question") or "")
     if not question.strip():
         return []
+    source = study.get("data_source")
+    design = study.get("analysis_design")
+    database = None
+    if isinstance(source, Mapping) and isinstance(design, Mapping) and design.get("analysis_unit") == "icu_stay":
+        try:
+            database = normalize_database_key(str(source.get("database") or ""))
+        except KeyError:
+            pass
     rows = (
         reviewed_population_spec.get("criteria")
         if isinstance(reviewed_population_spec, Mapping)
@@ -2855,6 +2865,7 @@ def unlisted_question_population(
         head
         for head, supported in stated_population_restrictions(question)
         if not supported and not any(head.lower() in quote for quote in quotes)
+        and (database is None or source_icu_population_database(head) != database)
     ][:4]
 
 
