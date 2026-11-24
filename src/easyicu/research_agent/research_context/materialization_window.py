@@ -174,18 +174,19 @@ def caller_declared_time_windows(context: Any) -> tuple[TimeWindow, ...]:
     The context builder keeps the caller's windows, else the windows it infers
     from the question's wording, else its default roster -- one kind, never a
     mix.  So the context's windows were synthesized exactly when they equal
-    what the builder synthesizes for this question.
+    what the builder synthesizes for this question. A question that leaves
+    its origin unresolved provides no bindable caller window.
     """
 
     windows = list(getattr(context, "time_windows", None) or ())
     if not windows or windows == default_time_windows():
         return ()
     preferences = getattr(context, "user_preferences", None)
-    inferred, _constraints = TemporalAlignmentEngine().infer(
+    inferred, constraints = TemporalAlignmentEngine().infer(
         research_question=str(getattr(context, "research_question", "") or ""),
         timing_and_design=getattr(preferences, "timing_and_design", None),
     )
-    if inferred and windows == list(inferred):
+    if windows == inferred or any(item.anchor_event == "unresolved" for item in constraints):
         return ()
     return tuple(windows)
 
@@ -200,9 +201,13 @@ def bound_feature_window_end_hours(context: Any) -> float | None:
     from the question's wording may be its outcome's horizon ("death within 72
     hours").  So no landmark, prediction time, time zero or covariate timing is
     read from one.  Windows with another anchor are not on the ICU-admission
-    axis and are ignored.  ``None`` when nothing binds the run.
+    axis and are ignored.  An unresolved clinical origin cannot use an ICU
+    feature window as a bound.  ``None`` when nothing binds the run.
     """
 
+    constraints = getattr(context, "temporal_constraints", None) or ()
+    if any(item.anchor_event == "unresolved" for item in constraints):
+        return None
     if getattr(context, "user_preferences", None) is not None:
         materialized = host_materialization_window_hours(context)
         if materialized is not None:
