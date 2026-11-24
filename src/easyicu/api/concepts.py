@@ -1157,7 +1157,7 @@ def load_concepts(
         interval: 时间对齐间隔 (默认'1h'，与ricu的hours(1L)一致)
             - '1h': 默认值，与ricu R包一致
             - '6h', '12h': 其他时间间隔
-            - None: 使用原始时间点（不对齐）
+            - None: 不指定分箱间隔（保留原始时间精度的方法见下文）
             - pd.Timedelta(hours=1): Timedelta对象
         win_length: 滑动窗口长度（用于SOFA等评分）
             - None: 点数据（不使用窗口）
@@ -1200,6 +1200,25 @@ def load_concepts(
         outputs keep the order Elixhauser then Charlson; circulatory, outcome
         and microbiology outputs follow lexical order. Module exports then
         project values into catalog order. None depend on Python's hash seed.
+
+    Stay attribution and time window
+    --------------------------------
+    MIMIC-IV labs with ``hadm_id`` roll within that admission to the earliest
+    ICU discharge at or after the lab time, or the latest if all are earlier.
+    Ties use the lowest stay ID. Without ``hadm_id``, the same rule considers
+    the subject's stays from 24 h before ICU admission through 24 h after
+    discharge, restricted to hospital admissions covering the lab time when
+    known. Outside all stay windows, use the earliest eligible ICU admission
+    up to 168 h later, subject to the same hospital admission restriction.
+    Before binning, the default clip is inclusive, from -24 h through ICU
+    length of stay plus a fixed 24 h. The pre-admission override is internal.
+    For ICU-only point labs, load one concept with ``interval=None``,
+    ``aggregate=False``, and ``r_compatible=False``. Per ``stay_id``, filter
+    ``charttime`` to zero through ICU length of stay in hours before binning.
+    On this unbinned path, adding ``align_to_admission=False`` retains source
+    timestamps and skips the concept clip. Stay attribution still applies.
+    See ``docs/extraction_changelog.md`` (ED lab attribution and pre-ICU
+    lookback) and ``docs/ricu_deviations.md`` (DEV-RICUC-05B).
 
     Examples:
         >>> # 最简单的用法 - 自动检测所有参数
