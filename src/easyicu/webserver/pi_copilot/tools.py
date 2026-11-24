@@ -2777,11 +2777,11 @@ def _update_study_context(
     )
     if result.get("status") == "ok" and result.get("code") == "study_context_updated":
         if authorization.status == "pending" and authorization.question_source_choices:
-            result["details"]["question_source_choice_required"] = True
+            result = {**result, "details": {**result.get("details", {}), "question_source_choice_required": True}}
         elif discussion_only or (
             authorization.status == "pending" and authorization.question_source_choices == []
         ):
-            result["details"]["discussion_only"] = True
+            result = {**result, "details": {**result.get("details", {}), "discussion_only": True}}
     return result
 
 
