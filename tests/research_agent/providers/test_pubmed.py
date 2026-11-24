@@ -575,8 +575,8 @@ def test_prepare_preplan_literature_reuses_registered_resume_evidence(
     evidence.records["preplan_literature_bundle"] = {"relative_path": "ignored"}
     monkeypatch.setattr(
         owner,
-        "verified_run_evidence_path",
-        lambda run_dir, record: approved_path,
+        "read_verified_run_evidence",
+        lambda run_dir, record: (approved_path, approved_path.read_bytes()),
     )
 
     observed = owner.prepare_preplan_literature(
