@@ -111,6 +111,31 @@ def _concept_dictionary_manifest_fields(run_dir: Optional[Path] = None,
     }
 
 
+def write_final_run_manifest(
+    path: Path,
+    manifest: AnalysisManifest,
+    *,
+    plan: AnalysisPlan,
+    context: ResearchContext,
+) -> None:
+    from easyicu.resources import registered_definition
+    from ..methods.descriptive_inputs import plan_value_columns
+    from ..planning.cohort_contract import cohort_definition_concept_ids
+
+    definitions = (plan.cohort, *(spec.cohort_override for spec in plan.robustness_specs))
+    predicates = {concept for cohort in definitions for concept in cohort_definition_concept_ids(cohort)}
+    selected = {}
+    for column in sorted(set(plan_value_columns(plan)) | predicates):
+        variable = context.variable(column)
+        if variable is None and column not in predicates:
+            continue
+        concept = (variable.source_concept if variable is not None else None) or column
+        if registered_definition(concept) is not None:
+            selected[column] = concept
+    manifest = manifest.model_copy(update={"concept_variant_ids": selected})
+    write_run_checkpoint(path, manifest.model_dump(mode="json"))
+
+
 def _active_step_evidence_ids(
     per_step_records: List[Dict[str, Any]],
 ) -> set[str]:
@@ -1374,7 +1399,7 @@ def finalise_success(
         notes=manifest_notes,
     )
     manifest_path = run_dir / "manifest.json"
-    write_run_checkpoint(manifest_path, manifest.model_dump(mode="json"))
+    write_final_run_manifest(manifest_path, manifest, plan=plan, context=context)
 
     if pipeline._memory is not None:
         try:

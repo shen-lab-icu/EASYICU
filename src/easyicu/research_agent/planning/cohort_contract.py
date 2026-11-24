@@ -21,6 +21,7 @@ from typing import Annotated, Any, Dict, Iterable, Iterator, Literal, Optional, 
 
 from pydantic import Field, PlainSerializer
 from easyicu.concept.catalog import BOUNDS_AUDIT_CONCEPTS
+from easyicu.resources import UnregisteredDefinitionError, registered_variant_ids
 
 # Framework-owned anchors stay deliberately small and generic. Disease- or
 # intervention-specific anchors such as "sepsis_onset" or "vent_start" are
@@ -66,14 +67,18 @@ PredicateOp = Literal[
     "not_missing",
 ]
 
+# Compatibility export used by cohort.schema. Definition loading belongs to
+# the public registry.
 _CONCEPT_DICT_PATH = Path(__file__).resolve().parents[2] / "data" / "concept-dict.json"
-_SOFA2_DICT_PATH = Path(__file__).resolve().parents[2] / "data" / "sofa2-dict.json"
-_CONCEPT_DICT_PATHS = (_CONCEPT_DICT_PATH, _SOFA2_DICT_PATH)
 _ANY_ALL_ALLOWED_OPS = {"==", "!=", "missing", "not_missing"}
 
 
 class CohortSchemaError(ValueError):
     """Raised when a cohort definition is ambiguous or invalid."""
+
+
+class UnregisteredCohortDefinitionError(CohortSchemaError, UnregisteredDefinitionError):
+    """A cohort predicate named no registered variant or sealed run column."""
 
 
 def _offset_to_json(value: float) -> float | str:
@@ -438,7 +443,7 @@ def validate_concept_predicate(predicate: ConceptPredicate) -> None:
     if not predicate.concept_id:
         raise CohortSchemaError("concept_id is required")
     if not concept_id_exists(predicate.concept_id):
-        raise CohortSchemaError(f"unknown concept_id: {predicate.concept_id}")
+        raise UnregisteredCohortDefinitionError(predicate.concept_id)
     if predicate.time_window is None:
         raise CohortSchemaError("time_window is required")
     if not predicate.aggregation:
@@ -766,18 +771,8 @@ def known_concept_ids(*, include_audit: bool = True) -> set[str]:
     (bounds audit raw/QC channels and urine coverage columns) from Planner menus."""
     from easyicu.concept.catalog import PLANNER_HIDDEN_CONCEPTS
 
-    concept_ids: set[str] = set()
-    for path in _CONCEPT_DICT_PATHS:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            payload = {}
-        if isinstance(payload, dict):
-            concept_ids.update(
-                str(key) for key in payload
-                if include_audit or (key not in BOUNDS_AUDIT_CONCEPTS and key not in PLANNER_HIDDEN_CONCEPTS)
-            )
-    return concept_ids
+    ids = set(registered_variant_ids())
+    return ids if include_audit else ids.difference(BOUNDS_AUDIT_CONCEPTS, PLANNER_HIDDEN_CONCEPTS)
 
 
 def default_export_concept_ids(concept_ids: Iterable[str]) -> set[str]:

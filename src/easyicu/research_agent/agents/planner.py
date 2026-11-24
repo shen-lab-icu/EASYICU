@@ -14,10 +14,7 @@ from ..planning.analysis_types import (
 )
 from ..planning import scientific_action_catalog as _scientific_actions
 from .article_contract_switch import describe_article_contract_family_switch
-from ..planning.cohort_contract import (
-    cohort_concept_id_scope, default_export_concept_ids,
-    sealed_cohort_concept_ids,
-)
+from ..planning.cohort_contract import default_export_concept_ids
 from ..planning.prompt_projection import (
     planner_prompt_byte_limit,
     project_plan_revision_prompt,
@@ -57,6 +54,7 @@ from ..planning.robustness_contract import (
     validate_planner_robustness_specs,
 )
 from ..planning.planner_output_contract import (
+    parse_planner_plan,
     validate_fresh_planner_typed_product_specs,
 )
 from ..planning.adjustment_authority import (
@@ -1793,11 +1791,7 @@ class PlannerAgent:
             data["research_question"] = context.research_question
         data, dropped = _normalise_plan_payload(data)
         self.last_dropped_plan_keys = dropped
-        # A cohort may filter on a column the run materialized; the sealed
-        # context is the roster its ids are validated against, for a first
-        # plan and a replan alike.
-        with cohort_concept_id_scope(sealed_cohort_concept_ids(context)):
-            plan = AnalysisPlan.model_validate(data)
+        plan = parse_planner_plan(data, context)
         # Resolve the closed family before family-scoped validation.
         declared_family = str(plan.analysis_type or "").strip()
         if not declared_family:

@@ -223,6 +223,11 @@ def build_parser() -> argparse.ArgumentParser:
     
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
+    concepts_parser = subparsers.add_parser("concepts", help="Look up registered concept variants")
+    concepts_commands = concepts_parser.add_subparsers(dest="concepts_command", required=True)
+    concepts_commands.add_parser("search", help="Search registered definitions").add_argument("text")
+    concepts_commands.add_parser("show", help="Show one exact registered variant").add_argument("variant_id")
+
     copilot_parser = subparsers.add_parser(
         "copilot",
         help="Manage the governed Pi Copilot shell runtime",
@@ -423,6 +428,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return handle_setup(args)
     elif args.command == "extract":
         return handle_extract(args)
+    elif args.command == "concepts":
+        return handle_concepts(args)
     elif args.command == "copilot":
         # Lazy webserver import kept intentionally: this core CLI must import
         # without pulling the webserver stack; the copilot subcommand is the
@@ -435,6 +442,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         parser.print_help()
         return EXIT_USAGE
+
+
+def handle_concepts(args) -> int:
+    import json
+
+    from easyicu import concepts
+
+    try:
+        result = (concepts.search(args.text) if args.concepts_command == "search"
+                  else concepts.show(args.variant_id))
+    except concepts.UnregisteredDefinitionError as exc:
+        print(json.dumps({"reason_code": exc.reason_code, "suggestions": exc.suggestions}), file=sys.stderr)
+        return EXIT_USAGE
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
 
 
 def handle_download(args) -> int:

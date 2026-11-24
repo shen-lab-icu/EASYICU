@@ -81,7 +81,7 @@ from .contracts.survival import (
 )
 from .planning.cohort_contract import (
     CohortDefinition,
-    CohortSchemaError,
+    CohortSchemaError as CohortSchemaError,
     coerce_cohort_definition,
 )
 from .planning.design_selection import ResearchDesignSelection
@@ -518,6 +518,9 @@ class ConceptDescriptor(BaseModel):
     source_concept: Optional[str] = Field(
         default=None,
         description="EasyICU concept name this column was derived from, if any.",
+    )
+    registered_exact_zero_n: int | Literal["suppressed"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
     )
     derived_from_concepts: List[str] = Field(
         default_factory=list,
@@ -2400,12 +2403,7 @@ class AnalysisPlan(BaseModel):
     @field_validator("cohort", mode="before")
     @classmethod
     def _coerce_cohort_definition(cls, value: Any) -> Optional[CohortDefinition]:
-        if value is None:
-            return None
-        try:
-            return coerce_cohort_definition(value)
-        except CohortSchemaError as exc:
-            raise ValueError(str(exc)) from exc
+        return coerce_cohort_definition(value)
 
     @property
     def execution_steps(self) -> List[AnalysisStep]:
@@ -2742,6 +2740,7 @@ class AnalysisManifest(BaseModel):
             "revision, evidence id, relative path, and SHA-256."
         ),
     )
+    concept_variant_ids: Dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     evidence: List[EvidenceRecord] = Field(default_factory=list)
     findings: List[ValidationFinding] = Field(default_factory=list)
     per_step_records: List[Dict[str, Any]] = Field(

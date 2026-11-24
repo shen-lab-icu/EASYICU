@@ -11,18 +11,36 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Sequence
 
+from pydantic import ValidationError
+
+from easyicu.resources import UnregisteredDefinitionError
+
 from ..schema import AnalysisPlan, ResearchContext
 from ..contracts.descriptive_execution import (
     DESCRIPTIVE_EXPOSURE_OUTCOME_CAPABILITY_ID,
 )
 from ..contracts.table_one_semantics import validate_table_one_semantic_roles
 from .baseline_requirements import baseline_outline_coverage
+from .cohort_contract import cohort_concept_id_scope, sealed_cohort_concept_ids
 from .progressive_contract import ProgressivePlanCompileError
 from .scientific_review import post_baseline_exposure
 
 
 class PlannerOutputContractError(ValueError):
     """A fresh Planner response omitted required typed scientific authority."""
+
+
+def parse_planner_plan(payload: Mapping[str, Any], context: ResearchContext) -> AnalysisPlan:
+    """Bind registered definitions and sealed physical columns for a fresh plan."""
+    with cohort_concept_id_scope(sealed_cohort_concept_ids(context)):
+        try:
+            return AnalysisPlan.model_validate(payload)
+        except ValidationError as exc:
+            for issue in exc.errors(include_url=False, include_input=False):
+                reason = issue.get("ctx", {}).get("error")
+                if isinstance(reason, UnregisteredDefinitionError):
+                    raise reason from exc
+            raise
 
 
 def _method_head(value: object) -> str:

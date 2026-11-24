@@ -165,6 +165,14 @@ class ManuscriptQualityFinding:
 
 
 @dataclass(frozen=True)
+class PhysiologicZeroOpenItem:
+    code: str
+    column: str
+    variant_id: str
+    exact_zero_n: int | str
+
+
+@dataclass(frozen=True)
 class ManuscriptQualityAudit:
     """Serializable result of the deterministic manuscript audit."""
 
@@ -179,9 +187,13 @@ class ManuscriptQualityAudit:
     expected_display_labels: tuple[str, ...]
     observed_display_labels: tuple[str, ...]
     findings: tuple[ManuscriptQualityFinding, ...]
+    open_items: tuple[PhysiologicZeroOpenItem, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if not self.open_items:
+            payload.pop("open_items")
+        return payload
 
 
 def _sha256(text: str) -> str:
@@ -2267,6 +2279,16 @@ def audit_manuscript_quality(
         expected_display_labels=normalized_expected_displays,
         observed_display_labels=observed_displays,
         findings=tuple(findings),
+        open_items=tuple(
+            PhysiologicZeroOpenItem(
+                code="REGISTERED_PHYSIOLOGIC_EXACT_ZERO",
+                column=variable.name,
+                variant_id=variable.source_concept,
+                exact_zero_n=variable.registered_exact_zero_n,
+            )
+            for variable in (context.variables if context is not None else ())
+            if variable.source_concept and variable.registered_exact_zero_n is not None
+        ),
     )
 
 
