@@ -274,6 +274,27 @@ def test_nonconvergence_keeps_a_typed_disposition(tmp_path, monkeypatch):
     assert row["step_summary"]["reason_code"] == "adjusted_model_not_estimable_nonconvergence"
 
 
+def test_quasi_separation_overrides_a_finite_converged_fit(tmp_path, monkeypatch):
+    from easyicu.research_agent.robustness.estimators import EstimatorResult, EstimatorTerm
+
+    def outcome(frame):
+        always_event = np.arange(len(frame)) % 8 == 0
+        frame["optional_marker"] = always_event.astype(int)
+        return np.where(always_event, 1, np.arange(len(frame)) % 2)
+
+    def misleading_fit(*, X, y, **kwargs):
+        terms = tuple(EstimatorTerm(name, name, 1.25, 0.8, 1.7, 0.2) for name in X)
+        return EstimatorResult(
+            1.25, 0.8, 1.7, 0.2, len(y), True, terms=terms,
+            n_events=int(y.sum()), separation_detected=False,
+        )
+
+    monkeypatch.setattr(adjusted_association_executor, "fit_estimator", misleading_fit)
+    _, row = _model(tmp_path, outcome)
+    assert row["step_summary"]["estimable"] is False
+    assert row["step_summary"]["reason_code"] == "adjusted_model_not_estimable_separation"
+
+
 def test_singular_cluster_covariance_never_exports_an_effect(tmp_path):
     _, row = _model(tmp_path, lambda frame: np.arange(len(frame)) % 2,
                    groups=np.zeros(200, dtype=int))

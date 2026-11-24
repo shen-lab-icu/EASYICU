@@ -664,9 +664,7 @@ def _post_fit_reason(kind: str, result: Any, design: Any, outcome: Any, groups: 
     import numpy as np
 
     notes = (result.notes or "").casefold()
-    if kind == "logistic" and (
-        result.separation_detected or "separation" in notes or not result.converged
-    ) and _separated_binary_design(design, outcome):
+    if kind == "logistic" and _separated_binary_design(design, outcome):
         return "adjusted_model_not_estimable_separation"
     if groups is not None:
         covariance = np.asarray(getattr(result, "coefficient_covariance", ()))
