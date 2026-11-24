@@ -59,8 +59,9 @@ _COUNT_PATTERN = (
 SENSITIVITY_COUNT_MENTION = re.compile(
     r"(?<![\w.,+-])(?<!figure )(?<!table )"
     rf"(?P<count>{_COUNT_PATTERN})"
-    r"\s+(?:(?:independent|pre[- ]?specified|registered|planned|specified)\s+)*"
-    r"(?:sensitivity|robustness)\s+(?:analys(?:is|es)|variants?|specifications?)\b",
+    r"\s+(?:(?:(?:independent|pre[- ]?specified|registered|planned|specified)\s+)*"
+    r"(?:sensitivity|robustness)\s+(?:analys(?:is|es)|variants?|specifications?)"
+    r"|independent\s+variants?)\b",
     re.IGNORECASE,
 )
 _DESIGN_VERB = r"pre[- ]?specified|performed|conducted|planned|registered"
@@ -68,6 +69,10 @@ _TOTAL_BEFORE = re.compile(
     r"\b(?:a total of|in total|all|"
     rf"(?:we|(?:the )?investigators)\s+(?:{_DESIGN_VERB})|"
     r"(?:grid|panel|analysis plan)\s+(?:included|comprised|contained|consisted of))\s*$",
+    re.IGNORECASE,
+)
+_DISPLAY_BEFORE = re.compile(
+    r"\b(?:figure|table)\s+\w+\s+(?:show|display|present|report|summariz)(?:s|ed|es)?\s*$",
     re.IGNORECASE,
 )
 _TOTAL_AFTER = re.compile(
@@ -119,16 +124,33 @@ def sensitivity_sentence_counts(
                 if index + 1 == len(matches) or matches[index + 1].start() != subset_start:
                     counts.append(_SensitivityCount(subset_value, subset_start, end + subset.end("count"), False))
                 continue
+        is_display_total = (
+            re.search(r"\bindependent\b", match[0], re.I) is not None
+            and _DISPLAY_BEFORE.search(before) is not None
+            and (not registered_totals or value >= max(registered_totals))
+        )
         is_grid_total = not partitive and not _SUBSET_QUALIFIER.match(after) and (
-            _TOTAL_BEFORE.search(before) is not None or _TOTAL_AFTER.match(after) is not None
+            is_display_total or _TOTAL_BEFORE.search(before) is not None or _TOTAL_AFTER.match(after) is not None
         )
         counts.append(_SensitivityCount(value, start, end, is_grid_total))
     return tuple(counts)
 
 
 def independent_registered_rows(rows: Sequence[Mapping]) -> tuple[Mapping, ...]:
+    """Read independence flags before reducing displays of the same fitted model."""
     roles = pd.DataFrame.from_records(rows, columns=["axis", "independent_variant"])
-    return tuple(row for row, keep in zip(rows, independent_sensitivity_rows(roles), strict=True) if keep)
+    seen = set()
+    independent = []
+    for row, keep in zip(rows, independent_sensitivity_rows(roles), strict=True):
+        if not keep:
+            continue
+        model = row.get("model_id")
+        if isinstance(model, str) and model.strip():
+            if model in seen:
+                continue
+            seen.add(model)
+        independent.append(row)
+    return tuple(independent)
 
 
 def independent_panel_rows(panel: RobustnessPanel) -> tuple[RobustnessPanelRow, ...] | None:

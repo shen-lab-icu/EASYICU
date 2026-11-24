@@ -2341,7 +2341,7 @@ def _released_fact_claim(
                         return claim, None
             return None
         if parsed is None or (
-            not fact.source_field.endswith(".description")
+            not (fact.verbatim or fact.source_field.endswith(".description"))
             and (parsed[1] or parsed[0] not in fact.typed_values)
         ):
             return None
@@ -2499,7 +2499,7 @@ def bind_numeric_values(
     grouping_source = f"cohort.provenance.{EXPOSURE_GROUP_LABELS_KEY}["
     extra_occurrences += tuple(
         (start, end) for start, end, fact in released
-        if fact.numeric_claims or (fact.typed_values and not fact.source_field.startswith(grouping_source))
+        if fact.verbatim or fact.numeric_claims or (fact.typed_values and not fact.source_field.startswith(grouping_source))
     )
     extra_occurrences += (*extra_numeric_regions, *count_occurrences)
     definitions += tuple(

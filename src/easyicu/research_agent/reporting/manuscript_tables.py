@@ -19,7 +19,9 @@ from typing import Callable, Mapping, Sequence
 from ...utils.death_time_semantics import DEATH_STATUS
 from ..authority.evidence_store import evidence_artifact_basename_stem
 from ..authority.landmark_manuscript_methods import legacy_landmark_predicate, read_landmark_spline_receipt
+from ..authority.model_contrast_scientific_claims import ModelContrastReporting, derive_model_contrast_claim_payloads
 from ..authority.runtime_artifacts import verified_run_evidence_path
+from ..authority.scientific_claim_registry import load_registered_scientific_claims
 from ..contracts.landmark_spline_validation import landmark_sensitivity_table_row
 from ..contracts.manuscript_result_structure import COHORT_RESULT_HEADING
 from ..contracts.manuscript_tables import (
@@ -44,7 +46,9 @@ from .manuscript_labels import (
     normalize_paper_language,
     paper_display_text_projector,
     paper_language_display_labels,
+    paper_table_text_projector,
 )
+from .manuscript_result_structure import primary_result_heading
 
 
 TABLE_ONE_PRIMARY_SAMPLE_MISMATCH = "TABLE_ONE_PRIMARY_SAMPLE_MISMATCH"
@@ -487,6 +491,9 @@ def _projected_tables(
             context=context, language=language,
         )
     )
+    tables.extend((table, [], source) for table, source in _primary_contrast_tables(
+        plan, evidence_records, run_dir, context, language,
+    ))
     return tables
 
 
@@ -515,15 +522,75 @@ def declared_table_callouts(
             plan=plan, evidence_records=evidence_records, run_dir=run_dir,
             context=context, language=language,
         )
+        primary = tuple(_primary_contrast_tables(plan, evidence_records, run_dir, context, language))
     except ManuscriptTableProjectionError:
         return ()
-    return tuple(
+    declared_callouts = tuple(
         ReaderTableCallout(
             label=f"Table {number}", caption=table.caption, evidence_id=source.evidence_id,
             subsection=_RESULTS_SUBSECTION_BY_LAYOUT[declaration.body.layout],
         )
         for number, (table, declaration, source, _printed) in enumerate(declared, first)
     )
+    return (*declared_callouts, *(
+        ReaderTableCallout(f"Table {number}", table.caption, source.evidence_id, primary_result_heading(plan))
+        for number, (table, source) in enumerate(primary, first + len(declared))
+    ))
+
+
+def _primary_contrast_tables(plan, records, run_dir, context, language):
+    """Project primary effects from current host-registered result sources."""
+    current = {record.evidence_id: record for record in records}
+    step_ids = {step.step_id for step in plan.steps}
+    project = paper_display_text_projector(context, plan.display_labels, language=language, registered_codes=True)
+    for record in records:
+        if not (record.kind == "statistic" and record.generation_mode == "deterministic_standard"
+                and record.produced_by_step in step_ids and record.relative_path.endswith("step_summary.json")):
+            continue
+        summary = _step_summary(run_dir, record)
+        if "reportable_model_contrasts" not in summary:
+            try:
+                claims = load_registered_scientific_claims(root=run_dir, records=(record,))
+            except ValueError as exc:
+                raise ManuscriptTableProjectionError("Primary result table claim authority could not be verified") from exc
+            rows = tuple(
+                (project(claim.exposure), project(claim.outcome), project(claim.estimand),
+                 f"{claim.point_estimate:g}", f"{claim.interval_lower:g}", f"{claim.interval_upper:g}")
+                for claim in claims
+                if claim.analysis_role == "primary" and claim.point_estimate is not None
+                and claim.claim_type in {"association", "descriptive_risk_difference", "target_trial_estimate"}
+            )
+            if rows:
+                yield ManuscriptTable(
+                    caption="Primary effect estimates",
+                    columns=("Exposure contrast", "Outcome", "Effect measure", "Estimate", "Lower limit", "Upper limit"),
+                    rows=rows, source_sha256=record.sha256,
+                ), record
+            continue
+        try:
+            derive_model_contrast_claim_payloads(summary)
+            report = ModelContrastReporting.model_validate(summary["reportable_model_contrasts"])
+            points = sorted((item for item in report.contrasts if item.kind == "spline_point"), key=lambda item: item.value)
+            for evidence_id in {item.source_evidence_id for item in points}:
+                source = current[evidence_id]
+                if not any(item.get("evidence_id") == evidence_id and item.get("loaded") is True
+                           and item.get("sha256") == source.sha256 for item in summary["input_bindings"]):
+                    raise ValueError("Primary contrast source digest differs from the consumed input")
+                _verified_bytes(run_dir, source)
+        except (KeyError, ValueError) as exc:
+            raise ManuscriptTableProjectionError("Primary result table lacks verified model contrast evidence") from exc
+        rows = tuple(
+            (f"{item.value:g} versus {item.reference:g} {report.exposure_unit}",
+             f"{item.estimate:g}", f"{item.lower:g}", f"{item.upper:g}")
+            for item in points
+        )
+        yield ManuscriptTable(
+            caption="Primary model exposure contrasts",
+            columns=("Exposure contrast", "Adjusted odds ratio", "95% CI lower limit", "95% CI upper limit"),
+            rows=rows,
+            notes=(project(f"Exposure: {report.exposure}. Outcome: {report.outcome}."),),
+            source_sha256=record.sha256,
+        ), record
 
 
 def reader_table_digest(callouts: Sequence[ReaderTableCallout]) -> str:
@@ -584,7 +651,7 @@ def _table_one_tables(
 
     lang = normalize_paper_language(language)
     base_labels = _table_one_labels(context, plan.display_labels, language=lang)
-    project = paper_display_text_projector(context, plan.display_labels, language=lang, registered_codes=True)
+    project = paper_table_text_projector(context, plan.display_labels, language=lang)
     tables: list[tuple[ManuscriptTable, _PrintedCounts, EvidenceRecord]] = []
     for step in plan.steps:
         spec = step.table_one_spec
@@ -1162,7 +1229,7 @@ def _declared_tables(
     labels = paper_language_display_labels(
         context, plan.display_labels, language=lang, include_unlabeled=True,
     )
-    project_text = paper_display_text_projector(context, plan.display_labels, language=lang, registered_codes=True)
+    project_text = paper_table_text_projector(context, plan.display_labels, language=lang)
     tables: list[tuple[ManuscriptTable, ManuscriptTableDeclaration, EvidenceRecord, _PrintedCounts]] = []
     for step in plan.steps:
         summaries = [
