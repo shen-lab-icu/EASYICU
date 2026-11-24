@@ -1,7 +1,6 @@
 {
   "baseline_change_summary": {
     "source_digest_changes": [
-      "src/easyicu/research_agent/planning/analysis_method_suite.py",
       "src/easyicu/research_agent/schema.py"
     ],
     "summary_changes": {}
@@ -427,9 +426,16 @@
         "src/easyicu/research_agent/schema.py"
       ],
       "summary_changes": {}
+    },
+    {
+      "reason": "Supervisor-approved C155 reseal #2 (2026-11-24): schema.py identity only (one additions-only AnalysisStep clause for separate signed spline owners); no other source or resource change.",
+      "source_digest_changes": [
+        "src/easyicu/research_agent/schema.py"
+      ],
+      "summary_changes": {}
     }
   ],
-  "baseline_reason": "Supervisor-approved C156 reseal (2026-11-24): sealed schema.py gains the host-only SkipJsonSchema AnalysisPlan.target_trial_method_switch receipt plus its import (additions only; Planner JSON schema byte-identical). Accepted 84-byte Planner prompt growth from the method-suite declaration of the executable stated PSM/IPTW primary (analysis_method_suite.py:506): one fixture 55587->55671 bytes without resources and 60028->60112 with resources; historical maxima 59074/63482 unchanged. Rebound for the schema.py identity and that declaration only.",
+  "baseline_reason": "Supervisor-approved C155 reseal #2 (2026-11-24): schema.py identity only (one additions-only AnalysisStep clause for separate signed spline owners); no other source or resource change.",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -470,7 +476,7 @@
     "src/easyicu/research_agent/resources/context.py": "8ce42accd83398ff9972b8e50f2f64f9ac926ad610d2c386f2b763adf77af2e1",
     "src/easyicu/research_agent/resources/scheduler.py": "50d836934c0f079c35265004495a067a543ed575e2ed1757319fe619c9c7a280",
     "src/easyicu/research_agent/resources/schema.py": "456053a9d96a8ee5fe0b3e8b2cfa22187f6bb0d8cc81b43d28569ffd311fd288",
-    "src/easyicu/research_agent/schema.py": "704c044307ccb021a837da5571a54ddd70af0e016afde4e029614a24b4fd7e56",
+    "src/easyicu/research_agent/schema.py": "2aa78e2c557df990a79a31f34619a745e8c84253d80995e4ebdbab52c4bf3c36",
     "src/easyicu/resources.py": "f0f30158c9a39285e6b146fd652a180df352b5a32dfaa095ce5faf91d4a2842c",
     "tools/research_agent_resource_baseline.py": "643dd67bf97f51cf8ad87179404c6b29fbee7dffbb986fd7c1c15801b8d380e4"
   },
