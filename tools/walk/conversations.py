@@ -228,18 +228,24 @@ class ConversationWalk:
             return False
         workflow = snapshot.get("workflow") or {}
         review = workflow.get("plan_review_summary") or {}
-        binding = (self._session(key).get("binding") or {}) if review.get("run_id") else {}
-        if not binding.get("run_id") or binding["run_id"] != review.get("run_id"):
+        run_id = review.get("run_id")
+        questions = review.get("authorization_questions") or ()
+        runtime_default = workflow.get("next_action_code") == "agent_plan_configuration_required" and (
+            review.get("recommended_runtime_action") == "agent_plan_configuration"
+        )
+        if not run_id or not (runtime_default or questions):
             return False
-        coordinates = {"run_id": binding["run_id"], "expected_revision": binding["study_revision"]}
-        if review.get("recommended_runtime_action") == "agent_plan_configuration" and (
-            workflow.get("next_action_code") == "agent_plan_configuration_required"
-        ):
+        binding = self._session(key).get("binding") or {}
+        revision = binding.get("study_revision")
+        if binding.get("run_id") != run_id or not isinstance(revision, int) or revision < 1:
+            return False
+        coordinates = {"run_id": run_id, "expected_revision": revision}
+        if runtime_default:
             result = self._session_request(key, "POST", "agent-plan-configuration", {
                 **coordinates, "confirm_recommended_default": True,
             })
             return result.get("status") == "compiled" and result.get("next_action") == "fresh_plan"
-        for question in review.get("authorization_questions") or ():
+        for question in questions:
             decision = question.get("decision_context") or {}
             recommended = decision.get("recommended_option_id")
             if (
