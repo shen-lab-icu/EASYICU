@@ -58,7 +58,7 @@ from .manuscript_surface import (
     indefinite_article as _indefinite_article,
 )
 from .manuscript_bibliographic_years import bibliographic_year_spans
-from .manuscript_method_facts import released_fact_lines
+from .manuscript_method_facts import is_verbatim_method_fact, released_fact_lines
 from .manuscript_definition_numerics import (
     DefinitionSpan, definition_claim, definition_number_matches, registered_definition_spans,
 )
@@ -2341,7 +2341,7 @@ def _released_fact_claim(
                         return claim, None
             return None
         if parsed is None or (
-            not fact.source_field.endswith(".description")
+            not (is_verbatim_method_fact(fact) or fact.source_field.endswith(".description"))
             and (parsed[1] or parsed[0] not in fact.typed_values)
         ):
             return None
@@ -2499,7 +2499,8 @@ def bind_numeric_values(
     grouping_source = f"cohort.provenance.{EXPOSURE_GROUP_LABELS_KEY}["
     extra_occurrences += tuple(
         (start, end) for start, end, fact in released
-        if fact.numeric_claims or (fact.typed_values and not fact.source_field.startswith(grouping_source))
+        if is_verbatim_method_fact(fact) or fact.numeric_claims
+        or (fact.typed_values and not fact.source_field.startswith(grouping_source))
     )
     extra_occurrences += (*extra_numeric_regions, *count_occurrences)
     definitions += tuple(

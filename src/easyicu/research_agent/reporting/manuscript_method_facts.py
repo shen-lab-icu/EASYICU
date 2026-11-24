@@ -4,15 +4,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+import hashlib
+import json
 import re
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from ..authority.evidence_store import EvidenceEnforcementError, EvidenceStore, prose_requires_numeric_provenance
+from ..authority.landmark_manuscript_methods import read_landmark_spline_receipt
 from ..authority.manuscript_claim_policy import _looks_qualitative_scientific_assertion
 from ..authority.manuscript_method_facts import (
     ManuscriptMethodFact, MethodFactAuthorityError, _quoted_source, baseline_availability_rows,
     baseline_availability_text as _availability_text,
 )
+from ..authority.provenance import RunDataProvenanceV2
+from ..authority.runtime_artifacts import verified_run_evidence_path
 from ..authority.ordered_stratified_step_spec import ordered_stratified_spec_for_step
 from ..bounded_repair import RepairFeedback
 from ..contracts.exposure_group_rules import EXPOSURE_GROUP_LABELS_KEY
@@ -27,15 +32,150 @@ from ..research_context.export_selection import SourceIdentity
 from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFinding
 from .manuscript_labels import (
     RegisteredLabelSpans, _dictionary_concept_label, has_cjk, host_fact_display_labels,
-    is_derived_flag, normalize_paper_language, paper_language_display_labels, project_internal_display_label,
+    is_derived_flag, normalize_paper_language, paper_display_text_projector, paper_language_display_labels, project_internal_display_label,
 )
 from .manuscript_finding_classes import (
     CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
 )
 from .manuscript_state import RegisteredRecord
-from .manuscript_source_name import registered_demo_source
+from .manuscript_source_name import registered_demo_source, registered_source_database_name
 from .manuscript_surface import DERIVED_FLAG_HANDLING_UNREGISTERED
 from .registered_plan_sources import _registered_context, _registered_plan
+
+
+_KEYWORDS = re.compile(r"(?mi)^\*\*Keywords:\*\*[ \t]*(?P<content>[^\r\n]*)$")
+_SAFE_SOURCE_TEXT = re.compile(r"[^{}\[\]<>\x60\\\r\n|]+")
+
+
+def _fact(record, field, text, section):
+    if _SAFE_SOURCE_TEXT.fullmatch(text):
+        return ManuscriptMethodFact(
+            field, text, record.sha256, record.evidence_id,
+            section=section, required=False, verbatim=True,
+        )
+    return None
+
+
+def _study_definition(study):
+    selection = study.get("design_selection") or {}
+    selected = [(index, row) for index, row in enumerate(selection.get("candidates") or ())
+                if row.get("disposition") == "selected"]
+    if len(selected) != 1:
+        return
+    index, design = selected[0]
+    yield index, "estimand", "The prespecified estimand was", design.get("estimand"), ("abstract", "statistics")
+    yield index, "time_zero", "The prespecified time origin was", design.get("time_zero"), ("abstract", "statistics")
+
+
+def _registered_source_facts(evidence, source, context, labels, names):
+    identity = SourceIdentity.from_record(context.cohort.provenance.get("source_identity"))
+    if identity is not None and identity.database == context.cohort.database:
+        database = registered_source_database_name(identity.database) or identity.database
+        release = f", release {identity.version}" if identity.version else " (release unrecorded)"
+        yield _fact(source, "cohort.provenance.source_identity",
+                    f"The registered database was {database}{release}", "software")
+    record = evidence.get("data_provenance")
+    if record and (record.kind, record.producer, record.generation_mode) == ("log", "pipeline", "system"):
+        path = verified_run_evidence_path(evidence.root, record)
+        if path:
+            payload = path.read_bytes()
+            if hashlib.sha256(payload).hexdigest() != record.sha256:
+                return
+            provenance = json.loads(payload)
+            if provenance.get("schema_version") == "easyicu.run-data-provenance/2":
+                data = RunDataProvenanceV2.model_validate(provenance)
+                if data.research_context_sha256 == source.sha256:
+                    yield _fact(
+                        record, "materialization.producer_implementation_sha256",
+                        f"The cohort materialization implementation is identified by the digest recorded in the run data provenance "
+                        f"{data.materialization.producer_implementation_sha256}",
+                        "software",
+                    )
+    for index, variable in enumerate(context.variables):
+        if variable.name not in names or variable.name not in labels or variable.role == "id":
+            continue
+        label = labels[variable.name]
+        if variable.source_concept and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", variable.source_concept):
+            yield _fact(source, f"variables[{index}].source_concept",
+                        f"The registered extraction concept identifier “{variable.source_concept}” denotes {label}",
+                        "software")
+        if variable.item_ids:
+            items = ", ".join(variable.item_ids)
+            yield _fact(source, f"variables[{index}].item_ids", f"Registered source item identifiers for {label} were {items}", "software")
+        if unit_rule := variable.unit_normalization or variable.unit:
+            yield _fact(source, f"variables[{index}].{'unit_normalization' if variable.unit_normalization else 'unit'}",
+                        f"The registered unit rule for {label} was “{unit_rule.rstrip('.')}”", "software")
+
+
+def _registered_spline_facts(evidence, steps):
+    for record in evidence.current_verified_records(steps):
+        if not (record.kind == "statistic" and record.generation_mode == "deterministic_standard"
+                and record.produced_by_step and record.relative_path.endswith("step_summary.json")):
+            continue
+        path = verified_run_evidence_path(evidence.root, record)
+        if path is None:
+            continue
+        payload = path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != record.sha256:
+            continue
+        summary = json.loads(payload)
+        receipt = read_landmark_spline_receipt(summary) if isinstance(summary, dict) else None
+        if receipt is None:
+            continue
+        knots = ", ".join(map(str, receipt.observed_knots))
+        yield _fact(record, "scientific_runtime_receipt.observed_knots",
+                    f"The fitted restricted cubic spline used knots at {knots}", "software")
+        adjustment = " + linear terms for the recorded adjustment covariates" if receipt.adjustment_columns else ""
+        yield _fact(record, "scientific_runtime_receipt.adjustment_columns",
+                    "The fitted formula was logit of the outcome probability = intercept "
+                    f"+ restricted cubic spline of the exposure{adjustment}", "software")
+
+
+def registered_study_facts(evidence, steps, *, language=None):
+    records = evidence.records()
+    source, context = _registered_context(evidence, records)
+    if context is None:
+        return (), ()
+    language = language or getattr(context.user_preferences, "manuscript_language", None) or "en"
+    registered = _registered_plan(evidence, records)
+    _, study, _ = registered or (None, {}, "")
+    labels = host_fact_display_labels(context, study.get("display_labels"), language=language)
+    names = {context.primary_exposure, context.target_outcome}
+    names.update(name for step in study.get("steps", ()) for name in step.get("inputs", ()))
+    facts = list(_registered_source_facts(evidence, source, context, labels, names))
+    facts.extend(_registered_spline_facts(evidence, steps))
+    keywords = ()
+    if registered:
+        plan_record, study, prefix = registered
+        project = paper_display_text_projector(
+            context, labels, language=language, registered_codes=True,
+        )
+        for index, field, introduction, value, sections in _study_definition(study):
+            if not isinstance(value, str) or not _SAFE_SOURCE_TEXT.fullmatch(value):
+                continue
+            text = f"{introduction} “{project(value.rstrip('.'))}”"
+            facts.extend(_fact(plan_record, f"{prefix}design_selection.candidates[{index}].{field}",
+                               text, section) for section in sections)
+        keywords = tuple(dict.fromkeys(
+            labels[key] for key in (context.primary_exposure, context.target_outcome)
+            if key in labels and _SAFE_SOURCE_TEXT.fullmatch(labels[key])
+        ))
+    return tuple(fact for fact in facts if fact is not None), keywords
+
+
+def fill_registered_keywords(scaffold, keywords):
+    if not keywords:
+        return scaffold
+    line = "**Keywords:** " + ", ".join(keywords)
+    match = _KEYWORDS.search(scaffold)
+    if match:
+        if match["content"].strip() not in {"", "[to be completed by the researcher: Keywords]"}:
+            return scaffold
+        return scaffold[:match.start()] + line + scaffold[match.end():]
+    title = re.match(r"^# [^\r\n]+", scaffold)
+    if title:
+        return scaffold[:title.end()] + "\n\n" + line + scaffold[title.end():]
+    return scaffold
 
 
 class SourceFact(Protocol):
@@ -72,7 +212,6 @@ class NumericSourceFact(SourceFact, Protocol):
 
     @property
     def typed_values(self) -> tuple[float, ...]: ...
-
 
 @dataclass(frozen=True)
 class _RegisteredMethodLine:
@@ -120,11 +259,19 @@ def _timing_span(scaffold: str) -> tuple[int, int] | None:
 
 
 _SECTION_SPANS = {
+    "abstract": lambda scaffold: _section_body_span(scaffold, "Abstract"),
     "cohort": lambda scaffold: _methods_subsection_span(scaffold, "Study design and cohort"),
     "variables": lambda scaffold: _methods_subsection_span(scaffold, "Variables"),
+    "statistics": lambda scaffold: _methods_subsection_span(scaffold, "Statistical analysis") or _timing_span(scaffold),
+    "software": lambda scaffold: _methods_subsection_span(scaffold, "Software and reproducibility"),
     "limitations": _limitations_span,
     "timing": _timing_span,
 }
+
+
+def _section_body_span(scaffold: str, title: str) -> tuple[int, int] | None:
+    result = re.search(rf"^## {title}[ \t]*$(?P<body>.*?)(?=^##[ \t]|\Z)", scaffold, re.M | re.S)
+    return result.span("body") if result else None
 
 
 def place_manuscript_method_facts(
@@ -192,7 +339,7 @@ def released_fact_lines(
         by_line = {
             (bind(fact.scaffold) if bind is not None else fact.scaffold): fact
             for fact in facts
-            if fact.section == section and (fact.numeric_claims or fact.typed_values or (
+            if fact.section == section and (fact.numeric_claims or fact.typed_values or is_verbatim_method_fact(fact) or (
                 fact.source_field.endswith((".description", ".clinical_definition.definition"))
                 and re.search(r"\d", fact.text)
             ))
@@ -210,6 +357,10 @@ def released_fact_lines(
     return tuple(found)
 
 
+def is_verbatim_method_fact(fact: NumericSourceFact) -> bool:
+    return isinstance(fact, ManuscriptMethodFact) and fact.verbatim
+
+
 def method_fact_binding(
     evidence: EvidenceStore,
     per_step_records: Sequence[Mapping[str, Any]],
@@ -219,11 +370,12 @@ def method_fact_binding(
 ) -> dict[str, Any]:
     """The verified facts and their evidence-bound lines for the numeric binder."""
 
+    replay_facts = registered_study_facts(evidence, per_step_records)[0] if label_spans is None else ()
     return {
         "method_facts": (
             *(fact for fact in evidence.manuscript_method_facts(per_step_records)
               if label_spans is None or not fact.archived_availability),
-            *extra_facts,
+            *extra_facts, *replay_facts,
         ),
         "label_spans": label_spans,
         "bind_fact": lambda text: evidence.bind_manuscript(
@@ -239,8 +391,10 @@ def prepare_baseline_availability(
     label_spans: RegisteredLabelSpans, plan: AnalysisPlan | None = None,
 ) -> tuple[str, tuple[ManuscriptMethodFact, ...]]:
     """Replace legacy host availability lines with source-bound facts for placement."""
+    study_facts, keywords = registered_study_facts(evidence, records, language=language)
+    scaffold = fill_registered_keywords(scaffold, keywords)
     if not has_method_fact_section(scaffold, "variables"):
-        return scaffold, ()
+        return scaffold, study_facts
     labels = host_fact_display_labels(context, labels, language=language)
     current = evidence.current_verified_records(records)
     facts = list(_registered_category_facts(evidence, current, plan, language))
@@ -270,7 +424,7 @@ def prepare_baseline_availability(
         ))
     if legacy_lines:
         scaffold = "".join(line for line in scaffold.splitlines(keepends=True) if line.strip() not in legacy_lines)
-    return scaffold, tuple(facts)
+    return scaffold, (*study_facts, *facts)
 
 
 def displayed_stratification_variables(plan, context, records) -> tuple[str, ...]:

@@ -200,6 +200,11 @@ def paper_language_display_labels(
     cleaned: dict[str, str] = {}
     for key, val in resolved.items():
         label = " ".join(str(val or "").split())
+        if key.casefold() == label.casefold() and key in variables and not _is_row_identity(variables[key]):
+            variable = variables[key]
+            definition = _dictionary_concept_label(variable.source_concept or key, language="en")
+            description = " ".join(str(variable.description or "").split())
+            label = definition or description or label
         if not (has_cjk(label) or has_cjk(raw_labels.get(key))):
             if label:
                 cleaned[key] = label
@@ -336,6 +341,25 @@ def paper_display_text_projector(
         AUDIT_MARKUP_RE.flags,
     )
     return lambda text: pattern.sub(lambda match: replacements.get(match[0], match[0]), text)
+
+
+def paper_table_text_projector(context, labels, *, language):
+    """Expand exact source concept cells, alongside the ordinary reader labels."""
+    lang = normalize_paper_language(language)
+    project = paper_display_text_projector(context, labels, language=lang, registered_codes=True)
+    concepts = {}
+    for variable in getattr(context, "variables", ()):
+        concept = getattr(variable, "source_concept", None)
+        if concept and not _is_row_identity(variable):
+            key = concept.casefold()
+            if key not in concepts:
+                concepts[key] = _dictionary_concept_label(key, language=lang)
+
+    def project_cell(text: str) -> str:
+        projected = project(text)
+        return (concepts.get(text.strip().casefold()) or projected) if projected.casefold() == text.casefold() else projected
+
+    return project_cell
 
 
 def _recorded_term(variable):
@@ -833,6 +857,17 @@ def audit_reader_display_labels(
     reader, _ = strip_audit_and_provenance_for_reader(
         without_executed_model_disclosure(manuscript), preserve_numeric_markers=True,
     )
+    # The software subsection explicitly identifies extraction catalog entries.
+    # That named identifier slot has meaning only when the context declares it.
+    concept_ids = {getattr(variable, "source_concept", None) for variable in getattr(context, "variables", ())}
+    software = re.search(r"(?ms)^### Software and reproducibility[ \t]*\r?\n(.*?)(?=^#{2,3}[ \t]|\Z)", reader)
+    if software and concept_ids:
+        content = re.sub(
+            r"(?m)^The registered extraction concept identifier “(?P<code>[A-Za-z][A-Za-z0-9_-]*)”(?= denotes )",
+            lambda match: "The registered extraction concept" if match["code"] in concept_ids else match[0],
+            software[1],
+        )
+        reader = reader[:software.start(1)] + content + reader[software.end(1):]
     for paragraph in re.split(r"\n\s*\n", reader):
         line = " ".join(paragraph.splitlines())
         visit("prose", line)

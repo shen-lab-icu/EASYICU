@@ -106,7 +106,7 @@ class ManuscriptMethodFact:
     #: from its time origin; reader prose may state a window only as one of them.
     executed_hour_spans: tuple[tuple[float, float], ...] = ()
     #: The manuscript section the fact is placed in.
-    section: Literal["cohort", "variables", "limitations"] = "variables"
+    section: Literal["cohort", "variables", "limitations", "abstract", "statistics", "software"] = "variables"
     #: Numeric values reproduced from typed source fields, never parsed from text.
     #: The binder may use them only on this exact fact line in its section.
     typed_values: tuple[float, ...] = ()
@@ -115,6 +115,8 @@ class ManuscriptMethodFact:
     required: bool = True
     numeric_claims: tuple[NumericClaim, ...] = ()
     archived_availability: bool = False
+    #: Exact quotation of a registered textual definition, rather than a typed number.
+    verbatim: bool = False
 
     @property
     def scaffold(self) -> str:
