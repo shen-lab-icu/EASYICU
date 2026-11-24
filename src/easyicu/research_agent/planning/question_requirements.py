@@ -1830,6 +1830,11 @@ def _phenotype_comparison_evidence(
     if features is None and outcome is None:
         return None
     target = _PHENOTYPE_OUTCOME_LEAD.sub("", (outcome or "").strip()).removesuffix("情况")
+    if features is None and not _MORTALITY_LABEL.fullmatch(target) and not any(
+        target == normalize_question_quote(label)
+        for group in inputs for column in group for label in _concept_names(column, plan)
+    ):
+        return None
     owners = []
     for step in plan.steps:
         if not is_host_comparison_step(step):

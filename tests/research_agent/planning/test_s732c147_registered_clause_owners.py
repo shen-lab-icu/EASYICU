@@ -117,6 +117,21 @@ def test_subtype_comparison_binds_features_and_outcome_to_the_grouped_roster():
         "clauses": [features, "与院内死亡情况"],
     })
     assert _judge(changed_outcome, grouped).disposition == "not_covered"
+    audit = AnalysisStep(
+        step_id="audit",
+        intent="Audit missingness in the recorded inputs.",
+        inputs=["artifact:analysis_cohort", "signal_q", "return_event"],
+        expected_outputs=["table:signal_audit"],
+        measurement_audit_spec={
+            "products": [{"product_id": "signal_audit", "audit": "missingness_profile"}],
+        },
+    )
+    independent_check = "and audit missingness"
+    separate_check = requirement.model_copy(update={
+        "quote": f"{features}, {independent_check}",
+        "clauses": [features, independent_check],
+    })
+    assert _judge(separate_check, grouped, audit).owner_step_ids == ("profiles", "audit")
 
 
 def test_restores_invalid_sentence_when_covered_quotes_account_for_every_clause(tmp_path):
