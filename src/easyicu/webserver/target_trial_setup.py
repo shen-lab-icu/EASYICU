@@ -294,6 +294,8 @@ def latest_target_trial_compile(study_id: str) -> Optional[dict[str, Any]]:
         "missing_concepts": _bounded_codes(found.get("missing_concepts")),
         "cause_code": cause if _CAUSE.fullmatch(cause) else None,
         **({"host_proposal": True} if latest.get("host_proposal") is True else {}),
+        **({"proposal_confirmation": latest["proposal_confirmation"]}
+           if isinstance(latest.get("proposal_confirmation"), Mapping) else {}),
     }
 
 
@@ -560,7 +562,8 @@ def check_target_trial_statement(
 
 
 def submit_target_trial_compile(
-    study: Mapping[str, Any], statement: TargetTrialStatement, *, host_proposal: bool = False
+    study: Mapping[str, Any], statement: TargetTrialStatement, *, host_proposal: bool = False,
+    proposal_details: Mapping[str, Any] | None = None,
 ) -> Any:
     """Start the study's compile job; the job states the trial when it compiles.
 
@@ -649,6 +652,7 @@ def submit_target_trial_compile(
                     "actor": "user",
                     "study_revision": int(study.get("revision") or 0),
                     "request_sha256": request["request_sha256"],
+                    **dict(proposal_details or {}),
                 },
             } if host_proposal else {}),
         }

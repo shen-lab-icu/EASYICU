@@ -41,6 +41,9 @@ from easyicu.webserver.study_scientific_configuration import (
 )
 
 
+from easyicu.webserver.typed_choices import confirm_choice, forward_choice, revise_option
+
+
 class PlanDecisionError(ValueError):
     """A rendered plan choice cannot be compiled for the bound plan."""
 
@@ -2223,6 +2226,78 @@ _AUTHORIZATION_DECISION_SPECS = {
 }
 
 
+# These choices close the named finding on the existing plan or source.
+_AUTHORIZATION_RECOMMENDATIONS = {
+    CAPABILITY_GAP_CONFIRMATION_DECISION_CODE: (
+        "confirm_capability_gap_continue",
+        "The source cannot verify this requested analysis. The remaining analyses can be planned with that limitation.",
+        "当前数据源无法核验这项分析。记录局限后，可规划其余分析。",
+    ),
+    QUESTION_REQUIREMENT_CAPABILITY_GAP_DECISION: (
+        "confirm_capability_gap_continue",
+        "The supported parts of the question can proceed with the capability gap recorded.",
+        "记录能力缺口后，可继续处理研究问题中受支持的部分。",
+    ),
+    QUESTION_REQUIREMENT_NOT_COVERED_DECISION: (
+        DEFAULT_HANDLING_OPTION_ID,
+        "The current plan answers part of the question. The unanswered requirements will stay visible for review.",
+        "当前计划只能回答部分问题。未回答的要求会保留供审核。",
+    ),
+    "ROBUSTNESS_NO_INDEPENDENT_VARIANT_AVAILABLE": (
+        "analysis_results_only",
+        "The current inputs support the primary comparison but lack an independent sensitivity analysis.",
+        "当前输入支持主比较，但无法提供独立的敏感性分析。",
+    ),
+    "ROBUSTNESS_AXES_TOO_NARROW": (
+        "analysis_results_only",
+        "The data support the main estimate with a narrower set of robustness checks.",
+        "数据支持主估计，但稳健性检验的范围有限。",
+    ),
+    "UNADJUSTED_ASSOCIATION_NOT_ARTICLE_GRADE": (
+        "keep_descriptive_only",
+        "The candidate has no confirmed adjustment set. It can report an unadjusted comparison at descriptive scope.",
+        "候选计划没有已确认的调整集，可在描述性范围内报告未调整比较。",
+    ),
+    "ADJUSTMENT_RATIONALE_OR_TIMING_UNBOUND": (
+        "accept_adjustment_limitation",
+        "The proposed adjustment lacks a verified rationale or baseline timing; the revised plan can record that limitation.",
+        "拟议调整缺少已核验的理由或基线时点，修订后的计划可记录这项局限。",
+    ),
+    "POPULATION_SCOPE_AMENDMENT_DECLARED": (
+        "accept_population_scope_amendment",
+        "The candidate specifies the amended cohort and can report the descriptive result for that population.",
+        "候选计划已界定修订后的人群，可报告该人群的描述性结果。",
+    ),
+    "COMPLETE_CASE_SENSITIVITY_REPEATS_PRIMARY": (
+        "analysis_results_only",
+        "The complete-case analysis uses the primary model again. The primary analysis remains available.",
+        "完全病例分析重复使用主模型。主分析仍可执行。",
+    ),
+    "SCIENTIFIC_CAPABILITY_NOT_REPORTABLE": (
+        "downgrade_to_analysis_results_only",
+        "The current capability supports analysis results at the analysis-only tier.",
+        "当前能力仅支持分析结果交付。",
+    ),
+    "ROSTER_ARRANGEMENT_CHOICE": (
+        "primary_and_secondary",
+        "Keep the question's first variable primary and evaluate the additional variables separately when supported.",
+        "保留题面首列变量为主要变量，其余变量在数据支持时分别评估。",
+    ),
+}
+
+
+def _registered_choice_context(code: str) -> Dict[str, Any]:
+    options = _projected_authorization_options(code)
+    if not options:
+        return {}
+    context: Dict[str, Any] = {"options": options}
+    if default := _AUTHORIZATION_RECOMMENDATIONS.get(code):
+        context.update(confirm_choice(*default))
+    elif all(option["kind"] == "prefill" for option in options):
+        context["forward_action"] = options[0]["option_id"]
+    return context
+
+
 def _projected_authorization_options(decision_code: str) -> list[Dict[str, Any]]:
     """Return UI- and agent-safe option descriptors for one registered decision code."""
 
@@ -2265,6 +2340,9 @@ class CapabilityGapConfirmationDecision(BaseModel):
     element: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,79}$")
     verification: Literal["unverifiable", "verified"] = "unverifiable"
     options: tuple[Dict[str, Any], ...] = Field(min_length=1, max_length=6)
+    recommended_option_id: str | None = None
+    recommendation_reason: dict[str, str] | None = None
+    confirm_action: str | None = None
     card_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
@@ -2373,9 +2451,7 @@ def capability_gap_stop_decision(
         "concept": concept,
         "element": element,
         "verification": "unverifiable",
-        "options": _projected_authorization_options(
-            CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
-        ),
+        **_registered_choice_context(CAPABILITY_GAP_CONFIRMATION_DECISION_CODE),
     }
     card = CapabilityGapConfirmationDecision(
         **body, card_sha256=_capability_gap_card_digest(body)
@@ -2409,12 +2485,18 @@ def pending_capability_gap_decision(
         CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
     ):
         return None
-    expected_digest = _capability_gap_card_digest(
-        card.model_dump(mode="json", exclude={"card_sha256"})
-    )
-    if not hmac.compare_digest(card.card_sha256, expected_digest):
+    body = card.model_dump(mode="json", exclude={"card_sha256"})
+    recommendation = confirm_choice(*_AUTHORIZATION_RECOMMENDATIONS[CAPABILITY_GAP_CONFIRMATION_DECISION_CODE])
+    supplied = {key: body[key] for key in recommendation}
+    if all(value is None for value in supplied.values()):
+        # Existing stop cards sealed the same actions before presentation fields
+        # were added. Validate those bytes before supplying current display copy.
+        body = {key: value for key, value in body.items() if key not in recommendation}
+    elif supplied != recommendation:
         return None
-    return card
+    if not hmac.compare_digest(card.card_sha256, _capability_gap_card_digest(body)):
+        return None
+    return card.model_copy(update=recommendation)
 
 
 def capability_gap_stop_result(wrapper_dir: Path) -> dict[str, Any] | None:
@@ -2730,6 +2812,121 @@ def _timing_alternatives(outcome: str, exposure_kind: str) -> list[str]:
     return ["use_in_hospital_death", *(["group_exposure"] if exposure_kind == "continuous" else [])]
 
 
+def _decision_option(option_id: str, en: str, zh: str, effect_en: str, effect_zh: str) -> Dict[str, str]:
+    return {
+        "option_id": option_id, "kind": "decision", "label_en": en, "label_zh": zh,
+        "effect_en": effect_en, "effect_zh": effect_zh,
+    }
+
+
+def _legacy_choice_context(plan: Mapping[str, Any], code: str, study: Mapping[str, Any]) -> Dict[str, Any]:
+    if code == _ENDPOINT_DECISION:
+        rows = endpoint_decision_options(study)
+        options = [
+            _decision_option(row["concept"], row["label_en"], row["label_zh"],
+                             "Use as the primary outcome.", "设为主要结局。")
+            for row in rows
+        ]
+        context: Dict[str, Any] = {"endpoint_options": rows}
+        if len(options) == 1:
+            return {
+                **context, "options": options,
+                **confirm_choice(options[0]["option_id"],
+                                 "This is the only endpoint that matches the current question and data.",
+                                 "这是当前问题和数据唯一可匹配的结局。"),
+            }
+        target = _requested_endpoint_coordinates(study).get("target_outcome")
+        source = study.get("data_source")
+        if not options and not target and not (isinstance(source, Mapping) and source.get("database")):
+            return {}
+        revise = revise_option(
+            "define_primary_endpoint", "Define the primary outcome", "定义主要结局",
+            "Use this primary outcome definition for the research question: ",
+            "请采用以下主要结局定义：",
+        )
+        return {
+            **context, "options": [*options, revise], "forward_action": revise["option_id"],
+            "endpoint_definition_unavailable": bool(not options and target),
+        }
+    if code == "ADJUSTMENT_SET_NOT_USER_CONFIRMED":
+        if covariates := proposed_adjustment_set(plan):
+            option = "accept_proposed_adjustment"
+            return {
+                "options": [_decision_option(
+                    option, "Confirm the proposed baseline adjustment set", "确认拟议的基线调整集",
+                    ", ".join(covariates), "、".join(covariates),
+                )],
+                **confirm_choice(option, "The reviewed plan specifies this exact baseline roster.",
+                                 "已审阅的计划明确列出了该基线调整集。"),
+            }
+        return forward_choice(revise_option(
+            "specify_adjustment_inputs", "Specify baseline adjustment variables", "指定基线调整变量",
+            "Revise the plan using these baseline adjustment variables: ", "请按以下基线调整变量修订计划：",
+        ))
+    if code == "REPEATED_STAY_IDENTITY_UNAVAILABLE":
+        return forward_choice(revise_option(
+            "prepare_verified_patient_grouping", "Prepare data with verified patient grouping", "准备含已核验患者分组的数据",
+            "Prepare the data with verified patient grouping or a verified first-stay indicator for this cohort.",
+            "为该队列准备含已核验患者分组或首次入住指标的数据。",
+        ))
+    if code == "REQUIRED_SENSITIVITY_IS_PROTOCOL_ONLY":
+        option = "keep_executable_sensitivities"
+        try:
+            compile_plan_decision(decision_code=code, option_id=option, study=study, agent_plan=plan)
+        except PlanDecisionError:
+            return forward_choice(revise_option(
+                "revise_sensitivity_specification", "Supply an executable sensitivity specification", "补充可执行的敏感性分析方案",
+                "Revise the plan to preserve these confirmed sensitivity analyses with executable inputs: ",
+                "请修订计划，为以下已确认的敏感性分析补充可执行输入：",
+            ))
+        return {
+            "options": [_decision_option(option, "Keep the confirmed sensitivity analyses", "保留已确认的敏感性分析",
+                                         "Regenerate the plan with the saved sensitivity specification.",
+                                         "根据已保存的敏感性分析方案重新生成计划。")],
+            **confirm_choice(option, "The study already specifies an executable sensitivity strategy.",
+                             "研究已指定可执行的敏感性分析策略。"),
+        }
+    return {}
+
+
+def _timing_choice_context(outcome: str, exposure_kind: str, fixed_landmark: bool) -> Dict[str, Any]:
+    available = timing_options_available(outcome, exposure_kind)
+    options = []
+    if fixed_landmark and "landmark_24h" in available:
+        options.append(_decision_option(
+            "landmark_24h", "Use a 24-hour landmark", "采用 24 小时 landmark",
+            "Start follow-up once the fixed exposure window has closed.",
+            "在固定暴露窗结束时开始随访。",
+        ))
+    if "descriptive_only" in available:
+        options.append(_decision_option(
+            "descriptive_only", "Keep a descriptive analysis", "保留描述性分析",
+            "Report exposure and outcome distributions within the supported scope.",
+            "在可支持的范围内报告暴露与结局的分布。",
+        ))
+    if "time_varying_reextract" in available:
+        options.append(_decision_option(
+            "time_varying_reextract", "Re-extract for a time-varying analysis", "重新提取数据以开展时变分析",
+            "Prepare governed treatment and outcome timestamps.", "准备受治理的治疗和结局时间戳。",
+        ))
+    if fixed_landmark and "landmark_24h" in available:
+        return {"options": options, **confirm_choice(
+            "landmark_24h", "The verified follow-up axis can start after the specified exposure window.",
+            "已核验的随访时轴可在指定暴露窗结束后开始。",
+        )}
+    if "descriptive_only" in available and exposure_kind == "grouped":
+        return {"options": options, **confirm_choice(
+            "descriptive_only", "The data provide closed exposure groups for a descriptive comparison.",
+            "数据提供定义明确的暴露分组，可作描述性比较。",
+        )}
+    revise = revise_option(
+        "bind_time_aligned_data", "Prepare data with aligned exposure and follow-up", "准备暴露与随访时点对齐的数据",
+        "Revise the study or prepare data with verified exposure timing and aligned outcome follow-up: ",
+        "请修订研究或准备包含已核验暴露时点和对应结局随访的数据：",
+    )
+    return {"options": [*options, revise], "forward_action": revise["option_id"]}
+
+
 def plan_decision_context(
     plan: Mapping[str, Any],
     decision_code: str,
@@ -2742,23 +2939,17 @@ def plan_decision_context(
         from .survival_plan_decision import propose_survival_landmark
 
         proposed = propose_survival_landmark(study or {})
-        return proposed.model_dump(mode="json") if proposed is not None else {}
-    if code == _ENDPOINT_DECISION:
-        options = endpoint_decision_options(study or {})
-        if not options and _requested_endpoint_coordinates(study or {}).get("target_outcome"):
-            return {"endpoint_options": [], "endpoint_definition_unavailable": True}
-        return {"endpoint_options": options} if options else {}
+        if proposed is not None:
+            return proposed.model_dump(mode="json")
+    if context := _legacy_choice_context(plan, code, study or {}):
+        return context
     if code in _AUTHORIZATION_DECISION_SPECS:
         spec = _AUTHORIZATION_DECISION_SPECS[code]
-        projected_options = _projected_authorization_options(code)
-        if not projected_options:
-            return {}
-        context: Dict[str, Any] = {"options": projected_options}
-        pattern = str(spec.get("action_pattern") or "").strip()
-        if pattern:
+        context = _registered_choice_context(code)
+        if pattern := spec.get("action_pattern"):
             context["action_pattern"] = pattern
         return context
-    if code != "POST_BASELINE_EXPOSURE_TIMING_NOT_CLOSED":
+    if code != _TIMING_FINDING:
         return {}
     coordinates = _timing_coordinates(plan)
     selected = _selected_design(plan)
@@ -2772,6 +2963,7 @@ def plan_decision_context(
     entry = CONCEPT_DICTIONARY.get(exposure) or ()
     unit = str(entry[2] or "").strip() if len(entry) > 2 and entry[2] != "boolean" else ""
     exposure_kind = _primary_exposure_kind(plan)
+    fixed_landmark = _fixed_24h_landmark_candidate(plan, study)
     return {
         **coordinates,
         "exposure_kind": exposure_kind,
@@ -2784,10 +2976,12 @@ def plan_decision_context(
         "outcome_label_zh": outcome_zh,
         "time_zero": str(selected.get("time_zero") or "").strip(),
         "observation_window": str(selected.get("observation_window") or "").strip(),
+        **_timing_choice_context(
+            coordinates["outcome"], exposure_kind, fixed_landmark,
+        ),
         "timing_profile": (
             "fixed_24h_landmark"
-            if _fixed_24h_landmark_candidate(plan, study)
-            and landmark_followup_axis_available(coordinates["outcome"])
+            if fixed_landmark and landmark_followup_axis_available(coordinates["outcome"])
             else "unspecified_post_baseline"
         ),
     }
@@ -4783,6 +4977,13 @@ def build_covariate_operationalization_decision_card(
         **({"default_columns": defaults} if defaults else {}),
         **({"default_option_id": default_option_id} if default_option_id else {}),
     }
+    if default_option_id:
+        card.update(confirm_choice(
+            default_option_id, "This source registers the column as the default binding for the requested covariate.",
+            "当前数据源将该列登记为所请求协变量的默认绑定。",
+        ))
+    else:
+        card.update(forward_action=COVARIATE_REVISION_OPTION)
     card["card_sha256"] = _canonical_card_sha256(card)
     return card
 
@@ -5212,6 +5413,20 @@ def _roster_arrangement_decision_is_resolved(study: Mapping[str, Any]) -> bool:
     )
 
 
+def _roster_source_concepts(study: Mapping[str, Any]) -> frozenset[str] | None:
+    from fastapi import HTTPException
+
+    from easyicu.webserver.catalog import _registered_source_concepts
+
+    source = study.get("data_source")
+    if not isinstance(source, Mapping):
+        return None
+    try:
+        return _registered_source_concepts(dict(source))
+    except (HTTPException, OSError, ValueError):
+        return None
+
+
 def pending_roster_arrangement_question(
     study: Mapping[str, Any],
     payloads: Mapping[str, Any] | None = None,
@@ -5320,6 +5535,34 @@ def pending_roster_arrangement_question(
         "additional_columns": additional,
         "options": options,
     }
+    available = _roster_source_concepts(study)
+    if available is not None and primary not in available:
+        revise = revise_option(
+            "prepare_primary_exposure", "Prepare data for the primary variable", "准备主要变量的数据",
+            "Prepare a source with a verified input for the primary variable: ",
+            "请准备可核验主要变量输入的数据源：",
+        )
+        decision_context.update(options=[*options, revise], forward_action=revise["option_id"])
+    elif role == "exposure":
+        all_available = available is not None and all(column in available for column in additional)
+        arrangement = next(row for row in options if row["option_id"] == "primary_and_secondary")
+        arrangement.update(
+            label_en=f"Keep {primary} primary and use the additional exposures for sensitivity analyses",
+            label_zh=f"保留 {primary} 为主要暴露，其余暴露用于敏感性分析",
+            effect_en="Evaluate the alternative exposures in sensitivity analyses once their inputs and analysis are verified.",
+            effect_zh="核验其他暴露的输入与分析方案后，将其用于敏感性分析。",
+        )
+        decision_context.update(confirm_choice(
+            "primary_and_secondary",
+            f"The question names {primary} first. The source records the other exposures for separate sensitivity planning."
+            if all_available else
+            f"The question names {primary} first. Sensitivity analyses using the other exposures need verified inputs and an analysis method.",
+            f"题面首先列出 {primary}。数据源记录了其他暴露，可分别规划敏感性分析。"
+            if all_available else
+            f"题面首先列出 {primary}。其他暴露的敏感性分析需要核验输入和分析方法。",
+        ))
+    else:
+        decision_context.update(confirm_choice(*_AUTHORIZATION_RECOMMENDATIONS[ROSTER_ARRANGEMENT_DECISION]))
     decision_context["card_sha256"] = _canonical_card_sha256(decision_context)
     others = ", ".join(additional)
     return {

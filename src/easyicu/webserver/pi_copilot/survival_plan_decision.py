@@ -36,11 +36,31 @@ DECISION_CODE = "SURVIVAL_LANDMARK_OWNER_NOT_SEALED"
 OPTION_ID = "fixed_landmark_survival"
 
 
+def _landmark_options() -> list[dict[str, str]]:
+    return [{
+        "option_id": OPTION_ID, "kind": "decision",
+        "label_en": "Use the fixed landmark", "label_zh": "采用固定 landmark",
+        "effect_en": "Generate the plan using the verified landmark and follow-up coordinates.",
+        "effect_zh": "根据已核验的 landmark 和随访坐标生成计划。",
+    }]
+
+
+def _landmark_reason() -> dict[str, str]:
+    return {
+        "en": "The data support measuring exposure by the landmark and following eligible patients from that point.",
+        "zh": "数据支持在 landmark 判定暴露，并从该时点开始随访符合条件的患者。",
+    }
+
+
 class SurvivalLandmarkDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
     decision_code: Literal["SURVIVAL_LANDMARK_OWNER_NOT_SEALED"] = DECISION_CODE
     option_id: Literal["fixed_landmark_survival"] = OPTION_ID
+    recommended_option_id: Literal["fixed_landmark_survival"] = OPTION_ID
+    confirm_action: Literal["fixed_landmark_survival"] = OPTION_ID
+    recommendation_reason: dict[str, str] = Field(default_factory=_landmark_reason)
+    options: list[dict[str, str]] = Field(default_factory=_landmark_options)
     scientific_configuration_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     source_run_id: str | None = Field(default=None, min_length=1, max_length=160)
     research_context_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

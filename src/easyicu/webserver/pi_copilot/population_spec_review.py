@@ -34,6 +34,8 @@ from easyicu.research_agent.planning.scientific_review import (
 from easyicu.research_agent.research_context.typed import parse_research_context_json
 from easyicu.research_agent.schema import AnalysisPlan
 
+from easyicu.webserver.typed_choices import confirm_choice
+
 _MAX_FILE = 16 * 1024 * 1024
 _FILES = {
     "progressive_planning_authority": "progressive_planning_authority.json",
@@ -85,6 +87,11 @@ def population_missing_policy_question(
     card = {
         "plan_sha256": plan_sha256,
         "default_option": "complete_case",
+        **confirm_choice(
+            "complete_case",
+            "The data leave these criteria unclassified when their inputs are missing. Exclusion keeps the eligibility definition consistent.",
+            "这些条件的输入缺失时无法判定。排除相应记录可保持纳入标准一致。",
+        ),
         "confirmation_keys": [population_missing_policy_keys(item, question) for item in unresolved],
         "options": [
             {

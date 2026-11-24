@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  function optionsHtml(item, { tr, esc, disabled = false }) {
+  function optionsHtml(item, { tr, esc, disabled = false }, copy) {
     const code = String((item && item.code) || '').trim();
     const context = item && item.decision_context && typeof item.decision_context === 'object'
       ? item.decision_context
@@ -18,28 +18,53 @@
     const pattern = String(context.action_pattern || item.forward_action_pattern || '').trim();
     const patternAttr = pattern ? ` data-gpi-forward-pattern="${esc(pattern)}"` : '';
     const disabledAttr = disabled ? ' disabled' : '';
-    return rawOptions.map(option => {
+    const preferred = context.confirm_action || context.forward_action;
+    const options = [
+      ...rawOptions.filter(option => option?.option_id === preferred),
+      ...rawOptions.filter(option => option?.option_id !== preferred),
+    ];
+    return options.map(option => {
       if (!option || typeof option !== 'object') return '';
       const optionId = String(option.option_id || '').trim();
       const kind = String(option.kind || '').trim();
       if (!optionId || (kind !== 'decision' && kind !== 'prefill')) return '';
-      const label = tr(String(option.label_en || optionId), String(option.label_zh || option.label_en || optionId));
-      const effect = tr(String(option.effect_en || ''), String(option.effect_zh || option.effect_en || ''));
-      const requirement = tr(
+      const local = copy?.options?.find(row => row.optionId === optionId);
+      const label = local?.label || tr(String(option.label_en || optionId), String(option.label_zh || option.label_en || optionId));
+      const effect = local?.effect || tr(String(option.effect_en || ''), String(option.effect_zh || option.effect_en || ''));
+      const requirement = local?.requirement || tr(
         String(option.requirement_en || ''),
         String(option.requirement_zh || option.requirement_en || ''),
       );
-      const body = `<strong>${esc(label)}</strong>${effect ? `<span>${esc(effect)}</span>` : ''}${requirement ? `<small>${esc(requirement)}</small>` : ''}`;
+      const recommended = kind === 'decision'
+        && context.recommended_option_id === optionId && context.confirm_action === optionId;
+      const reason = recommended && context.recommendation_reason
+        ? tr(context.recommendation_reason.en, context.recommendation_reason.zh) : '';
+      const title = recommended ? tr(`Confirm: ${label}`, `确认：${label}`) : label;
+      const body = `<strong>${esc(title)}</strong>${reason ? `<span>${esc(reason)}</span>` : ''}${effect ? `<span>${esc(effect)}</span>` : ''}${requirement ? `<small>${esc(requirement)}</small>` : ''}`;
       if (kind === 'decision') {
         const action = String(option.action || '').trim();
         const targetTier = String(option.target_execution_tier || '').trim();
         const tierAttr = targetTier ? ` data-gpi-target-execution-tier="${esc(targetTier)}"` : '';
-        return `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${action ? ` data-gpi-plan-decision-action="${esc(action)}"` : ''}${tierAttr}${patternAttr}${disabledAttr}>${body}</button>`;
+        return `<button class="gpi-decision-option${recommended ? ' btn primary' : ''}" type="button"${recommended ? ' data-gpi-recommended-choice' : ''} data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${action ? ` data-gpi-plan-decision-action="${esc(action)}"` : ''}${tierAttr}${patternAttr}${disabledAttr}>${body}</button>`;
       }
       const draft = tr(String(option.draft_en || ''), String(option.draft_zh || option.draft_en || ''));
       if (!draft) return '';
       return `<button class="gpi-decision-option" type="button" data-gpi-composer-prefill="${esc(draft)}" data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-prefill="${esc(optionId)}"${patternAttr}${disabledAttr}>${body}</button>`;
     }).filter(Boolean).join('');
+  }
+
+  function preferredOptionsHtml(item, copy, helpers) {
+    const context = item?.decision_context;
+    if (!context && item?.code === 'OUTCOME_DEFINITION_UNRESOLVED') {
+      return optionsHtml({ ...item, decision_context: { options: [{
+        kind: 'prefill', option_id: 'bind_outcome_source',
+        label_en: 'Choose data and define the outcome', label_zh: '选择数据并定义结局',
+        draft_en: 'Select a data source that can support this primary outcome definition: ',
+        draft_zh: '请选择支持以下主要结局定义的数据源：',
+      }] } }, helpers);
+    }
+    if (!context?.confirm_action && !context?.forward_action) return '';
+    return optionsHtml(item, helpers, copy);
   }
 
   function forwardActionsHtml(review, helpers) {
@@ -214,6 +239,7 @@
 
   window.EasyICU.guidedPi.declare('planDecisions', {
     optionsHtml,
+    preferredOptionsHtml,
     forwardActionsHtml,
     hostDerivedBindingsHtml,
     cardExtras,

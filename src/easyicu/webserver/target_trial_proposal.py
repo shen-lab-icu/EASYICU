@@ -21,6 +21,7 @@ from easyicu.outcome_availability import (
     stated_mortality_setting_mentions,
     stated_mortality_settings,
 )
+from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.contracts.target_trial_design import (
     MAX_GRACE_PERIOD_HOURS,
     MAX_TIME_ZERO_HOURS,
@@ -44,6 +45,7 @@ from easyicu.webserver.causal_trial_reading import (
     reading_rests_on,
     time_zero_spans,
 )
+from easyicu.webserver.typed_choices import confirm_choice, revise_option
 from easyicu.webserver.primary_cohort import ADULT_AGE_FLOOR_YEARS
 from easyicu.webserver.study_intent import (
     concept_named_by,
@@ -84,7 +86,7 @@ _OUTCOME_JOIN = re.compile(r"\s+and\s+|\s*[和及与]\s*", re.IGNORECASE)
 _TRIAL_METHOD_SENTENCE = re.compile(
     r"(?:^|(?<=[.。?!]))\s*(?:"
     r"(?:use|apply)\s+(?P<en>target[\s-]+trial\s+emulation)"
-    r"|(?:采用|使用)\s*(?P<zh>目标试验模拟))(?=[.。?!]?$)",
+    r"|(?:采用|使用)\s*(?P<zh>目标试验模拟))(?=[.。?!;；]|$)",
     re.IGNORECASE,
 )
 # The proposal uses the earliest supported landmark and a short initiation
@@ -109,15 +111,21 @@ _STATED_ADJUSTMENT = re.compile(
 _TRIAL_METHOD_SUFFIX = re.compile(
     r"\busing\s+target[\s-]+trial(?:\s+emulation)?(?=[.?!;]|$)", re.IGNORECASE,
 )
-_WEIGHTING_REQUEST = re.compile(
-    r"\b(?:PSM|propensity[\s-]+score\s+matching)\b"
-    r"|\b(?:IPTW|inverse\s+probability\s+of\s+treatment\s+weighting)\b"
-    r"|倾向评分匹配|逆概率(?:治疗)?加权", re.IGNORECASE,
-)
+_PSM_WORDS = r"\b(?:PSM|propensity[\s-]+score\s+matching)\b|倾向评分匹配"
+_IPTW_WORDS = r"\b(?:IPTW|inverse\s+probability\s+of\s+treatment\s+weighting)\b|逆概率(?:治疗)?加权"
+_WEIGHTING_REQUEST = re.compile(rf"(?P<psm>{_PSM_WORDS})|(?P<iptw>{_IPTW_WORDS})", re.IGNORECASE)
+_WEIGHTING_WORDS = rf"(?:{_PSM_WORDS}|{_IPTW_WORDS})"
 _WEIGHTING_SENTENCE = re.compile(
-    rf"(?:^|(?<=[.。?!;；]))\s*(?:use\s+|(?:采用|使用)\s*)"
-    rf"(?:{_WEIGHTING_REQUEST.pattern})(?:\s*(?:or|或)\s*(?:{_WEIGHTING_REQUEST.pattern}))?"
-    r"(?=[.。?!;；]|$)", re.IGNORECASE,
+    rf"(?:(?:^|(?<=[.。?!;；]))\s*(?:use\s+|(?:采用|使用)\s*)|(?<!without )\busing\s+)"
+    rf"{_WEIGHTING_WORDS}(?:\s*(?:or|或)\s*{_WEIGHTING_WORDS})?(?=[.。?!;；]|$)",
+    re.IGNORECASE,
+)
+_ANCILLARY_TREATMENT = re.compile(
+    r"(?:^|(?<=[.。?!;；]))\s*(?:"
+    r"(?:also\s+)?(?:assess|evaluate|consider)\s+(?P<en>[^,.;!?。；！？]{2,100}?)"
+    r"\s+as\s+(?:an?\s+)?(?:ancillary|secondary)\s+treatment"
+    r"|(?:另行|另外|同时)?(?:评估|考察)(?P<zh>[^,.;!?。；！？]{2,100}?)作为(?:辅助|次要)治疗"
+    r")(?=[.。?!;；]|$)", re.IGNORECASE,
 )
 _CONTROL_REQUEST = re.compile(r"\b(?:positive|negative)[\s-]+controls?\b|(?:阳性|阴性|正向|负向)对照", re.I)
 _DEFER_WITHOUT_CLOCK = re.compile(
@@ -230,6 +238,31 @@ class TargetTrialProposal:
     unread_words: list[str]
     continue_in_conversation: bool = False
     treatment_choices: list[dict[str, Any]] = field(default_factory=list)
+    limitations: list[dict[str, str]] = field(default_factory=list)
+    method_choice: dict[str, Any] | None = None
+    alternative_statement: TargetTrialStatement | None = None
+
+    def confirmation_digest(self) -> str | None:
+        statement = self.statement or self.alternative_statement
+        if statement is None:
+            return None
+        digest = statement.request()["request_sha256"]
+        if self.method_choice or self.limitations:
+            return canonical_sha256({
+                "request_sha256": digest, "method_choice": self.method_choice,
+                "limitations": self.limitations,
+            })
+        return digest
+
+    def method_switch_receipt(self) -> dict[str, Any] | None:
+        if not self.method_choice or self.alternative_statement is None:
+            return None
+        return {
+            "actor": "user",
+            "requested_methods": self.method_choice["requested_methods"],
+            "selected_method": self.method_choice["confirm_action"],
+            "basis": self.method_choice["recommendation_reason"]["en"],
+        }
 
     def public(self, revision: int) -> dict[str, Any]:
         return {
@@ -239,9 +272,9 @@ class TargetTrialProposal:
             "continue_in_conversation": self.continue_in_conversation,
             "treatment_choices": self.treatment_choices,
             "expected_revision": revision,
-            "digest": self.statement.request()["request_sha256"]
-            if self.statement
-            else None,
+            "digest": self.confirmation_digest(),
+            **({"limitations": self.limitations} if self.limitations else {}),
+            **({"method_choice": self.method_choice} if self.method_choice else {}),
         }
 
 
@@ -663,6 +696,59 @@ def _trial_reading(study: Mapping[str, Any], wording: _Question) -> CausalTrialR
     return CausalTrialReading(source=stored["source"], elements=())
 
 
+def _ancillary_treatment_limitations(
+    wording: _Question, reading: CausalTrialReading, database: str, concepts: frozenset[str],
+    covered: list[_Span],
+) -> list[dict[str, str]]:
+    """Record an explicit ancillary clause whose exact treatment capture is unavailable."""
+    limitations = []
+    for match in _ANCILLARY_TREATMENT.finditer(wording.text):
+        span = match.span(match.lastgroup)
+        capture = _treatment(wording.text, replace(reading, treatment=span), database)
+        if capture and set(capture[0]) <= concepts:
+            continue
+        covered.append(match.span())
+        quote = wording.quote(*span)
+        limitations.append({
+            "code": "ancillary_treatment_unavailable",
+            "text": f"The selected source has no verified treatment definition for the ancillary treatment “{quote}”. The primary treatment comparison remains the scope of this plan.",
+            "text_zh": f"所选数据源无法核验辅助治疗“{quote}”的定义。计划保留主要治疗比较。",
+        })
+    return limitations
+
+
+def _method_confirmation(requested: dict[str, str], *, has_alternative: bool, grace_period: bool) -> dict[str, Any]:
+    if grace_period:
+        en = "Treatment can start during the grace period. A baseline propensity score cannot assign those strategies at time zero. Clone, censor and weight accounts for adherence after time zero."
+        zh = "治疗可在宽限期内启动，基线倾向评分无法在零时点分配这些策略。克隆、删失和加权可处理零时点后的策略依从性。"
+    else:
+        en = "The propensity kernel prepares matches or weights. This design also needs a verified binary treatment, pretreatment adjustment set and a separate outcome estimator."
+        zh = "倾向评分内核可生成匹配或权重。该设计还需要已核验的二分类治疗、治疗前调整集及独立结局估计器。"
+    options = [
+        revise_option(
+            key, f"Keep {quote} and revise the design", f"保留 {quote} 并修订设计",
+            f"Keep {quote} as the primary estimator. Revise the data or design to provide a baseline treatment contrast and a supported outcome model: ",
+            f"保留 {quote} 为主要估计方法。请修订数据或设计，提供基线治疗比较及受支持的结局模型：",
+        )
+        for key, quote in requested.items()
+    ]
+    metadata: dict[str, Any] = {
+        "recommendation_reason": {"en": en, "zh": zh},
+        "forward_action": options[0]["option_id"],
+    }
+    if has_alternative:
+        alternate = TARGET_TRIAL_HOST_POLICY["method"]
+        metadata.update(confirm_choice(alternate, en, zh))
+        options.insert(0, {
+            "option_id": alternate, "kind": "decision",
+            "label_en": "Confirm switch to clone, censor and weight",
+            "label_zh": "确认改用克隆、删失和加权",
+            "effect_en": "Record the change of estimator and compile the trial for review.",
+            "effect_zh": "记录估计方法变更，并编译试验供审核。",
+        })
+    return {"requested_methods": list(requested), "options": options, **metadata}
+
+
 def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | None:
     wording = _Question.read(str(study.get("question") or ""))
     question = wording.text
@@ -923,6 +1009,16 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
     ):
         covered.append(method.span())
 
+    limitations = (
+        _ancillary_treatment_limitations(wording, reading, database, concepts, covered)
+        if package_verified and treatment and set(treatment[0]) <= concepts else []
+    )
+    requested: dict[str, str] = {}
+    for clause in _WEIGHTING_SENTENCE.finditer(question):
+        covered.append(clause.span())
+        for match in _WEIGHTING_REQUEST.finditer(question, *clause.span()):
+            if match.lastgroup:
+                requested.setdefault(match.lastgroup, wording.quote(*match.span()))
     drafted_values = bool(concepts and {"time_zero", "grace_period", "outcome"} & spec.keys())
     if drafted_values:
         if endpoint and "time_zero" in spec:
@@ -930,24 +1026,20 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
                 "follow_up", f"From time zero until death or day {endpoint.horizon_days} after ICU admission",
                 default=True, typed={"end_days_after_icu_admission": endpoint.horizon_days},
             )
-        requested = tuple(dict.fromkeys(match.group() for match in _WEIGHTING_REQUEST.finditer(question)))
         covered.extend(match.span() for match in _TRIAL_METHOD_SUFFIX.finditer(question))
-        covered.extend(match.span() for match in _WEIGHTING_SENTENCE.finditer(question))
-        design = study.get("analysis_design") or {}
-        method_text = "Clone, censor and weight with inverse-probability-of-censoring weights"
-        if design.get("cluster_unit") == "patient":
-            method_text += " and patient-level resampling"
-        if requested:
-            method_text += f" (requested options: {' or '.join(requested)})"
-        add("method", method_text, default=True, typed=TARGET_TRIAL_HOST_POLICY["method"],
-            basis="changed_method" if requested else "trial_method")
-        add(
-            "diagnostics",
-            "Check covariate balance, overlap and extreme weights. Compare untruncated, truncated and unweighted estimates. "
-            "Discuss confounding by indication and the exchangeability assumption.",
-            default=True,
-            basis="trial_method",
-        )
+        if not requested:
+            design = study.get("analysis_design") or {}
+            method_text = "Clone, censor and weight with inverse-probability-of-censoring weights"
+            if design.get("cluster_unit") == "patient":
+                method_text += " and patient-level resampling"
+            add("method", method_text, default=True, typed=TARGET_TRIAL_HOST_POLICY["method"], basis="trial_method")
+            add(
+                "diagnostics",
+                "Check covariate balance, overlap and extreme weights. Compare untruncated, truncated and unweighted estimates. "
+                "Discuss confounding by indication and the exchangeability assumption.",
+                default=True,
+                basis="trial_method",
+            )
         if _CONTROL_REQUEST.search(question):
             missing.append("controls")
         if not package_verified:
@@ -965,9 +1057,30 @@ def target_trial_proposal(study: Mapping[str, Any]) -> TargetTrialProposal | Non
             )
         except TargetTrialSetupError:
             missing.append("protocol")
+    if requested:
+        value = " / ".join(requested.values())
+        if statement is not None or not drafted_values:
+            add("method", value, typed=next(iter(requested)))
+        else:
+            # Partial drafts keep the trial-only estimator preview for existing
+            # readers. The requested method and its action carry the active choice.
+            add("requested_method", value, typed=next(iter(requested)))
+            add(
+                "method", f"Clone, censor and weight (trial alternative to {value})",
+                default=True, typed=TARGET_TRIAL_HOST_POLICY["method"], basis="method_alternative",
+            )
     treatment_choices = []
     if package_verified and {"treatment", "treatment_capture"}.intersection(missing):
         treatment_choices = _capture_classes([
             entry for entry in _capture_entries(database) if entry.concept in concepts
         ])
-    return TargetTrialProposal(elements, missing, statement, unread_words, bool(missing), treatment_choices)
+    return TargetTrialProposal(
+        elements=elements, missing=missing, statement=statement if not requested else None,
+        unread_words=unread_words, continue_in_conversation=bool(missing),
+        treatment_choices=treatment_choices, limitations=limitations,
+        method_choice=_method_confirmation(
+            requested, has_alternative=statement is not None,
+            grace_period={"strategies", "grace_period"} <= spec.keys(),
+        ) if requested else None,
+        alternative_statement=statement if requested else None,
+    )
