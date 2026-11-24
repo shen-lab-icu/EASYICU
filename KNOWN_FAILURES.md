@@ -1,6 +1,6 @@
 # KNOWN_FAILURES
 
-Supervisor rules (S2025/S2058/S2061): a merge batch counts as merged only when the FULL segmented suite is green, or every red test is listed here with its reason, owner unit and entry date. Entries only go down. This list is the RC3g candidate-image list (final tip below); RC3g is a candidate for pilot2 retest, not a release.
+Supervisor rules (S2025/S2058/S2061): a merge batch counts as merged only when the FULL segmented suite is green, or every red test is listed here with its reason, owner unit and entry date. Entries only go down. This list is the RC3l candidate-image list (0.1.5 final merge candidate `941c00217`, image `dev9-941c00217-20261124p015r`; C123/C124/C126/C127/C128 on 19cc25dba). RC3l is a candidate for the Dev9 full retest, not a release. On 941c00217 the ordered tests/core runs (C127 core_a/core_b) and the affected-segment pass (21 files, all green) show no red outside the rows below; no row was added for 0.1.5 merges.
 
 Final tip: the commit that carries this file. Segments run on `20b6af0e3` (b105) and the fixes merged after it (C62–C66, listed in `outputs/rc3g_note_20261122.md`). Full suite status: figures_gates, reporting, planning, skill_packages, providers (after C62), governance_core (after C66) and the affected `tests/core` subset were run; the webserver segment is re-running on `b713695a4` (b106) and the four full `tests/core` chunks (b105m) run in the background — any new failure from them goes to RC3h.
 
