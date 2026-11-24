@@ -226,9 +226,10 @@ def _cpu_execution_limits(
     if stop_bound:
         from ..runtime.parallel_config import get_cpu_count
 
-        engine_cap = min(get_cpu_count(), 4)
+        engine_cap = min(get_cpu_count(), 4, worker_cap)
         if max_workers is not None:
             engine_cap = min(engine_cap, int(max_workers))
+        workers = 1
     threads = max(1, min(_RESOURCE_BUDGET_MAX_ENGINE_THREADS, engine_cap))
     return {
         "parallel_max_workers": workers,
@@ -281,9 +282,8 @@ def _resource_budget_execution_limits(
         ),
     )
     if stop_bound:
-        # A small stay batch can still open a full engine buffer. Keep one
-        # worker and the low-memory DuckDB buffer ceiling at every tier.
-        worker_cap = 1
+        # A small stay batch can still open a full engine buffer. Keep the
+        # low-memory DuckDB buffer ceiling at every tier.
         duckdb_memory_mb = min(duckdb_memory_mb, 2048)
     cache_budget_mb = (
         _RESOURCE_BUDGET_LOW_MEMORY_CACHE_MB

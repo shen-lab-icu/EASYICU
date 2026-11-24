@@ -110,17 +110,22 @@ def test_non_stop_bound_tiers_keep_base_receipt_bytes():
         assert "reason" in api._resource_budget_execution_limits(budget, stop_bound=True)
 
 
-def test_low_memory_stop_bound_preserves_limits_outside_engine_threads(monkeypatch):
-    monkeypatch.setattr(parallel_config, "get_cpu_count", lambda: 2)
+def test_stop_bound_engines_respect_memory_tier_and_available_cores(monkeypatch):
     limits = api._resource_budget_execution_limits(8192, stop_bound=True)
     assert limits == {
         "resource_budget_mb": 8192.0,
         "modeled_total_memory_gb": 11.428571,
         "parallel_max_workers": 1,
-        "arrow_threads": 2,
-        "duckdb_threads": 2,
+        "arrow_threads": 1,
+        "duckdb_threads": 1,
         "duckdb_memory_limit_mb": 2048,
         "resolver_cache_budget_mb": 512,
         "wide_column_batch_size": 2,
-        "reason": "stop_bound_single_worker_engine_threads=2",
+        "reason": "stop_bound_single_worker_engine_threads=1",
     }
+
+    monkeypatch.setattr(parallel_config, "get_cpu_count", lambda: 2)
+    limits = api._resource_budget_execution_limits(12_288, stop_bound=True)
+    assert limits["parallel_max_workers"] == 1
+    assert limits["arrow_threads"] == limits["duckdb_threads"] == 2
+    assert limits["reason"] == "stop_bound_single_worker_engine_threads=2"
