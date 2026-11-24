@@ -45,6 +45,21 @@ def test_lookup_search_show_and_cli(capsys):
     assert json.loads(capsys.readouterr().out) == row
 
 
+def test_lookup_surfaces_registered_windows_and_component_rules():
+    from easyicu import concepts
+
+    sepsis = concepts.show("sep3")
+    assert sepsis["time_window"]["definition_time_anchor"] == "suspected_infection_onset"
+    assert sepsis["time_window"]["score_owner_defaults"]["si_lwr"] == "2 days 00:00:00"
+    suspected_infection = sepsis["components"]["susp_inf"]["definition"]
+    assert "72h of culture" in suspected_infection and "24h of antibiotics" in suspected_infection
+
+    aki = concepts.show("kdigo_aki")
+    assert aki["components"]["kdigo_creatinine_input"]["pre_admission_lookback_hours"] == 168
+    assert "6, 12 and 24 hours" in aki["output_definitions"]["aki_stage_uo_reference"]
+    assert "Stage 3" in aki["output_definitions"]["aki_stage_rrt_reference"]
+
+
 def test_planner_refuses_unregistered_definition_with_suggestions(registered_fixture_variants):
     from easyicu.research_agent.agents.planner import PlannerAgent
     from easyicu.research_agent.schema import CohortDescriptor, ResearchContext
