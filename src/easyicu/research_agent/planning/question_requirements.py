@@ -115,6 +115,7 @@ from ..contracts.cohort_product_keys import sole_typed_cohort_input
 from ..contracts.descriptive_execution import exposure_outcome_distribution_execution_verdict
 from ..contracts.scientific_runtime_ownership import declared_runtime_outcomes
 from ..contracts.model_tokens import BinaryEffectMeasure
+from ..contracts.primary_cohort import is_host_bound_cohort_publisher
 from ..contracts.product_files import (
     DeliverableKind, HOST_DELIVERY_CLARIFICATION, HOST_DELIVERY_CLARIFICATION_MESSAGE, HOST_DELIVERY_KINDS,
     HOST_DELIVERY_REASON, MANUSCRIPT_DOCUMENT_KINDS, RUN_DELIVERABLES, manuscript_request_only,
@@ -1849,12 +1850,19 @@ def _descriptive_analysis_owners(
         for clause, (database, subject, demo) in occurrences.items():
             if demo and not (source_population and source_population.get("official_demo") is True):
                 continue
-            scope = _source_population_owners(database, plan=plan, source=source_population) if database else ()
-            if database and not any(
-                owner.step_id in scope and sole_typed_cohort_input(step) in owner.expected_outputs
-                for owner in plan.steps
-            ):
-                continue
+            scope: tuple[str, ...] = ()
+            if database:
+                if source_population is None or source_population.get("database") != database:
+                    continue
+                primary_owners = _source_population_owners(database, plan=plan, source=source_population)
+                cohort_input = sole_typed_cohort_input(step)
+                producers = [owner for owner in plan.steps if cohort_input in owner.expected_outputs]
+                if len(producers) != 1:
+                    continue
+                producer = producers[0]
+                if producer.step_id not in primary_owners and not is_host_bound_cohort_publisher(producer):
+                    continue
+                scope = (producer.step_id,)
             evidence = (*scope, step.step_id)
             if subject in terms:
                 subjects[subject] = evidence
