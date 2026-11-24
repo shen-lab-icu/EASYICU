@@ -210,6 +210,7 @@ class PiPlanDecisionSelectionRequest(BaseModel):
     expected_revision: int = Field(ge=1)
     run_id: RunIdText
     card_sha256: Sha256Text | None = None
+    confirm_recommended_default: StrictBool = False
 
 
 class PiOutcomeConfirmationRequest(BaseModel):
@@ -233,6 +234,10 @@ class PiAgentPlanConfigurationRequest(BaseModel):
     project_id: ShortText
     expected_revision: int = Field(ge=1)
     run_id: RunIdText
+
+
+class PiAgentPlanConfigurationSelectionRequest(PiAgentPlanConfigurationRequest):
+    confirm_recommended_default: StrictBool = False
 
 
 class PiPopulationPreparationRequest(PiAgentPlanConfigurationRequest):
@@ -1458,6 +1463,7 @@ def post_pi_copilot_plan_decision_selection(
             expected_revision=body.expected_revision,
             run_id=body.run_id,
             **({"card_sha256": body.card_sha256} if body.card_sha256 is not None else {}),
+            **({"confirm_recommended_default": True} if body.confirm_recommended_default else {}),
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1466,7 +1472,7 @@ def post_pi_copilot_plan_decision_selection(
 @router.post("/api/copilot/pi/sessions/{session_id}/agent-plan-configuration")
 def post_pi_copilot_agent_plan_configuration(
     session_id: ShortText,
-    body: PiAgentPlanConfigurationRequest,
+    body: PiAgentPlanConfigurationSelectionRequest,
 ) -> dict:
     try:
         return get_pi_copilot_service().apply_agent_plan_configuration(
@@ -1474,6 +1480,7 @@ def post_pi_copilot_agent_plan_configuration(
             project_id=body.project_id,
             expected_revision=body.expected_revision,
             run_id=body.run_id,
+            **({"confirm_recommended_default": True} if body.confirm_recommended_default else {}),
         )
     except PiCopilotError as exc:
         _raise_http(exc)

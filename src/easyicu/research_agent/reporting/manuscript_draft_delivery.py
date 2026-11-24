@@ -30,6 +30,7 @@ from ..gates.visual_qa_classes import (
     visual_qa_layout_open_item_instruction,
 )
 from ..authority.evidence_store import EvidenceEnforcementError
+from ..authority.plan_review import PlanReviewOpenItem
 from ..bounded_repair import BoundedRepair, RepairFeedback, bound_feedback_excerpt
 from ..authority.runtime_artifacts import current_step_records
 from ..contracts.association_execution import (
@@ -82,6 +83,7 @@ EDITORIAL_DRAFT_SCHEMA_VERSION = "easyicu.manuscript_editorial_draft/1"
 EDITORIAL_DRAFT_OUTCOME_STATUS = "draft_with_open_items"
 EDITORIAL_DRAFT_RECEIPT_STATUS = "delivered_with_open_items"
 OPEN_ITEMS_APPENDIX_HEADING = EDITORIAL_APPENDIX_TITLE
+PLAN_REVIEW_OPEN_ITEM = "MANUSCRIPT_PLAN_REVIEW_OPEN_ITEM"
 
 _RAW_UNBOUND_TOKEN_RE = re.compile(
     r"\{(?:evidence|claim):[^{}\s]+\}|\[(?:TBD|TODO|TK)\b[^\]]*\]",
@@ -208,6 +210,7 @@ class OpenEditorialItem:
     instruction: str
     slot: str | None = None
     excerpt_hash: str | None = None
+    plan_review_item: PlanReviewOpenItem | None = None
 
     def as_dict(self) -> dict[str, str]:
         item = {
@@ -219,6 +222,8 @@ class OpenEditorialItem:
             item["slot"] = self.slot
         if self.excerpt_hash:
             item["excerpt_hash"] = self.excerpt_hash
+        if self.plan_review_item is not None:
+            item.update(self.plan_review_item.model_dump())
         return item
 
 
@@ -431,7 +436,7 @@ def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditoria
     bounded = 0
     for item in items:
         key = (item.code, item.section, item.excerpt_hash or _excerpt_hash(item.slot))
-        per_change = item.code in PER_CHANGE_EDITORIAL_CODES
+        per_change = item.code in PER_CHANGE_EDITORIAL_CODES or item.code == PLAN_REVIEW_OPEN_ITEM
         if key in seen or (not per_change and bounded >= _MAX_OPEN_EDITORIAL_ITEMS):
             continue
         seen.add(key)
@@ -439,6 +444,45 @@ def _dedupe_open_items(items: Sequence[OpenEditorialItem]) -> tuple[OpenEditoria
             bounded += 1
         ordered.append(item)
     return tuple(ordered)
+
+
+def _plan_review_item(slot: str, item: PlanReviewOpenItem) -> OpenEditorialItem:
+    # The full question and reason remain in typed metadata. The appendix only
+    # uses a generated locator, so question wording cannot add numeric claims.
+    if not re.fullmatch(r"Plan review item [A-Z]+", slot):
+        raise ValueError("invalid plan review item locator")
+    return OpenEditorialItem(
+        code=PLAN_REVIEW_OPEN_ITEM, section="Results", slot=slot, plan_review_item=item,
+        instruction=f"{slot} remains unanswered. Complete the outstanding clause using registered evidence.",
+    )
+
+
+def confirmed_plan_review_items(evidence: Any) -> tuple[OpenEditorialItem, ...]:
+    get = getattr(evidence, "get", None)
+    record = get("human_review_decisions") if callable(get) else None
+    if record is None or not record.metadata.get("contains_plan_review_open_items"):
+        return ()
+    try:
+        payload = verified_evidence_json(
+            evidence, "human_review_decisions", exact_evidence_id=True,
+            expected_kind="log", expected_producer="pipeline",
+        )
+        items = []
+        for decision in payload["decisions"]:
+            if decision["decision"] != "approved":
+                continue
+            for raw in decision.get("plan_review_open_items", ()):
+                label = ""
+                index = len(items) + 1
+                while index:
+                    index, letter = divmod(index - 1, 26)
+                    label = chr(ord("A") + letter) + label
+                items.append(_plan_review_item(f"Plan review item {label}", PlanReviewOpenItem.model_validate(raw)))
+        if not items:
+            raise ValueError("partial-plan confirmation has no registered open items")
+        return tuple(items)
+    except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+        raise stop_for_integrity_codes((UNVERIFIED_EVIDENCE,)) from exc
 
 
 def _active_quality_error_entries(findings: Sequence[Any]) -> list[Mapping[str, Any]]:
@@ -570,6 +614,7 @@ def evaluate_editorial_draft_eligibility(
     if context is not None and recorded_definition_section_errors(bound, context, evidence=evidence):
         return _reject_delivery("definition_not_from_dictionary")
 
+    plan_review_items = confirmed_plan_review_items(evidence)
     open_items: list[OpenEditorialItem] = []
     for finding in findings:
         validator = str(getattr(finding, "validator", "") or "")
@@ -693,7 +738,7 @@ def evaluate_editorial_draft_eligibility(
 
     # Keep every required-section gap visible within the bounded appendix.
     deduped = _dedupe_open_items(sorted(
-        open_items or rejection_editorial_items,
+        [*plan_review_items, *(open_items or rejection_editorial_items)],
         key=lambda item: (item.code != PRIMARY_ADJUSTED_MODEL_OPEN_ITEM, item.code != REQUIRED_SECTION_INCOMPLETE),
     ))
     if not deduped:
@@ -705,6 +750,11 @@ def evaluate_editorial_draft_eligibility(
 def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditorialItem:
     if isinstance(item, OpenEditorialItem):
         return item
+    if item.get("code") == PLAN_REVIEW_OPEN_ITEM:
+        return _plan_review_item(
+            str(item.get("slot") or ""),
+            PlanReviewOpenItem.model_validate({key: item.get(key) for key in ("clause", "reason", "reason_code")}),
+        )
     return _bounded_open_item(item.get("code"), item.get("section"), item.get("slot"), excerpt_hash=item.get("excerpt_hash"))
 
 
@@ -1079,6 +1129,12 @@ def _validated_receipt_items(
         if not isinstance(entry, Mapping):
             return None
         code = str(entry.get("code") or "").strip()
+        if code == PLAN_REVIEW_OPEN_ITEM:
+            try:
+                normalized.append(_coerce_open_item(entry))
+            except ValueError:
+                return None
+            continue
         if code in LAYOUT_VISUAL_QA_CODES:
             if classify_visual_qa_code(code) != "layout":
                 return None

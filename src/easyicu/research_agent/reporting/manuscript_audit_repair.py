@@ -1615,12 +1615,15 @@ def run_manuscript_audit_repair(
     write_editorial_body: Callable[[Any, str], None] | None = None,
 ) -> tuple[Any, Any]:
     """Repair section-owned findings and persist diagnostics only for terminal stops."""
-    from .manuscript_draft_delivery import persist_integrity_error
+    from .manuscript_draft_delivery import (
+        confirmed_plan_review_items, is_delivered_with_open_items,
+        maybe_deliver_editorial_draft, persist_integrity_error,
+    )
 
     repair = BoundedRepair()
     candidate = None
     binding = None
-    finding_start = len(findings)
+    audit_start = finding_start = len(findings)
 
     def checked_bind(current):
         nonlocal candidate, binding, finding_start
@@ -1629,11 +1632,29 @@ def run_manuscript_audit_repair(
         return binding
 
     try:
-        return _run_manuscript_audit_repair(
+        plan_items = confirmed_plan_review_items(evidence) if not skip_repair else ()
+        current, binding = _run_manuscript_audit_repair(
             draft=draft, bind=checked_bind, section_errors=section_errors, findings=findings,
             run_dir=run_dir, evidence=evidence, skip_repair=skip_repair, context=context, repair=repair,
             write_editorial_body=write_editorial_body,
         )
+        if plan_items and not is_delivered_with_open_items(run_dir, binding.bound):
+            delivered, binding = maybe_deliver_editorial_draft(
+                current=current, binding=binding, prior_feedback=(), last_rejection=(),
+                findings=findings, start=audit_start, run_dir=run_dir, evidence=evidence,
+                receipt=repair.receipt, context=context, write_body=write_editorial_body,
+                delivered_authority_changed=(
+                    (repair.receipt.get("host_convergence") or {}).get("stop_reason")
+                    == "repair_authority_changed"
+                ),
+            )
+            if not delivered:
+                raise EvidenceEnforcementError(
+                    "The partial plan's manuscript could not be delivered with its open items.",
+                    detail={"stop_reason": repair.receipt.get("stop_reason"),
+                            "forward_action": repair.receipt.get("forward_action")},
+                )
+        return current, binding
     except EvidenceEnforcementError as exc:
         body = getattr(exc, "blocked_body", None) or blocked_body_for_binding(binding)
         if body is None and candidate is not None:

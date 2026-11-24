@@ -765,10 +765,10 @@ _COLUMN = r"^[A-Za-z][A-Za-z0-9_]{0,127}$"
 
 
 class ExposureArrangementDecision(BaseModel):
-    """The researcher's answer to one exposure-arrangement choice (B29).
+    """A host-recorded choice of exposure arrangement.
 
-    Recorded by the host from the option the researcher sent on the plan card;
-    never a plan approval.  It answers the choice only for the same exposures
+    The source distinguishes a researcher's choice from a driver confirmation
+    of the card's default. It answers the choice only for the same exposures
     (:meth:`answers`), so a plan that names other exposures is asked again.
     """
 
@@ -777,7 +777,7 @@ class ExposureArrangementDecision(BaseModel):
     schema_version: Literal["easyicu.exposure-arrangement-decision/1"] = (
         "easyicu.exposure-arrangement-decision/1"
     )
-    source: Literal["researcher_choice"] = "researcher_choice"
+    source: Literal["researcher_choice", "system"] = "researcher_choice"
     option: Literal["analyse_both", "primary_and_secondary", "only_primary"]
     primary: str = Field(pattern=_COLUMN)
     additional: tuple[str, ...] = Field(min_length=1, max_length=MAX_REQUIREMENT_CONCEPTS)
@@ -794,6 +794,8 @@ class ExposureArrangementDecision(BaseModel):
     def _primary_apart(self) -> "ExposureArrangementDecision":
         if self.primary in self.additional:
             raise ValueError("the primary exposure is not also an additional one")
+        if self.source == "system" and self.option == "only_primary":
+            raise ValueError("a system confirmation must preserve the requested exposures")
         return self
 
     def answers(self, exposures: Sequence[str]) -> bool:

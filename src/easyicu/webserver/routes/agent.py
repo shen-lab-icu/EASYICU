@@ -855,6 +855,10 @@ def jobs_agent_run_review(body: Dict[str, Any], request: Request) -> dict:
     """HTTP adapter that resolves only this browser's account authority."""
 
     host_action = _host_action(body)
+    if body.get("confirm_recommended_default") is True and host_action is None:
+        raise HTTPException(
+            status_code=409, detail={"error": "host_action_request_mismatch", "field": "host_action"},
+        )
     if host_action is not None:
         try:
             host_action_jobs.check_review_request(host_action, body)
@@ -900,6 +904,7 @@ def submit_agent_run_review(
     run_id = str(body.get("run_id") or "").strip()
     study_context_id = str(body.get("study_context_id") or "").strip()
     decision = str(body.get("decision") or "").strip().lower()
+    confirm_recommended_default = body.get("confirm_recommended_default") is True
     if not run_id or not study_context_id:
         raise HTTPException(
             status_code=400,
@@ -935,6 +940,10 @@ def submit_agent_run_review(
         raise HTTPException(
             status_code=409,
             detail={"error": "research_pipeline_review_not_resumable_here"},
+        )
+    if confirm_recommended_default and (decision != "approved" or not pending.get("exhausted_plan_review")):
+        raise HTTPException(
+            status_code=409, detail={"error": "research_pipeline_review_decision_invalid"},
         )
     if decision == "approved" and pending.get("budget_mode") == "planner_canary":
         raise HTTPException(
@@ -1022,6 +1031,7 @@ def submit_agent_run_review(
                 current_study_context=study_context,
                 provider_environment=provider_environment,
                 require_recorded_decision=bool(pending.get("is_append_run") and decision == "approved"),
+                **({"confirm_recommended_default": True} if confirm_recommended_default else {}),
             )
             terminal_stage = (
                 "review_blocked"
