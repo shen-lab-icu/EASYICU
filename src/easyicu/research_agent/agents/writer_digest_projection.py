@@ -13,6 +13,9 @@ _LITERATURE_TOKEN = re.compile(r"(?<=[\[;\s])@([A-Za-z0-9_.:-]+)")
 _STEP_STATUS = re.compile(r"- \S+ \[[\w-]+\]")
 _SECONDARY_VALUE = re.compile(r"  ([\w.\[\]-]+)=.+")
 _NUMERIC_OWNER = re.compile(r"^  (\S[^\n]*); cite=(\{evidence:[^{}\s]+\})(\n?)$")
+_CANONICAL_NUMERIC_TAIL = re.compile(
+    r"(?m)^(  [\w.\[\]-]+=\S+) \(canonical=[-+\d.eE]+\)(; cite=\{evidence:[^{}\s]+\})$"
+)
 
 
 def _cited_writer_evidence_ids(evidence_ids: Sequence[str], *sources: str) -> tuple[str, ...]:
@@ -221,9 +224,14 @@ def _project_writer_evidence_digest(
                 index == len(lines) - 1 or lines[index + 1].startswith("## ")
             ):
                 lines[index] = ""
-    return _group_writer_numeric_citations(
-        _fit_rows(lines, optional, byte_limit, kind="evidence_rows"), only_if_smaller=True,
-    )
+    fitted = _fit_rows(lines, optional, byte_limit, kind="evidence_rows")
+    grouped = _group_writer_numeric_citations(fitted, only_if_smaller=True)
+    if len(grouped.encode()) <= byte_limit:
+        return grouped
+    # The binder owns canonical precision. The prompt still carries each
+    # registered display literal, field and citation, including cited rows.
+    compacted = _CANONICAL_NUMERIC_TAIL.sub(r"\1\2", fitted)
+    return _group_writer_numeric_citations(compacted, only_if_smaller=True)
 
 
 def _project_writer_literature_digest(
@@ -233,7 +241,7 @@ def _project_writer_literature_digest(
     byte_limit: int | None = None,
     scaffold: str = "",
 ) -> str:
-    """Admit whole literature records, prioritizing cited and governing sources."""
+    """Budget the Writer's source menu independently of the exact citation audit."""
     digest = str(literature_digest or "")
     cited = set(_LITERATURE_TOKEN.findall(scaffold))
     if section_name.strip().casefold() == "results" and not cited:
@@ -243,25 +251,46 @@ def _project_writer_literature_digest(
 
     lines = digest.splitlines(keepends=True)
     optional: list[int] = []
+    cited_rows: list[int] = []
+    governing: list[int] = []
     roles: set[str] = set()
     for index, line in enumerate(lines):
-        keys = set(_LITERATURE_TOKEN.findall(line))
-        if not line.startswith("- [@") or keys & cited:
+        if line.startswith("- step="):
+            governing.append(index)
+        if not line.startswith("- [@"):
             continue
-        parts = line.strip().split(" | ", 5)
+        parts = line.rstrip("\r\n").split(" | ")
         if len(parts) < 4:
             continue
         role = parts[2]
         # Title, key and bibliographic notices travel together. Relevance is
-        # editorial prose already described by the typed role.
-        if len(parts) > 4:
-            lines[index] = " | ".join(parts[:4] + [
-                part for part in parts[4:] if part.startswith("bibliographic_notice=")
-            ]) + ("\n" if line.endswith("\n") else "")
-        if (role != "direct_comparator" and not role.startswith("method:")) or role in roles:
+        # optional prompt detail even for keys used in previous sections.
+        # Leave ambiguous rows intact when a source field contains a separator.
+        if len(parts) == 5 or (len(parts) == 6 and parts[-1].startswith("bibliographic_notice=")):
+            lines[index] = " | ".join(parts[:4] + parts[5:]) + ("\n" if line.endswith("\n") else "")
+        if role not in roles and (role == "direct_comparator" or role.startswith("method:")):
+            governing.append(index)
+        elif cited.intersection(_LITERATURE_TOKEN.findall(parts[0])):
+            cited_rows.append(index)
+        else:
             optional.append(index)
         roles.add(role)
-    return _fit_rows(lines, optional, byte_limit, kind="literature_records")
+    fitted = _fit_rows(lines, optional, byte_limit, kind="literature_records")
+    if len(fitted.encode()) <= byte_limit:
+        return fitted
+
+    # A large menu can leave some sources out of this request. The binding
+    # audit still sees the entire run bundle and any citations already written.
+    note = (
+        "Source menu abbreviated. If the supplied sources do not support a comparison, "
+        "state that limitation in the section.\n"
+    )
+    remaining = byte_limit - len(note.encode())
+    if remaining < 0:
+        return ""
+    ranked = governing + cited_rows + optional
+    headers = sorted(set(range(len(lines))).difference(ranked))
+    return note + _fit_rows(lines, headers + ranked, remaining, kind="literature_records")
 
 
 def writer_request_receipt(section, *, ceiling, compacted, instruction, evidence, context, literature, messages):
