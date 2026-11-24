@@ -1542,12 +1542,14 @@ def checked_stated_variables(
     rejected: Optional[list[dict[str, str]]] = None,
     recheck: bool = False,
     database: Optional[str] = None,
+    operational_columns: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Ground structured variable readings in words and source metadata only.
 
     Missing source concepts remain visible requirements, and a reading whose
     concept nothing resolves stays ``unresolved``, never ``unavailable``. No
-    keyword reader decides the scientific role of the quoted clause.  With
+    keyword reader decides the scientific role of the quoted clause. A typed
+    plan card can recheck already-bound operational columns directly. With
     ``rejected`` a reading that fails is recorded there with its reason and the
     others are kept; without it the first failure raises.
     """
@@ -1560,6 +1562,13 @@ def checked_stated_variables(
         raise ValueError("stated variables must be a list of at most 16 readings")
     path = str(source.get("path") or "").strip()
     available = bound_source_planning_concepts(source, database=database) if path else set()
+    if operational_columns:
+        catalog = dict.fromkeys(available)
+        return [
+            {"variable": column, "source_status": "available" if
+             _source_concept_for_operational_column(column, by_id=catalog) is not None else "unavailable"}
+            for column in operational_columns
+        ] if available else []
     database_concepts: frozenset[str] = frozenset()
     if not path and database and statements:
         try:

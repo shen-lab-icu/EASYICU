@@ -34,6 +34,7 @@ from easyicu.concept.selection_policy import (
     OBSERVABILITY_COLLAPSING_KDIGO_CONCEPTS,
 )
 from easyicu.research_agent.authority.current_case_scientific_runtime import (
+    SeparateLandmarkExposure,
     build_current_case_scientific_runtime_authority,
 )
 from easyicu.research_agent.contracts.dependence import PlannedDependenceRequirement
@@ -53,6 +54,7 @@ from easyicu.research_agent.intake.materialized_metadata import (
 from easyicu.research_agent.planning.sensitivity_authority import (
     PrespecifiedSensitivitySpec,
 )
+from easyicu.research_agent.planning.question_requirements import ExposureArrangementDecision
 from easyicu.research_agent.research_context.typed import declared_domain_for_variable
 from easyicu.research_agent.schema import ConceptDescriptor
 
@@ -321,6 +323,8 @@ def compile_web_scientific_runtime_projection(
     *,
     exposure_groupings: PlanningRunGroupings | None = None,
     source_study: Mapping[str, Any] | None = None,
+    exposure_decisions: Sequence[ExposureArrangementDecision | Mapping[str, Any]] = (),
+    exposure_analysis_columns: Mapping[str, str] | None = None,
     **coordinates: Any,
 ) -> WebScientificRuntimeProjection | None:
     """Route only explicit typed specifications to their execution owner.
@@ -456,7 +460,10 @@ def compile_web_scientific_runtime_projection(
         return compile_landmark_categorical_runtime_projection(
             exposure_groupings=exposure_groupings, source_study=source_study, **landmark_coordinates
         )
-    return compile_landmark_spline_runtime_projection(**landmark_coordinates)
+    return compile_landmark_spline_runtime_projection(
+        **landmark_coordinates, exposure_decisions=exposure_decisions,
+        exposure_analysis_columns=exposure_analysis_columns,
+    )
 
 
 def signed_projection(
@@ -2162,6 +2169,47 @@ def compile_landmark_categorical_runtime_projection(
     )
 
 
+def _separate_landmark_models(
+    decisions: Sequence[ExposureArrangementDecision | Mapping[str, Any]],
+    *,
+    schema: Any,
+    primary: str,
+    primary_source: str,
+    analysis_columns: Mapping[str, str],
+) -> tuple[SeparateLandmarkExposure, ...]:
+    import pyarrow.types as types
+
+    models: dict[str, SeparateLandmarkExposure] = {}
+    for raw in decisions:
+        decision = ExposureArrangementDecision.model_validate(raw)
+        if decision.option == "only_primary" or decision.primary not in {primary, primary_source}:
+            continue
+        for named in decision.additional:
+            column = named if named in schema.names else analysis_columns.get(named, named)
+            if column not in schema.names:
+                raise WebScientificRuntimeProjectionError(
+                    "exposure_arrangement_source_unavailable",
+                    "A separately requested exposure is absent from the materialized source.",
+                    details={"missing_concepts": [named]},
+                )
+            dtype = schema.field(column).type
+            if not (types.is_integer(dtype) or types.is_floating(dtype) or types.is_decimal(dtype)):
+                raise WebScientificRuntimeProjectionError(
+                    "exposure_arrangement_design_unavailable",
+                    "The signed spline design requires a numeric separately modelled exposure.",
+                    details={"concept": named},
+                )
+            role = "secondary" if decision.option == "analyse_both" else "sensitivity"
+            if column == primary or (column in models and models[column].role != role):
+                raise WebScientificRuntimeProjectionError(
+                    "exposure_arrangement_binding_conflict",
+                    "The requested arrangement does not bind distinct, unambiguous model owners.",
+                    details={"concept": named},
+                )
+            models[column] = SeparateLandmarkExposure(column=column, role=role)
+    return tuple(models.values())
+
+
 def compile_landmark_spline_runtime_projection(
     *,
     study: Mapping[str, Any],
@@ -2175,6 +2223,8 @@ def compile_landmark_spline_runtime_projection(
     universe_path: Path,
     scientific_configuration_sha256: str,
     dependence: PlannedDependenceRequirement | None = None,
+    exposure_decisions: Sequence[ExposureArrangementDecision | Mapping[str, Any]] = (),
+    exposure_analysis_columns: Mapping[str, str] | None = None,
 ) -> WebScientificRuntimeProjection | None:
     """Return a signed runtime projection only for one fully closed design.
 
@@ -2272,14 +2322,14 @@ def compile_landmark_spline_runtime_projection(
     try:
         import pyarrow.parquet as pq
 
-        schema_names = set(pq.read_schema(universe_path).names)
+        schema = pq.read_schema(universe_path)
     except Exception as exc:  # pragma: no cover - classified by helper above
         raise WebScientificRuntimeProjectionError(
             "web_scientific_runtime_schema_unavailable",
             "The materialized universe schema could not be read for runtime binding.",
             details={"artifact": universe_path.name, "reason": str(exc)[:500]},
         ) from exc
-    absent = sorted(required_columns - schema_names)
+    absent = sorted(required_columns - set(schema.names))
     if absent:
         raise WebScientificRuntimeProjectionError(
             "web_scientific_runtime_columns_missing",
@@ -2287,6 +2337,10 @@ def compile_landmark_spline_runtime_projection(
             details={"missing_columns": absent},
         )
 
+    separate_models = _separate_landmark_models(
+        exposure_decisions, schema=schema, primary=str(primary_exposure),
+        primary_source=str(primary_exposure_source), analysis_columns=exposure_analysis_columns or {},
+    )
     if plan_bound_roster:
         spline_schema_version = "easyicu.landmark_spline_runtime_authority/5"
     elif dependence is not None:
@@ -2302,6 +2356,7 @@ def compile_landmark_spline_runtime_projection(
                 str(target_outcome),
                 str(landmark.event_time_variable),
                 str(landmark.observation_duration_variable),
+                *(model.column for model in separate_models),
                 *((dependence.group_source,) if dependence is not None else ()),
             ],
         )
@@ -2339,6 +2394,10 @@ def compile_landmark_spline_runtime_projection(
             "required_adjustment_columns": list(covariates),
             "categorical_adjustment_columns": list(categorical),
             "alternative_exposure_columns": [],
+            **(
+                {"separate_exposure_models": [model.model_dump(mode="json") for model in separate_models]}
+                if separate_models else {}
+            ),
             "dependence": (
                 dependence.model_dump(mode="json")
                 if dependence is not None

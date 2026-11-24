@@ -48,7 +48,7 @@ from ..contracts.figure_plan import (
 )
 from ..contracts.dependence import PlannedDependenceRequirement
 from ..contracts.runtime_dependence import RuntimeDependenceContract
-from ..contracts.model_terms import AdjustmentProposal, ModelTermSpec
+from ..contracts.model_terms import AdjustmentProposal, ModelTermSpec, PlannedModelRequirement
 from ..contracts.functional_form import (
     FunctionalFormSpec, RCS_LINEAR_SENSITIVITY_METHODS, functional_form_products,
 )
@@ -1373,6 +1373,17 @@ def _refuse_missing_category_policy(steps: Any) -> None:
                 )
 
 
+class SeparateLandmarkExposure(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    column: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,127}$")
+    role: Literal["secondary", "sensitivity"]
+
+    @property
+    def step_id(self) -> str:
+        return f"landmark_exposure_{self.column}"
+
+
 class LandmarkSplineRuntimeAuthority(_AuthorityBase):
     """Signed fixed-landmark restricted-cubic-spline association contract.
 
@@ -1402,6 +1413,9 @@ class LandmarkSplineRuntimeAuthority(_AuthorityBase):
     required_adjustment_columns: tuple[str, ...]
     categorical_adjustment_columns: tuple[str, ...]
     alternative_exposure_columns: tuple[str, ...] = ()
+    separate_exposure_models: tuple[SeparateLandmarkExposure, ...] = Field(
+        default=(), exclude_if=lambda value: not value,
+    )
     dependence: PlannedDependenceRequirement | None = None
     adjusted_absolute_risk_product: str | None = None
     population_flow_product: str | None = None
@@ -1447,6 +1461,15 @@ class LandmarkSplineRuntimeAuthority(_AuthorityBase):
             or self.exposure_column in self.alternative_exposure_columns
         ):
             raise ValueError("landmark alternative exposure columns must be unique")
+        separate = [model.column for model in self.separate_exposure_models]
+        competing = {
+            self.exposure_column, self.outcome_column, self.outcome_time_column,
+            self.observation_duration_column, *self.required_adjustment_columns,
+            *self.alternative_exposure_columns,
+            *((self.dependence.group_source,) if self.dependence else ()),
+        }
+        if len(separate) != len(set(separate)) or competing.intersection(separate):
+            raise ValueError("separate landmark models require distinct exposure columns")
         contrast_products = [
             value
             for value in self.plan_outputs
@@ -1540,6 +1563,7 @@ class LandmarkSplineRuntimeAuthority(_AuthorityBase):
                 self.outcome_time_column,
                 self.observation_duration_column,
                 *self.alternative_exposure_columns,
+                *separate,
                 *((self.dependence.group_source,) if self.dependence is not None else ()),
             }
             if set(roster.admissible_columns) & design_columns:
@@ -1808,6 +1832,50 @@ class LandmarkSplineRuntimeAuthority(_AuthorityBase):
             return products
         return (cohort_input, *self.required_columns, *products)
 
+    def separate_model_for_step(self, step_id: str) -> SeparateLandmarkExposure | None:
+        return next((model for model in self.separate_exposure_models if model.step_id == step_id), None)
+
+    def for_separate_exposure(self, column: str) -> "LandmarkSplineRuntimeAuthority":
+        """Derive the same signed fit for one separately registered exposure."""
+        self._require_sealed_roster()
+        if not any(model.column == column for model in self.separate_exposure_models):
+            raise CurrentCaseScientificAuthorityError("separate landmark exposure lacks signed authority")
+        body = self.model_dump(mode="json", exclude={"execution_contract_sha256", "separate_exposure_models"})
+        body["exposure_column"] = column
+        # Legacy alternate definitions belong to the primary fit alone.
+        body["alternative_exposure_columns"] = []
+        body["plan_outputs"] = [
+            key for key in self.plan_outputs if key != self.exposure_definition_sensitivity_product
+        ]
+        authority = build_current_case_scientific_runtime_authority(body)
+        assert isinstance(authority, LandmarkSplineRuntimeAuthority)
+        return authority
+
+    def _separate_exposure_steps(self, cohort_input: str) -> list[AnalysisStep]:
+        steps = []
+        for model in self.separate_exposure_models:
+            authority = self.for_separate_exposure(model.column)
+            steps.append(AnalysisStep(
+                step_id=model.step_id,
+                intent=f"Estimate the separate landmark association of {model.column} with {self.outcome_column}.",
+                method=self.plan_method,
+                planned_analysis_role=model.role,
+                scientific_capability=LANDMARK_SPLINE_ASSOCIATION_CAPABILITY_ID,
+                inputs=[cohort_input, *authority.required_columns],
+                expected_outputs=[f"{key}__{model.column}" for key in authority.plan_outputs],
+                icu_rule_refs=[self.plan_rule_ref],
+                runtime_outcome_contract=RuntimeOutcomeContract(
+                    owner_ref=self.plan_rule_ref, outcomes=(self.outcome_column,),
+                ),
+                model_requirements=[PlannedModelRequirement(
+                    requirement_id=model.step_id, outcome=self.outcome_column, outcome_type="binary",
+                    method_family="logistic_regression", exposure_source=model.column,
+                    analysis_role=model.role, analysis_set="complete_case",
+                    covariates=list(self.required_adjustment_columns), dependence=self.dependence,
+                )],
+            ))
+        return steps
+
     def bind_plan(self, plan: AnalysisPlan) -> AnalysisPlan:
         """Compile the signed deterministic primary into one draft plan.
 
@@ -2070,14 +2138,20 @@ class LandmarkSplineRuntimeAuthority(_AuthorityBase):
                 )
                 for spec in robustness_specs
             ]
+        separate_steps = {step.step_id: step for step in self._separate_exposure_steps(cohort_input)}
         steps: list[AnalysisStep] = []
         for step in plan.steps:
             if step is candidate:
                 steps.append(bound)
+                steps.extend(separate_steps.values())
+                continue
+            if step.step_id in separate_steps:
+                if step != separate_steps[step.step_id]:
+                    raise CurrentCaseScientificAuthorityError("plan step conflicts with a signed separate exposure")
                 continue
             if (
                 step.method == "primary_population_absolute_risk_context"
-                and generic_parent in step.inputs
+                and (generic_parent in step.inputs or self.linear_sensitivity_product in step.inputs)
             ):
                 population_inputs = self.absolute_risk_population_inputs(cohort_input)
                 steps.append(step.model_copy(update={
@@ -2306,6 +2380,12 @@ class LandmarkSplineRuntimeAuthority(_AuthorityBase):
         self._require_sealed_roster()
         _refuse_missing_category_policy(plan.steps)
         primary = self.governed_step(plan)
+        declared = [
+            step for step in plan.steps
+            if step is not primary and step.method == self.plan_method
+        ]
+        if declared != self._separate_exposure_steps(sole_typed_cohort_input(primary)):
+            raise CurrentCaseScientificAuthorityError("separate exposure steps drifted from signed landmark authority")
         for step in plan.steps:
             if step.planned_analysis_role == "sensitivity" and step.robustness_replay_spec is not None:
                 parents = self.functional_form_effect_parents(plan.steps, consumer=step)

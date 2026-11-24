@@ -2183,6 +2183,17 @@ class AnalysisStep(RuntimeDependencePlanFields):
                 )
                 not in outputs
             ):
+                # Separate spline models have exposure-qualified products.
+                if (
+                    self.method == "signed_landmark_restricted_cubic_spline"
+                    and self.planned_analysis_role in {"secondary", "sensitivity"}
+                    and len(self.model_requirements) == 1
+                    and self.model_requirements[0].analysis_role == self.planned_analysis_role
+                    and self.runtime_outcome_contract is not None
+                    and self.runtime_outcome_contract.owner_ref in self.icu_rule_refs
+                    and self.family_primary_result_requirement is None
+                ):
+                    return self
                 raise ValueError(
                     "model_requirements are currently supported only on "
                     "the adjusted-association or signed categorical-landmark "
