@@ -1048,11 +1048,11 @@ def compile_primary_counts_only_report_facts(records, *, evidence, reader_displa
             projected, evidence=evidence, reader_display_labels=reader_display_labels,
             context=context, manuscript_language=manuscript_language, plan=plan, label_spans=label_spans,
         ),
-        *(_compile_ordered_continuous_outcome_report_facts(
+        *_compile_ordered_continuous_outcome_report_facts(
             projected, evidence=evidence, plan=plan, context=context,
             reader_display_labels=reader_display_labels, manuscript_language=manuscript_language,
-            label_spans=label_spans,
-        ) if include_ordered_outcome_facts else ()),
+            label_spans=label_spans, include_distributions=include_ordered_outcome_facts,
+        ),
         *_compile_study_population_occurrence_report_facts(
             projected, evidence,
             resolved_labels,
@@ -1717,10 +1717,14 @@ def compile_continuous_outcome_report_facts(records, *, evidence, reader_display
     return tuple(facts)
 
 
+ORDERED_CONTINUOUS_TREND_PRODUCT = "statistic:ordered_continuous_trend"
+
+
 def _compile_ordered_continuous_outcome_report_facts(
     records, *, evidence, plan, context, reader_display_labels, manuscript_language="en", label_spans=None,
+    include_distributions=True,
 ):
-    """Render the ordered analysis owner's registered median and quartiles."""
+    """Render registered ordered summaries and the separately estimated trend."""
     from .manuscript_labels import source_bound_manuscript_labels
 
     steps = {
@@ -1762,13 +1766,42 @@ def _compile_ordered_continuous_outcome_report_facts(
             or report.get("interpretation_ceiling") != "secondary_association_not_causal"
         ):
             continue
-        unit = units.get(outcome) or ""
-        if unit and (_has_unsafe_reader_markup(unit) or re.search(r"[*_#|\n\r]", unit)):
-            raise DescriptiveReportFactError("Unsafe continuous reader label", code="unsafe_continuous_reader_label")
-        fact = _ordered_continuous_fact(step, source, report, contract, labels, citations, unit, label_spans)
+        if include_distributions:
+            unit = units.get(outcome) or ""
+            if unit and (_has_unsafe_reader_markup(unit) or re.search(r"[*_#|\n\r]", unit)):
+                raise DescriptiveReportFactError("Unsafe continuous reader label", code="unsafe_continuous_reader_label")
+            fact = _ordered_continuous_fact(step, source, report, contract, labels, citations, unit, label_spans)
+            if fact is not None:
+                facts.append(fact)
+        fact = _ordered_continuous_trend_fact(step, source, report, labels, label_spans)
         if fact is not None:
             facts.append(fact)
     return tuple(facts)
+
+
+def _ordered_continuous_trend_fact(step, source, report, labels, label_spans):
+    trend = report.get("continuous_trend")
+    if not isinstance(trend, dict) or (
+        trend.get("test_id"), trend.get("adjustment"), trend.get("effect_size_name")
+    ) != ("jonckheere_terpstra", "crude", "cross_group_concordance_minus_discordance"):
+        return None
+    estimate = trend.get("effect_size")
+    if type(estimate) not in (int, float) or not -1 <= estimate <= 1:
+        return None
+    outcome = report["continuous_outcome"]
+    label, used_label = _resolve_reader_label(labels.get(outcome, outcome), fallback=outcome)
+    label = in_sentence_label(label)
+    if label_spans is not None and used_label and label != outcome:
+        label = label_spans.mark(label)
+    value, _ = round_reader_numeric_display(str(estimate))
+    return DescriptiveReportFact(
+        subsection="Secondary analyses", evidence_id=source.evidence_id, source_sha256=source.sha256,
+        text=f"The unadjusted Jonckheere–Terpstra trend effect size for {label} was {value} "
+             "(cross-group concordance minus discordance)",
+        source_fields=("reportable_secondary_results.continuous_trend.effect_size",),
+        required_result_sections=("Results",), step_id=step.step_id,
+        product_id=ORDERED_CONTINUOUS_TREND_PRODUCT, outcome=outcome,
+    )
 
 
 def _ordered_continuous_fact(step, source, report, contract, labels, citations, unit, label_spans=None):

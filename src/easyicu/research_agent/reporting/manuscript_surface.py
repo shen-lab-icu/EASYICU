@@ -758,6 +758,46 @@ def omit_repeated_abstract_conclusions(text: str) -> str:
     return text[:start] + kept + text[end:]
 
 
+def omit_repeated_introduction_background(text: str) -> str:
+    """Keep shared background prose in the abstract when the introduction has its own text."""
+    background = re.search(r"(?ms)^## Abstract[ \t]*\n(?:(?!^## ).)*?^\*\*Background:\*\*"
+                           r"(?P<body>.*?)(?=^\*\*[^*\n]+:\*\*|^## |\Z)", text)
+    introduction = re.search(r"(?ms)^## Introduction[ \t]*\n(?P<body>.*?)(?=^## |\Z)", text)
+    if background is None or introduction is None:
+        return text
+    def sentences(prose):
+        return [(item, " ".join(prose[item.start:item.end].split()).casefold()) for item in prose_sentences(prose)]
+
+    body = introduction["body"]
+    background_keys = {key for _, key in sentences(background["body"])}
+    intro_sentences = sentences(body)
+    repeats = [item for item, key in intro_sentences if key in background_keys]
+    if not repeats:
+        return text
+    if len(repeats) == len(intro_sentences):
+        introduction_keys = {key for _, key in intro_sentences}
+        kept = " ".join(background["body"][item.start:item.end].strip()
+                        for item, key in sentences(background["body"]) if key not in introduction_keys)
+        start = text.rfind("\n", 0, background.start("body")) + 1
+        return text[:start] + (f"**Background:** {kept}\n\n" if kept else "") + text[background.end():]
+    for item in reversed(repeats):
+        start, end = sentence_deletion_bounds(body, item.start, item.end)
+        body = body[:start] + body[end:]
+    return text[:introduction.start("body")] + "\n" + body.strip() + "\n\n" + text[introduction.end():]
+
+
+def integrate_bare_figure_callouts(text: str) -> str:
+    """Move a standalone figure reference into the preceding Results paragraph."""
+    results = re.search(r"(?ms)^## Results[ \t]*\n(?P<body>.*?)(?=^## |\Z)", text)
+    if results is None:
+        return text
+    body = re.sub(
+        r"(?m)^(?P<prose>[^#\s][^\n]*?)[.]\s+See (?P<label>Figure S?\d+)\.[ \t]*(?=\n|\Z)",
+        r"\g<prose> (\g<label>).", results["body"],
+    )
+    return text[:results.start("body")] + body + text[results.end("body"):]
+
+
 def manuscript_section_prose_metrics(manuscript: str) -> dict[str, dict[str, int]]:
     """Measure reader-facing prose without crediting audit-only markup."""
 

@@ -2135,6 +2135,9 @@ def audit_manuscript_quality(
     for section in _READER_FACING_SECTIONS:
         section_text = section_map.get(section, "")
         if section_text and _section_has_truncated_ending(section_text):
+            tail = _strip_audit_markup(section_text).rstrip()
+            # Cut at whitespace so a clipped decimal cannot appear as a new number.
+            excerpt = re.sub(r"^\S*\s+", "", tail[-161:], count=1) if len(tail) > 160 else tail
             findings.append(
                 ManuscriptQualityFinding(
                     code="MANUSCRIPT_SECTION_TRUNCATED",
@@ -2144,7 +2147,7 @@ def audit_manuscript_quality(
                         "The section ends without terminal punctuation and may be "
                         "truncated. Regenerate the complete section."
                     ),
-                    excerpts=(_strip_audit_markup(section_text).rstrip()[-160:],),
+                    excerpts=(excerpt,),
                 )
             )
         excerpts = _internal_excerpts(mask_registered_demo_identifier(section_text, context))

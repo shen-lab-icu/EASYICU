@@ -23,11 +23,13 @@ no callers outside this module.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from ..authority.numeric_claim_identity import NumericClaim
 from ..authority.runtime_artifacts import current_successful_step_records
+from ..contracts.manuscript_sentence_context import manuscript_regions, prose_sentences
 from ..schema import ValidationFinding
 
 
@@ -37,6 +39,27 @@ class PredictionMetricId(str, Enum):
     AVERAGE_PRECISION = "average_precision"
     CALIBRATION_INTERCEPT = "calibration_intercept"
     CALIBRATION_SLOPE = "calibration_slope"
+
+
+class MetricDirection(str, Enum):
+    BELOW = "below"
+    CLOSE = "close"
+    ABOVE = "above"
+
+
+# Absolute descriptive tolerance, independent of statistical uncertainty.
+CALIBRATION_IDEAL_TOLERANCE = Decimal("0.01")
+CALIBRATION_IDEALS = {
+    PredictionMetricId.CALIBRATION_SLOPE: Decimal(1),
+    PredictionMetricId.CALIBRATION_INTERCEPT: Decimal(0),
+}
+
+
+def calibration_direction(metric: PredictionMetricId, value: float) -> MetricDirection:
+    difference = Decimal(str(value)) - CALIBRATION_IDEALS[metric]
+    if abs(difference) <= CALIBRATION_IDEAL_TOLERANCE:
+        return MetricDirection.CLOSE
+    return MetricDirection.BELOW if difference < 0 else MetricDirection.ABOVE
 
 
 _PREDICTION_METRIC_ALIASES = {
@@ -686,6 +709,60 @@ def _registered_metric_footnotes(text, claims, metric):
         if coordinate in coordinates:
             resolved[match["fid"]] = coordinates[coordinate]
     return resolved
+
+
+_CALIBRATION_DIRECTION_RE = re.compile(
+    r"\bcalibration (?P<metric>slope|intercept)\b\s*(?:(?:was|is|of|equalled)\s+|[=:]\s*)?"
+    r"(?:\(?[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:\[\^(?P<footnote>[^\]]+)\])?\)?\s*[,;]?\s*)?"
+    r"(?:was\s+|is\s+|and\s+|which\s+(?:was|is)\s+)?(?:slightly\s+|marginally\s+|substantially\s+)?"
+    r"(?P<direction>above|below|higher than|lower than|greater than|less than|close to|near|at)\s+"
+    r"(?:the\s+)?(?:ideal\b|(?P<reference>[01](?:\.0+)?|one|zero)\b(?!\.\d))", re.I,
+)
+_CALIBRATION_DIRECTIONS = {
+    "above": MetricDirection.ABOVE, "higher than": MetricDirection.ABOVE, "greater than": MetricDirection.ABOVE,
+    "below": MetricDirection.BELOW, "lower than": MetricDirection.BELOW, "less than": MetricDirection.BELOW,
+    "close to": MetricDirection.CLOSE, "near": MetricDirection.CLOSE, "at": MetricDirection.CLOSE,
+}
+
+
+def _calibration_direction_claims(text):
+    for region in manuscript_regions(text):
+        if region.kind != "prose":
+            continue
+        prose = text[region.start:region.end]
+        for item in prose_sentences(prose):
+            sentence = re.sub(r"<!--.*?-->", "", prose[item.start:item.end], flags=re.S)
+            for match in _CALIBRATION_DIRECTION_RE.finditer(sentence):
+                yield match, sentence
+
+
+def audit_calibration_directions(text, claims, *, evidence_by_path):
+    """Check explicit comparisons against exactly bound calibration metrics."""
+    footnotes = {metric: _registered_metric_footnotes(text, claims, metric) for metric in CALIBRATION_IDEALS}
+    findings = []
+    for match, sentence in _calibration_direction_claims(text):
+        metric = PredictionMetricId(f"calibration_{match['metric'].casefold()}")
+        reference = match["reference"]
+        if reference is not None:
+            reference = {"one": "1", "zero": "0"}.get(reference.casefold(), reference)
+            if Decimal(reference) != CALIBRATION_IDEALS[metric]:
+                continue
+        if match["footnote"]:
+            registered = footnotes[metric].get(match["footnote"])
+            values = {registered.canonical} if registered else set()
+        else:
+            ids = {evidence_by_path.get(path) for path in re.findall(r"\]\((evidence/[^\s)]+)", sentence)}
+            values = {claim.canonical for claim in claims if claim.evidence_id in ids
+                      and registered_prediction_metric_id(claim.source_field) is metric}
+        expected = {calibration_direction(metric, value) for value in values}
+        direction = _CALIBRATION_DIRECTIONS[match["direction"].casefold()]
+        if len(expected) == 1 and direction not in expected:
+            findings.append(ValidationFinding(
+                validator="manuscript_numeric_auditor", severity="error",
+                message="The calibration direction contradicts the registered metric and its ideal-value tolerance.",
+                detail={"metric": metric.value, "reason": "prediction_direction_contradicts_registered_value"},
+            ))
+    return findings
 
 
 def _extract_metric_claims(text: str, metric_pattern: str) -> List[float]:

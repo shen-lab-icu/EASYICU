@@ -2877,13 +2877,15 @@ def _project_registered_report_content(
         place_methods_promised_result_facts,
         registered_diagnostic_kinds_from_records,
     )
+    from .descriptive_report_facts import ORDERED_CONTINUOUS_TREND_PRODUCT
     from .manuscript_quality import repair_registered_display_callouts
     from .manuscript_draft_delivery import project_adjusted_model_disclosures
     from .prediction_manuscript_methods import place_prediction_methods
 
-    landmark_facts = tuple(fact for fact in primary_result_facts if fact.product_id == "landmark_population")
+    host_facts = tuple(fact for fact in primary_result_facts
+                       if fact.product_id in {"landmark_population", ORDERED_CONTINUOUS_TREND_PRODUCT})
     scaffold = render_descriptive_report_claims(
-        place_descriptive_report_facts(scaffold, (*selected_question_facts, *landmark_facts)), primary_result_facts,
+        place_descriptive_report_facts(scaffold, (*selected_question_facts, *host_facts)), primary_result_facts,
     )
     scaffold = place_prediction_methods(scaffold, evidence=evidence, records=records, plan=plan, roster_projected=True)
     scaffold, placed_diagnostic_facts = place_methods_promised_result_facts(
