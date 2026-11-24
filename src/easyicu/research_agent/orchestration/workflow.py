@@ -2266,7 +2266,7 @@ def _plan_claim(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _restore_omitted_rows(
     path: Path, record: Mapping[str, Any], omitted: Sequence[_RequirementRepair],
-    restoration_rows: Mapping[tuple[_RequirementKey, str], Mapping[str, Any]],
+    restoration_rows: Mapping[tuple[_RequirementKey, str], Mapping[str, Any]] | None = None,
 ) -> None:
     """Put each dropped requirement back into the review record, marked as the host's doing."""
 
@@ -2283,7 +2283,7 @@ def _restore_omitted_rows(
             or _next_available_requirement_id(item["requirement_id"], used_ids)
         )
         used_ids.add(str(assigned_id))
-        current = restoration_rows.get((item_key, item["requirement_id"]), {})
+        current = (restoration_rows or {}).get((item_key, item["requirement_id"]), {})
         row: dict[str, Any] = {
             **current,
             "id": assigned_id,

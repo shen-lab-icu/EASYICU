@@ -1274,6 +1274,10 @@ def requirement_clauses(item: QuestionRequirement) -> tuple[str, ...]:
     """
     if item.kind not in {"analysis", "delivery"} or item.gap:
         return ()
+    # Legacy exposure claims recorded no aim role. Their clause list describes
+    # the assigned exposure design and was adjudicated as a single claim.
+    if item.analysis_exposures and item.aim_role is None:
+        return ()
     if not item.clauses and not item.concepts:
         # Older records can quote an entire delivery list and editorial policy
         # as one item. Keep every sentence or semicolon-delimited span, including
