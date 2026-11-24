@@ -74,8 +74,8 @@ def test_unexecutable_primary_method_has_a_narrowing_default():
     }
     card = blocker_forward_action_item(finding, plan={"research_question": "Cluster specimen profiles over time."})
     decision = card["decision_context"]
-    assert decision.get("recommended_option_id") == "narrow_research_question"
-    [option] = [item for item in decision["options"] if item["option_id"] == decision["recommended_option_id"]]
+    assert decision.get("forward_action") == "narrow_research_question"
+    [option] = [item for item in decision["options"] if item["option_id"] == decision["forward_action"]]
     assert option["kind"] == "prefill"
     assert "executable" in option["draft_en"]
 
