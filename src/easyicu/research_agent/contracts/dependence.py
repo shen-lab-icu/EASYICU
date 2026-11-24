@@ -66,6 +66,7 @@ def resolve_patient_groups(
     values: Iterable[Any],
     *,
     requirement: PlannedDependenceRequirement,
+    require_multiple_groups: bool = True,
 ) -> ResolvedPatientGroups:
     """Derive one exact patient grouping under the declared contract.
 
@@ -99,7 +100,7 @@ def resolve_patient_groups(
         resolved.append(patient)
 
     cluster_count = len(set(resolved))
-    if cluster_count < 2:
+    if require_multiple_groups and cluster_count < 2:
         raise PatientGroupResolutionError(
             "cluster-robust covariance requires at least two patient groups"
         )

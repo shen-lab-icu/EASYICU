@@ -386,13 +386,15 @@ def run_landmark_categorical_primary(
         cohort_path=cohort_path,
         emit_step_summary=False,
         output_dir=out_dir,
+        complete_non_estimable=True,
+        optional_covariates=requirement.optional_covariates,
     )
     summary["landmark_runtime_receipt"] = {
         "schema_version": (
             "easyicu.landmark_categorical_association_runtime_receipt/1"
         ),
         "n_eligible": int(len(frame)),
-        "n_analyzed": int(summary["n_total"]),
+        "n_analyzed": int(summary.get("non_estimability", {}).get("analyzed_rows", summary.get("n_total"))),
         "execution_contract_sha256": sealed.execution_contract_sha256,
         "runtime_projection_sha256": runtime_projection_sha256,
         "landmark_hours": float(sealed.landmark_hours),
@@ -462,7 +464,8 @@ def landmark_categorical_primary_executor_code(
             json.dumps(summary, indent=2, ensure_ascii=False, sort_keys=True),
             encoding="utf-8",
         )
-        print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
+        if summary.get("estimable") is not False:
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
         """
     ).strip()
     return "\n\n".join(

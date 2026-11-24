@@ -42,7 +42,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Literal, Mapping, Optional, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .cohort_product_keys import sole_typed_cohort_input
 from .capability_ids import (
@@ -63,6 +65,90 @@ from .model_tokens import (
 )
 from .ownership_verdict import OwnershipVerdict
 from .model_terms import OUTCOME_ESTIMATORS, OUTCOME_RUNTIME_KINDS
+
+
+AdjustedModelReason = Literal[
+    "adjusted_model_not_estimable_separation",
+    "adjusted_model_not_estimable_nonconvergence",
+    "adjusted_model_not_estimable_insufficient_events",
+    "adjusted_model_not_estimable_singular_cluster_covariance",
+]
+ADJUSTED_MODEL_DEPENDENCY_SKIPPED = "skipped_adjusted_model_not_estimable"
+PRIMARY_ADJUSTED_MODEL_OPEN_ITEM = "primary_adjusted_model_not_estimable"
+
+
+class AdjustedModelNonEstimability(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    requirement_id: str
+    analysis_role: Literal["primary", "secondary", "sensitivity"]
+    reason_code: AdjustedModelReason
+    analyzed_rows: int = Field(ge=0)
+    outcome_events: int | None = Field(ge=0)
+    design_parameters: int = Field(ge=1)
+    cluster_groups: int | None = Field(ge=0)
+    bounded_repair: dict[str, Any] | None = None
+
+
+def adjusted_model_non_estimability(
+    step: Any, summary: Any,
+) -> AdjustedModelNonEstimability | None:
+    """Bind the absence of an estimate to the exact declared model and product."""
+    if (
+        not isinstance(summary, Mapping)
+        or summary.get("status") != "ok"
+        or summary.get("estimable") is not False
+        or summary.get("output_files") != {}
+        or any(key in summary for key in (
+            "model_contracts", "coefficient_table", "primary_estimate", "adjusted_effect",
+            "primary_or", "primary_rr", "estimate",
+        ))
+        or list(step.expected_outputs or ()) != [ADJUSTED_ASSOCIATION_OUTPUT]
+        or not (
+            association_execution_verdict(step).claimed
+            or landmark_categorical_association_execution_verdict(step).claimed
+        )
+    ):
+        return None
+    try:
+        result = AdjustedModelNonEstimability.model_validate(summary.get("non_estimability"))
+    except ValidationError:
+        return None
+    requirement = sole_primary_model_requirement(step)
+    if (
+        result.requirement_id != requirement.requirement_id
+        or result.analysis_role != requirement.analysis_role
+        or result.reason_code != summary.get("reason_code")
+    ):
+        return None
+    repair = result.bounded_repair
+    if repair is not None and (
+        not requirement.optional_covariates
+        or repair.get("dropped_covariates") != requirement.optional_covariates
+    ):
+        return None
+    return result
+
+
+def is_completed_adjusted_model_non_estimability(record: Mapping[str, Any]) -> bool:
+    """Recognize the sealed host receipt before consulting the plan-bound payload."""
+    summary = record.get("step_summary")
+    return (
+        record.get("status") == "ok"
+        and record.get("generation_mode") == "deterministic_standard"
+        and record.get("deterministic_standard_analysis") == ADJUSTED_ASSOCIATION_ANALYSIS_KIND
+        and record.get("result_evidence_sealed") is True
+        and isinstance(summary, Mapping)
+        and summary.get("estimable") is False
+        and isinstance(summary.get("non_estimability"), Mapping)
+    )
+
+
+def is_adjusted_model_dependency_skip(record: Mapping[str, Any]) -> bool:
+    return (
+        record.get("status") == ADJUSTED_MODEL_DEPENDENCY_SKIPPED
+        and record.get("generation_mode") == "system"
+    )
 
 
 def headline_association_row(rows: Sequence[dict[str, Any]]) -> dict[str, Any] | None:

@@ -560,6 +560,7 @@ from ..authority.step_attempt import (
 )
 from .step_execution import LockedStepExecutionRequest, StepExecutor
 from .step_worker_state import StepWorkerProgress
+from ..contracts.association_execution import is_adjusted_model_dependency_skip
 from .phase_support import _parallel_evidence_isolation_available, prepare_parallel_wave
 from ..repairs.summary import salvage_step_summary
 from ..viability import (
@@ -2343,7 +2344,7 @@ def _step_prepare_execution_authority(
         parent_step_id = str(dependency_record.get("step_id") or "")
         step_record.update(
             {
-                "status": "skipped_dependency_failed",
+                "status": dependency_record.get("dependency_status", "skipped_dependency_failed"),
                 "dependency_step_id": parent_step_id,
                 "diagnostic_only": True,
                 "generation_mode": "system",
@@ -2356,7 +2357,7 @@ def _step_prepare_execution_authority(
                     severity="warning",
                     message=(
                         f"Skipped downstream step {step.step_id} because "
-                        f"required step {parent_step_id} did not pass."
+                        f"required step {parent_step_id} provided no usable result."
                     ),
                     detail={
                         "step_id": step.step_id,
@@ -2370,7 +2371,7 @@ def _step_prepare_execution_authority(
             _flush_partial_manifest()
         emit_progress(
             "step",
-            f"Skipped {step.step_id}; required step {parent_step_id} failed.",
+            f"Skipped {step.step_id}; required step {parent_step_id} provided no usable result.",
             status="skipped",
             run_id=run_id,
             step_id=step.step_id,
@@ -6098,7 +6099,7 @@ def record_session_step_outcomes(
                     evidence_id=evidence_id,
                     produced_by_step=step_id,
                 )
-        elif step_id not in failed:
+        elif step_id not in failed and not is_adjusted_model_dependency_skip(record):
             failed.append(step_id)
     if failed:
         session_event_log.log_failure_reason(

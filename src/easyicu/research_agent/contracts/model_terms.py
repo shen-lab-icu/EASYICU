@@ -468,6 +468,13 @@ class PlannedModelRequirement(BaseModel):
             "is not the same statement as null."
         ),
     )
+    optional_covariates: List[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+        description=(
+            "Prespecified logistic fallback only. If the full model is not estimable, "
+            "one separate reduced model may omit exactly these covariates on the same rows."
+        ),
+    )
     covariate_rationales: Dict[str, str] = Field(
         default_factory=dict,
         description=(
@@ -647,6 +654,15 @@ class PlannedModelRequirement(BaseModel):
                     f"{self.exposure_source!r}; adjusting for the exposure "
                     "removes the association the requirement declares"
                 )
+        if self.optional_covariates:
+            optional = set(self.optional_covariates)
+            if (
+                self.method_family != ASSOCIATION_LOGIT_ESTIMATOR
+                or not optional < set(self.covariates or ())
+                or len(optional) != len(self.optional_covariates)
+                or self.effect_modifiers
+            ):
+                raise ValueError("optional_covariates must be a unique proper subset of the logistic adjustment set")
         rationale_keys = set(self.covariate_rationales)
         temporal_keys = set(self.covariate_temporal_roles)
         if rationale_keys or temporal_keys:

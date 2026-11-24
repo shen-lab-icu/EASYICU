@@ -32,6 +32,7 @@ contract.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import json
 import os
 import textwrap
@@ -41,6 +42,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from ...authority.declared_levels import execution_model_requirement
 from ...authority.plausibility import FlagOnlyPlausibilityScope
 from ...contracts.association_execution import (
+    AdjustedModelNonEstimability,
+    AdjustedModelReason,
     association_estimator_kind,
     association_execution_verdict,
 )
@@ -336,6 +339,8 @@ def adjusted_association_executor_scaffold(
     preparation = preparation_for_step(step)
     if preparation is not None:
         declared_missing += "\n        declared_model[\"data_preparation\"] = " + repr(preparation.model_dump(mode="json"))
+    if requirement.optional_covariates:
+        declared_missing += "\n        declared_model[\"optional_covariates\"] = " + repr(requirement.optional_covariates)
     receipt_code = (
         render_standard_plausibility_receipt_code(
             plausibility_scope, frame_name="frame"
@@ -392,6 +397,7 @@ def adjusted_association_executor_scaffold(
             cohort_path=cohort_path,
             typed_cohort_input=typed_cohort_input,
             emit_step_summary=False,
+            complete_non_estimable=True,
             **declared_model,
         )
         """
@@ -409,7 +415,8 @@ def adjusted_association_executor_scaffold(
         "    json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False),",
         '    encoding="utf-8",',
         ")",
-        "print(json.dumps(summary, ensure_ascii=False, allow_nan=False))",
+        'if summary.get("estimable") is not False:',
+        "    print(json.dumps(summary, ensure_ascii=False, allow_nan=False))",
     ]
 
     return HostScaffoldedScript(
@@ -584,6 +591,7 @@ def _cluster_groups(
     *,
     frame: Any,
     dependence: PlannedDependenceRequirement | None,
+    require_multiple_groups: bool = True,
 ) -> tuple[Any, str]:
     """Return runtime groups from the exact plan declaration.
 
@@ -609,12 +617,146 @@ def _cluster_groups(
         resolved = resolve_patient_groups(
             series.astype("object").tolist(),
             requirement=dependence,
+            require_multiple_groups=require_multiple_groups,
         )
     except PatientGroupResolutionError as exc:
         raise AdjustedAssociationError(str(exc)) from exc
     groups = series.astype("object").copy()
     groups.iloc[:] = list(resolved.groups)
     return groups, dependence.variance_estimator
+
+
+def _separated_binary_design(design: Any, outcome: Any) -> bool:
+    """Test for a separating direction, including a boundary with ties."""
+    import numpy as np
+    from scipy.optimize import linprog
+
+    matrix = np.column_stack((np.ones(len(design)), design.to_numpy(dtype=float)))
+    matrix /= np.maximum(1.0, np.abs(matrix).max(axis=0))
+    signed = matrix * (2.0 * outcome.to_numpy(dtype=float)[:, None] - 1.0)
+    result = linprog(-signed.mean(axis=0), A_ub=-signed, b_ub=np.zeros(len(design)),
+                     bounds=(-1, 1), method="highs")
+    if not result.success:
+        raise AdjustedAssociationError("binary design separation could not be adjudicated")
+    return float(-result.fun) > 1e-9
+
+
+def _pre_fit_reason(kind: str, design: Any, outcome: Any, groups: Any) -> AdjustedModelReason | None:
+    parameters = _design_parameter_count(kind, design, outcome)
+    if kind in {"logistic", "glm_poisson"}:
+        if not outcome.isin((0, 1)).all():
+            raise AdjustedAssociationError("declared binary outcome is not coded 0/1")
+        # Use the smaller outcome class and the realized design, including its intercept.
+        if min(int(outcome.sum()), int(len(outcome) - outcome.sum())) < parameters:
+            return "adjusted_model_not_estimable_insufficient_events"
+    if groups is not None and groups.nunique() <= parameters:
+        return "adjusted_model_not_estimable_singular_cluster_covariance"
+    return None
+
+
+def _design_parameter_count(kind: str, design: Any, outcome: Any) -> int:
+    if kind == "proportional_odds":
+        return design.shape[1] + outcome.nunique() - 1
+    return design.shape[1] + (2 if kind == "negative_binomial" else 1)
+
+
+def _post_fit_reason(kind: str, result: Any, design: Any, outcome: Any, groups: Any) -> AdjustedModelReason | None:
+    import numpy as np
+
+    notes = (result.notes or "").casefold()
+    if kind == "logistic" and _separated_binary_design(design, outcome):
+        return "adjusted_model_not_estimable_separation"
+    if groups is not None:
+        covariance = np.asarray(getattr(result, "coefficient_covariance", getattr(result, "cluster_covariance", ())))
+        if (
+            covariance.size and (
+                not np.isfinite(covariance).all()
+                or np.linalg.matrix_rank(covariance, hermitian=True) < covariance.shape[0]
+            )
+        ) or ("singular matrix" in notes and np.linalg.matrix_rank(
+            np.column_stack((np.ones(len(design)), design.to_numpy(dtype=float)))
+        ) == design.shape[1] + 1):
+            return "adjusted_model_not_estimable_singular_cluster_covariance"
+    if not result.converged and ("did not converge" in notes or "nonconver" in notes):
+        return "adjusted_model_not_estimable_nonconvergence"
+    return None
+
+
+def _reduced_fit(
+    *, optional_covariates: Sequence[str], design: Any, outcome: Any, groups: Any,
+    focal_term: str, sources: Mapping[str, str], variance_estimator: str,
+) -> dict[str, Any]:
+    retained = [column for column in design if sources.get(column) not in optional_covariates]
+    reduced = design[retained]
+    receipt: dict[str, Any] = {
+        "method": "prespecified_reduced_logistic",
+        "analysis_role": "sensitivity",
+        "dropped_covariates": list(optional_covariates),
+        "status": "not_estimable",
+    }
+    reason = _pre_fit_reason("logistic", reduced, outcome, groups)
+    if reason is None:
+        fit = fit_estimator(cohort=None, X=reduced, y=outcome, kind="logistic", term=focal_term,
+                            source_by_design_column=sources, variance_estimator=variance_estimator,
+                            cluster_groups=groups)
+        reason = _post_fit_reason("logistic", fit, reduced, outcome, groups)
+        estimate, low, high = (_finite(value) for value in (fit.point_estimate, fit.ci_low, fit.ci_high))
+        if reason is None and fit.converged and not fit.separation_detected and None not in (estimate, low, high):
+            return {**receipt, "status": "estimated", "effect_scale": "odds_ratio",
+                    "point": estimate, "interval": [low, high]}
+    return {**receipt, "reason_code": reason or "adjusted_model_reduced_fit_unavailable"}
+
+
+def _non_estimable_summary(
+    *, reason: AdjustedModelReason, requirement_id: str, analysis_role: str, design: Any,
+    outcome: Any, groups: Any, kind: str, repair: dict[str, Any] | None,
+) -> Dict[str, Any]:
+    receipt = AdjustedModelNonEstimability(
+        requirement_id=requirement_id, analysis_role=analysis_role, reason_code=reason,
+        analyzed_rows=len(design), outcome_events=int(outcome.sum()) if kind in {"logistic", "glm_poisson"} else None,
+        design_parameters=_design_parameter_count(kind, design, outcome),
+        cluster_groups=int(groups.nunique()) if groups is not None else None,
+        bounded_repair=repair,
+    )
+    return {"status": "ok", "estimable": False, "reason_code": reason,
+            "non_estimability": receipt.model_dump(mode="json"), "output_files": {}}
+
+
+class _AdjustedModelNotEstimable(PreparationRefusal):
+    """Carry the exact fit receipt through the registered preparation path."""
+
+    def __init__(self, summary: Dict[str, Any]) -> None:
+        self.summary = summary
+        super().__init__(summary["reason_code"], "The declared adjusted model has no estimate.")
+
+
+def _fit_estimable_design(fit, *, requirement_id, analysis_role, optional_covariates, **options):
+    import pandas as pd
+
+    design, outcome, kind, groups = (options[key] for key in ("X", "y", "kind", "cluster_groups"))
+    if kind in {"logistic", "glm_poisson"}:
+        outcome = pd.to_numeric(outcome, errors="coerce")
+    reason = _pre_fit_reason(kind, design, outcome, groups)
+    if reason is None:
+        try:
+            result = fit(**options)
+        except ValueError as exc:
+            if str(exc) != "declared outcome model did not converge":
+                raise
+            reason = "adjusted_model_not_estimable_nonconvergence"
+        else:
+            reason = _post_fit_reason(kind, result, design, outcome, groups)
+            if reason is None:
+                return result
+    repair = _reduced_fit(
+        optional_covariates=optional_covariates, design=design, outcome=outcome, groups=groups,
+        focal_term=options["term"], sources=options["source_by_design_column"],
+        variance_estimator=options["variance_estimator"],
+    ) if optional_covariates else None
+    raise _AdjustedModelNotEstimable(_non_estimable_summary(
+        reason=reason, requirement_id=requirement_id, analysis_role=analysis_role,
+        design=design, outcome=outcome, groups=groups, kind=kind, repair=repair,
+    ))
 
 
 def run_adjusted_association_from_env(
@@ -639,6 +781,8 @@ def run_adjusted_association_from_env(
     emit_step_summary: bool = True,
     output_dir: Any = None,
     data_preparation: DataPreparationPlan | Dict[str, Any] | None = None,
+    complete_non_estimable: bool = False,
+    optional_covariates: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Fit the declared model and write the estimates table.
 
@@ -648,12 +792,8 @@ def run_adjusted_association_from_env(
     the headline -- see the column block above for why that is declared rather
     than inferred.
 
-    A model that cannot be fitted as declared raises rather than writing a row
-    with a null estimate.  A null primary effect is not a weaker result: it is
-    an absent one, and a table that carries it still satisfies the step's
-    declared output while telling the reader nothing.  The estimator's own note
-    (rank-deficient design, no complete rows, non-convergence, too few rows)
-    travels in the message so the failure names itself.
+    The registered runner may complete with an explicit non-estimability
+    receipt. Fit-configuration and input errors still raise.
     """
 
     import pandas as pd  # local data-frame operations
@@ -710,6 +850,12 @@ def run_adjusted_association_from_env(
             "declared model term roster is invalid: " + str(exc)
         ) from exc
     adjustment = [item.name for item in adjustment_terms]
+    if optional_covariates and (
+        not complete_non_estimable or estimator_kind != "logistic"
+        or not set(optional_covariates) < set(adjustment)
+        or len(set(optional_covariates)) != len(optional_covariates)
+    ):
+        raise AdjustedAssociationError("invalid prespecified reduced logistic adjustment set")
     needed = [outcome, *[item.name for item in parsed_terms]]
     if parsed_outcome is not None and parsed_outcome.count:
         needed.extend(parsed_outcome.input_columns)
@@ -728,6 +874,7 @@ def run_adjusted_association_from_env(
     cluster_groups, variance_estimator = _cluster_groups(
         frame=model_frame,
         dependence=parsed_dependence,
+        require_multiple_groups=not complete_non_estimable,
     )
     try:
         compiled = None if preparation is not None and preparation.missing_data is not None else primary_model_rows(
@@ -762,34 +909,43 @@ def run_adjusted_association_from_env(
         focal_term = _contrast_column(exposure, primary)
     else:
         focal_term = exposure_term.name
-    if preparation is not None and preparation.missing_data is not None:
-        compiled, result, imputation_diagnostics, missing_sensitivity = fit_association_missing_data(
-            model_frame, plan=preparation, terms=parsed_terms, exposure=exposure, outcome=outcome,
-            focal_term=focal_term, kind=estimator_kind, variance_estimator=variance_estimator, cluster_groups=cluster_groups,
-            outcome_definition=parsed_outcome, fit_function=fit_declared_outcome if parsed_outcome is not None else None,
+    has_missing_policy = preparation is not None and preparation.missing_data is not None
+    fitting_function = fit_declared_outcome if parsed_outcome is not None else fit_estimator
+    if complete_non_estimable:
+        fitting_function = partial(
+            _fit_estimable_design, fitting_function, requirement_id=requirement_id, analysis_role=analysis_role,
+            # A per-imputation reduced fit would have no registered pooling rule.
+            optional_covariates=optional_covariates if not has_missing_policy else (),
         )
-    else:
-        fitting_rows = compiled.design.index
-        fitting_function = fit_declared_outcome if parsed_outcome is not None else fit_estimator
-        fitting_options = (
-            {"definition": parsed_outcome, "frame": model_frame} if parsed_outcome is not None
-            else {"cohort": None}
-        )
-        try:
+    try:
+        if has_missing_policy:
+            compiled, result, imputation_diagnostics, missing_sensitivity = fit_association_missing_data(
+                model_frame, plan=preparation, terms=parsed_terms, exposure=exposure, outcome=outcome,
+                focal_term=focal_term, kind=estimator_kind, variance_estimator=variance_estimator,
+                cluster_groups=cluster_groups, outcome_definition=parsed_outcome, fit_function=fitting_function,
+            )
+        else:
+            fitting_rows = compiled.design.index
+            fitting_options = (
+                {"definition": parsed_outcome, "frame": model_frame} if parsed_outcome is not None
+                else {"cohort": None}
+            )
             result = fitting_function(
                 **fitting_options,
-                X=compiled.design,
-                y=model_frame.loc[fitting_rows, outcome],
-                kind=estimator_kind,
-                term=focal_term,
-                source_by_design_column=compiled.source_by_design_column,
-                variance_estimator=variance_estimator,
-                cluster_groups=(
-                    cluster_groups.loc[fitting_rows] if cluster_groups is not None else None
-                ),
+                X=compiled.design, y=model_frame.loc[fitting_rows, outcome], kind=estimator_kind, term=focal_term,
+                source_by_design_column=compiled.source_by_design_column, variance_estimator=variance_estimator,
+                cluster_groups=cluster_groups.loc[fitting_rows] if cluster_groups is not None else None,
             )
-        except ValueError as exc:
-            raise AdjustedAssociationError(str(exc)) from exc
+    except _AdjustedModelNotEstimable as exc:
+        if emit_step_summary:
+            destination = Path(output_dir) if output_dir is not None else Path(os.environ["STEP_OUT_DIR"])
+            destination.mkdir(parents=True, exist_ok=True)
+            (destination / "step_summary.json").write_text(json.dumps(exc.summary, allow_nan=False), encoding="utf-8")
+        return exc.summary
+    except ValueError as exc:
+        if has_missing_policy:
+            raise
+        raise AdjustedAssociationError(str(exc)) from exc
     fitting_rows = compiled.design.index
     estimate = _finite(result.point_estimate)
     ci_low = _finite(result.ci_low)

@@ -2048,6 +2048,7 @@ def declared_product_contract_findings(
     effect_figure_source_authorized: bool = False,
     out_dir: Path | None = None,
     trajectory_role_contract_applies: bool = True,
+    unavailable_adjusted_model_product: bool = False,
 ) -> list[ValidationFinding]:
     """Validate declared-product realization and scientific output scope."""
 
@@ -2098,7 +2099,9 @@ def declared_product_contract_findings(
     # gate by omitting the modern registry entirely.
     missing = (
         sorted(declared - registered)
-        if out_dir is not None or _has_product_registry(step_summary)
+        if not unavailable_adjusted_model_product and (
+            out_dir is not None or _has_product_registry(step_summary)
+        )
         else []
     )
     if missing:
