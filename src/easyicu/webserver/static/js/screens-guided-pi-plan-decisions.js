@@ -96,10 +96,24 @@
      and the host-derived covariate bindings kept visible until the researcher reviews them. */
   function cardExtras(review, code, helpers) {
     const { skipForward = false } = helpers || {};
+    const fallback = code === 'operator_plan_approval_required'
+      ? exhaustedPlanReviewHtml(review?.exhausted_plan_review, helpers) : '';
     return {
       forwardActions: !skipForward && FORWARD_CARD_CODES.includes(code) ? forwardActionsHtml(review, helpers) : '',
-      bindings: hostDerivedBindingsHtml(review, helpers),
+      bindings: fallback + hostDerivedBindingsHtml(review, helpers),
     };
+  }
+
+  function exhaustedPlanReviewHtml(card, { tr, esc }) {
+    if (card?.confirm_action !== 'confirm_plan_review' || !Array.isArray(card.open_items)) return '';
+    const items = card.open_items.map(item => `<li><strong>${esc(item.clause)}</strong><br>${esc(item.reason)}</li>`).join('');
+    return `<section class="gpi-confirmation-data-status" data-gpi-exhausted-plan-review><strong>${esc(tr(
+      'Recommended: proceed with the covered plan',
+      '建议按已覆盖的方案继续',
+    ))}</strong><p>${esc(tr(
+      'Approve the plan to run the covered analyses. These unanswered items will remain open in the draft.',
+      '批准方案后将执行已覆盖的分析。以下未回答的事项将保留在草稿的待办列表中。',
+    ))}</p><ul>${items}</ul></section>`;
   }
 
   function covariateOperationalizationStopHtml(stopDetails, { tr, esc, disabled = false }) {

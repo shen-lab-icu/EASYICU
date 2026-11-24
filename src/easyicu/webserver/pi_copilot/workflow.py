@@ -817,6 +817,8 @@ def build_research_workflow_snapshot(
     plan_review_summary = (
         {
             "run_id": str(review_authority.get("run_id") or "")[:160],
+            **({"exhausted_plan_review": review_authority["exhausted_plan_review"]}
+               if review_authority.get("exhausted_plan_review") else {}),
             **(
                 {"submission_profile_ref": review_authority.get("submission_profile_ref")}
                 if review_authority.get("submission_profile_ref")

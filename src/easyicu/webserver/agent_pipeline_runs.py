@@ -47,7 +47,9 @@ from easyicu.webserver.execution_failure import (
 )
 
 from easyicu.research_agent.orchestration.workflow import plan_repair_receipt
-from easyicu.research_agent.authority.plan_review import PlanReviewAuthority
+from easyicu.research_agent.authority.plan_review import (
+    PlanReviewAuthority, exhausted_plan_review, recommended_plan_review_decision,
+)
 from easyicu.research_agent.authority.run_input import (
     RunInputCapsuleV2,
     RunInputCapsuleV3,
@@ -717,13 +719,38 @@ def _pending_plan_approval_allowed(
     if pending is None or not plan_recommendation_complete:
         return False
     review = _load_pending_scientific_review(run_dir, pending)
-    if not review or review.get("approval_allowed") is not True:
+    if not _scientific_review_allows_covered_plan(review, pending.requests):
         return False
     from easyicu.research_agent.planning.population_review import request_allows_approval
     from easyicu.webserver.pi_copilot.population_acceptance import accepted_ids_for_request
 
     return all(request_allows_approval(request, accepted_ids_for_request(population_acceptance, request))
                for request in pending.requests)
+
+
+def _scientific_review_allows_covered_plan(review: Mapping[str, Any], requests: Sequence[Any]) -> bool:
+    if review.get("approval_allowed") is True:
+        return True
+    if not review or (card := exhausted_plan_review(requests)) is None:
+        return False
+    from easyicu.research_agent.orchestration.workflow import scientific_omissions
+
+    parsed = PlanScientificReview.model_validate(review)
+    if parsed.plan_sha256 != requests[0].payload["plan_review_authority"]["plan_sha256"]:
+        return False
+    omissions = scientific_omissions(parsed)
+    return bool(omissions) and all(item in card.open_items for item in omissions)
+
+
+def _exhausted_plan_review_projection(pending: Any) -> Dict[str, Any]:
+    card = exhausted_plan_review(pending.requests) if pending is not None else None
+    if card is None:
+        return {}
+    payload = card.model_dump(mode="json")
+    for item in payload["open_items"]:
+        for key in ("clause", "reason"):
+            item[key] = run_artifact_disclosure.browser_review_summary(item[key])
+    return {"exhausted_plan_review": payload}
 
 
 
@@ -775,7 +802,7 @@ def _pending_review_reason_code(
         or scientific_plan_review.get("schema_version") != CURRENT_SCIENTIFIC_REVIEW_SCHEMA_VERSION
     ):
         return "scientific_plan_review_policy_stale"
-    if scientific_plan_review.get("approval_allowed") is not True:
+    if not _scientific_review_allows_covered_plan(scientific_plan_review, (request,)):
         return "plan_scientific_changes_required"
     from easyicu.research_agent.planning.population_review import NOT_APPLIED_STOP, request_allows_approval
     from easyicu.webserver.pi_copilot.population_acceptance import accepted_ids_for_request
@@ -5707,6 +5734,7 @@ def _write_projection(
     )
     source_manifest = {
         "schema_version": "easyicu.web-research-pipeline-projection/1",
+        **(_exhausted_plan_review_projection(pending) if current_review_approval_allowed else {}),
         "source": run_context["source"],
         "submission_profile_ref": recorded_submission_profile_ref(
             manifest=_read_json(run_dir / "manifest.json", {}) if run_dir else None,
@@ -6173,6 +6201,7 @@ def pending_review(run_id: Any) -> Optional[Dict[str, Any]]:
         current_review_approval_allowed = False
     return {
         **({"deferred_input_scope": deferred_scope} if deferred_scope is not None else {}),
+        **(_exhausted_plan_review_projection(pending) if current_review_approval_allowed else {}),
         "run_id": pending.run_id,
         "deliverables": reviewed_plan.get("deliverables"),
         "deliverables_require_article": (
@@ -9647,6 +9676,7 @@ def make_research_pipeline_run_runner(
             # population compilation; no request-supplied proof is trusted.
             from easyicu.webserver.first_observed_run_guard import host_first_observed_review_scope
 
+            from easyicu.research_agent.orchestration.profiles import is_paper_facing_profile
             from easyicu.research_agent.orchestration.workflow import PLAN_REPAIR_LIMIT, run_plan_with_repairs
 
             def invoke_candidate():
@@ -9668,6 +9698,7 @@ def make_research_pipeline_run_runner(
                         and execution_resume_target is None and development_resume_binding is None
                         and grouped_continuation is None and not analysis_only_execution
                     ),
+                    offer_exhausted_review=not config.planner_only and not is_paper_facing_profile(submission_profile.name),
                 )
             if execution_resume_target is not None and isinstance(
                 outcome, HumanReviewPending
@@ -9679,7 +9710,7 @@ def make_research_pipeline_run_runner(
                 )
             if isinstance(outcome, HumanReviewPending):
                 run_dir = Path(outcome.run_dir)
-                if source_agent_plan_revision_codes:
+                if source_agent_plan_revision_codes and exhausted_plan_review(outcome.requests) is None:
                     outcome = _mark_nonconvergent_plan_revision(
                         outcome,
                         source_codes=source_agent_plan_revision_codes,
@@ -9905,6 +9936,7 @@ def resume_research_pipeline(
     current_study_context: Optional[Mapping[str, Any]] = None,
     provider_environment: Optional[Mapping[str, str]] = None,
     require_recorded_decision: bool = False,
+    confirm_recommended_default: bool = False,
 ) -> Dict[str, Any]:
     """Resume one digest-bound plan review, including after host restart."""
 
@@ -10032,6 +10064,13 @@ def resume_research_pipeline(
             "research_pipeline_planner_canary_execution_blocked",
             "A Planner-only canary cannot approve or execute its proposed plan.",
         )
+    if confirm_recommended_default and (
+        resolved != "approved" or exhausted_plan_review(entry.pending.requests) is None
+    ):
+        raise ResearchPipelineRunError(
+            "research_pipeline_review_decision_invalid",
+            "The current review has no recommended partial-plan confirmation.",
+        )
     if resolved == "approved" and not _plan_has_complete_reviewable_recommendation(
         _pending_plan_authority(entry.pending)
     ):
@@ -10054,7 +10093,7 @@ def resume_research_pipeline(
                 "scientific_plan_review_policy_stale",
                 "This plan was reviewed under an older scientific policy and must be regenerated before approval.",
             )
-        if current_review.get("approval_allowed") is not True:
+        if not _scientific_review_allows_covered_plan(current_review, entry.pending.requests):
             raise ResearchPipelineRunError(
                 "scientific_plan_review_changes_required",
                 "The current scientific review requires plan changes before approval.",
@@ -10126,6 +10165,8 @@ def resume_research_pipeline(
                 "This review already has a different durable decision.",
             )
         decisions = stored_decisions
+    elif confirm_recommended_default:
+        decisions = [recommended_plan_review_decision(entry.pending.requests[0]).model_dump(mode="json")]
     else:
         decided_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         from easyicu.webserver.pi_copilot.population_acceptance import (

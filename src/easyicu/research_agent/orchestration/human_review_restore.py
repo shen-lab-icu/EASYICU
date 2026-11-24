@@ -95,6 +95,7 @@ def persist_human_review_records(
     if not records:
         return
     decision_records = [dict(item) for item in records]
+    contains_open_items = any(record.get("plan_review_open_items") for record in decision_records)
     if is_paper_facing_profile(submission_profile_name):
         unauthenticated = [
             str(record.get("review_id") or "<unknown>")
@@ -120,13 +121,17 @@ def persist_human_review_records(
     evidence.register_file(
         kind="log",
         description=(
-            "Operator decisions for the human-review interrupts raised by this "
+            "Decisions for the plan-review interrupts raised by this "
             "run, with server-stamped decision time and authority digest."
         ),
         source_path=decisions_path,
         evidence_id="human_review_decisions",
         producer="pipeline",
-        generation_mode="human_confirmed",
+        generation_mode=(
+            "system" if all(record.get("reviewer_identity_source") == "system" for record in decision_records)
+            else "human_confirmed"
+        ),
+        **({"metadata": {"contains_plan_review_open_items": True}} if contains_open_items else {}),
     )
     rejected = [
         str(record.get("review_id") or "<unknown>")
