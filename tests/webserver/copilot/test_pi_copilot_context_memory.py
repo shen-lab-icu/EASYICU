@@ -221,7 +221,7 @@ def test_pinned_sdk_reinjects_fresh_owner_state_after_real_compaction(tmp_path: 
     if not sdk.is_file() or not ai.is_file():
         pytest.skip("Pinned Pi Node dependencies are not installed")
     package = json.loads((sdk.parent.parent / "package.json").read_text())
-    assert package["version"] == "0.84.1"
+    assert package["version"] == "1.6.0"
     _check(f"""
       import {{createAgentSession, createExtensionRuntime, convertToLlm, ModelRuntime,
         SessionManager, SettingsManager}} from {json.dumps(sdk.as_uri())};

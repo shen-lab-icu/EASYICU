@@ -61,15 +61,15 @@ def test_pi_packages_and_upstream_commit_are_exactly_pinned() -> None:
     package = json.loads((APP_DIR / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((APP_DIR / "package-lock.json").read_text(encoding="utf-8"))
 
-    assert package["dependencies"]["@earendil-works/pi-coding-agent"] == "0.84.1"
-    assert package["dependencies"]["@earendil-works/pi-ai"] == "0.84.1"
-    assert package["overrides"]["@earendil-works/pi-agent-core"] == "0.84.1"
+    assert package["dependencies"]["@earendil-works/pi-coding-agent"] == "1.6.0"
+    assert package["dependencies"]["@earendil-works/pi-ai"] == "1.6.0"
+    assert package["overrides"]["@earendil-works/pi-agent-core"] == "1.6.0"
     assert (
         lock["packages"][""]["dependencies"]["@earendil-works/pi-coding-agent"]
-        == "0.84.1"
+        == "1.6.0"
     )
     entrypoint = (APP_DIR / "src" / "main.mjs").read_text(encoding="utf-8")
-    assert "9dd90a49711d088b86fdd9b4aea575913a8328a8" in entrypoint
+    assert "faac585884ae2c013a6b1400f3e9e77f10b34bac" in entrypoint
     assert 'noTools: "builtin"' in entrypoint
     assert (
         'content: [{ type: "text", text: JSON.stringify(modelVisible) }]' in entrypoint
@@ -183,7 +183,7 @@ def test_upstream_multi_tool_batch_serializes_authority_mutations() -> None:
     if not node or not (APP_DIR / "node_modules").is_dir():
         pytest.skip("Pinned Pi Node runtime is unavailable")
     script = r"""
-import { runAgentLoop } from "./node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js";
+import { runAgentLoop } from "./node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js";
 import { Type } from "typebox";
 
 const outcomes = [];
