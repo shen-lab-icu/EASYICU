@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import List
 
+from ..contracts.family_primary import propensity_execution_verdict
 from ..contracts.figure_plan import ROBUSTNESS_FIGURE_KNOWN_INPUTS
 from ..contracts.step_families import (
     _CONTRACT_FAMILIES,
@@ -125,6 +126,10 @@ def _enforce_advanced_plan_contract(
             "log:anti_leakage_audit",
         ]
     elif family == "causal_inference":
+        if any(propensity_execution_verdict(step).claimed for step in plan.steps):
+            # The typed host owner declares its complete output roster. The
+            # generic suite would add products the executor does not promise.
+            return plan, []
         required_outputs = [
             "statistic:adjusted_effect",
             "statistic:max_smd_after_weighting",

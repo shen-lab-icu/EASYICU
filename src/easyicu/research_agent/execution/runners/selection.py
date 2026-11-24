@@ -21,6 +21,7 @@ from ...authority.time_varying_runtime import TimeVaryingRuntimeAuthority
 from ...authority.plausibility import FlagOnlyPlausibilityScope
 from ...contracts.time_varying_exposure import TIME_VARYING_ANALYSIS_KIND, G_METHOD_ACTION
 from ...contracts.time_varying_exposure import require_g_method_step
+from ...contracts.family_primary import PROPENSITY_PRIMARY_METHOD, propensity_execution_verdict
 from ...schema import AnalysisPlan, AnalysisStep
 from ..step_executor_registry import (
     AmbiguousExecutorOwnership,
@@ -341,7 +342,7 @@ def _build_registry() -> StepExecutorRegistry:
     from .prediction_subgroup_executor import prediction_subgroup_executor
     from .covariate_balance_executor import (
         covariate_balance_executor_code, covariate_balance_executor_owns_step,
-        covariate_balance_executor_verdict,
+        covariate_balance_executor_verdict, propensity_primary_executor_code,
     )
     from .cluster_sizes_executor import (
         cluster_sizes_consumed_input_keys, cluster_sizes_executor_code,
@@ -353,6 +354,17 @@ def _build_registry() -> StepExecutorRegistry:
 
     registry = StepExecutorRegistry()
     routes = (
+        StepExecutor(
+            key=PROPENSITY_PRIMARY_METHOD, analysis_kind=PROPENSITY_PRIMARY_METHOD,
+            applicable=lambda c: c.step.method == PROPENSITY_PRIMARY_METHOD,
+            owns=lambda c: propensity_execution_verdict(c.step).claimed,
+            declaration_verdict=lambda c: propensity_execution_verdict(c.step),
+            render=lambda c: propensity_primary_executor_code(c.step, plausibility_scope=c.plausibility_scope),
+            selection_reason="reviewed_propensity_primary_contract",
+            progress_message="Preparing propensity adjustment and fitting the marginal outcome model",
+            consumed_input_keys=lambda c: c.typed_cohort_inputs(),
+            host_sealed_renderer=True,
+        ),
         StepExecutor(
             key="covariate_balance", analysis_kind="covariate_balance",
             applicable=lambda c: c.step.scientific_action_id == "causal_emulation.covariate_balance",

@@ -694,7 +694,7 @@ _COMPONENT_ZH = {
     "time_to_event.subgroup_hr": ("亚组风险比与交互作用", "评估预设亚组中的效应异质性和交互作用。"),
     "time_to_event.rmst": ("限制性平均生存时间", "比较指定时间范围内两组的平均无事件时间。"),
     "time_to_event.competing_risks_cif": ("竞争风险累积发生率与 Gray 比较", "使用 Aalen–Johansen 方法描述目标事件的累积发生率，并进行分析级组间比较。"),
-    "causal_emulation.iptw_or": ("稳定化 IPTW 因果对比", "在目标试验方案下估计边际因果对比。"),
+    "causal_emulation.iptw_or": ("基线倾向评分加权或匹配", "对基线治疗进行稳定化加权或配对匹配，再拟合边际结局模型和稳健区间。"),
     "causal_emulation.covariate_balance": ("协变量平衡（加权前后）", "用固定分母的标准化差异和有效样本量描述已测协变量的平衡；平衡不代表已排除混杂。"),
     "causal_emulation.positivity_overlap": ("阳性与重叠诊断", "检查治疗组之间的倾向评分重叠和极端权重。"),
     "causal_emulation.propensity_adjustment": ("倾向评分匹配与稳定化加权", "生成匹配或加权诊断，并检查重叠与协变量平衡。"),

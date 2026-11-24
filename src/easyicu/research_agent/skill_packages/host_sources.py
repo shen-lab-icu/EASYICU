@@ -476,6 +476,11 @@ _COMPONENT_FUNCTIONS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "time_to_event.rmst": (("methods.rmst", ("rmst", "rmst_difference")),),
     "time_to_event.competing_risks_cif": (("methods.competing_risks", ("estimate_cif", "fit_fine_gray")),
                                          ("methods.gray_test", ("gray_test",))),
+    "causal_emulation.iptw_or": (
+        ("methods.propensity_weighting", ("estimate_propensity_scores", "compute_iptw_weights", "match_nearest_neighbor")),
+        ("execution.runners.covariate_balance_executor", ("run_propensity_primary", "_fit_propensity_outcome")),
+        ("robustness.estimators", ("fit_estimator",)),
+    ),
     "causal_emulation.covariate_balance": (("methods.propensity_weighting", ("compute_covariate_balance",)),
                                           ("execution.runners.covariate_balance_executor", ("run_covariate_balance",))),
     "causal_emulation.positivity_overlap": (("methods.doubly_robust", ("positivity_diagnostics",)),),

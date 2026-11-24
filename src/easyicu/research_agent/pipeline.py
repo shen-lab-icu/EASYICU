@@ -409,6 +409,8 @@ from .reporting.writer_evidence import (
 )
 from .planning import figure_plan_shaping as _figure_plan
 from .planning import final_plan_shape as _final_plan
+from .planning.primary_result_contract import named_propensity_plan
+from .planning.target_trial_configuration import bind_target_trial_method_switch
 from .orchestration.experiment_spec import ExperimentSpec, dump_experiment_spec
 from .orchestration import scientific_plan_review_gate as _scientific_plan_gate
 from .orchestration.development_locked_plan import read_development_locked_plan, bind_development_plan_capability
@@ -2318,12 +2320,7 @@ class ResearchAgentPipeline:
         used_mock_llm: bool,
     ) -> _PlanGenerationResult | _progressive_planning.ProgressiveDesignCanaryDraft:
         """Resume or generate one plan without shaping or persisting it."""
-        # Resume: reuse the locked plan from the prior run instead of
-        # re-planning. A non-deterministic planner would otherwise emit a
-        # *different* plan on resume, whose step_ids no longer match the
-        # completed-step skip set — so the "resume" would silently re-run the
-        # whole analysis under new names. Reusing the saved plan keeps the
-        # already-completed step_ids aligned and continues from the failed step.
+        # Reuse the locked plan on resume so completed step IDs stay aligned.
         reused_prior_plan = False
         reused_plan_path: Optional[Path] = None
         migrated_plan_path: Optional[Path] = None
@@ -2416,6 +2413,17 @@ class ResearchAgentPipeline:
             plan, development_authority_finding = development_authority_plan
             findings.append(development_authority_finding)
             plan_generation_mode = "development_execution_only_runtime_authority"
+        elif (
+            self._scientific_runtime_authorities.current_case is None
+            and self._config.bound_target_trial is None
+            and not self._config.development_stop_after_planner_outline
+            and self._config.development_progressive_resume_checkpoint_path is None
+            and (propensity_plan := named_propensity_plan(
+                agent_context, required_selection_mode=self._required_primary_cohort_selection_mode,
+            )) is not None
+        ):
+            plan = propensity_plan
+            plan_generation_mode = "host_baseline_propensity"
         elif skill_obj is not None:
             plan_generation_mode = "deterministic_skill"
             issues = skill_obj.validate_against(pd.read_parquet(cohort_path))
@@ -2565,11 +2573,7 @@ class ResearchAgentPipeline:
                         },
                     )
                 )
-            # A hosted model occasionally emits structurally-broken plan JSON
-            # (e.g. a stray time-window at the top level and no usable steps
-            # array) that normalises to 0 steps. An empty plan must never run:
-            # retry the real planner once, then fall back to the deterministic
-            # plan so the pipeline always executes a real analysis.
+            # Give an empty hosted plan one retry before deterministic fallback.
             if not plan.steps and self._enable_deterministic_planner_fallback:
                 retry_plan = None
                 try:
@@ -2622,11 +2626,7 @@ class ResearchAgentPipeline:
                     )
                     used_mock_llm = True
                     plan_generation_mode = "fallback"
-            # Structured-纳排 retry: if the plan implies an analysis cohort (a
-            # cohort / eligibility / attrition step) but left plan.cohort
-            # unstructured, the 纳排 is unenforceable free text. Give the planner
-            # one focused retry; adopt it only if it actually structures the
-            # cohort, so a good plan is never discarded when the retry doesn't.
+            # Retry an unstructured cohort once and adopt only executable criteria.
             if _final_plan.should_retry_unstructured_cohort(
                 plan, used_mock_llm=used_mock_llm, no_automatic_retries=self._config.no_automatic_retries,
             ):
@@ -2759,10 +2759,7 @@ class ResearchAgentPipeline:
                 long_trajectory_bound=long_trajectory_bound,
                 findings=findings,
             )
-        # The runtime contract may defer its adjustment roster to the reviewed
-        # plan. Seal it here, once, for every plan source, and keep the sealed
-        # authorities on the pipeline so validation, execution, review, and
-        # finalization all hold the digest the bound plan references.
+        # Every later phase uses the same sealed runtime and adjustment roster.
         self._scientific_runtime_authorities = (
             self._scientific_runtime_authorities.seal_for_plan(plan)
         )
@@ -2776,6 +2773,7 @@ class ResearchAgentPipeline:
             findings.extend(scientific_runtime_compile_findings)
             plan = _figure_plan.apply_runtime_bound_figure_contracts(plan, findings)
             plan = self._services.normalize_deferred_review_interval(plan=plan, context=agent_context)
+            plan = bind_target_trial_method_switch(plan, self._config.bound_target_trial)
         self._services.validate_plan_revision(plan=plan, context=agent_context, run_dir=run_dir)
         # The endpoint half of the same declaration, checked for every plan
         # rather than only inside the cohort branch above: a family can require

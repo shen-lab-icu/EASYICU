@@ -9,6 +9,14 @@ from easyicu.outcome_availability import fixed_horizon_mortality_endpoint
 
 from ..contracts.association_execution import association_execution_verdict
 from ..contracts.capability_ids import LANDMARK_SPLINE_ASSOCIATION_CAPABILITY_ID
+from ..contracts.diagnostic_specs import BALANCE_OUTPUTS
+from ..contracts.family_primary import (
+    PROPENSITY_EFFECT_PRODUCT,
+    PROPENSITY_PRIMARY_METHOD,
+    FamilyPrimaryResultRequirement,
+    PropensityPrimarySpec,
+    propensity_execution_verdict,
+)
 from ..contracts.model_terms import (
     PreparationRefusal,
     preparation_for_step,
@@ -25,14 +33,183 @@ from ..contracts.source_feasibility_validation import (
 from ..contracts.survival import SURVIVAL_PH_DIAGNOSTIC_PRODUCT
 from ..contracts.survival_execution import survival_execution_verdict
 from ..contracts.time_units import canonical_time_unit
+from ..research_context.materialization_window import context_column_windows
+from ..research_context.stay_events import whole_stay_event_columns
+from ..research_context.temporal_semantics import window_extends_after_anchor
 from ..schema import (
     SURVIVAL_ANALYSIS_RECEIPT_PRODUCT,
     AnalysisPlan,
     AnalysisStep,
+    ArtifactConsumptionContract,
+    CohortDefinitionSpec,
     ResearchContext,
 )
+from .adjustment_authority import AdjustmentSetAuthority
 from .analysis_types import infer_analysis_type
 from .capability_registry import resolve_primary_capability
+from .cohort_contract import CohortDefinition
+from .dependence_authority import context_patient_group_authority
+from .question_requirements import question_effect_measures
+
+
+_PSM_WORDS = r"\b(?:PSM|propensity[\s-]+score\s+matching)\b|倾向评分匹配"
+_IPTW_WORDS = r"\b(?:IPTW|inverse[\s-]+probability[\s-]+of[\s-]+treatment[\s-]+weighting)\b|逆概率(?:治疗)?加权"
+PROPENSITY_REQUEST = re.compile(rf"(?P<psm>{_PSM_WORDS})|(?P<iptw>{_IPTW_WORDS})", re.I)
+PROPENSITY_WORDS = rf"(?:{_PSM_WORDS}|{_IPTW_WORDS})"
+_BASELINE_ASSIGNMENT = re.compile(
+    r"\b(?:assignment|assigned|treatment|treated|therapy|initiat\w*|exposure|received|receiving)"
+    r"[\w -]{0,35}\bat\s+(?:baseline|time\s+zero|index\s+time|(?:ICU\s+)?admission)\b"
+    r"|\bbaseline\s+(?:treatment|therapy|assignment|exposure)\b"
+    r"|(?:零时点|基线时|入院时|入ICU时).{0,16}(?:治疗|用药|给药)",
+    re.I,
+)
+_DELAYED_ASSIGNMENT = re.compile(
+    r"\b(?:grace period|initiation window|(?:initiat\w*|start\w*|receiv\w*)"
+    r"[^.;,]{0,30}\bwithin\s+\d+)|宽限期|(?:小时|天)内.{0,12}(?:启动|开始|给予)",
+    re.I,
+)
+_EFFECT_SCALES = {
+    "risk_difference": r"\b(?:risk differences?|absolute risk reduction)\b|风险差",
+    "mean_difference": r"\bmean differences?\b|均值差",
+}
+
+
+def named_propensity_estimators(question: str) -> tuple[str, ...]:
+    """Read an explicitly named preparation method, with ambiguity preserved."""
+    return tuple(dict.fromkeys(
+        match.lastgroup for match in PROPENSITY_REQUEST.finditer(question)
+        if not re.search(r"\b(?:without|avoid|excluding|no)\s+(?:using\s+)?$", question[:match.start()], re.I)
+    ))
+
+
+def has_baseline_propensity_timing(question: str) -> bool:
+    return bool(_BASELINE_ASSIGNMENT.search(question) and not _DELAYED_ASSIGNMENT.search(question))
+
+
+def propensity_effect_scale(question: str, endpoint_kind: str | None) -> str | None:
+    """Resolve a supported marginal contrast without substituting a scale."""
+    if re.search(r"\b(?:hazard ratios?|rate ratios?|conditional odds ratios?)\b|危害比|风险率比", question, re.I):
+        return None
+    stated = {item.measure for item in question_effect_measures(question)}
+    stated.update(scale for scale, pattern in _EFFECT_SCALES.items() if re.search(pattern, question, re.I))
+    if endpoint_kind == "binary":
+        allowed, default = {"odds_ratio", "risk_ratio", "risk_difference"}, "odds_ratio"
+    elif endpoint_kind == "continuous":
+        allowed, default = {"mean_difference"}, "mean_difference"
+    else:
+        return None
+    return next(iter(stated), default) if len(stated) <= 1 and stated <= allowed else None
+
+
+def propensity_estimand_supported(question: str, method: str) -> bool:
+    """Keep the requested target population and matching design intact."""
+    ate = re.search(r"\bATE\b|\baverage treatment effect (?:in|among) (?:the )?(?:full|entire|study)\b", question, re.I)
+    att = re.search(r"\bATT\b|\b(?:treatment )?effect (?:on|among) the treated\b", question, re.I)
+    replacement = re.search(r"\bmatch\w*\s+with replacement\b|有放回匹配", question, re.I)
+    return not (method == "psm" and (ate or replacement) or method == "iptw" and att)
+
+
+def named_propensity_plan(
+    context: ResearchContext,
+    *,
+    required_selection_mode: str | None = None,
+) -> AnalysisPlan | None:
+    """Bind the stated method to a host outcome fit and measured balance."""
+    question = context.research_question
+    methods = named_propensity_estimators(question)
+    if (
+        infer_analysis_type(context).key != "causal_inference"
+        or len(methods) != 1
+        or not propensity_estimand_supported(question, methods[0])
+        or not has_baseline_propensity_timing(question)
+        or required_selection_mode not in {None, "all_input_rows"}
+        or context_declares_source_feasibility_scope(context)
+    ):
+        return None
+    treatment, outcome = context.primary_exposure, context.target_outcome
+    exposure = context.variable(treatment) if treatment else None
+    if treatment in whole_stay_event_columns(context):
+        return None
+    windows = context_column_windows(context)
+    domain = (exposure.observed_domain or {}) if exposure else {}
+    binary_treatment = exposure is not None and (
+        exposure.dtype.lower() in {"bool", "boolean"}
+        or (domain.get("is_binary") and domain.get("min") == 0 and domain.get("max") == 1)
+    )
+    endpoint = context.endpoint
+    scale = propensity_effect_scale(question, endpoint.kind if endpoint else None)
+    if (not binary_treatment or endpoint is None or endpoint.name != outcome or scale is None
+            or (endpoint.kind == "binary" and set(endpoint.levels or ()) != {0, 1})
+            or not context.variable(outcome) or not context.cohort.id_columns):
+        return None
+    adjustment = AdjustmentSetAuthority.from_context(context)
+    covariates = list(adjustment.operational_covariates)
+    if (adjustment.selection != "exact" or not covariates
+            or set(covariates) != set(adjustment.operational_temporal_roles)
+            or any(
+                (column := context.variable(name)) is None
+                or not re.fullmatch(r"(?:u?int|float)\d+|bool(?:ean)?", column.dtype, re.I)
+                for name in covariates
+            )):
+        return None
+    if any(
+        name in windows and window_extends_after_anchor(windows[name].label)
+        for name in (treatment, *covariates)
+    ):
+        return None
+    identity = context.cohort.provenance.get("unit_id_column") or context.cohort.id_columns[0]
+    if identity not in context.cohort.id_columns or len({identity, treatment, outcome, *covariates}) != len(covariates) + 3:
+        return None
+    dependence = context_patient_group_authority(context)
+    method = methods[0]
+    matched = method == "psm"
+    if matched and context.cohort.n_patients is not None and context.cohort.n_patients < context.cohort.n_stays:
+        return None
+    cohort_product = "artifact:analysis_cohort"
+    population = "Matched treated population" if matched else "Complete-case study population"
+    strategy = ("One-to-one propensity-score matching without replacement" if matched
+                else "Stabilized inverse-probability-of-treatment weighting")
+    requirement = FamilyPrimaryResultRequirement(
+        analysis_family="causal_inference", exposure_source=treatment, outcome=outcome,
+        expected_result_product=PROPENSITY_EFFECT_PRODUCT, input_product=cohort_product,
+        estimator=method, effect_scale=scale, population=population,
+        uncertainty_method="cluster_robust" if matched or dependence else "sandwich_robust",
+        estimand="ATT among matched treated units" if matched else "ATE",
+        treatment="1 (treated at time zero)", comparator="0 (untreated at time zero)",
+        adjustment_strategy=strategy,
+        overlap_diagnostic="Propensity-score overlap and standardized mean differences before and after adjustment",
+        covariates=covariates,
+        propensity_spec=PropensityPrimarySpec(unit_id_column=identity, dependence=dependence),
+    )
+    plan = AnalysisPlan(
+        research_question=question, analysis_type="causal_inference", endpoint=endpoint,
+        cohort=CohortDefinition(name=context.cohort.cohort_name, selection_mode="all_input_rows"),
+        rationale=(
+            "Analysis only. Causal interpretation requires consistency, exchangeability, "
+            "positivity and adequate confounder measurement in the complete-case cohort. "
+            "Robust intervals condition on the fitted weights or selected pairs."
+        ),
+        steps=[
+            AnalysisStep(
+                step_id="cohort_accounting", method="cohort_definition_and_attrition",
+                intent="Account for the bound study cohort.", planned_analysis_role="auxiliary",
+                expected_outputs=[cohort_product, "table:cohort_flow"],
+                cohort_definition_spec=CohortDefinitionSpec(identity_column=identity),
+            ),
+            AnalysisStep(
+                step_id="propensity_primary", method=PROPENSITY_PRIMARY_METHOD,
+                intent=f"{strategy}. Fit a separate marginal outcome model for the declared contrast.",
+                planned_analysis_role="primary",
+                inputs=list(dict.fromkeys([cohort_product, identity, treatment, outcome, *covariates,
+                                           *([dependence.group_source] if dependence else [])])),
+                expected_outputs=[PROPENSITY_EFFECT_PRODUCT, *BALANCE_OUTPUTS],
+                input_consumption_contracts=[ArtifactConsumptionContract(input_key=cohort_product, mode="all_rows")],
+                family_primary_result_requirement=requirement,
+            ),
+        ],
+    )
+    validate_required_primary_result(plan=plan, context=context)
+    return plan
 
 #: Plan method of the host-sealed fixed-landmark survival suite
 #: (``authority/current_case_scientific_runtime.LandmarkSurvivalRuntimeAuthority``).
@@ -267,6 +444,8 @@ def validate_required_primary_result(
         )
 
     primary = primary_steps[0]
+    if primary.method == PROPENSITY_PRIMARY_METHOD and not propensity_execution_verdict(primary).claimed:
+        raise ValueError("The baseline propensity primary requires its typed outcome and balance contract")
     if str(primary.method or "").strip() in _SEALED_SUITE_METHODS_BY_FAMILY.get(
         declared_family, frozenset()
     ):

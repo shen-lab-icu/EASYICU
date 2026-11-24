@@ -10,7 +10,10 @@ from __future__ import annotations
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
+from .cohort_product_keys import sole_typed_cohort_input
+from .dependence import PlannedDependenceRequirement
 from .model_terms import ModelTermSpec, PreparationRefusal, validate_model_term_roster
 from .survival import validate_competing_event
 from .model_tokens import (
@@ -19,6 +22,78 @@ from .model_tokens import (
     canonical_survival_estimator,
     canonical_survival_ph_diagnostic,
 )
+from .ownership_verdict import OwnershipVerdict
+
+PROPENSITY_PRIMARY_METHOD = "baseline_propensity_primary"
+PROPENSITY_EFFECT_PRODUCT = "table:causal_effect"
+PROPENSITY_ESTIMATORS = frozenset({"iptw", "psm"})
+PROPENSITY_OUTCOME_MODELS = {
+    "odds_ratio": "logistic",
+    "risk_ratio": "glm_poisson",
+    "risk_difference": "linear",
+    "mean_difference": "linear",
+}
+
+
+class PropensityPrimarySpec(BaseModel):
+    """Coordinates needed by the host outcome model after propensity adjustment."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    unit_id_column: str = Field(min_length=1)
+    dependence: PlannedDependenceRequirement | None = None
+
+
+class TargetTrialMethodSwitch(BaseModel):
+    """The selected method and the proposal the researcher confirmed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    actor: Literal["user"]
+    requested_methods: tuple[Literal["iptw", "psm"], ...] = Field(min_length=1, max_length=2)
+    selected_method: Literal["clone_censor_weight"]
+    basis: str = Field(min_length=1)
+    proposal_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    compile_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def propensity_execution_verdict(step) -> OwnershipVerdict:
+    """A claimed propensity primary has all inputs for the same fit and balance."""
+    method = PROPENSITY_PRIMARY_METHOD
+    if step.method != method:
+        return OwnershipVerdict.wrong_shape(method, reason="different method")
+    requirement = step.family_primary_result_requirement
+    spec = requirement.propensity_spec if requirement else None
+    missing = []
+    if step.planned_analysis_role != "primary":
+        missing.append("planned_analysis_role")
+    if not (
+        spec and requirement.analysis_family == "causal_inference"
+        and requirement.estimator in PROPENSITY_ESTIMATORS
+        and requirement.effect_scale in PROPENSITY_OUTCOME_MODELS
+        and requirement.expected_result_product == PROPENSITY_EFFECT_PRODUCT
+        and requirement.covariates
+        and requirement.input_product
+        and requirement.input_product == sole_typed_cohort_input(step)
+        and requirement.uncertainty_method == (
+            "cluster_robust" if requirement.estimator == "psm" or spec.dependence else "sandwich_robust"
+        )
+    ):
+        missing.append("family_primary_result_requirement")
+    else:
+        columns = {spec.unit_id_column, requirement.exposure_source, requirement.outcome, *requirement.covariates}
+        if spec.dependence:
+            columns.add(spec.dependence.group_source)
+        if not columns <= set(step.inputs):
+            missing.append("inputs")
+        if not any(item.input_key == requirement.input_product and item.mode == "all_rows"
+                   for item in step.input_consumption_contracts):
+            missing.append("input_consumption_contracts")
+    if set(step.expected_outputs) != {
+        PROPENSITY_EFFECT_PRODUCT, "table:covariate_balance", "log:covariate_balance_receipt",
+    }:
+        missing.append("expected_outputs")
+    if missing:
+        return OwnershipVerdict.incomplete_declaration(method, missing=missing, reason="incomplete propensity primary")
+    return OwnershipVerdict.claim(method, reason="bound propensity design and marginal outcome model")
 
 
 class FamilyPrimaryResultRequirement(BaseModel):
@@ -79,6 +154,9 @@ class FamilyPrimaryResultRequirement(BaseModel):
     time_unit: Optional[Literal["minutes", "hours", "days"]] = None
     event_value: Optional[int] = None
     time_horizon_value: Optional[float] = Field(default=None, gt=0)
+    propensity_spec: SkipJsonSchema[PropensityPrimarySpec | None] = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @field_validator(
         "exposure_source",
