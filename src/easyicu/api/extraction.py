@@ -338,6 +338,9 @@ _EICU_ONESHOT_RSS_STOP_GIB = {
     # external stop and vitals one-shot guard trip supersede the 8 GiB bounds.
     "ventilator": 11.14,
     "vitals": 10.74,
+    # 19cc25dba, 12 GiB no-swap cgroup, four workers. The external stop ended
+    # the attempt before completion, so this is a lower bound on one-shot RSS.
+    "other_scores": 10.98,
 }
 # Vitals completed with 12,550 stays per batch in that envelope after larger
 # attempts tripped. Use it as a pilot ceiling and scale down against the stop
