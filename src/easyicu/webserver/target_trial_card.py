@@ -44,7 +44,7 @@ from easyicu.research_agent.planning.target_trial_configuration import (
     load_target_trial_design,
 )
 from easyicu.webserver import study_contexts
-from easyicu.webserver.target_trial_proposal import target_trial_proposal
+from easyicu.webserver.target_trial_proposal import baseline_propensity_choice, target_trial_proposal
 from easyicu.webserver.target_trial_records import (
     TargetTrialRecordError,
     load_target_trial_record,
@@ -169,6 +169,14 @@ def target_trial_card(
         return None
     study_id = str(study.get("id") or "")
     section = _section(study)
+    if not study.get("target_trial_design") and latest is None and (choice := baseline_propensity_choice(study)) is not None:
+        return {
+            "schema_version": TARGET_TRIAL_CARD_SCHEMA_VERSION,
+            "state": "baseline_propensity_ready",
+            "propensity_plan": choice,
+            "approval": None,
+            "approvable": False,
+        }
     # A database v1 emulates no trial in is said before any trial is stated:
     # the compile would refuse it with the same code only after the
     # researcher wrote one (hosted pilot: an eICU causal question asked for
@@ -269,8 +277,9 @@ def target_trial_plans_on_data(
     (``routes.agent`` grants such a study no candidate plan).
     """
 
-    return bool(
-        target_trial_family_declared(study) and _approved_and_current(study, latest)
+    return target_trial_family_declared(study) and bool(
+        _approved_and_current(study, latest)
+        or (not study.get("target_trial_design") and latest is None and baseline_propensity_choice(study))
     )
 
 
@@ -286,6 +295,8 @@ def target_trial_next_action(
 
     if not target_trial_family_declared(study):
         return None
+    if not study.get("target_trial_design") and latest is None and baseline_propensity_choice(study):
+        return TARGET_TRIAL_PLAN_READY
     if target_trial_database_gap(study) is not None:
         return "target_trial_review"
     current = _approved_and_current(study, latest)

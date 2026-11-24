@@ -25,6 +25,7 @@ These exact coordinates are published to Planner through the scientific-action c
 | `time_to_event.ph_check` | `ph_schoenfeld` | `lifelines` |
 | `time_to_event.rmst` | `rmst` | — |
 | `time_to_event.competing_risks_cif` | `competing_risks`, `gray_test` | `lifelines` |
+| `causal_emulation.iptw_or` | `propensity_weighting` | — |
 | `causal_emulation.propensity_adjustment` | `propensity_weighting` | — |
 | `causal_emulation.doubly_robust` | `survival_inputs`, `doubly_robust` | — |
 | `causal_emulation.mediation` | `mediation` | — |
@@ -72,7 +73,7 @@ These exact coordinates are published to Planner through the scientific-action c
 
 | Method | Tier | Implementation | Produces | Runner |
 | --- | --- | --- | --- | --- |
-| Stabilised-IPTW marginal odds ratio | primary | LLM-coded ⚠️ | agent-declared causal effect table + target-trial/identification protocol | `causal_emulation` |
+| Baseline propensity weighting or matching | primary | deterministic ✅ | Causal effect with robust confidence interval, propensity overlap, and SMD before and after adjustment | `baseline_propensity_primary` |
 | Covariate balance before and after weighting | standard_supporting | deterministic ✅ | covariate_balance.csv and source-bound covariate_balance_receipt.json | `covariate_balance` |
 | Positivity / overlap (propensity distribution + trimming) | standard_supporting | LLM-coded ⚠️ | propensity distribution + trimming report | — |
 | Propensity-score matching / stabilised weighting diagnostics | standard_supporting | LLM-coded ⚠️ | propensity scores + matched pairs or stabilised weights + SMD balance table | — |

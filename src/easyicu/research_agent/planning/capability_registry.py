@@ -69,6 +69,7 @@ from ..contracts.model_tokens import (
     ADJUSTED_ASSOCIATION_OUTPUT,
     PLANNED_MODEL_REQUIREMENTS_STEP_METHOD,
 )
+from ..contracts.family_primary import PROPENSITY_PRIMARY_METHOD, propensity_execution_verdict
 from ..contracts.time_varying_exposure import (
     TIME_VARYING_EXPOSURE_CAPABILITY, TIME_VARYING_EXPOSURE_METHOD, TIME_VARYING_ANALYSIS_KIND,
 )
@@ -1596,6 +1597,21 @@ def resolve_primary_capability(
         return _verdict_for(capability, analysis_family=canonical)
 
     primary = primary_steps[0]
+    if primary.method == PROPENSITY_PRIMARY_METHOD:
+        verdict = propensity_execution_verdict(primary)
+        claimed = canonical == "causal_inference" and len(primary_steps) == 1 and verdict.claimed
+        return _verdict_for(
+            replace(
+                get_capability_by_id("causal_target_trial_v1"),
+                primary_analysis="deterministic",
+                primary_runner_module="execution.runners.covariate_balance_executor",
+                result_contract="Registered marginal causal effect and robust interval with before/after balance",
+            ),
+            analysis_family=canonical,
+            owner_claimed=claimed, owner_reason=verdict.reason,
+            failure_reason=None if claimed else "primary_owner_declaration_incomplete",
+            detail="" if claimed else "The propensity primary requires a complete causal outcome and balance contract.",
+        )
     from ..contracts.time_varying_exposure import require_g_method_step
 
     try:
