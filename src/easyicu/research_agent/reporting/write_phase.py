@@ -907,6 +907,7 @@ class _BindingStageResult:
     editorial_feedback: tuple[RepairFeedback, ...] = ()
     integrity_codes: tuple[str, ...] = ()
     quality_findings: tuple[ManuscriptQualityFinding, ...] | None = None
+    quality_source_sha256: str | None = None
 
 
 def _record_reader_label_findings(
@@ -3482,6 +3483,7 @@ def _bind_and_review_manuscript(
         review_critique_blocked=bool(critique_integrity_codes),
         editorial_feedback=editorial_feedback + _adjusted_model_open_feedback(plan, per_step_records),
         quality_findings=tuple(review_findings),
+        quality_source_sha256=hashlib.sha256(bound.encode("utf-8")).hexdigest(),
         integrity_codes=() if manuscript_output_blockers else critique_integrity_codes + _binding_integrity_codes(
             (*manuscript_quality_errors, *(item for item in review_findings
                                            if item.severity == "warning" and item.code in ADVISORY_STYLE_CODES)),
@@ -4533,6 +4535,10 @@ def _draft_bind_and_repair_manuscript(
         from .cohort_and_diagnostic_facts import registered_diagnostic_kinds_from_records
 
         review_findings = getattr(binding, "quality_findings", None)
+        if review_findings is not None and binding.quality_source_sha256 != hashlib.sha256(
+            binding.bound.encode("utf-8")
+        ).hexdigest():
+            review_findings = None
         errors = quality_repair_section_errors(
             mask_registered_demo_identifier(binding.bound, context),
             analysis_plan=execute_result.plan,
