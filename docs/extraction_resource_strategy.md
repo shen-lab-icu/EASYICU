@@ -86,6 +86,17 @@ Patient batching is a fallback for insufficient memory, not the normal path.
     incomplete upstream producer raises a typed dependency error naming the
     module. When an upstream module was neither selected nor published, a
     selected-module run can still stage it through its own streamed producer.
+12. Known issue in 0.1.5 (module-subset exports): native-v2 publication of
+    longitudinal modules needs `outcome` (ICU length of stay as the time
+    bound), and eICU `ventilator` also needs `demographics` (age for the
+    tidal-volume check), published in the same output folder. Export them in
+    the same scope. Both are checked only at publication, after extraction has
+    finished. A missing `outcome` raises the typed
+    `native_export_time_bounds_dependency_missing` (dependency module
+    `outcome`). A missing `demographics` for eICU `ventilator` raises a plain
+    `ValueError` ("eICU ventilator publication requires demographics.parquet
+    ..."). The default module selection includes both. A typed dependency
+    error with a pre-extraction check is planned for the next release.
 
 The machine-readable owner is `easyicu.api.extraction.plan_extraction_resources`.
 Its stable reason codes are:

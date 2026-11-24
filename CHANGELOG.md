@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5 — unreleased
+
+- Known issue: in an export of selected modules, longitudinal modules need `outcome`
+  in the same export, and eICU `ventilator` also needs `demographics`. Without them,
+  publication fails after extraction has finished: a missing `outcome` stops with
+  `native_export_time_bounds_dependency_missing`, and a missing `demographics` stops
+  eICU `ventilator` with a `ValueError`. The default module selection includes both.
+  See `docs/extraction_resource_strategy.md`, item 12.
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
