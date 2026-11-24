@@ -106,6 +106,11 @@ evidence, the release remains blocked or its scope and claims must be reduced.
 - [ ] Obtain required independent domain approvals; the author cannot satisfy
       their own independent-review gate.
 - [ ] Recheck all external links, citations, licenses, and third-party notices.
+- [ ] Weekly pi-upstream check (standing item for every 0.1.x release): compare the
+      pinned `@earendil-works/pi-*` versions in
+      `src/easyicu/webserver/pi_copilot/node_app/package.json` with the latest upstream
+      release (`npm view <pkg> version time`, read only), and record speed- or
+      reliability-relevant upstream changes and any local patch that blocks an upgrade.
 
 ## Release decision
 
