@@ -23,13 +23,13 @@ from ..planning.question_requirements import (
     QuestionRequirement,
     question_requirement_is_primary,
 )
-from .descriptive_report_facts import _primary_result_regions
+from .descriptive_report_facts import _compile_study_population_occurrence_report_facts, _primary_result_regions
 from .manuscript_finding_classes import (
     PRIMARY_AIM_RESULT_UNAVAILABLE,
     TIMING_AUDIT_RESULT_UNAVAILABLE,
     TIMING_HANDLING_UNRECORDED,
 )
-from .manuscript_labels import host_fact_display_labels
+from .manuscript_labels import host_fact_display_labels, source_bound_manuscript_labels
 from .manuscript_method_facts import place_manuscript_method_facts
 from .manuscript_post import bind_numeric_values
 from .manuscript_surface import _EVIDENCE_LINK_RE, render_reader_manuscript
@@ -65,6 +65,7 @@ class Aim:
     concepts: frozenset[str]
     kind: str
     effect_measure: str | None
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,20 @@ def _primary_variables(plan, context):
     return exposure - {None, ""}, outcome - {None, ""}
 
 
+def _with_distribution_aims(aims, facts, plan):
+    """A reviewed distribution can enrich the draft without adding a new obligation."""
+    available = {fact.step_id for fact in facts if fact.outcome == _OCCURRENCE}
+    return (*aims, *(Aim(frozenset({step.step_id}), frozenset({spec.exposure}), "analysis", None, required=False)
+                    for step in getattr(plan, "steps", ())
+                    if step.planned_analysis_role == "primary"
+                    and step.step_id in available
+                    and (spec := step.exposure_outcome_distribution_spec) is not None
+                    and not any(step.step_id in aim.owners and aim.effect_measure is None
+                                and aim.kind in {"analysis", "estimand"}
+                                and spec.exposure in aim.concepts and spec.outcome not in aim.concepts
+                                for aim in aims)))
+
+
 def _source(fact, verified, root):
     record = verified.get(fact.evidence_id)
     return record if (
@@ -176,7 +191,7 @@ def _source(fact, verified, root):
     ) else None
 
 
-def _answers(aim, *, facts, claims, verified, exposure, outcome, labels, root):
+def _answers(aim, *, facts, claims, verified, exposure, outcome, labels, root, section):
     occurrence = (
         aim.kind in {"analysis", "estimand"} and aim.effect_measure is None
         and bool(aim.concepts & exposure) and not aim.concepts & outcome
@@ -189,7 +204,8 @@ def _answers(aim, *, facts, claims, verified, exposure, outcome, labels, root):
         if occurrence:
             matches = fact.outcome == _OCCURRENCE
         elif aim.kind == "prediction_model":
-            matches = fact.product_id == PREDICTION_PERFORMANCE_PRODUCT and "Abstract" in fact.required_result_sections
+            required = "Abstract Conclusions" if section == "Conclusion" else "Abstract"
+            matches = fact.product_id == PREDICTION_PERFORMANCE_PRODUCT and required in fact.required_result_sections
         elif aim.kind == "benchmark":
             matches = "Abstract" in fact.required_result_sections and any(".auroc" in field for field in fact.source_fields)
         else:
@@ -245,9 +261,10 @@ def _aim_projection(text, aims, *, evidence, records, facts, verified, variables
     repairs = {}
     editorial = []
     for aim in aims:
-        answers = _answers(aim, facts=facts, claims=claims, verified=verified,
-                           exposure=variables[0], outcome=variables[1], labels=labels, root=evidence.root)
         for section in ("Abstract", "Conclusion"):
+            answers = _answers(aim, facts=facts, claims=claims, verified=verified,
+                               exposure=variables[0], outcome=variables[1], labels=labels, root=evidence.root,
+                               section=section)
             start, end = sections.get(section, (0, 0))
             body = reader_conclusion if section == "Conclusion" else text[start:end]
             unresolved = not answers
@@ -259,7 +276,7 @@ def _aim_projection(text, aims, *, evidence, records, facts, verified, variables
                     repairs.setdefault(end, set()).add(line)
                 else:
                     unresolved = True
-            if unresolved:
+            if unresolved and aim.required:
                 editorial.append(RepairFeedback(PRIMARY_AIM_RESULT_UNAVAILABLE, section.lower()))
     for end, lines in sorted(repairs.items(), reverse=True):
         text = _insert(text, end, sorted(lines))
@@ -447,9 +464,19 @@ def bind_with_reader_coverage(
     """Apply bounded optional repairs, then use the ordinary strict binder."""
     records = per_step_records
     registered = _planning_record(evidence, plan)
-    aims = _aims(registered, plan)
     verified = {row.evidence_id: row for row in current_evidence_records(evidence.records(), records)}
     labels = numeric_sources.get("label_spans")
+    occurrence_records = (
+        row for row in records if isinstance(row.get("step_summary"), dict)
+        and row["step_summary"].get("typed_cohort_input") == "artifact:analysis_cohort"
+    )
+    occurrence = _compile_study_population_occurrence_report_facts(
+        occurrence_records,
+        evidence, source_bound_manuscript_labels(context, getattr(plan, "display_labels", {}) or {}),
+        context=context, label_spans=labels, plan=plan,
+    )
+    facts = (*facts, *occurrence)
+    aims = _with_distribution_aims(_aims(registered, plan), facts, plan)
     reader_labels = {key: labels.mark(value) for key, value in claim_labels.items()} if labels else claim_labels
     projected, unresolved, answer_lines = _aim_projection(
         text, aims, evidence=evidence, records=records, facts=facts, verified=verified,
@@ -500,7 +527,7 @@ def bind_with_reader_coverage(
             return (*result, tuple(RepairFeedback(*key) for key in dict.fromkeys(unresolved)))
         except EvidenceEnforcementError:
             # The unmodified candidate must still pass its original binding rules.
-            if aims:
+            if any(aim.required for aim in aims):
                 unresolved += tuple((PRIMARY_AIM_RESULT_UNAVAILABLE, section)
                                     for section in ("abstract", "conclusion"))
             if methods:

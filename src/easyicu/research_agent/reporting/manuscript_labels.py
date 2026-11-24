@@ -18,6 +18,11 @@ from ..contracts.registered_event_labels import RegisteredEventGroupLabels
 from .manuscript_surface import in_sentence_label
 
 PaperLanguage = Literal["en", "zh"]
+# The admission-type catalog concept shares these codes across its source adapters.
+_ADMISSION_TYPE_LABELS = {
+    "en": {"med": "Medical", "surg": "Surgical", "other": "Other admission type"},
+    "zh": {"med": "内科", "surg": "外科", "other": "其他入院类型"},
+}
 _CJK_RE = re.compile(
     r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]"
 )
@@ -152,6 +157,15 @@ def paper_language_display_labels(
         for var in (getattr(context, "variables", None) or ())
         if getattr(var, "name", "")
     }
+    for name, variable in variables.items():
+        if getattr(variable, "source_concept", None) != "adm":
+            continue
+        levels = (getattr(variable, "observed_domain", None) or {}).get("levels") or ()
+        for level in levels:
+            key = f"{name}={level}"
+            label = _ADMISSION_TYPE_LABELS[lang].get(str(level))
+            if label and raw_labels.get(key, str(level)).casefold() == str(level).casefold():
+                raw_labels[key] = label
     concept_counts: dict[str, int] = {}
     for var in variables.values():
         sc = str(getattr(var, "source_concept", "") or "").strip()
@@ -365,22 +379,24 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
             continue
         # A supplied English word can also be the variable name. Only a raw
         # underscore-delimited code is a placeholder for reader-label recovery.
-        if name in result and (
+        if name in result and not _INTERNAL_LABEL_SHAPE.search(result[name]) and (
             "_" not in name or result[name].strip().casefold() != name.casefold()
         ):
             continue
         if _is_row_identity(variable):
             continue
         description = str(getattr(variable, "description", None) or "").strip()
-        if not description or description.casefold() == name.casefold():
+        if not description or description.casefold() == name.casefold() or _INTERNAL_LABEL_SHAPE.search(description):
             description = _dictionary_concept_label(name, language="en") or ""
             concept = str(getattr(variable, "source_concept", "") or "").strip()
             if not description and concept and sum(
                 getattr(other, "source_concept", None) == concept for other in variables.values()
             ) == 1:
                 description = _dictionary_concept_label(concept, language="en") or ""
-        if description and not has_cjk(description):
+        if description and not has_cjk(description) and not _INTERNAL_LABEL_SHAPE.search(description):
             term = _recorded_term(variable)
+            if term and _INTERNAL_LABEL_SHAPE.search(term):
+                term = description
             result[name] = f"Recorded {term} status" if term else description
     if include_unlabeled:
         # Audit products identify the source concept rather than a particular
@@ -471,6 +487,24 @@ _UNNAMED_DISPLAY = {"en": "unnamed study label", "zh": "未命名的研究标签
 _INTERNAL_LABEL_SHAPE = re.compile(
     r"\A(?i:[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\Z|\s[a-z]{2,}\d+\Z",
 )
+_VALIDATION_STATUS_NAMES = {
+    "automated_golden": "passed automated reference checks",
+    "automated_spec_runtime_and_resolver_golden": "passed automated specification, runtime and resolver checks",
+    "experimental": "experimental",
+    "independent_clinical_review_pending": "awaiting independent clinical review",
+}
+_DATABASE_CONFORMANCE_NAMES = {
+    "not_assessed": "not assessed",
+    "mapping_only": "source mapping only",
+    "algorithm_golden": "passed algorithm reference checks",
+}
+
+
+def _validation_status_name(status):
+    parts = str(status or "").split("; ")
+    if all(part in _VALIDATION_STATUS_NAMES for part in parts):
+        return " and ".join(_VALIDATION_STATUS_NAMES[part] for part in parts)
+    return None
 
 
 def project_internal_display_label(value: str, display: str | None, *, language="en") -> str:
@@ -514,10 +548,10 @@ def _reader_internal_aliases(context, supplied, resolved) -> dict[str, str | Non
         for alias in (concept, getattr(var, "description", None), getattr(definition, "definition", None)):
             add(alias, label)
         add(getattr(definition, "version", None), label)
-        statuses = (getattr(definition, "validation_status", None),
-                    *(getattr(definition, "database_conformance", None) or {}).values())
-        for status in statuses:
-            add(status, resolved.get(status), status=True)
+        validation = getattr(definition, "validation_status", None)
+        add(validation, resolved.get(validation) or _validation_status_name(validation), status=True)
+        for status in (getattr(definition, "database_conformance", None) or {}).values():
+            add(status, resolved.get(status) or _DATABASE_CONFORMANCE_NAMES.get(status), status=True)
     return {key: next(iter(labels)) if len(labels) == 1 else None for key, labels in targets.items()}
 
 
@@ -595,11 +629,15 @@ def _registered_reader_text_projector(
     terms = sorted(safe | replacements.keys() | internal_aliases.keys(), key=lambda term: (-len(term), term))
     internal = tuple((re.compile(rf"\b{pattern}\b", re.I), label) for pattern, label in READER_INTERNAL_TERMS)
     protected = "|".join(sorted({re.escape(line) for line in protected_lines if line}))
+    overlaps = sorted({prefix[3:] + " " + label for label in safe
+                       if (prefix := label.partition(" ")[0]).startswith("in-")
+                       and prefix[3:].isalpha() and " " in label})
     pattern = re.compile(
         (rf"(?P<protected>^(?-i:{protected})$)|" if protected else "")
         # Match the complete definition before AUDIT_MARKUP_RE can consume its marker alone.
         + r"^\[\^[^\n]+|" + AUDIT_MARKUP_RE.pattern
         + r"|\{claim:[^}\n]+\}|\[(?:@|\^)[^\]\n]+\]|\[[^\]\n]+\]\([^\n)]*\)"
+        + ("|(?P<overlap>" + "|".join(map(_reader_token_pattern, overlaps)) + ")" if overlaps else "")
         + ("|" + "|".join(map(_reader_token_pattern, terms)) if terms else "")
         + "|" + "|".join(regex.pattern for regex, _ in internal),
         AUDIT_MARKUP_RE.flags | re.M | re.I,
@@ -609,6 +647,8 @@ def _registered_reader_text_projector(
         token = match[0]
         if match.lastgroup == "protected":
             return token
+        if match.lastgroup == "overlap":
+            return token.partition(" ")[2]
         key = token.casefold()
         registered = replacements.get(key)
         if key in internal_aliases:

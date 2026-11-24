@@ -163,6 +163,27 @@ def _ensure_report_section(text: str, heading: str) -> str:
     return f"{text[:index].rstrip()}\n\n## {heading}\n\n{text[index:]}"
 
 
+def _place_primary_estimates(scaffold, claims, plan):
+    """Report an estimate in the section that owns its scientific role."""
+    if plan is None:
+        return scaffold, ()
+    owners = {step.step_id for step in plan.steps}
+    primary = tuple(claim for claim in claims if claim.step_id in owners
+                    and claim.analysis_role == "primary" and claim.claim_type == "association"
+                    and claim.point_estimate is not None)
+    heading = primary_result_heading(plan)
+    results = _sections(scaffold).get("Results", "")
+    anchor = re.search(rf"(?m)^### {re.escape(heading)}[ \t]*$", results)
+    if not primary or anchor is None:
+        return scaffold, ()
+    for claim in primary:
+        results = re.sub(rf"(?m)^[ \t]*{re.escape(claim.placeholder)}[ \t]*\n?", "", results)
+    anchor = re.search(rf"(?m)^### {re.escape(heading)}[ \t]*$", results)
+    payload = "\n\n".join(claim.placeholder for claim in primary)
+    results = results[:anchor.end()] + "\n\n" + payload + results[anchor.end():]
+    return _replace_section_body_safe(scaffold, "Results", results), primary
+
+
 def refill_registered_result_sections(
     scaffold: str, *, sections: Collection[str], primary_result_facts: Sequence[Any],
     evidence: Any, records: Sequence[Mapping[str, Any]], plan: Any,
@@ -193,9 +214,12 @@ def refill_registered_result_sections(
     carried_claims = result_fact_carriage(
         scaffold, facts=result_fact_rows(registered_results), claims=claims, evidence=evidence,
     ).carried
+    primary_estimates = ()
     if "results" in sections and claims:
+        scaffold, primary_estimates = _place_primary_estimates(scaffold, claims, plan)
         scaffold = place_scientific_claim_tokens_in_results(
-            scaffold, claims=tuple(claim for claim in claims if claim.claim_ref not in carried_claims),
+            scaffold, claims=tuple(claim for claim in claims
+                                   if claim.claim_ref not in carried_claims and claim not in primary_estimates),
             planned_step_roles=planned_result_roles(plan),
         ).scaffold
 
@@ -240,7 +264,9 @@ def refill_registered_result_sections(
             if interpretation and protected:
                 body += "\n\n" + conclusion
             scaffold = _replace_section_body_safe(scaffold, "Conclusion", body)
-    scaffold = _refill_abstract_findings(scaffold, reported_claims, statements)
+    scaffold = _refill_abstract_findings(
+        scaffold, reported_claims, statements, required_estimates=primary_estimates if "abstract" in sections else (),
+    )
     if "abstract" in sections:
         abstract_facts = {section for fact in primary_result_facts for section in fact.required_result_sections}
         if abstract_facts.intersection({"Abstract", "Abstract Conclusions"}):
@@ -288,12 +314,21 @@ def build_registered_writer_fallback(
     )[0]
 
 
-def _refill_abstract_findings(scaffold: str, claims: Sequence[Any], interpretations: Sequence[str]) -> str:
+def _refill_abstract_findings(
+    scaffold: str, claims: Sequence[Any], interpretations: Sequence[str], *, required_estimates: Sequence[Any] = (),
+) -> str:
     if not (claims or interpretations):
         return scaffold
     scaffold = _ensure_report_section(scaffold, "Abstract")
     abstract = _sections(scaffold)["Abstract"]
     blocks = _abstract_blocks(abstract)
+    if required_estimates:
+        existing = blocks.get("results", "")
+        estimates = [claim.placeholder for claim in required_estimates if claim.placeholder not in existing]
+        if estimates:
+            results = "\n\n".join(part for part in (existing, *estimates) if part)
+            abstract = _upsert_abstract_label(abstract, "Results", results, multiline=True, replace_body=True)
+            blocks = _abstract_blocks(abstract)
     candidates = {
         "Results": [claim.placeholder for claim in claims],
         "Conclusions": interpretations,

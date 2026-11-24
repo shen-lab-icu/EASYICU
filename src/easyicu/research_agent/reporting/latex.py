@@ -34,6 +34,7 @@ from .manuscript_surface import (
     EDITORIAL_APPENDIX_TITLE,
     clean_editorial_markers,
     is_audit_section_title,
+    omit_repeated_abstract_conclusions,
     strip_audit_and_provenance_for_reader,
     strip_hash_notes,
 )
@@ -375,6 +376,7 @@ def scaffold_to_latex(
     markdown = _HTML_COMMENT_PATTERN.sub("", markdown)
     if reader_hygiene:
         markdown, _ = strip_audit_and_provenance_for_reader(markdown)
+        markdown = omit_repeated_abstract_conclusions(markdown)
     else:
         markdown = clean_editorial_markers(markdown)
     # A strict evidence filter can remove an unsupported generated title while
