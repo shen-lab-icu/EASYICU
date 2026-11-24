@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from ..authority.runtime_artifacts import read_verified_run_evidence
+from ..authority.resume_plan import read_verified_run_evidence
 from ..literature import LiteratureBundle, build_preplan_literature_bundle
 from ..schema import ResearchContext
 

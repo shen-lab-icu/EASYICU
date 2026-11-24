@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from ..canonical_json import canonical_sha256
 from ..cohort.schema import (
@@ -34,14 +35,38 @@ from .plan_scope import (
 )
 from .runtime_artifacts import (
     current_successful_step_records,
-    read_verified_run_evidence,
+    verified_run_evidence_path,
 )
 
 __all__ = [
+    "read_verified_run_evidence",
     "load_compatible_resume_plan",
     "resume_plan_candidate_paths",
     "review_bound_plan_sha256",
 ]
+
+
+def read_verified_run_evidence(
+    run_dir: str | Path, record: Any,
+) -> tuple[Path, bytes] | None:
+    """Return a verified evidence path with the exact bytes the caller parses.
+
+    ``verified_run_evidence_path`` (sealed owner) checks location and digest;
+    the bytes read here are hashed again so a file replaced between that check
+    and this read is refused instead of parsed.  ``None`` is fail-closed.
+    """
+
+    path = verified_run_evidence_path(run_dir, record)
+    if path is None:
+        return None
+    expected = record.get("sha256") if isinstance(record, Mapping) else getattr(record, "sha256", None)
+    try:
+        content = path.read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(content).hexdigest() != str(expected or "").strip().lower():
+        return None
+    return path, content
 
 
 def resume_plan_candidate_paths(
