@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 
-import { getCurrentTools, InMemoryCredentialStore, lazyStream } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore, lazyStream } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   createExtensionRuntime,
@@ -36,7 +36,7 @@ import {
   ShellBudgetGuard,
   appendModelRequestReceipt,
 } from "./shell-budget.mjs";
-import { retryTransientProviderStream } from "./provider-retry.mjs";
+import { guardedProviderOptions, retryTransientProviderStream } from "./provider-retry.mjs";
 import { prepareReplyContinuation, prepareWorkspaceRetry, replyContinuationState } from "./reply-continuation.mjs";
 import { ShellUsageLedger } from "./shell-usage.mjs";
 import { normalizePreferences, preferenceAdvisory } from "./personal-preferences.mjs";
@@ -50,7 +50,9 @@ import {
   QUICK_ANSWER_OFFER_MARKER,
   quickAnswerOfferReply,
   quickAnswerOfferRetryAvailable,
+  quickAnswerToolEnabled,
   quickAnswerTurn,
+  restrictToQuickAnswerTool,
   settleQuickAnswerOffer,
 } from "./post-tool-finalization.mjs";
 import {
@@ -1477,14 +1479,7 @@ async function createSession(params) {
         const hostFinalization = record.draftRepairActive ? null : hostPostToolFinalization(model, conversation, record.language);
         if (hostFinalization) return hostFinalization;
         const { repair } = quickAnswerTurn(conversation);
-        const quickAnswerTool = tool => tool.name === "easyicu_quick_answer";
-        if (repair) {
-          context = { messages: context.messages.map(message => message.role !== "system" ? message : {
-            ...message,
-            toolsAdded: message.toolsAdded?.filter(quickAnswerTool),
-            toolsRemoved: message.toolsRemoved?.filter(quickAnswerTool),
-          }) };
-        }
+        if (repair) context = restrictToQuickAnswerTool(context);
         const open = () => retryTransientProviderStream(async () => {
           const reservation = record.budgetGuard.authorize(context, options);
           const budgetReceipt = record.budgetGuard.receipt();
@@ -1493,12 +1488,10 @@ async function createSession(params) {
             budgetReceipt,
           );
           appendModelRequestReceipt(SESSION_DIR, externalId, model, context);
-          return await record.usageLedger.track(() => originalStreamFunction(model, context, {
-            ...options,
-            // Codex's WebSocket reconnects and SSE fallback are independent of maxRetries.
-            ...(model.api === CODEX_API ? { transport: "sse" } : {}),
-            maxRetries: 0,
-          }), reservation, record.budgetGuard.pricing);
+          return await record.usageLedger.track(
+            () => originalStreamFunction(model, context, guardedProviderOptions(model.api, options)),
+            reservation, record.budgetGuard.pricing,
+          );
         }, {
           signal: options.signal, onRetry: emitSessionEvent,
           retryAllowed: () => !record.providerTurnCommitted,
@@ -1509,7 +1502,7 @@ async function createSession(params) {
         const offerReply = record.draftRepairActive || repair ? "" : quickAnswerOfferReply(conversation, record.language);
         if (repair || offerReply) return await settleQuickAnswerOffer(model, open, offerReply, options.signal);
         const stream = await open();
-        return getCurrentTools(context.messages).some(quickAnswerTool)
+        return quickAnswerToolEnabled(context)
           ? limitQuickAnswerToolStream(stream) : stream;
       },
     );
