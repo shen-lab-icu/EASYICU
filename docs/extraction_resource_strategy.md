@@ -229,7 +229,7 @@ Local evidence: `00-data-foundation/easyicu_full6_runs/candidates/`
 `benchmark/resource_benchmark_provenance.json`. The benchmark is non-sealable;
 a fresh formal refresh must use this registered profile without a batch override.
 
-## eICU full-cohort measurements under the 8 GiB contract
+## Historical eICU full-cohort measurements under the 8 GiB contract
 
 Scope: 200,859 ICU stays, one module per isolated process, two DuckDB threads,
 2 GiB DuckDB memory limit, native-v2 output and temporary spill on external
@@ -237,7 +237,8 @@ storage. The one-shot admission threshold is measured process-tree RSS times
 1.10. The hard profiling stop was 7,447 MiB, which is the largest observed RSS
 that can retain 10% headroom inside 8,192 MiB currently available.
 
-Twelve currently unaffected modules retain one-shot evidence:
+Twelve modules completed one-shot in this measurement. The current planner
+uses the later peak and stop evidence above for the modules it covers.
 
 | Module | One-shot time | Peak RSS | Automatic threshold |
 |---|---:|---:|---:|
@@ -279,15 +280,10 @@ That run nevertheless inherited host-sized lower-layer defaults despite its
 keeps both modules invalidated until the corrected execution envelope has a
 complete replacement receipt.
 
-At an 8 GiB planning budget, selecting any subset of the 12 unaffected
-one-shot modules runs each selected module one-shot. `respiratory` and
-`circulatory` use
-50,000-stay batches; the other three batch-only modules use 67,000-stay
-batches. Mixed requests preserve those per-module decisions rather
-than applying the strictest 50,000-stay batch to every module. These measured
-batch paths show no cleanup warning because 8 GiB already fits their fastest
-verified peak plus headroom. A warning appears only when the planning budget is
-below the relevant measured batch threshold.
+This measurement recorded 50,000-stay batches for `respiratory` and
+`circulatory`, and 67,000-stay batches for the three other modules with
+successful batch profiles. Mixed requests use each selected module's own
+evidence and execute its own planned batch size.
 
 The formal selected-module release launcher fixes its default planning budget
 at 8,192 MiB for reproducibility even on a very large server. Use
