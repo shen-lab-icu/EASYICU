@@ -4309,6 +4309,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         expected_revision: int,
         run_id: str,
         card_sha256: Optional[str] = None,
+        confirm_recommended_default: bool = False,
     ) -> Dict[str, Any]:
         """Persist one host-rendered scientific choice without a provider turn."""
 
@@ -4317,6 +4318,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
 
         clean_code = str(decision_code or "").strip()
+        if confirm_recommended_default and clean_code != plan_decisions.ROSTER_ARRANGEMENT_DECISION:
+            raise PiCopilotError(
+                "plan_decision_system_default_invalid",
+                "Select the current recommended exposure arrangement.",
+                status_code=409,
+            )
         preplan_card_codes = {
             BASELINE_DECISION,
             DECISION_CODE,
@@ -4495,6 +4502,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             selected_decision_card = population_question["decision_context"]
         try:
             plan_review_progress.validate_choice_source(context, row)
+            if confirm_recommended_default:
+                plan_decisions.system_roster_confirmation(
+                    clean_code, option_id, selected_decision_card, card_sha256,
+                )
             compiled = plan_decisions.compile_plan_decision(
                 decision_code=clean_code,
                 option_id=option_id,
@@ -4526,6 +4537,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             plan_review_progress.record_choice(
                 before=context, after=updated, run=row,
                 decision_code=clean_code, option_id=option_id,
+                **({"confirmation_source": "system"} if confirm_recommended_default else {}),
             )
         except plan_decisions.PlanDecisionError as exc:
             raise PiCopilotError(
@@ -4561,6 +4573,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             "code": "plan_decision_confirmed",
             "decision_code": clean_code,
             "option_id": str(option_id or "").strip(),
+            **({"confirmation_source": "system"} if confirm_recommended_default else {}),
             "study_context_id": context_id,
             "study_context_revision": int(updated.get("revision") or 0),
             "display_label": {
@@ -4695,6 +4708,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         project_id: str,
         expected_revision: int,
         run_id: str,
+        confirm_recommended_default: bool = False,
     ) -> Dict[str, Any]:
         """Persist executable coordinates already selected by the Agent plan."""
 
@@ -4822,6 +4836,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 review_facts=facts if isinstance(facts, Mapping) else None,
                 exposure_groups=groups if isinstance(groups, list) else None,
             )
+            if confirm_recommended_default and not plan_decisions.trajectory_runtime_default(payloads, runtime_codes):
+                raise plan_decisions.PlanDecisionError(
+                    "plan_decision_system_default_invalid", "The runtime configuration is not the current default.",
+                )
             updated = study_contexts.upsert_context(
                 {"id": context_id, **compiled.patch},
                 expected_revision=current_revision,
@@ -4834,6 +4852,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 run=row,
                 decision_code=plan_review_progress.AGENT_PLAN_CONFIGURATION_CHOICE[0],
                 option_id=plan_review_progress.AGENT_PLAN_CONFIGURATION_CHOICE[1],
+                **({"confirmation_source": "system"} if confirm_recommended_default else {}),
             )
         except plan_decisions.PlanDecisionError as exc:
             raise PiCopilotError(
@@ -4857,6 +4876,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         return {
             "ok": True,
             "status": "compiled",
+            **({"confirmation_source": "system"} if confirm_recommended_default else {}),
             "code": "agent_plan_configuration_compiled",
             "study_context_id": context_id,
             "study_context_revision": int(updated.get("revision") or 0),

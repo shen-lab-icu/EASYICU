@@ -1760,9 +1760,6 @@ def _foundation_selection_failure(selection: Any, wrapper_dir: Path) -> dict[str
     }
 
 
-_WEB_PLAN_REPAIR_LIMIT = 1
-
-
 def _repairable_plan_check(exc: Exception) -> Mapping[str, Any]:
     """Feed back only checks owned by the plan compiler or host plan validator."""
     from easyicu.research_agent.planning.capability_gap import CapabilityGapDiagnostic
@@ -6441,10 +6438,15 @@ def _carried_exposure_decisions(
             and progress_receipt.study_id == str(study.get("id") or "")
             else ""
         )
+        system_option = (
+            progress_receipt.system_choices.get(plan_decisions.ROSTER_ARRANGEMENT_DECISION)
+            if progress_run_id else None
+        )
         ordered_candidates = list(
             dict.fromkeys(
                 value
                 for value in (
+                    progress_run_id if system_option else "",
                     *run_ids,
                     progress_run_id,
                     *(_clean_text(item.get("run_id"), 160) for item in rows if isinstance(item, Mapping)),
@@ -6466,6 +6468,8 @@ def _carried_exposure_decisions(
                 source_run_id=candidate_run_id,
             )
             if recorded is not None:
+                if candidate_run_id == progress_run_id and recorded["option"] == system_option:
+                    recorded["source"] = "system"
                 decisions.append(recorded)
                 break
     for run_id in run_ids:
@@ -9706,10 +9710,9 @@ def make_research_pipeline_run_runner(
                     check_failure=_repairable_plan_check,
                     notify=lambda attempt: _progress(
                         job, step="planning", label="Revising the candidate plan after an EasyICU check.",
-                        current=attempt, total=_WEB_PLAN_REPAIR_LIMIT, actor="system",
+                        current=attempt, total=PLAN_REPAIR_LIMIT, actor="system",
                         planning_unit="plan", retry_phase="rejected",
                     ),
-                    max_repairs=_WEB_PLAN_REPAIR_LIMIT,
                     enabled=(
                         config.require_human_plan_review and not config.no_automatic_retries
                         and execution_resume_target is None and development_resume_binding is None

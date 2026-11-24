@@ -21,7 +21,7 @@ from easyicu.research_agent.schema import CohortDescriptor, ResearchContext
 from easyicu.webserver import agent_pipeline_runs
 
 
-def test_web_repair_cap_keeps_the_remaining_gap_pending(tmp_path, monkeypatch):
+def test_web_repair_preserves_a_third_draft_when_coverage_changes(tmp_path, monkeypatch):
     from easyicu.research_agent import ResearchAgentPipeline
     from easyicu.research_agent.acquisition.catalog import build_database_capability_catalog
     from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
@@ -65,7 +65,7 @@ def test_web_repair_cap_keeps_the_remaining_gap_pending(tmp_path, monkeypatch):
                 "id": "r1", "quote": question, "disposition": "not_covered",
                 "verified_by_host": True, "clauses": [
                     {"quote": clause, "disposition": "not_covered"}
-                    for clause in ("Describe missingness", "report counts by documentation status")[attempt - 1:]
+                    for clause in ("Describe missingness", "report counts", "compare storage groups")[attempt - 1:]
                 ],
             }]
             (run_dir / QUESTION_REQUIREMENTS_REVIEW_FILENAME).write_text(json.dumps({"judged": rows}))
@@ -96,10 +96,10 @@ def test_web_repair_cap_keeps_the_remaining_gap_pending(tmp_path, monkeypatch):
         budget_mode="planner_canary",
     )
     assert runner(Job()) == {"pending": True}
-    assert len(attempts) == 2
-    assert notices == [1]
+    assert len(attempts) == 3
+    assert notices == [1, 2]
     [projection] = projections
-    assert projection["plan_repair"] == {"repairs": 1, "limit": 1, "outcome": "budget_exhausted"}
+    assert projection["plan_repair"] == {"repairs": 2, "limit": 2, "outcome": "budget_exhausted"}
     [request] = projection["pending"].requests
     assert request.payload["approval_allowed"] is False
     assert request.payload["reason"] == "question_requirement_not_covered"

@@ -223,6 +223,39 @@ class ConversationWalk:
         })
         self._save_item(key, {"plan_job_id": _job_identity(result.get("job_id"))})
 
+    def _confirm_plan_forward_default(self, key, snapshot):
+        if not self.options.approve_test_runs:
+            return False
+        workflow = snapshot.get("workflow") or {}
+        review = workflow.get("plan_review_summary") or {}
+        binding = (self._session(key).get("binding") or {}) if review.get("run_id") else {}
+        if not binding.get("run_id") or binding["run_id"] != review.get("run_id"):
+            return False
+        coordinates = {"run_id": binding["run_id"], "expected_revision": binding["study_revision"]}
+        if review.get("recommended_runtime_action") == "agent_plan_configuration" and (
+            workflow.get("next_action_code") == "agent_plan_configuration_required"
+        ):
+            result = self._session_request(key, "POST", "agent-plan-configuration", {
+                **coordinates, "confirm_recommended_default": True,
+            })
+            return result.get("status") == "compiled" and result.get("next_action") == "fresh_plan"
+        for question in review.get("authorization_questions") or ():
+            decision = question.get("decision_context") or {}
+            recommended = decision.get("recommended_option_id")
+            if (
+                question.get("code") != "ROSTER_ARRANGEMENT_CHOICE"
+                or decision.get("role") != "exposure"
+                or not recommended or decision.get("confirm_action") != recommended
+                or not decision.get("card_sha256")
+            ):
+                continue
+            result = self._session_request(key, "POST", "plan-decision-selection", {
+                **coordinates, "decision_code": question["code"], "option_id": recommended,
+                "card_sha256": decision["card_sha256"], "confirm_recommended_default": True,
+            })
+            return result.get("status") == "confirmed" and result.get("next_action") in {"replan", "continue_review"}
+        return False
+
     def _plan(self, example):
         key = example["id"]
         self._conversation(key)
@@ -247,6 +280,9 @@ class ConversationWalk:
             active = snapshot.get("active_job") or {}
             if active.get("status") in {"queued", "running"}:
                 self.pause()
+                continue
+            if self._confirm_plan_forward_default(key, snapshot):
+                self._save_item(key, {"plan_job_id": ""})
                 continue
             offer = (snapshot.get("host_decisions") or {}).get("plan_transition")
             needs_plan = workflow.get("next_action_code") in {

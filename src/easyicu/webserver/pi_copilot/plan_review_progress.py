@@ -35,6 +35,7 @@ class ReviewChoiceProgress(BaseModel):
     # Host compiles of this run with no planning run in between (S1542).
     # A receipt written before the count existed reads as 0.
     compiles: int = Field(default=0, ge=0, le=1_000)
+    system_choices: dict[str, str] = Field(default_factory=dict, max_length=16)
 
 
 def _path(study_id: str) -> Path:
@@ -352,6 +353,7 @@ def record_choice(
     run: Mapping[str, Any],
     decision_code: str,
     option_id: str,
+    confirmation_source: Literal["user", "system"] = "user",
 ) -> None:
     """Called only after the typed host selection succeeds at its CAS boundary."""
     validate_choice_source(before, run)
@@ -367,10 +369,15 @@ def record_choice(
         # the configuration; the compile choice alone is dropped below).
         previous = compiled
     carried = dict(previous.choices) if previous else {}
+    system_choices = dict(previous.system_choices) if previous else {}
     if (decision_code, option_id) != AGENT_PLAN_CONFIGURATION_CHOICE and not holds_after:
         # Carbon b14r2/b14r3: a choice that changes the compiled configuration
         # is offered its compile again, whichever record it continues.
         carried.pop(AGENT_PLAN_CONFIGURATION_CHOICE[0], None)
+        system_choices.pop(AGENT_PLAN_CONFIGURATION_CHOICE[0], None)
+    system_choices.pop(decision_code, None)
+    if confirmation_source == "system":
+        system_choices[decision_code] = option_id
     progress = ReviewChoiceProgress(
         study_id=str(after["id"]),
         run_id=str(run["run_id"]),
@@ -378,6 +385,7 @@ def record_choice(
         current_digest=study_contexts.scientific_configuration_sha256(after),
         revision=int(after["revision"]),
         choices={**carried, decision_code: option_id},
+        system_choices=system_choices,
         compiles=_compiles_after(before, after, run, (decision_code, option_id)),
     )
     path = _path(progress.study_id)

@@ -2019,7 +2019,13 @@ def _enrich_plan_review(
             )
         else:
             snapshot = snapshot.model_copy(
-                update={"next_action_code": "agent_plan_configuration_required"}
+                update={
+                    "next_action_code": "agent_plan_configuration_required",
+                    **({"plan_review_summary": {
+                        **snapshot.plan_review_summary,
+                        "recommended_runtime_action": "agent_plan_configuration",
+                    }} if plan_decisions.trajectory_runtime_default(payloads, runtime_codes) else {}),
+                }
             )
     if (
         isinstance(snapshot.plan_review_summary, Mapping)
@@ -2066,7 +2072,8 @@ def _enrich_plan_review(
                 snapshot.next_action_code == "agent_plan_revision_nonconvergent"
                 and finding.get("severity") == "blocker"
             )
-            if not (is_non_planner_blocker or include_for_nonconvergent):
+            if not (is_non_planner_blocker or include_for_nonconvergent
+                    or code == "TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED"):
                 continue
             forward_item = plan_decisions.blocker_forward_action_item(
                 finding, plan=agent_plan, study=study

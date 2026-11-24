@@ -600,6 +600,38 @@ def _clause_item(row: Mapping, summary: str) -> PlanReviewOpenItem | None:
     return PlanReviewOpenItem(clause=quote, reason_code=reason_code, reason=reason)
 
 
+def _secondary_method_items(rows, evidence, plan_sha256) -> tuple[PlanReviewOpenItem, ...]:
+    """Carry a verified unsupported secondary method only with a bound primary owner."""
+    from ..planning.question_requirements import QUESTION_REQUIREMENTS_REVIEW_FILENAME
+
+    if evidence is None or not rows or any(
+        row.get("aim_role") != "secondary"
+        or row.get("gap_verification") != "verified"
+        or (row.get("gap") or {}).get("requirement") not in {
+            "design_element_unsupported", "longitudinal_representation_unavailable",
+        }
+        or (row.get("gap") or {}).get("element") not in {"analysis", "comparison"}
+        or not all(isinstance(row.get(key), str) and row[key].strip()
+                   for key in ("quote", "reason_code", "gap_fact"))
+        for row in rows
+    ):
+        return ()
+    try:
+        review = json.loads((Path(evidence.root) / QUESTION_REQUIREMENTS_REVIEW_FILENAME).read_bytes())
+    except (OSError, ValueError):
+        return ()
+    if not isinstance(review, Mapping) or review.get("plan_sha256") != plan_sha256 or not any(
+        row.get("aim_role") == "primary" and row.get("disposition") == "covered"
+        and row.get("verified_by_host") is True and row.get("owner_step_ids")
+        for row in review.get("judged") or () if isinstance(row, Mapping)
+    ):
+        return ()
+    return tuple(
+        PlanReviewOpenItem(clause=row["quote"], reason_code=row["reason_code"], reason=row["gap_fact"])
+        for row in rows
+    )
+
+
 def _exhausted_plan_items(
     *, reviewable: Sequence, restored: Sequence[Mapping], evidence, plan_sha256: str,
 ) -> ExhaustedPlanReview | None:
@@ -608,6 +640,13 @@ def _exhausted_plan_items(
 
     items = []
     for finding, reason, _kind, detail in reviewable:
+        if reason == QUESTION_REQUIREMENT_APPROVAL_STOPS["capability_gap"]:
+            if detail.get("user_authorization_requests") or not (
+                method_items := _secondary_method_items(detail.get("requirements"), evidence, plan_sha256)
+            ):
+                return None
+            items.extend(method_items)
+            continue
         if reason == "plan_scientific_changes_required":
             if not (omissions := _registered_scientific_omissions(detail, evidence, plan_sha256)):
                 return None

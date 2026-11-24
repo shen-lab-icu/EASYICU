@@ -4055,6 +4055,24 @@ def runtime_configuration_review(
     return facts, codes if isinstance(codes, list) else []
 
 
+def trajectory_runtime_default(payloads: Mapping[str, Any], runtime_codes: Sequence[str]) -> bool:
+    """Recommend sealing the supported trajectory design only if it owns every blocker."""
+    review = payloads.get("scientific_plan_review.json")
+    if not isinstance(review, Mapping) or review.get("approval_allowed") is not False:
+        return False
+    blockers = [
+        finding for finding in review.get("findings") or ()
+        if isinstance(finding, Mapping) and finding.get("severity") == "blocker"
+    ]
+    return (
+        any(finding.get("code") == _TRAJECTORY_OWNER_FINDING for finding in blockers)
+        and all(
+            finding.get("code") in runtime_codes and not finding.get("requires_user_authorization")
+            for finding in blockers
+        )
+    )
+
+
 def agent_plan_configuration_available(
     *,
     study: Mapping[str, Any],
@@ -4134,6 +4152,19 @@ def blocker_forward_action_item(
     context = plan_decision_context(plan, code, study)
     if not context.get("options"):
         return None
+    if code == _TRAJECTORY_OWNER_FINDING:
+        narrow = revise_option(
+            "narrow_research_question", "Narrow the research question", "缩小研究问题范围",
+            "Revise the primary aim to use an executable analysis on the registered source: ",
+            "请将主要研究目标调整为可在已登记数据源上执行的分析：",
+        )
+        context = {
+            **context, "options": [*context["options"], narrow],
+            **confirm_choice(narrow["option_id"],
+                             "Choose an executable primary aim before planning again.",
+                             "重新规划之前，请先确定可执行的主要研究目标。"),
+            "forward_action": narrow["option_id"],
+        }
     spec = _AUTHORIZATION_DECISION_SPECS[code]
     question = (
         str(finding.get("authorization_question") or "").strip()
@@ -5972,6 +6003,22 @@ def pending_roster_arrangement_card(
     if question is None:
         return None
     return {**question, "requires_user_authorization": True}
+
+
+def system_roster_confirmation(
+    code: str, option: str, card: Mapping[str, Any] | None, digest: str | None,
+) -> None:
+    """Accept only the current exposure card's bound, non-narrowing default."""
+    if (
+        code != ROSTER_ARRANGEMENT_DECISION or not card or card.get("role") != "exposure"
+        or not digest or not hmac.compare_digest(digest, str(card.get("card_sha256") or ""))
+        or option not in {"primary_and_secondary", "analyse_both"}
+        or option != card.get("recommended_option_id") or option != card.get("confirm_action")
+        or not any(row.get("option_id") == option for row in card.get("options") or ())
+    ):
+        raise PlanDecisionError(
+            "plan_decision_system_default_invalid", "Select the current recommended exposure arrangement.",
+        )
 
 
 def covariate_operationalization_stop_decision(
