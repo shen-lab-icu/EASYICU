@@ -118,7 +118,7 @@ class _RiskSetSpec(_Spec):
         default=None, description="Optional declaration of the table's risk set."
     )
     landmark_hours: LandmarkHours | None = Field(
-        default=None, description="If declared, match the table's landmark hours after ICU admission."
+        default=None, description="If set, match table landmark (h after ICU admission)"
     )
 
 
