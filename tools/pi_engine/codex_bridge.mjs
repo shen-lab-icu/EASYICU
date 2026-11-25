@@ -1,5 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { translate } from "./codex_bridge_request.mjs";
 
 const [mode, modelId = "gpt-6-luna", effort = "medium"] = process.argv.slice(2);
 const modDir = process.env.PI_ENGINE_NODE_MODULES;
@@ -27,23 +28,7 @@ if (mode !== "--respond") process.exit(2);
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);  // readFileSync(0) hits EAGAIN on large piped input
 const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-const callNames = new Map(), messages = [], now = Date.now();
-const textOf = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text ?? "").join("") : "";
-for (const item of req.input || []) {
-  if (!item || typeof item !== "object") continue;
-  if (item.role === "user") messages.push({ role: "user", content: textOf(item.content), timestamp: now });
-  else if (item.role === "assistant") messages.push({ role: "assistant", content: [{ type: "text", text: textOf(item.content) }], api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: now });
-  else if (item.type === "function_call") {
-    callNames.set(item.call_id, item.name);
-    let parsed = {};
-    try { parsed = JSON.parse(item.arguments || "{}"); } catch {}
-    messages.push({ role: "assistant", content: [{ type: "toolCall", id: item.call_id, name: item.name, arguments: parsed }], api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: now });
-  } else if (item.type === "function_call_output") {
-    messages.push({ role: "toolResult", toolCallId: item.call_id, toolName: callNames.get(item.call_id) || "tool", content: [{ type: "text", text: typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? "") }], isError: false, timestamp: now });
-  }
-}
-const tools = (req.tools || []).filter((t) => t?.type === "function" && t.name).map((t) => ({ name: t.name, description: t.description || t.name, parameters: t.parameters || { type: "object", properties: {} } }));
-const msg = await rt.completeSimple(model, { systemPrompt: req.instructions || undefined, messages, tools }, { reasoning: req.reasoning?.effort || effort });
+const msg = await rt.completeSimple(model, translate(req, model), { reasoning: req.reasoning?.effort || effort });
 const output = [], events = [];
 let idx = 0;
 for (const block of msg.content || []) {

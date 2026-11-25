@@ -1,0 +1,31 @@
+// Translate a Responses API request from pi-coding-agent into a pi-ai completion context.
+// pi-coding-agent sends its system prompt (system_prompt.md plus appended skills) as an input item with
+// role "developer" and no instructions, so developer/system items must become the system prompt.
+
+const USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+
+export const textOf = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text ?? "").join("") : "";
+
+export function translate(req, model, now = Date.now()) {
+  const callNames = new Map(), messages = [], system = [];
+  if (typeof req.instructions === "string" && req.instructions) system.push(req.instructions);
+  const origin = { api: model.api, provider: model.provider, model: model.id };
+  for (const item of req.input || []) {
+    if (!item || typeof item !== "object") continue;
+    if (item.role === "developer" || item.role === "system") system.push(textOf(item.content));
+    else if (item.role === "user") messages.push({ role: "user", content: textOf(item.content), timestamp: now });
+    else if (item.role === "assistant") messages.push({ role: "assistant", content: [{ type: "text", text: textOf(item.content) }], ...origin, usage: USAGE, stopReason: "stop", timestamp: now });
+    else if (item.type === "function_call") {
+      callNames.set(item.call_id, item.name);
+      let parsed = {};
+      try { parsed = JSON.parse(item.arguments || "{}"); } catch {}
+      messages.push({ role: "assistant", content: [{ type: "toolCall", id: item.call_id, name: item.name, arguments: parsed }], ...origin, usage: USAGE, stopReason: "toolUse", timestamp: now });
+    } else if (item.type === "function_call_output") {
+      messages.push({ role: "toolResult", toolCallId: item.call_id, toolName: callNames.get(item.call_id) || "tool", content: [{ type: "text", text: typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? "") }], isError: false, timestamp: now });
+    }
+  }
+  const tools = (req.tools || []).filter((t) => t?.type === "function" && t.name).map((t) => ({ name: t.name, description: t.description || t.name, parameters: t.parameters || { type: "object", properties: {} } }));
+  const systemPrompt = system.filter(Boolean).join("\n\n");
+  return { systemPrompt: systemPrompt || undefined, messages, tools };
+}

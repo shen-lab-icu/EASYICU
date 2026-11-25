@@ -604,3 +604,35 @@ def test_run_record_binds_the_engine_tree(tmp_path):
     (tmp_path / "tools/pi_engine/a.py").write_text("x = 2\n")
     changed = engine_identity(tmp_path)
     assert changed["pi_engine_tree_sha256"] != first["pi_engine_tree_sha256"] and changed["engine_tree_dirty"] is True
+
+
+def test_codex_bridge_forwards_the_developer_system_prompt(private_scratch: Path):
+    # pi-coding-agent sends system_prompt.md plus skills as a developer item with no instructions.
+    request = {
+        "input": [
+            {"role": "developer", "content": [{"type": "input_text", "text": "SYSTEM RULES"}, {"type": "input_text", "text": " + SKILL"}]},
+            {"role": "user", "content": [{"type": "input_text", "text": "question"}]},
+            {"type": "function_call", "call_id": "c1", "name": "pe_data_sources", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+        ],
+        "tools": [{"type": "function", "name": "pe_data_sources", "parameters": {"type": "object"}}],
+    }
+    script = (
+        f"import {{ translate }} from {json.dumps((TOOLS_PI_DIR / 'codex_bridge_request.mjs').as_uri())};"
+        "let s='';process.stdin.on('data',c=>s+=c).on('end',()=>{"
+        "const out=translate(JSON.parse(s),{api:'a',provider:'p',id:'m'},0);"
+        "process.stdout.write(JSON.stringify(out));});"
+    )
+    proc = subprocess.run([str(sandbox_pi.node_binary()), "--input-type=module", "-e", script],
+                          input=json.dumps(request), capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["systemPrompt"] == "SYSTEM RULES + SKILL"
+    assert [message["role"] for message in out["messages"]] == ["user", "assistant", "toolResult"]
+    assert out["messages"][2]["toolName"] == "pe_data_sources" and out["tools"][0]["name"] == "pe_data_sources"
+    with_instructions = json.dumps({**request, "instructions": "BASE"})
+    proc = subprocess.run([str(sandbox_pi.node_binary()), "--input-type=module", "-e", script],
+                          input=with_instructions, capture_output=True, text=True, timeout=30)
+    assert json.loads(proc.stdout)["systemPrompt"] == "BASE\n\nSYSTEM RULES + SKILL"
+    bridge = (TOOLS_PI_DIR / "codex_bridge.mjs").read_text()
+    assert "translate(req, model)" in bridge and "req.instructions ||" not in bridge
