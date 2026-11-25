@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { translate } from "./codex_bridge_request.mjs";
+import { createHash } from "node:crypto";
 
 const [mode, modelId = "gpt-6-luna", effort = "medium"] = process.argv.slice(2);
 const modDir = process.env.PI_ENGINE_NODE_MODULES;
@@ -28,7 +29,11 @@ if (mode !== "--respond") process.exit(2);
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);  // readFileSync(0) hits EAGAIN on large piped input
 const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-const msg = await rt.completeSimple(model, translate(req, model), { reasoning: req.reasoning?.effort || effort });
+const context = translate(req, model);
+const sent = context.systemPrompt;
+const metadata = sent === undefined ? "sent_system sha256=null bytes=null\n" : `sent_system sha256=${createHash("sha256").update(sent, "utf8").digest("hex")} bytes=${Buffer.byteLength(sent, "utf8")}\n`;
+const msg = await rt.completeSimple(model, context, { reasoning: req.reasoning?.effort || effort });
+process.stderr.write(metadata);
 const output = [], events = [];
 let idx = 0;
 for (const block of msg.content || []) {
