@@ -2103,10 +2103,13 @@ class ICUDataSource:
                     target_ids = list(patient_ids_filter._value_set)
                     
                     # 使用PyArrow读取并过滤 - 使用 DNF 格式
+                    from pyarrow import dataset as ds
+
+                    key_type = pq.read_schema(path).field(filter_column).type
                     tbl = pq.read_table(
                         path,
                         columns=read_columns,
-                        filters=[[(filter_column, 'in', target_ids)]]
+                        filters=_bounded_stay_isin(ds.field(filter_column), target_ids, key_type)
                     )
                     df = _arrow_to_pandas_compat(tbl)
                     del tbl
@@ -2880,7 +2883,9 @@ class ICUDataSource:
                     return pd.DataFrame(columns=requested_columns or schema_names)
 
                 try:
-                    filter_exprs.append(ds.field(id_col).isin(value_list))
+                    filter_exprs.append(
+                        _bounded_stay_isin(ds.field(id_col), value_list, dataset.schema.field(id_col).type)
+                    )
                 except Exception:
                     pass
             
@@ -3082,7 +3087,7 @@ class ICUDataSource:
                         columns=list(columns) if columns else None,
                     )
                     if arrow_filters is not None:
-                        table = table.filter(arrow_filters)
+                        table = table.filter(self._build_dataset_filter(patient_ids_filter, table.schema))
                     df = _arrow_to_pandas_compat(table)
                     dfs.append(df)
                     continue
@@ -3116,10 +3121,6 @@ class ICUDataSource:
         except ImportError:
             return None
 
-        filter_expr = None
-        if filter_spec is not None:
-            filter_expr = self._build_dataset_filter(filter_spec)
-        try:
             # 修复：使用传入的文件列表创建dataset，避免混合格式问题
             if files is not None:
                 # 使用具体的parquet文件列表
@@ -3131,6 +3132,7 @@ class ICUDataSource:
                 except (ValueError, TypeError):
                     dataset = ds.dataset(directory, format="parquet")
 
+            filter_expr = self._build_dataset_filter(filter_spec, dataset.schema) if filter_spec is not None else None
             table = dataset.to_table(columns=columns, filter=filter_expr)
             return _arrow_to_pandas_compat(table)
         except (OSError, ValueError, TypeError) as exc:
@@ -3139,7 +3141,7 @@ class ICUDataSource:
             return None
 
     @staticmethod
-    def _build_dataset_filter(filter_spec: FilterSpec):
+    def _build_dataset_filter(filter_spec: FilterSpec, schema=None):
         """Convert FilterSpec to a PyArrow Dataset expression."""
         try:
             import pyarrow.dataset as ds  # type: ignore
@@ -3151,7 +3153,12 @@ class ICUDataSource:
             return field == filter_spec.value
         if filter_spec.op == FilterOp.IN:
             values = _ensure_sequence(filter_spec.value)
-            return field.isin(values)
+            key_type = (
+                schema.field(filter_spec.column).type
+                if schema is not None and filter_spec.column in schema.names
+                else None
+            )
+            return _bounded_stay_isin(field, values, key_type)
         if filter_spec.op == FilterOp.BETWEEN:
             lower, upper = filter_spec.value
             return (field >= lower) & (field <= upper)
@@ -3210,7 +3217,7 @@ class ICUDataSource:
                     patient_ids_filter,
                     column=by_lower.get(patient_ids_filter.column.lower(), patient_ids_filter.column),
                 )
-        filter_expr = self._build_dataset_filter(patient_ids_filter) if patient_ids_filter else None
+        filter_expr = self._build_dataset_filter(patient_ids_filter, dataset.schema) if patient_ids_filter else None
         logger.info("📁 Using PyArrow dataset for %s (%s)", table_name, root_path)
 
         columns = mimic_source_columns(self.config.name, table_name, columns, dataset.schema.names)
@@ -3246,6 +3253,31 @@ def load_table(
     """Functional façade delegating to :meth:`ICUDataSource.load_table`."""
 
     return data_source.load_table(table_name, columns=columns, filters=filters)
+
+def _bounded_stay_isin(field, values, key_type):
+    if key_type is None:
+        return field.isin(values)
+
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    def numeric(dtype):
+        return pa.types.is_integer(dtype) or pa.types.is_floating(dtype) or pa.types.is_decimal(dtype)
+
+    value_set = pa.array(values)
+    predicate = field.isin(value_set)
+    if not numeric(key_type) or not numeric(value_set.type) or not len(value_set) or value_set.null_count:
+        return predicate
+    # A range cannot represent null or NaN membership, or a lossy conversion.
+    try:
+        keys = value_set.cast(key_type)
+        if pa.types.is_floating(key_type) and pc.any(pc.is_nan(keys)).as_py():
+            return predicate
+        bounds = pc.min_max(keys)
+    except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
+        return predicate
+    return predicate & (field >= bounds["min"]) & (field <= bounds["max"])
+
 
 def _ensure_sequence(value: Any) -> List[Any]:
     """Normalise scalars/iterables for filter construction."""
