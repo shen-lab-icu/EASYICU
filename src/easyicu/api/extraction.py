@@ -227,7 +227,14 @@ def _cpu_execution_limits(
     if stop_bound:
         from ..runtime.parallel_config import get_cpu_count
 
-        engine_cap = min(get_cpu_count(), 4, worker_cap)
+        # Engine threads follow the CPU, not the memory tier: a 9,216 MiB
+        # default budget (75% of a 12 GiB machine) gave app-path eICU vitals
+        # 2 threads, 1.9 of 4 cores, and it did not finish in 15,944 s
+        # (dcd79b811, 11-25), while 4 threads at 12,288 finished in 11,735 s.
+        # The single-worker tier keeps one thread: a real 8 GiB cgroup run
+        # OOM-killed there (see the tier comment in
+        # _resource_budget_execution_limits).
+        engine_cap = 1 if worker_cap <= 1 else min(get_cpu_count(), 4)
         if max_workers is not None:
             engine_cap = min(engine_cap, int(max_workers))
         workers = 1
