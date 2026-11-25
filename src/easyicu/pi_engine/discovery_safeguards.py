@@ -1,0 +1,519 @@
+"""Prespecification, ordered dispatch receipts and append-only discovery results."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime
+import json
+import os
+from pathlib import PurePosixPath
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError
+
+from easyicu.databases.profiles import get_database_profile
+from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
+from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
+from easyicu.research_agent.methods.multiple_testing import _benjamini_hochberg
+from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
+from easyicu.resources import registered_derived_outcome_ids, registered_variant_ids
+from easyicu.runtime.platform_compat import secure_directory_tree
+
+from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
+from .guard import safe_file_part
+from .receipts import _utc_now
+from .tools_data import BuildTableParams, ConceptColumn, Population
+from .tools_results import _workspace_lock
+from .validators import _read
+from .validators_discovery import Disclosure, disclosure_check
+
+_BINDINGS = "receipts/discovery.jsonl"
+_LEDGER = "results/ideas/ledger.jsonl"
+_ADJUSTMENT = "benjamini_hochberg"
+_UNAVAILABLE = "replication_unavailable"
+_MINIMUM = 10
+Confirmation = Literal["not_run", "confirmed", "not_confirmed", "replication_unavailable", "replication_failed"]
+IdeaKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,47}$")]
+
+
+class _Params(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Idea(_Params):
+    idea_id: IdeaKey
+
+
+class Method(_Params):
+    tool: str = Field(pattern=r"^pe_methods_[a-z_0-9]+$")
+    arguments: dict[str, JsonValue]
+
+
+class NegativeControl(_Params):
+    outcome: ConceptColumn
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=12, max_length=500)]
+
+
+class Spec(Idea):
+    discovery_db: str
+    population: Population
+    exposure: ConceptColumn
+    outcome: ConceptColumn
+    covariates: list[ConceptColumn] = Field(max_length=40)
+    method: Method
+    target_trial: TargetTrialSpec | None = None
+    negative_control: NegativeControl | None = None
+
+    def table(self) -> BuildTableParams:
+        relative = self.method.arguments["table_path"]
+        path = PurePosixPath(relative)
+        if relative != f"tables/{path.stem}.parquet":
+            raise ValueError("Use a named Parquet table under tables/.")
+        return BuildTableParams(name=path.stem, population=self.population,
+                                concepts=[self.exposure, self.outcome, *self.covariates])
+
+
+class _Primary(_Params):
+    measure: str | None = None
+    estimate: float | None = Field(default=None, allow_inf_nan=False)
+    ci_low: float | None = Field(default=None, allow_inf_nan=False)
+    ci_high: float | None = Field(default=None, allow_inf_nan=False)
+    p_value: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    n: int | None = None
+    events: int | None = None
+    reason: str | None = None
+
+
+class _Attempt(_Params):
+    event: Literal["attempt"] = "attempt"
+    idea_id: IdeaKey
+    spec_hash: str | None
+    status: Literal["frozen", "exploratory", "deviation"]
+    changed_fields: list[str]
+    outcome_read_order: Literal["before_freeze", "after_freeze", "not_observed"]
+    primary: _Primary
+    estimate_ref: str | None = None
+    confirmation_status: Confirmation = "not_run"
+    started_at: datetime
+    finished_at: datetime
+
+
+class _Confirmation(_Params):
+    event: Literal["confirmation"] = "confirmation"
+    attempt: int
+    idea_id: IdeaKey
+    spec_hash: str
+    confirmation_status: Confirmation
+    negative_control: dict[str, JsonValue]
+    started_at: datetime
+    finished_at: datetime
+
+
+def _append(ctx: ToolContext, relative: str, entry: dict) -> None:
+    path = PurePosixPath(relative)
+    data = canonical_json(entry, trailing_newline=True)
+    with secure_directory_tree(ctx.workspace, path.parts[:-1], create=True) as directory:
+        fd = directory.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+def _events(ctx: ToolContext, relative: str) -> list[dict]:
+    try:
+        return [json.loads(line) for line in _read(ctx.workspace, relative).splitlines()]
+    except FileNotFoundError:
+        return []
+
+
+def _db(database: str) -> str:
+    profile = get_database_profile(database)
+    return profile.parent_key or profile.key
+
+
+def _spec_path(idea: str) -> str:
+    if not safe_file_part(idea):
+        raise ValueError("Use a disclosure-safe idea name.")
+    return f"results/specs/{idea}.json"
+
+
+def _methods(ctx):
+    from .registry import all_tools
+
+    config = ctx.config.model_copy(update={"disabled_tools": (), "disabled_tool_groups": ()})
+    return {tool.name: tool.params for tool in all_tools(config) if tool.group == "methods"}
+
+
+def _error(code: str, summary: str) -> ToolResult:
+    return ToolResult(status="error", error_code=code, summary=summary)
+
+
+def _registered(spec: Spec, design: BuildTableParams) -> bool:
+    keys = {column.key for column in design.concepts}
+    if spec.negative_control:
+        key = spec.negative_control.outcome.key
+        if key in keys:
+            return False
+        keys.add(key)
+    if protocol := spec.target_trial:
+        keys.update((*protocol.treatment.concepts, protocol.outcome.endpoint))
+    return keys <= registered_variant_ids() | registered_derived_outcome_ids()
+
+
+def _endpoint(model):
+    return next((model[key] for key in ("outcome", "event", "event_time") if isinstance(model.get(key), str)), None)
+
+
+def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
+    from .workspace import atomic_write
+
+    try:
+        relative = _spec_path(spec.idea_id)
+        spec.discovery_db = _db(spec.discovery_db)
+        spec.method.arguments = _methods(ctx)[spec.method.tool].model_validate(spec.method.arguments).model_dump(mode="json")
+        table = spec.table()
+        model = spec.method.arguments["model"]
+        endpoint = _endpoint(model)
+        exposure = model.get("treatment", model.get("group_by"))
+        if exposure is None and spec.exposure.key in model.get("covariates", []):
+            exposure = spec.exposure.key
+        if not _registered(spec, table) or endpoint != spec.outcome.key or exposure != spec.exposure.key:
+            raise ValueError("Bind the registered exposure and outcome to the method roles.")
+        canonical = canonical_json(spec.model_dump(mode="json"))
+    except (KeyError, TypeError, ValueError):
+        return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
+    with _workspace_lock(ctx.workspace):
+        try:
+            previous = _read(ctx.workspace, relative)
+        except FileNotFoundError:
+            previous = None
+        if previous is not None and previous != canonical.encode():
+            return _error("spec_already_frozen", "This idea already has a different frozen spec.")
+        if previous is None:
+            path = ctx.workspace / relative
+            if path.resolve() != path:
+                raise ValueError("Invalid spec location.")
+            atomic_write(path, canonical)
+        # A retry after interruption can close an unfinished freeze, without moving the original receipt.
+        receipts = _events(ctx, _BINDINGS)
+        if not any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts):
+            _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
+                                     "sha256": sha256_bytes(canonical.encode()), "timestamp": _utc_now()})
+    return ToolResult(status="ok", summary="Saved the immutable discovery spec.",
+                      data={"sha256": sha256_bytes(canonical.encode()),
+                            "negative_control_status": "declared" if spec.negative_control else "not_declared"},
+                      files=[relative])
+
+
+def _registered_spec(ctx, idea, receipts):
+    frozen = next((index for index, row in enumerate(receipts)
+                   if row["event"] == "freeze" and row["idea_id"] == idea), None)
+    if frozen is None:
+        return None, None, None
+    content = _read(ctx.workspace, _spec_path(idea))
+    digest = sha256_bytes(content)
+    if digest != receipts[frozen]["sha256"]:
+        raise ValueError("The frozen spec no longer matches its receipt.")
+    return Spec.model_validate_json(content), digest, frozen
+
+
+def _database(ctx):
+    try:
+        return _db(str(ctx.source.get("database", "")))
+    except KeyError:
+        return None
+
+
+def _table_design(table: BuildTableParams):
+    return {"population": table.population.model_dump(mode="json"),
+            "columns": {column.key: column.model_dump(mode="json", exclude={"key"})
+                        for column in (*table.concepts, *table.outcome_columns())}}
+
+
+def _differences(expected, observed, prefix):
+    if isinstance(expected, dict) and isinstance(observed, dict):
+        for key in sorted(expected.keys() | observed.keys()):
+            field = f"{prefix}.{key}"
+            if key not in expected or key not in observed:
+                # Field names for method arguments are validated before comparison.
+                yield field
+            else:
+                yield from _differences(expected[key], observed[key], field)
+    elif expected != observed:
+        yield prefix
+
+
+def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
+    source = _database(ctx)
+    builds = [(index, row) for index, row in enumerate(receipts)
+              if row["event"] == "build" and row["database"] == (spec.discovery_db if spec else source)]
+    if spec is None:
+        model = args.get("model")
+        read = isinstance(model, dict) and any(_endpoint(model) in row["design"]["columns"] for _, row in builds)
+        return "exploratory", [], "before_freeze" if read else "not_observed"
+    changes = []
+    table = spec.table()
+    first = next((index for index, row in builds if spec.outcome.key in row["design"]["columns"]), None)
+    order = "not_observed" if first is None else ("before_freeze" if first < frozen else "after_freeze")
+    if order != "after_freeze":
+        changes.append("outcome_read_order")
+    if claimed_hash != digest:
+        changes.append("spec_hash")
+    if source != spec.discovery_db:
+        changes.append("discovery_db")
+    if name != spec.method.tool:
+        changes.append("method.tool")
+    try:
+        normalized = _methods(ctx)[name].model_validate(args).model_dump(mode="json")
+    except (KeyError, ValidationError):
+        changes.append("method.arguments")
+    else:
+        changes.extend(_differences(spec.method.arguments, normalized, "method.arguments"))
+    selected = next((row for _, row in reversed(builds) if row["path"] == _table_key(args.get("table_path"))), None)
+    if selected is None or not selected["completed"]:
+        changes.append("table.receipt")
+    else:
+        changes.extend(_differences(_table_design(table), selected["design"], "table"))
+    return ("deviation" if changes else "frozen"), changes, order
+
+
+def _primary(data, exposure, ctx):
+    items = data.get("estimates")
+    if not isinstance(items, list):
+        items = []
+    matches = [row for row in items if isinstance(row, dict) and row.get("label") == exposure]
+    if not matches and len(items) == 1 and isinstance(items[0], dict):
+        matches = items
+    if len(matches) == 1 and matches[0].get("supported") is not False:
+        try:
+            estimate = Estimate.model_validate(matches[0] | {"id": "primary", "method": "discovery"})
+            minimum = max(_MINIMUM, ctx.config.min_cell)
+            if (estimate.supported and estimate.estimate is not None and isinstance(estimate.n, int)
+                    and estimate.n >= minimum and (estimate.events is None or estimate.events >= minimum)):
+                return _Primary.model_validate(estimate.model_dump(include=set(_Primary.model_fields))), matches[0].get("id")
+        except ValidationError:
+            return _Primary(reason="invalid_primary_estimate"), None
+    logrank = data.get("logrank")
+    if isinstance(logrank, dict) and logrank.get("supported") is True:
+        return _Primary(measure="logrank", p_value=logrank.get("p_value")), None
+    return _Primary(reason="no_primary_estimate"), None
+
+
+def _projection(ctx, exposure, audit=None):
+    def project(public):
+        native = public.get("data", {})
+        data = native | (audit or {})
+        if public["status"] == "ok":
+            primary, _ = _primary(native, exposure, ctx)
+            data["primary"] = primary.model_dump(exclude_none=True)
+        return public | {"data": data}
+
+    return project
+
+
+def _table_key(path):
+    return sha256_bytes(path.encode()) if isinstance(path, str) else None
+
+
+def _observe_build(args, ctx, dispatch):
+    try:
+        table = BuildTableParams.model_validate(args)
+    except ValidationError:
+        return dispatch("pe_data_build_table", args, ctx)
+    design = _table_design(table)
+    registered = registered_variant_ids() | registered_derived_outcome_ids()
+    if design["columns"].keys() - registered:
+        design["extra_columns"] = True
+        design["columns"] = {key: value for key, value in design["columns"].items() if key in registered}
+    receipt = {"event": "build", "timestamp": _utc_now(), "database": _database(ctx),
+               "path": _table_key(f"tables/{table.name}.parquet"), "design": design, "completed": False}
+    _append(ctx, _BINDINGS, receipt)
+    result = dispatch("pe_data_build_table", args, ctx)
+    if result["status"] == "ok":
+        _append(ctx, _BINDINGS, receipt | {"completed": True})
+    return result
+
+
+def observe(name, args: Mapping, ctx, dispatch):
+    """Serialize tracked reads with freezes and ledger the guarded primary."""
+    if name in ctx.config.disabled_tools:
+        return dispatch(name, args, ctx)
+    with _workspace_lock(ctx.workspace):
+        if name == "pe_data_build_table":
+            return _observe_build(args, ctx, dispatch)
+
+        receipts = _events(ctx, _BINDINGS)
+        args = dict(args)
+        explicit = "idea_id" in args or "spec_hash" in args
+        idea = args.pop("idea_id", None)
+        claimed_hash = args.pop("spec_hash", None)
+        try:
+            Idea(idea_id=idea)
+            _spec_path(idea)
+        except (ValidationError, ValueError):
+            # Bind an unlabelled call to its frozen table where unambiguous.
+            freezes = [row for row in receipts if idea is None and row["event"] == "freeze"]
+            candidates = [row["idea_id"] for row in freezes if row["sha256"] == claimed_hash]
+            if not candidates:
+                candidates = [row["idea_id"] for row in freezes
+                              if _registered_spec(ctx, row["idea_id"], receipts)[0].method.arguments["table_path"]
+                              == args.get("table_path")]
+            idea = candidates[0] if len(candidates) == 1 else None
+        bound = explicit or idea is not None
+        started = _utc_now()
+        spec, digest, frozen = _registered_spec(ctx, idea, receipts) if idea else (None, None, None)
+        status, changed, order = _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts)
+        audit = {"status": status, "changed_fields": changed, "outcome_read_order": order}
+        model = args["model"] if isinstance(args.get("model"), Mapping) else {}
+        terms = model.get("covariates")
+        default = terms[0] if isinstance(terms, list) and terms else None
+        exposure = spec.exposure.key if spec else model.get("treatment", default)
+        project = _projection(ctx, exposure, {"discovery": audit}) if bound else None
+        result = dispatch(name, args, ctx, project=project)
+        if result["status"] == "ok":
+            primary, estimate_ref = _primary(result["data"], exposure, ctx)
+        else:
+            primary, estimate_ref = _Primary(reason=result.get("error_code", "no_primary_estimate")), None
+        attempt = _Attempt(idea_id=idea or "unlabelled-discovery", spec_hash=digest, primary=primary,
+                           estimate_ref=estimate_ref, started_at=started, finished_at=_utc_now(), **audit)
+        try:
+            _append(ctx, _LEDGER, attempt.model_dump(mode="json"))
+        except OSError:
+            if bound:
+                raise
+        return result
+
+
+def _ledger(ctx):
+    attempts = {}
+    for row in _events(ctx, _LEDGER):
+        if row["event"] == "attempt":
+            attempts[len(attempts) + 1] = _Attempt.model_validate(row)
+        else:
+            confirmation = _Confirmation.model_validate(row)
+            selected = attempts[confirmation.attempt]
+            if (selected.idea_id, selected.spec_hash, selected.status) != (
+                confirmation.idea_id, confirmation.spec_hash, "frozen"
+            ):
+                raise ValueError("Confirmation does not match its registered attempt.")
+            selected.confirmation_status = confirmation.confirmation_status
+    return attempts
+
+
+def _summary(ctx):
+    attempts = _ledger(ctx)
+    tested = {index: row.primary.p_value for index, row in attempts.items() if row.primary.p_value is not None}
+    q_values = dict(zip(tested, _benjamini_hochberg(list(tested.values()))))
+    rows = {}
+    survivors = set()
+    for index, row in attempts.items():
+        q_value = q_values.get(index)
+        rows[f"attempt_{index}"] = {"idea": row.idea_id, "status": row.status,
+                                   "confirmation_status": row.confirmation_status, "q_value": q_value}
+        if q_value is not None and q_value < 0.05 and row.status == "frozen" and row.confirmation_status == "confirmed":
+            survivors.add(row.idea_id)
+    return {"attempts": len(attempts), "adjustment": _ADJUSTMENT, "attempts_by_number": rows,
+            "confirmed_discoveries": sorted(survivors)}
+
+
+def _negative_control(ctx, spec, dispatch):
+    control = spec.negative_control
+    if control is None:
+        return {"status": "not_declared"}
+    table = spec.table()
+    table.concepts[1] = control.outcome
+    table.name = f"nc_{spec.idea_id[:24]}_{sha256_bytes(spec.idea_id.encode())[:12]}"
+    build = _observe_build(table.model_dump(mode="json"), ctx, dispatch)
+    if build["status"] != "ok":
+        return {"status": "not_estimable", "reason": "control_table_failed"}
+    args = spec.method.arguments
+    model = {key: control.outcome.key if value == spec.outcome.key else value
+             for key, value in args["model"].items()}
+    result = dispatch(spec.method.tool, args | {"table_path": f"tables/{table.name}.parquet", "model": model},
+                      ctx, project=_projection(ctx, spec.exposure.key))
+    primary = result.get("data", {}).get("primary", {})
+    null = describe_effect_scale(primary.get("measure", "")).null_value
+    low, high = primary.get("ci_low"), primary.get("ci_high")
+    if result["status"] != "ok" or null is None or low is None or high is None or low > high:
+        return {"status": "not_estimable", "reason": "control_interval_unavailable", "primary": primary}
+    return {"status": "estimated", "primary": primary, "residual_confounding": not low <= null <= high}
+
+
+def _confirmation_status(result):
+    if result.get("error_code") in {"pe_tool_unavailable", _UNAVAILABLE}:
+        return _UNAVAILABLE
+    if result.get("status") == "ok" and result.get("guard") != "blocked":
+        data = result.get("data", {})
+        status = data.get("status")
+        if status in {"confirmed", "not_confirmed", _UNAVAILABLE}:
+            return status
+        if "databases" in data:
+            if all(row["status"] == "source_unavailable" for row in data["databases"].values()):
+                return _UNAVAILABLE
+            return "confirmed" if data["concordance"]["verdict"] == "concordant" else "not_confirmed"
+    return "replication_failed"
+
+
+def _confirm(params: Idea, ctx: ToolContext) -> ToolResult:
+    from .registry import _dispatch, dispatch
+
+    started = _utc_now()
+    with _workspace_lock(ctx.workspace):
+        spec, digest, _ = _registered_spec(ctx, params.idea_id, _events(ctx, _BINDINGS))
+        candidate = next(((index, row) for index, row in _ledger(ctx).items()
+                          if row.idea_id == params.idea_id and row.spec_hash == digest and row.status == "frozen"
+                          and row.primary.reason is None), None)
+        if candidate is None or _database(ctx) != spec.discovery_db:
+            return _error("no_frozen_discovery", "Run an estimable discovery attempt under this frozen spec first.")
+        control = _negative_control(ctx, spec, _dispatch)
+    attempt, row = candidate
+    roster = dispatch("pe_data_sources", {}, ctx)
+    available = roster.get("data", {}).get("available_databases", [])
+    targets = sorted({_db(database) for database in available} & set(available) - {spec.discovery_db})
+    status = "replication_failed"
+    if roster["status"] == "ok" and not targets:
+        status = _UNAVAILABLE
+    elif row.estimate_ref is not None:
+        replication = dispatch("pe_replicate_across_dbs", {"estimate_ref": row.estimate_ref, "databases": targets}, ctx)
+        status = _confirmation_status(replication)
+    confirmation = _Confirmation(attempt=attempt, idea_id=params.idea_id, spec_hash=digest,
+                                 confirmation_status=status, negative_control=control,
+                                 started_at=started, finished_at=_utc_now())
+    with _workspace_lock(ctx.workspace):
+        _append(ctx, _LEDGER, confirmation.model_dump(mode="json"))
+    return ToolResult(status="ok", summary="Recorded discovery confirmation and negative control status.",
+                      data={"confirmation_status": confirmation.confirmation_status, "negative_control": control},
+                      files=[_LEDGER])
+
+
+def _register(params: Idea, ctx: ToolContext) -> ToolResult:
+    _spec_path(params.idea_id)
+    with _workspace_lock(ctx.workspace):
+        if not any(row["event"] == "idea" and row["idea_id"] == params.idea_id
+                   for row in _events(ctx, _BINDINGS)):
+            _append(ctx, _BINDINGS, {"event": "idea", "idea_id": params.idea_id, "timestamp": _utc_now()})
+    return ToolResult(status="ok", summary="Registered the idea name before analysis.")
+
+
+def _report(_params: _Params, ctx: ToolContext) -> ToolResult:
+    with _workspace_lock(ctx.workspace):
+        return ToolResult(status="ok", summary="Summarized the discovery ledger.", data=_summary(ctx))
+
+
+def _validate(params: Disclosure, ctx: ToolContext) -> ToolResult:
+    with _workspace_lock(ctx.workspace):
+        return disclosure_check(params, ctx, _summary(ctx))
+
+
+TOOLS = (
+    ToolSpec("pe_idea_register", "safeguards", "Register a discovery idea name before trying it.", Idea, _register, True),
+    ToolSpec("pe_spec_freeze", "safeguards", "Freeze a discovery spec before building its outcome table. "
+             "Pass the returned SHA-256 as spec_hash and the idea_id to the methods call.", Spec, _freeze, True),
+    ToolSpec("pe_spec_confirm", "safeguards", "Run the declared negative control and confirm the frozen spec "
+             "on independent databases.", Idea, _confirm, True),
+    ToolSpec("pe_ledger_summary", "safeguards", "Count discovery attempts and report Benjamini–Hochberg "
+             "q-values and independently confirmed discoveries.", _Params, _report),
+    ToolSpec("pe_validators_discovery", "safeguards", "Check manuscript disclosure of discovery attempts, "
+             "multiplicity adjustment and confirmation status.", Disclosure, _validate),
+)

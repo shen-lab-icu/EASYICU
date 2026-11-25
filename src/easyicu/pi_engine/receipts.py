@@ -106,6 +106,8 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
             journal["analyses"].append({"tool": name})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
+            if spec.group == "methods" and "safeguards" not in ctx.config.disabled_tool_groups:
+                arguments = {key: value for key, value in arguments.items() if key not in {"idea_id", "spec_hash"}}
             typed = spec.params.model_validate(arguments).model_dump(mode="json", exclude_unset=True)
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
