@@ -766,17 +766,17 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "pe_results_record", "results",
-        "Aggregate results. Append upserts. Replace uses given sections. First needs question and database.",
+        "Aggregate results. Append upserts. Replace uses given sections, even empty ones. First needs question and database.",
         RecordResultsParams, _record, mutating=True,
     ),
     ToolSpec(
         "pe_results_write_manuscript", "results",
-        "Render manuscript Markdown, PDF, and BibTeX from supplied section prose and the saved aggregate results.",
+        "Render manuscript Markdown, PDF and BibTeX from section prose and saved aggregate results.",
         WriteManuscriptParams, _write_manuscript, mutating=True,
     ),
     ToolSpec(
         "pe_literature_search", "literature",
-        "Search the staged offline literature packet and the built-in catalog for BibTeX keys and abstract snippets.",
+        "Search staged offline packet and built-in catalog for BibTeX keys and abstract snippets.",
         LiteratureSearchParams, _search_literature,
     ),
     ToolSpec(

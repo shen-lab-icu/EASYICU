@@ -1051,8 +1051,6 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             enabled = not disabled and (
                 legacy_staging_outcome or nonrenal_override or any(map(_renal_outcome, outcome_keys))
             )
-            if not (criteria := population.criteria):
-                stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
             rules = {
                 "icu_stays": population.icu_stays,
                 "index_stay": population.index_stay,
@@ -1079,11 +1077,9 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     table, timing = _landmark_cohort(table, flow, database, source, id_col, stays, hours)
                 except _ColumnError as exc:
                     return _landmark_error(exc)
-            table = _apply_criteria(criteria, table, flow, database, source, id_col)
-            stays = table[id_col].tolist()
-            if criteria:
-                stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
-                table = table.loc[table[id_col].isin(stays)]
+            table = _apply_criteria(population.criteria, table, flow, database, source, id_col)
+            stays, screen = _screen_dialysis(table[id_col].tolist(), flow, profile, source, id_col, enabled)
+            table = table.loc[table[id_col].isin(stays)]
             screen = dict(screen, reason="disabled by analyst") if disabled else screen
             rules["chronic_dialysis"] = screen
             definitions.append(definition_record("population", rules))
@@ -1211,13 +1207,13 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("pe_data_sources", "data", "Show the bound source and packaged database roster.", EmptyParams, _sources),
+    ToolSpec("pe_data_sources", "data", "Bound source and packaged databases.", EmptyParams, _sources),
     ToolSpec("pe_concepts_search", "concepts", "Find registered concepts, scores and variants by text.", SearchParams, _search),
     ToolSpec("pe_concepts_get", "concepts", "Read an exact registered concept variant and its source mappings.", GetParams, _get),
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),
     ToolSpec(
         "pe_data_build_table", "data",
-        "ICU-stay Parquet. Timed AKI needs windowed objects. AKI-only missing_components. "
+        "ICU-stay Parquet. Timed AKI needs windowed objects. AKI-only missing_components: coalesced (legacy). "
         "Dialysis flag overrides AKI default.",
         BuildTableParams, _build_table, mutating=True,
     ),

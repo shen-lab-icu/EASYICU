@@ -224,7 +224,7 @@ def render_cohort(builds: list[dict]) -> str:
         for field in ("population_rules", "index_stay", "criteria", "cohort_flow"):
             value = build.get(field, population.get(field))
             if value:
-                label = f"{build['path']} {field.replace('_', ' ')}"
+                label = f"**{build['path']}** {field.replace('_', ' ')}"
                 prefix = "**population** " if field == "population_rules" else ""
                 lines.append(f"- {prefix}{label}: {_display(value)}")
     return "\n".join(lines)

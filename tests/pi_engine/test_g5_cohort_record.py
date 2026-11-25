@@ -14,7 +14,7 @@ def _criterion(key="synthetic_flag", action="include", policy="complete_case", e
 
 
 @pytest.fixture
-def synthetic(tmp_path, monkeypatch):
+def synthetic(tmp_path, monkeypatch, request):
     ctx = ToolContext(
         session_id="synthetic-session", run_id="synthetic-run", workspace=tmp_path,
         source={"database": "miiv", "path": str(tmp_path / "synthetic"), "format": "raw"},
@@ -38,6 +38,8 @@ def synthetic(tmp_path, monkeypatch):
     values = pd.DataFrame(values, index=range(1, len(groups) + 1))
     # Dialysis history is incomplete only among stays rejected by the criterion.
     dialysis = values["synthetic_other"].astype("boolean").where(values["synthetic_flag"].eq(True))
+    if (hours := getattr(request, "param", None)) is not None:
+        dialysis = pd.Series(False, index=values.index, dtype="boolean").where(values["los_icu"].mul(24).ge(hours))
     values = values.assign(esrd_dialysis=dialysis, ph_dialysis=dialysis, renal_excl=dialysis)
 
     class Filter:
@@ -147,7 +149,8 @@ def test_post_index_window_is_refused_before_extraction(synthetic, monkeypatch):
     assert not list(synthetic.workspace.glob("tables/*.parquet"))
 
 
-def test_window_uses_the_landmark_as_its_index(synthetic, monkeypatch):
+@pytest.fixture
+def no_icu_deaths(monkeypatch):
     def deaths(_database, _source, *, patient_ids):
         return pd.DataFrame({
             "stay_id": patient_ids["stay_id"],
@@ -156,6 +159,9 @@ def test_window_uses_the_landmark_as_its_index(synthetic, monkeypatch):
         })
 
     monkeypatch.setattr(tools_data.icu_mortality, "load_icu_death", deaths)
+
+
+def test_window_uses_the_landmark_as_its_index(synthetic, no_icu_deaths):
     key = "synthetic_landmark_flag"
     rejected = _build(synthetic, landmark_hours=2, criteria=[_criterion(key, end=3)])
     assert rejected["error_code"] == "pe_criterion_window"
@@ -194,6 +200,14 @@ def test_criteria_precede_dialysis_screen(synthetic):
     assert data["cohort_flow"]["chronic_dialysis"]["excluded"] > 0
 
 
+@pytest.mark.parametrize("synthetic", [48], indirect=True)
+def test_landmark_precedes_dialysis_without_criteria(synthetic, no_icu_deaths):
+    build = _build(synthetic, landmark_hours=48, exclude_chronic_dialysis=True)
+    assert build["status"] == "ok"
+    population = next(d for d in build["data"]["definitions"] if d["key"] == "population")
+    assert population["population_rules"]["chronic_dialysis"]["status"] == "applied"
+
+
 def test_build_method_and_methods_disclose_the_index_and_each_criterion(synthetic):
     rejected = _build(synthetic, criteria=[_criterion(end=1)])
     assert rejected["error_code"] == "pe_criterion_window"
@@ -228,6 +242,7 @@ def test_build_method_and_methods_disclose_the_index_and_each_criterion(syntheti
     text = (synthetic.workspace / "manuscript/manuscript.md").read_text()
     methods = text.split("## Methods", 1)[1].split("## Results", 1)[0]
     population_line = next(line for line in methods.splitlines() if line.startswith("- **population**"))
+    assert population_line.startswith(f"- **population** **{build['data']['path']}** ")
     assert all(term in population_line for term in (
         "first_per_hospitalization", "synthetic_flag", "complete_case", "synthetic_other", "treat_as_not_met",
     ))
