@@ -156,3 +156,16 @@ def test_discharge_clipping_uses_native_d1_reducer(db):
     unclipped = replay.chart_reduce(ctx, "episodes", clip=False)
     assert all(value.iat[0] == 0 for value in clipped.values())
     assert all(value.iat[0] == 1 for value in unclipped.values())
+
+
+def test_missing_icu_outtime_excludes_intervals(monkeypatch):
+    from types import SimpleNamespace
+    from tools.conformance import concepts_sepsis_sofa_vent_vaso as d1
+    frame = pd.DataFrame({
+        "stay_id": ["a", "b"], "starttime": pd.to_timedelta([1, 1], unit="h"),
+        "endtime": pd.to_timedelta([5, 5], unit="h"), "vent_ind": [True, True]})
+    monkeypatch.setattr(d1, "load_frame", lambda ctx, key, stays: frame)
+    monkeypatch.setattr(d1, "icu_hours", lambda ctx: pd.Series({"a": 48.0, "b": float("nan")}))
+    spec = SimpleNamespace(key="vent_ind", name="vent_24h")
+    result = d1.ventilation_kernel(None, spec, ["a", "b"])
+    assert result.tolist() == [1.0, 0.0]

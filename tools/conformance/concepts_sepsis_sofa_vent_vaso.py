@@ -173,9 +173,11 @@ def ventilation_kernel(ctx, spec, stays):
     time = frame.attrs.get("conformance_time") or ("starttime" if spec.key == "vent_ind" else "charttime")
     start = hours(frame[time])
     end = hours(frame.endtime) if "endtime" in frame else start + hours(frame.dur_var)
-    end = end.clip(upper=frame[ID].map(icu_hours(ctx)))
+    los = frame[ID].map(icu_hours(ctx))
+    end = end.clip(upper=los)
     intervals = frame.assign(lo=start.clip(lower=0), hi=end)
-    intervals = intervals.loc[intervals.hi.gt(intervals.lo)]
+    # Missing ICU outtime: SQL `starttime < outtime` is NULL, so no interval qualifies.
+    intervals = intervals.loc[intervals.hi.gt(intervals.lo) & los.notna()]
     if spec.key == "vent_ind":
         result = intervals[spec.key].eq(True).where(intervals.lo.lt(24), False).groupby(intervals[ID]).max()
     else:
