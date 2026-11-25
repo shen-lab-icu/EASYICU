@@ -213,7 +213,8 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         except (*_IO_ERRORS, ValueError):
             return _error("invalid_results_document", "The saved results document could not be read or validated.")
 
-        updates = params.model_dump(exclude_unset=True, exclude={"mode"}, exclude_none=True)
+        omitted = {key for key in params.model_fields_set if getattr(params, key) is None}
+        updates = params.model_dump(exclude_unset=True, exclude=omitted | {"mode"})
         superseded = []
         if params.mode == "append":
             for section, fields in _SECTION_KEYS.items():
@@ -236,8 +237,7 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
                 updates[section] = list(indexed.values())
         try:
             merged = prior | updates
-            if not merged.get("cohort_flow"):
-                merged["cohort_flow"] = _builder_flow(ctx)
+            merged["cohort_flow"] = merged.get("cohort_flow") or _builder_flow(ctx)
             document = ResultsDocument.model_validate(merged)
             payload = _json_bytes(document.model_dump())
         except ValueError:

@@ -1051,9 +1051,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             enabled = not disabled and (
                 legacy_staging_outcome or nonrenal_override or any(map(_renal_outcome, outcome_keys))
             )
-            stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
-            if disabled:
-                screen["reason"] = "disabled by analyst"
+            if not (criteria := population.criteria):
+                stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
             rules = {
                 "icu_stays": population.icu_stays,
                 "index_stay": population.index_stay,
@@ -1066,7 +1065,6 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 "age_min_years": population.effective_age_min(), "age_max_years": population.age_max,
                 "los_min_hours": population.los_min_hours, "los_max_hours": population.los_max_hours,
                 "bounds": "Age and length-of-stay bounds include their endpoints.",
-                "chronic_dialysis": screen,
                 "landmark": None if hours is None else {
                     "hours": hours, "time_origin": "icu_landmark",
                     "entry": "Alive and still in the ICU strictly after the landmark; follow-up restarts at entry.",
@@ -1075,15 +1073,20 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             rules["null_reasons"] = {key: "No restriction specified." for key, value in rules.items() if value is None}
             if population.index_stay != "all" and rules["first_stay_order"] is None:
                 rules["null_reasons"]["first_stay_order"] = "The source did not declare an ordering key."
-            definitions.append(definition_record("population", rules))
             table = pd.DataFrame({id_col: stays})
             if hours is not None:
                 try:
                     table, timing = _landmark_cohort(table, flow, database, source, id_col, stays, hours)
                 except _ColumnError as exc:
                     return _landmark_error(exc)
-            table = _apply_criteria(population.criteria, table, flow, database, source, id_col)
+            table = _apply_criteria(criteria, table, flow, database, source, id_col)
             stays = table[id_col].tolist()
+            if criteria:
+                stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
+                table = table.loc[table[id_col].isin(stays)]
+            screen = dict(screen, reason="disabled by analyst") if disabled else screen
+            rules["chronic_dialysis"] = screen
+            definitions.append(definition_record("population", rules))
             units = {unit.unit for unit in getattr(profile, "units", ()) if unit.column == id_col}
             hospital_unit = "hospitalization" in units and "icu_stay" not in units
 

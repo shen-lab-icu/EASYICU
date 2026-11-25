@@ -36,6 +36,9 @@ def synthetic(tmp_path, monkeypatch):
         "synthetic_landmark_flag": [subject % 2 == 0 for subject, _, _ in groups],
     }
     values = pd.DataFrame(values, index=range(1, len(groups) + 1))
+    # Dialysis history is incomplete only among stays rejected by the criterion.
+    dialysis = values["synthetic_other"].astype("boolean").where(values["synthetic_flag"].eq(True))
+    values = values.assign(esrd_dialysis=dialysis, ph_dialysis=dialysis, renal_excl=dialysis)
 
     class Filter:
         def __init__(self, **_):
@@ -169,6 +172,26 @@ def test_results_preserve_provided_flow(synthetic):
     assert [step.model_dump() for step in _document(synthetic).cohort_flow] == payload["cohort_flow"]
     assert dispatch_recorded("pe_results_record", {}, synthetic)["status"] == "ok"
     assert [step.model_dump() for step in _document(synthetic).cohort_flow] == payload["cohort_flow"]
+
+
+def test_criteria_precede_dialysis_screen(synthetic):
+    build = _build(
+        synthetic,
+        index_stay="first_per_hospitalization",
+        criteria=[_criterion()],
+        exclude_chronic_dialysis=True,
+    )
+    assert build["status"] == "ok"
+    data = build["data"]
+    assert list(data["cohort_flow"]) == [
+        "source_icu_stays",
+        "first_icu_stay",
+        "criterion_1",
+        "chronic_dialysis",
+    ]
+    population = next(row for row in data["definitions"] if row["key"] == "population")
+    assert population["population_rules"]["chronic_dialysis"]["status"] == "applied"
+    assert data["cohort_flow"]["chronic_dialysis"]["excluded"] > 0
 
 
 def test_build_method_and_methods_disclose_the_index_and_each_criterion(synthetic):
