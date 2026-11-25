@@ -1,6 +1,7 @@
 """Tool registry and single-point guarded dispatch for pi_engine."""
 from __future__ import annotations
 import json
+import re
 from collections.abc import Mapping
 from importlib import import_module
 from typing import Any
@@ -8,7 +9,7 @@ from pydantic import ValidationError
 from . import guard
 from .contracts import ENGINE_TOOL_PREFIX, EngineConfig, ToolContext, ToolResult, ToolSpec
 
-_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox")
+_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "discovery_safeguards")
 _TOOL_EXTENSIONS = {"pe_validators_flow": "validators_w2"}  # W2 extends the validator provider
 
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
@@ -16,6 +17,8 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
     tools: dict[str, ToolSpec] = {}
     modules = list(_TOOL_MODULES)
     for module_name in modules:
+        if module_name == "discovery_safeguards" and "pe_data_build_table" not in tools:
+            continue
         qualified = f"{__package__}.{module_name}"
         try:
             module = import_module(qualified)
@@ -32,7 +35,15 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
     return [s for s in tools.values() if s.group not in disabled and s.name not in config.disabled_tools]
 
 def catalog(config: EngineConfig) -> list[dict[str, Any]]:
-    return [{"name": s.name, "description": s.description, "parameters": s.params.model_json_schema(), "mutating": s.mutating} for s in all_tools(config)]
+    rows = []
+    for spec in all_tools(config):
+        parameters = spec.params.model_json_schema()
+        properties = parameters.get("properties", {})
+        if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
+            properties.update(idea_id={"type": "string", "description": "Discovery idea name."},
+                              spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."})
+        rows.append({"name": spec.name, "description": spec.description, "parameters": parameters, "mutating": spec.mutating})
+    return rows
 
 def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     return ToolResult(status="error", error_code=code, summary=summary, data=data or {}).model_dump(mode="json")
@@ -60,13 +71,38 @@ def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -
     return guarded, status
 
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    if not isinstance(args, Mapping):
+        return _dispatch(name, args, ctx)
+    model = args.get("model")
+    tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time"))
+    tracks_method = (name.startswith("pe_methods_") and "methods" not in ctx.config.disabled_tool_groups
+                     and ("idea_id" in args or "spec_hash" in args or tests_outcome))
+    tracks_build = name == "pe_data_build_table" and "data" not in ctx.config.disabled_tool_groups
+    if ctx.config.engine == "pi" and "safeguards" not in ctx.config.disabled_tool_groups and (tracks_build or tracks_method):
+        observer = import_module(f"{__package__}.discovery_safeguards").observe
+        invoked = False
+
+        def run(*args, **kwargs):
+            nonlocal invoked
+            invoked = True
+            return _dispatch(*args, **kwargs)
+
+        try:
+            return observer(name, args, ctx, run)
+        except (OSError, ValueError, KeyError):
+            if not invoked:
+                _dispatch(name, {key: value for key, value in args.items() if key not in {"idea_id", "spec_hash"}}, ctx)
+            return {**_err("discovery_audit_failed", "Could not record the discovery audit."), "guard": "blocked"}
+    return _dispatch(name, args, ctx)
+
+def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=None) -> dict[str, Any]:
     tool, is_err, advisory = "unknown_tool", True, False
     try:
         spec = next((s for s in all_tools(ctx.config) if s.name == name), None)
         if spec is None or ctx.config.engine != "pi":
             public = _err("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
-            tool, advisory = spec.name, spec.group == "validators"
+            tool, advisory = spec.name, spec.group == "validators" or name == "pe_validators_discovery"
             try:
                 res = spec.run(spec.params.model_validate(args), ctx)
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
@@ -76,6 +112,14 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
+        if project is not None:
+            public = project(public)
+        digest = None
+        if tool == "pe_spec_freeze" and public.get("status") == "ok":
+            # A host-generated spec digest is provenance metadata. Pass the remainder through the regular guard.
+            digest = public["data"].pop("sha256")
+            if not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise ValueError("Invalid discovery spec digest.")
         guarded, status = _guard_result(public, ctx, advisory=advisory)
         if status == "blocked":
             guarded = _err("pe_output_blocked", "The PI engine guard withheld this tool result.")
@@ -83,6 +127,8 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             raise ValueError("Invalid PI engine guard status.")
         elif is_err:
             guarded["status"] = "error"
+        elif digest is not None:
+            guarded["data"]["sha256"] = digest
         guarded["guard"] = status
         json.dumps(guarded, allow_nan=False)
     except Exception:

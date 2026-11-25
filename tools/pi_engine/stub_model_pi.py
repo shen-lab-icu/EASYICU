@@ -7,6 +7,26 @@ from typing import Any
 
 def build_rounds(available_tools: set[str]) -> list[tuple[str, dict[str, Any]]]:
     rounds: list[tuple[str, dict[str, Any]]] = []
+    idea = "synthetic_dry_run"
+    if "pe_idea_register" in available_tools:
+        rounds.append(("pe_idea_register", {"idea_id": idea}))
+    if "pe_spec_freeze" in available_tools and "pe_methods_logistic" in available_tools:
+        from easyicu.pi_engine.discovery_safeguards import Spec
+        from easyicu.research_agent.canonical_json import canonical_sha256
+
+        # The synthetic source contains no verified table. Exercise the registered
+        # method's failure and ledger path without reading any clinical dataset.
+        method = {"table_path": f"tables/{idea}.parquet", "model": {"outcome": "death", "covariates": ["age"]}}
+        spec = {"idea_id": idea, "discovery_db": "miiv", "population": {"adult": True}, "covariates": [],
+                "exposure": {"key": "age"}, "outcome": {"key": "death"},
+                "method": {"tool": "pe_methods_logistic", "arguments": method}}
+        digest = canonical_sha256(Spec.model_validate(spec).model_dump(mode="json"))
+        rounds.extend([
+            ("pe_spec_freeze", spec),
+            ("pe_methods_logistic", method | {"idea_id": idea, "spec_hash": digest}),
+        ])
+    if "pe_ledger_summary" in available_tools:
+        rounds.append(("pe_ledger_summary", {}))
     if "pe_data_describe" in available_tools:
         rounds.append(("pe_data_describe", {"include_docs": True}))
     if "pe_results_write" in available_tools:
