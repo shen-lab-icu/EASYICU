@@ -235,3 +235,23 @@ def test_invalid_arguments_name_fields_without_echoing_values(context):
     assert any(f.startswith("concepts[].window.start_hours:") for f in fields)
     assert any(f.startswith("concepts[].window.start:") for f in fields)
     assert "privatevalue" not in str(result)
+
+
+def test_build_takes_the_declared_value_column_of_a_multi_column_producer(tools_data, context, demo_stub, monkeypatch):
+    baseline_extract = tools_data.api.load_concepts
+
+    def extract(key, **kwargs):
+        if key != "synthetic_exposure":
+            return baseline_extract(key, **kwargs)
+        frame = pd.DataFrame({
+            "stay_id": [3] * 4, "charttime": [-1.0, 0.0, 0.5, 1.0],
+            "stage": [3.0, 1.0, 2.0, 3.0], "stage_audit": ["a", "b", "c", "d"],
+        })
+        return {key: ICUTable(frame, id_columns=["stay_id"], index_column="charttime", value_column="stage")}
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", extract)
+    result = build(tools_data, context)
+    assert result.status == "ok", result.data
+    table = pd.read_parquet(context.workspace / result.files[0])
+    assert "stage_audit" not in table and "stage" not in table
+    assert table["synthetic_exposure"].dropna().tolist() == [1.5]

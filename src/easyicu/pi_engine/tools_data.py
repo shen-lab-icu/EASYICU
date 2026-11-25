@@ -305,8 +305,12 @@ def _load_column(column: ConceptColumn, database: str, source: Path, id_col: str
     record = availability.get(key)
     if record and (record.status == "blocked" or record.evaluation_status == "not_evaluable"):
         raise _ColumnError("The producer could not evaluate the concept.")
-    if id_col not in frame or key not in frame:
+    # Multi-column producers (kdigo_aki, kdigo_creat) declare which column carries the concept's value.
+    value_col = getattr(item, "value_column", None) or key
+    if id_col not in frame or value_col not in frame:
         raise _ColumnError("The producer did not return the requested stay-grain column.")
+    if value_col != key:
+        frame = frame.drop(columns=[key], errors="ignore").rename(columns={value_col: key})
 
     time_col = getattr(item, "index_column", None)
     if column.window is None:
