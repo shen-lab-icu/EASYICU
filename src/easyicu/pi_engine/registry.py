@@ -110,6 +110,9 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
     for error in exc.errors(include_url=False, include_input=False, include_context=False)[:10]:
         loc = error["loc"]
         path = ".".join("[]" if isinstance(part, int) else str(part) for part in loc).replace(".[]", "[]")
+        if loc and loc[-1] == "id":
+            fields.append(f"{path} ({error['type']})")
+            continue
         expected = []
         for option in _schema_at(schema, schema.get("$defs", {}), loc):
             literals = [option["const"]] if "const" in option else option.get("enum")
