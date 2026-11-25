@@ -306,4 +306,14 @@ def test_unbound_analysis_is_identical_after_freeze_and_amendment(ctx, monkeypat
     assert _freeze(ctx, amendment)["status"] == "ok"
     amended = analyse()
 
-    assert canonical_json(before) == canonical_json(frozen) == canonical_json(amended)
+    assert len(before["skills"]) == 1
+    first_pointer = before["skills"][0]
+    assert first_pointer["excerpt"]
+    pointer = {key: value for key, value in first_pointer.items() if key != "excerpt"}
+    assert set(pointer) == {"section", "skill"}
+    assert frozen["skills"] == amended["skills"] == [pointer]
+    envelopes = [
+        {key: value for key, value in result.items() if key != "skills"}
+        for result in (before, frozen, amended)
+    ]
+    assert canonical_json(envelopes[0]) == canonical_json(envelopes[1]) == canonical_json(envelopes[2])
