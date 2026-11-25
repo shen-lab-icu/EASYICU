@@ -72,7 +72,7 @@ from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .guard import safe_file_part
 from .validator_rules import read_rule
 from .validators import (
-    _BIB, _MANUSCRIPT, _PDF, _RESULTS, _Finding, _NoParams, _feedback, _finding, _manuscript_unavailable,
+    _BIB, _MANUSCRIPT, _PDF, _RESULTS, _Finding, _NoParams, _feedback, _finite_float, _finding, _manuscript_unavailable,
     _read, _read_results, _results_unreadable,
 )
 
@@ -813,11 +813,7 @@ def _optional_results(ctx):
         return None
 
 
-class _ReplayArtifactUnreadable(Exception):
-    pass
-
-
-class _ReplaySchemaUnsupported(Exception):
+class _ReplayError(Exception):
     pass
 
 
@@ -828,18 +824,18 @@ def _record_inputs(name, ctx, notes):
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:
-            raw = _read(ctx.workspace, "results/replay_deviation.json")
+            raw = _read(ctx.workspace, 'results/replay_deviation.json')
         except FileNotFoundError:
-            raise _MissingRecord(producer) from None
+            raise _MissingRecord(producer)
+        except (OSError, ValueError) as error:
+            raise _ReplayError("replay_artifact_unreadable") from error
         try:
-            payload = json.loads(
-                raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError())
-            )
+            payload = json.loads(raw, parse_float=_finite_float, parse_constant=_finite_float)
+            if isinstance(payload, dict) and type(version := payload.get("schema_version", 1)) is int and version != 1:
+                raise _ReplayError("replay_schema_unsupported")
             report = TypeAdapter(_ReplayReport).validate_python(payload)
         except (ValueError, ValidationError) as error:
-            raise _ReplayArtifactUnreadable from error
-        if report.schema_version != 1:
-            raise _ReplaySchemaUnsupported
+            raise _ReplayError("replay_artifact_unreadable") from error
         deltas = report.estimates
         items = [
             {"item": key, "reason": "outside_replay_tolerance"}
@@ -894,12 +890,8 @@ def _run_recorded(name, legacy, run, params, ctx):
             recorded = _record_inputs(name, ctx, notes)
             replay_status = recorded.pop("_replay_status", None)
             args.update(recorded)
-        except (_ReplayArtifactUnreadable, _ReplaySchemaUnsupported) as error:
-            reason = (
-                "replay_artifact_unreadable"
-                if isinstance(error, _ReplayArtifactUnreadable)
-                else "replay_schema_unsupported"
-            )
+        except _ReplayError as error:
+            reason = str(error)
             return ToolResult(
                 status="error",
                 error_code="pe_tool_failed",

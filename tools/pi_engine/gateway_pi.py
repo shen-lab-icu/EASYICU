@@ -67,7 +67,7 @@ def estimate_deviation(before, after):
         "rel_diff": difference / abs(recorded) if difference is not None and recorded else None,
         "tolerance": TOLERANCE,
         "passed": passed,
-    }}, same_metadata
+    }}
 
 
 def remap_arguments(value, refs):
@@ -121,12 +121,13 @@ def main(workspace, source_path=None):
             rows.append({{"tool": tool, "passed": False, "error": code}})
             continue
         previous = len(deviations)
+        call_refs = {{}}
         if "estimates" in call:
             actual = (result.get("data") or {{}}).get("estimates", [])
             for before, after in zip_longest(call["estimates"], actual, fillvalue={{}}):
                 estimate_id = (before or after)["id"]
                 key = estimate_id if estimate_id not in deviations else f"{{estimate_id}}#{{len(deviations) + 1}}"
-                deviations[key], same_metadata = estimate_deviation(before, after)
+                deviations[key] = estimate_deviation(before, after)
                 if (
                 deviations[key]["passed"]
                 and isinstance(before.get("id"), str)
@@ -134,8 +135,9 @@ def main(workspace, source_path=None):
                 and before["id"]
                 and after["id"]
             ):
-                    refs[before["id"]] = after["id"]
+                    call_refs[before["id"]] = after["id"]
         passed = all(row["passed"] for row in list(deviations.values())[previous:])
+        if passed: refs.update(call_refs)
         row = {{"tool": tool, "passed": passed}}
         if not passed:
             row["error"] = "replay_estimate_mismatch"
@@ -164,7 +166,7 @@ def _finish_replay(root):
         report["calls"].append({{"tool": "project_results_document", "passed": False, "error": type(error).__name__}})
         atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
     if any(not row["passed"] for row in report["calls"]):
-        sys.exit(next(row["tool"] for row in report["calls"] if not row["passed"]) + ": replay estimate mismatch")
+        sys.exit(next(row["tool"] for row in report["calls"] if not row["passed"]) + (": replay estimate mismatch" if row.get("error") == "replay_estimate_mismatch" else ": " + row.get("error", "replay_failed")))
 
 
 if __name__ == "__main__":

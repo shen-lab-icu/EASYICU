@@ -244,14 +244,7 @@ def check_deviations(recorded, replayed, workspace, *, mismatch):
             "n_failed": len(deviations) if mismatch else 0,
             "ref_remaps": 0 if mismatch else len(deviations),
         }
-    except (
-        AssertionError,
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        ZeroDivisionError,
-    ) as error:
+    except (AssertionError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         pytest.fail(type(error).__name__, pytrace=False)
 
 
@@ -422,5 +415,5 @@ def test_generated_analysis_does_not_map_mismatched_estimate(reference_replay):
     result = reference_replay.run()
     assert result.returncode != 0
     assert f"{LOGISTIC}: replay estimate mismatch" in result.stderr
-    assert REPLICATE in result.stdout
+    assert f"{REPLICATE} error not_replicable\n" in result.stdout
     assert reference_replay.summary().get("ref_remaps") == 0
