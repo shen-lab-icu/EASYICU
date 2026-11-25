@@ -50,6 +50,14 @@ def _has_file(p: Path) -> bool:
     return p.is_file() and not p.is_symlink() and p.stat().st_size > 0
 
 
+def _parses(path: Path) -> bool:
+    try:
+        ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, ValueError, UnicodeDecodeError):
+        return False
+    return True
+
+
 def _copy_if_missing(src: Path, dst: Path) -> bool:
     if _has_file(dst) or not _has_file(src):
         return False
@@ -137,10 +145,15 @@ def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any
     code_dir, code_dst = work / "code", deliv / "analysis.py"
     if not _has_file(code_dst) and code_dir.is_dir() and not code_dir.is_symlink():
         scripts = sorted((p for p in code_dir.rglob("*.py") if p.name != _REPLAY and p.is_file() and not p.is_symlink() and not any(part.startswith(".") for part in p.relative_to(code_dir).parts)), key=lambda p: (p.stat().st_mtime_ns, p.relative_to(code_dir).as_posix()))
-        if len(scripts) == 1:
-            bridged["analysis.py"] = _copy_if_missing(scripts[0], code_dst)
-        elif len(scripts) > 1:
-            code_dst.write_text("\n".join(f"# --- {p.relative_to(code_dir).as_posix()} ---\n{p.read_text(encoding='utf-8').rstrip()}\n" for p in scripts), encoding="utf-8")
+        # A sandbox draft that failed to parse produced no result; concatenating it would make the whole
+        # deliverable unreadable. Keep parseable scripts and name the excluded drafts.
+        usable = [p for p in scripts if _parses(p)]
+        excluded = [p.relative_to(code_dir).as_posix() for p in scripts if p not in usable]
+        if len(usable) == 1 and not excluded:
+            bridged["analysis.py"] = _copy_if_missing(usable[0], code_dst)
+        elif usable:
+            notes = "".join(f"# Excluded draft (does not parse): {name}\n" for name in excluded)
+            code_dst.write_text(notes + "\n".join(f"# --- {p.relative_to(code_dir).as_posix()} ---\n{p.read_text(encoding='utf-8').rstrip()}\n" for p in usable), encoding="utf-8")
             bridged["analysis.py"] = True
     if _write_lineage(run, code_dir / _REPLAY, deliv / "lineage.jsonl"):
         bridged["lineage.jsonl"] = True

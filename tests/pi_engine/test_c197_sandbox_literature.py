@@ -150,7 +150,7 @@ def test_empty_bibliography_fires_recovery_nudge(context, stub_pdf, cite):
     assert receipt["reason"] == "empty_bibliography"
     source = (TOOLS / "pi_runner.mjs").read_text(encoding="utf-8")
     classify = re.search(r'(    if \(e\.name === "pe_export_package".*?\n    \})\n', source, re.S)
-    nudges = re.search(r'const NUDGE = .*?(?=const customTools)', source, re.S)
+    nudges = re.search(r'const NUDGE = .*?(?=if \(process\.argv\[1\])', source, re.S)
     choose = re.search(r'input = incomplete \? INCOMPLETE_NUDGE : NUDGE;', source)
     assert classify and nudges and choose
     js = (
@@ -208,3 +208,22 @@ def test_bridge_delivers_standalone_analysis_and_value_free_lineage(tmp_path, mo
     assert rows[0]["transform"] == {"synthetic_measure": {"aggregation": "mean"}}
     assert rows[1]["concept"] == ["synthetic_missing"]
     assert "0.1234" not in lineage and "secret_result" not in lineage and '"value"' not in lineage
+
+
+def test_deliverable_analysis_excludes_unparseable_drafts(tmp_path):
+    import ast
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "pi_engine"))
+    from deliverables_bridge import bridge_deliverables
+
+    code = tmp_path / "work" / "code"
+    (code / "sandbox-a").mkdir(parents=True)
+    (code / "sandbox-b").mkdir()
+    (code / "sandbox-a" / "analysis.py").write_text('print("unterminated)\n', encoding="utf-8")
+    (code / "sandbox-b" / "analysis.py").write_text("assert sum((2, 3)) == 5\n", encoding="utf-8")
+    bridge_deliverables(tmp_path, {}, {})
+    analysis = (tmp_path / "work" / "deliverables" / "analysis.py").read_text(encoding="utf-8")
+    ast.parse(analysis)
+    assert "# Excluded draft (does not parse): sandbox-a/analysis.py" in analysis
+    assert "assert sum((2, 3)) == 5" in analysis and "unterminated" not in analysis
