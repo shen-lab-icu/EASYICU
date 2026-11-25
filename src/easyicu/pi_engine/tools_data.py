@@ -183,6 +183,7 @@ def bind_snapshot(
             if (
                 entry.snapshot_id in registered
                 or not os.path.isabs(entry.path)
+                or "\x00" in entry.path
                 or ".." in PurePosixPath(entry.path).parts
             ):
                 raise ValueError
