@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from argparse import ArgumentParser
-from hashlib import file_digest
 import importlib
 import json
 from math import isfinite
@@ -15,28 +14,36 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+
+from easyicu.research_agent.canonical_json import canonical_sha256
 
 from .config import skill_files, validate_privacy
 from .contracts import EngineConfig, ResultsDocument
 from .guard import _unsafe_text
+from .tools_data import Refused, bind_snapshot, input_hashes as _files
 from .validator_rules import RULES, read_rule
 
 _TOKEN = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", max_length=100)]
 _TEXT = Annotated[str, Field(min_length=1, max_length=512)]
+_LOCK_FIELDS = ("snapshot_id", "role", "registry_entry_sha256", "manifest_sha256")
 
 
 class Study(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    snapshot: _TEXT
-    release: _TEXT
-    restriction: _TEXT
+    snapshot_id: _TEXT
     split_lock: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     database: _TOKEN
-    data_root: _TEXT | None
     format: Literal["parquet", "csv", "csv.gz", "raw"] = "parquet"
     check_ids: list[_TOKEN]
     variable_ids: list[_TOKEN] = Field(default_factory=list)
+
+
+class StubStudy(Study):
+    snapshot_id: _TEXT = Field(validation_alias=AliasChoices("snapshot_id", "snapshot"))
+    release: _TEXT | None = None
+    restriction: _TEXT | None = None
+    data_root: None = None
 
 
 class Task(BaseModel):
@@ -47,8 +54,8 @@ class Task(BaseModel):
     studies: dict[_TOKEN, Study] = Field(min_length=1)
 
 
-class Refused(ValueError):
-    """A fixed, non-identifying EVO failure code."""
+class StubTask(Task):
+    studies: dict[_TOKEN, StubStudy] = Field(min_length=1)
 
 
 def launcher():
@@ -104,52 +111,35 @@ def init_skills(root: Path) -> None:
          "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Seed PI skills and validator rules")
 
 
-def _files(root: Path, *, task: bool = False) -> dict[str, str]:
-    if not root.is_dir() or root.is_symlink():
-        raise Refused("invalid_input_directory")
-    result = {}
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root)
-        if task and any(re.search(r"sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)|baseline_s2432", part, re.I)
-                        for part in relative.parts):
-            raise Refused("invalid_task_member")
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
-            raise Refused("invalid_input_member")
-        if path.is_file():
-            with path.open("rb") as stream:
-                result[relative.as_posix()] = file_digest(stream, "sha256").hexdigest()
-    return result
-
-
 def read_task(root: Path, *, stub: bool) -> Task:
     try:
         if (root / "task.json").is_symlink():
             raise ValueError
-        task = Task.model_validate_json((root / "task.json").read_bytes())
+        task = (StubTask if stub else Task).model_validate_json((root / "task.json").read_bytes())
         for study in task.studies.values():
             if len(set(study.check_ids)) != len(study.check_ids) or len(set(study.variable_ids)) != len(study.variable_ids):
                 raise ValueError
-            if stub != (study.data_root is None):
-                raise ValueError
-            if not stub:
-                source = _source_root(root, study)
-                if not source.is_dir() or source.is_relative_to(root) or root.is_relative_to(source):
-                    raise ValueError
     except (OSError, ValueError):
         raise Refused("invalid_task") from None
     return task
 
 
-def _source_root(task_dir: Path, study: Study) -> Path:
-    source = task_dir / str(study.data_root)
-    if source.is_symlink():
-        raise Refused("invalid_task_source")
-    return source.resolve()
-
 def _write(path: Path, doc: dict) -> None:
     path.write_text(json.dumps(doc, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
-def stage_study(root: Path, item: str, task: Path, study: Study, skills: Path, *, stub: bool, seed: int = 1) -> dict[str, str]:
+def stage_study(root: Path, item: str, task: Path, study: Study, skills: Path, *, stub: bool, seed: int = 1,
+                excluded: tuple[Path, ...] = ()) -> dict[str, str]:
+    source = {"database": study.database, "format": study.format}
+    metadata = study.model_dump(include={"release", "restriction"}, exclude_none=True)
+    if stub:
+        source.update(binding="synthetic", path=str(root / "data/synthetic"))
+    else:
+        entry = bind_snapshot(study.snapshot_id, study.database, excluded=(task, skills, root, *excluded))
+        metadata = {"release": entry.release, "restriction": entry.restriction}
+        source.update(binding="evaluator_snapshot", snapshot_id=entry.snapshot_id, role=entry.role, path=entry.path,
+                      registry_entry_sha256=canonical_sha256(entry.model_dump()),
+                      manifest_sha256=canonical_sha256(entry.manifest))
+    source.update(metadata)
     launch = launcher()
     staging = importlib.import_module("stage_pi")
     harness = launch.import_s2432("stage")
@@ -159,7 +149,7 @@ def stage_study(root: Path, item: str, task: Path, study: Study, skills: Path, *
     if (packet := task / "literature").is_dir():
         importlib.import_module("sandbox_pi").check_packet(packet)
         shutil.copytree(packet, root / "docs/literature")
-    public = study.model_dump(exclude={"data_root", "format"}, exclude_none=True)
+    public = study.model_dump(exclude={"data_root", "format"}, exclude_none=True) | metadata
     prompt = (task / "prompt.md").read_text(encoding="utf-8")
     prompt += f"\n\nEvaluator study scope: {json.dumps(public, sort_keys=True)}\nLocal analysis RNG seed: {seed}.\n"
     prompt += (
@@ -177,8 +167,7 @@ def stage_study(root: Path, item: str, task: Path, study: Study, skills: Path, *
         harness.write_manifest(manifest.parent, manifest)
         hashes[f"{key}_manifest"] = harness.sha256(manifest)
     _write(root / "stage.json", {"evo": True, "qid": item, "arm": "pi", "db": study.database, "sha256": hashes})
-    source = root / "data/synthetic" if stub else _source_root(task, study)
-    return {"database": study.database, "path": str(source), "format": study.format}
+    return source
 
 
 def _table_rows(doc: dict, table_id: str, key: str) -> dict:
@@ -262,7 +251,7 @@ def _check(check_id: str, doc: dict, row: dict, *, stub: bool, minimum: int) -> 
     return answer
 
 
-def _study_result(root: Path, study: Study, *, stub: bool, minimum: int) -> dict:
+def _study_result(root: Path, study: Study, source: dict[str, str], *, stub: bool, minimum: int) -> dict:
     from deliverables_bridge import project_results_document
 
     typed = root / "work/results/result_tables.json"
@@ -278,7 +267,8 @@ def _study_result(root: Path, study: Study, *, stub: bool, minimum: int) -> dict
             interval["level"] = levels.get(identifier)
     checks = _table_rows(raw, "r1_checks", "check_id")
     variables = _table_rows(raw, "r1_variables", "variable_id")
-    result = study.model_dump(include={"snapshot", "release", "restriction", "split_lock"}, exclude_none=True)
+    result = {"snapshot": study.snapshot_id, **study.model_dump(include={"split_lock"}, exclude_none=True)}
+    result.update({key: source[key] for key in ("release", "restriction") if key in source})
     result["checks"] = {name: _check(name, doc, checks.get(name, {}), stub=stub, minimum=minimum)
                         for name in study.check_ids}
     result["variables"] = {name: _variable(variables.get(name, {}), study.check_ids) for name in study.variable_ids}
@@ -325,15 +315,21 @@ def _run(args) -> int:
             snapshot = scratch / "skills"
             model = task.model or launch.DEFAULT_MODEL
             identity = snapshot_skills(skills, snapshot)
+            attempts, locks = {}, {}
+            for index, (name, study) in enumerate(sorted(task.studies.items())):
+                attempt = scratch / str(index)
+                source = stage_study(attempt, args.item, root, study, snapshot, stub=args.stub,
+                                     seed=task.seed, excluded=(skills, out))
+                attempts[name] = attempt, source
+                locks[name] = {key: source.get(key) for key in _LOCK_FIELDS}
             _write(out / "pre.lock", {
                 "skills": identity, "engine": launch.engine_identity(), "item": args.item, "model": model,
                 "config": config.model_dump(mode="json"), "task_files": files, "provider": "stub" if args.stub else "model",
                 "seed": {"requested": task.seed, "honored": False},
+                "studies": locks,
             })
             results = {}
-            for index, (name, study) in enumerate(sorted(task.studies.items())):
-                attempt = scratch / str(index)
-                source = stage_study(attempt, args.item, root, study, snapshot, stub=args.stub, seed=task.seed)
+            for name, (attempt, source) in attempts.items():
                 if _files(root, task=True) != files:
                     raise Refused("task_changed")
                 if launch.run_engine_pi(args.item, attempt, seed=task.seed, model=model, stub=args.stub,
@@ -341,7 +337,7 @@ def _run(args) -> int:
                     raise Refused("engine_run_failed")
                 if _files(root, task=True) != files:
                     raise Refused("task_changed")
-                results[name] = _study_result(attempt, study, stub=args.stub, minimum=config.min_cell)
+                results[name] = _study_result(attempt, task.studies[name], source, stub=args.stub, minimum=config.min_cell)
                 deliverables = attempt / "work/deliverables"
                 script = deliverables / "analysis.py"
                 if not script.is_file() or script.is_symlink():
@@ -349,6 +345,8 @@ def _run(args) -> int:
                 script_dir = out if len(task.studies) == 1 else out / name
                 script_dir.mkdir(exist_ok=True, mode=0o700)
                 shutil.copyfile(script, script_dir / "analysis.py")
+                if not args.stub:
+                    shutil.copyfile(attempt / "work/receipts/run_receipt.json", script_dir / "run_receipt.json")
                 for name, path in (("events.jsonl", attempt / "events.jsonl"),
                                    ("lineage.jsonl", deliverables / "lineage.jsonl")):
                     with (out / name).open("ab") as sink:
