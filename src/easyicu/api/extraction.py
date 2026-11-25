@@ -8471,7 +8471,7 @@ def _native_export_stay_time_upper_bounds(outcome_frame) -> Dict[int, float]:
 def _native_export_time_window_authority(
     *,
     modules: Sequence[str],
-    stay_time_upper_bounds: Mapping[int, float],
+    stay_time_upper_bounds: Mapping[int, float] | int,
     required: bool,
 ) -> Dict[str, object]:
     """Describe the shared publication policy, refusing an unbounded claim."""
@@ -8488,7 +8488,8 @@ def _native_export_time_window_authority(
     return {
         "required": required,
         "source": "outcome.los_icu" if stay_time_upper_bounds else "fallback_only",
-        "bounded_stays": len(stay_time_upper_bounds),
+        "bounded_stays": (stay_time_upper_bounds if isinstance(stay_time_upper_bounds, int)
+                          else len(stay_time_upper_bounds)),
     }
 
 

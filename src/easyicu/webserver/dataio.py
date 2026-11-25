@@ -20,6 +20,9 @@ drives ``DataConverter.convert_all(progress_callback=...)`` directly.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from dataclasses import replace
+from functools import partial
 from easyicu.runtime import duckdb_spill
 import csv
 import hashlib
@@ -2851,7 +2854,7 @@ def _export_time_resolution(
 def _write_export_module_attempt(
     batch_size, out, *, mod, load_plan, module_concepts, load_kwargs,
     cohort_contract, sepsis_load_kwargs, stay_time_upper_bounds, export_format,
-    provenance_capture, database_class_prefixes,
+    provenance_capture, database_class_prefixes, staged=False,
 ):
     import easyicu.api as api
     from easyicu.api import extraction
@@ -2929,9 +2932,9 @@ def _write_export_module_attempt(
                 "concepts": len(module_concepts),
                 "concept_ids": list(module_concepts),
                 "rows": rows,
-                **_export_time_resolution(
+                **({} if staged else _export_time_resolution(
                     mod, frame, module_concepts, identity_column=binding.identity_column,
-                ),
+                )),
                 **member_digest_record(out / fname),
                 "column_metadata_columns": list(binding.columns),
                 "concept_status": statuses,
@@ -2955,6 +2958,155 @@ def _write_export_module_attempt(
         written, [binding.to_dict() for binding in metadata_file_bindings], runtime_unavailable,
         module_source_records, provenance_capture.finish()["snapshots"],
     )
+
+
+def _web_stay_bounds(load, *, mod, database, data_path, patient_ids, batch_size):
+    from easyicu.api import extraction
+
+    try:
+        return extraction._native_export_stay_time_upper_bounds(load(
+            ["los_icu"], database=database, data_path=data_path, patient_ids=patient_ids,
+            batch_size=batch_size, verbose=False, merge=True,
+        ))
+    except ConceptExtractionUnavailable as exc:
+        raise ExportCohortError("stay_time_upper_bounds_unavailable", {
+            "module": mod, "stage": exc.stage, "reason": exc.detail,
+        }) from exc
+
+
+def _write_web_partition(size, directory, *, operation, id_col, ids, binding, cohort_size):
+    from easyicu.api import load_concepts
+    from easyicu.storage_binding import binding_unit
+
+    kwargs = operation.keywords
+    ids = ids[:size]
+    load = {**kwargs["load_kwargs"], "patient_ids": {id_col: ids}, "concept_workers": 1}
+    staged = len(ids) < cohort_size
+    bounds = {}
+    with binding_unit(binding):
+        if kwargs["mod"] not in {"demographics", "outcome"}:
+            bounds = _web_stay_bounds(load_concepts, mod=kwargs["mod"], database=load["database"],
+                                      data_path=load["data_path"], patient_ids=load["patient_ids"], batch_size=len(ids))
+        result = operation(len(ids), directory, load_kwargs=load, stay_time_upper_bounds=bounds,
+                           export_format="parquet" if staged else kwargs["export_format"], staged=staged)
+    return (*result, len(bounds))
+
+
+def _assemble_web_partitions(parts, staging, out, kwargs):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from easyicu.api import extraction
+    from easyicu.resources import load_dictionary
+
+    written, bindings, entries = [], [], {}
+    for index, (files, *_) in enumerate(parts):
+        for entry in files:
+            entries.setdefault(entry["file"], []).append((staging / str(index) / entry["file"], entry))
+    export_format, mod = kwargs["export_format"], kwargs["mod"]
+    database = kwargs["load_kwargs"]["database"].strip().lower()
+    dictionary = load_dictionary(include_sofa2=True, source_name=database)
+    for name, shards in entries.items():
+        schema = pa.unify_schemas([pq.read_schema(path) for path, _ in shards], promote_options="permissive")
+        dest = out / Path(name).with_suffix("." + _EXPORT_EXT.get(export_format, "csv"))
+        merged = dest if export_format == "parquet" else staging / name
+        rows, statuses = sum(entry["rows"] for _, entry in shards), {}
+        with pq.ParquetWriter(merged, schema, compression="snappy") as writer:
+            for path, entry in shards:
+                extraction._append_isolated_stream_batch(
+                    path, writer=writer, schema=schema, pyarrow_module=pa, parquet_module=pq,
+                )
+                for concept, status in entry["concept_status"].items():
+                    previous = statuses.get(concept, status)
+                    count = statuses.get(concept, {}).get("non_null", 0) + status["non_null"]
+                    empty = previous if previous["availability"] == "produced_all_null" else status
+                    statuses[concept] = {"availability": "available", "non_null": count} if count else empty
+        if export_format != "parquet":
+            _write_web_partition_format(pq.ParquetFile(merged), dest, export_format)
+        binding = _build_export_file_metadata_binding(
+            relative_path=dest.name, module=mod, frame=schema.empty_table().to_pandas(),
+            concept_ids=kwargs["module_concepts"], database=database,
+            database_class_prefixes=kwargs["database_class_prefixes"], dictionary=dictionary,
+        )
+        bindings.append(binding.to_dict())
+        written.append({**shards[0][1], "file": dest.name, "rows": rows, "concept_status": statuses,
+                        "column_metadata_columns": list(binding.columns), **member_digest_record(dest),
+                        **_export_time_resolution(mod, merged, kwargs["module_concepts"],
+                                                  identity_column=binding.identity_column)})
+    unavailable = {record["concept_id"]: record for part in parts for record in part[2] if any(
+        entry["concept_status"].get(record["concept_id"], {}).get("availability")
+        == "structurally_unavailable_placeholder" for entry in written
+    )}
+    snapshots = {snapshot["snapshot_sha256"]: snapshot for part in parts for snapshot in part[4]}
+    return written, bindings, list(unavailable.values()), (row for part in parts for row in part[3]), list(snapshots.values())
+
+
+def _write_web_partition_format(parquet, dest, export_format):
+    columns = parquet.schema_arrow.names
+    batches = parquet.iter_batches(batch_size=64 * 1024)
+    if export_format == "excel":
+        from openpyxl import Workbook
+
+        if parquet.metadata.num_rows >= 1_048_576:
+            raise ValueError("Excel export exceeds the worksheet row limit")
+        book = Workbook(write_only=True)
+        sheet = book.create_sheet("Sheet1")
+        sheet.append(columns)
+        for batch in batches:
+            for row in batch.to_pylist():
+                sheet.append([row[column] for column in columns])
+        book.save(dest)
+    else:
+        with dest.open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle, lineterminator="\n").writerow(columns)
+            for batch in batches:
+                batch.to_pandas().to_csv(handle, index=False, header=False)
+
+
+def _run_guarded_web_module(operation, out, *, patient_ids, size, budget, binding, job, progress):
+    from shutil import move
+    from tempfile import TemporaryDirectory
+    from easyicu.api import extraction
+
+    kwargs = operation.keywords
+    database, path = (kwargs["load_kwargs"][key] for key in ("database", "data_path"))
+    (id_col, ids), = patient_ids.items()
+    ordered, planned, _ = extraction._order_stream_patient_ids(ids, size, database)
+    parts, receipts, offset = [], [], 0
+    with TemporaryDirectory(prefix=".easyicu-web-", dir=out) as work:
+        staging = Path(work)
+        while offset < len(ordered):
+            target = staging / str(len(parts))
+            target.mkdir()
+
+            def publish(directory, result):
+                for entry in result[0]:
+                    move(directory / entry["file"], target / entry["file"])
+
+            result, receipt = extraction.run_guarded_extraction(
+                partial(_write_web_partition, operation=operation, id_col=id_col,
+                        ids=ordered[offset:offset + size], binding=binding, cohort_size=len(ordered)),
+                database=database, module=kwargs["mod"], cohort_size=len(ordered), batch_size=size,
+                budget=budget, data_path=path, publish=publish,
+                cancelled=lambda: getattr(job, "cancel_requested", False),
+            )
+            parts.append(result)
+            receipts.append(receipt)
+            size = receipt["final_batch_size"]
+            offset += size
+            if planned > 1 or receipt["downgrades"]:
+                job.emit({**progress, "type": "progress", "phase": "batch", "batch_index": len(parts)})
+        if len(parts) == 1:
+            for entry in parts[0][0]:
+                move(staging / "0" / entry["file"], out / entry["file"])
+            result = parts[0][:5]
+        else:
+            result = _assemble_web_partitions(parts, staging, out, kwargs)
+    return result, sum(part[5] for part in parts), {
+        **max(receipts, key=lambda receipt: receipt.get("process_tree_peak_rss_mb", 0)),
+        "final_batch_size": size, "downgrades": [event for receipt in receipts for event in receipt["downgrades"]],
+        "planned_partition_count": planned, "executed_partition_count": len(parts),
+        "batch_process_isolation": True,
+    }
 
 
 def make_export_runner(
@@ -2989,9 +3141,7 @@ def make_export_runner(
 
     def runner(job: Any) -> Dict[str, Any]:
         import json
-        import shutil
         import time
-        from functools import partial
 
         require_path(data_path)
         from easyicu.synthetic_sources import verify_source
@@ -3022,6 +3172,10 @@ def make_export_runner(
         provenance_capture = ExtractionProvenanceCapture()
         provenance_snapshots = []
         budget = memory_budget or resolve_extraction_memory_budget()
+        guarded = api.load_concepts is standard_load_concepts and _write_frame is _standard_write_frame
+        # Production web resolves a fixed execution budget just like the API's explicit argument.
+        execution_budget = replace(budget, source="explicit_argument") if guarded else budget
+        planning_mb = execution_budget.planning_available_mb
         rss_guard = {}
 
         # Internal SIC case fields are opt-in and excluded from the ordinary
@@ -3092,7 +3246,7 @@ def make_export_runner(
             database,
             sel,
             cohort_size,
-            available_memory_mb=budget.planning_available_mb,
+            available_memory_mb=planning_mb,
         ).to_dict()
         if getattr(job, "cancel_requested", False):
             return {
@@ -3115,6 +3269,7 @@ def make_export_runner(
                 "cohort_size": cohort_size,
                 "cohort": cohort_info.get("cohort_report"),
                 "resource_plan": resource_plan,
+                "resource_budget": budget.to_manifest_dict(),
             }
         )
         job.emit(
@@ -3164,12 +3319,19 @@ def make_export_runner(
         total = len(sel)
         module_resource_plans: Dict[str, Dict[str, object]] = {}
         stay_time_upper_bounds = None
+        bounded_stays = 0
+        if guarded:
+            from easyicu.datasource import storage_source
+            from easyicu.storage_binding import child_binding
+
+            stay_binding = child_binding(storage_source(database, data_path))
         runtime_unavailable: List[Dict[str, Any]] = []
         # Every module's source-value counts (bounds drops, non-numeric
         # values with their private per-stay ledger), for the shared
         # pre-commit gate before the root manifest (B-IMPLICIT-GATE).
         source_value_counts: Dict[str, Dict[str, Any]] = {}
-        with api.keep_cache(database=database, data_path=str(data_path)):
+        cache = nullcontext() if guarded else api.keep_cache(database=database, data_path=str(data_path))
+        with cache:
             for i, mod in enumerate(sel, start=1):
                 if getattr(job, "cancel_requested", False):
                     break
@@ -3188,11 +3350,8 @@ def make_export_runner(
                 use_sofa2 = any(
                     c.startswith("sofa2") or c == "sep3_sofa2" for c in module_concepts
                 )
-                module_resource_plan = api.plan_extraction_resources(
-                    database,
-                    [mod],
-                    cohort_size,
-                    available_memory_mb=budget.planning_available_mb,
+                module_resource_plan = resource_plan if total == 1 else api.plan_extraction_resources(
+                    database, [mod], cohort_size, available_memory_mb=planning_mb,
                 ).to_dict()
                 module_resource_plans[mod] = module_resource_plan
                 # The cohort's observation window is not a scoring window: a
@@ -3229,26 +3388,13 @@ def make_export_runner(
                 try:
                     if getattr(job, "cancel_requested", False):
                         break
-                    if mod not in {"demographics", "outcome"} and stay_time_upper_bounds is None:
+                    if not guarded and mod not in {"demographics", "outcome"} and stay_time_upper_bounds is None:
                         # Load the authority independently of selected outputs:
                         # outcome may be omitted or projected without los_icu.
-                        try:
-                            stay_time_upper_bounds = extraction._native_export_stay_time_upper_bounds(
-                                api.load_concepts(
-                                    ["los_icu"], patient_ids=patient_ids, database=database,
-                                    data_path=str(data_path), merge=True, verbose=False,
-                                    batch_size=int(module_resource_plan["batch_size"]),
-                                )
-                            )
-                        except ConceptExtractionUnavailable as exc:
-                            # Stay-level modules may have already written tables
-                            # in this run before the first longitudinal module.
-                            for entry in files:
-                                (out / entry["file"]).unlink(missing_ok=True)
-                            raise ExportCohortError(
-                                "stay_time_upper_bounds_unavailable",
-                                {"module": mod, "stage": exc.stage, "reason": exc.detail},
-                            ) from exc
+                        stay_time_upper_bounds = _web_stay_bounds(
+                            api.load_concepts, mod=mod, database=database, data_path=str(data_path),
+                            patient_ids=patient_ids, batch_size=int(module_resource_plan["batch_size"]),
+                        )
                         extraction._native_export_time_window_authority(
                             modules=sel, stay_time_upper_bounds=stay_time_upper_bounds,
                             required=True,
@@ -3260,7 +3406,6 @@ def make_export_runner(
                         module_concepts=module_concepts,
                         load_kwargs=dict(
                             concepts=list(load_plan.source_concepts),
-                            patient_ids=patient_ids,
                             database=database,
                             data_path=str(data_path),
                             use_sofa2=use_sofa2,
@@ -3278,16 +3423,13 @@ def make_export_runner(
                         database_class_prefixes=metadata_class_prefixes,
                     )
                     size = int(module_resource_plan["batch_size"])
-                    if api.load_concepts is standard_load_concepts and _write_frame is _standard_write_frame:
-                        def publish(directory, result):
-                            for entry in result[0]:
-                                shutil.move(directory / entry["file"], out / entry["file"])
-
-                        module_result, rss_guard[mod] = extraction.run_guarded_extraction(
-                            operation, database=database, module=mod, cohort_size=cohort_size,
-                            batch_size=size, budget=budget, data_path=str(data_path),
-                            publish=publish, cancelled=lambda: getattr(job, "cancel_requested", False),
+                    if guarded:
+                        module_result, bounded, rss_guard[mod] = _run_guarded_web_module(
+                            operation, out, patient_ids=patient_ids, size=size, budget=execution_budget,
+                            binding=stay_binding, job=job,
+                            progress={"module": mod, "current": i - 1, "total": total},
                         )
+                        bounded_stays = max(bounded_stays, bounded)
                     else:
                         # An embedded loader may close over process-local state.
                         rss_guard[mod] = {
@@ -3297,7 +3439,9 @@ def make_export_runner(
                                 else "replaced_writer"
                             ),
                         }
-                        module_result = operation(size, out)
+                        module_result = operation(size, out, load_kwargs={
+                            **operation.keywords["load_kwargs"], "patient_ids": patient_ids,
+                        })
                     written, bindings, unavailable, source_records, snapshots = module_result
                     metadata_file_bindings.extend(
                         ColumnMetadataFileBinding.from_dict(binding) for binding in bindings
@@ -3308,6 +3452,11 @@ def make_export_runner(
                 except (DuckDBQueryInterrupted, extraction.ExtractionWorkerCancelled):
                     if getattr(job, "cancel_requested", False):
                         break
+                    raise
+                except ExportCohortError as exc:
+                    if exc.error == "stay_time_upper_bounds_unavailable":
+                        for entry in files:
+                            (out / entry["file"]).unlink(missing_ok=True)
                     raise
                 finally:
                     unregister_cancel()
@@ -3378,7 +3527,7 @@ def make_export_runner(
 
         from easyicu.synthetic_source_provenance import source_fields
         time_window_authority = extraction._native_export_time_window_authority(
-            modules=sel, stay_time_upper_bounds=stay_time_upper_bounds or {},
+            modules=sel, stay_time_upper_bounds=bounded_stays if guarded else stay_time_upper_bounds or {},
             required=True,
         )
         from easyicu.concept.provenance import ExportDataProvenance
