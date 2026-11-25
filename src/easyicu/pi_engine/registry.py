@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from importlib import import_module
 from typing import Any
 from pydantic import ValidationError
@@ -13,6 +13,8 @@ _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "
 _TOOL_EXTENSIONS = {
     "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
 }
+_SCHEMA_BUDGET = 6_000
+_SHALLOW_FIELD_HINT = "Validated by the engine; an invalid value returns invalid_fields with the failing path."
 
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
     disabled = set(config.disabled_tool_groups) | ({"concepts"} if config.raw_tables_mode else set())
@@ -35,6 +37,47 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
             modules.extend(extension for extension in _TOOL_EXTENSIONS.get(spec.name, ()) if extension not in disabled)
     return [s for s in tools.values() if s.group not in disabled and s.name not in config.disabled_tools]
 
+def _schema_at(schema: dict, defs: dict, path: tuple = ()) -> Iterator[dict]:
+    """Resolve Pydantic definitions and union branches at an argument path."""
+    if ref := schema.get("$ref"):
+        if (target := defs.get(ref.removeprefix("#/$defs/"))) is not None:
+            yield from _schema_at(target, defs, path)
+    elif choices := schema.get("anyOf") or schema.get("oneOf"):
+        for choice in choices:
+            # Pydantic sometimes adds a model name to a union error location.
+            label = choice.get("$ref", "").removeprefix("#/$defs/")
+            yield from _schema_at(choice, defs, path[1:] if path and path[0] == label else path)
+    elif not path:
+        yield schema
+    else:
+        part, *rest = path
+        if isinstance(part, int):
+            prefix = schema.get("prefixItems", ())
+            child = prefix[part] if 0 <= part < len(prefix) else schema.get("items")
+        else:
+            child = schema.get("properties", {}).get(part, schema.get("additionalProperties"))
+        if isinstance(child, dict):
+            yield from _schema_at(child, defs, tuple(rest))
+
+
+def _published_parameters(parameters: dict) -> dict:
+    defs = parameters.get("$defs")
+    if not defs or len(json.dumps(parameters, separators=(",", ":")).encode()) <= _SCHEMA_BUDGET:
+        return parameters
+    for name, field in parameters.get("properties", {}).items():
+        if '"$ref":' not in json.dumps(field, separators=(",", ":")):
+            continue
+        types = list(dict.fromkeys(s.get("type") for s in _schema_at(field, defs)))
+        shallow = {}
+        if types and None not in types:
+            shallow["type"] = types[0] if len(types) == 1 else types
+        description = field.get("description")
+        shallow["description"] = f"{description}\n{_SHALLOW_FIELD_HINT}" if description else _SHALLOW_FIELD_HINT
+        parameters["properties"][name] = shallow
+    del parameters["$defs"]
+    return parameters
+
+
 def catalog(config: EngineConfig) -> list[dict[str, Any]]:
     rows = []
     for spec in all_tools(config):
@@ -43,18 +86,30 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Discovery idea name."},
                               spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."})
-        rows.append({"name": spec.name, "description": spec.description, "parameters": parameters, "mutating": spec.mutating})
+        rows.append({"name": spec.name, "description": spec.description, "parameters": _published_parameters(parameters), "mutating": spec.mutating})
     return rows
 
 def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     return ToolResult(status="error", error_code=code, summary=summary, data=data or {}).model_dump(mode="json")
 
-def _invalid_fields(exc: ValidationError) -> list[str]:
-    # Paths and the schema's own messages tell the model what is valid; input values are never echoed.
-    return [
-        ".".join("[]" if isinstance(part, int) else str(part) for part in e["loc"]).replace(".[]", "[]") + ": " + e["msg"][:160]
-        for e in exc.errors(include_url=False, include_input=False, include_context=False)[:8]
-    ]
+def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
+    fields = []
+    for error in exc.errors(include_url=False, include_input=False, include_context=False)[:10]:
+        loc = error["loc"]
+        path = ".".join("[]" if isinstance(part, int) else str(part) for part in loc).replace(".[]", "[]")
+        expected = []
+        for option in _schema_at(schema, schema.get("$defs", {}), loc):
+            literals = [option["const"]] if "const" in option else option.get("enum")
+            expected.append(
+                ", ".join(repr(value) for value in literals) if literals else option.get("type", "any value")
+            )
+        # Expectations come from the model schema, never from the rejected value.
+        hint = " or ".join(dict.fromkeys(expected))[:130]
+        message = error["msg"][:160]
+        if hint:
+            message = f"Expected {hint}. {message}"
+        fields.append(f"{path[:160]}: {message}"[:300])
+    return fields
 
 def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
     findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
@@ -109,7 +164,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
             except ValidationError as exc:
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
-                              {"invalid_fields": _invalid_fields(exc)})
+                              {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
