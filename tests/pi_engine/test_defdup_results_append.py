@@ -63,3 +63,20 @@ def test_other_sections_and_replace_are_unchanged(ctx):
     result = record(ctx, mode="replace", definitions=[definition(), definition(variant="mean")])
     assert [x.variant for x in result.definitions] == [None, "mean"]
     assert [x.step for x in result.cohort_flow] == ["included", "screened"]
+
+
+def test_record_reports_only_superseded_bare_definitions(ctx):
+    def submit(*definitions):
+        params = RecordResultsParams(
+            question="Synthetic question", database="synthetic", definitions=list(definitions)
+        )
+        result = _record(params, ctx)
+        assert result.status == "ok"
+        return result.data
+
+    assert "superseded" not in submit(definition())
+    assert submit(definition(variant="adjusted"))["superseded"] == [
+        {"role": "exposure", "key": "lact"}
+    ]
+    assert "superseded" not in submit(definition(variant="adjusted"))
+    assert "superseded" not in submit(definition())
