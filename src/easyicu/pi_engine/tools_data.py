@@ -49,7 +49,7 @@ from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition
 from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
-from .guard import _unsafe_text
+from .guard import safe_text
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -110,16 +110,19 @@ class Window(EmptyParams):
 
 
 def _declared_rule(text: str) -> str:
-    if _unsafe_text(text):
+    if not text.strip() or not safe_text(text):
         raise ValueError("unsafe declaration text")
     return text
+
+
+DeclaredText = Annotated[str, Field(max_length=300, strict=True), AfterValidator(_declared_rule)]
 
 
 class ConceptColumn(GetParams):
     window: Window | None = Field(default=None, description="Half-open ICU admission-relative window in hours.")
     aggregation: Literal["mean", "median", "min", "max"] | None = None
     missing_components: MissingComponents | None = None
-    declare: dict[RuleSlot, Annotated[str, Field(max_length=300, strict=True), AfterValidator(_declared_rule)]] = Field(default_factory=dict)
+    declare: dict[RuleSlot, DeclaredText] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def window_with_aggregation(self) -> ConceptColumn:
@@ -661,12 +664,15 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 except _ColumnError as exc:
                     return _landmark_error(exc)
                 stays = table[id_col].tolist()
+            explicit_missing = "missing_components" in params.model_fields_set
             for column in columns:
                 record = None
                 owner = {}
                 mode = None
-                executed = ()
+                executed = ("window", "tie_break") if column.window else ()
                 if column.key in AKI_REFERENCE_VALUES:
+                    if executed and (column.missing_components is not None or explicit_missing):
+                        executed += ("missingness",)
                     mode = column.missing_components or params.missing_components
                     column = column.model_copy(update={"missing_components": mode})
                     owner = aki_definition(mode, column.key)
@@ -679,8 +685,6 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         return ToolResult(status="error", error_code="pe_column_unavailable",
                                           summary="A requested column could not be built; see data.",
                                           data={"column": column.key, "reason": str(exc), **exc.detail})
-                    if column.window is not None:
-                        executed = ("window", "tie_break", "missingness") if mode else ("window", "tie_break")
                     owner.update(values.attrs.pop("pi_definition", {}))
                     table = table.merge(values, on=id_col, how="left", validate="one_to_one")
                 else:

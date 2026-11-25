@@ -104,6 +104,10 @@ def _unsafe_text(value: str) -> bool:
     )
 
 
+def safe_text(value: str) -> bool:
+    return not _unsafe_text(value)
+
+
 def safe_file_part(part: str) -> bool:
     """Check an artifact path component before disclosing its name."""
     return bool(_FILE_PART.fullmatch(part)) and not (
