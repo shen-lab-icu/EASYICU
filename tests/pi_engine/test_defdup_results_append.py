@@ -117,3 +117,26 @@ def test_blank_variant_is_bare_and_supersession_is_deduplicated(ctx, blank):
     submit(mode="replace", definitions=[definition(), definition(variant=blank)])
     result = submit(definitions=[definition(variant="maximum")])
     assert result["data"]["superseded"] == ["exposure:lact"]
+
+
+@pytest.mark.parametrize("prior", [False, True])
+def test_same_batch_supersession_via_dispatch(ctx, prior):
+    from easyicu.pi_engine import registry
+
+    def submit(definitions):
+        return registry.dispatch(
+            "pe_results_record",
+            {"question": "Q", "database": "synthetic", "definitions": definitions},
+            ctx,
+        )
+
+    bare = definition()
+    variant = definition(variant="maximum")
+    if prior:
+        assert submit([bare])["status"] == "ok"
+    result = submit([bare, variant])
+    assert result["status"] == "ok"
+    assert result["data"].get("superseded", []) == (["exposure:lact"] if prior else [])
+    assert [
+        x.model_dump(exclude_none=True) for x in _read_results(ctx).definitions
+    ] == [variant]
