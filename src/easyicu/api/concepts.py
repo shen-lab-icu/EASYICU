@@ -1589,6 +1589,7 @@ def load_concepts(
     from ..runtime.memory_manager import (
         auto_batch_size,
         estimate_memory_mb,
+        extraction_cache_stats,
         inprocess_batch_load,
         inprocess_batch_load_streaming,
         subprocess_batch_load,
@@ -2287,6 +2288,9 @@ def load_concepts(
             result, concepts_list[0], interval
         )
 
+    cache_stats = extraction_cache_stats.get()
+    if cache_stats is not None:
+        cache_stats.batches += 1
     return result
 
 

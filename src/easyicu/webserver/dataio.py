@@ -74,7 +74,11 @@ from easyicu.export_publication import (
     unpublished_reason,
     verify_member_integrity,
 )
-from easyicu.runtime.memory_manager import ExtractionMemoryBudget, resolve_extraction_memory_budget
+from easyicu.runtime.memory_manager import (
+    ExtractionMemoryBudget,
+    observe_extraction_cache,
+    resolve_extraction_memory_budget,
+)
 from easyicu.outcome_availability import structural_outcome_unavailability
 from easyicu.scores.aki_profiles import renal_bundle_column_unavailability
 from easyicu.webserver import entity_ids as entity_id_contract
@@ -2851,7 +2855,7 @@ def _export_time_resolution(
 def _write_export_module_attempt(
     batch_size, out, *, mod, load_plan, module_concepts, load_kwargs,
     cohort_contract, sepsis_load_kwargs, stay_time_upper_bounds, export_format,
-    provenance_capture, database_class_prefixes,
+    provenance_capture, database_class_prefixes, unmapped_schemas,
 ):
     import easyicu.api as api
     from easyicu.api import extraction
@@ -2867,7 +2871,7 @@ def _write_export_module_attempt(
     module_availability: Dict[str, ConceptAvailabilityRecord] = {}
     metadata_file_bindings = []
     runtime_unavailable = []
-    with bounds_scope() as module_source_records:
+    with observe_extraction_cache(unmapped_schemas) as cache, bounds_scope() as module_source_records:
         df = extraction._load_module_concepts(
             api.load_concepts,
             module_name=mod,
@@ -2954,6 +2958,8 @@ def _write_export_module_attempt(
     return (
         written, [binding.to_dict() for binding in metadata_file_bindings], runtime_unavailable,
         module_source_records, provenance_capture.finish()["snapshots"],
+        cache.unmapped_schemas(),
+        {"executed_batches": cache.batches or 1, "keep_cache_by_source_table": cache.tables},
     )
 
 
@@ -3163,6 +3169,8 @@ def make_export_runner(
         )
         total = len(sel)
         module_resource_plans: Dict[str, Dict[str, object]] = {}
+        module_execution: Dict[str, Dict[str, Any]] = {}
+        unmapped_schemas = []
         stay_time_upper_bounds = None
         runtime_unavailable: List[Dict[str, Any]] = []
         # Every module's source-value counts (bounds drops, non-numeric
@@ -3276,8 +3284,10 @@ def make_export_runner(
                         export_format=export_format,
                         provenance_capture=ExtractionProvenanceCapture(),
                         database_class_prefixes=metadata_class_prefixes,
+                        unmapped_schemas=unmapped_schemas,
                     )
                     size = int(module_resource_plan["batch_size"])
+                    module_started = time.monotonic()
                     if api.load_concepts is standard_load_concepts and _write_frame is _standard_write_frame:
                         def publish(directory, result):
                             for entry in result[0]:
@@ -3298,7 +3308,15 @@ def make_export_runner(
                             ),
                         }
                         module_result = operation(size, out)
-                    written, bindings, unavailable, source_records, snapshots = module_result
+                    (
+                        written, bindings, unavailable, source_records, snapshots,
+                        unmapped_schemas, execution,
+                    ) = module_result
+                    module_execution[mod] = {
+                        **execution,
+                        "planned_batches": max(1, (cohort_size + size - 1) // size),
+                        "wall_seconds": round(time.monotonic() - module_started, 3),
+                    }
                     metadata_file_bindings.extend(
                         ColumnMetadataFileBinding.from_dict(binding) for binding in bindings
                     )
@@ -3491,6 +3509,9 @@ def make_export_runner(
             "module_resource_plans": module_resource_plans,
             "resource_budget": budget.to_manifest_dict(),
             "rss_guard": rss_guard,
+            # The root manifest participates in downstream content identity.
+            # Runtime measurements belong to the job result only.
+            "module_execution": module_execution,
             "column_metadata": metadata_ref.file,
             "column_metadata_sha256": metadata_ref.sha256,
         }
