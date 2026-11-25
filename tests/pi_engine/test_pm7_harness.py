@@ -600,12 +600,19 @@ def test_run_record_binds_the_engine_tree(tmp_path):
         (tmp_path / top / "a.py").write_text("x = 1\n")
     (tmp_path / "src/easyicu/pi_engine/__pycache__").mkdir()
     (tmp_path / "src/easyicu/pi_engine/__pycache__/a.pyc").write_bytes(b"cache")
+    (tmp_path / "src/easyicu/kernel.py").write_text("y = 1\n")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "t"],
                    check=True)
     first = engine_identity(tmp_path)
     assert len(first["commit"]) == 40 and first["engine_tree_dirty"] is False and first["engine_tree_files"] == 2
+    assert first["source_tree_dirty"] is False
+    # A tracked edit outside the engine roots (a kernel file) leaves the engine digest alone but marks the source.
+    (tmp_path / "src/easyicu/kernel.py").write_text("y = 2\n")
+    kernel_edit = engine_identity(tmp_path)
+    assert kernel_edit["engine_tree_dirty"] is False and kernel_edit["source_tree_dirty"] is True
+    (tmp_path / "src/easyicu/kernel.py").write_text("y = 1\n")
     (tmp_path / "src/easyicu/pi_engine/__pycache__/a.pyc").write_bytes(b"other cache")
     assert engine_identity(tmp_path)["pi_engine_tree_sha256"] == first["pi_engine_tree_sha256"]
     (tmp_path / "tools/pi_engine/a.py").write_text("x = 2\n")

@@ -38,8 +38,13 @@ def engine_identity(repo: Path = REPO_ROOT) -> dict[str, Any]:
     commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
     status = subprocess.run([*git, "status", "--porcelain", "--", *_ENGINE_ROOTS], capture_output=True, text=True,
                             check=False).stdout
+    # pi runs execute the source tree (no runner image), so a tracked edit anywhere under src/ (kernel included)
+    # must also show up in the run record.
+    source = subprocess.run([*git, "status", "--porcelain", "--untracked-files=no", "--", "src", "tools"],
+                            capture_output=True, text=True, check=False).stdout
     return {"commit": commit or None, "engine_tree_dirty": bool(status.strip()), "engine_tree_files": len(lines),
-            "pi_engine_tree_sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest()}
+            "pi_engine_tree_sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest(),
+            "source_tree_dirty": bool(source.strip())}
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
 
