@@ -8,7 +8,9 @@ a new segment. Every window is open on the left and closed on the right.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Sequence
+from functools import lru_cache
 from dataclasses import dataclass
 import weakref
 
@@ -184,10 +186,26 @@ def interval_availability(source_times):
     return np.fmax(times, np.r_[times[:1], times[:-1]])
 
 
+@lru_cache(maxsize=128)
+def _function_signature(function):
+    return inspect.signature(function)
+
+
+def _cached_signature(obj):
+    return _function_signature(obj) if inspect.isfunction(obj) else inspect.signature(obj)
+
+
 def window_availability(source_times, left, valid):
     """Latest availability of every contributing interval, including zero urine."""
     values = np.where(valid, interval_availability(source_times), np.nan)
-    return pd.Series(values).rolling(_CollectionIndexer(index_array=left.astype(np.int64)), min_periods=1).max().to_numpy()
+    indexer = _CollectionIndexer(index_array=left.astype(np.int64))
+    actual = tuple(_cached_signature(type(indexer).get_window_bounds).parameters)[1:]
+    expected = tuple(_cached_signature(BaseIndexer.get_window_bounds).parameters)[1:]
+    if set(actual) != set(expected):
+        raise ValueError(f"{type(indexer).__name__} does not implement the correct signature for get_window_bounds")
+    rolling = pd.Series(values).rolling(1, min_periods=1)
+    rolling.window = indexer  # The cached signatures already validated this indexer.
+    return rolling.max().to_numpy()
 
 
 def collection_intervals(
