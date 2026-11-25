@@ -7,6 +7,7 @@ from easyicu.concept import definition_identity as identity
     ("filename", "changes"),
     [
         ("aki-profile-registry.json", True),
+        ("community-concept-sources.json", True),
         ("concept-dict.json", True),
         ("data-sources.json", True),
         ("derived-outcome-dict.json", True),
@@ -17,7 +18,7 @@ from easyicu.concept import definition_identity as identity
         ("research_know_how/example.json", False),
     ],
 )
-def test_packaged_fingerprint_tracks_resolution_inputs(monkeypatch, tmp_path, filename, changes):
+def test_fingerprint_tracks_resolution_inputs(monkeypatch, tmp_path, filename, changes):
     monkeypatch.setattr(identity.resources, "files", lambda package: tmp_path)
     resource = tmp_path / filename
     resource.parent.mkdir(parents=True, exist_ok=True)

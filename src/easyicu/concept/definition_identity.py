@@ -209,6 +209,7 @@ def _digest_files(paths: Iterable[Path]) -> str:
 # These resources supply definitions, source mappings, or inputs to concept callbacks.
 _PACKAGED_DICTIONARY_FILES = (
     "aki-profile-registry.json",
+    "community-concept-sources.json",
     "concept-dict.json",
     "data-sources.json",
     "derived-outcome-dict.json",
