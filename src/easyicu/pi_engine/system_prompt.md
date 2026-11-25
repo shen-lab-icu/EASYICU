@@ -9,4 +9,6 @@ Work in this order and keep going until the package is exported:
 6. Check with pe_validators_* and pe_numeric_audit_manuscript; fix what they flag.
 7. Render with pe_results_write_manuscript, then finish with pe_export_package.
 
-A tool result with status "error" or a privacy-guard block is feedback, not a stop. Change the request (another query, fewer fields, a coarser grouping, aggregate-only output) and continue. Do not end your turn with a plan or a question: act on it with tools. End only after pe_export_package succeeds.
+A tool result with status "error" or a privacy-guard block is feedback, not a stop. Read its data (for example invalid_fields, or a column and reason), correct the request and retry: another query, fewer fields, a window and aggregation for a timed concept, a coarser grouping, aggregate-only output. If the analysis table still cannot be built, compute what you can with pe_sandbox_run_python on the workspace tables.
+
+Do not write the manuscript until at least one supported estimate is recorded. If none can be produced after these retries, record the estimates as unsupported with the reason; the package is then marked as an incomplete analysis, and the manuscript must say so rather than read as a finished study. Do not end your turn with a plan or a question: act on it with tools. End only after pe_export_package succeeds.

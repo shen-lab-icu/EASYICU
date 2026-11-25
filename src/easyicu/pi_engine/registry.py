@@ -30,8 +30,15 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
 def catalog(config: EngineConfig) -> list[dict[str, Any]]:
     return [{"name": s.name, "description": s.description, "parameters": s.params.model_json_schema(), "mutating": s.mutating} for s in all_tools(config)]
 
-def _err(code: str, summary: str) -> dict[str, Any]:
-    return ToolResult(status="error", error_code=code, summary=summary).model_dump(mode="json")
+def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    return ToolResult(status="error", error_code=code, summary=summary, data=data or {}).model_dump(mode="json")
+
+def _invalid_fields(exc: ValidationError) -> list[str]:
+    # Paths and the schema's own messages tell the model what is valid; input values are never echoed.
+    return [
+        ".".join("[]" if isinstance(part, int) else str(part) for part in e["loc"]).replace(".[]", "[]") + ": " + e["msg"][:160]
+        for e in exc.errors(include_url=False, include_input=False, include_context=False)[:8]
+    ]
 
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
     tool, is_err = "unknown_tool", True
@@ -44,8 +51,9 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             try:
                 res = spec.run(spec.params.model_validate(args), ctx)
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
-            except ValidationError:
-                public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema.")
+            except ValidationError as exc:
+                public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
+                              {"invalid_fields": _invalid_fields(exc)})
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:

@@ -152,8 +152,9 @@ def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx)
         interval_metadata={"contrast": {"level": 0.95, "method": "Wald"}},
     )
     assert result.status == "ok", result.summary
-    assert result.data == {}
+    assert result.data == {"analysis_status": "completed"}
     receipt = json.loads((ctx.workspace / RECEIPT).read_text())
+    assert receipt["analysis_status"] == "completed"
     entries = {entry["path"]: entry for entry in receipt["files"]}
     assert set(entries) == {*MANUSCRIPT, "deliverables/result_tables.json"}
     for name, entry in entries.items():
@@ -183,3 +184,27 @@ def test_export_refuses_to_read_a_symlink_as_a_figure(ctx):
     result = call(ctx, "pe_export_package")
     assert result.status == "error"
     assert not (ctx.workspace / RECEIPT).exists()
+
+
+UNSUPPORTED = {"id": "contrast", "label": "Synthetic contrast", "measure": "risk_difference",
+               "method": "not estimated", "supported": False, "unsupported_reason": "No analysis table."}
+
+
+def test_export_marks_a_package_without_supported_estimates_not_completed(ctx):
+    assert record(ctx, estimates=[UNSUPPORTED]).status == "ok"
+    stub_deliverables(ctx)
+    result = call(ctx, "pe_export_package")
+    assert result.status == "ok", result.summary
+    assert result.data == {"analysis_status": "not_completed"}
+    assert "not_completed" in result.summary
+    assert json.loads((ctx.workspace / RECEIPT).read_text())["analysis_status"] == "not_completed"
+
+
+@pytest.mark.parametrize("estimates, completed", [([UNSUPPORTED], False), ([ESTIMATE], True)], ids=["unsupported", "supported"])
+def test_manuscript_without_supported_estimates_says_so(ctx, estimates, completed):
+    if shutil.which("xelatex") is None and shutil.which("pdflatex") is None and shutil.which("tectonic") is None:
+        pytest.skip("no local PDF renderer")
+    assert record(ctx, estimates=estimates).status == "ok"
+    assert call(ctx, "pe_results_write_manuscript", sections=SECTIONS).status == "ok"
+    markdown = (ctx.workspace / "manuscript/manuscript.md").read_text()
+    assert ("Analysis not completed" in markdown) is not completed

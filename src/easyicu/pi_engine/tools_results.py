@@ -262,6 +262,18 @@ def _markdown_exhibits(tables: tuple[ManuscriptTable, ...], figures: list[PurePo
     return "\n\n".join(exhibits)
 
 
+_NOT_COMPLETED_NOTE = (
+    "> **Analysis not completed.** No supported estimate was recorded; this draft documents the attempt only "
+    "and reports no study findings.\n\n"
+)
+
+
+def _analysis_status(document) -> str:
+    """A package is a study result only when at least one estimate is supported and has a value."""
+    done = any(e.supported and e.estimate is not None for e in document.estimates)
+    return "completed" if done else "not_completed"
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -275,6 +287,9 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 for spec in manuscript_section_specs()
             }
             markdown = _assemble_scientific_sections(sections)
+            completed = _analysis_status(document) == "completed"
+            title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
+            markdown = markdown if completed else _NOT_COMPLETED_NOTE + markdown
             tables = _table_exhibits(document)
             figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
             exhibits = _markdown_exhibits(tables, figure_paths)
@@ -292,7 +307,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                                 pdf_figures.append((figure.stem.replace("_", " "), name))
                     tex_path = stage / "manuscript.tex"
                     tex_path.write_text(scaffold_to_latex(
-                        markdown=markdown, title=prose["title"], authors=params.authors,
+                        markdown=markdown, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
                         figure_paths=pdf_figures, language=params.language, source_database=document.database,
                     ), encoding="utf-8")
@@ -436,13 +451,14 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
-            _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({"files": entries}))
+            status = _analysis_status(document)
+            _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({"analysis_status": status, "files": entries}))
         except (*_IO_ERRORS, ValueError):
             return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")
-    return ToolResult(
-        status="ok", summary="Wrote the deliverable manifest and aggregate export.",
-        files=[_EXPORT_RECEIPT, _EXPORT_RESULTS],
-    )
+    summary = ("Wrote the deliverable manifest and aggregate export." if status == "completed" else
+               "Packaged with analysis_status not_completed: no supported estimate was recorded.")
+    return ToolResult(status="ok", summary=summary, data={"analysis_status": status},
+                      files=[_EXPORT_RECEIPT, _EXPORT_RESULTS])
 
 
 TOOLS: tuple[ToolSpec, ...] = (

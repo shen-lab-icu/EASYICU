@@ -197,3 +197,40 @@ def test_every_registered_definition_passes_the_output_guard(tools_data, context
             blocked.append(key)
     assert blocked == []
     assert tools_data._definition_row(profile, "sofa2")["definition_version"] == 2025
+
+
+def test_build_names_the_column_and_owner_reason_for_a_timed_concept_without_window(tools_data, context, demo_stub):
+    from easyicu.pi_engine.registry import dispatch
+
+    result = dispatch("pe_data_build_table", {
+        "name": "synthetic_table", "population": {"adult": True, "icu_stays": "first"},
+        "concepts": [{"key": "synthetic_exposure"}], "outcomes": ["death"],
+    }, context)
+    assert result["status"] == "error" and result["guard"] == "passed"
+    assert result["data"] == {"column": "synthetic_exposure", "reason": "A timed concept requires a window and aggregation."}
+    assert not (context.workspace / "tables/synthetic_table.parquet").exists()
+
+
+def test_build_reports_only_the_class_of_a_library_failure(tools_data, context, demo_stub, monkeypatch):
+    def extract(key, **kwargs):
+        raise RuntimeError("synthetic private detail 4242")
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", extract)
+    result = build(tools_data, context)
+    assert result.status == "error"
+    assert result.data == {"error_class": "RuntimeError"}
+    assert "4242" not in result.model_dump_json()
+
+
+def test_invalid_arguments_name_fields_without_echoing_values(context):
+    from easyicu.pi_engine.registry import dispatch
+
+    result = dispatch("pe_data_build_table", {
+        "name": "synthetic_table",
+        "concepts": [{"key": "sofa", "window": {"start": "privatevalue", "end": 24}, "aggregation": "max"}],
+    }, context)
+    assert result["status"] == "error" and result["error_code"] == "pe_invalid_arguments"
+    fields = result["data"]["invalid_fields"]
+    assert any(f.startswith("concepts[].window.start_hours:") for f in fields)
+    assert any(f.startswith("concepts[].window.start:") for f in fields)
+    assert "privatevalue" not in str(result)

@@ -284,6 +284,10 @@ def _select_stays(population: Population, database: str, source: Path):
     return stays, flow
 
 
+class _ColumnError(ValueError):
+    """An owner-authored, value-free reason why one requested column cannot be built."""
+
+
 def _load_column(column: ConceptColumn, database: str, source: Path, id_col: str, stays: list) -> pd.DataFrame:
     key = column.key
     definition = registered_definition(key)
@@ -300,27 +304,27 @@ def _load_column(column: ConceptColumn, database: str, source: Path, id_col: str
     frame = item if isinstance(item, pd.DataFrame) else item.data
     record = availability.get(key)
     if record and (record.status == "blocked" or record.evaluation_status == "not_evaluable"):
-        raise ValueError("The producer could not evaluate the concept.")
+        raise _ColumnError("The producer could not evaluate the concept.")
     if id_col not in frame or key not in frame:
-        raise ValueError("The producer did not return the requested stay-grain column.")
+        raise _ColumnError("The producer did not return the requested stay-grain column.")
 
     time_col = getattr(item, "index_column", None)
     if column.window is None:
         if time_col is not None:
-            raise ValueError("A timed concept requires a window and aggregation.")
+            raise _ColumnError("A timed concept requires a window and aggregation.")
         return frame[[id_col, key]]
 
     if time_col is None or time_col not in frame or getattr(item, "dur_var", None) is not None:
-        raise ValueError("Window aggregation requires an admission-relative point coordinate.")
+        raise _ColumnError("Window aggregation requires an admission-relative point coordinate.")
     if getattr(item, "time_basis", None) not in (None, RELATIVE_HOURS):
-        raise ValueError("The producer declared a different time basis.")
+        raise _ColumnError("The producer declared a different time basis.")
     hours = frame[time_col]
     if pd.api.types.is_timedelta64_dtype(hours):
         hours = hours.dt.total_seconds() / 3600
     if not pd.api.types.is_numeric_dtype(hours) or pd.api.types.is_bool_dtype(hours):
-        raise ValueError("Expected numeric ICU-relative hours.")
+        raise _ColumnError("Expected numeric ICU-relative hours.")
     if (frame[key].notna() & ~np.isfinite(hours).fillna(False)).any():
-        raise ValueError("Observed concept values have an invalid ICU-relative time.")
+        raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
     window = column.window
     in_window = hours.ge(window.start_hours) & hours.lt(window.end_hours)
     return aggregate_by(frame.loc[in_window, [id_col, key]], id_col, {key: column.aggregation})
@@ -393,12 +397,17 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 if not stays:
                     table[column.key] = pd.Series(dtype="float64")
                     continue
-                values = _load_column(column, database, source, id_col, stays)
+                try:
+                    values = _load_column(column, database, source, id_col, stays)
+                except _ColumnError as exc:
+                    return ToolResult(status="error", summary="A requested column could not be built; see data.",
+                                      data={"column": column.key, "reason": str(exc)})
                 table = table.merge(values, on=id_col, how="left", validate="one_to_one")
             _write_table(table, ctx.workspace / relative)
-    except Exception:
-        # Library exceptions may embed private identifiers, paths or row counts.
-        return _error("The cohort or a requested column could not be materialized.")
+    except Exception as exc:
+        # Library exceptions may embed private identifiers, paths or row counts: report the class only.
+        return ToolResult(status="error", summary="The cohort or a requested column could not be materialized.",
+                          data={"error_class": type(exc).__name__})
 
     return ToolResult(
         status="ok",
