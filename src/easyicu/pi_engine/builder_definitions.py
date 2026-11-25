@@ -23,7 +23,7 @@ class RuleElement(TypedDict):
 
 _WINDOWED = {
     "validity_filter": "bounds_exclusions_undisclosed",
-    "tie_break": "mean_median_min_max_only",
+    "tie_break": "mean_median_min_max_first_last_sum_count_any",
     "censoring": {"start": "none", "icu_stay_end": "icu_discharge_or_death", "hospitalization_end": "hospital_discharge"},
     "weighting": "equal_observation_weight",
     "missingness": "left_join_preserve_missing",
@@ -51,7 +51,7 @@ _FAMILY_DEFAULTS = {
     },
     "ventilation": {"window": "duration_table_unsupported"},
     "vasopressors": {"source_precedence": "equivalence_factors_undisclosed"},
-    "output": {"tie_break": "sum_unsupported", "weighting": "unique_static_weight", "censoring": False},
+    "output": {"weighting": "unique_static_weight"},
     "outcome": {
         "source_precedence": "mortality_meaning_from_profile",
         "window": "followup_restarts_at_landmark",

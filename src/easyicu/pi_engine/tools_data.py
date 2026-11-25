@@ -312,7 +312,7 @@ DeclaredText = Annotated[str, Field(max_length=300, strict=True), AfterValidator
 
 class ConceptColumn(GetParams):
     window: Window | None = Field(default=None, description="Half-open ICU admission-relative window in hours.")
-    aggregation: Literal["mean", "median", "min", "max"] | None = None
+    aggregation: Literal["mean", "median", "min", "max", "first", "last", "sum", "count", "any"] | None = None
     missing_components: MissingComponents | None = None
     declare: dict[RuleSlot, DeclaredText] = Field(default_factory=dict)
 
@@ -538,10 +538,13 @@ class _ColumnError(ValueError):
 
 def _window_example(column_key: str, values: pd.Series) -> dict:
     """Accepted window/aggregation arguments for a timed concept, derived from its own output dtype."""
-    accepted = list(get_args(ConceptColumn.model_fields["aggregation"].annotation)[0].__args__)
+    supported = list(get_args(ConceptColumn.model_fields["aggregation"].annotation)[0].__args__)
+    accepted = ["mean", "median", "min", "max"]
+    additional = [choice for choice in supported if choice not in accepted]
     binary = pd.api.types.is_bool_dtype(values) or set(values.dropna().unique()) <= {0, 1}
     return {
         "accepted_aggregations": accepted,
+        "additional_aggregations": additional,
         "window_fields": ["start_hours", "end_hours"],
         "window_basis": "half-open hours relative to ICU admission",
         "example": {"key": column_key, "window": {"start_hours": 0, "end_hours": 24},
@@ -648,6 +651,7 @@ def _load_column(
         start = max(start, 0)
     if clip is not None:
         end = frame[id_col].map(clip).clip(upper=end).fillna(end)
+    aggregation = column.aggregation
     in_window = hours.ge(start) & hours.lt(end)
     if column.missing_components is not None:
         stage, observed = apply_aki_mode(frame.assign(**{time_col: hours}), key, id_col, time_col,
@@ -655,7 +659,13 @@ def _load_column(
         frame = frame.assign(**{key: stage})
         if column.missing_components == "available_criteria":
             owner["observed"] = observed.loc[in_window].set_axis(frame.loc[in_window, id_col])
-    values = aggregate_by(frame.loc[in_window, [id_col, key]], id_col, {key: column.aggregation})
+    selected = frame.loc[in_window, [id_col, key]]
+    if aggregation in {"first", "last"}:
+        selected = selected.iloc[np.argsort(hours.loc[in_window].to_numpy(), kind="stable")]
+    if aggregation == "sum":
+        values = selected.groupby(id_col, as_index=False)[key].sum(min_count=1)
+    else:
+        values = aggregate_by(selected, id_col, {key: aggregation})
     values.attrs = {"pi_definition": owner}
     return values, record
 

@@ -118,10 +118,11 @@ def test_hospitalization_defaults_to_hospital_discharge(synthetic):
 
 def test_machine_defaults_match_builder_defaults(synthetic):
     ctx, _ = synthetic
-    result = _build(ctx, "defaults", [_column("urine", "max")], ["los_icu"])
+    result = _build(ctx, "defaults", [_column("urine", "sum")], ["los_icu"])
     declarations = builder_definitions._WINDOWED
     assert declarations["censoring"]["icu_stay_end"] == _definition(result, "urine")["window"]["clip"]["end"]
     assert declarations["censoring"]["hospitalization_end"] == "hospital_discharge"
+    assert isinstance(declarations["tie_break"], str) and "_sum_" in declarations["tie_break"]
 
 
 def test_compact_catalog_keeps_builder_option_types():
@@ -162,3 +163,12 @@ def test_dialysis_unavailable_and_explicit_override_are_disclosed(synthetic):
     assert screen["status"] == "disabled"
     assert screen["reason"] == "disabled by analyst"
     assert "esrd_dialysis" not in state.loads
+
+
+@pytest.mark.parametrize(("aggregation", "expected"), [("first", 1), ("last", 4), ("sum", 17),
+                                                        ("count", 5), ("any", True)])
+def test_new_aggregation_uses_time_and_observed_values(synthetic, aggregation, expected):
+    ctx, _ = synthetic
+    result = _build(ctx, "aggregated", [_column("urine", aggregation, {"end": "none"})])
+    assert _values(ctx, result, "urine").eq(expected).all()
+    assert _definition(result, "urine")["rule_elements"]["tie_break"]["value"] == aggregation
