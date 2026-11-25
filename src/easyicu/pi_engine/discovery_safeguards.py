@@ -9,7 +9,7 @@ import os
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError, AfterValidator, StrictBool, StrictFloat, StrictInt, model_validator
 
 from easyicu.databases.profiles import get_database_profile
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
@@ -20,9 +20,9 @@ from easyicu.resources import registered_derived_outcome_ids, registered_variant
 from easyicu.runtime.platform_compat import secure_directory_tree
 
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
-from .guard import safe_file_part
+from .guard import safe_file_part, _unsafe_text
 from .receipts import _utc_now
-from .tools_data import BuildTableParams, ConceptColumn, Population
+from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
 from .tools_results import _workspace_lock
 from .validators import _read
 from .validators_discovery import Disclosure, disclosure_check
@@ -54,15 +54,86 @@ class NegativeControl(_Params):
     rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=12, max_length=500)]
 
 
+def _protocol_text(value: str) -> str:
+    if _unsafe_text(value):
+        raise ValueError("Unsafe protocol text")
+    return value
+
+
+ProtocolText = Annotated[str, StringConstraints(max_length=2000), AfterValidator(_protocol_text)]
+ProtocolLevel = ProtocolText | StrictBool | StrictInt | StrictFloat
+
+
+class Estimand(_Params):
+    population_summary: ProtocolText
+    contrast: ProtocolText
+    measure: ProtocolText
+    intercurrent: ProtocolText
+
+
+class IndexTime(_Params):
+    anchor: Literal["icu_admission", "landmark"]
+    landmark_hours: LandmarkHours | None = None
+
+    @model_validator(mode="after")
+    def landmark_binding(self) -> IndexTime:
+        if (self.anchor == "landmark") != (self.landmark_hours is not None):
+            raise ValueError("Landmark hours are required exactly when the anchor is landmark")
+        return self
+
+
+class Endpoint(_Params):
+    id: ProtocolText
+    priority: Literal["primary", "secondary"]
+    kind: Literal["effect", "prevalence", "incidence", "descriptive", "survival", "contrast"]
+    outcome: ConceptColumn
+    exposure: ProtocolText | None = None
+    levels: tuple[ProtocolLevel, ProtocolLevel] | None = None
+    measure: Literal["OR", "RR", "HR", "RD", "mean_difference", "median_difference", "proportion", "rate", "RMST", "AUROC"]
+    subgroup: ProtocolText | None = None
+    method_tool: Annotated[str, StringConstraints(pattern=r"^pe_methods_[a-z0-9_]+$")] | None = None
+
+
+class SensitivityVariant(_Params):
+    id: ProtocolText
+    axis: Literal["timing", "missingness", "cohort", "outcome_definition", "functional_form"]
+    change: ProtocolText
+
+
 class Spec(Idea):
     discovery_db: str
     population: Population
-    exposure: ConceptColumn
+    exposure: ConceptColumn | None = None
     outcome: ConceptColumn
     covariates: list[ConceptColumn] = Field(max_length=40)
     method: Method
     target_trial: TargetTrialSpec | None = None
     negative_control: NegativeControl | None = None
+    kind: Literal["confirmatory", "discovery", "descriptive"] | None = None
+    question: ProtocolText | None = None
+    estimand: Estimand | None = None
+    index_time: IndexTime | None = None
+    endpoints: list[Endpoint] | None = None
+    sensitivity_variants: list[SensitivityVariant] | None = None
+    amends: IdeaKey | None = None
+
+    @model_validator(mode="after")
+    def endpoint_bindings(self) -> Spec:
+        endpoints = self.endpoints or []
+        if len({endpoint.id for endpoint in endpoints}) != len(endpoints):
+            raise ValueError("Endpoint IDs must be unique")
+        unexposed = endpoints and all(ep.kind in {"prevalence", "incidence", "descriptive"} for ep in endpoints)
+        if self.exposure is None and self.kind != "descriptive" and not unexposed:
+            raise ValueError("Exposure is required for this spec")
+        return self
+
+    def _frozen_payload(self) -> dict[str, JsonValue]:
+        # Keep existing canonical bytes and hashes for specs without protocol fields.
+        payload = self.model_dump(mode="json")
+        for field in ("kind", "question", "estimand", "index_time", "endpoints", "sensitivity_variants", "amends"):
+            if payload[field] is None:
+                del payload[field]
+        return payload
 
     def table(self) -> BuildTableParams:
         relative = self.method.arguments["table_path"]
@@ -70,7 +141,7 @@ class Spec(Idea):
         if relative != f"tables/{path.stem}.parquet":
             raise ValueError("Use a named Parquet table under tables/.")
         return BuildTableParams(name=path.stem, population=self.population,
-                                concepts=[self.exposure, self.outcome, *self.covariates])
+                                concepts=[column for column in (self.exposure, self.outcome, *self.covariates) if column is not None])
 
 
 class _Primary(_Params):
@@ -176,11 +247,12 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         model = spec.method.arguments["model"]
         endpoint = _endpoint(model)
         exposure = model.get("treatment", model.get("group_by"))
-        if exposure is None and spec.exposure.key in model.get("covariates", []):
-            exposure = spec.exposure.key
-        if not _registered(spec, table) or endpoint != spec.outcome.key or exposure != spec.exposure.key:
+        exposure_key = spec.exposure.key if spec.exposure else None
+        if exposure is None and exposure_key in model.get("covariates", []):
+            exposure = exposure_key
+        if not _registered(spec, table) or endpoint != spec.outcome.key or exposure != exposure_key:
             raise ValueError("Bind the registered exposure and outcome to the method roles.")
-        canonical = canonical_json(spec.model_dump(mode="json"))
+        canonical = canonical_json(spec._frozen_payload())
     except (KeyError, TypeError, ValueError):
         return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
     with _workspace_lock(ctx.workspace):
@@ -190,14 +262,21 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             previous = None
         if previous is not None and previous != canonical.encode():
             return _error("spec_already_frozen", "This idea already has a different frozen spec.")
+        receipts = _events(ctx, _BINDINGS)
+        if spec.amends and _registered_spec(ctx, spec.amends, receipts)[0] is None:
+            return _error("amends_not_frozen", "The amendment must name a frozen spec.")
         if previous is None:
             path = ctx.workspace / relative
             if path.resolve() != path:
                 raise ValueError("Invalid spec location.")
             atomic_write(path, canonical)
         # A retry after interruption can close an unfinished freeze, without moving the original receipt.
-        receipts = _events(ctx, _BINDINGS)
         if not any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts):
+            if spec.amends and not any(
+                row["event"] == "deviation" and row["idea_id"] == spec.idea_id for row in _events(ctx, _LEDGER)
+            ):
+                _append(ctx, _LEDGER, {"event": "deviation", "idea_id": spec.idea_id, "amends": spec.amends,
+                                       "spec_hash": sha256_bytes(canonical.encode()), "timestamp": _utc_now()})
             _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
                                      "sha256": sha256_bytes(canonical.encode()), "timestamp": _utc_now()})
     return ToolResult(status="ok", summary="Saved the immutable discovery spec.",
@@ -216,6 +295,15 @@ def _registered_spec(ctx, idea, receipts):
     if digest != receipts[frozen]["sha256"]:
         raise ValueError("The frozen spec no longer matches its receipt.")
     return Spec.model_validate_json(content), digest, frozen
+
+
+def latest_protocol(ctx: ToolContext) -> Spec | None:
+    receipts = _events(ctx, _BINDINGS)
+    # A parent must already be frozen, so the newest freeze is always a head.
+    for row in reversed(receipts):
+        if row["event"] == "freeze":
+            return _registered_spec(ctx, row["idea_id"], receipts)[0]
+    return None
 
 
 def _database(ctx):
@@ -367,7 +455,7 @@ def observe(name, args: Mapping, ctx, dispatch):
         model = args["model"] if isinstance(args.get("model"), Mapping) else {}
         terms = model.get("covariates")
         default = terms[0] if isinstance(terms, list) and terms else None
-        exposure = spec.exposure.key if spec else model.get("treatment", default)
+        exposure = (spec.exposure.key if spec.exposure else None) if spec else model.get("treatment", default)
         project = _projection(ctx, exposure, {"discovery": audit}) if bound else None
         result = dispatch(name, args, ctx, project=project)
         if result["status"] == "ok":
@@ -389,7 +477,7 @@ def _ledger(ctx):
     for row in _events(ctx, _LEDGER):
         if row["event"] == "attempt":
             attempts[len(attempts) + 1] = _Attempt.model_validate(row)
-        else:
+        elif row["event"] != "deviation":
             confirmation = _Confirmation.model_validate(row)
             selected = attempts[confirmation.attempt]
             if (selected.idea_id, selected.spec_hash, selected.status) != (
@@ -430,7 +518,7 @@ def _negative_control(ctx, spec, dispatch):
     model = {key: control.outcome.key if value == spec.outcome.key else value
              for key, value in args["model"].items()}
     result = dispatch(spec.method.tool, args | {"table_path": f"tables/{table.name}.parquet", "model": model},
-                      ctx, project=_projection(ctx, spec.exposure.key))
+                      ctx, project=_projection(ctx, spec.exposure.key if spec.exposure else None))
     primary = result.get("data", {}).get("primary", {})
     null = describe_effect_scale(primary.get("measure", "")).null_value
     low, high = primary.get("ci_low"), primary.get("ci_high")
@@ -507,8 +595,7 @@ def _validate(params: Disclosure, ctx: ToolContext) -> ToolResult:
 
 TOOLS = (
     ToolSpec("pe_idea_register", "safeguards", "Register a discovery idea name before trying it.", Idea, _register, True),
-    ToolSpec("pe_spec_freeze", "safeguards", "Freeze a discovery spec before building its outcome table. "
-             "Pass the returned SHA-256 as spec_hash and the idea_id to the methods call.", Spec, _freeze, True),
+    ToolSpec("pe_spec_freeze", "safeguards", "Freeze a discovery spec before building its outcome table. Pass the returned SHA-256 as spec_hash and the idea_id to the methods call. Copy the requested endpoints from the user's question.", Spec, _freeze, True),
     ToolSpec("pe_spec_confirm", "safeguards", "Run the declared negative control and confirm the frozen spec "
              "on independent databases.", Idea, _confirm, True),
     ToolSpec("pe_ledger_summary", "safeguards", "Count discovery attempts and report Benjamini–Hochberg "
