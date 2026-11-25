@@ -1342,6 +1342,29 @@ class ExtractionWorkerCancelled(RuntimeError):
     """An export was cancelled while its extraction worker was active."""
 
 
+class ExtractionWorkerError(RuntimeError):
+    """A worker raised an exception that could not be reconstructed."""
+
+    def __init__(self, original_type, original_message, reason_code, worker_traceback):
+        self.original_type = original_type
+        self.original_message = original_message
+        self.reason_code = reason_code
+        self.worker_traceback = worker_traceback
+        super().__init__(f"{original_type}: {original_message}")
+        self.add_note(worker_traceback)
+
+
+class ExtractionWorkerExitError(RuntimeError):
+    """A worker exited without a usable result."""
+
+    reason_code = "extraction_worker_exited"
+
+    def __init__(self, module, exit_code, rss_guard_tripped):
+        self.exit_code = exit_code
+        self.rss_guard_tripped = rss_guard_tripped
+        super().__init__(f"{self.reason_code}: {module} (exit={exit_code})")
+
+
 def _stop_bound_execution(database, modules, num_patients, budget_mb) -> bool:
     return budget_mb is not None and bool(
         _dominant_oneshot_stop_bound_mb(database, modules, num_patients)
@@ -1460,17 +1483,49 @@ def _join_extraction_worker(
     return tripped, observation
 
 
+def _serialize_worker_failure(exc, *, traceback_only=False):
+    """Capture a traceback, optionally with the publication exception envelope.
+
+    Group workers retain their existing forensic receipt schema and request only
+    the traceback; publication workers also need an exception round trip.
+    """
+    import pickle
+    import traceback
+
+    trace = traceback.format_exc()
+    if traceback_only:
+        return trace
+    error_type = type(exc)
+    qualified = f"{error_type.__module__}.{error_type.__qualname__}"
+    code = None
+    for name in ("reason_code", "code", "guard_code", "failure_class"):
+        try:
+            candidate = getattr(exc, name, None)
+        except Exception:
+            continue
+        if isinstance(candidate, (str, int)) and candidate != "":
+            code = candidate
+            break
+    fallback = (qualified, str(exc), code, trace)
+    try:
+        packed_error = pickle.dumps((error_type, exc.args, vars(exc)))
+        pickle.loads(packed_error)
+    except Exception:
+        packed_error = None
+    return packed_error, fallback
+
+
 def _guarded_publication_worker(operation, size, directory, budget_mb, stop_bound, data_path):
     import pickle
 
-    _prepare_budgeted_worker_directory(str(directory))
-    _extract_worker_env_setup(data_path, budget_mb, stop_bound=stop_bound)
     try:
-        payload = (True, operation(size, directory))
+        _prepare_budgeted_worker_directory(str(directory))
+        _extract_worker_env_setup(data_path, budget_mb, stop_bound=stop_bound)
+        payload = pickle.dumps((True, operation(size, directory)))
     except Exception as exc:
-        payload = (False, (type(exc), exc.args, vars(exc)))
+        payload = pickle.dumps((False, _serialize_worker_failure(exc)))
     with (directory / "result.pickle").open("wb") as handle:
-        pickle.dump(payload, handle)
+        handle.write(payload)
 
 
 def run_guarded_extraction(
@@ -1538,15 +1593,23 @@ def run_guarded_extraction(
                     })
                     size = next_size
                     continue
-                if proc.exitcode != 0:
-                    raise RuntimeError(f"extraction_worker_failed: {module} (exit={proc.exitcode})")
+                if proc.exitcode != 0 or not (directory / "result.pickle").is_file():
+                    raise ExtractionWorkerExitError(module, proc.exitcode, tripped)
                 with (directory / "result.pickle").open("rb") as handle:
                     ok, value = pickle.load(handle)
                 if not ok:
-                    error_type, args, fields = value
-                    error = error_type.__new__(error_type, *args)
-                    BaseException.__init__(error, *args)
-                    vars(error).update(fields)
+                    packed_error, fallback = value
+                    try:
+                        if packed_error is None:
+                            raise ValueError("unserializable worker exception")
+                        error_type, args, fields = pickle.loads(packed_error)
+                        error = error_type.__new__(error_type, *args)
+                        BaseException.__init__(error, *args)
+                        vars(error).update(fields)
+                        error.worker_traceback = fallback[3]
+                        error.add_note(fallback[3])
+                    except Exception:
+                        error = ExtractionWorkerError(*fallback)
                     raise error
                 publish(directory, value)
                 receipt["guard_code"] = (
@@ -5785,10 +5848,8 @@ def _capture_worker_failure(
     import json
     import sys
     import time
-    import traceback
-
-    traceback_text = traceback.format_exc()
     exception_type, exception, _ = sys.exc_info()
+    traceback_text = _serialize_worker_failure(exception, traceback_only=True)
     probe_root = Path(output_root)
     partial_outputs, partial_outputs_sha256 = _failure_output_inventory(probe_root)
     failure_id = f"{time.time_ns()}-{os.getpid()}"

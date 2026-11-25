@@ -3293,6 +3293,13 @@ def make_export_runner(
                         )
                     else:
                         # An embedded loader may close over process-local state.
+                        rss_guard[mod] = {
+                            "guard_code": "in_process_unguarded",
+                            "reason": (
+                                "replaced_loader" if api.load_concepts is not standard_load_concepts
+                                else "replaced_writer"
+                            ),
+                        }
                         module_result = operation(size, out)
                     written, bindings, unavailable, source_records, snapshots = module_result
                     metadata_file_bindings.extend(
