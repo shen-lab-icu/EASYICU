@@ -2,11 +2,19 @@ import argparse
 import json
 import subprocess
 import sys
+from contextlib import suppress
+from os import killpg
 from pathlib import Path
+from signal import SIGKILL
+from subprocess import DEVNULL
 
 from . import edits
+from .locks import _Stop
 from .oracle import BudgetedOracle
 from .runner import Candidate, Ledger, ProbeSet, _git, run_rounds
+
+
+RUN_TIMEOUT = 14_400
 
 
 def write_task(task_dir, item_id, *, snapshot_id, stub=False, data_root=None):
@@ -21,17 +29,26 @@ def write_task(task_dir, item_id, *, snapshot_id, stub=False, data_root=None):
     (task_dir / "task.json").write_text(json.dumps(task))
 
 
-def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False):
+def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False, timeout=RUN_TIMEOUT):
     tree = _git(skills_dir, "rev-parse", "HEAD^{tree}")
     cmd = [sys.executable, "-m", "easyicu.pi_engine.evo", "run", "--item", item]
     dirs = dict(skills=skills_dir, task=task_dir / "engine", out=out_dir)
     for name, path in dirs.items():
         cmd.extend((f"--{name}-dir", str(path)))
+    cmd += ["--stub"] if stub else []
     try:
         out_dir.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [*cmd, "--stub"] if stub else cmd, check=True, capture_output=True
-        )
+        with subprocess.Popen(
+            cmd, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True
+        ) as proc:
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    killpg(proc.pid, SIGKILL)
+                raise _Stop("engine_timeout") from None
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, cmd)
         pre = json.loads((out_dir / "pre.lock").read_text())
         post = json.loads((out_dir / "post.lock").read_text())
         if pre["skills"]["tree"] == tree and post["sha256"]:
