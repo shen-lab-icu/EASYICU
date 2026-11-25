@@ -2,6 +2,8 @@
 // pi-coding-agent sends its system prompt (system_prompt.md plus appended skills) as an input item with
 // role "developer" and no instructions, so developer/system items must become the system prompt.
 
+import path from "node:path"; import { fileURLToPath } from "node:url";
+
 const USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
@@ -29,7 +31,7 @@ export function translate(req, model, now = Date.now()) {
   const systemPrompt = system.filter(Boolean).join("\n\n");
   return { systemPrompt: systemPrompt || undefined, messages, tools };
 }
-if (process.argv[2] === "--system-metadata") {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === "--system-metadata") {
   const { createHash } = await import("node:crypto");
   const { systemPrompt } = translate(await (await import("node:stream/consumers")).json(process.stdin), {});
   process.stdout.write(JSON.stringify(systemPrompt === undefined ? [null, null] : [createHash("sha256").update(systemPrompt).digest("hex"), Buffer.byteLength(systemPrompt)]));

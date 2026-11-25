@@ -447,9 +447,11 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
                 return
             try:
                 metadata = subprocess.check_output([str(gw.node_bin or ""), str(TOOLS_DIR / "codex_bridge_request.mjs"), "--system-metadata"], input=json.dumps(request).encode(), stderr=subprocess.DEVNULL, timeout=30)
-                gw.sent_system_turns[index] = tuple(json.loads(metadata))
+                sent_system = tuple(json.loads(metadata))
             except (OSError, ValueError, subprocess.SubprocessError):
-                gw.sent_system_turns[index] = (None, None)
+                sent_system = (None, None)
+            with gw.lock:
+                gw.sent_system_turns[index] = sent_system
             self._stream_sse((ln for chunk in fixture(index, gw.stub_rounds, gw.model) for ln in chunk.splitlines(keepends=True)), selected)
         elif gw.relay is not None:
             self._forward_relay(json.dumps(request).encode("utf-8"), selected)
