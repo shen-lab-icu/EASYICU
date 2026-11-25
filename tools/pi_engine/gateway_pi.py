@@ -163,6 +163,7 @@ def _finish_replay(root):
     row = next((row for row in report["calls"] if not row["passed"]), None)
     if row is None:
         try:
+            if not (root / "results/result_tables.json").exists() and not (root / "results/result_tables.json").is_symlink(): return
             raw = (root / "results/result_tables.json").read_text(encoding="utf-8")
             document = json.loads(raw, parse_float=_finite_float, parse_constant=_finite_float)
             payload = json.dumps(project_results_document(document), indent=2, allow_nan=False)

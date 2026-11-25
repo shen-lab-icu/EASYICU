@@ -114,7 +114,7 @@ def test_sandbox_script_missing_is_failure(tmp_path):
     assert any(row.get("error") == "sandbox_script_missing" for row in report["calls"])
 
 
-@pytest.mark.parametrize(("replacement", "error"), [("unused", "FileNotFoundError"),
+@pytest.mark.parametrize(("replacement", "error"), [
                                                    ("invalid_document", "JSONDecodeError")])
 def test_missing_raw_records_typed_deviation(tmp_path, replacement, error):
     recipe = make_recipe(tmp_path, {})
@@ -172,3 +172,11 @@ def test_nonfinite_raw_replay_is_typed_failure(tmp_path, token):
     assert not (workspace / "deliverables/result_tables.json").exists()
     report = json.loads((workspace / "results/replay_deviation.json").read_text())
     assert report["calls"][-1] == {"tool": "project_results_document", "passed": False, "error": "ValueError"}
+
+
+def test_absent_raw_document_is_not_projected(tmp_path):
+    recipe = make_recipe(tmp_path, {})
+    recipe.write_text(recipe.read_text().replace('"document": {}', '"unused": {}'))
+    proc, workspace = execute(tmp_path, recipe)
+    assert proc.returncode == 0
+    assert not (workspace / "deliverables/result_tables.json").exists()
