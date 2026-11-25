@@ -10,6 +10,8 @@ VOCAB_ONLY	src/easyicu/research_agent/evaluation/independent_eval_harness.py	{"l
 ORDINARY_IO_NO_HO	src/easyicu/research_agent/figures/prediction.py	{"constants": {"_HELDOUT_TOKENS": ("test", "held", "holdout", "validation", "valid", "external", "oos", "out_of_sample")}}
 ORDINARY_IO_NO_HO	src/easyicu/research_agent/reporting/supplement_inventory.py	{"constants": {"_SECTION_TOKENS.validation": ("validation", "heldout", "held_out", "split")}}
 ORDINARY_IO_NO_HO	src/easyicu/research_agent/validity_signals.py	{"literals": {"has_heldout": 2}}
+VOCAB_ONLY	tests/evo/test_review_edits.py	{"literals": {"cohort_HO30": 1}}
+VOCAB_ONLY	tests/evo/test_runner.py	{"literals": {"HO30": 1}}
 VOCAB_ONLY	tests/pi_engine/test_pm2_skills.py	{"literals": {"(?<![A-Za-z0-9_])ho30(?![A-Za-z0-9_])": 1}}
 VOCAB_ONLY	tools/arch_baselines/execution_phase.json
 ORDINARY_IO_NO_HO	tools/verify_figure_presentation.py	{"literals": {"heldout": 2}}
