@@ -9,11 +9,13 @@ from . import guard
 from .contracts import ENGINE_TOOL_PREFIX, EngineConfig, ToolContext, ToolResult, ToolSpec
 
 _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox")
+_TOOL_EXTENSIONS = {"pe_validators_flow": "validators_w2"}  # W2 extends the validator provider
 
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
     disabled = set(config.disabled_tool_groups) | ({"concepts"} if config.raw_tables_mode else set())
     tools: dict[str, ToolSpec] = {}
-    for module_name in _TOOL_MODULES:
+    modules = list(_TOOL_MODULES)
+    for module_name in modules:
         qualified = f"{__package__}.{module_name}"
         try:
             module = import_module(qualified)
@@ -25,6 +27,8 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
             if not spec.name.startswith(ENGINE_TOOL_PREFIX) or spec.name in tools:
                 raise ValueError("Invalid or duplicate PI engine tool registration.")
             tools[spec.name] = spec
+            if (extension := _TOOL_EXTENSIONS.get(spec.name)) and extension not in disabled:
+                modules.append(extension)
     return [s for s in tools.values() if s.group not in disabled and s.name not in config.disabled_tools]
 
 def catalog(config: EngineConfig) -> list[dict[str, Any]]:
@@ -40,14 +44,29 @@ def _invalid_fields(exc: ValidationError) -> list[str]:
         for e in exc.errors(include_url=False, include_input=False, include_context=False)[:8]
     ]
 
+def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
+    findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
+    if not isinstance(findings, list) or not all(
+        isinstance(item, dict) and item.keys() == {"severity", "code", "message", "fix_hint", "location"}
+        and all(isinstance(value, str) for value in item.values()) for item in findings
+    ):
+        return guard.guard_output(public, ctx)
+    # Findings describe artifact locations: guard their fields as metadata, since a list of
+    # records without denominators is otherwise withheld.
+    data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
+    guarded, status = guard.guard_output(public | {"data": data}, ctx)
+    if status in {"passed", "redacted"}:
+        guarded["data"]["findings"] = list(guarded["data"]["findings"].values())
+    return guarded, status
+
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    tool, is_err = "unknown_tool", True
+    tool, is_err, advisory = "unknown_tool", True, False
     try:
         spec = next((s for s in all_tools(ctx.config) if s.name == name), None)
         if spec is None or ctx.config.engine != "pi":
             public = _err("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
-            tool = spec.name
+            tool, advisory = spec.name, spec.group == "validators"
             try:
                 res = spec.run(spec.params.model_validate(args), ctx)
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
@@ -57,7 +76,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
-        guarded, status = guard.guard_output(public, ctx)
+        guarded, status = _guard_result(public, ctx, advisory=advisory)
         if status == "blocked":
             guarded = _err("pe_output_blocked", "The PI engine guard withheld this tool result.")
         elif status not in ("passed", "redacted"):
