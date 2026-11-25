@@ -119,7 +119,10 @@ def test_sources_and_registered_definitions(tools_data, context):
 def test_build_uses_full_source_first_stays_and_half_open_window(tools_data, context, demo_stub):
     result = build(tools_data, context)
     assert result.status == "ok"
-    assert result.files == ["tables/synthetic_table.parquet"]
+    assert result.files == [
+        "tables/synthetic_table.parquet",
+        "results/cohort_flow_synthetic_table.json",
+    ]
     table = pd.read_parquet(context.workspace / result.files[0])
     matches_first_stays = table["stay_id"].tolist() == list(range(3, 19))
     matches_window_mean = table["synthetic_exposure"].dropna().tolist() == [15.0]

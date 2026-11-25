@@ -184,7 +184,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
 
     with (root / "events.jsonl").open("x", encoding="utf-8") as events_sink, (root / "guard.jsonl").open("x", encoding="utf-8") as guard_sink:
         (root / "codex.stderr.log").touch(exist_ok=False)
-        for name in ("runtime", "runtime/home", "runtime/tmp", "bridge"):
+        for name in ("runtime", "runtime/home", "runtime/tmp", "bridge", "private"):
             (root / name).mkdir(mode=0o700)
         bridge = root / "bridge"
         cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8, subagents=config.subagents)

@@ -8,6 +8,8 @@ from threading import Lock
 from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.research_agent.canonical_json import sha256_file
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory
+from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_definitions import is_definition_record
 from .contracts import ToolContext
 from .workspace import atomic_write, public_file
@@ -22,6 +24,37 @@ def _utc_now() -> str:
 def read_receipt(run: Path) -> dict[str, Any] | None:
     path = public_file(run, RECEIPT_FILE)
     return json.loads(path.read_bytes()) if path else None
+
+
+def private_flow(private_dir: Path, name: str) -> dict[str, Any]:
+    """Read exact aggregate counts from the reviewer-only side of a run."""
+    with AnchoredDirectory.open(private_dir) as directory:
+        with directory.open_regular(f"cohort_flow_{name}.json") as handle:
+            return json.load(handle)
+
+
+def write_cohort_flow(
+    workspace: Path,
+    name: str,
+    public: list[dict],
+    exact: dict,
+    *,
+    private_dir: Path | None = None,
+) -> str:
+    filename = f"cohort_flow_{name}.json"
+    public_json = (json.dumps(public, indent=2) + "\n").encode()
+    with (
+        secure_directory_tree(workspace, ("results",), create=True) as results,
+        AnchoredDirectory.open(results.path) as public_dir,
+    ):
+        results.assert_still_selected()
+        if private_dir is not None:
+            exact_json = (json.dumps(exact, indent=2) + "\n").encode()
+            with AnchoredDirectory.open(private_dir) as directory:
+                directory.replace_bytes(filename, exact_json)
+        public_dir.replace_bytes(filename, public_json)
+    return f"results/{filename}"
+
 
 class RunReceipt:
     def __init__(self, run: ToolContext, model: Mapping[str, str], allowed_tools: Collection[str], validator_tools: Collection[str] = ()) -> None:
@@ -40,6 +73,7 @@ class RunReceipt:
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [item for rows in self._findings.values() for item in rows]
         atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
+
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
         with self._lock:
             guard = result.get("guard") if result.get("guard") in ("passed", "redacted", "blocked") else "blocked"

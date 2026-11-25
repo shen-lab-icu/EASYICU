@@ -116,7 +116,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work",
                           source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl",
                           literature_packet=packet if packet.is_dir() and not packet.is_symlink() else None,
-                          skills_dir=getattr(self, "skills_dir", None))
+                          skills_dir=getattr(self, "skills_dir", None), private_dir=self.run / "private")
         try:
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):

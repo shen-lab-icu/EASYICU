@@ -73,4 +73,15 @@ class EngineWorkspace:
         run.mkdir(mode=0o700)
         for d in _RUN_DIRECTORIES:
             (run / d).mkdir(mode=0o700)
-        return ToolContext(session_id=session_id, run_id=run_id, workspace=run, source=MappingProxyType(dict(source)), config=config, guard_log=run / "guard_log.jsonl")
+        private_dir = _workspace_path(runs, ".private", run_id)
+        private_dir.parent.mkdir(mode=0o700, exist_ok=True)
+        private_dir.mkdir(mode=0o700)
+        return ToolContext(
+            session_id=session_id,
+            run_id=run_id,
+            workspace=run,
+            source=MappingProxyType(dict(source)),
+            config=config,
+            guard_log=run / "guard_log.jsonl",
+            private_dir=private_dir,
+        )
