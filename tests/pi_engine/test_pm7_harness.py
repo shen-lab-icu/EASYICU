@@ -515,11 +515,14 @@ def test_gateway_writes_runnable_replay_of_successful_calls(monkeypatch, tmp_pat
     gateway_pi.PiGateway.write_replay(gw, script)
     workspace = tmp_path / "replay_ws"
     workspace.mkdir()
-    proc = subprocess.run([sys.executable, str(script), str(workspace)], capture_output=True, text=True,
-                          env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}, timeout=120)
+    proc = subprocess.run([sys.executable, str(script), str(workspace), str(tmp_path / "src")], capture_output=True,
+                          text=True, env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}, timeout=120)
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert proc.stdout.splitlines()[0].startswith("pe_data_sources ok")
-    assert "pe_concepts_search" not in script.read_text()
+    text = script.read_text()
+    assert "pe_concepts_search" not in text
+    # The deliverable names the source by database and format; a local path never ships in it.
+    assert str(tmp_path) not in text and '"database": "miiv"' in text
 
 
 @pytest.mark.parametrize("status", ["error", "ok"])

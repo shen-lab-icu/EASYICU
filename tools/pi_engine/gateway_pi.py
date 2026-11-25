@@ -28,7 +28,7 @@ def strict_json(payload: bytes | str) -> Any:
 
 REPLAY_TEMPLATE = '''"""Re-run this study's EasyICU engine=pi tool calls in their original order.
 
-Usage: python pe_tool_replay.py <workspace> [<source_path>]
+Usage: python pe_tool_replay.py <workspace> <source_path>
 Each call goes through the same registry and privacy guard; only aggregate outputs are printed.
 """
 import json
@@ -42,9 +42,9 @@ CALLS = json.loads(r\'\'\'{calls}\'\'\')
 SOURCE = json.loads(r\'\'\'{source}\'\'\')
 
 
-def main(workspace: str, source_path: str | None = None) -> None:
+def main(workspace: str, source_path: str) -> None:
     root = Path(workspace)
-    source = {{**SOURCE, **({{"path": source_path}} if source_path else {{}})}}
+    source = {{**SOURCE, "path": source_path}}
     ctx = ToolContext(session_id="replay", run_id="replay", workspace=root, source=source,
                       config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl")
     for call in CALLS:
@@ -53,7 +53,9 @@ def main(workspace: str, source_path: str | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    main(sys.argv[1], sys.argv[2])
 '''
 def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     """Bind the product's verified demo cache when the staged archive is that release, else the staged raw files."""
@@ -132,7 +134,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_text(REPLAY_TEMPLATE.format(calls=json.dumps(self.call_log, indent=1, ensure_ascii=True), source=json.dumps(self.source)), encoding="utf-8")
+        path.write_text(REPLAY_TEMPLATE.format(calls=json.dumps(self.call_log, indent=1, ensure_ascii=True), source=json.dumps({k: v for k, v in self.source.items() if k != "path"})), encoding="utf-8")
 
     def consume(self, event: dict[str, Any]) -> None:
         if event.get("type") not in {"response.completed", "response.incomplete"}:
