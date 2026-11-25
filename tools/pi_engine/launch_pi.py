@@ -1,15 +1,5 @@
-"""Headless launcher for S2432 items through EasyICU engine=pi (PM7).
-
-Reuses:
-- C180 P launcher architecture (bwrap agent/compute isolation, leak self-test,
-  Unix-socket gateway, headless pi 1.6.0 SDK).
-- S2432 harness modules (stage.py, launch.py, meter.py, timing.py, collect.py,
-  smalln_scan.py).
-- easyicu.pi_engine.registry.dispatch (via registry_bridge fallback until PM4 lands).
-"""
-
+"""Headless S2432 launcher for EasyICU engine=pi."""
 from __future__ import annotations
-
 from argparse import ArgumentParser
 import importlib
 import json
@@ -18,96 +8,71 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 from threading import Thread
 import time
 from typing import Any
-
-from easyicu.pi_engine.contracts import EngineConfig
 from deliverables_bridge import bridge_deliverables, scan_deliverables_smalln, write_run_receipt
+from easyicu.pi_engine import sandbox as pi_sandbox
+from easyicu.pi_engine.contracts import EngineConfig
 from gateway_pi import DEFAULT_MODEL, PiGateway
-import registry_bridge
-from sandbox_pi import (
-    agent_command,
-    compute_command,
-    compute_hidden_paths,
-    leak_probe,
-    node_binary,
-    own_cmdline,
-    pi_node_modules,
-    private_root,
-    s2432_harness_dir,
-    stop_started,
-    target_paths,
-)
+from sandbox_pi import REPO_ROOT, TOOLS_DIR, agent_command, compute_leak_probe, import_s2432, leak_probe, node_binary, pi_node_modules, private_root, stop_started, target_paths
 from stage_pi import stage_pi_run, stage_synthetic_run
 
-
-def _import_s2432():
-    harness = str(s2432_harness_dir())
-    if harness not in sys.path:
-        sys.path.insert(0, harness)
-    launch_mod = importlib.import_module("launch")
-    meter_mod = importlib.import_module("meter")
-    stage_mod = importlib.import_module("stage")
-    timing_mod = importlib.import_module("timing")
-    collect_mod = importlib.import_module("collect")
-    return launch_mod, meter_mod, stage_mod, timing_mod, collect_mod
+DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
 
 
 def normalize_cpus_spec(spec: str | None) -> str | None:
-    """Normalize a 4-core CPU spec like '332-335' or '332,333,334,335'."""
     if not spec:
         return None
-    spec = spec.strip()
-    range_match = re.fullmatch(r"(\d+)-(\d+)", spec)
-    if range_match:
-        lo, hi = int(range_match.group(1)), int(range_match.group(2))
-        if hi >= lo:
-            return ",".join(str(c) for c in range(lo, hi + 1))
-    return spec
+    m = re.fullmatch(r"(\d+)-(\d+)", spec.strip())
+    return ",".join(str(c) for c in range(int(m.group(1)), int(m.group(2)) + 1)) if m and int(m.group(2)) >= int(m.group(1)) else spec.strip()
 
 
-def discover_proxy_env() -> dict[str, str]:
-    """Inherit HTTP(S) proxy from environment or same-UID Codex process (S2432 pattern)."""
-    proxy: dict[str, str] = {}
-    for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
-        if os.environ.get(key):
-            proxy[key] = os.environ[key]
+def discover_proxy_env(launch_mod) -> dict[str, str]:
+    proxy = {k: v for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY") if (v := os.environ.get(k))}
     if proxy or os.environ.get("PI_ENGINE_INHERIT_S2432_PROXY", "1") == "0":
         return proxy
     try:
-        pids = subprocess.run(
-            ["pgrep", "-u", str(os.getuid()), "-f", "codex.*(app-server|exec)"],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.split()
-    except OSError:
-        return proxy
-    for pid in pids:
-        try:
-            fields = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-        except OSError:
-            continue
-        for field in fields:
-            name, sep, value = field.partition(b"=")
-            if sep and name.lower() in (b"http_proxy", b"https_proxy"):
-                proxy[os.fsdecode(name)] = os.fsdecode(value)
-        if proxy:
-            break
-    return proxy
+        return dict(launch_mod.host_codex()[1])
+    except Exception:
+        return {}
+
+
+def check_codex_model(model: str, node_bin: Path, pi_modules: Path, launch_error_cls, proxy_env: dict[str, str] | None = None) -> list[str]:
+    env = {**os.environ, **(proxy_env or {}), "PI_ENGINE_NODE_MODULES": str(pi_modules)}
+    try:
+        proc = subprocess.run([str(node_bin), str(TOOLS_DIR / "codex_bridge.mjs"), "--check", model], env=env, capture_output=True, text=True, timeout=30)
+        data = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise launch_error_cls("model_check_failed") from None
+    avail = [str(m) for m in data.get("available", []) if isinstance(m, str)]
+    if proc.returncode != 0 or not data.get("ok") or model not in avail:
+        raise launch_error_cls(f"model_unavailable:available={','.join(avail)}")
+    return avail
 
 
 def load_engine_config(config_json: str | None) -> EngineConfig:
-    raw = config_json or os.environ.get("PI_ENGINE_CONFIG_JSON")
-    if not raw:
+    if not (raw := config_json or os.environ.get("PI_ENGINE_CONFIG_JSON")):
         return EngineConfig(engine="pi")
-    parsed = json.loads(raw)
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed := json.loads(raw), dict):
         raise ValueError("PI_ENGINE_CONFIG_JSON must decode to a JSON object")
-    parsed.setdefault("engine", "pi")
-    return EngineConfig.model_validate(parsed)
+    return EngineConfig.model_validate({"engine": "pi", **parsed})
+
+
+def load_research_system_prompt(config: EngineConfig) -> str:
+    if (env_file := os.environ.get("PI_ENGINE_SYSTEM_PROMPT_FILE")) and Path(env_file).is_file():
+        return Path(env_file).read_text(encoding="utf-8")
+    registry = importlib.import_module("easyicu.pi_engine.registry")
+    if callable(fn := getattr(registry, "research_system_prompt", None)):
+        return str(fn(config))
+    return p.read_text(encoding="utf-8") if (p := REPO_ROOT / "src/easyicu/pi_engine/system_prompt.md").is_file() else DEFAULT_SYSTEM_PROMPT
+
+
+def filter_staged_skills(staged_skills_dir: Path, config: EngineConfig) -> list[Path]:
+    if not staged_skills_dir.is_dir():
+        return []
+    disabled = {s.lower() for s in config.disabled_skills}
+    return [p for p in sorted(staged_skills_dir.rglob("*.md")) if p.is_file() and not p.is_symlink() and not ({p.stem.lower(), p.relative_to(staged_skills_dir).with_suffix("").as_posix().lower()} & disabled) and not (p.name.lower() == "skill.md" and p.parent.name.lower() in disabled)]
 
 
 def operational_count(value: int) -> int | None:
@@ -115,301 +80,131 @@ def operational_count(value: int) -> int | None:
 
 
 def replay_timing(root: Path, trace: list[dict[str, Any]], timing_mod, write_json) -> dict[str, Any]:
-    """Compute timing.json via S2432's timing.py over gateway timestamps (aggregates only)."""
     compat = root / "runtime/timing-adapter"
     rollouts = compat / "work/.codex/sessions"
     rollouts.mkdir(parents=True, exist_ok=True)
-    rollout = rollouts / "rollout-timing.jsonl"
-    with rollout.open("w", encoding="utf-8") as handle:
-        for event in trace:
-            handle.write(json.dumps(event) + "\n")
+    (rollouts / "rollout-timing.jsonl").write_text("\n".join(json.dumps(e) for e in trace) + "\n", encoding="utf-8")
     result = timing_mod.timing(compat)
     shutil.rmtree(compat)
-    result["run"] = root.name
-    result["source"] = "S2432 timing over engine=pi gateway timestamps"
-    for key in ("model_calls", "tool_calls", "tool_calls_unpaired"):
-        if isinstance(result.get(key), int):
-            result[key] = operational_count(result[key])
+    result.update(run=root.name, source="S2432 timing over engine=pi gateway timestamps", **{k: operational_count(result[k]) for k in ("model_calls", "tool_calls", "tool_calls_unpaired") if isinstance(result.get(k), int)})
     write_json(root / "timing.json", result)
     return result
 
 
 def prepare_pi_config_bundle(root: Path, config: EngineConfig) -> tuple[Path, Path, Path, list[dict[str, Any]]]:
-    """Materialize read-only system_prompt.md, tool_catalog.json, and filtered pi_skills."""
+    registry = importlib.import_module("easyicu.pi_engine.registry")
     bundle = root / "pi_config"
     bundle.mkdir(mode=0o700, exist_ok=True)
-    catalog_entries = registry_bridge.catalog(config)
-    catalog_path = bundle / "tool_catalog.json"
+    catalog_entries = list(registry.catalog(config))
+    catalog_path, prompt_path, skills_dst = bundle / "tool_catalog.json", bundle / "system_prompt.md", bundle / "pi_skills"
     catalog_path.write_text(json.dumps(catalog_entries, indent=2) + "\n", encoding="utf-8")
+    prompt_path.write_text(load_research_system_prompt(config), encoding="utf-8")
     catalog_path.chmod(0o400)
-
-    prompt_text = registry_bridge.load_research_system_prompt(config)
-    prompt_path = bundle / "system_prompt.md"
-    prompt_path.write_text(prompt_text, encoding="utf-8")
     prompt_path.chmod(0o400)
-
-    skills_dst = bundle / "pi_skills"
     skills_dst.mkdir(mode=0o700, exist_ok=True)
-    staged_skills_src = root / "skills/pi_skills"
-    for skill_file in registry_bridge.filter_staged_skills(staged_skills_src, config):
-        rel = skill_file.relative_to(staged_skills_src)
-        target = skills_dst / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(skill_file, target)
-        target.chmod(0o400)
-
+    staged_src = root / "skills/pi_skills"
+    for skill in filter_staged_skills(staged_src, config):
+        dst = skills_dst / skill.relative_to(staged_src)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(skill, dst)
+        dst.chmod(0o400)
     return prompt_path, catalog_path, skills_dst, catalog_entries
 
 
-def run_engine_pi(
-    qid: str,
-    root: Path,
-    *,
-    seed: int = 1,
-    cpus_spec: str | None = None,
-    model: str = DEFAULT_MODEL,
-    stub: bool = False,
-    synthetic: bool = False,
-    config_json: str | None = None,
-    skip_collect: bool = False,
-) -> int:
-    launch_mod, meter_mod, stage_mod, timing_mod, collect_mod = _import_s2432()
-    LaunchError = launch_mod.LaunchError
-    root = root.resolve()
-
+def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_spec: str | None = None, model: str = DEFAULT_MODEL, stub: bool = False, synthetic: bool = False, config_json: str | None = None, skip_collect: bool = False) -> int:
+    launch_mod, meter_mod, stage_mod, timing_mod, collect_mod = (import_s2432(n) for n in ("launch", "meter", "stage", "timing", "collect"))
+    LaunchError, root = launch_mod.LaunchError, root.resolve()
     if not private_root(root):
         raise LaunchError("invalid_run_root")
-
-    effective_cpus = cpus_spec or os.environ.get("S2432_CPUS")
-    if effective_cpus:
-        normalized = normalize_cpus_spec(effective_cpus)
-        if normalized:
-            os.environ["S2432_CPUS"] = normalized
-
-    # Stage if not already staged.
+    if normalized := normalize_cpus_spec(cpus_spec or os.environ.get("S2432_CPUS")):
+        os.environ["S2432_CPUS"] = normalized
     if not (root / "stage.json").exists():
         if root.exists():
             raise LaunchError("run_dir_exists_without_stage")
-        if synthetic:
-            stage_synthetic_run(qid, seed, root)
-        else:
-            stage_pi_run(qid, seed, root)
-
+        (stage_synthetic_run if synthetic else stage_pi_run)(qid, seed, root, arm=arm)
     stage = json.loads((root / "stage.json").read_text(encoding="utf-8"))
-    if stage.get("arm") != "pi" or stage.get("qid") != qid:
+    if stage.get("arm") != arm or stage.get("qid") != qid:
         raise LaunchError("invalid_attempt_metadata")
-
     meter_mod.verify_stage(root, stage)
+    relay = None if stub else (os.environ.get("PI_ENGINE_RELAY_BASE_URL") or os.environ.get("C180_RELAY_BASE_URL"))
     if not stub and not stage.get("literature_staged"):
         raise LaunchError("literature_packet_missing")
-
-    relay = None if stub else (
-        os.environ.get("PI_ENGINE_RELAY_BASE_URL") or os.environ.get("C180_RELAY_BASE_URL")
-    )
-    if not stub and not relay:
-        raise LaunchError("no_metered_model_relay")
     api_key = os.environ.get("PI_ENGINE_RELAY_API_KEY") or os.environ.get("C180_RELAY_API_KEY")
-
-    node_bin = node_binary()
-    modules = pi_node_modules()
+    node_bin, modules = node_binary(), pi_node_modules()
     node_sha256 = stage_mod.sha256(node_bin)
-    pin = os.environ.get("PI_ENGINE_NODE_SHA256") or os.environ.get("C180_NODE_SHA256")
-    if pin and pin != node_sha256:
+    if (pin := os.environ.get("PI_ENGINE_NODE_SHA256") or os.environ.get("C180_NODE_SHA256")) and pin != node_sha256:
         raise LaunchError("runtime_sha256_mismatch")
-
+    proxy_env = {} if stub else discover_proxy_env(launch_mod)
+    if not stub and relay is None:
+        check_codex_model(model, node_bin, modules, LaunchError, proxy_env)
     cpus = launch_mod.cpu_slot()
     os.sched_setaffinity(0, cpus)
-
     config = load_engine_config(config_json)
     prompt_path, catalog_path, skills_dir, catalog_entries = prepare_pi_config_bundle(root, config)
-    allowed_tools = {entry["name"] for entry in catalog_entries}
-    if not allowed_tools:
+    if not (allowed_tools := {entry["name"] for entry in catalog_entries}):
         raise LaunchError("empty_tool_catalog")
-
     wall_seconds = int(os.environ.get("PI_ENGINE_WALL_SECONDS", str(meter_mod.WALL_SECONDS)))
-
-    # Reserve the attempt exclusively before creating runtime/bridge state.
-    with (root / "events.jsonl").open("x", encoding="utf-8") as events_sink, (
-        root / "guard.jsonl"
-    ).open("x", encoding="utf-8") as guard_sink:
+    with (root / "events.jsonl").open("x", encoding="utf-8") as events_sink, (root / "guard.jsonl").open("x", encoding="utf-8") as guard_sink:
         (root / "codex.stderr.log").touch(exist_ok=False)
         for name in ("runtime", "runtime/home", "runtime/tmp", "bridge"):
             (root / name).mkdir(mode=0o700)
         bridge = root / "bridge"
-        cmd = agent_command(
-            root,
-            bridge,
-            node_bin,
-            modules,
-            system_prompt_file=prompt_path,
-            tool_catalog_file=catalog_path,
-            pi_skills_dir=skills_dir,
-            model=model,
-            effort="medium",
-        )
-
-        # C180 leak self-test on both agent and compute namespaces before launch.
-        hidden = target_paths()
-        agent_hidden = leak_probe(cmd[: cmd.index("--")], hidden)
-        compute_cmd = compute_command(root, int(stage["seed"]), ["/bin/true"])
-        compute_hidden = leak_probe(compute_cmd[: compute_cmd.index("--")], compute_hidden_paths())
-        meter_mod.write_json(
-            root / "leak_check.json",
-            {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden},
-        )
+        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium")
+        agent_hidden, compute_hidden = leak_probe(cmd[: cmd.index("--")], target_paths()), compute_leak_probe(root, stage, config)
+        meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
             raise LaunchError("leak_self_test_failed")
-
-        proxy_env = {} if stub else discover_proxy_env()
-        # Open directory FD to avoid Linux's 108-byte AF_UNIX socket path limit.
         fd = os.open(bridge, os.O_DIRECTORY)
         try:
-            gateway = PiGateway(
-                f"/proc/self/fd/{fd}/gateway.sock",
-                run=root,
-                stage=stage,
-                config=config,
-                allowed_tools=allowed_tools,
-                model=model,
-                relay=relay,
-                api_key=api_key,
-                proxy_env=proxy_env,
-                event_sink=events_sink,
-                guard_sink=guard_sink,
-                events_cls=meter_mod.Events,
-                utc_now_fn=meter_mod.utc_now,
-            )
+            gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=meter_mod.utc_now)
         finally:
             os.close(fd)
-
         with gateway:
             service = Thread(target=gateway.serve_forever, daemon=True)
             service.start()
-            started = time.monotonic()
-            started_utc = meter_mod.utc_now()
+            started, started_utc, failure, exit_code = time.monotonic(), meter_mod.utc_now(), None, 125
             gateway.stamp("event_msg", "task_started")
-            failure: str | None = None
-            exit_code = 125
+            gateway.audit(events_sink, {"type": "task.started", "timestamp": started_utc, "qid": qid, "arm": arm})
             try:
-                with subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                ) as process:
-                    expected = own_cmdline(process)
+                with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                    expected = pi_sandbox._cmdline(proc.pid)
                     try:
-                        process.wait(timeout=wall_seconds)
+                        proc.wait(timeout=wall_seconds)
                     except subprocess.TimeoutExpired:
                         failure = "wall_clock"
-                        stop_started(process, expected)
-                        process.wait()
-                    exit_code = process.returncode
+                        stop_started(proc, expected)
+                        proc.wait()
+                    exit_code = proc.returncode
             finally:
                 gateway.stamp("event_msg", "task_complete")
+                gateway.audit(events_sink, {"type": "task.complete", "timestamp": meter_mod.utc_now(), "exit_code": exit_code})
                 gateway.shutdown()
                 service.join()
-
-            failure = failure or gateway.failure
-            if not failure and (not gateway.events.usage_events or gateway.events.bad_usage_events):
-                failure = "missing_or_invalid_usage"
-            if not failure and stub and gateway.model_requests != len(gateway.stub_rounds) + 1:
-                failure = "stub_sequence_incomplete"
-            if failure == "wall_clock":
-                exit_code = 124
-            elif failure and not exit_code:
-                exit_code = 125
-
-            elapsed = round(time.monotonic() - started, 3)
-            timing_data = replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
-            registry_mode = "easyicu.pi_engine.registry" if registry_bridge.using_real_registry() else "pm7_stub_registry"
-
-            receipt = {
-                "engine": "pi",
-                "run_id": root.name,
-                "qid": qid,
-                "model": model,
-                "effort": "medium",
-                "offline_stub": stub,
-                "registry_mode": registry_mode,
-                "config": config.model_dump(),
-                "tools_called": dict(sorted(gateway.tool_call_counts.items())),
-                "guard_summary": dict(sorted(gateway.guard_status_counts.items())),
-                "elapsed_seconds": elapsed,
-                "timing": timing_data,
-            }
+            failure = failure or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
+            exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
+            elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
+            provider = "stub" if stub else ("relay" if relay else "openai-codex")
+            receipt = {"engine": "pi", "arm": arm, "run_id": root.name, "qid": qid, "model": model, "provider": provider, "effort": "medium", "offline_stub": stub, "registry_mode": "easyicu.pi_engine.registry", "config": config.model_dump(), "tools_called": dict(sorted(gateway.tool_call_counts.items())), "guard_summary": dict(sorted(gateway.guard_status_counts.items())), "elapsed_seconds": elapsed, "timing": timing_data}
             write_run_receipt(root, receipt)
             bridge_deliverables(root, stage, receipt)
-            small_cells = scan_deliverables_smalln(root)
-
-            meter = {
-                "arm": "pi",
-                "engine": "pi",
-                "offline_stub": stub,
-                "requested_model": model,
-                "effort": "medium",
-                "registry_mode": registry_mode,
-                "start_utc": started_utc,
-                "end_utc": meter_mod.utc_now(),
-                "elapsed_seconds": elapsed,
-                "exit_code": exit_code,
-                "launch_error": failure,
-                "wall_limit_seconds": wall_seconds,
-                "token_limit": meter_mod.TOKEN_LIMIT,
-                "cap_hit": failure == "wall_clock",
-                "cap_kind": "wall_clock" if failure == "wall_clock" else None,
-                "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT,
-                "usage": {
-                    k: operational_count(v)
-                    for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()
-                },
-                "tokens_billable_equivalent": operational_count(gateway.events.billable),
-                "resolved_models": sorted(gateway.events.resolved_models),
-                "model_receipt": (
-                    "mismatch"
-                    if failure == "resolved_model_mismatch"
-                    else "matched"
-                    if gateway.events.resolved_models
-                    else "unavailable"
-                ),
-                "cpus": cpus,
-                "binary_sha256": node_sha256,
-                "small_cells": small_cells,
-            }
-            meter_mod.write_json(root / "meter.json", meter)
-
+            meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": failure == "wall_clock", "cap_kind": "wall_clock" if failure == "wall_clock" else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
     if not skip_collect:
         collect_mod.collect_run(root)
     return exit_code
 
 
 def main() -> None:
-    parser = ArgumentParser(description=__doc__)
-    parser.add_argument("qid", help="S2432 question ID (e.g. DE1, E2_miiv, E3)")
-    parser.add_argument("run_dir", type=Path, help="Run directory (outside /tmp and /dev/shm)")
-    parser.add_argument("--cpus", default=None, help="4-core S2432_CPUS slot (e.g. 332,333,334,335)")
-    parser.add_argument("--seed", type=int, default=int(os.environ.get("PI_ENGINE_SEED", "1")))
-    parser.add_argument("--model", default=os.environ.get("PI_ENGINE_MODEL", DEFAULT_MODEL))
-    parser.add_argument("--stub", action="store_true", help="Run offline with deterministic stub model (no provider)")
-    parser.add_argument("--synthetic", action="store_true", help="Stage synthetic archive instead of real demo ZIP")
-    parser.add_argument("--config-json", default=None, help="JSON override for EngineConfig ablation toggles")
-    parser.add_argument("--skip-collect", action="store_true", help="Skip S2432 collect.py step")
-    args = parser.parse_args()
+    p = ArgumentParser(description=__doc__)
+    for name, kw in (("qid", {"nargs": "?", "default": None}), ("run_dir", {"type": Path}), ("--qid", {"dest": "qid_opt", "default": None}), ("--arm", {"default": "pi"}), ("--cpus", {"default": None}), ("--seed", {"type": int, "default": int(os.environ.get("PI_ENGINE_SEED", "1"))}), ("--model", {"default": os.environ.get("PI_ENGINE_MODEL", DEFAULT_MODEL)}), ("--stub", {"action": "store_true"}), ("--synthetic", {"action": "store_true"}), ("--config-json", {"default": None}), ("--skip-collect", {"action": "store_true"})):
+        p.add_argument(name, **kw)
+    args = p.parse_args()
+    if not (qid := args.qid_opt or args.qid):
+        p.error("qid is required")
     os.umask(0o077)
     try:
-        code = run_engine_pi(
-            args.qid,
-            args.run_dir,
-            seed=args.seed,
-            cpus_spec=args.cpus,
-            model=args.model,
-            stub=args.stub,
-            synthetic=args.synthetic,
-            config_json=args.config_json,
-            skip_collect=args.skip_collect,
-        )
-    except Exception as exc:  # noqa: BLE001 — never leak paths/values in tracebacks
-        reason = str(exc) if exc.__class__.__name__ == "LaunchError" else type(exc).__name__
-        parser.exit(125, f"launcher status {reason}\n")
+        code = run_engine_pi(qid, args.run_dir, arm=args.arm, seed=args.seed, cpus_spec=args.cpus, model=args.model, stub=args.stub, synthetic=args.synthetic, config_json=args.config_json, skip_collect=args.skip_collect)
+    except Exception as exc:
+        p.exit(125, f"launcher status {str(exc) if exc.__class__.__name__ == 'LaunchError' else type(exc).__name__}\n")
     print("attempt completed" if code == 0 else "attempt incomplete")
     raise SystemExit(code)
 
