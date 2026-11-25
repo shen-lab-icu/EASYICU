@@ -245,3 +245,22 @@ def test_positive_and_assessable_negative_columns():
     row = compare([0, None, 1, 0, None] * 10, [None, 0, None, 0, 1] * 10,
                   assessable=lambda idx: pd.Series([True, False, True, False, False] * 10, index=idx))
     assert row["assessment"] == ("10", "10", "30")
+
+
+def test_partial_batch_reports_masked_builder_reason_and_affected_count(monkeypatch):
+    from easyicu.pi_engine import tools_data
+    idx = keys(40)
+    calls = 0
+    def builder(column, database, source, id_col, stays):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise tools_data._ColumnError("masked synthetic message", availability_reason="source_unavailable")
+        return pd.DataFrame({id_col: stays, "value": 1}), {}
+    monkeypatch.setattr(tools_data, "_load_column", builder)
+    s = spec(window=None, reference=lambda c, s: pd.Series(1, index=idx),
+             kernel=lambda c, s, batch: pd.Series(1, index=batch))
+    rows = core.collect(Context(None, Path("."), idx), [s], [idx[:20], idx[20:]])
+    assert rows[0][2]["counts"] == {"L1:l1_unavailable:source_unavailable": 20}
+    assert rows[0][2]["batches"] == "1/2 failed per most affected side"
+    assert rows[1][2]["counts"]["unexplained"] == 0
