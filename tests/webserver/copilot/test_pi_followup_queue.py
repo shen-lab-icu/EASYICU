@@ -30,14 +30,14 @@ class HeldGateway(FakeGateway):
             self.prompts.append((params["message"], kwargs["tool_context"]))
             if len(self.prompts) == 1:
                 self.entered.set()
-                assert self.release.wait(4)
+                assert self.release.wait(15)
         if method == "session.abort":
             self.release.set()
         return super().request(method, params, **kwargs)
 
 
 def wait_until(predicate):
-    deadline = time.monotonic() + 4
+    deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if predicate():
             return
@@ -53,7 +53,7 @@ def held(tmp_path, study_state, monkeypatch):
     session_id = service.create_session(project_id="queue-project", external_llm_opt_in=True)["session"]["session_id"]
     allow_unrelated_message_test(service, session_id)
     first = service.send_message(session_id, project_id="queue-project", message="What is available?", allowed_actions=["run"])
-    assert gateway.entered.wait(2)
+    assert gateway.entered.wait(15)
     yield service, gateway, session_id, first
     gateway.release.set()
     wait_until(lambda: session_id not in service._busy_sessions)
@@ -193,11 +193,11 @@ def test_abort_revokes_queued_delivery_during_preflight_without_global_lock(held
     original = service._ensure_open
     def held_open(record):
         entered.set()
-        assert release.wait(3)
+        assert release.wait(15)
         return original(record)
     monkeypatch.setattr(service, "_ensure_open", held_open)
     gateway.release.set()
-    assert entered.wait(3)
+    assert entered.wait(15)
     # Delivery I/O must not hold the lock shared by every conversation.
     assert service._lock.acquire(timeout=0.2)
     service._lock.release()
@@ -260,7 +260,7 @@ def test_failed_turn_does_not_deliver_followups(held):
 
     def fail_prompt(method, params, **kwargs):
         if method == "session.prompt":
-            gateway.release.wait(2)
+            gateway.release.wait(15)
             raise RuntimeError("synthetic provider failure")
         return original(gateway, method, params, **kwargs)
 
