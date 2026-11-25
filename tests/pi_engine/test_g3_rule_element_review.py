@@ -117,7 +117,7 @@ def test_declaration_preserves_caution_in_record_and_methods(synthetic_builder):
     assert "Window not clipped at ICU discharge." in record["censoring"]["disclosure"]
     assert record["tie_break"]["applied"] is True
     assert "Applied via typed setting (max)." in record["tie_break"]["disclosure"]
-    assert "mean median min max only" in record["tie_break"]["disclosure"]
+    assert "mean median min max first last sum count any" in record["tie_break"]["disclosure"]
     methods = builder_definitions.render_definitions([built])
     assert "declared, not applied by the builder" in methods
     assert "Window not clipped at ICU discharge." in methods
@@ -173,15 +173,14 @@ def test_applied_requires_explicit_executed_settings(synthetic_builder, empty):
 
 
 @pytest.mark.parametrize("key", ["urine", "urine24"])
-def test_urine_censoring_matches_unclipped_builder(synthetic_builder, key):
+def test_urine_censoring_records_terminal_default(synthetic_builder, key):
     ctx, _ = synthetic_builder
     record = native_build(ctx, build_params(key))["definitions"][-1]
     rule = record["rule_elements"]["censoring"]
-    assert rule["value"] is record["window"]["builder_terminal_clipping"] is False
-    assert rule["disclosure"] == "Window not clipped at ICU discharge."
-    default = builder_definitions.definition_record(key, {})["rule_elements"]["censoring"]
-    assert default["value"] is False
-    assert default["disclosure"] == rule["disclosure"]
+    assert rule["value"]["end"] == "icu_discharge_or_death"
+    assert rule["value"]["bounds"] == "half-open"
+    assert rule["value"]["missing_bound"] == "use_available_or_scheduled_end"
+    assert rule["applied"] is True
 
 
 @pytest.mark.parametrize(
@@ -194,15 +193,24 @@ def test_urine_censoring_matches_unclipped_builder(synthetic_builder, key):
         ("sep3", "tie_break", "first_suspected_infection_only"),
         ("mech_vent", "window", "duration_table_unsupported"),
         ("other_vaso", "source_precedence", "equivalence_factors_undisclosed"),
-        ("urine", "tie_break", "sum_unsupported"),
-        ("los_icu", "censoring", "horizon_censor_exclude_unsupported_los_includes_deaths"),
+        ("urine", "tie_break", "sum"),
+        ("los_icu", "censoring", "include"),
         ("total_input_ml", "censoring", "unspecified"),
         ("fluid_balance", "censoring", "unspecified"),
         ("fluid_balance_cumulative", "censoring", "unspecified"),
     ],
 )
-def test_family_defaults_use_real_dictionary_metadata(key, slot, value):
+def test_family_defaults_use_real_dictionary_metadata(key, slot, value, request):
     assert registered_definition(key) is not None
+    if key == "urine":
+        ctx, _ = request.getfixturevalue("synthetic_builder")
+        built = native_build(ctx, build_params(key, column_settings={"aggregation": value}))
+        record = built["definitions"][-1]
+        assert record["aggregation"] == value
+        assert record["rule_elements"][slot]["value"] == value
+        methods = builder_definitions.render_definitions([built])
+        assert f"{slot}: {value} [" in methods
+        return
     kwargs = {"window": {"start_hours": 0, "end_hours": 2}} if key == "peep" else {}
     rule = builder_definitions.definition_record(key, {}, **kwargs)["rule_elements"][slot]
     assert rule["origin"] == "engine_default"

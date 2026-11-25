@@ -121,13 +121,14 @@ def test_windowed_lab_records_all_slots_and_origins(synthetic):
     assert "rule_elements" not in population
     assert set(rules) == SLOTS
     assert {slot: rule["origin"] for slot, rule in rules.items()} == {
-        slot: "engine_default" if slot in {"weighting", "missingness"} else "producer"
+        slot: "engine_default" if slot in {"weighting", "missingness", "censoring"} else "producer"
         for slot in SLOTS
     }
     assert rules["validity_filter"]["value"] == {"minimum": 0.0, "maximum": 4.0}
     assert rules["source_precedence"]["value"] == "fixture linkage"
     assert rules["window"]["value"]["end_hours"] == 2
-    assert rules["censoring"]["value"] is False
+    assert rules["censoring"]["value"] == record["window"]["clip"]
+    assert rules["censoring"]["value"]["end"] == "icu_discharge_or_death"
     assert "not clipped at ICU discharge" in rules["censoring"]["disclosure"]
     assert rules["code_list"]["value"] == 2
 

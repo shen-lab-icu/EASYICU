@@ -67,7 +67,7 @@ Model = TypeVar("Model", bound=_Spec)
 
 
 class TableParams(_Spec, Generic[Model]):
-    table_path: str = Field(description="Workspace-relative Parquet path under tables/")
+    table_path: str = Field(description="Workspace-relative tables/ Parquet")
     model: Model
 
 
@@ -118,7 +118,7 @@ class _RiskSetSpec(_Spec):
         default=None, description="Optional declaration of the table's risk set."
     )
     landmark_hours: LandmarkHours | None = Field(
-        default=None, description="If declared, match the table's landmark hours after ICU admission."
+        default=None, description="If set, match table landmark (h after ICU admission)"
     )
 
 

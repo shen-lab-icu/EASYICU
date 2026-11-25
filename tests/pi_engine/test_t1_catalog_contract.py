@@ -14,6 +14,7 @@ from easyicu.pi_engine.registry import catalog
 _ROOT = Path(__file__).resolve().parents[2]
 _SNAPSHOT = Path(__file__).with_name("t1_catalog_contract.json")
 _STATIC_BYTES = 117_066
+_CATALOG_BYTES = 85_498
 
 
 def _schema_contract(schema):
@@ -72,4 +73,5 @@ console.log(JSON.stringify([sections.length, leadingFrontMatter, sentSystemBytes
     assert leading_front_matter == 0
     published = catalog(EngineConfig(engine="pi"))
     catalog_bytes = len(json.dumps(published, separators=(",", ":")).encode())
+    assert catalog_bytes == _CATALOG_BYTES
     assert sent_system_bytes + catalog_bytes <= _STATIC_BYTES

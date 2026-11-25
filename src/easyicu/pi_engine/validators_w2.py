@@ -47,7 +47,7 @@ from .validators import (
 class _Window(_NoParams):
     origin: str = Field(min_length=1, description="Time anchor, using the declared study time-zero label.")
     start_hours: FiniteFloat
-    end_hours: FiniteFloat = Field(description="End of measurement and earliest availability, in hours from origin.")
+    end_hours: FiniteFloat = Field(description="Measurement end and first availability (h from origin).")
 
 
 class _Eligibility(_NoParams):
@@ -72,12 +72,12 @@ class _TimingParams(_NoParams):
     exposure_assignment: Literal["fixed_at_time_zero", "time_varying", "cloned_grace_period"] = "fixed_at_time_zero"
     prediction: Literal["static", "other"] = "other"
     earliest_followup_end_hours: FiniteFloat | None = Field(
-        default=None, description="Aggregate earliest observation end among retained stays, relative to time zero."
+        default=None, description="Aggregate earliest observation end in retained stays, from time zero."
     )
 
 
 class _ModelParams(_NoParams):
-    primary_estimate_id: str | None = Field(default=None, description="Primary result ID, when it is not the first result.")
+    primary_estimate_id: str | None = Field(default=None, description="Primary result ID (default: first result)")
 
 
 class _PlausibilityParams(_NoParams):
