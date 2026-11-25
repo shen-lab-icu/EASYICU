@@ -46,22 +46,27 @@ def _compare(score, commits, seed, resamples):
     return Decision(float(mean(effects)), ci, counts)
 
 
+def private_path(path, runner_roots):
+    roots = [Path(root).resolve() for root in runner_roots]
+    overlaps = any(path.is_relative_to(root) or path in root.parents for root in roots)
+    if not roots or path != path.resolve() or overlaps:
+        raise IntegrityError("decision custody")
+    return path
+
+
 def make_evaluate(
-    score_decision, private_dir, *, seed, resamples=10000, runner_roots=()
+    score_decision, private_dir, *, seed, resamples=10000, runner_roots=(Path.cwd(),)
 ):
     """Check custody before scoring. Supply every runner tree in runner_roots."""
     path = Path(private_dir)
     try:
-        resolved = path.resolve(strict=True)
-        info = resolved.stat()
-        roots = (Path(root).resolve() for root in runner_roots)
-        exposed = any(resolved.is_relative_to(root) for root in roots)
+        info = private_path(path, runner_roots).stat()
     except (OSError, RuntimeError, ValueError) as error:
         raise IntegrityError(type(error).__name__) from None
     owned = info.st_mode == stat.S_IFDIR | 0o700 and info.st_uid == os.getuid()
-    if not path.is_absolute() or not owned or exposed:
+    if not owned:
         raise IntegrityError("invalid evaluator directory")
-    if type(seed) is not int or resamples < 1:
+    if type(seed) is not int or type(resamples) is not int or resamples < 1:
         raise ValueError("invalid bootstrap settings")
 
     def evaluate(incumbent, candidate):

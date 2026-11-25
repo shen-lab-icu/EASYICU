@@ -54,3 +54,19 @@ def snapshot_allowed(task, registry_path):
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def run_audit(out):
+    try:
+        runs = sorted((out / "runs").iterdir(), key=lambda run: int(run.name))
+        if not runs:
+            raise FileNotFoundError
+        receipt = "work/receipts/run_receipt.json"
+        data = [loads((run / receipt).read_bytes())["engine_identity"] for run in runs]
+        keys = ("sent_system_sha256", "sent_system_bytes")
+        fields = {key: [row[key] for row in data] for key in keys}
+        for lock in (out / "pre.lock", out / "post.lock"):
+            fields[f"{lock.stem}_lock_sha256"] = sha256(lock.read_bytes()).hexdigest()
+        return fields
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise IntegrityError(type(error).__name__) from None

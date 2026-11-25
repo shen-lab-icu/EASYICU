@@ -5,6 +5,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,7 +32,7 @@ class Failure:
     item_id: str
     check_id: str
     cause: str
-    out_dir: Path
+    out_dir: Path | None
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,8 @@ class Candidate:
     diff: str
     failure_ids: list[tuple[str, str]]
     rationale: str
+    proposer_model: str = ""
+    review_receipt: str = ""
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,7 @@ def run_rounds(
     repairable=REPAIRABLE_DEFAULT,
     regress_scope="probes",
     *,
+    audit=None,
     signed_manifest: dict[str, str],
     tasks: dict[str, Path] | None = None,
     stub: bool = False,
@@ -147,8 +151,7 @@ def run_rounds(
     }
     work.mkdir(parents=True, exist_ok=True)
     incumbent = _git(root, "rev-parse", "HEAD")
-    attempts, number, used = 0, 0, set()
-    asked = set()
+    attempts, number, used, asked = 0, 0, set(), set()
 
     def note(kind, **fields):
         if kind in {"baseline", "promote"}:
@@ -176,6 +179,8 @@ def run_rounds(
             out = run(item, tree, task, work / "runs" / str(attempts))
         finally:
             verify(tree)
+        if audit:
+            note("run", item_id=item, seed_honoured=False, **audit(out))
         checks = score(out)
         return out, {key for key in checks if checks[key]}, set(checks)
 
@@ -206,7 +211,7 @@ def run_rounds(
             if len(owners) != 1:
                 raise _Stop("isolation")
             item = owners.pop()
-            _, before, checks = evaluate(root, item, task)
+            _, before, checks = incumbent_probe(root, item, task)
             _, after, _ = evaluate(tree, item, task)
             fixed = (after - before) & checks
             gain += len(fixed)
@@ -216,10 +221,12 @@ def run_rounds(
             for item, task in tasks.items():
                 _, after, _ = evaluate(tree, item, task)
                 regressions += len(baseline[item][1] - after)
-        return passed, gain, regressions
+        return dict(passed=passed, gain=gain, evolve_regressions=regressions)
 
     reason = "max_rounds"
     try:
+        if not repairable <= CAUSES:
+            raise _Stop("integrity")
         manifests = {root: dict(signed_manifest)}
         verify(root)
         for number in range(1, max_rounds + 1):
@@ -228,18 +235,27 @@ def run_rounds(
             selected = None
             for item, (out, passed, checks) in baseline.items():
                 for check in sorted(checks - passed):
-                    cause = classify(item, check, out)
-                    eligible = cause in repairable and (item, check) not in used
-                    if selected is None and eligible:
+                    verdict = classify(item, check, out)
+                    cause = verdict.get("cause") if audit else verdict
+                    if not isinstance(cause, str) or cause not in CAUSES:
+                        raise _Stop("integrity")
+                    if cause in repairable and (item, check) not in used:
                         selected = Failure(item, check, cause, out)
-            if selected is None:
-                raise _Stop("no_eligible")
-            if selected.item_id not in tasks:
-                raise _Stop("isolation")
-            used.add((selected.item_id, selected.check_id))
-            item, check = selected.item_id, selected.check_id
-            note("failure_selected", item_id=item, check_id=check, cause=selected.cause)
-            candidates = list(propose([selected]))[: min(max_candidates, 6)]
+                        break
+                if selected:
+                    break
+            if selected is None or selected.item_id not in tasks:
+                raise _Stop("isolation" if selected else "no_eligible")
+            if audit and not (signoff := verdict.get("signoff_id")):
+                raise _Stop("integrity")
+            used.add((item, check))
+            fields = dict(item_id=item, check_id=check, cause=cause)
+            note("failure_selected", **fields, signoff_id=signoff if audit else None)
+            if audit:
+                fields["pointers"] = verdict.get("pointers", [])
+            evidence = fields if audit else [Failure(item, check, cause, None)]
+            candidates = list(propose(evidence))[: min(max_candidates, 6)]
+            incumbent_probe = lru_cache(None)(evaluate)
             cases = probes(selected) if candidates else None
             folder = work / f"r{number}"
             with TemporaryDirectory(dir=work) as scratch:
@@ -248,10 +264,14 @@ def run_rounds(
                     if any(item not in tasks for item, _ in candidate.failure_ids):
                         raise _Stop("isolation")
                     path = folder / f"c{k}"
+                    cid = {"candidate": path.name}
+                    model, review = candidate.proposer_model, candidate.review_receipt
+                    if audit and not (model and review):
+                        note("reject", reason="audit_fields", **cid)
+                        continue
                     path.mkdir(parents=True)
                     patch = candidate.diff.encode()
                     (path / "patch.diff").write_bytes(patch)
-                    cid = {"candidate": path.name}
                     tree, units = stage(path, [candidate.diff], **cid)
                     if tree is None:
                         continue
@@ -259,30 +279,30 @@ def run_rounds(
                         "candidate",
                         commit=_git(tree, "rev-parse", "HEAD"),
                         failure_ids=candidate.failure_ids,
+                        proposer_model=model,
+                        review_receipt=review,
                         unit_ids=sorted(units),
                         diff_sha256=sha256(patch).hexdigest(),
                         diff_size=len(patch),
                         **cid,
                     )
-                    passed, gain, regressions = probe(tree, cases)
-                    result = {"passed": passed, "gain": gain}
-                    note("probe", evolve_regressions=regressions, **result, **cid)
-                    if not passed or occupied & units:
-                        reason = "unit_conflict" if passed else "probe"
+                    stats = probe(tree, cases)
+                    note("probe", **stats, **cid)
+                    if not stats["passed"] or occupied & units:
+                        reason = "unit_conflict" if stats["passed"] else "probe"
                         note("reject", reason=reason, **cid)
                         continue
                     diffs.append(candidate.diff)
                     occupied.update(units)
-                    singles[tree] = (gain, -len(patch))
+                    singles[tree] = (stats["gain"], -len(patch))
                 if not diffs:
                     raise _Stop("no_eligible")
                 best = max(singles, key=singles.__getitem__)
                 bundle, units = stage(folder / "bundle", diffs)
                 if bundle:
-                    commit = _git(bundle, "rev-parse", "HEAD")
-                    units = sorted(units)
-                    note("bundle", commit=commit, unit_ids=units, size=len(diffs))
-                for tree in (bundle or best, best):
+                    sha = _git(bundle, "rev-parse", "HEAD")
+                    note("bundle", commit=sha, unit_ids=sorted(units), size=len(diffs))
+                for name, tree in (("bundle", bundle or best), ("best-single", best)):
                     limit()
                     verify(root)
                     verify(tree)
@@ -291,6 +311,7 @@ def run_rounds(
                         continue
                     asked.add(pair)
                     commit = _git(tree, "rev-parse", "HEAD")
+                    _git(root, "fetch", str(tree), f"HEAD:refs/evo/r{number}/{name}")
                     receipt = oracle.query(incumbent, commit)
                     fields = {key: getattr(receipt, key) for key in RECEIPT_FIELDS}
                     query = {"incumbent": incumbent, "commit": commit}
@@ -298,7 +319,6 @@ def run_rounds(
                     if receipt.accept:
                         verify(root)
                         verify(tree)
-                        _git(root, "fetch", str(tree), commit)
                         _git(root, "merge", "--ff-only", commit)
                         try:
                             applier.verify(root, manifests[tree])
