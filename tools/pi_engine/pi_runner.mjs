@@ -50,13 +50,14 @@ const customTools = JSON.parse(fs.readFileSync("/pi_engine/tool_catalog.json", "
   },
 }));
 const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: true } });
-const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: collectSkillPrompts("/pi_engine/pi_skills") });
-await resourceLoader.reload();
 const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
 modelRuntime.registerProvider("s2432", { baseUrl: process.argv[2], apiKey: "local-bridge", api: "openai-responses", models: [{ id: modelId, name: modelId, reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 16_384 }] });
 const model = modelRuntime.getModel("s2432", modelId);
 if (!model) process.exit(78);
-const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools, tools: customTools.map((t) => t.name) });
+const sub = process.env.PI_ENGINE_SUBAGENTS === "1" ? await (await import("./subagents_pi.mjs")).createSubagentConfig({ cwd, agentDir, model, modelRuntime, settingsManager, thinkingLevel, customTools }) : null;
+const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(sub ? { extensionFactories: sub.extensionFactories, additionalExtensionPaths: sub.additionalExtensionPaths } : {}) });
+await resourceLoader.reload();
+const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools, tools: sub ? sub.toolNames : customTools.map((t) => t.name) });
 try {
   let input = fs.readFileSync(0, "utf8");
   for (let nudges = 0; ; nudges++) {
