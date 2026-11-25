@@ -195,6 +195,8 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
                     continue
                 if section == "definitions":
                     u = updates[section]
+                    for x in [*prior.get(section, []), *u]:
+                        x['variant'] = (x.get('variant') or '').strip() or None
                     refined = {(x["role"], x["key"]) for x in u if x.get("variant")}
                     # A later bare entry is kept on purpose; no variant is guessed.
                     prior[section] = [x for x in prior[section] if x.get("variant") or (x["role"], x["key"]) not in refined or superseded.append(f"{x['role']}:{x['key']}")]
@@ -209,7 +211,7 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
         _write_artifact(ctx.workspace, _RESULTS, payload)
-    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": superseded} if superseded else {})
+    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
 
 
 def _curated_citations() -> dict[str, CitationRecord]:

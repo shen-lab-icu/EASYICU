@@ -96,3 +96,24 @@ def test_dispatch_reports_superseded_through_guard(ctx):
     assert second["status"] == "ok"
     assert second.get("guard") != "blocked"
     assert second["data"]["superseded"] == ["exposure:lact"]
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_variant_is_bare_and_supersession_is_deduplicated(ctx, blank):
+    from easyicu.pi_engine import registry
+
+    args = {"question": "Q", "database": "synthetic"}
+    def submit(**extra):
+        return registry.dispatch("pe_results_record", {**args, **extra}, ctx)
+
+    submit(definitions=[definition()])
+    blank_result = submit(definitions=[definition(variant=blank)])
+    assert blank_result["status"] == "ok"
+    assert "superseded" not in blank_result["data"]
+    assert len(_read_results(ctx).definitions) == 1
+    result = submit(definitions=[definition(variant="maximum")])
+    assert result["data"]["superseded"] == ["exposure:lact"]
+
+    submit(mode="replace", definitions=[definition(), definition(variant=blank)])
+    result = submit(definitions=[definition(variant="maximum")])
+    assert result["data"]["superseded"] == ["exposure:lact"]
