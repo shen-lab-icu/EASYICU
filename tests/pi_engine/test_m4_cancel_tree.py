@@ -347,7 +347,9 @@ def test_cancel_run_requires_group_kill_and_sigkill_escalation(tmp_path: Path) -
         cancel.cancel_run(tmp_path, grace_seconds=0.3)
         proc.wait(timeout=3.0)
         end_deadline = t0 + 3.0
-        while _pid_alive(gc_pid) and time.monotonic() < end_deadline:
+        # The killed grandchild stays a group member (zombie) until its new parent reaps it, and killpg(pgid, 0)
+        # still sees zombies, so poll the group to the same deadline instead of sampling it once.
+        while (_pid_alive(gc_pid) or _pgid_alive(proc.pid)) and time.monotonic() < end_deadline:
             time.sleep(0.02)
         assert not _pid_alive(proc.pid)
         assert not _pid_alive(gc_pid)
