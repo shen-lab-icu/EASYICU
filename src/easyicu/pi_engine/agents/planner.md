@@ -19,6 +19,8 @@ Output format:
 - **Definitions**: population, exposure, outcome, and covariates (registered concept keys/variants or `custom:<name>`).
 - **Methods**: primary estimator, clustering/missingness handling, and sensitivity analyses.
 
+- **CP2 protocol** includes `kind`, `estimand`, `index_time`, and `sensitivity_variants`. Use `amends` to identify the prior protocol.
+
 ## Plan
 Numbered, actionable steps for the `analyst`, `auditor`, and `writer`:
 1. ...

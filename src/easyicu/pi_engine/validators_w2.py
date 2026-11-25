@@ -273,8 +273,8 @@ _PERCENTAGES = {"percent", "percentage", "%"}
 _OBSERVED_RATES = {"observed prevalence", "observed proportion", "crude prevalence", "crude proportion"}
 
 
-def _measure(estimate: Estimate) -> str:
-    name = _normalized(estimate.measure)
+def _measure(estimate: Estimate | str) -> str:
+    name = _normalized(estimate.measure if isinstance(estimate, Estimate) else estimate)
     return _MEASURES.get(name, name)
 
 

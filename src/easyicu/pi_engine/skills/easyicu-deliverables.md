@@ -35,3 +35,5 @@ Validators give structured feedback rather than hard gates—fix every flagged i
 1. **`pe_validators_*` (一致性与数值核查):** Validate `ResultsDocument` schema, cohort-flow arithmetic, definition completeness, and numeric audit between manuscript prose and `result_tables.json`.
 2. **`pe_results_write_manuscript` (生成论文手稿与PDF):** Render the verified manuscript and bibliography under `<ws>/manuscript/`.
 3. **`pe_export_package` (导出研究交付包):** Bundle `<ws>/results/`, `<ws>/figures/`, and `<ws>/manuscript/` (excluding raw/prepared tables) into the final deliverable package.
+
+Use the export feedback to resolve each open or substituted endpoint. Record a matching estimate or a supported not_estimable reason code. Keep suppressed results disclosed. If the export reports empty_bibliography, add verified references and render again. For protocol_missing, freeze the protocol if feasible and export again. The package can close as completed_not_estimable when every endpoint has a supported reason.

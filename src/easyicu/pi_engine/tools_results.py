@@ -8,7 +8,7 @@ import os
 import re
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
 from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
@@ -38,8 +38,9 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 from .builder_definitions import render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .guard import _unsafe_text
-from .receipts import read_builder_definitions
+from .receipts import read_analysis, read_builder_definitions
 from .replication_artifacts import replication_artifacts
+from .validators_w2 import _measure
 
 _RESULTS = "results/result_tables.json"
 _MARKDOWN = "manuscript/manuscript.md"
@@ -48,6 +49,7 @@ _BIB = "manuscript/references.bib"
 _MANUSCRIPT = (_MARKDOWN, _PDF, _BIB)
 _EXPORT_RESULTS = "deliverables/result_tables.json"
 _EXPORT_RECEIPT = "receipts/deliverables.json"
+_ENDPOINT_STATES = ("delivered", "suppressed", "not_estimable", "substituted", "open")
 _OPTIONAL_DELIVERABLES = ("code/analysis.py", "receipts/run.log", "receipts/run_receipt.json")
 _PDF_FIGURES = {".png", ".jpg", ".jpeg", ".pdf"}
 _SECTION_KEYS = {
@@ -171,15 +173,15 @@ def _json_bytes(value: Any) -> bytes:
     return (json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
 
 
-def _read_results(root: Path) -> ResultsDocument:
-    with _open_artifact(root, _RESULTS) as handle:
+def _read_results(ctx: ToolContext) -> ResultsDocument:
+    with _open_artifact(ctx.workspace, _RESULTS) as handle:
         return ResultsDocument.model_validate(json.load(handle))
 
 
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
-            prior = _read_results(ctx.workspace).model_dump()
+            prior = _read_results(ctx).model_dump()
         except FileNotFoundError:
             prior = {"cohort_flow": [], "definitions": [], "estimates": []}
         except (*_IO_ERRORS, ValueError):
@@ -196,7 +198,7 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
                     indexed[identity] = item
                 updates[section] = list(indexed.values())
         try:
-            document = ResultsDocument.model_validate(prior | updates)
+            document = ResultsDocument.model_validate({**prior, **updates})
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
@@ -369,16 +371,73 @@ _NOT_COMPLETED_NOTE = (
 )
 
 
-def _analysis_status(document) -> str:
-    """A package is a study result only when at least one estimate is supported and has a value."""
-    done = any(e.supported and e.estimate is not None for e in document.estimates)
-    return "completed" if done else "not_completed"
+def _binds(call, estimate, endpoint, status):
+    from .discovery_safeguards import _describe_variables, _endpoint
 
+    roles = (call.get("arguments") or {}).get("model") or {}
+    described = "variables" in roles and _describe_variables(call["tool"], roles) or ()
+    outcomes = {_endpoint(roles), *(item["column"] for item in described)}
+    exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment")} - {None}
+    covariates = roles.get("covariates", ())
+    if endpoint.exposure and endpoint.exposure not in (exposures or covariates):
+        return False
+    term = endpoint.exposure if not exposures and len(covariates) > 1 else None
+    return (
+        endpoint.outcome.key in outcomes
+        and call.get("endpoint_id") == endpoint.id
+        and call.get("variant_id") == estimate.variant_id
+        and any(
+            row.get("id") == estimate.id
+            and (term is None or row.get("label") == estimate.label == term)
+            and _measure(row.get("measure", estimate.measure)) == _measure(estimate)
+            and (
+                row.get("supported", True)
+                or (status == "suppressed" and row.get("unsupported_reason") == "small_cell")
+            )
+            for row in call.get("estimates", ())
+        )
+    )
+
+
+def _analysis_status(document, ctx):
+    from .discovery_safeguards import latest_protocol
+    try:
+        if (protocol := latest_protocol(ctx)) is None or not protocol.endpoints:
+            done = any(e.supported and e.estimate is not None for e in document.estimates)
+            feedback = {"analysis_status": "completed" if done else "not_completed"}
+            return dict(feedback, protocol="missing") if protocol is None else feedback
+        calls = read_analysis(ctx).get("analyses", [])
+    except (OSError, KeyError, TypeError, ValueError):
+        return {"analysis_status": "not_completed", "reason": "endpoint_records_unreadable"}
+    states = {key: [] for key in _ENDPOINT_STATES}
+    for endpoint in protocol.endpoints:
+        candidates = {"open"}
+        for estimate in (item for item in document.estimates if item.endpoint_id == endpoint.id):
+            status = estimate.completion_status(ctx.config.min_cell).replace(
+                "completed_with_suppression", "suppressed"
+            )
+            if status == "not_estimable":
+                if estimate.not_estimable_reason is None:
+                    continue
+            elif status == "delivered" and estimate.estimate is None:
+                continue
+            elif not any(_binds(call, estimate, endpoint, status) for call in calls):
+                status = "substituted"
+            candidates.add(
+                "substituted" if _measure(estimate) != _measure(endpoint.measure) else status
+            )
+        states[next(key for key in states if key in candidates)].append(endpoint.id)
+    status = (
+        "completed" if states["delivered"] or states["suppressed"] else "completed_not_estimable"
+    )
+    if states["open"] or states["substituted"]:
+        status = "not_completed"
+    return {"analysis_status": status, "endpoints": states}
 
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
-            document = _read_results(ctx.workspace)
+            document = _read_results(ctx)
         except (*_IO_ERRORS, ValueError):
             return _error("invalid_results_document", "Record a valid aggregate results document before rendering.")
         try:
@@ -388,8 +447,9 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 for spec in manuscript_section_specs()
             }
             sections["methods"] += render_definitions(read_builder_definitions(ctx))
+            coverage = _analysis_status(document, ctx)
             markdown = _assemble_scientific_sections(sections)
-            completed = _analysis_status(document) == "completed"
+            completed = coverage["analysis_status"] != "not_completed"
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
             markdown = markdown if completed else _NOT_COMPLETED_NOTE + markdown
             tables = _table_exhibits(document)
@@ -488,7 +548,13 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
     for estimate in document.estimates:
         path = f"estimates.{estimate.id}"
         row = estimate.model_dump(exclude={"ci_low", "ci_high"}, exclude_none=True)
-        hide = suppressed(estimate.n) or suppressed(estimate.events)
+        if "status" in row:
+            row["status"] = estimate.completion_status(ctx.config.min_cell)
+        hide = (
+            suppressed(estimate.n)
+            or suppressed(estimate.events)
+            or estimate.unsupported_reason == "small_cell"
+        )
         has_value = estimate.supported and not hide
         row["n"] = count(estimate.n, f"{path}.n")
         if estimate.events is not None:
@@ -547,7 +613,7 @@ def _empty_bibliography(root: Path) -> bool:
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
-            document = _read_results(ctx.workspace)
+            document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
             figures = [_figure_path(path).as_posix() for path in document.figures]
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
@@ -564,19 +630,31 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
-            status = "not_completed" if missing_bibliography else _analysis_status(document)
-            feedback = {"analysis_status": status}
+            feedback = _analysis_status(document, ctx)
+            if feedback.get("protocol") == "missing":
+                with suppress(OSError, ValueError, AttributeError):
+                    with _open_artifact(ctx.workspace, _EXPORT_RECEIPT) as handle:
+                        if json.load(handle).get("protocol_nudged"):
+                            feedback["protocol_nudged"] = True
+                if not missing_bibliography and not feedback.get("protocol_nudged"):
+                    feedback.update(analysis_status="not_completed", reason="protocol_missing",
+                                    protocol_nudged=True)
             if missing_bibliography:
-                feedback["reason"] = "empty_bibliography"
+                if not feedback.get("protocol_nudged"):
+                    feedback.pop("protocol", None)
+                feedback.update(analysis_status="not_completed", reason="empty_bibliography")
             _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({**feedback, "files": entries}))
         except (*_IO_ERRORS, ValueError):
             return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")
-    summary = ("Wrote the deliverable manifest and aggregate export." if status == "completed" else
-               "Packaged with analysis_status not_completed: no supported estimate was recorded.")
-    if missing_bibliography:
-        summary = "Packaged with an empty bibliography. Select supporting sources using pe_literature_search."
-    return ToolResult(status="ok", summary=summary, data=feedback,
-                      files=[_EXPORT_RECEIPT, _EXPORT_RESULTS])
+    summary = f"Package {feedback['analysis_status']}."
+    if reason := feedback.get("reason"):
+        summary += f" {reason}."
+    return ToolResult(
+        status="ok",
+        summary=summary,
+        data=feedback,
+        files=[_EXPORT_RECEIPT, _EXPORT_RESULTS],
+    )
 
 
 TOOLS: tuple[ToolSpec, ...] = (

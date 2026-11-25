@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.contracts import ENDPOINT_LABELS, EngineConfig, ToolContext
 from easyicu.pi_engine.registry import all_tools, catalog, dispatch
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
 from easyicu.research_agent.schema import ResearchContext
@@ -58,6 +58,10 @@ def test_catalog_only_shallows_oversized_schemas():
             continue
         small += 1
         properties = full.get("properties", {})
+        if spec.name.startswith("pe_methods_"):
+            # G2 endpoint labels are catalog-only; dispatch strips them before the method model.
+            label = {"type": "string"}
+            properties.update({key: label for key in ENDPOINT_LABELS})
         if spec.group == "methods" and "table_path" in properties:
             properties.update(
                 idea_id={"type": "string", "description": "Discovery idea name."},
