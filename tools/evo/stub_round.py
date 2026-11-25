@@ -10,6 +10,7 @@ from .runner import Candidate, Ledger, ProbeSet, _git, run_rounds
 
 
 def write_task(task_dir, item_id, *, snapshot_id, stub=False, data_root=None):
+    """Stub-only task writer. The ev7b pack builder writes non-stub task.json."""
     if data_root is not None and not stub:
         raise ValueError("data_root requires stub mode")
     task = {"item_id": item_id, "snapshot_id": snapshot_id}
