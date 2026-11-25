@@ -177,6 +177,6 @@ def test_nonfinite_raw_replay_is_typed_failure(tmp_path, token):
 def test_absent_raw_document_is_not_projected(tmp_path):
     recipe = make_recipe(tmp_path, {})
     recipe.write_text(recipe.read_text().replace('"document": {}', '"unused": {}'))
-    proc, workspace = execute(tmp_path, recipe)
+    workspace, proc = execute(tmp_path, recipe)
     assert proc.returncode == 0
     assert not (workspace / "deliverables/result_tables.json").exists()
