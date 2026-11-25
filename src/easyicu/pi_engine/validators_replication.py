@@ -7,25 +7,9 @@ from easyicu.databases.profiles import iter_database_profiles
 
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .replication_artifacts import ReplicationReport, replication_artifacts
+from .validator_rules import read_rule
 from .validators import _Finding, _NoParams, _feedback, _finding, _manuscript_sources, _read
 
-_CLAIM = re.compile(
-    r"\b(?:replicated|replication (?:confirmed|succeeded)|reproduced|independently confirmed|"
-    r"externally validated|external validation in|consistent (?:across|between) (?:the )?(?:\w+ )?databases|"
-    r"concordan(?:t|ce) (?:across|between)|agreement across (?:the )?databases)\b"
-    r"|复现|重现|重复验证|外部验证|(?:各|跨|不同)数据库(?:间|之间|中)?(?:结果)?一致|数据库间(?:结果)?一致",
-    re.I,
-)
-_QUALIFIED = re.compile(
-    r"\b(?:not|never|no|whether|could|will|planned to|failed to|attempted to)\b(?:\s+\w+){0,3}\s*$"
-    r"|(?:未能?|没有|无法|尝试|拟|计划|是否)[^，。；]{0,12}$", re.I,
-)
-_CONSISTENCY = re.compile(r"\b(?:consistent|concordant|agreement)\b|一致", re.I)
-_SAME = re.compile(r"\b(?:same|matching) direction\b|同向|方向一致", re.I)
-_OPPOSITE = re.compile(r"\b(?:opposite|reverse[d]?) direction\b|方向相反|反向", re.I)
-_DISCORDANCE = re.compile(r"\b(?:discordant|inconsistent)\b|不一致", re.I)
-_HIGH = re.compile(r"\b(?:positive association|(?:higher|increased|greater) (?:odds|hazard|risk|effect))\b|正相关|正向关联|风险升高", re.I)
-_LOW = re.compile(r"\b(?:negative association|(?:lower|decreased|reduced) (?:odds|hazard|risk|effect))\b|负相关|负向关联|风险降低", re.I)
 _SECTION = re.compile(r"^\s*(?P<level>#{1,6}\s+)?(?:Results|Supplement\w*(?:\s+(?:Results|Material\w*))?"
                       r"|结果|补充材料|附录)(?:\s*[:：]\s*)?$", re.I)
 _SECTION_END = re.compile(r"^\s*(?:Methods|Abstract|Introduction|Discussion|Conclusions?|References|"
@@ -81,11 +65,13 @@ def _named_databases(clause: str, report: ReplicationReport) -> set[str]:
 
 
 def _review(ctx: ToolContext) -> Iterator[_Finding]:
+    patterns = {key: re.compile(pattern, re.I)
+                for key, pattern in read_rule("replication_claims", skills_dir=ctx.skills_dir).items()}
     report = _report(ctx)
     for path, prose in _manuscript_sources(ctx):
         for section in _sections(prose or ""):
             for clause in _CLAUSE.split(section):
-                if not any(not _QUALIFIED.search(clause[:match.start()]) for match in _CLAIM.finditer(clause)):
+                if not any(not patterns["qualified"].search(clause[:match.start()]) for match in patterns["claim"].finditer(clause)):
                     continue
                 if report is None:
                     yield _finding("replication_evidence_missing", "A replication claim has no typed replication result.",
@@ -99,11 +85,11 @@ def _review(ctx: ToolContext) -> Iterator[_Finding]:
                 rows = [report.databases[db] for db in dbs] if dbs else [
                     row for row in report.databases.values() if row.status == "replicated_estimate"
                 ]
-                expected = 1 if _HIGH.search(clause) else -1 if _LOW.search(clause) else None
-                discordant = bool(_DISCORDANCE.search(clause))
-                opposite = bool(_OPPOSITE.search(clause))
-                same_direction = bool(_SAME.search(clause))
-                consistent = bool(_CONSISTENCY.search(clause)) and not (discordant or same_direction)
+                expected = 1 if patterns["high"].search(clause) else -1 if patterns["low"].search(clause) else None
+                discordant = bool(patterns["discordance"].search(clause))
+                opposite = bool(patterns["opposite"].search(clause))
+                same_direction = bool(patterns["same"].search(clause))
+                consistent = bool(patterns["consistency"].search(clause)) and not (discordant or same_direction)
                 contradicts = (
                     not rows
                     or (consistent and (

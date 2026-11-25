@@ -27,9 +27,9 @@ from easyicu.research_agent.contracts.manuscript_sentence_context import (
 from easyicu.research_agent.review.causal_audit import _disclaimed
 from easyicu.research_agent.reporting.robustness_consistency import Tier, classify_variant
 from easyicu.research_agent.robustness.panel import RobustnessPanelRow
-from easyicu.research_agent.validity_signals import BALANCE_SMD_THRESHOLD
 
 from .contracts import Estimate, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .validator_rules import read_rule
 from .validators import (
     _RESULTS,
     _Finding,
@@ -293,7 +293,7 @@ def _count_range(count: int, increment: int) -> tuple[int, int]:
     return max(0, count - increment // 2), count + increment - 1 - increment // 2
 
 
-def _observed_rate_disagrees(item: Estimate, measure: str, increment: int) -> bool:
+def _observed_rate_disagrees(item: Estimate, measure: str, increment: int, tolerance: float) -> bool:
     if (_normalized(item.method) not in _OBSERVED_RATES or item.estimate is None
             or item.events is None or item.n is None or not 0 <= item.events <= item.n or item.n == 0
             or measure not in _PROPORTIONS | _PERCENTAGES):
@@ -301,10 +301,12 @@ def _observed_rate_disagrees(item: Estimate, measure: str, increment: int) -> bo
     rate = item.estimate / 100 if measure in _PERCENTAGES else item.estimate
     events_low, events_high = _count_range(item.events, increment)
     n_low, n_high = _count_range(item.n, increment)
-    return not events_low / n_high - 0.001 <= rate <= min(1, events_high / max(n_low, 1)) + 0.001
+    return not events_low / n_high - tolerance <= rate <= min(1, events_high / max(n_low, 1)) + tolerance
 
 
 def _plausibility(document: ResultsDocument, params: _PlausibilityParams, ctx: ToolContext) -> Iterator[_Finding]:
+    tolerance = read_rule("observed_rate_tolerance", skills_dir=ctx.skills_dir)
+    events_per_parameter = read_rule("events_per_parameter", skills_dir=ctx.skills_dir)
     native_model_terms: dict[str, set[str]] = defaultdict(set)
     for _, item in _reported(document):
         if item.model_id and (_is_cox(item) or _normalized(item.method) in {"logistic", "logit"}):
@@ -337,7 +339,7 @@ def _plausibility(document: ResultsDocument, params: _PlausibilityParams, ctx: T
         if measure in _PERCENTAGES and any(not 0 <= value <= 100 for value in values):
             yield _issue("invalid_percentage", "A percentage or bound is outside the percentage scale.",
                          "Recompute the percentage from its numerator and denominator.", pointer)
-        if _observed_rate_disagrees(item, measure, ctx.config.round_to):
+        if _observed_rate_disagrees(item, measure, ctx.config.round_to, tolerance):
             yield _issue("observed_rate_count_mismatch", "The observed rate conflicts with its aggregate counts.",
                          "Reconcile the rate, its declared units and the cohort counts.", pointer)
         if item.p_value is not None and not 0 <= item.p_value <= 1:
@@ -345,7 +347,7 @@ def _plausibility(document: ResultsDocument, params: _PlausibilityParams, ctx: T
                          "Record a valid p-value from the fitted model.", f"{pointer}/p_value")
         parameters = (params.model_parameter_counts.get(item.model_id or "") or params.parameter_count
                       or len(native_model_terms.get(item.model_id or "", ())))
-        if (parameters > 0 and item.events is not None and 0 <= item.events < 10 * parameters
+        if (parameters > 0 and item.events is not None and 0 <= item.events < events_per_parameter * parameters
                 and (item.n is None or item.events <= item.n)
                 and (item.model_id is None or item.model_id not in epv_reviewed)):
             yield _issue("low_events_per_variable", "Event support per fitted parameter is low.",
@@ -443,15 +445,6 @@ def _table_one(document: ResultsDocument, params: _TableOneParams, ctx: ToolCont
                          "Use the matching cohort or bind Table 1 to its explicitly described flow step.", pointer)
 
 
-_CAUSAL_LANGUAGE = re.compile(
-    r"\b(?:causal|causes?|caused|prevents?|prevented|reduces?|reduced|lowers|lowered|"
-    r"raises?|raised|increases?|increased|decreases?|decreased|improves?|improved|"
-    r"leads? to|led to|attributable to|independent (?:risk factor|determinant|predictor)|"
-    r"independently predict(?:s|ed)?)\b"
-    r"|因果(?:关系|效应|作用|推断|结论)|独立(?:危险因素|风险因素|决定因素|预测(?:因子)?)"
-    r"|导致|(?:能够|可以|有效|显著|直接)(?:降低|升高|减少|增加|预防|改善)|(?:降低|减少|增加|改善)了",
-    re.I,
-)
 _CLAUSE_BREAK = re.compile(r"[,;，；。！？]|\b(?:but|however|whereas|yet)\b|但是|然而|却")
 _EN_QUALIFIER = re.compile(
     r"\b(?:(?:can|could|may|might|would)\s+|(?:does|did|do|is|was|were|are)\s+not\s+|"
@@ -477,6 +470,7 @@ def _asserted(prose: str, match: re.Match[str]) -> bool:
 def _causal_language(_document: ResultsDocument, params: _CausalParams, ctx: ToolContext) -> Iterator[_Finding]:
     if params.study_design not in {"observational", "descriptive"}:
         return
+    causal_language = re.compile("|".join(read_rule("causal_claims", skills_dir=ctx.skills_dir)), re.I)
     for path, content in _manuscript_sources(ctx):
         if content is None:
             yield _manuscript_unavailable(path)
@@ -490,7 +484,7 @@ def _causal_language(_document: ResultsDocument, params: _CausalParams, ctx: Too
             block = content[region.start:region.end]
             for sentence in prose_sentences(block):
                 prose = _text(SENTENCE_CITATIONS_RE.sub(" ", block[sentence.start:sentence.end]))
-                if any(_asserted(prose, match) for match in _CAUSAL_LANGUAGE.finditer(prose)):
+                if any(_asserted(prose, match) for match in causal_language.finditer(prose)):
                     line = bisect_right(newlines, region.start + sentence.start) + 1
                     yield _finding("observational_causal_overclaim",
                                    "A claim implies causation or independence beyond the study design.",
@@ -558,7 +552,7 @@ def _cox_ph(document: ResultsDocument, _params: _NoParams, _ctx: ToolContext) ->
                          f"/estimates/{estimates[0][0]}/method")
 
 
-def _viability(document: ResultsDocument, params: _ViabilityParams, _ctx: ToolContext) -> Iterator[_Finding]:
+def _viability(document: ResultsDocument, params: _ViabilityParams, ctx: ToolContext) -> Iterator[_Finding]:
     primary = _primary(document, params.primary_estimate_id)
     if primary is None:
         yield _issue("viability_inputs_unavailable", "Primary outcome support has not been recorded.",
@@ -571,23 +565,27 @@ def _viability(document: ResultsDocument, params: _ViabilityParams, _ctx: ToolCo
             yield _issue("viability_inputs_unavailable", "The analysis denominator or event support is unavailable.",
                          "Record valid aggregate counts for both outcome classes.", pointer)
         else:
-            if n < 100:
+            if n < read_rule("viability_minimum_cohort", skills_dir=ctx.skills_dir):
                 yield _issue("cohort_too_small", "The analysis cohort is below the viability threshold.",
                              "Review feasibility and justify model complexity for the available cohort.", pointer)
-            if min(events, n - events) < 10:
+            if min(events, n - events) < read_rule("viability_minority_outcome", skills_dir=ctx.skills_dir):
                 yield _issue("minority_outcome_too_small", "The minority outcome class has limited support.",
                              "Review feasibility and use a method appropriate for sparse outcomes.", pointer)
     coverage = params.predictor_coverage
     if coverage is None or any(not 0 <= fraction <= 1 for fraction in coverage.values()):
         yield _issue("predictor_coverage_unavailable", "Valid aggregate predictor coverage is unavailable.",
                      "Supply the nonmissing fraction of each candidate predictor.", "/definitions")
-    elif sum(fraction >= 0.5 for fraction in coverage.values()) < 5:
-        yield _issue("too_few_observed_predictors", "Few candidate predictors have adequate observed coverage.",
-                     "Review candidate predictors and missingness before fitting the proposed model.", "/definitions")
+    else:
+        minimum_fraction = read_rule("viability_predictor_fraction", skills_dir=ctx.skills_dir)
+        minimum_predictors = read_rule("viability_predictor_count", skills_dir=ctx.skills_dir)
+        if sum(fraction >= minimum_fraction for fraction in coverage.values()) < minimum_predictors:
+            yield _issue("too_few_observed_predictors", "Few candidate predictors have adequate observed coverage.",
+                         "Review candidate predictors and missingness before fitting the proposed model.", "/definitions")
     if params.exposure_levels is None or params.outcome_levels is None:
         yield _issue("variation_unavailable", "Observed exposure or outcome variation has not been recorded.",
                      "Supply distinct nonmissing level counts for the primary contrast.", "/definitions")
-    if any(count is not None and count < 2 for count in (params.exposure_levels, params.outcome_levels)):
+    minimum_levels = read_rule("viability_minimum_levels", skills_dir=ctx.skills_dir)
+    if any(count is not None and count < minimum_levels for count in (params.exposure_levels, params.outcome_levels)):
         yield _issue("primary_contrast_no_variation", "The exposure or outcome has insufficient observed variation.",
                      "Check the definitions and observed levels before interpreting the primary contrast.", "/definitions")
 
@@ -611,7 +609,8 @@ def _weighting_family(value: str) -> str | None:
     return "iptw" if match[0] in {"iptw", "ipw"} else "psm"
 
 
-def _adjusted_balance(document: ResultsDocument) -> Iterator[_Finding]:
+def _adjusted_balance(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+    threshold = read_rule("balance_smd_threshold", skills_dir=ctx.skills_dir)
     matches: dict[str, dict[str | None, int]] = defaultdict(dict)
     for index, item in _reported(document):
         if family := _weighting_family(item.method):
@@ -634,13 +633,13 @@ def _adjusted_balance(document: ResultsDocument) -> Iterator[_Finding]:
             if not usable or len(usable) < len(values):
                 yield _issue("adjusted_balance_unavailable", "Complete post-adjustment balance evidence is unavailable.",
                              "Record readable post-adjustment standardized differences for the model.", pointer)
-            if any(value > BALANCE_SMD_THRESHOLD for value in usable):
+            if any(value > threshold for value in usable):
                 yield _issue("post_adjustment_imbalance", "A post-adjustment standardized difference exceeds the balance threshold.",
                              "Review the propensity model and report residual covariate imbalance.", pointer)
 
 
-def _validity(document: ResultsDocument, params: _ValidityParams, _ctx: ToolContext) -> Iterator[_Finding]:
-    yield from _adjusted_balance(document)
+def _validity(document: ResultsDocument, params: _ValidityParams, ctx: ToolContext) -> Iterator[_Finding]:
+    yield from _adjusted_balance(document, ctx)
     split = params.prediction_split
     if split is None:
         return

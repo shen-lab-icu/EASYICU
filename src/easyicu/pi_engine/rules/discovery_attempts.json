@@ -1,0 +1,10 @@
+{
+  "rule_id": "discovery_attempts",
+  "validator": "pe_validators_discovery",
+  "kind": "paraphrase_set",
+  "data": [
+    "(?:attempted|tested|evaluated|records?|includes?)\\s+(\\d+)\\s+(?:ideas?|hypothes[ie]s|attempts?|candidates?)\\b",
+    "\\b(\\d+)\\s+(?:ideas?|hypothes[ie]s|attempts?|candidates?)\\s+(?:was|were)\\s+(?:attempted|tested|evaluated)\\b",
+    "(?:尝试了?|检验了?|台账记录)\\s*(\\d+)\\s*(?:次尝试|个(?:想法|假设|候选))"
+  ]
+}

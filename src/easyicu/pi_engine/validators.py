@@ -30,6 +30,7 @@ from easyicu.scores.aki_profiles import list_aki_profiles
 
 from .contracts import ResultsDocument, ToolContext, ToolResult, ToolSpec
 from .receipts import RECEIPT_FILE
+from .validator_rules import read_rule
 
 _RESULTS = "results/result_tables.json"
 _MANUSCRIPT = "manuscript/manuscript.md"
@@ -39,13 +40,6 @@ _MAX_TEXT_BYTES = 2_000_000
 _MAX_PDF_BYTES = 16_000_000
 _MAX_FINDINGS = 75
 _MIN_CELL = 10
-_ABSENCE_DISCLOSURES = (
-    r"\bstays without (?:a |any )?recorded {concept} events? in {window} were classified as negative\b",
-    r"\bwe (?:coded|classified) stays with no (?:documented|recorded) {concept} events? (?:during|within) {window} as negative\b",
-    r"\babsence of (?:a |any )?(?:documented|recorded) {concept} events? (?:during|within) {window} was treated as (?:a )?negative\b",
-    r"(?:在)?[^。！？]{{0,30}}窗内未记录到\s*{concept}\s*事件的住院(?:均)?判定为阴性",
-    r"对[^。！？]{{0,30}}窗内没有记载\s*{concept}\s*事件的住院\s*[，,]?\s*归为阴性",
-)
 _NUMBER = re.compile(
     r"(?<![A-Za-z0-9_.])(?P<cn_percent>百分之[ \t]*)?"
     r"(?P<number>[+\-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+|(?=\.[0-9]))"
@@ -185,10 +179,10 @@ def _recorded_absence(ctx: ToolContext) -> dict[str, AbsenceSemantics]:
     return semantics
 
 
-def _discloses_absence(methods: str, key: str) -> bool:
+def _discloses_absence(methods: str, key: str, ctx: ToolContext) -> bool:
     aliases = "|".join(re.escape(alias) for alias in (key, *CONCEPT_DICTIONARY.get(key, ())[:2]))
     return any(re.search(pattern.format(concept=rf"(?:{aliases})", window=r"[^.!?。！？]+?\bwindow"),
-                         methods, re.IGNORECASE) for pattern in _ABSENCE_DISCLOSURES)
+                         methods, re.IGNORECASE) for pattern in read_rule("event_absence_disclosures", skills_dir=ctx.skills_dir))
 
 
 def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
@@ -220,10 +214,10 @@ def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         coded = coding.get(key)
         if coded is False or kind == "explicit_negative":
             continue
-        if kind == "missing_is_unknown" and (coded is True or _discloses_absence(methods, key)):
+        if kind == "missing_is_unknown" and (coded is True or _discloses_absence(methods, key, ctx)):
             yield _finding("unknown_absence_coded_negative", "An unknown absence was coded as negative.",
                            f"Keep missing {key} values unknown in the analysis.", _MANUSCRIPT, severity="warning")
-        elif kind == "positive_only_event" and coded is True and not _discloses_absence(methods, key):
+        elif kind == "positive_only_event" and coded is True and not _discloses_absence(methods, key, ctx):
             yield _finding("event_absence_disclosure_missing", "Negative coding of a positive-only event needs disclosure.",
                            f"State in Methods that stays without a recorded {key} event in the window were classified as negative.",
                            _MANUSCRIPT, severity="warning")

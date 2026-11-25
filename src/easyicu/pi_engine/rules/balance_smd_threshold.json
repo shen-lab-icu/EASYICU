@@ -1,0 +1,6 @@
+{
+  "rule_id": "balance_smd_threshold",
+  "validator": "pe_validators_validity",
+  "kind": "threshold",
+  "data": 0.1
+}

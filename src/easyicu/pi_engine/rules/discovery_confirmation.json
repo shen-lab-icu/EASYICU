@@ -1,0 +1,12 @@
+{
+  "rule_id": "discovery_confirmation",
+  "validator": "pe_validators_discovery",
+  "kind": "paraphrase_set",
+  "data": {
+    "replication_unavailable": "(?:confirmation|replication|external validation) (?:was )?unavailable|(?:无法|不能)(?:外部验证|复现)",
+    "replication_failed": "replication (?:execution|tool) (?:failed|errored)|复现(?:工具|运行)失败",
+    "not_run": "(?:confirmation|replication|external validation) (?:was )?not (?:run|performed|attempted)|尚未(?:复现|外部验证)",
+    "not_confirmed": "\\b(?:not confirmed|not replicated|failed to replicate)\\b|(?:confirmation|replication|external validation) (?:was )?(?:unsuccessful|failed|negative|did not succeed)|未(?:获确认|通过(?:外部验证|复现))|(?:外部验证|复现)失败",
+    "confirmed": "\\b(?:confirmed|replicated)\\b|(?:confirmation|replication|external validation) (?:was )?(?:successful|succeeded)|通过(?:外部验证|复现)|已(?:确认|复现)"
+  }
+}

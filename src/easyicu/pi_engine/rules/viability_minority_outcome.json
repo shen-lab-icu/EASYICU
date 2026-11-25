@@ -1,0 +1,6 @@
+{
+  "rule_id": "viability_minority_outcome",
+  "validator": "pe_validators_viability",
+  "kind": "threshold",
+  "data": 10
+}

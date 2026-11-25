@@ -88,8 +88,9 @@ def approved_item(item: Any, selected: set[str]) -> bool:
 class PiGateway(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, endpoint: str, *, run: Path, stage: dict[str, Any], config: EngineConfig, allowed_tools: set[str], model: str, stub: bool, relay: str | None, api_key: str | None, proxy_env: Mapping[str, str] | None, node_bin: Path | None, pi_modules: Path | None, event_sink, guard_sink, events_cls, utc_now_fn) -> None:
+    def __init__(self, endpoint: str, *, run: Path, stage: dict[str, Any], config: EngineConfig, allowed_tools: set[str], model: str, stub: bool, relay: str | None, api_key: str | None, proxy_env: Mapping[str, str] | None, node_bin: Path | None, pi_modules: Path | None, event_sink, guard_sink, events_cls, utc_now_fn, source_override: dict[str, str] | None = None, skills_dir: Path | None = None) -> None:
         self.run, self.stage, self.config, self.stub = run.resolve(), stage, config, stub
+        self.source_override, self.skills_dir = source_override, skills_dir
         self.allowed_tools, self.model, self.api_key, self.node_bin, self.pi_modules = set(allowed_tools), model, api_key, node_bin, pi_modules
         self.relay = urlsplit(relay) if relay else None
         if self.relay and (self.relay.scheme not in {"http", "https"} or not self.relay.hostname or self.relay.username or self.relay.query or self.relay.fragment or not self.relay.path.rstrip("/").endswith("/v1")):
@@ -114,7 +115,8 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         packet = self.run / "docs/literature"
         ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work",
                           source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl",
-                          literature_packet=packet if packet.is_dir() and not packet.is_symlink() else None)
+                          literature_packet=packet if packet.is_dir() and not packet.is_symlink() else None,
+                          skills_dir=getattr(self, "skills_dir", None))
         try:
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):
@@ -133,7 +135,8 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
 
     @cached_property
     def source(self) -> dict[str, str]:
-        return bound_source(self.run, self.stage)
+        override = getattr(self, "source_override", None)
+        return bound_source(self.run, self.stage) if override is None else override
 
     @cached_property
     def call_log(self) -> list[dict[str, Any]]:

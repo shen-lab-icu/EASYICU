@@ -52,6 +52,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .guard import safe_file_part
+from .validator_rules import read_rule
 from .validators import (
     _BIB, _MANUSCRIPT, _PDF, _RESULTS, _Finding, _NoParams, _feedback, _finding, _manuscript_unavailable,
     _read, _read_results, _results_unreadable,
@@ -444,19 +445,13 @@ def _reader_labels(text: str, params: _Labels, ctx: ToolContext) -> Iterator[_Fi
                        location, severity="error" if item.blocking else "warning")
 
 
-_COMPLETENESS = {
-    manuscript_quality.REQUIRED_SECTION_INCOMPLETE,
-    "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
-    "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
-}
-
-
-def _completeness(text: str, params: _Completeness, _ctx: ToolContext) -> Iterator[_Finding]:
+def _completeness(text: str, params: _Completeness, ctx: ToolContext) -> Iterator[_Finding]:
     report = manuscript_quality.audit_manuscript_quality(
         text, analysis_plan=params.plan, require_administrative_sections=False, require_section_completeness=True,
     )
+    required_statements = read_rule("manuscript_completeness", skills_dir=ctx.skills_dir)
     for item in report.findings:
-        if item.code in _COMPLETENESS:
+        if item.code in required_statements:
             # Section names from these owner codes are fixed reporting labels.
             yield _finding("manuscript_section_incomplete", "A required section or structured abstract label lacks substantive prose.",
                            "Complete the required reporting section with evidence-backed prose.", f"{_MANUSCRIPT}#{item.section}")

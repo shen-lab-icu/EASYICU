@@ -10,10 +10,26 @@ import shutil
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import zipfile
+from easyicu.pi_engine.config import skill_files
 from sandbox_pi import REPO_ROOT, check_packet, import_s2432, private_root, s2432_harness_dir
 
 PI_ENGINE_PROMPT_APPENDIX = "\n\nEngine=pi workspace rules: use only registered pe_* tools; write manuscript/manuscript.pdf, manuscript/references.bib, results/result_tables.json, and code/*.py with aggregate-only counts (>=10, rounded to 10).\n"
 WORKSPACE_SUBDIRS = ("tables", "results", "figures", "manuscript", "code", "receipts", "deliverables", "tmp", "home")
+
+
+def stage_pi_skills(root: Path, skills_dir: Path | None = None) -> list[str]:
+    source = REPO_ROOT / "src/easyicu/pi_engine/skills" if skills_dir is None else skills_dir
+    target = root / "skills/pi_skills"
+    target.mkdir()
+    staged = []
+    for path in skill_files(skills_dir):
+        relative = path.relative_to(source)
+        (target / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target / relative)
+        staged.append(relative.as_posix())
+    if skills_dir is not None:
+        shutil.copytree(source / "rules", target / "rules")
+    return staged
 
 
 def stage_pi_run(qid: str, seed: int, root: Path, *, arm: str = "pi") -> dict:
@@ -36,14 +52,7 @@ def stage_pi_run(qid: str, seed: int, root: Path, *, arm: str = "pi") -> dict:
         if (dst := skills / "EASYICU_SKILL.md").exists():
             dst.chmod(0o600)
         shutil.copyfile(v2_card, dst)
-    staged_skills, src_dir, target = [], REPO_ROOT / "src/easyicu/pi_engine/skills", skills / "pi_skills"
-    target.mkdir(exist_ok=True)
-    for path in sorted(src_dir.rglob("*.md")) if src_dir.is_dir() else ():
-        if not path.is_symlink() and path.is_file():
-            rel = path.relative_to(src_dir)
-            (target / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target / rel)
-            staged_skills.append(rel.as_posix())
+    staged_skills = stage_pi_skills(root)
     prompt_path, meta_path = root / "PROMPT.md", root / "stage.json"
     prompt_path.chmod(0o600)
     prompt_path.write_text(prompt_path.read_text(encoding="utf-8") + PI_ENGINE_PROMPT_APPENDIX, encoding="utf-8")
