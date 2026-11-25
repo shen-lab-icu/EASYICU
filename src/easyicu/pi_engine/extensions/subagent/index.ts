@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -399,11 +400,22 @@ async function runSingleAgent(
 		args.push("--thinking", dispatchDefaults.thinkingLevel);
 	}
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
-	const extraExtensions = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS ?? "")
+	const defaultGuardExt = path.resolve(
+		typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url)),
+		"..",
+		"guard_hook.ts",
+	);
+	const envExtensions = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS ?? "")
 		.split(path.delimiter)
 		.map((entry) => entry.trim())
 		.filter(Boolean);
-	for (const extPath of extraExtensions) args.push("-e", extPath);
+	const seenExtensions = new Set<string>();
+	for (const extPath of [defaultGuardExt, ...envExtensions]) {
+		const key = path.resolve(extPath);
+		if (seenExtensions.has(key)) continue;
+		seenExtensions.add(key);
+		args.push("-e", extPath);
+	}
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
