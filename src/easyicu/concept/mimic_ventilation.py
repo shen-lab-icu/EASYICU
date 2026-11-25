@@ -5,7 +5,7 @@ _SETTING_ITEMS = (*range(224684, 224692), 224696, 224700, 220339, 223835)
 _MODE_ITEMS = (223849, 229314, 223848)
 _OXYGEN_ITEMS = (223834, 227582, 227287, 226732)
 _CHART_EPISODES = """
-WITH chart AS (SELECT * REPLACE (charttime::TIMESTAMP AS charttime) FROM chart_rows), settings AS (
+WITH chart AS (SELECT * REPLACE (charttime::TIMESTAMP AS charttime) FROM _chart_rows), settings AS (
     SELECT subject_id, max(stay_id) AS stay_id, charttime,
         max(valuenum) FILTER (itemid = 224688) AS respiratory_rate_set,
         max(valuenum) FILTER (itemid = 224690) AS respiratory_rate_total,
@@ -79,7 +79,7 @@ WITH chart AS (SELECT * REPLACE (charttime::TIMESTAMP AS charttime) FROM chart_r
     FROM numbered GROUP BY stay_id, episode HAVING min(charttime) <> max(charttime)
 )
 SELECT stay_id, starttime, least(endtime, outtime::TIMESTAMP) AS endtime, ventilation_status
-FROM episodes JOIN icustays USING (stay_id)
+FROM episodes JOIN _icustays USING (stay_id)
 WHERE outtime IS NOT NULL AND starttime < outtime::TIMESTAMP
 """
 
@@ -95,6 +95,6 @@ def ventilation_episodes(data_source, *, vent_definition="procedure_v1"):
     columns = "subject_id stay_id charttime storetime itemid value valuenum".split()
     item_filter = ("itemid", _SETTING_ITEMS + _MODE_ITEMS + _OXYGEN_ITEMS)
     read_raw = data_source._load_raw_frame
-    chart_rows = read_raw("chartevents", columns, concept_itemid_filter=item_filter)
-    icustays = read_raw("icustays", ["stay_id", "outtime"])
+    _chart_rows = read_raw("chartevents", columns, concept_itemid_filter=item_filter)
+    _icustays = read_raw("icustays", ["stay_id", "outtime"])
     return _get_duckdb_connection().sql(_CHART_EPISODES).df()
