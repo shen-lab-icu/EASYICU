@@ -15,6 +15,7 @@ ToolGroup = Literal[
     "methods",       # survival, landmark, IPTW/PSM, regression, trajectory (M1b)
     "results",       # results JSON, figures, manuscript, references (M1c)
     "validators",    # definition/flow/small-cell/privacy validators (M3)
+    "validators_w2", # scientific integrity feedback (W2)
     "numeric_audit", # manuscript number binding (M3)
     "literature",    # offline literature/prior-art lookup (M1c, optional)
     "export",        # final deliverable packaging (M1c)

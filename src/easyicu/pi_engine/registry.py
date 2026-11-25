@@ -14,6 +14,8 @@ from .config import validate_privacy
 from .contracts import ENGINE_TOOL_PREFIX, EngineConfig, ToolContext, ToolResult, ToolSpec
 
 _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox")
+# W2 extends the ResultsDocument validator provider and reuses its readers.
+_TOOL_EXTENSIONS = {"pe_validators_flow": "validators_w2"}
 
 
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
@@ -21,7 +23,8 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
     if config.raw_tables_mode:
         disabled_groups.add("concepts")
     tools = {}
-    for module_name in _TOOL_MODULES:
+    modules = list(_TOOL_MODULES)
+    for module_name in modules:
         qualified = f"{__package__}.{module_name}"
         try:
             module = import_module(qualified)
@@ -33,6 +36,8 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
             if not spec.name.startswith(ENGINE_TOOL_PREFIX) or spec.name in tools:
                 raise ValueError("Invalid or duplicate PI engine tool registration.")
             tools[spec.name] = spec
+            if (extension := _TOOL_EXTENSIONS.get(spec.name)) and extension not in disabled_groups:
+                modules.append(extension)
     return [
         spec for spec in tools.values()
         if spec.group not in disabled_groups and spec.name not in config.disabled_tools
@@ -63,9 +68,27 @@ def _run(spec: ToolSpec, args: Mapping[str, Any], ctx: ToolContext) -> ToolResul
     return spec.run(params, ctx)
 
 
+def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
+    findings = public["data"].get("findings") if advisory and public["status"] == "ok" else None
+    if not isinstance(findings, list) or not all(
+        isinstance(item, dict) and item.keys() == {"severity", "code", "message", "fix_hint", "location"}
+        and all(isinstance(value, str) for value in item.values())
+        for item in findings
+    ):
+        return guard.guard_output(public, ctx)
+    # Findings describe artifact locations. Guard their fields as metadata,
+    # since a list of records without denominators is otherwise withheld.
+    data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
+    guarded, status = guard.guard_output(public | {"data": data}, ctx)
+    if status in {"passed", "redacted"}:
+        guarded["data"]["findings"] = list(guarded["data"]["findings"].values())
+    return guarded, status
+
+
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
     """Run one available tool. Return only guarded, audited JSON."""
     tool = "unknown_tool"
+    advisory = False
     try:
         validate_privacy(ctx.config)
         spec = next((item for item in all_tools(ctx.config) if item.name == name), None)
@@ -73,6 +96,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             result = _error("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
             tool = spec.name
+            advisory = spec.group == "validators"
             result = _run(spec, args, ctx)
         public = result.model_dump(mode="json", exclude_none=True)
     except Exception:
@@ -80,7 +104,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
         public = result.model_dump(mode="json")
 
     try:
-        guarded, status = guard.guard_output(public, ctx)
+        guarded, status = _guard_result(public, ctx, advisory=advisory)
         if status == "blocked":
             guarded = _error("pe_output_blocked", "The PI engine guard withheld this tool result.").model_dump()
         elif status not in ("passed", "redacted"):
