@@ -77,12 +77,14 @@ def synthetic(tmp_path, monkeypatch):
 
 
 def _build(ctx, *, key="synthetic_signal", exclusions=None, end=2, aggregation="max", mode=None,
-           first=False, name="synthetic_table", recorded=False, extra=()):
+           first=False, name="synthetic_table", recorded=False, extra=(), outcome=False):
     population = {"icu_stays": "first" if first else "all", "adult": True, "los_min_hours": 12}
     if exclusions is not None:
         population["exclude_chronic_dialysis"] = exclusions
     column = {"key": key, "window": {"start_hours": 0, "end_hours": end}, "aggregation": aggregation}
     args = {"name": name, "population": population, "concepts": [column, *extra]}
+    if outcome:
+        args.update(concepts=list(extra), outcomes=[column])
     if mode is not None:
         args["missing_components"] = mode
     return (dispatch_recorded if recorded else dispatch)(BUILD, args, ctx)
@@ -132,8 +134,9 @@ def test_alias_records_its_producer(synthetic):
     ("kdigo_aki", {"exclusions": False}, "population_rules", "status = applied", "status = disabled"),
 ], ids=("window", "aggregation", "first_stay", "missing_components", "chronic_dialysis"))
 def test_builder_choices_change_methods(synthetic, monkeypatch, key, override, field, before, after):
-    original = _build(synthetic, key=key, name="original", recorded=True)
-    revised = _build(synthetic, key=key, name="revised", recorded=True, **override)
+    outcome = "exclusions" in override
+    original = _build(synthetic, key=key, name="original", recorded=True, outcome=outcome)
+    revised = _build(synthetic, key=key, name="revised", recorded=True, outcome=outcome, **override)
     assert original["status"] == revised["status"] == "ok"
     first, second = (next(row for row in build["data"]["definitions"] if row["key"] == key)
                      for build in (original, revised))
@@ -158,7 +161,7 @@ def test_kdigo_modes_on_observed_criteria(synthetic, mode, expected):
 
 
 def test_available_criteria_counts_are_guarded_aggregates(synthetic):
-    result = _build(synthetic, key="kdigo_aki")
+    result = _build(synthetic, key="kdigo_aki", outcome=True)
     assert (result["status"], result["guard"]) == ("ok", "passed")
     column = next(row for row in result["data"]["definitions"] if row["key"] == "kdigo_aki")
     counts = {row["label"]: row["n"] for row in column["criterion_combinations"]}
@@ -179,9 +182,9 @@ def test_dialysis_defaults_filter_before_aki_staging(synthetic, monkeypatch):
         return original_loader(key, **kwargs)
 
     monkeypatch.setattr(tools_data.api, "load_concepts", capture_scope)
-    aki = _build(synthetic, key="aki_reference", name="aki")
+    aki = _build(synthetic, key="aki_reference", name="aki", outcome=True)
     general = _build(synthetic, name="general")
-    included = _build(synthetic, key="aki_reference", name="included", exclusions=False)
+    included = _build(synthetic, key="aki_reference", name="included", exclusions=False, outcome=True)
     assert all(result["status"] == "ok" and result["guard"] == "passed" for result in (aki, general, included))
     assert aki["data"]["cohort_flow"]["chronic_dialysis"] == {"n": 40, "excluded": 10}
     assert "chronic_dialysis" not in general["data"]["cohort_flow"]
@@ -222,7 +225,7 @@ def test_dialysis_uses_registered_composite_fallback(synthetic, monkeypatch):
     monkeypatch.setattr(tools_data, "_profile", lambda _: SimpleNamespace(
         schema_database="miiv", concept=lambda key: SimpleNamespace(defined=True, mapped=key == "renal_excl"),
     ))
-    result = _build(synthetic, key="kdigo_aki")
+    result = _build(synthetic, key="kdigo_aki", outcome=True)
     assert (result["status"], result["guard"]) == ("ok", "passed")
     population = next(row for row in result["data"]["definitions"] if row["key"] == "population")
     screen = population["population_rules"]["chronic_dialysis"]
@@ -230,13 +233,16 @@ def test_dialysis_uses_registered_composite_fallback(synthetic, monkeypatch):
     assert "esrd_dialysis" in screen["unavailable"]
 
 
-def test_aki_screen_refuses_unavailable_history(synthetic, monkeypatch):
+def test_aki_screen_discloses_unavailable_history(synthetic, monkeypatch):
     monkeypatch.setattr(tools_data, "_profile", lambda _: SimpleNamespace(
         schema_database="miiv", concept=lambda _: SimpleNamespace(defined=True, mapped=False),
     ))
-    result = _build(synthetic, key="kdigo_aki")
-    assert result["status"] == "error" and result["error_code"] == "pe_population_unavailable"
-    assert not result["files"]
+    result = _build(synthetic, key="kdigo_aki", outcome=True)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    population = next(row for row in result["data"]["definitions"] if row["key"] == "population")
+    screen = population["population_rules"]["chronic_dialysis"]
+    assert screen["status"] == "unavailable" and screen["reason"]
+    assert "chronic_dialysis" in result["data"]["cohort_flow"]
 
 
 def test_definitions_survive_cohort_suppression_without_bypassing_guard(synthetic, monkeypatch):

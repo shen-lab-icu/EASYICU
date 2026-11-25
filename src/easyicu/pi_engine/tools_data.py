@@ -61,6 +61,7 @@ from .receipts import write_cohort_flow
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
 _DIALYSIS_FLAGS = ("esrd_dialysis", "ph_dialysis", "renal_excl")
+_DIALYSIS_UNAVAILABLE = "history source not captured in this DB/extract"
 _FIXED_FOLLOWUP = {endpoint.followup_concept for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()}
 _ICU_FOLLOWUP = "icu_followup_hours"
 _ICU_DEATH_TIME = "icu_death_time_hours"
@@ -659,6 +660,12 @@ def _load_column(
     return values, record
 
 
+def _renal_outcome(key):
+    return is_aki(key) or key in CONCEPT_GROUPS_INTERNAL["renal"] or (
+        key in CONCEPT_GROUPS_INTERNAL["chemistry"] and key.startswith("crea")
+    )
+
+
 def _screen_dialysis(stays, flow, profile, source, id_col, enabled):
     screen = {"status": "disabled", "used": [], "unavailable": {}, "not_used": list(_DIALYSIS_FLAGS)}
     if not enabled or not stays:
@@ -677,17 +684,15 @@ def _screen_dialysis(stays, flow, profile, source, id_col, enabled):
         try:
             values, _ = _load_column(ConceptColumn(key=key), profile.schema_database, source, id_col, stays)
         except _ColumnError as exc:
-            if "availability_reason" not in exc.detail:
-                raise
-            screen["unavailable"][key] = exc.detail["availability_reason"]
+            screen["unavailable"][key] = exc.detail.get("availability_reason", "history_load_failed")
             continue
         flags[key] = values.set_index(id_col, verify_integrity=True)[key].astype("boolean")
         screen["used"].append(key)
-    if not screen["used"]:
-        raise _ColumnError("Chronic dialysis history could not be screened.", unavailable=screen["unavailable"])
     excluded = flags.any(axis=1)
-    if flags.loc[~excluded].isna().any().any():
-        raise _ColumnError("Chronic dialysis history is incomplete among otherwise eligible stays.")
+    if not screen["used"] or flags.loc[~excluded].isna().any().any():
+        screen.update(status="unavailable", reason=_DIALYSIS_UNAVAILABLE)
+        flow["chronic_dialysis"] = {"n": len(stays), "excluded": 0}
+        return stays, screen
     selected = flags.index[~excluded].tolist()
     flow["chronic_dialysis"] = {"n": len(selected), "excluded": len(stays) - len(selected)}
     screen.update(status="applied", not_used=sorted(set(_DIALYSIS_FLAGS) - set(screen["used"]) - screen["unavailable"].keys()))
@@ -854,6 +859,8 @@ def _reporting_flow(flow, rules, ctx):
         ),
         "first_icu_stay": "icu_stays",
     }
+    if rules["chronic_dialysis"]["status"] == "unavailable":
+        rule_keys["chronic_dialysis"] = "chronic dialysis screen: unavailable"
     exact, public = [], []
     before = flow["source_icu_stays"]["n"]
     for order, (step, counts) in enumerate(flow.items(), start=1):
@@ -882,10 +889,12 @@ def _landmark_error(exc: "_ColumnError") -> ToolResult:
 
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
-    terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
-    terminal_outcomes.update(column.key for column in outcomes)
-    if any(column.key not in _OUTCOMES and column.key not in AKI_REFERENCE_VALUES for column in outcomes):
-        return _error("All outcome keys must be registered.")
+    outcome_keys = {column.key for column in outcomes}
+    if any(
+        key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys
+    ):
+        return _error("outcomes must be registered outcome or renal concepts")
+    terminal_outcomes = outcome_keys.union(_OUTCOMES, AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
@@ -935,10 +944,21 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
             population = params.population
-            enabled = population.exclude_chronic_dialysis
-            if enabled is None:
-                enabled = any(is_aki(column.key) for column in columns)
+            disabled = population.exclude_chronic_dialysis is False
+            # A standalone legacy staging call uses the table-level mode to request its KDIGO endpoint.
+            legacy_staging_outcome = (
+                not outcomes
+                and len(columns) == 1
+                and columns[0].key in AKI_REFERENCE_VALUES
+                and "missing_components" in params.model_fields_set
+            )
+            nonrenal_override = population.exclude_chronic_dialysis is True and not any(map(_renal_outcome, keys))
+            enabled = not disabled and (
+                legacy_staging_outcome or nonrenal_override or any(map(_renal_outcome, outcome_keys))
+            )
             stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
+            if disabled:
+                screen["reason"] = "disabled by analyst"
             rules = {
                 "icu_stays": population.icu_stays,
                 "first_stay_order": flow.get("first_icu_stay", {}).get("definition"),

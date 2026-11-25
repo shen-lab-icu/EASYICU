@@ -46,6 +46,11 @@ def synthetic(tmp_path, monkeypatch):
         if key == "death":
             frame[key] = positions.mod(4).lt(2)
             return {key: frame}
+        if key in tools_data._DIALYSIS_FLAGS:
+            if state.history is None:
+                raise FileNotFoundError
+            frame[key] = positions.lt(10) & state.history
+            return {key: frame}
         samples = [(10, 4), (0, 2), (-2, 1), (5, 3), (6, 7), (8, None)]
         events = [(value, hour, signal) for value in chosen for hour, signal in samples]
         frame = pd.DataFrame(events, columns=[state.id_col, "hour", key])
@@ -124,3 +129,36 @@ def test_compact_catalog_keeps_builder_option_types():
     defs = tool["parameters"]["$defs"]
     assert defs["WindowClip"]["properties"]["start"]["enum"] == ["none", "icu_admission"]
     assert "title" not in defs["ConceptColumn"]
+
+
+def test_dialysis_screen_is_scoped_to_renal_outcomes(synthetic):
+    ctx, state = synthetic
+    state.history = True
+    column = _column("crea", "max")
+    covariate = _build(ctx, "covariate", [column])
+    assert "esrd_dialysis" not in state.loads
+    assert len(_values(ctx, covariate, "crea")) == len(state.ids)
+    outcome = _build(ctx, "outcome", outcomes=[column])
+    rules = _definition(outcome, "population")["population_rules"]
+    assert rules["chronic_dialysis"]["status"] == "applied"
+    assert len(_values(ctx, outcome, "crea")) == len(state.ids) - 10
+    assert _definition(outcome, "crea")["window"]["clip"]["end"] == "none"
+
+
+def test_dialysis_unavailable_and_explicit_override_are_disclosed(synthetic):
+    ctx, state = synthetic
+    column = _column("crea", "max")
+    result = _build(ctx, "missing_history", outcomes=[column])
+    screen = _definition(result, "population")["population_rules"]["chronic_dialysis"]
+    assert screen["status"] == "unavailable"
+    assert screen["reason"] == "history source not captured in this DB/extract"
+    assert len(_values(ctx, result, "crea")) == len(state.ids)
+    flow = (ctx.workspace / result["files"][1]).read_text(encoding="utf-8")
+    assert flow.count("chronic dialysis screen: unavailable") == 1
+
+    state.loads.clear()
+    override = _build(ctx, "override", outcomes=[column], population={"exclude_chronic_dialysis": False})
+    screen = _definition(override, "population")["population_rules"]["chronic_dialysis"]
+    assert screen["status"] == "disabled"
+    assert screen["reason"] == "disabled by analyst"
+    assert "esrd_dialysis" not in state.loads

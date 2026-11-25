@@ -40,7 +40,7 @@ _FAMILY_DEFAULTS = {
         "source_precedence": "reference_profile_any_active_rrt",
         "window": "strictly_prior_creatinine_complete_urine_windows_no_imputation",
         "weighting": "unique_static_weight",
-        "missingness": "available_criteria_aki_only_dialysis_screen",
+        "missingness": "available_criteria_renal_outcome_dialysis_screen",
     },
     "sepsis": {
         "source_precedence": "antibiotics_to_culture_24h_or_culture_to_antibiotics_72h",
