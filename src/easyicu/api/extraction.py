@@ -364,6 +364,16 @@ _EICU_ONESHOT_RSS_STOP_GIB = {
 # attempts tripped. Use it as a pilot ceiling and scale down against the stop
 # bound. The lower bound alone gives no reliable per-stay memory estimate.
 _STOP_BOUND_PILOT_MAX_STAYS = 12_550
+# Full-cohort eICU-CRD SOFA-2 under no-swap cgroups: 92a8b37e2 at
+# 8,192 MiB peaked at 7,152.89 MiB process-tree RSS, and ab264b5eb at
+# 12,288 MiB peaked at 10,738 MiB. Both runs downgraded once from the
+# 25,000-stay plan. Charge the higher whole-run peak to the 12,500-stay
+# retry ceiling, since the samples do not separate the stopped attempt
+# from the completed retry. Keep a separate allowance for the fixed
+# working set, including engine buffers and publication.
+_STOP_BOUND_BATCH_RSS_PROFILES = {"eicu": {"sofa2_score": (12_500, 10_738.0)}}
+_STOP_BOUND_BATCH_RSS_RESERVE_MB = 2_048.0
+_STOP_BOUND_BATCH_RSS_TARGET_FRACTION = 0.80
 _MEASURED_ONESHOT_PROFILES: Mapping[str, Mapping[str, Mapping[str, float]]] = {
     "hirid": {},
     "aumc": {
@@ -688,7 +698,9 @@ _MEASURED_BATCH_PROFILES: Mapping[str, Mapping[str, Mapping[str, float]]] = {
         # Full post-IMV SOFA-2 closure at 51d88010 under the deterministic
         # 8,192-MiB lower-layer envelope. The output hashes exactly match the
         # pre-optimization 46c71e0a benchmark; only NumPy-buffered urine-window
-        # assignment changed. The process-tree sampler is authoritative.
+        # assignment changed. The newer stop-bound profile above owns
+        # full-cohort SOFA-2 sizing. This measurement remains in the plan
+        # receipt as the historical batch profile.
         "sofa2_score": {
             "cohort_stays": 200_859,
             "batch_size": 25_000,
@@ -916,6 +928,7 @@ class ExtractionResourcePlan:
     advisory: Optional[str] = None
     advisory_zh: Optional[str] = None
     one_shot_stop_lower_bound_mb: Optional[float] = None
+    planned_peak_rss_mb: Optional[float] = None
 
     def to_dict(self) -> Dict[str, object]:
         return {
@@ -939,6 +952,10 @@ class ExtractionResourcePlan:
             **(
                 {"one_shot_stop_lower_bound_mb": round(self.one_shot_stop_lower_bound_mb, 1)}
                 if self.one_shot_stop_lower_bound_mb is not None else {}
+            ),
+            **(
+                {"planned_peak_rss_mb": round(self.planned_peak_rss_mb, 1)}
+                if self.planned_peak_rss_mb is not None else {}
             ),
         }
 
@@ -992,6 +1009,20 @@ def _dominant_oneshot_stop_bound_mb(
         if bound > completed_peak:
             largest_bound = max(largest_bound, bound)
     return largest_bound
+
+
+def _stop_bound_batch_profile(
+    database: str, modules: Sequence[str], total: int,
+) -> Optional[tuple[str, int, float]]:
+    """Return the limiting module, batch ceiling and per-stay RSS charge."""
+    if total < _EICU_RSS_STOP_COHORT_MIN:
+        return None
+    profiles = _STOP_BOUND_BATCH_RSS_PROFILES.get(_normalise_stream_database(database), {})
+    selected = [(module, *profiles[module]) for module in modules if module in profiles]
+    if not selected:
+        return None
+    module, size, peak = max(selected, key=lambda profile: profile[2] / profile[1])
+    return module, min(size for _, size, _ in selected), peak / size
 
 
 def _measured_oneshot_requirement(
@@ -1345,6 +1376,7 @@ class ExtractionWorkerCancelled(RuntimeError):
 def _stop_bound_execution(database, modules, num_patients, budget_mb) -> bool:
     return budget_mb is not None and bool(
         _dominant_oneshot_stop_bound_mb(database, modules, num_patients)
+        or _stop_bound_batch_profile(database, modules, num_patients)
     )
 
 
@@ -1362,6 +1394,17 @@ def _rss_retry_batch_size(size, threshold_mb, peak_mb, *, first_retry):
     if first_retry:
         next_size = min(next_size, int(size * (threshold_mb / peak_mb) * 0.6))
     return max(_RSS_GUARD_BATCH_FLOOR, next_size)
+
+
+def _rss_downgrade_event(size, next_size, threshold_mb, observation) -> Dict:
+    return {
+        **observation,
+        "previous_batch_size": size,
+        "retry_batch_size": next_size,
+        "reason_code": _RSS_DOWNGRADE_REASON,
+        "threshold_mb": threshold_mb,
+        "observation": dict(observation),
+    }
 
 
 def _stop_extraction_worker_tree(proc) -> None:
@@ -1530,12 +1573,7 @@ def run_guarded_extraction(
                         size, threshold, observation["process_tree_peak_rss_mb"],
                         first_retry=not downgrades,
                     )
-                    downgrades.append({
-                        **observation,
-                        "reason_code": _RSS_DOWNGRADE_REASON,
-                        "previous_batch_size": size,
-                        "retry_batch_size": next_size,
-                    })
+                    downgrades.append(_rss_downgrade_event(size, next_size, threshold, observation))
                     size = next_size
                     continue
                 if proc.exitcode != 0:
@@ -1700,12 +1738,28 @@ def _resolve_stream_batch_size(
     available = max(0.0, float(available_memory_mb))
 
     stop_bound_mb = _dominant_oneshot_stop_bound_mb(database, modules or (), total)
+    batch_profile = _stop_bound_batch_profile(database, modules or (), total)
+    pilot = total - 1
     if stop_bound_mb:
         usable_mb = available * _RSS_GUARD_STOP_BOUND_BUDGET_FRACTION
         pilot = int(_STOP_BOUND_PILOT_MAX_STAYS * min(1.0, usable_mb / stop_bound_mb))
         measured_batch = _measured_batch_recommendation(database, modules, total)
         if measured_batch is not None:
             pilot = min(pilot, measured_batch[0])
+    if batch_profile:
+        module, reference_size, rss_per_stay = batch_profile
+        target_mb = available * _STOP_BOUND_BATCH_RSS_TARGET_FRACTION
+        minimum_peak_mb = _STOP_BOUND_BATCH_RSS_RESERVE_MB + rss_per_stay
+        if target_mb < minimum_peak_mb:
+            reason = "resource_budget_rss_plan_below_floor"
+            raise ExtractionResourceBudgetExceeded(module, reason, 1, {
+                "guard_code": reason,
+                "planned_peak_rss_mb": minimum_peak_mb,
+                "target_mb": target_mb,
+            })
+        headroom_mb = target_mb - _STOP_BOUND_BATCH_RSS_RESERVE_MB
+        pilot = min(pilot, int(min(reference_size, headroom_mb / rss_per_stay)))
+    if stop_bound_mb or batch_profile:
         return max(1, min(pilot, total - 1))
 
     measured_requirement = _measured_oneshot_requirement(
@@ -1947,6 +2001,24 @@ def plan_extraction_resources(
         selected_modules,
         total,
     )
+    batch_profile = _stop_bound_batch_profile(database, selected_modules, total)
+    if batch_profile and len(selected_modules) == 1:
+        _, _, rss_per_stay = batch_profile
+        planned_peak = _STOP_BOUND_BATCH_RSS_RESERVE_MB + rss_per_stay * batch_size
+        return ExtractionResourcePlan(
+            mode=mode,
+            reason_code=(
+                "measured_profile_insufficient_memory"
+                if measured_batch and available < measured_batch[1]
+                else "measured_profile_fastest_safe_batch"
+            ),
+            batch_size=batch_size,
+            available_memory_mb=available,
+            required_available_memory_mb=measured_batch[1] if measured_batch is not None else None,
+            measured_peak_rss_mb=measured_batch[2] if measured_batch is not None else None,
+            modules=selected_modules,
+            planned_peak_rss_mb=planned_peak,
+        )
     if measured_batch is not None:
         recorded_batch, required_mb, measured_peak_mb, _ = measured_batch
         if available >= required_mb:
@@ -10698,15 +10770,11 @@ def extract_database(
                 group_batch_size, group_threshold, peak, first_retry=not history,
             )
             event = {
+                **_rss_downgrade_event(group_batch_size, next_size, group_threshold, observation),
                 "modules": [module],
                 "level": "module_worker",
-                "reason_code": _RSS_DOWNGRADE_REASON,
-                "previous_batch_size": group_batch_size,
                 "previous_planned_batch_count": planned,
-                "retry_batch_size": next_size,
                 "retry_planned_batch_count": _partition_count(next_size),
-                **observation,
-                "threshold_mb": group_threshold,
                 "from_one_shot": not group_stream_output_batches,
             }
             history.append(event)
