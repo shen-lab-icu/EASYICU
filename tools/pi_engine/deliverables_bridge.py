@@ -145,30 +145,26 @@ def _write_lineage(run: Path, replay: Path, dest: Path) -> bool:
 
 
 def _sandbox_scripts(run):
-    journal = run / "guard.jsonl"
-    if not _has_file(journal):
-        return
-    records = []
-    for line in journal.read_text(encoding="utf-8").splitlines():
-        record = json.loads(line)
-        if record.get("tool") == _SANDBOX and type(record.get("order")) is int:
-            records.append(record)
-    code = run / "work/code"
+    code, journal = run / "work/code", run / "guard.jsonl"
     if code.is_symlink():
         return
-    for record in sorted(records, key=lambda record: record["order"]):
+    records = []
+    if _has_file(journal):
+        for record in map(json.loads, journal.read_text(encoding="utf-8").splitlines()):
+            if record.get("tool") == _SANDBOX and type(record.get("order")) is int:
+                records.append(record)
+    recorded = {_REPLAY}
+    for record in sorted(records, key=lambda item: item["order"]):
         filename = record.get("sandbox_script")
         if not isinstance(filename, str) or not _safe_files([filename]):
             continue
         parts = Path(filename).parts
-        if (
-            len(parts) != 3
-            or parts[0] != "code"
-            or not parts[1].startswith("sandbox-")
-            or parts[2] != "analysis.py"
-        ):
+        if len(parts) != 3 or parts[0] != "code" or parts[2] != "analysis.py":
+            continue
+        if not parts[1].startswith("sandbox-"):
             continue
         name = "/".join(parts[1:])
+        recorded.add(name)
         path = code / name
         if path.parent.is_symlink() or not _has_file(path):
             continue
@@ -177,11 +173,15 @@ def _sandbox_scripts(run):
             ast.parse(source)
         except (SyntaxError, ValueError):
             yield record["order"], name, "parse_error", ""
-        else:
-            if record.get("status") == "ok":
-                yield record["order"], name, None, source
-            elif record.get("error_code") == "sandbox_failed":
-                yield record["order"], name, "nonzero_exit", ""
+            continue
+        if record.get("status") == "ok":
+            yield record["order"], name, None, source
+        elif record.get("error_code") == "sandbox_failed":
+            yield record["order"], name, "nonzero_exit", ""
+    for path in sorted(code.rglob("*.py")):
+        name = path.relative_to(code).as_posix()
+        if name not in recorded and _has_file(path) and _safe_files([f"code/{name}"]):
+            yield 0, name, "unrecorded", ""
 
 
 def _write_analysis(run, replay, dest):
