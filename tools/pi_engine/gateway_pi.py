@@ -15,7 +15,6 @@ import http.client
 from http.server import BaseHTTPRequestHandler
 import json
 import math
-import os
 from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
 from threading import Lock
