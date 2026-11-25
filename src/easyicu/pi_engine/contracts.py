@@ -21,7 +21,7 @@ ToolGroup = Literal[
     "export",        # final deliverable packaging (M1c)
     "sandbox",       # guarded local code execution (M5)
     "replicate",     # cross-database replication (XR)
-    "ideas",         # idea mining signals (IM1)
+    "ideas",         # idea mining signals (IM1) and generation (PM8)
 ]
 GuardStatus = Literal["passed", "redacted", "blocked"]
 ENGINE_TOOL_PREFIX = "pe_"
