@@ -1,7 +1,6 @@
 """Cohort descriptors and hospital mortality flag."""
 from .core import ID, ConceptSpec, equal
 SQL = "mimiciv_derived.icustay_detail"
-DICT = "easyicu/data/concept-dict.json"
 def reference(ctx, spec):
     column = {"age": "FLOOR(admission_age)", "los_icu": "los_icu",
               "death": "hospital_expire_flag"}[spec.key]
@@ -30,13 +29,12 @@ CONCEPTS = [
                 fixes={"*": "src/easyicu/concept/callbacks.py:2168 Recompute age at hospital admission."}),
     ConceptSpec("los_icu", "los_icu", None, "max", reference,
                 "Stock `demographics/icustay_detail.sql` rounds duration to hundredths of a day. "
-                "EasyICU uses elapsed ICU duration in days. The gate uses ±1 hour, with ±1 minute reported separately. "
-                "Recompute the stock interval from its unrounded timestamps to test the effect of rounding.",
-                DICT, absolute=1 / 1440, relative=0, grid_hour=1 / 24, diagnose=diagnose,
+                "EasyICU uses unrounded elapsed days. The gate uses ±1 hour, with ±1 minute reported separately.",
+                "easyicu/data/concept-dict.json", absolute=1 / 1440, relative=0, grid_hour=1 / 24, diagnose=diagnose,
                 fixes={"*": "src/easyicu/concept/__init__.py:9427 Verify elapsed ICU duration against stock timestamps.",
                        "grid": "src/easyicu/concept/__init__.py:9427 Retain the declared hourly comparison tolerance.",
                        "stock_los_precision": "src/easyicu/concept/__init__.py:9427 Match stock rounding only for replication."}),
     ConceptSpec("hospital_mortality", "death", None, "max", reference,
                 "Compare stock `demographics/icustay_detail.sql` hospital_expire_flag with the registered flag.",
-                DICT, categories=(0, 1), fixes={"*": "src/easyicu/data/concept-dict.json:5171 Check admission flag linkage."}),
+                "easyicu/data/concept-dict.json", categories=(0, 1), fixes={"*": "src/easyicu/data/concept-dict.json:5171 Check admission flag linkage."}),
 ]

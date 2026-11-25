@@ -14,7 +14,6 @@ ID = "stay_id"
 DATABASE = "miiv"
 CODEX = Path.home() / "workspace/claude-ws/_codex"
 LANE = Path.home() / "workspace/claude-ws/_data/v6_97f508c6/s732h2/laneD"
-BASE = "3c135b3ee"
 class ReleaseMismatch(Exception):
     pass
 
@@ -167,7 +166,7 @@ def run_layers(ctx, spec, batch, results, errors):
                 if value_col is None or value_col == getattr(item, "index_column", None):
                     raise KeyError
                 values = reduce_window(item, value_col, spec.window, spec.aggregation)
-            results[layer].append(values)
+            results[layer].append(pd.Series(values.array, index=values.index, name=values.name))
         except Exception as exc:
             reason = type(exc).__name__
             if isinstance(exc, _ColumnError):
@@ -329,7 +328,7 @@ def write(out, notes, rows):
                 details.append(f"  - {k} ({r10(n)}) · suspected owner `{owner}`")
                 proposal = spec.fixes.get(k, spec.fixes.get(layer, spec.fixes.get("*")))
                 if proposal:
-                    details.append(f"    - Fix proposal at {BASE} · {proposal}")
+                    details.append(f"    - Fix proposal at 3c135b3ee · {proposal}")
     for label, passes in reversed((("≥98%", True), ("<98%", False), ("Suppressed or unavailable", None))):
         names = [f"{s.name} {s.window or 'stay'} {layer}" for s, layer, row in rows if row.get("passes") is passes]
         lines[2:2] = [f"- {label} · " + (", ".join(names) or "none")]

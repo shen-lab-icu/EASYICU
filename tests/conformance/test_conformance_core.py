@@ -264,3 +264,31 @@ def test_partial_batch_reports_masked_builder_reason_and_affected_count(monkeypa
     assert rows[0][2]["counts"] == {"L1:l1_unavailable:source_unavailable": 20}
     assert rows[0][2]["batches"] == "1/2 failed per most affected side"
     assert rows[1][2]["counts"]["unexplained"] == 0
+
+
+def test_batch_concat_drops_non_scalar_series_attrs():
+    idx = keys(40)
+    def kernel(ctx, spec, batch):
+        series = pd.Series(1, index=batch)
+        series.attrs["metadata"] = pd.DataFrame({"flag": [True, False]})
+        return series
+    s = spec(window=None, l1=False, reference=lambda c, s: pd.Series(1, index=idx), kernel=kernel)
+    rows = core.collect(Context(None, Path("."), idx), [s], [idx[:20], idx[20:]])
+    assert rows[1][2]["counts"]["unexplained"] == 0
+
+
+def test_rrt_mode_delta_is_computed_directly_between_l1_outputs():
+    from dataclasses import replace
+    from tools.conformance import concepts_renal
+    idx = keys(20)
+    ctx = Context(None, Path("."), idx, layer="L1")
+    s = spec(name="kdigo_rrt", key="aki_stage_rrt_reference", window=(0, 48))
+    ref = pd.Series([None] * 10 + [3] * 10, index=idx, dtype=float)
+    available = ref.fillna(0)
+    ctx.scratch["stage_reference", s.key, s.window] = pd.DataFrame({"value": ref, "seen": ref.gt(0)})
+    labels = concepts_renal.stage_diagnose(ctx, s, ref, available)
+    owner, mask = labels["rrt_zero_vs_na_positive_only"]
+    assert owner == "reference-choice" and int(mask.sum()) == 10
+    legacy = replace(s, name="kdigo_rrt_coalesced", missing_components="coalesced")
+    concepts_renal.stage_diagnose(ctx, legacy, ref, ref)
+    assert ctx.scratch["report_notes"] == ["L1 mode delta · kdigo_rrt [0,48) h · affected count 10"]

@@ -1,8 +1,8 @@
 import argparse
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import logging
 import os
 from pathlib import Path
-
 import duckdb
 import pandas as pd
 from .core import ConformanceError, Context, LANE, ReleaseMismatch, collect, compare_tables, dialysis_flow, discover, gate, r10, write
@@ -11,7 +11,6 @@ def source(dataset):
         return Path.home() / "workspace/databases/mimiciv"
     os.environ.setdefault("EASYICU_DEMO_CACHE_DIR", str(Path.home() / "easyicu_dev9/demo_sources/miiv_demo_v2_2/out"))
     from easyicu.webserver.demo_source_storage import SOURCES, source_paths, verified_public_demo_raw
-
     demo = next(s for s in SOURCES if s.id == "mimic_iv_demo_v2_2")
     raw = source_paths(demo).raw
     if demo.version != "2.2" or not verified_public_demo_raw(raw):
@@ -46,6 +45,7 @@ def main():
     parser.add_argument("--batch-stays", type=int, default=5000)
     parser.add_argument("--tmp-dir", type=Path)
     args = parser.parse_args()
+    logging.getLogger("easyicu").setLevel(logging.ERROR)
     try:
         with quiet():
             os.environ["TMPDIR"] = str(private_tmp(args.tmp_dir))
@@ -74,7 +74,8 @@ def main():
                     notes.append("The release-sensitive lab dictionary matches the reference.")
                 batches = [ctx.stays[i:i + args.batch_stays].tolist() for i in range(0, len(ctx.stays), args.batch_stays)]
                 notes.append(dialysis_flow(ctx, batches))
-                write(args.out, notes, collect(ctx, specs, batches))
+                rows = collect(ctx, specs, batches)
+                write(args.out, notes + ctx.scratch.get("report_notes", []), rows)
     except Exception as exc:
         print(str(exc) if isinstance(exc, ConformanceError) else type(exc).__name__)
         return 1
