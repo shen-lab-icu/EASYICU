@@ -244,3 +244,18 @@ def test_library_failure_reports_only_its_class(methods, ctx, frame, monkeypatch
     assert result.status == "error" and result.error_code == "method_failed"
     assert result.data == {"error_class": "RuntimeError"}
     assert "4242" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize(("method", "model"), [
+    ("describe", DESCRIBE), ("km", KM), ("cox", COX), ("logistic", LOGISTIC), ("linear", LINEAR),
+    ("landmark", LANDMARK), ("iptw", PROPENSITY), ("psm", PROPENSITY), ("trajectory", TRAJECTORY),
+])
+def test_method_results_reach_the_agent_through_guarded_dispatch(ctx, frame, method, model):
+    from easyicu.pi_engine.registry import dispatch
+
+    frame.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    result = dispatch(f"pe_methods_{method}", {"table_path": "tables/synthetic.parquet", "model": model}, ctx)
+    assert result["status"] == "ok" and result["guard"] != "blocked", result.get("error_code")
+    assert result["data"]["estimates"] or result["data"]["tables"]
+    for item in result["data"]["estimates"]:
+        assert item["id"].startswith(item["model_id"] + "_")

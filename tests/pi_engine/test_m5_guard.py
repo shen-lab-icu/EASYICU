@@ -115,3 +115,41 @@ def test_still_blocks_encoded_blobs_near_word_lists(context, text):
     output, status = _output(context, {"definition": text})
     assert status == "blocked"
     assert output["data"] == {}
+
+
+@pytest.mark.parametrize(("data", "passes"), [
+    ({"estimates": [{"id": "m1a2b3c4d_primary", "model_id": "m1a2b3c4d", "label": "exposure",
+                     "n": 120, "estimate": 1.4}]}, True),
+    ({"tables": [{"id": "analysis_groups", "title": "Analysis group counts", "columns": ["group", "n"], "rows": []}]}, True),
+    ({"record": {"id": "10001234", "n": 120}}, False),
+    ({"record": {"id": "3f2a9c1e5b7d4a6f8e0c2b1d", "n": 120}}, False),
+    ({"record": {"model_id": "0f2a9c1e5b7d4a6f8e0c2b1d9e8f7a6b", "n": 120}}, False),
+    ({"record": {"patient_id": "alpha", "n": 120}}, False),
+    ({"record": {"id": 42, "n": 120}}, False),
+    ({"record": {"id": "x10001234", "n": 120}}, False),
+    ({"record": {"model_id": "a3f2a9c1e5b7d4a6f8e0c2b1d9e8f7a6b", "n": 120}}, False),
+])
+def test_artifact_ids_pass_and_person_identifiers_stay_blocked(context, data, passes):
+    output, status = _output(context, data)
+    assert (status != "blocked") is passes
+    if passes:
+        assert output["data"] == data | {key: output["data"][key] for key in data}  # ids are kept as given
+
+
+def test_result_tables_are_projected_cell_by_cell(context):
+    table = {"id": "analysis_groups", "title": "Analysis group counts", "columns": ["group", "n", "events"],
+             "rows": [["treated", 124, 31], ["control", 7, 2]]}
+    output, status = _output(context, {"tables": [table]})
+    assert status == "redacted"
+    assert output["data"]["tables"][0]["rows"] == [["treated", 120, 30], ["control", "<10", "<10"]]
+    assert output["data"]["tables"][0]["columns"] == ["group", "n", "events"]
+
+
+@pytest.mark.parametrize("table", [
+    {"columns": ["patient_id", "n"], "rows": [["alpha", 120]]},
+    {"columns": ["group", "n"], "rows": [["alpha", [1, 2]]]},
+    {"columns": ["group", "n"], "rows": [["alpha"]]},
+])
+def test_tables_with_identifiers_or_nested_cells_stay_blocked(context, table):
+    _, status = _output(context, {"tables": [{"id": "t", "title": "T", **table}]})
+    assert status == "blocked"

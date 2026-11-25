@@ -219,8 +219,14 @@ def _group_table(rows, *, events=True):
     return ResultTable(id="analysis_groups", title="Analysis group counts", columns=columns, rows=rows)
 
 
+def _token(size: int) -> str:
+    # Letters only: model ids and figure names reach the agent, and the guard withholds hex or digit runs.
+    return uuid4().hex[:size].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+
+
 def _result(summary, estimates=(), tables=(), *, files=(), **data):
-    model_id = uuid4().hex if estimates else None
+    # A short letter-led label: the guard discloses artifact ids of this shape, never hex blobs.
+    model_id = f"m{_token(8)}" if estimates else None
     return ToolResult(
         status="ok", summary=summary,
         data={
@@ -242,7 +248,7 @@ def _figure(ctx, name, draw, **labels):
     axes.set(**labels)
     folder = ctx.workspace / "figures"
     folder.mkdir(exist_ok=True)
-    filename = f"{name}_{uuid4().hex}.png"
+    filename = f"{name}_{_token(12)}.png"
     with SecureDirectory(folder) as directory:
         descriptor = directory.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         try:

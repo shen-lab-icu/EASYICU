@@ -30,6 +30,13 @@ _IDENTIFIER = re.compile(
     r"patient_name|medical_record_number)(?:_|$)",
 )
 _HEX = re.compile(r"[\da-fA-F]{20,}")
+# Ids of the tool's own artifacts (estimates, models, tables, figures). Their values are short labels that begin
+# with a letter; a numeric, long or blob-like value stays a possible person identifier and is withheld.
+_ARTIFACT_ID_KEYS = frozenset({
+    "id", "model_id", "estimate_id", "table_id", "figure_id", "analysis_id", "term_id", "variant_id",
+    "definition_id", "concept_id",
+})
+_ARTIFACT_ID_VALUE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
 _BASE64 = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
 _WORD = r"(?:[A-Z]{2,6}|[A-Za-z][a-z]{1,30})"
 _WORD_LIST = re.compile(rf"{_WORD}(?:/{_WORD})+")  # e.g. "IABP/LVAD/Impella", "warfarin/phenprocoumon"
@@ -59,6 +66,14 @@ def _normalize(key: str) -> str:
 def _identifier(key: str) -> bool:
     normalized = _normalize(key)
     return normalized == "id" or _IDENTIFIER.search(normalized) is not None
+
+
+def _artifact_id(key: str, value: Any) -> bool:
+    return (
+        _normalize(key) in _ARTIFACT_ID_KEYS and isinstance(value, str)
+        and _ARTIFACT_ID_VALUE.fullmatch(value) is not None
+        and not _blob(value) and re.search(r"\d{5,}", value) is None
+    )
 
 
 def _blob(value: str) -> bool:
@@ -134,13 +149,35 @@ def _aggregate_record(value: Any) -> bool:
     )
 
 
+def _table(value: dict, minimum: int, step: int, depth: int) -> dict | None:
+    """Project an aggregate table (string columns, rows of scalar cells) through the per-record rules."""
+    columns, rows = value.get("columns"), value.get("rows")
+    if not (isinstance(columns, list) and columns and all(isinstance(c, str) for c in columns)
+            and len(set(columns)) == len(columns) and isinstance(rows, list)
+            and all(isinstance(r, list) and len(r) == len(columns) for r in rows)):
+        return None
+    projected_rows = []
+    for row in rows:
+        if any(isinstance(cell, (dict, list)) for cell in row):
+            raise ValueError("row_like")
+        record = _project(dict(zip(columns, row)), minimum, step, depth=depth + 1)
+        projected_rows.append([record.get(column) for column in columns])
+    rest = {key: item for key, item in value.items() if key not in ("columns", "rows")}
+    return {**_project(rest, minimum, step, depth=depth + 1), "columns": columns, "rows": projected_rows}
+
+
 def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int = 0) -> Any:
     if depth > 12:
         raise ValueError("row_like")
+    if isinstance(value, dict) and (table := _table(value, minimum, step, depth)) is not None:
+        return table
     if isinstance(value, dict):
         result = {}
         counts = {}
         for key, item in value.items():
+            if isinstance(key, str) and _artifact_id(key, item):
+                result[key] = item
+                continue
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
             normalized = _normalize(key)
@@ -157,7 +194,8 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
     if isinstance(value, list):
         if name in _INTERVALS and len(value) == 2 and all(_number(item) for item in value):
             return value
-        if not (all(isinstance(item, str) for item in value) or all(map(_aggregate_record, value))):
+        tables = all(isinstance(item, dict) and _table(item, minimum, step, depth) is not None for item in value)
+        if not (all(isinstance(item, str) for item in value) or all(map(_aggregate_record, value)) or tables):
             raise ValueError("row_like")
         return [_project(item, minimum, step, depth=depth + 1) for item in value]
     if isinstance(value, str) and not _unsafe_text(value):
