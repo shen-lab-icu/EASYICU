@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from easyicu import api
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
@@ -46,9 +46,10 @@ from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay
 
 from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition, apply_aki_mode, criterion_combinations, is_aki
-from .builder_definitions import definition_record
+from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
+from .guard import _unsafe_text
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -108,10 +109,17 @@ class Window(EmptyParams):
         return self
 
 
+def _declared_rule(text: str) -> str:
+    if _unsafe_text(text):
+        raise ValueError("unsafe declaration text")
+    return text
+
+
 class ConceptColumn(GetParams):
     window: Window | None = Field(default=None, description="Half-open ICU admission-relative window in hours.")
     aggregation: Literal["mean", "median", "min", "max"] | None = None
     missing_components: MissingComponents | None = None
+    declare: dict[RuleSlot, Annotated[str, Field(max_length=300, strict=True), AfterValidator(_declared_rule)]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def window_with_aggregation(self) -> ConceptColumn:
@@ -403,7 +411,7 @@ def _load_column(
 
     time_col = getattr(item, "index_column", None)
     owner = {field: frame.attrs[field] for field in
-             ("linkage", "baseline", "units", "terminal_clipping", "unit_validation") if field in frame.attrs}
+             ("linkage", "baseline", "units", "terminal_clipping", "unit_validation", "filter_bounds", "definition_version") if field in frame.attrs}
     if LAB_AUDIT_ATTR in frame.attrs:
         owner.setdefault("linkage", (
             "Admission-linked labs roll to the earliest ICU discharge at or after collection, "
@@ -657,6 +665,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 record = None
                 owner = {}
                 mode = None
+                executed = ()
                 if column.key in AKI_REFERENCE_VALUES:
                     mode = column.missing_components or params.missing_components
                     column = column.model_copy(update={"missing_components": mode})
@@ -670,6 +679,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         return ToolResult(status="error", error_code="pe_column_unavailable",
                                           summary="A requested column could not be built; see data.",
                                           data={"column": column.key, "reason": str(exc), **exc.detail})
+                    if column.window is not None:
+                        executed = ("window", "tie_break", "missingness") if mode else ("window", "tie_break")
                     owner.update(values.attrs.pop("pi_definition", {}))
                     table = table.merge(values, on=id_col, how="left", validate="one_to_one")
                 else:
@@ -688,7 +699,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 } if column.window else "stay-level")
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
-                    semantics=semantics, owner=owner, availability=record,
+                    semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed,
                 ))
             if hours is not None:
                 try:
