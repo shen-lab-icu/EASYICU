@@ -1,11 +1,11 @@
 ---
 name: easyicu-study-design
-description: "Apply ICU observational study-design safeguards for time zero, immortal-time bias, prevalent exposure, landmarking, confounding, competing risks, missing data, repeat stays, modeling diagnostics, and sensitivity analyses. Use when designing analyses or choosing pe_methods_* models (研究设计、偏倚控制、统计建模)."
+description: "Consult before choosing pe_methods_* models or finalizing cohort risk sets: enforce time zero, landmark risk-set choice for early-window [0, L] or delayed exposures, immortal-time bias, prevalent/chronic-dialysis exclusions, confounding, competing risks, missing data, repeat stays, and diagnostics (研究设计、界标风险集与偏倚控制)."
 ---
 
 # ICU Study Design & Bias Safeguards (临床研究设计与偏倚控制)
 
-Run models via `pe_methods_*` (or guarded `pe_sandbox_run_python`) against `<ws>/tables/` so only aggregate diagnostics and estimates leave the workspace. Disclose every design choice in Methods and `ResultsDocument`.
+When to use: Read before choosing `pe_methods_*` models, setting `T0` or a landmark risk set `[0, L]`, screening prevalent/chronic-dialysis stays, or selecting confounders. Run models via `pe_methods_*` (or guarded `pe_sandbox_run_python`) against `<ws>/tables/` and disclose every design and risk-set choice in Methods and `ResultsDocument`.
 
 ## Design Scoping & Protocol (研究框架与方案设计)
 - **Estimand-driven design & reporting (估计目标驱动设计与报告规范):** Drive study design, reporting guideline choice (STROBE, RECORD, TRIPOD+AI, TARGET, or phenotyping), and main vs supplementary displays from the clinical estimand rather than generic templates. <!-- carry: src/easyicu/research_agent/planning/study_design_playbook.py:246 -->

@@ -1,14 +1,17 @@
 ---
 name: easyicu-disclosure
-description: "Verify complete scientific and privacy disclosure across cohort flow, definitions, units, exclusions, missingness, uncertainty, causal assumptions, limitations, and unsupported estimates. Use before finalizing ResultsDocument and manuscript text (透明披露清单、缺失率、不确定性、局限性与无法估计项说明)."
+description: "Consult before finalizing pe_results_record, pe_results_write_manuscript, or pe_export_package: verify disclosure of builder defaults, landmark risk set, KDIGO missing-component ascertainment, chronic-dialysis screening, cohort flow, units, missingness, uncertainty, limitations, and unsupported estimates (透明披露、默认参数与风险集核查决策点)."
 ---
 
 # EasyICU Disclosure Checklist (研究透明披露核查清单)
+
+When to use: Read before `pe_results_record`, `pe_results_write_manuscript`, and `pe_export_package` to confirm every builder default, risk-set rule, renal ascertainment caveat, and unsupported estimate is disclosed.
 
 Confirm every item below is explicitly documented in `<ws>/results/result_tables.json` and the manuscript before running `pe_export_package`:
 
 - **Cohort flow (队列筛选流程):** Step-by-step `FlowStep` counts from source ICU stays to the final analytic cohort, with rounded `n`, `excluded`, and `reason` at every step (counts follow `round_to`; small cells suppressed as `<min_cell`).
 - **Definitions (变量与临床定义):** Exact registered concept keys, variants, time windows, ascertainment rules (e.g. `aki_ascertainment`), EasyICU provenance of extracted variables, and any deviation with rationale (`ResultsDocument.definitions`).
+- **Builder defaults, landmark risk set & renal screening (构表默认参数、界标风险集与肾病筛查):** Explicitly disclose accepted `pe_data_build_table` defaults (population, first-stay rule, aggregation, extraction/lab-linkage window, absence coding), any landmark time `L` and pre-landmark risk-set exclusions, KDIGO component availability (`aki_ascertainment`), and chronic-dialysis / ESRD screening coverage.
 - **Units (单位与量纲):** Explicit units for every lab, vital sign, dose, score, and time scale (e.g. hours vs days, mmol/L vs mg/dL), plus any unit conversion applied.
 - **Exclusions (排除标准与数量):** Every exclusion criterion—age/pediatric, repeat stays, pre-landmark events, prevalent exposure, missing key fields, or indeterminate ascertainment—with rounded excluded counts or `<min_cell` suppression.
 - **Missingness (缺失率与处理):** Per-variable missingness percentage, assumed mechanism/pattern, handling strategy (multiple imputation, complete-case, or missing indicator), and sensitivity check against complete-case or alternative assumptions.
