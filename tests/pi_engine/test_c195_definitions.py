@@ -142,7 +142,7 @@ def test_builder_choices_change_methods(synthetic, monkeypatch, key, override, f
     methods = manuscript.split("## Methods", 1)[1].split("## Results", 1)[0]
     assert before in methods and after in methods
     assert "Agent-authored methods." in methods
-    assert "Builder definitions" in methods
+    assert "### Definitions" in methods
 
 
 @pytest.mark.parametrize(("mode", "expected"), [

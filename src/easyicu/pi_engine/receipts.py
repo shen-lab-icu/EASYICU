@@ -140,7 +140,8 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
     is_table = name == "pe_data_build_table"
     is_sandbox = name == "pe_sandbox_run_python"
     estimates = result.get("data", {}).get("estimates", []) if name.startswith("pe_methods_") else []
-    if not (is_table or is_sandbox or estimates):
+    is_describe = name == "pe_methods_describe"
+    if not (is_table or is_sandbox or estimates or is_describe):
         return
     from .registry import all_tools
 
@@ -157,7 +158,7 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
             arguments = {
                 key: value for key, value in arguments.items() if key not in ENDPOINT_LABELS
             }
-            typed = spec.params.model_validate(arguments).model_dump(mode="json", exclude_unset=True)
+            typed = spec.params.model_validate(arguments).model_dump(mode="json", exclude_unset=is_table)
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
                 if path not in result["files"]:
@@ -177,6 +178,7 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
+                            **{key: data[key] for key in ("population_rules", "index_stay", "criteria") if key in data},
                             **fingerprint,
                             **{
                                 key: data[key]
@@ -199,6 +201,9 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                         **(
                             labels
                         ),
+                        **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
+                           if is_describe else {}),
+                        **{key: result["data"][key] for key in ("matching",) if key in result["data"]},
                         "estimates": [dict(item, **labels) for item in estimates],
                     }
                 )
