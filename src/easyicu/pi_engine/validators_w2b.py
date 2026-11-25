@@ -6,6 +6,7 @@ them to findings with fixed text and artifact coordinates before dispatch.
 
 from __future__ import annotations
 
+import json
 import ast
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -19,7 +20,7 @@ import pandas as pd
 from pydantic import (
     BeforeValidator,
     Field,
-    FiniteFloat,
+    FiniteFloat, StrictInt, ValidationError,
     StrictBool,
     TypeAdapter,
     create_model,
@@ -730,6 +731,8 @@ class _MissingRecord(Exception):
 
 
 class _ReplayDelta(_NoParams):
+    model_config = {"extra": "ignore"}
+    # Numeric fields and report summary are informational, not audit decisions.
     recorded: FiniteFloat | None
     replayed: FiniteFloat | None
     abs_diff: FiniteFloat | None
@@ -739,6 +742,8 @@ class _ReplayDelta(_NoParams):
 
 
 class _ReplayReport(_NoParams):
+    model_config = {"extra": "ignore"}
+    schema_version: StrictInt = 1
     estimates: dict[str, _ReplayDelta]
     summary: dict[str, int]
 
@@ -808,6 +813,14 @@ def _optional_results(ctx):
         return None
 
 
+class _ReplayArtifactUnreadable(Exception):
+    pass
+
+
+class _ReplaySchemaUnsupported(Exception):
+    pass
+
+
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
     from .tools_results import WriteManuscriptParams, _literature_bundle
@@ -818,15 +831,25 @@ def _record_inputs(name, ctx, notes):
             raw = _read(ctx.workspace, "results/replay_deviation.json")
         except FileNotFoundError:
             raise _MissingRecord(producer) from None
-        deltas = _need(
-            TypeAdapter(_ReplayReport).validate_json(raw).estimates or None, producer
-        )
+        try:
+            payload = json.loads(
+                raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError())
+            )
+            report = TypeAdapter(_ReplayReport).validate_python(payload)
+        except (ValueError, ValidationError) as error:
+            raise _ReplayArtifactUnreadable from error
+        if report.schema_version != 1:
+            raise _ReplaySchemaUnsupported
+        deltas = report.estimates
         items = [
             {"item": key, "reason": "outside_replay_tolerance"}
             for key, delta in deltas.items()
             if not delta.passed
         ]
-        return {"deviations": {"items": items}}
+        return {
+            "deviations": {"items": items},
+            "_replay_status": "no_estimates" if not deltas else None,
+        }
     if producer:
         raise _MissingRecord(producer)
     if name == "literature_completeness":
@@ -863,11 +886,26 @@ def _record_inputs(name, ctx, notes):
 
 
 def _run_recorded(name, legacy, run, params, ctx):
+    replay_status = None
     args = params.model_dump(exclude_unset=True, exclude={"from_records"})
     notes = []
     if params.from_records:
         try:
-            args.update(_record_inputs(name, ctx, notes))
+            recorded = _record_inputs(name, ctx, notes)
+            replay_status = recorded.pop("_replay_status", None)
+            args.update(recorded)
+        except (_ReplayArtifactUnreadable, _ReplaySchemaUnsupported) as error:
+            reason = (
+                "replay_artifact_unreadable"
+                if isinstance(error, _ReplayArtifactUnreadable)
+                else "replay_schema_unsupported"
+            )
+            return ToolResult(
+                status="error",
+                error_code="pe_tool_failed",
+                summary="Replay artifact could not be read.",
+                data={"reason": reason},
+            )
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
     typed = legacy.model_validate(args)
@@ -880,6 +918,8 @@ def _run_recorded(name, legacy, run, params, ctx):
         )
         combined.data["more_findings"] |= result.data["more_findings"]
         return combined
+    if replay_status:
+        result.data["replay_status"] = replay_status
     return result
 
 

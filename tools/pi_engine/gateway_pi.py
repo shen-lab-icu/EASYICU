@@ -91,34 +91,57 @@ def main(workspace, source_path=None):
     )
     deviations = {{}}
     refs: dict[str, str] = {{}}
+    rows = []
     for call in CALLS:
         tool = call["tool"]
-        result = dispatch_recorded(tool, remap_arguments(call["arguments"], refs), ctx)
+        try:
+            result = dispatch_recorded(tool, remap_arguments(call["arguments"], refs), ctx)
+        except Exception as error:
+            result = {{"status": "error", "error_code": type(error).__name__}}
         print(
             tool, result.get("status"), result.get("error_code") or result.get("summary", ""),
             flush=True,
         )
         if result.get("status") != "ok":
-            sys.exit(1)
+            error = result.get("error_code")
+            code = (
+                error if isinstance(error, str) and error.isidentifier() and len(error) < 80
+                else "ToolError"
+            )
+            rows.append({{"tool": tool, "passed": False, "error": code}})
+            continue
+        previous = len(deviations)
         if "estimates" in call:
             actual = (result.get("data") or {{}}).get("estimates", [])
             for before, after in zip_longest(call["estimates"], actual, fillvalue={{}}):
                 estimate_id = (before or after)["id"]
                 key = estimate_id if estimate_id not in deviations else f"{{estimate_id}}#{{len(deviations) + 1}}"
                 deviations[key], same_metadata = estimate_deviation(before, after)
-                if same_metadata and before.get("id") and after.get("id"):
+                if (
+                deviations[key]["passed"]
+                and isinstance(before.get("id"), str)
+                and isinstance(after.get("id"), str)
+                and before["id"]
+                and after["id"]
+            ):
                     refs[before["id"]] = after["id"]
-            if any(not row["passed"] for row in deviations.values()):
-                break
+        passed = all(row["passed"] for row in list(deviations.values())[previous:])
+        row = {{"tool": tool, "passed": passed}}
+        if not passed:
+            row["error"] = "replay_estimate_mismatch"
+        rows.append(row)
     summary = {{
         "n_compared": len(deviations),
         "n_failed": sum(not row["passed"] for row in deviations.values()),
         "ref_remaps": len(refs),
     }}
-    report = {{"estimates": deviations, "summary": summary}}
+    report = {{
+        "schema_version": 1, "estimates": deviations, "summary": summary, "calls": rows
+    }}
     atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
-    if summary["n_failed"]:
-        sys.exit(f"{{tool}}: replay estimate mismatch")
+    if any(not row["passed"] for row in rows):
+        failed_tool = next(row["tool"] for row in rows if not row["passed"])
+        sys.exit(f"{{failed_tool}}: replay estimate mismatch")
 
 
 if __name__ == "__main__":
