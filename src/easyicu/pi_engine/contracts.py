@@ -19,7 +19,8 @@ ToolGroup = Literal[
     "numeric_audit", # manuscript number binding (M3)
     "literature",    # offline literature/prior-art lookup (M1c, optional)
     "export",        # final deliverable packaging (M1c)
-    "sandbox",       # guarded local code execution (M5)
+    "sandbox",       # guarded local code execution (M5),
+    "ideas",
 ]
 GuardStatus = Literal["passed", "redacted", "blocked"]
 ENGINE_TOOL_PREFIX = "pe_"

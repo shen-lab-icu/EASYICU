@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:easyicu:s2432:i-core:evidence:1",
+  "title": "EasyICU I-core evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "topic", "seed", "backbone", "model_version", "ideas"],
+  "properties": {
+    "schema_version": {"const": "easyicu.s2432.i-core.evidence/1"},
+    "topic": {"$ref": "#/$defs/text"},
+    "seed": {"type": ["integer", "null"], "minimum": 0},
+    "backbone": {"const": "gpt-6-luna"},
+    "model_version": {"type": "string", "pattern": "^[A-Za-z0-9._/-]{1,100}$"},
+    "ideas": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/idea"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "pmid": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "idea": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["idea_id", "title", "rationale", "material_differentiator", "cited_pmids",
+                   "availability_claims", "go_no_go", "feasibility_tier", "primary_signal"],
+      "properties": {
+        "idea_id": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "rationale": {"$ref": "#/$defs/text"},
+        "material_differentiator": {"$ref": "#/$defs/text"},
+        "cited_pmids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/pmid"}},
+        "availability_claims": {"type": "array", "items": {"$ref": "#/$defs/claim"}},
+        "go_no_go": {"enum": ["recommend", "hold", "db-cannot-do", null]},
+        "feasibility_tier": {"enum": ["executable", "T1_reextract", "T2_new_concept",
+                                       "T3_not_in_db", "unresolved", null]},
+        "primary_signal": {"$ref": "#/$defs/signal"}
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["database", "construct", "status", "evidence"],
+      "properties": {
+        "database": {"enum": ["MIMIC-IV", "eICU-CRD"]},
+        "construct": {"enum": ["eligibility", "exposure", "outcome", "adjustment"]},
+        "status": {"enum": ["available", "derivable", "absent", "unknown"]},
+        "evidence": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]}
+      }
+    },
+    "signal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["population", "exposure", "comparator_or_unit", "outcome", "time_zero",
+                   "exposure_window_hours", "outcome_window_hours", "direction", "estimand"],
+      "properties": {
+        "population": {"$ref": "#/$defs/text"},
+        "exposure": {"$ref": "#/$defs/text"},
+        "comparator_or_unit": {"$ref": "#/$defs/text"},
+        "outcome": {"$ref": "#/$defs/text"},
+        "time_zero": {"$ref": "#/$defs/text"},
+        "exposure_window_hours": {"$ref": "#/$defs/window"},
+        "outcome_window_hours": {"$ref": "#/$defs/window"},
+        "direction": {"enum": ["higher", "lower"]},
+        "estimand": {"const": "age_sex_adjusted_logistic_or"}
+      }
+    },
+    "window": {
+      "type": "array", "minItems": 2, "maxItems": 2,
+      "items": {"type": "number", "minimum": 0}
+    }
+  }
+}

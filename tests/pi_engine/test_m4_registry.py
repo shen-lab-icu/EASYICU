@@ -39,6 +39,7 @@ def engine(tmp_path, monkeypatch):
         module.TOOLS = tuple(tool(group) for group in groups)
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setitem(sys.modules, "easyicu.pi_engine.sandbox", None)
+    monkeypatch.setattr(registry, "_TOOL_MODULES", ("tools_data", "tools_methods", "tools_results", "validators", "sandbox"))
     monkeypatch.setattr(guard, "guard_output", lambda payload, ctx: (payload, "passed"))
     monkeypatch.setattr(guard, "log_guard", lambda *args: logs.append(args[1:3]))
     context = ToolContext("session", "run", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard_log.jsonl")
