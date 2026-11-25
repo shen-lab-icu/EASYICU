@@ -100,3 +100,156 @@ def test_a_fresh_extraction_starts_empty(extraction):
     load("sep3", second)
     load("sofa", second)
     assert resolver.sofa_calls == 2
+
+
+def test_request_key_fields_and_canonical_order():
+    from easyicu.concept import _sofa_request_key
+
+    def key(ids, interval="hour", aggregator="auto", align=True, **options):
+        return _sofa_request_key(ids, interval, aggregator, align, options)
+
+    original = key(["alpha"], keep_components=True, worst_val_fun="max")
+    assert original is not None
+    assert original[0] is list
+    assert original != key(["alpha"], interval="minute", keep_components=True, worst_val_fun="max")
+    assert original != key(["alpha"], aggregator="sum", keep_components=True, worst_val_fun="max")
+    assert original != key(["alpha"], align=False, keep_components=True, worst_val_fun="max")
+    assert original != key(["alpha"], keep_components=False, worst_val_fun="max")
+    assert original != key(["alpha"], keep_components=True, worst_val_fun="min")
+    assert original != key(("alpha",), keep_components=True, worst_val_fun="max")
+    assert original == key(["alpha"], worst_val_fun="max", keep_components=True)
+    assert key({"a": ["alpha"], "b": ["beta"]}) is not None
+    assert key({"a": ["alpha"], "b": ["beta"]}) == key({"b": ["beta"], "a": ["alpha"]})
+    assert key(None) is None
+    assert key(["alpha"], unsupported=[]) is None
+
+
+def test_active_minute_grid_distinguishes_cache_key():
+    from easyicu.concept import _sofa_request_key
+    from easyicu.concept.minute_resolution import minute_rate_grid
+
+    args = (["alpha"], "hour", "auto", True, {})
+    assert _sofa_request_key(*args) is not None
+    baseline = _sofa_request_key(*args)
+    with minute_rate_grid({"_minute_resolution": True}, pd.Timedelta(minutes=30)):
+        active = _sofa_request_key(*args)
+    assert active is not None
+    assert active != baseline
+
+
+def test_cached_tables_do_not_alias(extraction):
+    resolver, load = extraction
+    cache = {}
+    first = load("sofa", cache)
+    expected = first.copy(deep=True)
+    first.iloc[0, -1] = -1
+    second = load("sofa", cache)
+    pd.testing.assert_frame_equal(second, expected)
+    second.iloc[0, -1] = -2
+    third = load("sofa", cache)
+    pd.testing.assert_frame_equal(third, expected)
+    assert resolver.sofa_calls == 1
+
+
+def test_skip_cache_disables_supplied_and_automatic_cache(extraction):
+    resolver, load = extraction
+    cache = {}
+    load("sofa", cache, _skip_concept_cache=True)
+    load("sofa", cache, _skip_concept_cache=True)
+    assert not cache
+    assert resolver.sofa_calls == 2
+
+
+def test_cache_is_scoped_to_resolver_source_and_dictionary(extraction):
+    import copy
+    import inspect
+
+    resolver, load = extraction
+    source = inspect.getclosurevars(load).nonlocals["source"]
+    stays = inspect.signature(load).parameters["stays"].default
+    cache = {}
+
+    def run(r, s):
+        return r.load_concepts(
+            ["sofa"], s, verbose=False, merge=False, patient_ids=list(stays),
+            r_compatible=False, interval=pd.Timedelta(hours=1),
+            keep_components=True, sofa_cache=cache,
+        )
+
+    run(resolver, source)
+    assert len(cache) == 1
+    run(resolver, copy.copy(source))
+    assert len(cache) == 2
+    other = SyntheticResolver()
+    other.dictionary = resolver.dictionary
+    run(other, source)
+    assert len(cache) == 3
+    resolver.dictionary = copy.deepcopy(resolver.dictionary)
+    run(resolver, source)
+    assert len(cache) == 4
+
+
+def test_minute_recursion_forwards_cache(extraction, monkeypatch):
+    import inspect
+
+    resolver, load = extraction
+    source = inspect.getclosurevars(load).nonlocals["source"]
+    stays = inspect.signature(load).parameters["stays"].default
+    original = resolver._load_single_concept
+    cache = {}
+    observed = []
+
+    def wrapped(*args, **kwargs):
+        observed.append(kwargs.get("sofa_cache"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(resolver, "_load_single_concept", wrapped)
+    resolver.load_concepts(
+        ["sofa"], source, verbose=False, merge=False, patient_ids=list(stays),
+        r_compatible=False, interval=pd.Timedelta(minutes=30),
+        keep_components=True, sofa_cache=cache, _minute_resolution=True,
+    )
+    assert len(observed) >= 2
+    assert all(item is cache for item in observed)
+
+
+def test_cache_guard_rejects_other_callback(extraction):
+    resolver, load = extraction
+    cache = {}
+    load("sofa", cache)
+    assert len(cache) == 1
+    resolver.dictionary.get("sofa").callback = "different_score"
+    load("sofa", cache)
+    assert resolver.sofa_calls == 2
+
+
+def test_cache_guard_rejects_non_sofa_name(extraction):
+    resolver, load = extraction
+    cache = {}
+    resolver.dictionary.get("susp_inf").callback = "sofa_score"
+    load("susp_inf", cache)
+    assert not cache
+
+
+def test_skip_cache_does_not_auto_allocate(extraction, monkeypatch):
+    import inspect
+
+    resolver, load = extraction
+    source = inspect.getclosurevars(load).nonlocals["source"]
+    stays = inspect.signature(load).parameters["stays"].default
+    original = resolver._load_single_concept
+    observed = []
+
+    def wrapped(*args, **kwargs):
+        observed.append(kwargs.get("sofa_cache"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(resolver, "_load_single_concept", wrapped)
+    resolver.load_concepts(
+        ["sofa", "sep3"], source, verbose=False, merge=False,
+        patient_ids=list(stays), r_compatible=False,
+        interval=pd.Timedelta(hours=1), keep_components=True,
+        _skip_concept_cache=True,
+    )
+    assert observed
+    assert all(item is None for item in observed)
