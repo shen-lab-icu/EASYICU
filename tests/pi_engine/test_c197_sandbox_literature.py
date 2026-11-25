@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.support.node import run_node
+
 import json
 import re
 import shutil
@@ -164,7 +166,7 @@ def test_empty_bibliography_fires_recovery_nudge(context, stub_pdf, cite):
         + nudges.group() + classify.group() + choose.group()
         + "console.log(JSON.stringify({exported, incomplete, input}));"
     )
-    proc = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True, timeout=30)
+    proc = run_node("node", js, check=True, timeout=30)
     selected = json.loads(proc.stdout)
     assert selected["exported"] is False and selected["incomplete"] is True
     assert "bibliography" in selected["input"]
