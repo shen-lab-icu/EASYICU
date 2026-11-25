@@ -43,6 +43,10 @@ from .concept_reaudit import (
 from .step_worker_state import StepWorkerProgress
 
 
+class UnchangedRepairCandidateError(RuntimeError):
+    """A completed repair left the failed candidate materially unchanged."""
+
+
 @dataclass(frozen=True)
 class StepCandidateRecoveryRequest:
     """Explicit collaborators for candidate recovery and paid repair."""
@@ -265,7 +269,9 @@ class StepCandidateRecovery:
             request.checkpoint_authority.reject_completed_repair_candidate(
                 repaired, reason="repair_candidate_unchanged",
             )
-            raise RuntimeError("Coder repair returned the unchanged candidate for active findings.")
+            raise UnchangedRepairCandidateError(
+                "Coder repair returned the unchanged candidate for active findings."
+            )
         return repaired
 
     def reserve_compatibility_repair(
@@ -461,4 +467,8 @@ class StepCandidateRecovery:
         return repaired
 
 
-__all__ = ["StepCandidateRecovery", "StepCandidateRecoveryRequest"]
+__all__ = [
+    "StepCandidateRecovery",
+    "StepCandidateRecoveryRequest",
+    "UnchangedRepairCandidateError",
+]
