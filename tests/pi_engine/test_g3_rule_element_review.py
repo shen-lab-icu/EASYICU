@@ -173,15 +173,14 @@ def test_applied_requires_explicit_executed_settings(synthetic_builder, empty):
 
 
 @pytest.mark.parametrize("key", ["urine", "urine24"])
-def test_urine_censoring_matches_unclipped_builder(synthetic_builder, key):
+def test_urine_censoring_records_terminal_default(synthetic_builder, key):
     ctx, _ = synthetic_builder
     record = native_build(ctx, build_params(key))["definitions"][-1]
     rule = record["rule_elements"]["censoring"]
-    assert rule["value"] is record["window"]["builder_terminal_clipping"] is False
-    assert rule["disclosure"] == "Window not clipped at ICU discharge."
-    default = builder_definitions.definition_record(key, {})["rule_elements"]["censoring"]
-    assert default["value"] is False
-    assert default["disclosure"] == rule["disclosure"]
+    assert rule["value"]["end"] == "icu_discharge_or_death"
+    assert rule["value"]["bounds"] == "half-open"
+    assert rule["value"]["missing_bound"] == "use_available_or_scheduled_end"
+    assert rule["applied"] is True
 
 
 @pytest.mark.parametrize(

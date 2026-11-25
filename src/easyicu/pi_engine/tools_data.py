@@ -283,9 +283,15 @@ class Population(EmptyParams):
         return self
 
 
+class WindowClip(BaseModel):
+    start: Literal["none", "icu_admission"] = "none"
+    end: Literal["none", "icu_discharge", "hospital_discharge", "death"] | None = None
+
+
 class Window(EmptyParams):
     start_hours: float = Field(allow_inf_nan=False)
     end_hours: float = Field(allow_inf_nan=False)
+    clip: WindowClip = Field(default_factory=WindowClip)
 
     @model_validator(mode="after")
     def ordered_bounds(self) -> Window:
@@ -563,8 +569,8 @@ def _column_absence(
 
 
 def _load_column(
-    column: ConceptColumn, database: str, source: Path, id_col: str, stays: list,
-) -> tuple[pd.DataFrame, ConceptAvailabilityRecord | None]:
+    column: ConceptColumn, database: str, source: Path, id_col: str, stays: list, *, clip=None
+):
     key = column.key
     load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else key)
     definition = registered_definition(load_key)
@@ -636,8 +642,12 @@ def _load_column(
         raise _ColumnError("Expected numeric ICU-relative hours.")
     if (frame[key].notna() & ~np.isfinite(hours).fillna(False)).any():
         raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
-    window = column.window
-    in_window = hours.ge(window.start_hours) & hours.lt(window.end_hours)
+    start, end = column.window.start_hours, column.window.end_hours
+    if column.window.clip.start == "icu_admission":
+        start = max(start, 0)
+    if clip is not None:
+        end = frame[id_col].map(clip).clip(upper=end).fillna(end)
+    in_window = hours.ge(start) & hours.lt(end)
     if column.missing_components is not None:
         stage, observed = apply_aki_mode(frame.assign(**{time_col: hours}), key, id_col, time_col,
                                         column.missing_components)
@@ -736,6 +746,37 @@ def _terminal_series(key, table, database, source, id_col, stays, *, hospital_un
         return icu_mortality.load_icu_death(database, source, patient_ids={id_col: stays}).set_index(id_col)[key]
     values, _ = _load_column(ConceptColumn(key=key), database, source, id_col, stays)
     return values.set_index(id_col, verify_integrity=True)[key]
+
+
+def _terminal_clip(column, *, outcome, hospital_unit, terminal):
+    clip = column.window.clip
+    end = clip.end
+    if end is None:
+        default = "hospital_discharge" if hospital_unit else "icu_discharge_or_death"
+        end = "none" if outcome else default
+    keys = {
+        "none": (), "hospital_discharge": ("hospital_discharge",), "death": (_ICU_DEATH_TIME,),
+        "icu_discharge": ("los_icu",), "icu_discharge_or_death": ("los_icu", _ICU_DEATH_TIME),
+    }[end]
+    bounds = {}
+    for key in keys:
+        try:
+            values = terminal(key)
+        except Exception:
+            continue
+        values = pd.to_numeric(values, errors="coerce")
+        anchor = {"los_icu": "icu_discharge", _ICU_DEATH_TIME: "death"}.get(key, key)
+        bounds[anchor] = values.where(np.isfinite(values)) * (24 if key == "los_icu" else 1)
+    record = {
+        "start": clip.start, "end": end, "bounds": "half-open",
+        "origin": "declared" if clip.model_fields_set else "engine_default",
+    }
+    if keys:
+        record["missing_bound"] = "use_available_or_scheduled_end"
+        record["applied_end"] = [anchor for anchor, values in bounds.items() if values.notna().any()]
+    if end in {"icu_discharge", "icu_discharge_or_death"}:
+        record["benchmark"] = "first-day benchmarks that do not clip at ICU exit will differ"
+    return pd.DataFrame(bounds).min(axis=1) if record.get("applied_end") else None, record
 
 
 
@@ -841,6 +882,8 @@ def _landmark_error(exc: "_ColumnError") -> ToolResult:
 
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
+    terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
+    terminal_outcomes.update(column.key for column in outcomes)
     if any(column.key not in _OUTCOMES and column.key not in AKI_REFERENCE_VALUES for column in outcomes):
         return _error("All outcome keys must be registered.")
     columns = [*params.concepts, *outcomes]
@@ -932,7 +975,13 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 record = None
                 owner = {}
                 mode = None
-                executed = ("window", "tie_break") if column.window else ()
+                executed = ["window", "tie_break"] if column.window else []
+                clip, clip_record = None, None
+                if column.window:
+                    clip, clip_record = _terminal_clip(
+                        column, outcome=(column.key in terminal_outcomes),
+                        hospital_unit=hospital_unit, terminal=terminal,
+                    )
                 if column.key in AKI_REFERENCE_VALUES:
                     if executed and (column.missing_components is not None or explicit_missing):
                         executed += ("missingness",)
@@ -943,7 +992,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     pass  # Landmark eligibility already materialized this outcome for its risk set.
                 elif stays:
                     try:
-                        values, record = _load_column(column, database, source, id_col, stays)
+                        clip_args = {} if clip is None else {"clip": clip}
+                        values, record = _load_column(column, database, source, id_col, stays, **clip_args)
                     except _ColumnError as exc:
                         return ToolResult(status="error", error_code="pe_column_unavailable",
                                           summary="A requested column could not be built; see data.",
@@ -960,10 +1010,13 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         owner.pop("observed", pd.DataFrame(columns=["creatinine", "urine", "rrt"], dtype=bool)),
                         stays, lambda n: _public_count(n, ctx),
                     )
-                window = ({
-                    **column.window.model_dump(), "basis": "ICU admission-relative hours",
-                    "bounds": "half-open, start inclusive, end exclusive", "builder_terminal_clipping": False,
-                } if column.window else "stay-level")
+                window = {
+                    **column.window.model_dump(exclude={"clip"}),
+                    "basis": "hours_from_hospital_admission" if hospital_unit else "hours_from_icu_admission",
+                    "bounds": "half-open",
+                    "clip": clip_record,
+                    "builder_terminal_clipping": clip is not None,
+                } if column.window else "stay-level"
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed,

@@ -24,6 +24,7 @@ class RuleElement(TypedDict):
 _WINDOWED = {
     "validity_filter": "bounds_exclusions_undisclosed",
     "tie_break": "mean_median_min_max_only",
+    "censoring": {"start": "none", "icu_stay_end": "icu_discharge_or_death", "hospitalization_end": "hospital_discharge"},
     "weighting": "equal_observation_weight",
     "missingness": "left_join_preserve_missing",
     "code_list": "definition_version_only",
@@ -97,6 +98,7 @@ def _public_version(version, registered_version):
 def _rule_elements(record, producer, registered, declare, executed) -> dict[RuleSlot, RuleElement]:
     window = record["window"]
     windowed = isinstance(window, dict)
+    clip = window.get("clip") if windowed else None
     defaults = _WINDOWED.copy() if windowed else {}
     defaults.update(_FAMILY_DEFAULTS.get(_rule_family(record["key"], registered), {}))
     bounds = {field: getattr(registered, field, None) for field in ("minimum", "maximum")}
@@ -109,7 +111,7 @@ def _rule_elements(record, producer, registered, declare, executed) -> dict[Rule
         "source_precedence": record["linkage"] or producer.get("profile"),
         "window": {**window, **context} if windowed else None,
         "tie_break": record["aggregation"] if windowed else None,
-        "censoring": window.get("builder_terminal_clipping") if windowed else None,
+        "censoring": clip,
         "missingness": producer.get("missing_components") or record["absence_semantics"],
         "code_list": _public_version(version, registered_version),
     }
@@ -120,8 +122,10 @@ def _rule_elements(record, producer, registered, declare, executed) -> dict[Rule
         origin = "engine_default" if value is None else "producer"
         value = default if value is None else value
         disclosure = ""
-        if slot == "censoring" and value is False:
-            disclosure = "Window not clipped at ICU discharge."
+        if slot == "censoring" and clip:
+            origin = clip["origin"]
+            if clip["end"] == "icu_discharge_or_death" and not window["builder_terminal_clipping"]:
+                disclosure = "Window not clipped at ICU discharge."
         elif slot in defaults:
             disclosure = f"Engine default: {_display(default).replace('_', ' ')}."
         applied = slot not in declare or slot in executed
