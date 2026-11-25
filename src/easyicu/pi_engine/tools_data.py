@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
-from threading import get_ident
+from threading import Lock, get_ident
 from typing import Annotated, Literal, get_args
 from uuid import uuid4
 
@@ -81,23 +81,58 @@ class SnapshotEntry(EmptyParams):
     manifest: dict[str, str] = Field(min_length=1)
 
 
-def input_hashes(root: Path, *, task: bool = False, expected: dict[str, str] | None = None) -> dict[str, str]:
+def _input_members(root: Path, *, task: bool = False) -> Iterator[tuple[str, Path, os.stat_result]]:
     if not root.is_dir() or root.is_symlink():
         raise Refused("invalid_input_directory")
-    result, directories = {}, [root]
+    directories = [root]
     for directory in directories:
         for member in directory.iterdir():
             key = member.relative_to(root).as_posix()
             if task and re.search(r"sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)|baseline_s2432", key, re.I):
                 raise Refused("invalid_task_member")
-            mode = member.lstat().st_mode
-            if stat.S_ISDIR(mode):
+            info = member.lstat()
+            if stat.S_ISDIR(info.st_mode):
                 directories.append(member)
-            elif stat.S_ISREG(mode) and (expected is None or key in expected):
-                result[key] = sha256_file(member)
+            elif stat.S_ISREG(info.st_mode):
+                yield key, member, info
             else:
                 raise Refused("invalid_input_member")
+
+
+def input_hashes(root: Path, *, task: bool = False, expected: dict[str, str] | None = None) -> dict[str, str]:
+    result = {}
+    for key, member, _ in _input_members(root, task=task):
+        if expected is not None and key not in expected:
+            raise Refused("invalid_input_member")
+        result[key] = sha256_file(member)
     return result
+
+
+_StatSignature = tuple[int, int, int, int, int]
+_verified_snapshots: dict[str, dict[str, _StatSignature]] = {}
+_snapshot_cache_lock = Lock()
+
+
+def _reset_snapshot_cache() -> None:
+    global _verified_snapshots, _snapshot_cache_lock
+    _verified_snapshots, _snapshot_cache_lock = {}, Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_snapshot_cache)
+
+
+def _stat_signature(info: os.stat_result) -> _StatSignature:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _snapshot_signatures(root: Path) -> dict[str, _StatSignature] | None:
+    try:
+        directory = _stat_signature(root.lstat())
+        members = {key: _stat_signature(info) for key, _, info in _input_members(root)}
+        return {"": directory, **members}
+    except (OSError, Refused):
+        return None
 
 
 def bind_snapshot(snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()) -> SnapshotEntry:
@@ -127,11 +162,25 @@ def bind_snapshot(snapshot_id: str, database: str, *, excluded: tuple[Path, ...]
             raise ValueError
     except (OSError, ValueError, RuntimeError):
         raise Refused("snapshot_path_refused") from None
+    key = canonical_sha256(entry.model_dump())
+    before = _snapshot_signatures(path)
+    with _snapshot_cache_lock:
+        if before is not None and before == _verified_snapshots.get(key):
+            return entry
+        _verified_snapshots.pop(key, None)
     try:
         if input_hashes(path, expected=entry.manifest) != entry.manifest:
             raise ValueError
     except (OSError, ValueError):
         raise Refused("snapshot_manifest_mismatch") from None
+    # Cache only signatures that bracket a successful verification of the same members.
+    if before is None or before.keys() != {"", *entry.manifest}:
+        return entry
+    if before == _snapshot_signatures(path):
+        with _snapshot_cache_lock:
+            _verified_snapshots[key] = before
+            if len(_verified_snapshots) > 16:
+                del _verified_snapshots[next(iter(_verified_snapshots))]
     return entry
 
 
