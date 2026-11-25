@@ -26,7 +26,7 @@ from .validator_rules import RULES, read_rule
 
 _TOKEN = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", max_length=100)]
 _TEXT = Annotated[str, Field(min_length=1, max_length=512)]
-_LOCK_FIELDS = ("snapshot_id", "registry_entry_sha256", "manifest_sha256")
+_LOCK_FIELDS = ("snapshot_id", "role", "registry_entry_sha256", "manifest_sha256")
 
 
 class Study(BaseModel):
@@ -136,7 +136,7 @@ def stage_study(root: Path, item: str, task: Path, study: Study, skills: Path, *
     else:
         entry = bind_snapshot(study.snapshot_id, study.database, excluded=(task, skills, root, *excluded))
         metadata = {"release": entry.release, "restriction": entry.restriction}
-        source.update(binding="evaluator_snapshot", snapshot_id=entry.snapshot_id, path=entry.path,
+        source.update(binding="evaluator_snapshot", snapshot_id=entry.snapshot_id, role=entry.role, path=entry.path,
                       registry_entry_sha256=canonical_sha256(entry.model_dump()),
                       manifest_sha256=canonical_sha256(entry.manifest))
     source.update(metadata)

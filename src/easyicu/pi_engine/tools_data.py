@@ -117,7 +117,7 @@ def bind_snapshot(snapshot_id: str, database: str, *, excluded: tuple[Path, ...]
     if not matches:
         raise Refused("snapshot_unregistered")
     entry, = matches
-    if entry.role not in {"evolve", "dev"}:
+    if entry.role != "evolve":  # S2604: evaluator snapshots bind as evolve only
         raise Refused("snapshot_role_refused")
     if entry.database != database:
         raise Refused("snapshot_database_mismatch")

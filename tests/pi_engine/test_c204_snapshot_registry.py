@@ -80,8 +80,9 @@ def test_manifest_mismatch(fixture):
     fixture.assert_refused("snapshot_manifest_mismatch")
 
 
-def test_held_out_snapshot(fixture):
-    fixture.entry["role"] = "held_out"
+@pytest.mark.parametrize("role", ["held_out", "dev"])  # S2604: EVO binds evolve only
+def test_held_out_snapshot(fixture, role):
+    fixture.entry["role"] = role
     fixture.register()
     fixture.assert_refused("snapshot_role_refused")
 
@@ -179,6 +180,7 @@ def test_evolve_binds_builds_rounded_aggregates_and_records_identity(fixture, mo
     pre = json.loads((out / "pre.lock").read_bytes())
     assert pre["studies"]["fixture"] == {
         "snapshot_id": entry["snapshot_id"],
+        "role": "evolve",
         "registry_entry_sha256": canonical_sha256(entry),
         "manifest_sha256": canonical_sha256(entry["manifest"]),
     }
