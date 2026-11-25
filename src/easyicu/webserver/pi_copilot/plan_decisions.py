@@ -18,11 +18,13 @@ from typing import Any, Dict, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.contracts.trajectory_design import (
     TrajectoryDesignError,
     executable_trajectory_coordinates,
     normalize_trajectory_design,
 )
+from easyicu.research_agent.planning.analysis_types import canonical_analysis_family
 from easyicu.research_agent.planning.progressive_contract import fit_explanatory_text
 from easyicu.research_agent.planning.question_requirements import (
     DEFAULT_HANDLING_CONFIRMATION_KEY,
@@ -97,6 +99,8 @@ _ONE_STAY_POPULATION_FINDING = "REPEATED_STAY_METHOD_NOT_DECLARED"
 #: clusters one value per stay of coordinates the signed fixed-window owner can
 #: model; its closure is the study's declared trajectory design.
 _TRAJECTORY_OWNER_FINDING = "TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED"
+TRAJECTORY_OWNER_DECISION = _TRAJECTORY_OWNER_FINDING
+TRAJECTORY_WINDOW_OPTION = "typed_runtime_projection"
 _TRAJECTORY_WINDOW_FIELDS = ("window_start_hours", "window_end_hours", "grid_width_hours")
 #: The reviewer hands this finding to the host only for a survival plan that
 #: names the landmark survival suite with coordinates that close from host
@@ -4076,6 +4080,89 @@ def trajectory_runtime_default(payloads: Mapping[str, Any], runtime_codes: Seque
             for finding in blockers
         )
     )
+
+
+def trajectory_runtime_card(
+    *, study: Mapping[str, Any], run: Mapping[str, Any], payloads: Mapping[str, Any],
+    compiled: CompiledAgentPlanConfiguration | None = None,
+) -> dict[str, Any] | None:
+    """Offer the plan's verified fixed-window estimand without adopting it."""
+    from easyicu.webserver.study_contexts import scientific_configuration_sha256
+
+    revision = study.get("revision")
+    review = payloads.get("scientific_plan_review.json")
+    plan = payloads.get("agent_plan.json")
+    run_id = run.get("run_id")
+    if (
+        type(revision) is not int or revision < 1
+        or not isinstance(run_id, str) or not run_id
+        or study.get("trajectory_design")
+        or not isinstance(plan, Mapping) or canonical_analysis_family(plan.get("analysis_type")) != "trajectory_clustering"
+        or not isinstance(review, Mapping)
+        or not re.fullmatch(r"[a-f0-9]{64}", str(review.get("plan_sha256") or ""))
+        or not any(
+            isinstance(step, Mapping) and step.get("planned_analysis_role") == "primary"
+            for step in plan.get("steps") or ()
+        )
+        or any(finding.get("requires_user_authorization") for finding in review.get("findings") or ()
+               if isinstance(finding, Mapping))
+    ):
+        return None
+    facts, codes = runtime_configuration_review(payloads)
+    if not trajectory_runtime_default(payloads, codes):
+        return None
+    study_digest = scientific_configuration_sha256(dict(study))
+    if run.get("scientific_configuration_sha256") != study_digest:
+        return None
+    if compiled is None:
+        try:
+            compiled = compile_agent_plan_configuration(
+                study=study, agent_plan=plan, runtime_finding_codes=codes,
+                review_facts=facts, patient_cluster_available=True,
+                first_stay_coordinate_available=True if _first_stay_restriction_bound(study) else None,
+            )
+        except PlanDecisionError:
+            return None
+    design = compiled.patch["trajectory_design"]
+    start, end, grid = (design[key] for key in _TRAJECTORY_WINDOW_FIELDS)
+    names_en, names_zh = zip(*(_reader_labels(concept) for concept in design["coordinate_concepts"]))
+    window = (facts["trajectory_representation"].get("trajectory_window") or {})
+    basis = {
+        "en": "The trajectory owner can model the reviewed variables on this fixed grid.",
+        "zh": "轨迹分析组件可以在该固定网格上对已审阅变量建模。",
+    }
+    if window.get("source") != "question":
+        basis = {
+            "en": "The trajectory owner can use this proposed window and grid to define the primary estimand.",
+            "zh": "轨迹分析组件可用此建议窗口和网格界定主要估计目标。",
+        }
+    estimand = {
+        "en": f"The proposed estimand is trajectory classes for {', '.join(names_en)}, "
+              f"from {start:g} h to {end:g} h after ICU admission on a {grid:g} h grid. "
+              "The time grid replaces the candidate plan's single value per stay.",
+        "zh": f"拟议估计目标为{'、'.join(names_zh)}的轨迹类别，"
+              f"按 ICU 入科后 {start:g} 至 {end:g} 小时、每 {grid:g} 小时一个时间格界定。"
+              "时间网格将替代候选方案中每次住院的单个值。",
+    }
+    option = TRAJECTORY_WINDOW_OPTION
+    body = {
+        "study_revision": revision,
+        "estimand": estimand,
+        "options": [{
+            **_decision_option(
+                option, "Use the reviewed fixed-window trajectory design", "采用已审阅的固定窗轨迹设计",
+                estimand["en"], estimand["zh"],
+            ),
+            "recommended": True,
+        }],
+        **confirm_choice(option, basis["en"], basis["zh"]),
+    }
+    return {
+        **body, "card_sha256": canonical_sha256({
+            "card": body, "run_id": run_id, "study": study_digest,
+            "review": review, "trajectory_design": design,
+        }),
+    }
 
 
 def agent_plan_configuration_available(

@@ -3731,6 +3731,19 @@ class RecordedJudgment:
     record: dict[str, Any]
     measures: tuple[EffectMeasureJudgment, ...] = ()
 
+    def omissions(self, accepted_outcomes: Collection[str]) -> list[dict[str, Any]]:
+        return [
+            {"id": entry.requirement.id, "quote": clause["quote"], "disposition": entry.disposition,
+             **({"design_gap": clause["design_gap"]} if clause.get("design_gap") else {})}
+            for entry in self.judged
+            if entry.disposition in {"not_covered", "capability_gap", "adopted_default_with_limitation"}
+            and not _confirmed_outcome_gap(entry, accepted_outcomes)
+            for clause in (
+                tuple(clause for clause in entry.clauses if clause["disposition"] == "not_covered")
+                or ({"quote": entry.quoted_text},)
+            )
+        ]
+
     def findings(self) -> list[ValidationFinding]:
         return question_requirement_findings(
             self.judged, unstated=self.unstated, measures=self.measures
@@ -3741,27 +3754,22 @@ def recorded_requirement_omissions(
     run_dir: Path, plan: AnalysisPlan, *, accepted_outcomes: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """Answer scope to bind into the scientific review before approval."""
+    judgment = read_recorded_requirement_judgment(run_dir, plan)
+    return judgment.omissions(accepted_outcomes) if judgment is not None else []
+
+
+def read_recorded_requirement_judgment(run_dir: Path, plan: AnalysisPlan) -> RecordedJudgment | None:
+    """Rejudge the saved requirements against the exact candidate plan."""
     source = run_dir / QUESTION_REQUIREMENTS_FILENAME
     if not source.is_file():
-        return []
+        return None
     try:
-        judgment = judge_recorded_requirements(
+        return judge_recorded_requirements(
             json.loads(source.read_text(encoding="utf-8")), plan=plan,
         )
     except (OSError, ValueError):
         # The question approval gate refuses an unreadable planning record.
-        return []
-    return [
-        {"id": entry.requirement.id, "quote": clause["quote"], "disposition": entry.disposition,
-         **({"design_gap": clause["design_gap"]} if clause.get("design_gap") else {})}
-        for entry in judgment.judged
-        if entry.disposition in {"not_covered", "capability_gap", "adopted_default_with_limitation"}
-        and not _confirmed_outcome_gap(entry, accepted_outcomes)
-        for clause in (
-            tuple(clause for clause in entry.clauses if clause["disposition"] == "not_covered")
-            or ({"quote": entry.quoted_text},)
-        )
-    ]
+        return None
 
 
 def _confirmed_outcome_gap(entry: JudgedRequirement, accepted: Collection[str]) -> bool:

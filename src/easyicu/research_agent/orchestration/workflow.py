@@ -614,7 +614,13 @@ def _secondary_method_items(rows, evidence, plan_sha256) -> tuple[PlanReviewOpen
         or (row.get("gap") or {}).get("requirement") not in {
             "design_element_unsupported", "longitudinal_representation_unavailable",
         }
-        or (row.get("gap") or {}).get("element") not in {"analysis", "comparison"}
+        or not (
+            (row.get("gap") or {}).get("element") in {"analysis", "comparison"}
+            or (
+                (row.get("gap") or {}).get("requirement") == "longitudinal_representation_unavailable"
+                and (row.get("gap") or {}).get("element") == "timing"
+            )
+        )
         or not all(isinstance(row.get(key), str) and row[key].strip()
                    for key in ("quote", "reason_code", "gap_fact"))
         for row in rows
@@ -630,10 +636,13 @@ def _secondary_method_items(rows, evidence, plan_sha256) -> tuple[PlanReviewOpen
         for row in review.get("judged") or () if isinstance(row, Mapping)
     ):
         return ()
-    return tuple(
-        PlanReviewOpenItem(clause=row["quote"], reason_code=row["reason_code"], reason=row["gap_fact"])
-        for row in rows
-    )
+    items = []
+    for row in rows:
+        reason = row["gap_fact"]
+        if row["gap"]["requirement"] == "longitudinal_representation_unavailable":
+            reason = reason.rstrip(".") + ". The open analysis needs a registered time-varying variable and fixed observation window."
+        items.append(PlanReviewOpenItem(clause=row["quote"], reason_code=row["reason_code"], reason=reason))
+    return tuple(items)
 
 
 def _exhausted_plan_items(

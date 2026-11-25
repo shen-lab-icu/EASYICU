@@ -4345,6 +4345,17 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
 
         clean_code = str(decision_code or "").strip()
+        if clean_code == plan_decisions.TRAJECTORY_OWNER_DECISION:
+            result = self.apply_agent_plan_configuration(
+                session_id, project_id=project_id, expected_revision=expected_revision, run_id=run_id,
+                confirm_recommended_default=confirm_recommended_default,
+                trajectory_selection=(option_id, card_sha256),
+            )
+            return {
+                **result, "status": "confirmed",
+                "decision_code": clean_code, "option_id": option_id,
+                "next_action": "replan" if result["next_action"] == "fresh_plan" else result["next_action"],
+            }
         if confirm_recommended_default and clean_code != plan_decisions.ROSTER_ARRANGEMENT_DECISION:
             raise PiCopilotError(
                 "plan_decision_system_default_invalid",
@@ -4736,6 +4747,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         expected_revision: int,
         run_id: str,
         confirm_recommended_default: bool = False,
+        trajectory_selection: tuple[str, str | None] | None = None,
     ) -> Dict[str, Any]:
         """Persist executable coordinates already selected by the Agent plan."""
 
@@ -4782,6 +4794,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "The displayed Agent plan does not belong to the bound review run.",
                 status_code=409,
             )
+        if trajectory_selection is not None:
+            authorization = record.data_source_authorization
+            if authorization.status in {"pending", "selection_in_progress"}:
+                action = "confirm_selected_source" if authorization.status == "selection_in_progress" else (
+                    "reuse_project_source" if authorization.reason == "project_source_confirmation_required"
+                    else "begin_local_selection"
+                )
+                raise PiCopilotError(
+                    "pi_session_data_source_confirmation_required",
+                    "Confirm the study data source before applying its execution settings.",
+                    status_code=409,
+                    details={"forward_action": action},
+                )
         rows = list_bound_run_history(
             study_context_id=context_id,
             project_root=research_pipeline_project_root(context_id),
@@ -4800,7 +4825,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
         payloads = review.get("artifact_payloads")
         payloads = payloads if isinstance(payloads, Mapping) else {}
-        if plan_review_progress.planned_on_compiled_configuration(
+        if trajectory_selection is None and plan_review_progress.planned_on_compiled_configuration(
             context, row, compiled_source_run_id=plan_review_progress.recorded_compiled_source_run_id(review),
         ):
             raise PiCopilotError(
@@ -4863,10 +4888,18 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 review_facts=facts if isinstance(facts, Mapping) else None,
                 exposure_groups=groups if isinstance(groups, list) else None,
             )
-            if confirm_recommended_default and not plan_decisions.trajectory_runtime_default(payloads, runtime_codes):
-                raise plan_decisions.PlanDecisionError(
-                    "plan_decision_system_default_invalid", "The runtime configuration is not the current default.",
-                )
+            card = plan_decisions.trajectory_runtime_card(
+                study=context, run=row, payloads=payloads, compiled=compiled,
+            )
+            if trajectory_selection is not None or card is not None or confirm_recommended_default:
+                option, digest = trajectory_selection or ("", None)
+                if (
+                    card is None or option != card["recommended_option_id"]
+                    or not digest or not hmac.compare_digest(digest, card["card_sha256"])
+                ):
+                    raise plan_decisions.PlanDecisionError(
+                        "plan_decision_card_mismatch", "Confirm the current fixed-window trajectory option.",
+                    )
             updated = study_contexts.upsert_context(
                 {"id": context_id, **compiled.patch},
                 expected_revision=current_revision,
@@ -4900,6 +4933,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             ) from exc
         record.binding = self._binding_for_context(updated, run_id=bound_run_id)
         self._save_record(record)
+        from .demo_planning_source import raw_choice_needs_reconfirmation
+
+        source_reconfirmation = trajectory_selection is not None and raw_choice_needs_reconfirmation(updated)
         return {
             "ok": True,
             "status": "compiled",
@@ -4909,7 +4945,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             "study_context_revision": int(updated.get("revision") or 0),
             "source_run_id": bound_run_id,
             "runtime_finding_codes": list(compiled.runtime_finding_codes),
-            "next_action": "fresh_plan",
+            "next_action": "continue_review" if source_reconfirmation else "fresh_plan",
         }
 
     def _assert_project_initialized(self, project_id: str) -> str:

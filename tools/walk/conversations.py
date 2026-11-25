@@ -258,33 +258,35 @@ class ConversationWalk:
         review = workflow.get("plan_review_summary") or {}
         run_id = review.get("run_id")
         questions = review.get("authorization_questions") or ()
-        runtime_default = workflow.get("next_action_code") == "agent_plan_configuration_required" and (
-            review.get("recommended_runtime_action") == "agent_plan_configuration"
-        )
-        if not run_id or not (runtime_default or questions):
+        if not run_id or not questions:
             return False
         binding = self._session(key).get("binding") or {}
         revision = binding.get("study_revision")
         if binding.get("run_id") != run_id or not isinstance(revision, int) or revision < 1:
             return False
         coordinates = {"run_id": run_id, "expected_revision": revision}
-        if runtime_default:
-            result = self._session_request(key, "POST", "agent-plan-configuration", {
-                **coordinates, "confirm_recommended_default": True,
-            })
-            return result.get("status") == "compiled" and result.get("next_action") == "fresh_plan"
         for question in questions:
             decision = question.get("decision_context") or {}
             recommended = decision.get("recommended_option_id")
+            code = question.get("code")
+            roster = code == "ROSTER_ARRANGEMENT_CHOICE" and decision.get("role") == "exposure"
+            trajectory = (
+                code == "TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED"
+                and decision.get("study_revision") == revision
+                and any(
+                    option.get("option_id") == recommended
+                    and option.get("kind") == "decision" and option.get("recommended") is True
+                    for option in decision.get("options") or ()
+                )
+            )
             if (
-                question.get("code") != "ROSTER_ARRANGEMENT_CHOICE"
-                or decision.get("role") != "exposure"
+                not (roster or trajectory)
                 or not recommended or decision.get("confirm_action") != recommended
                 or not decision.get("card_sha256")
             ):
                 continue
             result = self._session_request(key, "POST", "plan-decision-selection", {
-                **coordinates, "decision_code": question["code"], "option_id": recommended,
+                **coordinates, "decision_code": code, "option_id": recommended,
                 "card_sha256": decision["card_sha256"], "confirm_recommended_default": True,
             })
             return result.get("status") == "confirmed" and result.get("next_action") in {"replan", "continue_review"}
