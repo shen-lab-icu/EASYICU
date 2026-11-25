@@ -13,6 +13,14 @@ import pytest
 
 from tests.support.figure2_successor import ROOT, policy
 
+# Seal-specific checks supplement the frozen one-to-one historical mapping.
+_V4_SEAL_NODES = (
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py"
+    "::test_committed_v4_manifest_records_the_sealed_digest",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py"
+    "::test_committed_v4_manifest_refuses_a_tip_that_differs_from_the_seal",
+)
+
 
 def pytest_addoption(parser):
     group = parser.getgroup("figure2-versioned-ci")
@@ -42,7 +50,8 @@ def pytest_collection_finish(session):
     from tests.support.ci_shard import FULL_COLLECTION_ATTR
 
     nodeids = set(getattr(config, FULL_COLLECTION_ATTR, None) or {item.nodeid for item in session.items})
-    expected = set(declaration["expected_successor_nodes"])
+    mapped = set(declaration["expected_successor_nodes"])
+    expected = mapped.union(_V4_SEAL_NODES)
     missing = sorted(expected - nodeids)
     wrappers = {row["successor_test"] for row in declaration["test_sources"].values()}
     observed = {node for node in nodeids if node.split("::", 1)[0] in wrappers}
@@ -77,6 +86,6 @@ def pytest_collection_finish(session):
             "original_nodes": declaration["expected_original_nodes"],
             "successor_nodes": declaration["expected_successor_nodes"],
             "node_mapping": list(zip(declaration["expected_original_nodes"], declaration["expected_successor_nodes"])),
-            "all_other_collected_nodes": sorted(nodeids - expected),
+            "all_other_collected_nodes": sorted(nodeids - mapped),
             "collected_count": len(nodeids),
         }, indent=2) + "\n", encoding="utf-8")

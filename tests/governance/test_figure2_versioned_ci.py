@@ -16,6 +16,10 @@ from benchmarks.figure2_canonical9.evaluator import scoring_inputs as legacy_inp
 from benchmarks.figure2_canonical9.evaluator import safety_issuer as legacy_issuer
 from benchmarks.figure2_canonical9.successor_v4 import paper_rubric_v4 as current
 from benchmarks.figure2_canonical9.successor_v4 import scoring, scoring_inputs, safety_issuer
+from tests.support.figure2_seal import (
+    load_sealed_figure2_rubric,
+    sealed_figure2_archive as sealed_figure2_archive,
+)
 from tests.support.figure2_successor import ROOT, policy, projected_ast
 
 
@@ -81,17 +85,17 @@ def test_legacy_rubric_is_unchanged_and_rejects_current_source():
         legacy.load_figure2_paper_rubric()
 
 
-def test_current_manifest_is_engineering_only_and_covers_delegated_owners():
-    manifest = current.load_figure2_paper_rubric()
-    assert manifest.authority_status == "engineering_candidate_no_formal_authority"
-    assert manifest.rubric_ref != legacy.FIGURE2_PAPER_RUBRIC_REF
+def test_current_manifest_is_engineering_only_and_covers_delegated_owners(sealed_figure2_archive):
+    manifest = load_sealed_figure2_rubric(sealed_figure2_archive)
+    assert manifest["authority_status"] == "engineering_candidate_no_formal_authority"
+    assert manifest["rubric_ref"] != legacy.FIGURE2_PAPER_RUBRIC_REF
     assert {
         "src/easyicu/research_agent/contracts/model_terms.py",
         "src/easyicu/research_agent/contracts/diagnostic_specs.py",
         "src/easyicu/research_agent/planning/cohort_contract.py",
         "src/easyicu/research_agent/authority/source_fingerprints.py",
         "src/easyicu/research_agent/authority/scientific_claim_registry.py",
-    } <= set(manifest.scorer_core_files)
+    } <= set(manifest["scorer_core_files"])
 
 
 @pytest.fixture
