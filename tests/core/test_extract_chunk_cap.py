@@ -558,7 +558,9 @@ def test_eicu_full_request_uses_complete_measured_batch_coverage():
 
     assert plan.mode == "patient_batches"
     assert plan.reason_code == "measured_profile_insufficient_memory"
-    assert plan.batch_size == 7_570
+    # C169: full-cohort eICU SOFA-2 is sized below 80% of the budget, and it is
+    # the tightest module in the full request.
+    assert plan.batch_size == 5_244
     assert plan.one_shot_stop_lower_bound_mb == pytest.approx(11.14 * 1024)
     assert plan.measured_peak_rss_mb is None
     assert plan.required_available_memory_mb is None
@@ -675,7 +677,7 @@ def test_eicu_mixed_request_keeps_each_measured_module_strategy_at_8gib():
         "respiratory": 50_000,
         "sepsis_shared": 200_859,
         "sofa1_score": 67_000,
-        "sofa2_score": 25_000,
+        "sofa2_score": 5_244,
         "sepsis3_sofa1": 67_000,
         "sepsis3_sofa2": 25_000,
     }
