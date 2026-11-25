@@ -139,16 +139,16 @@ class _AvailabilityLoadContext:
         self.missing_tables: Dict[str, set[str]] = {}
         self._lock = RLock()
 
-    def set_sources(self, concept_name: str, sources: Iterable[object]) -> None:
-        table_names = tuple(
+    def set_sources(self, concept_name: str, sources: Iterable[ConceptSource]) -> None:
+        source_names = tuple(
             dict.fromkeys(
-                str(source.table)
+                str(source.table) if source.table else f"callback:{source.callback.strip()}"
                 for source in sources
-                if getattr(source, "table", None)
+                if source.table or (source.callback and source.callback.strip())
             )
         )
         with self._lock:
-            self.sources_defined[concept_name] = table_names
+            self.sources_defined[concept_name] = source_names
 
     def record_source_unavailable(self, concept_name: str, table_name: object) -> None:
         if not table_name:
@@ -496,13 +496,19 @@ def _build_availability_record(
     availability_context: _AvailabilityLoadContext,
 ) -> ConceptAvailabilityRecord:
     recorded = table_availability(table, concept_name)
-    if recorded is not None:
+    if recorded is not None and recorded.status != "blocked":
+        return recorded
+    n_rows, has_present_value = _availability_table_stats(table, concept_name)
+    if recorded is not None and not has_present_value:
         return recorded
     sources_defined = availability_context.sources_for(concept_name)
     missing_tables = availability_context.missing_for(concept_name)
-    n_rows, has_present_value = _availability_table_stats(table, concept_name)
 
-    if not sources_defined and not _definition_has_runtime_dependencies(definition):
+    if (
+        not has_present_value
+        and not sources_defined
+        and not _definition_has_runtime_dependencies(definition)
+    ):
         reason = "unmapped"
         note = "No source is defined for this concept/database pair."
     elif (
