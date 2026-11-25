@@ -64,22 +64,14 @@ def test_replay_child_announces_hook_and_denies_event(tmp_path):
         "    with pytest.raises(RuntimeError, match='requires offline execution'):\n"
         "        socket.getaddrinfo('127.0.0.1', 9)\n"
     )
+    args = [sys.executable, "-I", "-B", "-c", _PYTEST_BOOTSTRAP, str(tmp_path)]
+    args += [
+        "synthetic",
+        json.dumps(["test_probe.py::test_probe"]),
+        "-q",
+        "test_probe.py",
+    ]
     result = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            "-c",
-            _PYTEST_BOOTSTRAP,
-            str(tmp_path),
-            "synthetic",
-            json.dumps(["test_probe.py::test_probe"]),
-            "-q",
-            "test_probe.py",
-        ],
-        cwd=tmp_path,
-        text=True,
-        capture_output=True,
-        check=True,
+        args, cwd=tmp_path, text=True, capture_output=True, check=True
     )
     assert "offline audit hook active: 14 denied events" in result.stdout
