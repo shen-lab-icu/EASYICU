@@ -3984,6 +3984,7 @@ def build_plan_scientific_review(
     model_retention: Optional[PrimaryModelRetentionEvidence] = None,
     bound_plan_revision_contract: str = "",
     observe_literature_source_issues: Callable[[tuple[SourceIntegrityIssue, ...]], None] | None = None,
+    secondary_trajectory_gap: bool = False,
 ) -> PlanScientificReview:
     """Score and adjudicate the exact proposed plan before human approval."""
 
@@ -4307,11 +4308,27 @@ def build_plan_scientific_review(
                 remediation="Declare the exact non-outcome fitting roster separately from readable profile inputs, then review a fresh plan.",
                 remediation_route="agent_plan_revision",
             ))
-    trajectory_representation = trajectory_representation_facts(context, plan)
+    from ..contracts.phenotyping_execution import cross_sectional_phenotyping_owns_step
     from .trajectory_design_support import unsupported_trajectory_design
-    trajectory_refusal = unsupported_trajectory_design(
-        context.research_question, getattr(context.user_preferences, "preferred_methods", "") or "",
-    ) if canonical_analysis_family(plan.analysis_type) == "trajectory_clustering" else None
+
+    primaries = [step for step in plan.steps if step.planned_analysis_role == "primary"]
+    cross_sectional_scope = (
+        secondary_trajectory_gap and primaries and not signed_suite and not trajectory_context_is_bound(context)
+        and all(cross_sectional_phenotyping_owns_step(step) for step in primaries)
+        and not any(
+            step.scientific_action_id == TRAJECTORY_PRIMARY_ACTION
+            or trajectory_phenotyping_contract_applies(context=context, step=step)
+            for step in plan.steps
+        )
+    )
+    trajectory_representation = None if cross_sectional_scope else trajectory_representation_facts(context, plan)
+    trajectory_refusal = (
+        unsupported_trajectory_design(
+            context.research_question, getattr(context.user_preferences, "preferred_methods", "") or "",
+        )
+        if not cross_sectional_scope and canonical_analysis_family(plan.analysis_type) == "trajectory_clustering"
+        else None
+    )
     if trajectory_refusal:
         findings.append(PlanScientificFinding(
             code="TRAJECTORY_DESIGN_UNSUPPORTED", severity="blocker", dimension="statistical_design",

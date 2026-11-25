@@ -1995,19 +1995,37 @@ def _enrich_plan_review(
         and not _repeated_stays_decided(study)
         and _study_source_groups_stays(study)
     )
-    if (
+    runtime_review_active = (
         isinstance(agent_plan, Mapping)
         and isinstance(snapshot.plan_review_summary, Mapping)
         and isinstance(runtime_codes, list)
         and runtime_codes
         and (
-            snapshot.next_action_code
-            in {
-                "agent_plan_revision_nonconvergent",
-                "plan_scientific_changes_required",
-            }
+            snapshot.next_action_code == "agent_plan_revision_nonconvergent"
+            or snapshot.next_action_code == "plan_scientific_changes_required"
             or source_resolvable_upgrade
         )
+    )
+    trajectory_card = None
+    if runtime_review_active and isinstance(run, Mapping) and not plan_review_progress.compile_loop_stopped(study, run):
+        # This compiler installs a missing trajectory declaration. A preceding
+        # compile for other coordinates does not supply this owner.
+        trajectory_card = plan_decisions.trajectory_runtime_card(
+            study=study, run=run, payloads=payloads,
+        )
+    if trajectory_card is not None:
+        snapshot = snapshot.model_copy(update={
+            "next_action_code": "plan_scientific_changes_required",
+            "plan_review_summary": {
+                **snapshot.plan_review_summary,
+                "authorization_questions": [{
+                    "code": plan_decisions.TRAJECTORY_OWNER_DECISION,
+                    "decision_context": trajectory_card,
+                }, *(snapshot.plan_review_summary.get("authorization_questions") or ())],
+            },
+        })
+    elif (
+        runtime_review_active
         # One host compile per configuration: a plan made on the compiled
         # configuration that still has runtime gaps goes to its review (B10).
         and not (
@@ -2040,15 +2058,7 @@ def _enrich_plan_review(
                 update={"next_action_code": "agent_plan_configuration_loop_stopped"}
             )
         else:
-            snapshot = snapshot.model_copy(
-                update={
-                    "next_action_code": "agent_plan_configuration_required",
-                    **({"plan_review_summary": {
-                        **snapshot.plan_review_summary,
-                        "recommended_runtime_action": "agent_plan_configuration",
-                    }} if plan_decisions.trajectory_runtime_default(payloads, runtime_codes) else {}),
-                }
-            )
+            snapshot = snapshot.model_copy(update={"next_action_code": "agent_plan_configuration_required"})
     if (
         isinstance(snapshot.plan_review_summary, Mapping)
         and isinstance(agent_plan, Mapping)

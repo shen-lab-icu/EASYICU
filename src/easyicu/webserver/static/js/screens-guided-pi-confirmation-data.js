@@ -549,7 +549,10 @@
         ? window.EasyICU.guidedPi.optional('planDecisions')
         : null;
       if (!owner || typeof owner.optionsHtml !== 'function') return '';
-      return owner.optionsHtml(activeItem, { tr, esc, disabled: Boolean(host.busy && host.busy()) });
+      const helpers = { tr, esc, disabled: Boolean(host.busy && host.busy()) };
+      // The main card already displays preferred options for this decision.
+      if (activeItem === lastAuthorizationItem && owner.preferredOptionsHtml?.(activeItem, copy, helpers)) return '';
+      return owner.optionsHtml(activeItem, helpers);
     }
 
     // The study's first-stay setting the reviewed population does not list

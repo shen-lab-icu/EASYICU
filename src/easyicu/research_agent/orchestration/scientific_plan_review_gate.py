@@ -35,6 +35,11 @@ from ..planning.literature_design_authority import (
 from ..planning.literature_retrieval_contract import contract_for_plan_finalization
 from ..planning.literature_source_integrity import SourceIntegrityIssue, inspect_plan_literature_sources
 from ..planning.preplan_literature import load_registered_preplan_literature
+from ..planning.question_requirements import (
+    UNANSWERED_REQUIREMENTS_FACT,
+    RecordedJudgment,
+    read_recorded_requirement_judgment,
+)
 from ..schema import AnalysisPlan, ResearchContext, ValidationFinding
 from ..providers.llm import resolve_role_client
 from ..providers.prompts import PROMPT_PACK_VERSION, prompt_pack_files
@@ -421,6 +426,28 @@ def scientific_plan_review_finding(
     )
 
 
+def _secondary_trajectory_gap(
+    judgment: RecordedJudgment | None, plan: AnalysisPlan, context: ResearchContext,
+) -> bool:
+    """Recognize an omitted supplemental trajectory on the reviewed question."""
+    if judgment is None or judgment.record["question"] != context.research_question:
+        return False
+    gaps = [
+        entry for entry in judgment.judged
+        if entry.gap is not None and entry.gap.requirement == "longitudinal_representation_unavailable"
+    ]
+    primary_steps = {step.step_id for step in plan.steps if step.planned_analysis_role == "primary"}
+    return bool(gaps) and all(
+        entry.requirement.aim_role == "secondary" and entry.disposition == "capability_gap"
+        and entry.verification == "verified" and entry.gap.element in {"analysis", "comparison", "timing"}
+        for entry in gaps
+    ) and any(
+        entry.requirement.aim_role == "primary" and entry.disposition == "covered"
+        and entry.verified_by_host and primary_steps.intersection(entry.owner_step_ids)
+        for entry in judgment.judged
+    )
+
+
 def prepare_scientific_plan_review_gate(
     *,
     context: ResearchContext,
@@ -458,6 +485,7 @@ def prepare_scientific_plan_review_gate(
             )
             append_required_literature_findings(config, findings, plan, literature, general_issues)
 
+    requirements = read_recorded_requirement_judgment(run_dir, plan)
     current_review = build_plan_scientific_review(
         context=context,
         plan=plan,
@@ -468,19 +496,15 @@ def prepare_scientific_plan_review_gate(
         model_retention=model_retention,
         bound_plan_revision_contract=bound_plan_revision_contract,
         observe_literature_source_issues=project_literature if literature_validation is not None else None,
+        secondary_trajectory_gap=_secondary_trajectory_gap(requirements, plan, context),
     )
     from ..planning.outcome_requirements import OUTCOME_REQUIREMENTS_FACT
-    from ..planning.question_requirements import (
-        UNANSWERED_REQUIREMENTS_FACT, recorded_requirement_omissions,
-    )
 
-    omissions = recorded_requirement_omissions(
-        run_dir, plan, accepted_outcomes={
-            row["concept"]
-            for row in current_review.facts.get(OUTCOME_REQUIREMENTS_FACT, ())
-            if row["omission_accepted"]
-        },
-    )
+    omissions = requirements.omissions({
+        row["concept"]
+        for row in current_review.facts.get(OUTCOME_REQUIREMENTS_FACT, ())
+        if row["omission_accepted"]
+    }) if requirements is not None else []
     if omissions:
         current_review = current_review.model_copy(update={
             "facts": {**current_review.facts, UNANSWERED_REQUIREMENTS_FACT: omissions},
