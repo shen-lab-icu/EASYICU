@@ -2851,22 +2851,18 @@ def _export_time_resolution(
 def _write_export_module_attempt(
     batch_size, out, *, mod, load_plan, module_concepts, load_kwargs,
     cohort_contract, sepsis_load_kwargs, stay_time_upper_bounds, export_format,
-    provenance_capture,
+    provenance_capture, database_class_prefixes,
 ):
     import easyicu.api as api
     from easyicu.api import extraction
-    from easyicu.config import load_src_cfg
     from easyicu.resources import load_dictionary
     from easyicu.source_bounds import bounds_scope
 
     database = load_kwargs["database"]
     metadata_database = str(database).strip().lower()
     metadata_dictionary = load_dictionary(include_sofa2=True, source_name=metadata_database)
-    metadata_class_prefixes = tuple(
-        str(value).strip().lower()
-        for value in load_src_cfg(metadata_database).class_prefix
-        if str(value).strip()
-    )
+    # The runner resolved the source configuration once; reuse its class prefixes.
+    metadata_class_prefixes = tuple(database_class_prefixes)
     ext = _EXPORT_EXT.get(export_format, "csv")
     module_availability: Dict[str, ConceptAvailabilityRecord] = {}
     metadata_file_bindings = []
@@ -3279,6 +3275,7 @@ def make_export_runner(
                         stay_time_upper_bounds=stay_time_upper_bounds,
                         export_format=export_format,
                         provenance_capture=ExtractionProvenanceCapture(),
+                        database_class_prefixes=metadata_class_prefixes,
                     )
                     size = int(module_resource_plan["batch_size"])
                     if api.load_concepts is standard_load_concepts and _write_frame is _standard_write_frame:
