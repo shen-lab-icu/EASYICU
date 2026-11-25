@@ -29,3 +29,8 @@ export function translate(req, model, now = Date.now()) {
   const systemPrompt = system.filter(Boolean).join("\n\n");
   return { systemPrompt: systemPrompt || undefined, messages, tools };
 }
+if (process.argv[2] === "--system-metadata") {
+  const { createHash } = await import("node:crypto");
+  const { systemPrompt } = translate(await (await import("node:stream/consumers")).json(process.stdin), {});
+  process.stdout.write(JSON.stringify(systemPrompt === undefined ? [null, null] : [createHash("sha256").update(systemPrompt).digest("hex"), Buffer.byteLength(systemPrompt)]));
+}
