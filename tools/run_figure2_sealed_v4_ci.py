@@ -215,20 +215,20 @@ def _replay(archive: Path, work: Path, output: Path, receipt: dict) -> None:
             relative,
         ]
         with (output / f"{name}.log").open("w", encoding="utf-8") as handle:
-            with subprocess.Popen(
+            child = subprocess.Popen(
                 command,
                 cwd=archive,
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-            ) as child:
-                line = child.stdout.readline()
-                if not results:
-                    print(line, end="", flush=True)
-                handle.write(line)
-                shutil.copyfileobj(child.stdout, handle)
-                code = child.wait()
+            )
+            line = child.stdout.readline()
+            if not results:
+                print(line, end="", flush=True)
+            handle.write(line)
+            shutil.copyfileobj(child.stdout, handle)
+            code = child.wait()
         suites = ET.parse(xml).getroot().findall("testsuite") if xml.is_file() else []
         junit.extend(suites)
         cases = [case for suite in suites for case in suite.findall("testcase")]

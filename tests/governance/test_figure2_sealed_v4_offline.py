@@ -52,7 +52,7 @@ assert socket.gethostname()
 def test_replay_child_announces_hook_and_denies_event(tmp_path):
     package = tmp_path / "benchmarks/figure2_canonical9/successor_v4"
     package.mkdir(parents=True)
-    for path in (package, package.parent, package.parent.parent):
+    for path in (package, *package.parents[:2]):
         (path / "__init__.py").touch()
     (package / "paper_rubric_v4.py").write_text(
         "def load_figure2_paper_rubric():\n"
