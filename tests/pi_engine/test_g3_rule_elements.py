@@ -118,7 +118,8 @@ def build(ctx, *columns):
 def test_windowed_lab_records_all_slots_and_origins(synthetic):
     population, record = build(synthetic, column("synthetic_lab"))["definitions"]
     rules = record["rule_elements"]
-    assert set(population["rule_elements"]) == set(rules) == SLOTS
+    assert "rule_elements" not in population
+    assert set(rules) == SLOTS
     assert {slot: rule["origin"] for slot, rule in rules.items()} == {
         slot: "engine_default" if slot in {"weighting", "missingness"} else "producer"
         for slot in SLOTS
