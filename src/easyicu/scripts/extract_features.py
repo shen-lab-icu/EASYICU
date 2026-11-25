@@ -787,6 +787,13 @@ def handle_extract(args) -> int:
                 has_rows = any(frame is not None and len(frame) for frame in frames.values())
                 if has_rows:
                     export_groups(frames, args.output, prefix=source_name)
+                    (args.output / f"{source_name}_resource_receipt.json").write_text(json.dumps({
+                        "resource_budget": budget.to_manifest_dict(),
+                        "rss_guard": {
+                            group: {"guard_code": "in_process_unguarded", "reason": "replaced_loader"}
+                            for group in groups
+                        },
+                    }, indent=2), encoding="utf-8")
         except (*KNOWN_INPUT_ERRORS, SubhourSelectionError) as exc:
             LOGGER.error("Extraction refused for %s in %s: %s", source_name, data_dir, exc)
             incomplete.append(f"{source_name}: {exc}")

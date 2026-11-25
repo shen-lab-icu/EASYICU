@@ -562,7 +562,12 @@ class JobManager:
             job.complete_from_runner(result)
         except Exception as exc:  # noqa: BLE001 — surface any failure to the client
             message = str(exc)
-            code = str(getattr(exc, "code", "") or "").strip()
+            worker_traceback = getattr(exc, "worker_traceback", None)
+            if job.kind == "extract" and isinstance(worker_traceback, str):
+                logger.error("Extraction worker traceback:\n%s", worker_traceback)
+            names = ("reason_code", "code", "guard_code", "failure_class") if job.kind == "extract" else ("code",)
+            code = str(next((getattr(exc, name, None) for name in names
+                             if getattr(exc, name, None)), "")).strip()
             if code and re.fullmatch(r"[a-z][a-z0-9_]{2,120}", code):
                 if not message.startswith(f"{code}:"):
                     message = f"{code}: {message}"
