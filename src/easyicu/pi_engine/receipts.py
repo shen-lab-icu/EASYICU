@@ -9,6 +9,7 @@ from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.research_agent.canonical_json import sha256_file
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
+from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_definitions import is_definition_record
 from .contracts import ToolContext
@@ -148,8 +149,31 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                 if path not in result["files"]:
                     raise ValueError("Missing native table artifact")
                 journal["tables"][path] = typed
-                if definitions := result.get("data", {}).get("definitions"):
-                    journal.setdefault("builder_definitions", []).append({"path": path, "definitions": definitions})
+                data = result.get("data", {})
+                if definitions := data.get("definitions"):
+                    try:
+                        fingerprint = {
+                            "concept_dict_fingerprint": compute_concept_dict_fingerprint().to_dict()
+                        }
+                    except (OSError, ValueError):
+                        fingerprint = {}
+                    journal.setdefault("builder_definitions", []).append(
+                        {
+                            "path": path,
+                            "definitions": definitions,
+                            "columns": data.get("columns", {}),
+                            "cohort_flow": data.get("cohort_flow", {}),
+                            **fingerprint,
+                            **{
+                                key: data[key]
+                                for key in (
+                                    "observation_semantics_audit",
+                                    "registered_exact_zero_counts",
+                                )
+                                if key in data
+                            },
+                        }
+                    )
             else:
                 table = journal["tables"].get(typed["table_path"])
                 journal["analyses"].append({

@@ -292,12 +292,22 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
     return ToolResult(status="ok", summary="Searched the offline literature sources.", data={"citations": matches})
 
 
-def _literature_bundle(params: WriteManuscriptParams, document: ResultsDocument, ctx: ToolContext) -> tuple[LiteratureBundle, str]:
+def _literature_bundle(
+    params: WriteManuscriptParams,
+    document: ResultsDocument,
+    ctx: ToolContext,
+    *,
+    unresolved: list[str] | None = None,
+) -> tuple[LiteratureBundle, str]:
     bundle = params.literature or LiteratureBundle(research_question=document.question, citations=[])
     keys = dict.fromkeys((*document.citation_keys, *params.citation_keys))
     packet = _packet_citations(ctx) if keys else {}
     citations = _curated_citations() | {key: record for key, (record, _, _) in packet.items()} if keys else {}
     selected = {record.key for record in bundle.citations}
+    if unresolved is not None:
+        missing = keys.keys() - citations.keys() - selected
+        unresolved.extend(sorted(missing))
+        keys = dict.fromkeys(key for key in keys if key not in missing)
     extra = [citations[key] for key in keys if key not in selected]
     staged = {record.key: packet[record.key][1] for record in extra if record.key in packet}
     decisions = [LiteratureScreeningDecision(
