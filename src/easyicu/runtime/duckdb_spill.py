@@ -143,6 +143,15 @@ def _worker_memory_limit() -> str:
         return "1GB"
 
 
+def _prepare_extraction_default_connection() -> None:
+    """Leave query parallelism to the worker's explicitly configured engines."""
+    # The public DuckDB package eagerly opens its default engine on import.
+    # The extension lets us provide a serial default before that import.
+    import _duckdb
+
+    _duckdb.set_default_connection(_duckdb.connect(":memory:", config={"threads": "1"}))
+
+
 def connect(*args, **kwargs) -> duckdb.DuckDBPyConnection:
     """Create an engine with private spill storage; never use a cwd fallback."""
     import duckdb
