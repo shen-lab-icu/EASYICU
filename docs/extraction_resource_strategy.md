@@ -8,8 +8,16 @@ Patient batching is a fallback for insufficient memory, not the normal path.
 
 ## Stable user contract
 
-1. EasyICU checks **currently available memory**, including an effective
-   container limit when present. Total installed RAM is not used as a promise.
+1. The app, CLI and `extract_database` default to **75% of effective total
+   memory** in MiB. The effective total is capped by the cgroup-v2 limit when
+   present. The stop-bound executor and process-tree RSS guard apply by
+   default. Automatic planning also respects available memory when it is
+   lower than the detected budget. The Advanced extraction settings control accepts a budget in
+   MiB or a blank value for the detected default. A value above the detected
+   limit requires confirmation. Override the budget with
+   `easyicu extract --memory-budget-mb` or
+   `extract_database(resource_budget_mb=...)`. Set an explicit budget
+   for a reproducible release across hosts.
 2. If every selected module has a full-cohort measurement and the largest
    measured process-tree peak plus 10% launch headroom fits, EasyICU runs the
    entire selected cohort in one shot.
@@ -32,14 +40,16 @@ Patient batching is a fallback for insufficient memory, not the normal path.
    requests retain the conservative full-cohort guard for every module without
    its own measurement; the AUMC SOFA-2 measurement below therefore does not
    authorise one-shot or 5,000-stay batching for another AUMC module.
-8. An explicit resource budget owns the lower-layer worker configuration as
+8. The resource budget owns the lower-layer worker configuration as
    well as the stay batch. At 8,192 MiB this means one internal worker, one
    Arrow/DuckDB thread, a 2,048 MiB DuckDB limit and a 512 MiB resolver cache.
-   The output manifest records these values.
+   The output manifest records these values. App and CLI receipts also
+   record the budget source and the detected memory envelope.
 9. The API now executes the recorded plan with **fixed batches by default**.
    It does not grow later batches using the host's available RAM. Explicit
-   adaptive growth is experimental and rejected with a fixed resource budget.
-   A budgeted batched request requires an output directory and streaming;
+   adaptive growth is experimental and uses the available-memory planner.
+   It cannot be combined with an explicit resource budget.
+   A batched API request with an explicit budget requires an output directory and streaming;
    leaving `stream_output_batches=None` automatically enables streaming for
    batched disk exports. An in-memory full-module return is not covered by the
    measured streaming contract. `resource_budget_mb` covers the whole caller
@@ -54,8 +64,9 @@ Patient batching is a fallback for insufficient memory, not the normal path.
    strongest full-cohort evidence is a stop bound, the threshold is 84%.
    This leaves 559 MiB at the 8 GiB tier and 838 MiB at the 12 GiB tier
    before the respective external stop lines, compared with an observed
-   overshoot of 453.3 MiB. These modules use one resolver worker, one
-   Arrow/DuckDB thread and a DuckDB memory ceiling of 2,048 MiB.
+   overshoot of 453.3 MiB. These modules use one resolver worker, up to four
+   Arrow/DuckDB threads under the CPU and memory-tier caps, and a DuckDB
+   memory ceiling of 2,048 MiB.
    Wide-table median queries process at most two value columns at a time
    to limit aggregate state outside the DuckDB buffer ceiling.
    The guard removes the stopped attempt's unpublished output and spill files.
@@ -126,6 +137,8 @@ a 12 GiB budget.
 The full-cohort measurements at `19cc25dba` used a 12 GiB no-swap cgroup and
 four workers. The older chemistry and vasopressor stops came from the 8 GiB
 no-swap cgroup at `d93795ce4`.
+
+On a shared server under load at a 12 GiB budget and four cores, measured eICU runtimes were approximately 3.3 h for vitals, 2.1 h for other_scores and 17 min for ventilator.
 
 | Module | Completed peak (GiB) | Stop lower bound (GiB) |
 |---|---:|---:|

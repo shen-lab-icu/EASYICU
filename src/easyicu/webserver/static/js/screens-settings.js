@@ -88,6 +88,24 @@
   function row(t, d, ctl) {
     return `<div class="set-row"><div class="sr-main"><div class="sr-t">${t}</div><div class="sr-d">${d}</div></div><div class="sr-ctl">${ctl}</div></div>`;
   }
+  function extractionMemorySetting() {
+    const detected = S0().extraction_memory_budget_default || {};
+    const budget = Number(detected.budget_mb);
+    const defaultLabel = detected.source === 'detected_default'
+      ? T('Detected default', '自动检测默认值') + ' · ' +
+        budget.toLocaleString(undefined, {maximumFractionDigits: 1}) + ' MiB (' +
+        (budget / 1024).toLocaleString(undefined, {maximumFractionDigits: 2}) + ' GiB)'
+      : T('Detecting memory…', '正在检测内存…');
+    return `<details><summary>${T('Advanced extraction settings', '高级提取设置')}</summary>
+      ${row(T('Extraction memory budget', '提取内存预算'),
+        h(defaultLabel) + ' · ' + T('Leave blank to use the detected default.', '留空可使用自动检测的默认值。'),
+        `<form class="row gap-8" data-settings-extraction-memory>
+          <input class="input mono" type="number" step="any" aria-label="${T('Memory budget in MiB', '内存预算（MiB）')}"
+            value="${h(S0().extraction_memory_budget_mb)}" placeholder="${Number.isFinite(budget) ? h(budget) : ''}">
+          <button class="btn sm" type="submit">${T('Save', '保存')}</button>
+        </form>`)}
+    </details>`;
+  }
   function lockedCtl(label, note) {
     return `<span class="pill locked-setting" title="${h(note || '')}">${icon('lock', 12)} ${h(label)}</span>`;
   }
@@ -633,6 +651,7 @@
       <div class="card pad">
         ${row(T('Default export folder', '默认导出文件夹'), T('Default destination for Data Extraction tables and feature definitions. Research project folders are chosen in their own workflows.', '用于「数据提取」生成的表格和特征说明；研究项目文件夹在各自工作流中选择。'),
           pathCtl('export_dir', T('Not set - EasyICU creates a local run folder when extracting', '未设置 - 抽取时 EasyICU 会创建本地运行文件夹'), 'download'))}
+        ${extractionMemorySetting()}
       </div>
 
       <div class="sec-stack" id="set-privacy"><div class="lbl">${T('Privacy', '隐私')}</div><h2>${T('Local-first guarantees', '本地优先保障')}</h2></div>
@@ -730,6 +749,29 @@
           });
         }
       };
+      root.querySelectorAll('[data-settings-extraction-memory]').forEach(form => {
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          const input = form.querySelector('input');
+          const value = input.value === '' ? null : input.valueAsNumber;
+          if (value !== null && (!Number.isFinite(value) || value <= 0)) {
+            setNotice(T('Enter a positive memory budget in MiB.', '请输入大于零的内存预算（MiB）。'));
+            return;
+          }
+          const patch = {extraction_memory_budget_mb: value};
+          const limit = Number((S0().extraction_memory_budget_default || {}).limit_mb);
+          if (value !== null && value > limit) {
+            if (!window.confirm(T('Use a budget above the detected memory limit?', '使用超过检测到的内存上限的预算？'))) return;
+            patch.extraction_memory_budget_confirmed_mb = value;
+          }
+          try {
+            await window.EU_API.saveSettings(patch);
+            setNotice(T('Extraction memory budget saved.', '提取内存预算已保存。'));
+          } catch (error) {
+            setNotice(error.message);
+          }
+        });
+      });
       root.querySelectorAll('[data-settings-cap-tab]').forEach(btn => {
         btn.addEventListener('click', e => {
           e.preventDefault();

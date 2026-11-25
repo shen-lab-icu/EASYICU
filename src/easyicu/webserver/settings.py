@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import easyicu
+from easyicu.runtime.memory_manager import positive_memory_budget_mb, resolve_extraction_memory_budget
 from easyicu.webserver import state_paths, storage_locations
 from easyicu.webserver.host_security import local_access_policy
 from easyicu.webserver.input_validation import parse_bool
@@ -50,6 +51,8 @@ DEFAULTS: Dict[str, Any] = {
     "language": "en",  # "en" | "zh"
     "data_mode": "demo",  # "demo" | "real"
     "export_dir": None,
+    "extraction_memory_budget_mb": None,
+    "extraction_memory_budget_confirmed_mb": None,
     "data_dir": None,
     "project_dir": None,
     "data_dir_confirmed": False,
@@ -94,6 +97,12 @@ def _optional_path(value: Any) -> str | None:
     return text or None
 
 
+def _optional_memory_budget(value: Any) -> float | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return positive_memory_budget_mb(value)
+
+
 def _support_contact(value: Any) -> str:
     if not isinstance(value, str):
         return ""
@@ -126,6 +135,8 @@ _COERCE = {
     "language": _choice("language"),
     "data_mode": _choice("data_mode"),
     "export_dir": _optional_path,
+    "extraction_memory_budget_mb": _optional_memory_budget,
+    "extraction_memory_budget_confirmed_mb": _optional_memory_budget,
     "data_dir": _optional_path,
     "project_dir": _optional_path,
     "data_dir_confirmed": parse_bool,
@@ -162,6 +173,22 @@ class SettingsValidationError(ValueError):
             "reason": str(self),
             "rejected": self.rejected,
         }
+
+
+def extraction_memory_budget(settings: Dict[str, Any]):
+    budget = resolve_extraction_memory_budget(
+        settings.get("extraction_memory_budget_mb"), source="user_setting",
+    )
+    if (
+        budget.budget_mb > budget.effective_memory.effective_total_mb
+        and settings.get("extraction_memory_budget_confirmed_mb") != budget.budget_mb
+    ):
+        raise SettingsValidationError([{
+            "key": "extraction_memory_budget_mb",
+            "code": "memory_budget_confirmation_required",
+            "reason": "Confirm the extraction budget above the detected memory limit.",
+        }])
+    return budget
 
 
 def _validate_patch(patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -337,6 +364,18 @@ def update_settings(patch: Dict[str, Any], *, config_path: Path | None = None) -
     apply would leave the client's view and the file disagreeing.
     """
     accepted = _validate_patch(patch)
+    if {"extraction_memory_budget_mb", "extraction_memory_budget_confirmed_mb"} & accepted.keys():
+        if "extraction_memory_budget_mb" not in accepted:
+            raise SettingsValidationError([{
+                "key": "extraction_memory_budget_confirmed_mb",
+                "code": "invalid_value",
+                "reason": "Send the budget and its confirmation together.",
+            }])
+        requested = accepted.get("extraction_memory_budget_mb")
+        resolved = extraction_memory_budget(accepted)
+        accepted["extraction_memory_budget_confirmed_mb"] = (
+            requested if resolved.budget_mb > resolved.effective_memory.effective_total_mb else None
+        )
     # The administrator can target an inactive instance without changing this
     # process's EASYICU_HOME or the browser's settings store.
     with _LOCK, _file_lock(config_path):
@@ -399,6 +438,11 @@ def about() -> Dict[str, Any]:
 def settings_response(settings: Dict[str, Any]) -> Dict[str, Any]:
     """Build the browser view without exposing the hosted export directory."""
     result = {**settings, "about": about()}
+    budget = resolve_extraction_memory_budget()
+    result["extraction_memory_budget_default"] = {
+        **budget.to_manifest_dict(),
+        "limit_mb": budget.effective_memory.effective_total_mb,
+    }
     if is_hosted():
         result.pop("export_dir", None)
         for key in storage_locations.STORAGE_KEYS:

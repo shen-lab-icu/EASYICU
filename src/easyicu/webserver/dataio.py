@@ -74,6 +74,7 @@ from easyicu.export_publication import (
     unpublished_reason,
     verify_member_integrity,
 )
+from easyicu.runtime.memory_manager import ExtractionMemoryBudget, resolve_extraction_memory_budget
 from easyicu.outcome_availability import structural_outcome_unavailability
 from easyicu.scores.aki_profiles import renal_bundle_column_unavailability
 from easyicu.webserver import entity_ids as entity_id_contract
@@ -1065,6 +1066,9 @@ def _write_frame(df: Any, dest: Path, export_format: str) -> int:
     else:
         df.to_csv(dest, index=False)
     return rows
+
+
+_standard_write_frame = _write_frame
 
 
 def _safe_slug(value: Any, fallback: str = "export") -> str:
@@ -2844,6 +2848,119 @@ def _export_time_resolution(
     }
 
 
+def _write_export_module_attempt(
+    batch_size, out, *, mod, load_plan, module_concepts, load_kwargs,
+    cohort_contract, sepsis_load_kwargs, stay_time_upper_bounds, export_format,
+    provenance_capture,
+):
+    import easyicu.api as api
+    from easyicu.api import extraction
+    from easyicu.config import load_src_cfg
+    from easyicu.resources import load_dictionary
+    from easyicu.source_bounds import bounds_scope
+
+    database = load_kwargs["database"]
+    metadata_database = str(database).strip().lower()
+    metadata_dictionary = load_dictionary(include_sofa2=True, source_name=metadata_database)
+    metadata_class_prefixes = tuple(
+        str(value).strip().lower()
+        for value in load_src_cfg(metadata_database).class_prefix
+        if str(value).strip()
+    )
+    ext = _EXPORT_EXT.get(export_format, "csv")
+    module_availability: Dict[str, ConceptAvailabilityRecord] = {}
+    metadata_file_bindings = []
+    runtime_unavailable = []
+    with bounds_scope() as module_source_records:
+        df = extraction._load_module_concepts(
+            api.load_concepts,
+            module_name=mod,
+            load_kwargs={
+                **load_kwargs,
+                "batch_size": batch_size,
+                "availability_sink": module_availability,
+                "_provenance_sink": provenance_capture.recorder(
+                    concepts=list(load_plan.source_concepts),
+                    cohort_contract=cohort_contract,
+                    resolver_parameters=sepsis_load_kwargs,
+                ),
+            },
+        )
+    if isinstance(df, dict):
+        df = {
+            key: _materialize_concept_load_plan(sub, load_plan)
+            for key, sub in df.items()
+        }
+    else:
+        df = _materialize_concept_load_plan(df, load_plan)
+        if mod == "sofa2_score" and "sofa2" in df:
+            # Use native publication's R8 total while preserving
+            # the web frame's existing receipt columns and dtypes.
+            rebuilt = extraction._recompute_native_sofa2_aggregate_frame(
+                df.copy(deep=False), module=mod,
+                requested_concepts=module_concepts, database=database,
+            )
+            df["sofa2"] = rebuilt["sofa2"].astype(df["sofa2"].dtype)
+            del rebuilt
+    written: List[Dict[str, Any]] = []
+    frames = ((f"{mod}__{key}.{ext}", frame) for key, frame in df.items()) if isinstance(
+        df, dict
+    ) else ((f"{mod}.{ext}", df),)
+    for fname, frame in frames:
+        if mod not in {"demographics", "outcome"}:
+            frame, _ = extraction._enforce_native_export_time_axis(
+                frame, module=mod, database=database,
+                stay_time_upper_bounds=stay_time_upper_bounds,
+            )
+        frame, statuses = _prepare_export_availability(
+            frame, module=mod, plan=load_plan,
+            records=module_availability, dictionary=metadata_dictionary,
+        )
+        binding = _build_export_file_metadata_binding(
+            relative_path=fname,
+            module=mod,
+            frame=frame,
+            concept_ids=module_concepts,
+            database=metadata_database,
+            database_class_prefixes=metadata_class_prefixes,
+            dictionary=metadata_dictionary,
+        )
+        rows = _write_frame(frame, out / fname, export_format)
+        written.append(
+            {
+                "file": fname,
+                "module": mod,
+                "concepts": len(module_concepts),
+                "concept_ids": list(module_concepts),
+                "rows": rows,
+                **_export_time_resolution(
+                    mod, frame, module_concepts, identity_column=binding.identity_column,
+                ),
+                **member_digest_record(out / fname),
+                "column_metadata_columns": list(binding.columns),
+                "concept_status": statuses,
+            }
+        )
+        metadata_file_bindings.append(binding)
+    for concept in module_concepts:
+        unavailable_status = next((
+            entry["concept_status"][concept]
+            for entry in written
+            if entry["concept_status"].get(concept, {}).get("availability")
+            == "structurally_unavailable_placeholder"
+        ), None)
+        if unavailable_status is not None:
+            runtime_unavailable.append({
+                "concept_id": concept, "module": mod, "database": database,
+                "status": "structurally_unavailable",
+                "reason_code": unavailable_status["reason_code"],
+            })
+    return (
+        written, [binding.to_dict() for binding in metadata_file_bindings], runtime_unavailable,
+        module_source_records, provenance_capture.finish()["snapshots"],
+    )
+
+
 def make_export_runner(
     data_path: str,
     database: str,
@@ -2856,12 +2973,12 @@ def make_export_runner(
     max_patients: Optional[int] = None,
     cohort: Optional[Dict[str, Any]] = None,
     include_feature_definitions: bool = True,
+    memory_budget: Optional[ExtractionMemoryBudget] = None,
 ) -> Any:
     """Build a job runner that extracts the selected feature modules to disk.
 
-    Reuses the public extraction API (``easyicu.api.load_concepts``) one module
-    at a time, sharing raw reads across modules via ``api.keep_cache`` (the bulk
-    rule from CLAUDE.md). Each module is written as ``{module}.{ext}`` plus a
+    Loads and writes each module in a guarded worker. Each module is
+    written as ``{module}.{ext}`` plus a
     ``_manifest.json``. ``max_patients`` caps the cohort (None = all). Emits one
     ``progress`` event per module.
     """
@@ -2876,7 +2993,9 @@ def make_export_runner(
 
     def runner(job: Any) -> Dict[str, Any]:
         import json
+        import shutil
         import time
+        from functools import partial
 
         require_path(data_path)
         from easyicu.synthetic_sources import verify_source
@@ -2891,9 +3010,12 @@ def make_export_runner(
 
         import easyicu.api as api
         from easyicu.api import extraction
+        from easyicu.source_bounds import bounds_totals
+        from easyicu.api.concepts import load_concepts as standard_load_concepts
         from easyicu.concept.catalog import CONCEPT_GROUPS_INTERNAL
         from easyicu.concept.metadata_sidecar import (
             EXPORT_PHYSICAL_SCOPE,
+            ColumnMetadataFileBinding,
             ColumnMetadataSidecar,
             write_content_addressed_sidecar,
         )
@@ -2902,6 +3024,9 @@ def make_export_runner(
         from easyicu.concept.provenance_capture import ExtractionProvenanceCapture
 
         provenance_capture = ExtractionProvenanceCapture()
+        provenance_snapshots = []
+        budget = memory_budget or resolve_extraction_memory_budget()
+        rss_guard = {}
 
         # Internal SIC case fields are opt-in and excluded from the ordinary
         # default catalog; explicit authorized callers may select this module.
@@ -2923,7 +3048,6 @@ def make_export_runner(
             sel_modules, concepts, CONCEPT_GROUPS_INTERNAL
         )
         sel = [m for m in sel_modules if concept_plan.get(m)]
-        ext = _EXPORT_EXT.get(export_format, "csv")
         out = _resolve_export_out_dir(
             out_dir=out_dir,
             database=database,
@@ -2972,6 +3096,7 @@ def make_export_runner(
             database,
             sel,
             cohort_size,
+            available_memory_mb=budget.planning_available_mb,
         ).to_dict()
         if getattr(job, "cancel_requested", False):
             return {
@@ -3047,8 +3172,6 @@ def make_export_runner(
         # Every module's source-value counts (bounds drops, non-numeric
         # values with their private per-stay ledger), for the shared
         # pre-commit gate before the root manifest (B-IMPLICIT-GATE).
-        from easyicu.source_bounds import bounds_scope, bounds_totals
-
         source_value_counts: Dict[str, Dict[str, Any]] = {}
         with api.keep_cache(database=database, data_path=str(data_path)):
             for i, mod in enumerate(sel, start=1):
@@ -3073,17 +3196,12 @@ def make_export_runner(
                     database,
                     [mod],
                     cohort_size,
+                    available_memory_mb=budget.planning_available_mb,
                 ).to_dict()
                 module_resource_plans[mod] = module_resource_plan
                 # The cohort's observation window is not a scoring window: a
                 # module's SOFA and SOFA-2 keep their own (``cohort_execution``).
                 module_kwargs: Dict[str, Any] = subhour_load_options(mod)
-                # Explicitly carry the owner decision into load_concepts so its
-                # legacy estimate cannot silently re-batch a measured fast path.
-                # ``batch_size == cohort_size`` is one scan / one patient batch.
-                module_kwargs["batch_size"] = int(module_resource_plan["batch_size"])
-                module_availability: Dict[str, ConceptAvailabilityRecord] = {}
-                module_kwargs["availability_sink"] = module_availability
                 if module_resource_plan["mode"] == "patient_batches":
                     job.emit(
                         {
@@ -3099,12 +3217,6 @@ def make_export_runner(
                     )
                 if _module_uses_sepsis_kwargs(list(load_plan.source_concepts)):
                     module_kwargs.update(sepsis_load_kwargs)
-                module_kwargs["_provenance_sink"] = provenance_capture.recorder(
-                    concepts=list(load_plan.source_concepts),
-                    cohort_contract=cohort_info.get("cohort_contract") or {},
-                    resolver_parameters=(sepsis_load_kwargs if _module_uses_sepsis_kwargs(
-                        list(load_plan.source_concepts)) else {}),
-                )
                 from easyicu.datasource import (
                     DuckDBQueryInterrupted,
                     get_duckdb_interrupt_callback,
@@ -3145,137 +3257,56 @@ def make_export_runner(
                             modules=sel, stay_time_upper_bounds=stay_time_upper_bounds,
                             required=True,
                         )
-                    # Share the grouped export's score owner so point organs
-                    # cannot replace rolling companions or change its row set.
-                    with bounds_scope() as module_source_records:
-                        df = extraction._load_module_concepts(
-                            api.load_concepts,
-                            module_name=mod,
-                            load_kwargs=dict(
-                                concepts=list(load_plan.source_concepts),
-                                patient_ids=patient_ids,
-                                database=database,
-                                data_path=str(data_path),
-                                use_sofa2=use_sofa2,
-                                merge=True,
-                                verbose=False,
-                                **module_kwargs,
-                            ),
+                    operation = partial(
+                        _write_export_module_attempt,
+                        mod=mod,
+                        load_plan=load_plan,
+                        module_concepts=module_concepts,
+                        load_kwargs=dict(
+                            concepts=list(load_plan.source_concepts),
+                            patient_ids=patient_ids,
+                            database=database,
+                            data_path=str(data_path),
+                            use_sofa2=use_sofa2,
+                            merge=True,
+                            verbose=False,
+                            **module_kwargs,
+                        ),
+                        cohort_contract=cohort_info.get("cohort_contract") or {},
+                        sepsis_load_kwargs=sepsis_load_kwargs if _module_uses_sepsis_kwargs(
+                            list(load_plan.source_concepts)
+                        ) else {},
+                        stay_time_upper_bounds=stay_time_upper_bounds,
+                        export_format=export_format,
+                        provenance_capture=ExtractionProvenanceCapture(),
+                    )
+                    size = int(module_resource_plan["batch_size"])
+                    if api.load_concepts is standard_load_concepts and _write_frame is _standard_write_frame:
+                        def publish(directory, result):
+                            for entry in result[0]:
+                                shutil.move(directory / entry["file"], out / entry["file"])
+
+                        module_result, rss_guard[mod] = extraction.run_guarded_extraction(
+                            operation, database=database, module=mod, cohort_size=cohort_size,
+                            batch_size=size, budget=budget, data_path=str(data_path),
+                            publish=publish, cancelled=lambda: getattr(job, "cancel_requested", False),
                         )
-                    source_value_counts[mod] = {
-                        "source_bounds": bounds_totals(module_source_records)
-                    }
-                except DuckDBQueryInterrupted:
+                    else:
+                        # An embedded loader may close over process-local state.
+                        module_result = operation(size, out)
+                    written, bindings, unavailable, source_records, snapshots = module_result
+                    metadata_file_bindings.extend(
+                        ColumnMetadataFileBinding.from_dict(binding) for binding in bindings
+                    )
+                    runtime_unavailable.extend(unavailable)
+                    source_value_counts[mod] = {"source_bounds": bounds_totals(source_records)}
+                    provenance_snapshots.extend(snapshots)
+                except (DuckDBQueryInterrupted, extraction.ExtractionWorkerCancelled):
                     if getattr(job, "cancel_requested", False):
                         break
                     raise
                 finally:
                     unregister_cancel()
-                if isinstance(df, dict):
-                    df = {
-                        key: _materialize_concept_load_plan(sub, load_plan)
-                        for key, sub in df.items()
-                    }
-                else:
-                    df = _materialize_concept_load_plan(df, load_plan)
-                    if mod == "sofa2_score" and "sofa2" in df:
-                        # Use native publication's R8 total while preserving
-                        # the web frame's existing receipt columns and dtypes.
-                        rebuilt = extraction._recompute_native_sofa2_aggregate_frame(
-                            df.copy(deep=False), module=mod,
-                            requested_concepts=module_concepts, database=database,
-                        )
-                        df["sofa2"] = rebuilt["sofa2"].astype(df["sofa2"].dtype)
-                        del rebuilt
-                written: List[Dict[str, Any]] = []
-                if isinstance(df, dict):
-                    for key, sub in df.items():
-                        if mod not in {"demographics", "outcome"}:
-                            sub, _ = extraction._enforce_native_export_time_axis(
-                                sub, module=mod, database=database,
-                                stay_time_upper_bounds=stay_time_upper_bounds,
-                            )
-                        fname = f"{mod}__{key}.{ext}"
-                        sub, statuses = _prepare_export_availability(
-                            sub, module=mod, plan=load_plan,
-                            records=module_availability, dictionary=metadata_dictionary,
-                        )
-                        binding = _build_export_file_metadata_binding(
-                            relative_path=fname,
-                            module=mod,
-                            frame=sub,
-                            concept_ids=module_concepts,
-                            database=metadata_database,
-                            database_class_prefixes=metadata_class_prefixes,
-                            dictionary=metadata_dictionary,
-                        )
-                        rows = _write_frame(sub, out / fname, export_format)
-                        written.append(
-                            {
-                                "file": fname,
-                                "module": mod,
-                                "concepts": len(module_concepts),
-                                "concept_ids": list(module_concepts),
-                                "rows": rows,
-                                **_export_time_resolution(
-                                    mod, sub, module_concepts, identity_column=binding.identity_column,
-                                ),
-                                **member_digest_record(out / fname),
-                            }
-                        )
-                        written[-1]["column_metadata_columns"] = list(binding.columns)
-                        written[-1]["concept_status"] = statuses
-                        metadata_file_bindings.append(binding)
-                else:
-                    if mod not in {"demographics", "outcome"}:
-                        df, _ = extraction._enforce_native_export_time_axis(
-                            df, module=mod, database=database,
-                            stay_time_upper_bounds=stay_time_upper_bounds,
-                        )
-                    fname = f"{mod}.{ext}"
-                    df, statuses = _prepare_export_availability(
-                        df, module=mod, plan=load_plan,
-                        records=module_availability, dictionary=metadata_dictionary,
-                    )
-                    binding = _build_export_file_metadata_binding(
-                        relative_path=fname,
-                        module=mod,
-                        frame=df,
-                        concept_ids=module_concepts,
-                        database=metadata_database,
-                        database_class_prefixes=metadata_class_prefixes,
-                        dictionary=metadata_dictionary,
-                    )
-                    rows = _write_frame(df, out / fname, export_format)
-                    written.append(
-                        {
-                            "file": fname,
-                            "module": mod,
-                            "concepts": len(module_concepts),
-                            "concept_ids": list(module_concepts),
-                            "rows": rows,
-                            **_export_time_resolution(
-                                mod, df, module_concepts, identity_column=binding.identity_column,
-                            ),
-                            **member_digest_record(out / fname),
-                        }
-                    )
-                    written[-1]["column_metadata_columns"] = list(binding.columns)
-                    written[-1]["concept_status"] = statuses
-                    metadata_file_bindings.append(binding)
-                for concept in module_concepts:
-                    unavailable_status = next((
-                        entry["concept_status"][concept]
-                        for entry in written
-                        if entry["concept_status"].get(concept, {}).get("availability")
-                        == "structurally_unavailable_placeholder"
-                    ), None)
-                    if unavailable_status is not None:
-                        runtime_unavailable.append({
-                            "concept_id": concept, "module": mod, "database": database,
-                            "status": "structurally_unavailable",
-                            "reason_code": unavailable_status["reason_code"],
-                        })
                 files.extend(written)
                 job.emit(
                     {
@@ -3346,7 +3377,11 @@ def make_export_runner(
             modules=sel, stay_time_upper_bounds=stay_time_upper_bounds or {},
             required=True,
         )
-        data_provenance = provenance_capture.finish()
+        from easyicu.concept.provenance import ExportDataProvenance
+
+        data_provenance = ExportDataProvenance.model_validate({
+            **provenance_capture.finish(), "snapshots": provenance_snapshots,
+        }).model_dump(mode="json")
         sic_clock = None
         if "sic_case_landmark" in sel:
             from easyicu.webserver.sic_export_clock import sic_export_clock
@@ -3391,6 +3426,8 @@ def make_export_runner(
             },
             "resource_plan": resource_plan,
             "module_resource_plans": module_resource_plans,
+            "resource_budget": budget.to_manifest_dict(),
+            "rss_guard": rss_guard,
             "concept_availability": {
                 "structurally_unavailable_count": len(unavailable_concepts),
                 "structurally_unavailable": unavailable_concepts,
@@ -3448,6 +3485,8 @@ def make_export_runner(
             ),
             "resource_plan": resource_plan,
             "module_resource_plans": module_resource_plans,
+            "resource_budget": budget.to_manifest_dict(),
+            "rss_guard": rss_guard,
             "column_metadata": metadata_ref.file,
             "column_metadata_sha256": metadata_ref.sha256,
         }

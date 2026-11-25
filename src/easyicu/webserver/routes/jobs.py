@@ -201,6 +201,7 @@ def submit_extraction(body: Dict[str, Any], *, submit=None) -> dict:
     settings = settings_store.load_settings()
     out_dir = body.get("out_dir") or (None if hosted.is_hosted() else settings.get("export_dir"))
     try:
+        memory_budget = settings_store.extraction_memory_budget(settings)
         export_runner = dataio.make_export_runner(
             data_path=path,
             database=database,
@@ -212,10 +213,13 @@ def submit_extraction(body: Dict[str, Any], *, submit=None) -> dict:
             create_run_subdir=True,
             max_patients=body.get("max_patients"),
             cohort=body.get("cohort"),
+            memory_budget=memory_budget,
             include_feature_definitions=body_bool(
                 body, "include_feature_definitions", True
             ),
         )
+    except settings_store.SettingsValidationError as exc:
+        raise HTTPException(status_code=400, detail=exc.detail) from exc
     except SubhourSelectionError as exc:
         status_code = 403 if exc.code == HOSTED_SUBHOUR_CODE else 400
         raise HTTPException(status_code=status_code, detail=exc.detail) from exc
