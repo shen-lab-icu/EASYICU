@@ -2,6 +2,7 @@
 from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from functools import cached_property
 import http.client
 from http.server import BaseHTTPRequestHandler
 import importlib
@@ -23,6 +24,47 @@ DEFAULT_MODEL, MAX_REQUEST = "gpt-6-luna", 4 * 1024 * 1024
 
 def strict_json(payload: bytes | str) -> Any:
     return import_s2432("collect").strict_json(payload.decode("utf-8") if isinstance(payload, bytes) else payload)
+
+
+REPLAY_TEMPLATE = '''"""Re-run this study's EasyICU engine=pi tool calls in their original order.
+
+Usage: python pe_tool_replay.py <workspace> [<source_path>]
+Each call goes through the same registry and privacy guard; only aggregate outputs are printed.
+"""
+import json
+import sys
+from pathlib import Path
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import dispatch
+
+CALLS = json.loads(r\'\'\'{calls}\'\'\')
+SOURCE = json.loads(r\'\'\'{source}\'\'\')
+
+
+def main(workspace: str, source_path: str | None = None) -> None:
+    root = Path(workspace)
+    source = {{**SOURCE, **({{"path": source_path}} if source_path else {{}})}}
+    ctx = ToolContext(session_id="replay", run_id="replay", workspace=root, source=source,
+                      config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl")
+    for call in CALLS:
+        result = dispatch(call["tool"], call["arguments"], ctx)
+        print(call["tool"], result.get("status"), result.get("summary", ""))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:3])
+'''
+def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
+    """Bind the product's verified demo cache when the staged archive is that release, else the staged raw files."""
+    database = stage.get("library_database", stage.get("db", "miiv"))
+    storage = importlib.import_module("easyicu.webserver.demo_source_storage")
+    for spec in storage.SOURCES:
+        if spec.archive_sha256 and spec.archive_sha256 == stage.get("archive_sha256"):
+            raw = storage.source_paths(spec).raw
+            if storage.verified_public_demo_raw(raw) is not None:
+                return {"database": database, "path": str(raw), "format": "parquet"}
+    return {"database": database, "path": str(run / "data" / stage["raw_directory"]), "format": "csv.gz"}
 
 
 def project_tools(request: dict[str, Any], allowed_names: set[str]) -> set[str] | None:
@@ -65,15 +107,32 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         if not isinstance(name, str) or name not in self.allowed_tools or not isinstance(arguments, dict):
             return {"status": "error", "error_code": "invalid_tool_request", "summary": "Tool rejected by allowlist.", "data": {}, "files": [], "guard": "blocked"}
         registry = importlib.import_module("easyicu.pi_engine.registry")
-        ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work", source={"database": self.stage.get("library_database", self.stage.get("db", "miiv")), "path": str(self.run / "data" / self.stage["raw_directory"]), "format": "csv.gz"}, config=self.config, guard_log=self.run / "work/guard_log.jsonl")
+        ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work", source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl")
         try:
             result = registry.dispatch(name, arguments, ctx)
             if not isinstance(result, dict):
                 raise TypeError("non_dict_tool_result")
+            if result.get("status") == "ok":
+                self.call_log.append({"tool": name, "arguments": arguments})
             return result
         except Exception as exc:
             err = type(exc).__name__
             return {"status": "error", "error_code": err, "summary": f"Tool dispatch failed ({err}).", "data": {}, "files": [], "guard": "blocked"}
+
+    @cached_property
+    def source(self) -> dict[str, str]:
+        return bound_source(self.run, self.stage)
+
+    @cached_property
+    def call_log(self) -> list[dict[str, Any]]:
+        return []
+
+    def write_replay(self, path: Path) -> None:
+        """Write the run's successful pe_* calls as a runnable script (the analysis entry point)."""
+        if not self.call_log:
+            return
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(REPLAY_TEMPLATE.format(calls=json.dumps(self.call_log, indent=1, ensure_ascii=True), source=json.dumps(self.source)), encoding="utf-8")
 
     def consume(self, event: dict[str, Any]) -> None:
         if event.get("type") not in {"response.completed", "response.incomplete"}:

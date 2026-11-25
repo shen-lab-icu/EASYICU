@@ -5,7 +5,7 @@ Work in this order and keep going until the package is exported:
 2. Build the analysis table with pe_data_build_table (population, concept windows, outcomes).
 3. Analyse with pe_methods_* (Table 1, the primary estimate with its interval, sensible secondary or sensitivity analyses). Use pe_sandbox_run_python for anything the methods do not cover, and keep the analysis code in code/.
 4. Record every reported number with pe_results_record (cohort flow, definitions, estimates, tables, limitations). Label unsupported estimates with the reason.
-5. Cite only what pe_literature_search returns.
+5. Search the literature with pe_literature_search for background and comparable studies; cite only what it returns.
 6. Check with pe_validators_* and pe_numeric_audit_manuscript; fix what they flag.
 7. Render with pe_results_write_manuscript, then finish with pe_export_package.
 

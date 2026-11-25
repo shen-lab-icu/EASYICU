@@ -180,6 +180,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 gateway.audit(events_sink, {"type": "task.complete", "timestamp": meter_mod.utc_now(), "exit_code": exit_code})
                 gateway.shutdown()
                 service.join()
+            gateway.write_replay(root / "work/code/pe_tool_replay.py")
             failure = failure or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
             exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)

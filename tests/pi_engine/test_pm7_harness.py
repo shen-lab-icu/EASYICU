@@ -481,3 +481,42 @@ def test_codex_bridge_offline_check_no_auth_and_auth_hidden(private_scratch: Pat
     payload = json.loads(proc.stdout.strip().splitlines()[-1])
     assert payload == {"ok": False, "available": []}
 
+
+
+@pytest.mark.parametrize("archive, verified, expected", [
+    ("a" * 64, True, "cache"),
+    ("a" * 64, False, "staged"),
+    ("b" * 64, True, "staged"),
+], ids=["verified-cache", "unverified-cache", "other-release"])
+def test_gateway_binds_verified_demo_cache_only(monkeypatch, tmp_path: Path, archive, verified, expected):
+    storage = importlib.import_module("easyicu.webserver.demo_source_storage")
+    cache = tmp_path / "cache" / "raw"
+    spec = types.SimpleNamespace(archive_sha256="a" * 64)
+    monkeypatch.setattr(storage, "SOURCES", (spec,))
+    monkeypatch.setattr(storage, "source_paths", lambda _spec: types.SimpleNamespace(raw=cache))
+    monkeypatch.setattr(storage, "verified_public_demo_raw", lambda raw: spec if verified and raw == cache else None)
+    stage = {"db": "miiv", "raw_directory": "demo-release", "archive_sha256": archive}
+    source = gateway_pi.bound_source(tmp_path / "run", stage)
+    if expected == "cache":
+        assert source == {"database": "miiv", "path": str(cache), "format": "parquet"}
+    else:
+        assert source == {"database": "miiv", "path": str(tmp_path / "run/data/demo-release"), "format": "csv.gz"}
+
+
+def test_gateway_writes_runnable_replay_of_successful_calls(monkeypatch, tmp_path: Path):
+    registry = importlib.import_module("easyicu.pi_engine.registry")
+    results = {"pe_data_sources": {"status": "ok"}, "pe_concepts_search": {"status": "error"}}
+    monkeypatch.setattr(registry, "dispatch", lambda name, args, ctx: results[name])
+    gw = types.SimpleNamespace(allowed_tools=set(results), run=tmp_path / "run", config=EngineConfig(engine="pi"),
+                               source={"database": "miiv", "path": str(tmp_path / "src"), "format": "parquet"}, call_log=[])
+    for name in ("pe_data_sources", "pe_concepts_search"):
+        gateway_pi.PiGateway.dispatch_tool(gw, name, {"query": "lactate"} if name != "pe_data_sources" else {})
+    script = tmp_path / "run/work/code/pe_tool_replay.py"
+    gateway_pi.PiGateway.write_replay(gw, script)
+    workspace = tmp_path / "replay_ws"
+    workspace.mkdir()
+    proc = subprocess.run([sys.executable, str(script), str(workspace)], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.splitlines()[0].startswith("pe_data_sources ok")
+    assert "pe_concepts_search" not in script.read_text()
