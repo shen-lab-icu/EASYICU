@@ -446,16 +446,23 @@ _UNKNOWN_CONCEPT_ID = re.compile(r"unknown concept_id:\s*(\S+)")
 def _unknown_concept_ids(exc: BaseException) -> tuple[str, ...]:
     """Concept ids the plan names that static dictionary validation rejects."""
 
+    from easyicu.resources import UnregisteredDefinitionError
+
     errors = getattr(exc, "errors", None)
     messages: list[str] = []
+    found: list[str] = []
     if callable(errors):
         try:
-            messages = [str(item.get("msg", "")) for item in errors()]
+            for item in errors():
+                error = (item.get("ctx") or {}).get("error")
+                if isinstance(error, UnregisteredDefinitionError):
+                    found.append(error.identifier)
+                else:
+                    messages.append(str(item.get("msg", "")))
         except Exception:  # pragma: no cover - pydantic shape change
             messages = []
-    if not messages:
+    if not messages and not found:
         messages = [str(exc)]
-    found: list[str] = []
     for message in messages:
         for match in _UNKNOWN_CONCEPT_ID.finditer(message):
             found.append(match.group(1))

@@ -352,6 +352,12 @@ def test_populated_source_keeps_antibiotic_owned_infection_times(tmp_path, monke
                 **score_kwargs,
             )
             expected = dataio._materialize_concept_load_plan(expected, plan)
+            if expected.empty:
+                # Publication gives empty longitudinal axes their physical
+                # schema even when the direct concept loader leaves them object.
+                expected = expected.copy()
+                expected[expected.columns[0]] = pd.Series(dtype="int64")
+                expected["charttime"] = pd.Series(dtype="float64")
             actual = pd.read_parquet(paths.export / entry["file"])
             if module == "sofa2_score":
                 flag = "sofa2_all_components_missing"
