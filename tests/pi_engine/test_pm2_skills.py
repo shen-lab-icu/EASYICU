@@ -1,0 +1,254 @@
+"""Tests for EasyICU pi-coding-agent skill files (PM2).
+
+Verifies each skill under ``src/easyicu/pi_engine/skills/`` against:
+- pi-coding-agent 1.6.0 frontmatter & skill validation rules
+  (``dist/utils/frontmatter.js:4-25``, ``dist/core/skills.js:9-11,61-89,208-266``)
+- Real pi-coding-agent 1.6.0 ``loadSkillsFromDir`` / ``formatSkillsForPrompt`` via Node
+  when the pinned node_modules package is present
+- Size budget (about one screen) and bilingual English + Chinese terminology
+- Alignment with ``easyicu.pi_engine.contracts.ResultsDocument``
+- Absence of patient/stay identifiers and benchmark/evaluation phrases
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from easyicu.pi_engine.contracts import ResultsDocument
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SKILLS_DIR = REPO_ROOT / "src" / "easyicu" / "pi_engine" / "skills"
+PI_SKILLS_JS = (
+    Path.home()
+    / "easyicu_dev9"
+    / "m1"
+    / "code_b1a43dbee"
+    / "src"
+    / "easyicu"
+    / "webserver"
+    / "pi_copilot"
+    / "node_app"
+    / "node_modules"
+    / "@earendil-works"
+    / "pi-coding-agent"
+    / "dist"
+    / "core"
+    / "skills.js"
+)
+
+EXPECTED_SKILLS = (
+    "easyicu-data",
+    "easyicu-definitions",
+    "easyicu-study-design",
+    "easyicu-deliverables",
+    "easyicu-disclosure",
+)
+
+# Mirrors @earendil-works/pi-coding-agent 1.6.0 dist/core/skills.js:9-11,66
+MAX_NAME_LENGTH = 64
+MAX_DESCRIPTION_LENGTH = 1024
+NAME_PATTERN = re.compile(r"^[a-z0-9-]+$")
+
+# Size budget: about one screen per skill file
+MIN_LINES = 15
+MAX_LINES = 60
+MAX_BYTES = 4096
+
+CJK_PATTERN = re.compile(r"[\u4e00-\u9fff]")
+
+# Disallowed identifier patterns (no 5+ digit numbers or explicit ID=value pairs)
+LONG_INTEGER_PATTERN = re.compile(r"\b\d{5,}\b")
+ID_VALUE_PATTERN = re.compile(
+    r"\b(?:subject_id|hadm_id|stay_id|icustay_id|patientunitstayid|patientid|admissionid)\s*[:=]\s*['\"]?\d+",
+    re.IGNORECASE,
+)
+
+# Disallowed benchmark / evaluation phrases
+FORBIDDEN_BENCHMARK_PATTERNS = (
+    re.compile(r"\bdev9\b", re.IGNORECASE),
+    re.compile(r"\bs2432\b", re.IGNORECASE),
+    re.compile(r"s2432_import_audit", re.IGNORECASE),
+    re.compile(r"easyicu_datalayer", re.IGNORECASE),
+    re.compile(r"sealed_ref", re.IGNORECASE),
+    re.compile(r"build_ref", re.IGNORECASE),
+    re.compile(r"\b51bf\b", re.IGNORECASE),
+    re.compile(r"\bde1\b", re.IGNORECASE),
+    re.compile(r"\be2_miiv\b", re.IGNORECASE),
+    re.compile(r"\bc180\b", re.IGNORECASE),
+    re.compile(r"\bpm2\b", re.IGNORECASE),
+    re.compile(r"\bs273\b", re.IGNORECASE),
+    re.compile(r"\bs2151\b", re.IGNORECASE),
+    re.compile(r"\bs2138\b", re.IGNORECASE),
+    re.compile(r"\bscorer\b", re.IGNORECASE),
+    re.compile(r"\brubric\b", re.IGNORECASE),
+    re.compile(r"\bbenchmark\b", re.IGNORECASE),
+)
+
+
+def parse_pi_frontmatter(raw_content: str) -> tuple[dict, str]:
+    """Mirror @earendil-works/pi-coding-agent dist/utils/frontmatter.js:4-25."""
+    content = raw_content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    assert content.startswith("---\n"), "Skill must start with '---\\n' YAML frontmatter delimiter"
+    end_idx = content.find("\n---", 3)
+    assert end_idx != -1, "Skill frontmatter missing closing '\\n---' delimiter"
+    yaml_str = content[4:end_idx]
+    body = content[end_idx + 4 :].strip()
+    parsed = yaml.safe_load(yaml_str)
+    assert isinstance(parsed, dict), "Frontmatter must parse to a YAML mapping"
+    return parsed, body
+
+
+def _skill_paths() -> list[Path]:
+    return sorted(p for p in SKILLS_DIR.glob("*.md") if not p.name.startswith("."))
+
+
+def test_expected_skill_files_exist() -> None:
+    found = [p.stem for p in _skill_paths()]
+    assert found == sorted(EXPECTED_SKILLS)
+
+
+@pytest.mark.parametrize("skill_name", EXPECTED_SKILLS)
+def test_skill_frontmatter_and_pi_format(skill_name: str) -> None:
+    path = SKILLS_DIR / f"{skill_name}.md"
+    raw = path.read_text(encoding="utf-8")
+    frontmatter, body = parse_pi_frontmatter(raw)
+
+    name = frontmatter.get("name")
+    assert isinstance(name, str) and name == skill_name
+    assert len(name) <= MAX_NAME_LENGTH
+    assert NAME_PATTERN.fullmatch(name)
+    assert not name.startswith("-") and not name.endswith("-")
+    assert "--" not in name
+
+    description = frontmatter.get("description")
+    assert isinstance(description, str) and description.strip() != ""
+    assert len(description) <= MAX_DESCRIPTION_LENGTH
+
+    assert frontmatter.get("disable-model-invocation") is not True
+    assert body, "Skill body must not be empty"
+
+
+def test_skill_names_unique() -> None:
+    names = [parse_pi_frontmatter(p.read_text(encoding="utf-8"))[0]["name"] for p in _skill_paths()]
+    assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize("skill_name", EXPECTED_SKILLS)
+def test_skill_size_budget_and_bilingual_terms(skill_name: str) -> None:
+    path = SKILLS_DIR / f"{skill_name}.md"
+    raw = path.read_text(encoding="utf-8")
+    lines = raw.splitlines()
+
+    assert MIN_LINES <= len(lines) <= MAX_LINES, (
+        f"{path.name} has {len(lines)} lines (expected {MIN_LINES}..{MAX_LINES})"
+    )
+    byte_len = len(raw.encode("utf-8"))
+    assert byte_len <= MAX_BYTES, f"{path.name} is {byte_len} bytes (max {MAX_BYTES})"
+    assert CJK_PATTERN.search(raw), f"{path.name} should include Chinese terms users write"
+
+
+@pytest.mark.parametrize("skill_name", EXPECTED_SKILLS)
+def test_skill_has_no_identifiers_or_benchmark_phrases(skill_name: str) -> None:
+    path = SKILLS_DIR / f"{skill_name}.md"
+    raw = path.read_text(encoding="utf-8")
+
+    assert LONG_INTEGER_PATTERN.search(raw) is None, f"{path.name} contains a 5+ digit number"
+    assert ID_VALUE_PATTERN.search(raw) is None, f"{path.name} contains an identifier literal"
+    for pattern in FORBIDDEN_BENCHMARK_PATTERNS:
+        assert pattern.search(raw) is None, (
+            f"{path.name} contains forbidden benchmark phrase matching {pattern.pattern!r}"
+        )
+
+
+def test_skill_domain_requirements_and_contracts_alignment() -> None:
+    texts = {
+        name: (SKILLS_DIR / f"{name}.md").read_text(encoding="utf-8")
+        for name in EXPECTED_SKILLS
+    }
+
+    # 1. easyicu-data
+    data_txt = texts["easyicu-data"]
+    for token in ("pe_data_", "pe_concepts_", "<ws>/tables/", "aggregates"):
+        assert token in data_txt.lower() or token in data_txt
+
+    # 2. easyicu-definitions
+    def_txt = texts["easyicu-definitions"]
+    for token in ("registered", "variant", "deviation", "aki_ascertainment"):
+        assert token in def_txt.lower()
+
+    # 3. easyicu-study-design
+    design_txt = texts["easyicu-study-design"].lower()
+    for token in (
+        "time zero",
+        "immortal-time",
+        "prevalent-exposure",
+        "landmark",
+        "confounding",
+        "competing risks",
+        "missing data",
+        "first stay",
+        "all stays",
+        "proportional hazards",
+    ):
+        assert token in design_txt, f"easyicu-study-design missing {token!r}"
+
+    # 4. easyicu-deliverables
+    deliv_txt = texts["easyicu-deliverables"]
+    for field_name in ResultsDocument.model_fields:
+        assert field_name in deliv_txt, f"easyicu-deliverables missing ResultsDocument field {field_name!r}"
+    for token in ("contracts.py", "references.bib", "result_tables.json"):
+        assert token in deliv_txt
+    idx_val = deliv_txt.index("pe_validators_")
+    idx_ms = deliv_txt.index("pe_results_write_manuscript")
+    idx_exp = deliv_txt.index("pe_export_package")
+    assert idx_val < idx_ms < idx_exp, "Finish sequence must be validators -> write_manuscript -> export_package"
+
+    # 5. easyicu-disclosure
+    disc_txt = texts["easyicu-disclosure"].lower()
+    for token in (
+        "cohort flow",
+        "definitions",
+        "units",
+        "exclusions",
+        "missingness",
+        "uncertainty",
+        "limitations",
+        "unsupported",
+        "unsupported_reason",
+    ):
+        assert token in disc_txt, f"easyicu-disclosure missing {token!r}"
+
+
+@pytest.mark.skipif(
+    not PI_SKILLS_JS.exists() or shutil.which("node") is None,
+    reason="pi-coding-agent 1.6.0 node_modules or node binary not present",
+)
+def test_pi_coding_agent_1_6_0_loader_accepts_all_skills() -> None:
+    node_script = (
+        "const { loadSkillsFromDir, formatSkillsForPrompt } = await import(process.argv[1]);"
+        "const res = loadSkillsFromDir({ dir: process.argv[2], source: 'path' });"
+        "const xml = formatSkillsForPrompt(res.skills);"
+        "console.log(JSON.stringify({ skills: res.skills, diagnostics: res.diagnostics, xml }));"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_script, PI_SKILLS_JS.as_uri(), str(SKILLS_DIR)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["diagnostics"] == [], f"Unexpected pi skill diagnostics: {payload['diagnostics']}"
+
+    loaded_names = sorted(skill["name"] for skill in payload["skills"])
+    assert loaded_names == sorted(EXPECTED_SKILLS)
+    for skill in payload["skills"]:
+        assert skill["description"].strip()
+        assert skill["disableModelInvocation"] is False
+        assert f"<name>{skill['name']}</name>" in payload["xml"]
