@@ -28,37 +28,94 @@ def strict_json(payload: bytes | str) -> Any:
     return import_s2432("collect").strict_json(payload.decode("utf-8") if isinstance(payload, bytes) else payload)
 
 
-REPLAY_TEMPLATE = '''"""Re-run this study's EasyICU engine=pi tool calls in their original order.
+REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and source path."""
 
-Usage: python pe_tool_replay.py <workspace> <source_path>
-Each call goes through the same registry and privacy guard; only aggregate outputs are printed.
-"""
 import json
+import math
 import sys
+from itertools import zip_longest
 from pathlib import Path
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.tools_replication import bind_demo_source
+from easyicu.pi_engine.workspace import atomic_write
 
 CALLS = json.loads({calls!r})
 SOURCE = json.loads({source!r})
+TOLERANCE = 1e-8
 
 
-def main(workspace: str, source_path: str) -> None:
+def estimate_deviation(before, after):
+    recorded, replayed = before.get("estimate"), after.get("estimate")
+    difference = abs(recorded - replayed) if None not in (recorded, replayed) else None
+    fields = (("label", None), ("measure", None), ("supported", True))
+    same_metadata = all(before.get(key, default) == after.get(key, default) for key, default in fields)
+    passed = bool(before and after) and same_metadata and all(
+        left == right if left is None or right is None
+        else math.isclose(left, right, rel_tol=TOLERANCE, abs_tol=TOLERANCE)
+        for key in ("estimate", "ci_low", "ci_high", "p_value")
+        for left, right in [(before.get(key), after.get(key))]
+    )
+    return {{
+        "recorded": recorded,
+        "replayed": replayed,
+        "abs_diff": difference,
+        "rel_diff": difference / abs(recorded) if difference is not None and recorded else None,
+        "tolerance": TOLERANCE,
+        "passed": passed,
+    }}
+
+
+def main(workspace, source_path=None):
     root = Path(workspace)
-    source = {{**SOURCE, "path": source_path}}
-    ctx = ToolContext(session_id="replay", run_id="replay", workspace=root, source=source,
-                      config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl",
-                      literature_packet=root.parent / "docs/literature")
+    if source_path is None and SOURCE.get("format") == "parquet":
+        source = bind_demo_source(SOURCE["database"], archive_sha256={archive})
+        if source is None:
+            sys.exit("Verified parquet source unavailable")
+    else:
+        staged = root.parent / "data" / {raw_directory}
+        source = dict(SOURCE, path=source_path or str(staged))
+    ctx = ToolContext(
+        session_id="replay", run_id="replay", workspace=root, source=source,
+        config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl",
+        literature_packet=root.parent / "docs/literature",
+    )
+    deviations = {{}}
     for call in CALLS:
-        result = dispatch_recorded(call["tool"], call["arguments"], ctx)
-        print(call["tool"], result.get("status"), result.get("summary", ""))
+        tool = call["tool"]
+        result = dispatch_recorded(tool, call["arguments"], ctx)
+        print(
+            tool, result.get("status"), result.get("error_code") or result.get("summary", ""),
+            flush=True,
+        )
+        if result.get("status") != "ok":
+            sys.exit(1)
+        if "estimates" in call:
+            actual = (result.get("data") or {{}}).get("estimates", [])
+            for before, after in zip_longest(call["estimates"], actual, fillvalue={{}}):
+                estimate_id = (before or after)["id"]
+                key = estimate_id if estimate_id not in deviations else f"{{estimate_id}}#{{len(deviations) + 1}}"
+                deviations[key] = estimate_deviation(before, after)
+            if any(not row["passed"] for row in deviations.values()):
+                break
+    summary = {{"n_compared": len(deviations), "n_failed": sum(not row["passed"] for row in deviations.values())}}
+    report = {{"estimates": deviations, "summary": summary}}
+    atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
+    if summary["n_failed"]:
+        sys.exit(f"{{tool}}: replay estimate mismatch")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    args = sys.argv[1:]
+    if not args and Path(__file__).parent.name == "deliverables":
+        args = [Path(__file__).resolve().parents[1]]
+    if len(args) not in (1, 2):
+        sys.exit("Usage: analysis.py [workspace [source_path]]")
+    try:
+        main(*args)
+    except Exception as error:
+        sys.exit(f"Replay failed: {{type(error).__name__}}")
 '''
 def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     """Bind the product's verified demo cache when the staged archive is that release, else the staged raw files."""
@@ -126,6 +183,10 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             if (order := _CALL_ORDER.get()) is not None:
                 call["order"] = order
             if result.get("status") == "ok":
+                if name.startswith("pe_methods_") and (
+                    estimates := result.get("data", {}).get("estimates")
+                ):
+                    call["estimates"] = estimates
                 self.call_log.append(call)
             else:  # Keep what the agent saw for diagnosis; the replay stays success-only.
                 self.failed_calls.append({**call, **{k: result.get(k) for k in ("error_code", "summary", "guard", "data")}})
@@ -155,11 +216,21 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             path.chmod(0o600)
 
     def write_replay(self, path: Path) -> None:
-        """Write the run's successful pe_* calls as a runnable internal replay script."""
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_text(REPLAY_TEMPLATE.format(calls=json.dumps(self.call_log, indent=1, ensure_ascii=True), source=json.dumps({k: v for k, v in self.source.items() if k != "path"})), encoding="utf-8")
+        stage = getattr(self, "stage", {})
+        path.write_text(
+            REPLAY_TEMPLATE.format(
+                calls=json.dumps(self.call_log, indent=1, ensure_ascii=True),
+                source=json.dumps(
+                    {k: v for k, v in self.source.items() if k != "path"}
+                ),
+                raw_directory=repr(stage.get("raw_directory", "")),
+                archive=repr(stage.get("archive_sha256")),
+            ),
+            encoding="utf-8",
+        )
 
     def consume(self, event: dict[str, Any]) -> None:
         if event.get("type") not in {"response.completed", "response.incomplete"}:
@@ -274,6 +345,8 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             detail = {"summary": decision.get("summary"), "data": decision.get("data")} if rec["status"] == "error" else {}
             if rec["status"] == "error" and (arguments := typed_failure_arguments(tool_label, args)) is not None:
                 detail["arguments"] = arguments
+            if tool_label == "pe_sandbox_run_python" and decision.get("files"):
+                detail["sandbox_script"] = decision["files"][0]
             gw.audit(gw.guard_sink, rec | detail | {"order": call_id})
             gw.audit(gw.event_sink, {"type": "tool.call", "timestamp": gw.utc_now(), **rec})
         self._send(200, "application/json", json.dumps(decision, ensure_ascii=True).encode("utf-8"))

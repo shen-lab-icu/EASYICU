@@ -7,11 +7,39 @@ import math
 from pathlib import Path
 import shutil
 from typing import Any
-from easyicu.pi_engine.guard import safe_file_part
+from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
+from easyicu.pi_engine.workspace import atomic_write
 from sandbox_pi import import_s2432
 
 REQUIRED_S2432_SECTIONS = ("cohort_flow", "definition_keys", "exposure_summaries", "outcomes", "estimates", "intervals", "missing_reasons")
 _REPLAY = "pe_tool_replay.py"
+ENGINE_SECTION = "# === SECTION 1: ENGINE-GENERATED — replay of governed pe_* calls ==="
+AGENT_SECTION = "# === SECTION 2: AGENT-WRITTEN sandbox scripts (parsed, exit 0, run order) ==="
+_SANDBOX = "pe_sandbox_run_python"
+_SCRIPT_RUNNER = """
+def _run_sandbox_script(order, filename, source):
+    if __name__ != "__main__":
+        return
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    for call in globals().get("CALLS", ()):
+        if call.get("order") == order and call["tool"] == "pe_sandbox_run_python":
+            return
+    workspace = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[1]
+    workspace = workspace.resolve()
+    with TemporaryDirectory(dir=workspace) as directory:
+        script = Path(directory) / Path(filename).name
+        script.write_text(source, encoding="utf-8")
+        env = os.environ | {"EASYICU_SANDBOX_WORKSPACE": str(workspace)}
+        result = subprocess.run([sys.executable, str(script)], cwd=workspace, env=env)
+        if result.returncode:
+            print(f"Section 2 script failed with exit code {result.returncode}", file=sys.stderr)
+            raise SystemExit(result.returncode)
+"""
 _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
 
 
@@ -48,14 +76,6 @@ def project_results_document(doc: dict[str, Any]) -> dict[str, Any]:
 
 def _has_file(p: Path) -> bool:
     return p.is_file() and not p.is_symlink() and p.stat().st_size > 0
-
-
-def _parses(path: Path) -> bool:
-    try:
-        ast.parse(path.read_text(encoding="utf-8"))
-    except (SyntaxError, ValueError, UnicodeDecodeError):
-        return False
-    return True
 
 
 def _copy_if_missing(src: Path, dst: Path) -> bool:
@@ -138,23 +158,88 @@ def _write_lineage(run: Path, replay: Path, dest: Path) -> bool:
     return True
 
 
+def _sandbox_scripts(run):
+    code, journal = run / "work/code", run / "guard.jsonl"
+    if code.is_symlink():
+        return
+    records = []
+    if _has_file(journal):
+        for record in map(json.loads, journal.read_text(encoding="utf-8").splitlines()):
+            if record.get("tool") == _SANDBOX and type(record.get("order")) is int:
+                records.append(record)
+    recorded = {_REPLAY}
+    for record in sorted(records, key=lambda record: record["order"]):
+        order = record["order"]
+        error = None
+        if record.get("status") != "ok":
+            error = record.get("error_code")
+            if not isinstance(error, str) or not safe_file_part(error):
+                error = "sandbox_error"
+        filename = record.get("sandbox_script")
+        parts = Path(filename).parts if _safe_files([filename]) else ()
+        match parts:
+            case ("code", directory, "analysis.py") if directory.startswith("sandbox-"):
+                name = f"{directory}/analysis.py"
+            case _:
+                if error:
+                    yield order, _SANDBOX, error, ""
+                continue
+        recorded.add(name)
+        if error and error != "sandbox_failed":
+            yield order, name, error, ""
+            continue
+        path = code / name
+        if path.parent.is_symlink() or not _has_file(path):
+            yield order, name, error or "missing_script", ""
+            continue
+        try:
+            source = path.read_text(encoding="utf-8")
+            ast.parse(source)
+        except (SyntaxError, ValueError):
+            reason = f"parse_error ({error})" if error else "parse_error"
+            yield order, name, reason, ""
+            continue
+        if error:
+            yield order, name, f"nonzero_exit ({error})", ""
+        else:
+            yield order, name, None, source
+    for path in sorted(code.rglob("*.py")):
+        name = path.relative_to(code).as_posix()
+        if name not in recorded and _has_file(path) and _safe_files([f"code/{name}"]):
+            yield 0, name, "unrecorded", ""
+
+
+def _write_analysis(run, replay, dest):
+    section_one = "CALLS = []"
+    if not replay.parent.is_symlink() and _has_file(replay):
+        section_one = replay.read_text(encoding="utf-8").rstrip()
+    failures, scripts = [], []
+    for order, name, reason, source in _sandbox_scripts(run):
+        script_path = Path(name)
+        if _SANDBOX_DIRECTORY.fullmatch(script_path.parent.name):
+            name = f"sandbox-{order}/{script_path.name}"
+        if reason:
+            failures.append(f"# {name}: {reason}")
+        else:
+            # Keep each script a separate Python module, including its future imports.
+            lines = "\n".join(f"        {line!r}" for line in source.splitlines(keepends=True))
+            scripts.append(
+                f"# --- {name} ---\nif __name__ == '__main__':\n"
+                f"    _run_sandbox_script({order}, {name!r}, (\n{lines}\n    ))"
+            )
+    parts = [ENGINE_SECTION, section_one, AGENT_SECTION, *failures]
+    if scripts:
+        parts.extend(("", _SCRIPT_RUNNER.rstrip(), *scripts))
+    atomic_write(dest, "\n".join(parts) + "\n")
+
+
 def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, bool]:
     work, deliv = run / "work", run / "work/deliverables"
     deliv.mkdir(parents=True, exist_ok=True)
     bridged = {"manuscript.pdf": _copy_if_missing(work / "manuscript/manuscript.pdf", deliv / "manuscript.pdf"), "references.bib": _copy_if_missing(work / "manuscript/references.bib", deliv / "references.bib"), "analysis.py": False, "result_tables.json": False, "run.log": False}
     code_dir, code_dst = work / "code", deliv / "analysis.py"
-    if not _has_file(code_dst) and code_dir.is_dir() and not code_dir.is_symlink():
-        scripts = sorted((p for p in code_dir.rglob("*.py") if p.name != _REPLAY and p.is_file() and not p.is_symlink() and not any(part.startswith(".") for part in p.relative_to(code_dir).parts)), key=lambda p: (p.stat().st_mtime_ns, p.relative_to(code_dir).as_posix()))
-        # A sandbox draft that failed to parse produced no result; concatenating it would make the whole
-        # deliverable unreadable. Keep parseable scripts and name the excluded drafts.
-        usable = [p for p in scripts if _parses(p)]
-        excluded = [p.relative_to(code_dir).as_posix() for p in scripts if p not in usable]
-        if len(usable) == 1 and not excluded:
-            bridged["analysis.py"] = _copy_if_missing(usable[0], code_dst)
-        elif usable:
-            notes = "".join(f"# Excluded draft (does not parse): {name}\n" for name in excluded)
-            code_dst.write_text(notes + "\n".join(f"# --- {p.relative_to(code_dir).as_posix()} ---\n{p.read_text(encoding='utf-8').rstrip()}\n" for p in usable), encoding="utf-8")
-            bridged["analysis.py"] = True
+    _write_analysis(run, code_dir / _REPLAY, code_dst)
+    bridged["analysis.py"] = True
     if _write_lineage(run, code_dir / _REPLAY, deliv / "lineage.jsonl"):
         bridged["lineage.jsonl"] = True
     res_dst, res_src = deliv / "result_tables.json", work / "results/result_tables.json"

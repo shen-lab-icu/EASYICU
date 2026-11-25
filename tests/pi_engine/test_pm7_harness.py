@@ -369,9 +369,11 @@ def test_deliverables_bridge_layout_and_s2432_collector(private_scratch: Path):
     for req_name in ("manuscript.pdf", "result_tables.json", "analysis.py", "references.bib", "run.log"):
         assert (deliv / req_name).is_file()
     analysis_text = (deliv / "analysis.py").read_text(encoding="utf-8")
-    assert "# --- 01_cohort.py ---" in analysis_text
-    assert "# --- sandbox-0001/analysis.py ---" in analysis_text
-    assert analysis_text.index("01_cohort.py") < analysis_text.index("sandbox-0001/analysis.py")
+    _, marker, agent = analysis_text.partition(deliverables_bridge.AGENT_SECTION)
+    assert marker and all(
+        f"# {script}: unrecorded" in agent and f"# --- {script} ---" not in agent
+        for script in ("01_cohort.py", "sandbox-0001/analysis.py")
+    )
     assert not any("parquet" in p.name or "private_cohort" in p.name for p in deliv.rglob("*"))
     collected = collect_mod.collect_run(run_dir)
     assert collected["five_artifacts_valid"] is True

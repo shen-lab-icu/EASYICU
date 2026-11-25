@@ -167,27 +167,34 @@ def test_empty_bibliography_fires_recovery_nudge(context, stub_pdf, cite):
 
 def test_bridge_delivers_standalone_analysis_and_value_free_lineage(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(TOOLS))
-    from deliverables_bridge import bridge_deliverables
+    from deliverables_bridge import AGENT_SECTION, bridge_deliverables
     from gateway_pi import PiGateway
 
     code = tmp_path / "work/code"
     code.mkdir(parents=True)
     (code / "analysis.py").write_text("assert sum((2, 3)) == 5\n", encoding="utf-8")
-    calls = [
-        {"tool": "pe_data_build_table", "arguments": {"concepts": [
-            {"key": "synthetic_measure", "window": {"start_hours": 0, "end_hours": 12}, "aggregation": "mean"},
-        ]}},
-        {"tool": "pe_methods_multiplicity", "arguments": {
-            "tests": [{"p_value": 0.1234, "family": "secret_result"}], "alpha": 0.05,
-        }},
-    ]
-    PiGateway.write_replay(SimpleNamespace(call_log=calls, source={}), code / "pe_tool_replay.py")
+    calls = [{"tool": "pe_data_sources", "arguments": {}}]
+    PiGateway.write_replay(SimpleNamespace(call_log=calls, source={"database": "miiv"}), code / "pe_tool_replay.py")
     guards = [
-        {"tool": "pe_data_build_table", "status": "ok"},
+        {
+            "tool": "pe_data_build_table",
+            "status": "error",
+            "arguments": {
+                "concepts": [
+                    {
+                        "key": "synthetic_measure",
+                        "window": {"start_hours": 0, "end_hours": 12},
+                        "aggregation": "mean",
+                    }
+                ],
+            },
+        },
         {"tool": "pe_concepts_get", "status": "error", "arguments": {
             "key": "synthetic_missing", "value": 0.1234, "comment": "secret_result",
         }},
-        {"tool": "pe_methods_multiplicity", "status": "ok"},
+        {"tool": "pe_data_sources", "status": "ok", "data": {
+            "tests": [{"p_value": 0.1234, "family": "secret_result"}], "alpha": 0.05,
+        }},
     ]
     (tmp_path / "guard.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in guards), encoding="utf-8",
@@ -195,8 +202,12 @@ def test_bridge_delivers_standalone_analysis_and_value_free_lineage(tmp_path, mo
     bridged = bridge_deliverables(tmp_path, {}, {})
     deliverables = tmp_path / "work/deliverables"
     analysis = deliverables / "analysis.py"
-    assert "easyicu.pi_engine" not in analysis.read_text(encoding="utf-8")
-    assert subprocess.run([sys.executable, "-I", str(analysis)], capture_output=True, timeout=30).returncode == 0
+    _, marker, agent = analysis.read_text(encoding="utf-8").partition(AGENT_SECTION)
+    assert marker and "easyicu.pi_engine" not in agent
+    run = subprocess.run(
+        [sys.executable, "deliverables/analysis.py"], cwd=deliverables.parent, capture_output=True, timeout=30
+    )
+    assert run.returncode == 0 and b"pe_data_sources ok" in run.stdout
     assert bridged.get("lineage.jsonl") is True
     lineage = (deliverables / "lineage.jsonl").read_text(encoding="utf-8")
     rows = [json.loads(line) for line in lineage.splitlines()]
@@ -215,15 +226,34 @@ def test_deliverable_analysis_excludes_unparseable_drafts(tmp_path):
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "pi_engine"))
-    from deliverables_bridge import bridge_deliverables
+    from deliverables_bridge import AGENT_SECTION, bridge_deliverables
 
     code = tmp_path / "work" / "code"
     (code / "sandbox-a").mkdir(parents=True)
     (code / "sandbox-b").mkdir()
     (code / "sandbox-a" / "analysis.py").write_text('print("unterminated)\n', encoding="utf-8")
     (code / "sandbox-b" / "analysis.py").write_text("assert sum((2, 3)) == 5\n", encoding="utf-8")
+    records = [
+        {
+            "tool": "pe_sandbox_run_python",
+            "order": 1,
+            "sandbox_script": "code/sandbox-a/analysis.py",
+            "status": "error",
+            "error_code": "sandbox_failed",
+        },
+        {
+            "tool": "pe_sandbox_run_python",
+            "order": 2,
+            "sandbox_script": "code/sandbox-b/analysis.py",
+            "status": "ok",
+        },
+    ]
+    (tmp_path / "guard.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+    )
     bridge_deliverables(tmp_path, {}, {})
     analysis = (tmp_path / "work" / "deliverables" / "analysis.py").read_text(encoding="utf-8")
     ast.parse(analysis)
-    assert "# Excluded draft (does not parse): sandbox-a/analysis.py" in analysis
-    assert "assert sum((2, 3)) == 5" in analysis and "unterminated" not in analysis
+    _, marker, agent = analysis.partition(AGENT_SECTION)
+    assert marker and "# sandbox-a/analysis.py: parse_error" in agent
+    assert "assert sum((2, 3)) == 5" in agent and "unterminated" not in agent
