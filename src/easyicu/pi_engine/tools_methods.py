@@ -1,0 +1,726 @@
+"""Workspace adapters for EasyICU methods. Only disclosure-safe aggregates leave a tool."""
+
+from __future__ import annotations
+
+from functools import partial
+import math
+import os
+from pathlib import Path
+import re
+import stat
+from typing import Annotated, Generic, Literal, TypeVar
+from uuid import uuid4
+import warnings
+
+import numpy as np
+import pandas as pd
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr,
+    StringConstraints, model_validator,
+)
+
+from easyicu.research_agent.execution.runners.landmark_categorical_association_executor import (
+    landmark_eligibility_mask,
+)
+from easyicu.research_agent.execution.runners.survival_primary_executor import logrank_by_group
+from easyicu.research_agent.execution.runners.trajectory_stability_executor import (
+    DIAG_GMM_BEST_OF_10_ENGINE, _fit_with_engine, _scale_coordinates,
+)
+from easyicu.research_agent.figures.base import km_estimate
+from easyicu.research_agent.contracts.dependence import PlannedDependenceRequirement
+from easyicu.research_agent.methods.patient_cluster_survival import (
+    bind_groups, clustered_ph_test, cox_fit_arguments, fit_landmark_cox, groups_for,
+)
+from easyicu.research_agent.methods.ph_schoenfeld import ph_test
+from easyicu.research_agent.methods.propensity_weighting import (
+    compute_covariate_balance, compute_iptw_weights, estimate_propensity_scores, match_nearest_neighbor,
+)
+from easyicu.research_agent.methods.table_one import _closed_masks, build_grouped_table_one
+from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_estimator
+from easyicu.runtime.platform_compat import SecureDirectory
+
+from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
+
+
+Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
+Level = StrictBool | StrictInt | StrictFloat | StrictStr
+PositiveTime = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+Covariates = Annotated[list[Column], Field(min_length=1, max_length=40, description="Numeric design columns")]
+_IDENTIFIER = re.compile(
+    r"(?:^|[^a-z0-9])(?:id|mrn|identifier)(?:$|[^a-z0-9])"
+    r"|(?:patient|subject|person|stay|admission|encounter|record|row|hadm|icustay)"
+    r"[_ -]?(?:id|key|identifier|index|hash)(?:$|[^a-z0-9])"
+    r"|patient[a-z]*stayid|uniquepid|^(?:patient|subject|person|stay|hadm|admission|encounter|icustay)$",
+    re.IGNORECASE,
+)
+_SUPPRESSED = "<10"
+
+
+class _Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+Model = TypeVar("Model", bound=_Spec)
+
+
+class TableParams(_Spec, Generic[Model]):
+    table_path: str = Field(description="Workspace-relative Parquet path under tables/")
+    model: Model
+
+
+class _Grouped(_Spec):
+    group_by: Column
+    group_levels: list[Level] = Field(min_length=2, max_length=12)
+
+
+class DescribeVariable(_Spec):
+    column: Column
+    summary: Literal["both", "mean_sd", "median_iqr", "count_percent"] = "both"
+    levels: list[Level] = Field(default_factory=list, max_length=20)
+
+
+class DescribeSpec(_Grouped):
+    variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
+
+
+class _SurvivalGrid(_Grouped):
+    event: Column = Field(description="Event indicator coded 0 for censored and 1 for event")
+    evaluation_times: list[PositiveTime] = Field(
+        min_length=1, max_length=24, description="Increasing prespecified follow-up times",
+    )
+
+    @model_validator(mode="after")
+    def _ordered_times(self):
+        if sorted(set(self.evaluation_times)) != self.evaluation_times:
+            raise ValueError("evaluation_times must be strictly increasing")
+        return self
+
+
+class KMSpec(_SurvivalGrid):
+    duration: Column
+
+
+class LandmarkSpec(_SurvivalGrid):
+    event_time: Column = Field(description="Time of the event from baseline in hours")
+    observation_duration: Column = Field(description="Time from baseline to end of surveillance")
+    observation_duration_unit: Literal["hours", "days"] = "hours"
+    landmark_hours: PositiveTime
+
+
+class CoxSpec(_Spec):
+    duration: Column
+    event: Column
+    covariates: Covariates
+    strata: list[Column] = Field(default_factory=list, max_length=4)
+    patient_cluster: Column | None = Field(
+        default=None, description="Private column with the patient grouping for sandwich variance",
+    )
+
+
+class RegressionSpec(_Spec):
+    outcome: Column
+    covariates: Covariates
+
+
+class PropensitySpec(RegressionSpec):
+    treatment: Column = Field(description="Treatment indicator coded 0 for control and 1 for treated")
+    effect: Literal["mean_difference", "risk_difference", "risk_ratio", "odds_ratio"]
+
+
+class TrajectorySpec(_Spec):
+    features: Covariates = Field(description="Wide table of prespecified continuous trajectory coordinates")
+    clusters: int = Field(ge=2, le=10)
+
+
+class _MethodError(ValueError):
+    """An error whose fixed summary may be returned to the caller."""
+
+
+def _minimum(ctx):
+    return max(10, ctx.config.min_cell)
+
+
+def _count(n, ctx):
+    if n < _minimum(ctx):
+        return _SUPPRESSED
+    step = ctx.config.round_to
+    return ((int(n) + step // 2) // step) * step
+
+
+def _small_cell():
+    return _MethodError("The analysis has insufficient support for disclosure.")
+
+
+def _read(params, ctx, columns, *, private=()):
+    if (len(columns) != len(set(columns)) or set(columns).intersection(private)
+            or any(_IDENTIFIER.search(column) for column in columns)):
+        raise _MethodError("Model roles must use distinct non-identifier columns.")
+    path = Path(params.table_path)
+    if path.is_absolute() or path.parts[:1] != ("tables",) or ".." in path.parts or path.suffix != ".parquet":
+        raise _MethodError("Select a workspace Parquet table under tables/.")
+    try:
+        with SecureDirectory(ctx.workspace / path.parent) as directory:
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(directory.open(path.name, flags), "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise OSError("regular file required")
+                return pd.read_parquet(handle, columns=[*columns, *private]).reset_index(drop=True)
+    except OSError:
+        raise _MethodError("The workspace Parquet table could not be opened.") from None
+
+
+def _complete(frame, columns):
+    rows = frame.dropna(subset=columns).copy()
+    rows[columns] = rows[columns].apply(pd.to_numeric).astype(float)
+    if not np.isfinite(rows[columns].to_numpy()).all():
+        raise _MethodError("The model requires finite numeric values.")
+    return rows
+
+
+def _binary(series):
+    if not series.isin([0, 1]).all():
+        raise _MethodError("The declared binary column must use 0 and 1.")
+    return int(series.eq(1).sum())
+
+
+def _supported(n, ctx, events=None):
+    minimum = _minimum(ctx)
+    return n >= minimum and (events is None or min(events, n - events) >= minimum)
+
+
+def _check_binary_terms(rows, covariates, ctx):
+    for column in covariates:
+        counts = rows[column].value_counts()
+        if len(counts) == 2 and counts.min() < _minimum(ctx):
+            raise _small_cell()
+
+
+def _group_labels(series, levels):
+    labels = pd.Series(index=series.index, dtype="object")
+    for number, mask in enumerate(_closed_masks(series, levels, label="grouping column"), start=1):
+        labels.loc[mask] = f"group_{number}"
+    return labels
+
+
+def _group_rows(groups, ctx, event=None):
+    rows = []
+    for name, n in groups.value_counts(sort=False).items():
+        row = [name, _count(n, ctx)]
+        if event is not None:
+            events = int(event.loc[groups.eq(name)].sum())
+            row.append(_count(events, ctx) if n - events >= _minimum(ctx) else None)
+        rows.append(row)
+    # Model output orders groups by the declared or generated group coordinate.
+    return sorted(rows, key=lambda row: int(row[0].rsplit("_", 1)[-1]))
+
+
+def _group_table(rows, *, events=True):
+    columns = ["group", "n", "events"] if events else ["group", "n"]
+    return ResultTable(id="analysis_groups", title="Analysis group counts", columns=columns, rows=rows)
+
+
+def _result(summary, estimates=(), tables=(), *, files=(), **data):
+    model_id = uuid4().hex if estimates else None
+    return ToolResult(
+        status="ok", summary=summary,
+        data={
+            "estimates": [item.model_dump(mode="json") | {"id": f"{model_id}_{item.id}", "model_id": model_id}
+                          for item in estimates],
+            "tables": [item.model_dump(mode="json") for item in tables],
+            **data,
+        },
+        files=list(files),
+    )
+
+
+def _figure(ctx, name, draw, **labels):
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=(7, 4), layout="constrained")
+    axes = figure.subplots()
+    draw(axes)
+    axes.set(**labels)
+    folder = ctx.workspace / "figures"
+    folder.mkdir(exist_ok=True)
+    filename = f"{name}_{uuid4().hex}.png"
+    with SecureDirectory(folder) as directory:
+        descriptor = directory.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                figure.savefig(handle, format="png", dpi=150)
+        except Exception:
+            directory.unlink(filename)
+            raise
+    return f"figures/{filename}"
+
+
+def _counts_plot(ctx, method, rows):
+    visible = [(name, count) for name, count, *_ in rows if isinstance(count, int)]
+    if not visible:
+        return []
+    labels, counts = zip(*visible)
+    return [_figure(ctx, method, lambda ax: ax.bar(labels, counts), ylabel="Rounded count")]
+
+
+def _describe(params, ctx):
+    spec = params.model
+    frame = _read(params, ctx, [spec.group_by, *(item.column for item in spec.variables)])
+    table = build_grouped_table_one(frame, {
+        "schema_version": "easyicu.table_one/3",
+        "group_by": spec.group_by,
+        "group_levels": spec.group_levels,
+        "p_values_required": False,
+        "p_value_adjustment": "not_applicable_data_derived_groups",
+        "variables": [{
+            "name": item.column,
+            "summary": item.summary,
+            "levels": item.levels,
+            "variable_kind": "categorical" if item.summary == "count_percent" else "continuous",
+            "test": "none_descriptive_smd_only",
+        } for item in spec.variables],
+    })
+    grouped = table.loc[table.group_order.ne(0)]
+    counts = grouped.drop_duplicates("group_order")[["group_order", "denominator_n"]]
+    group_rows = [[f"group_{order}", _count(n, ctx)] for order, n in counts.itertuples(index=False)]
+    rows = []
+    for (variable_order, order), subset in grouped.groupby(["variable_order", "group_order"], sort=False):
+        variable = spec.variables[variable_order - 1]
+        prefix = [variable.column, f"group_{order}", _count(subset.nonmissing_n.iloc[0], ctx)]
+        if variable.summary == "count_percent":
+            # Exact percentages in a partition can reconstruct a sole suppressed cell.
+            safe = all(_supported(row.nonmissing_n, ctx, int(row.count)) for row in subset.itertuples())
+            for level, row in enumerate(subset.itertuples(index=False), start=1):
+                count = _count(row.count, ctx)
+                rows.append([*prefix, f"level_{level}", count if safe or count == _SUPPRESSED else None,
+                             float(row.percentage) if safe else None, *([None] * 5)])
+            continue
+        values = [None] * 5
+        if prefix[-1] != _SUPPRESSED:
+            row = subset.iloc[0]
+            if variable.summary != "median_iqr":
+                values[:2] = [row["mean"], row["sd"]]
+            if variable.summary != "mean_sd":
+                values[2:] = [row["median"], row["q25"], row["q75"]]
+            if any(value is not None and not math.isfinite(value) for value in values):
+                raise _MethodError("Table 1 returned a nonfinite summary.")
+        rows.append([*prefix, None, None, None, *values])
+    return _result(
+        "Grouped Table 1 computed. Group and category labels follow the declared order.",
+        tables=[_group_table(group_rows, events=False), ResultTable(
+            id="table_one", title="Grouped Table 1",
+            columns=["variable", "group", "n", "category", "count", "percentage",
+                     "mean", "sd", "median", "q25", "q75"], rows=rows,
+        )], files=_counts_plot(ctx, "describe", group_rows),
+    )
+
+
+def _interval(point, low, high):
+    if (not all(value is not None and math.isfinite(value) for value in (point, low, high))
+            or not low <= point <= high or low >= high):
+        raise _MethodError("The method did not produce a usable confidence interval.")
+    return dict(estimate=float(point), ci_low=float(low), ci_high=float(high))
+
+
+def _km_estimates(group, times, duration, event, ctx, method):
+    from lifelines import KaplanMeierFitter
+
+    n, events = len(duration), int(event.sum())
+    visible = _supported(n, ctx, events)
+    if visible:
+        curve = km_estimate(duration, event)
+        bands = KaplanMeierFitter().fit(duration, event).confidence_interval_
+        knots = np.asarray(curve["time"])
+        event_times = duration[event.eq(1)]
+    estimates = []
+    points = []
+    last_time = -math.inf
+    for index, time in enumerate(times, start=1):
+        coordinates = dict(id=f"{method}_{group}_{index}", label=f"{group} at {time:g}",
+                           measure="survival_probability", method=method)
+        if not visible or min(
+            duration.gt(time).sum(),
+            event_times.between(last_time, time, inclusive="right").sum(),
+        ) < _minimum(ctx):
+            estimates.append(Estimate(**coordinates, supported=False, unsupported_reason="small_cell"))
+            continue
+        point = curve["survival"][np.searchsorted(knots, time, side="right") - 1]
+        low, high = bands.iloc[bands.index.searchsorted(time, side="right") - 1]
+        estimates.append(Estimate(**coordinates, **_interval(point, low, high),
+                                  n=_count(n, ctx), events=_count(events, ctx)))
+        points.append([time, float(point), float(low), float(high)])
+        last_time = time
+    return estimates, points
+
+
+def _survival_result(spec, ctx, duration, event, groups, method):
+    _binary(event)
+    if duration.lt(0).any():
+        raise _MethodError("Follow-up durations must be nonnegative.")
+    estimates = []
+    curves = {}
+    group_rows = _group_rows(groups, ctx, event)
+    if len(group_rows) != len(spec.group_levels):
+        raise _MethodError("Every declared group needs complete survival rows.")
+    for group, *_ in group_rows:
+        mask = groups.eq(group)
+        group_estimates, points = _km_estimates(
+            group, spec.evaluation_times, duration[mask], event[mask], ctx, method,
+        )
+        estimates.extend(group_estimates)
+        if points:
+            curves[group] = points
+    if not curves:
+        raise _small_cell()
+    if all(isinstance(row[2], int) for row in group_rows):
+        test = logrank_by_group(duration, event, groups).iloc[0]
+        logrank = {"supported": True, "statistic": float(test.statistic),
+                   "p_value": float(test.p_value), "method": test.method}
+    else:
+        logrank = {"supported": False, "unsupported_reason": "small_cell"}
+
+    def draw(ax):
+        for group, points in curves.items():
+            time, survival, lower, upper = np.asarray(points).T
+            line, = ax.plot(time, survival, "o-", label=group)
+            ax.vlines(time, lower, upper, color=line.get_color(), alpha=0.5)
+        ax.set(xlabel="Prespecified follow-up time", ylabel="Survival probability", ylim=(0, 1))
+        ax.legend()
+
+    return _result(
+        "Survival estimates at prespecified times. Group labels follow the declared order.",
+        estimates, [_group_table(group_rows)], files=[_figure(ctx, method, draw)], logrank=logrank,
+    )
+
+
+def _km(params, ctx):
+    spec = params.model
+    numeric = [spec.duration, spec.event]
+    frame = _read(params, ctx, [*numeric, spec.group_by])
+    rows = _complete(frame.dropna(subset=[spec.group_by]), numeric)
+    return _survival_result(spec, ctx, rows[spec.duration], rows[spec.event],
+                            _group_labels(rows[spec.group_by], spec.group_levels), "kaplan_meier")
+
+
+def _landmark(params, ctx):
+    spec = params.model
+    rows = _read(params, ctx, [spec.event, spec.event_time, spec.observation_duration, spec.group_by])
+    valid, alive, observed = landmark_eligibility_mask(
+        rows, outcome_column=spec.event, event_time_column=spec.event_time,
+        observation_duration_column=spec.observation_duration,
+        observation_duration_unit=spec.observation_duration_unit, landmark_hours=spec.landmark_hours,
+    )
+    if not valid.all():
+        raise _MethodError("The endpoint has a negative event time.")
+    eligible = rows.loc[alive & observed].dropna(subset=[spec.group_by])
+    event = pd.to_numeric(eligible[spec.event])
+    event_time = pd.to_numeric(eligible[spec.event_time])
+    observation = pd.to_numeric(eligible[spec.observation_duration])
+    observation *= 24 if spec.observation_duration_unit == "days" else 1
+    if (event.eq(1) & event_time.gt(observation)).any():
+        raise _MethodError("The event occurs after the declared surveillance end.")
+    duration = observation.where(event.eq(0), event_time) - spec.landmark_hours
+    return _survival_result(spec, ctx, duration, event,
+                            _group_labels(eligible[spec.group_by], spec.group_levels), "landmark_kaplan_meier")
+
+
+def _effect_plot(ctx, method, estimates):
+    def draw(ax):
+        values = [item.estimate for item in estimates]
+        errors = [[item.estimate - item.ci_low for item in estimates],
+                  [item.ci_high - item.estimate for item in estimates]]
+        ax.errorbar(values, [item.label for item in estimates], xerr=errors, fmt="o")
+        ratio = estimates[0].measure in {"HR", "OR", "risk_ratio", "odds_ratio"}
+        if ratio:
+            ax.set_xscale("log")
+        ax.axvline(1 if ratio else 0, color="grey", linestyle="--")
+        ax.set_xlabel(estimates[0].measure)
+
+    return _figure(ctx, method, draw)
+
+
+def _cox_diagnostics(frame, spec, fitter, fit_frame, clustered):
+    from lifelines.statistics import proportional_hazard_test
+
+    kwargs = dict(duration_col=spec.duration, event_col=spec.event, covariates=spec.covariates)
+    if not spec.strata and clustered:
+        return clustered_ph_test(frame, **kwargs), "patient_cluster_sandwich_residual_trend"
+    if not spec.strata:
+        return ph_test(frame, **kwargs), "scaled_schoenfeld"
+    test = proportional_hazard_test(fitter, fit_frame, time_transform="km").summary
+    ph = test.loc[spec.covariates, ["test_statistic", "p"]].rename(columns={"p": "p_value"})
+    ph = ph.rename_axis("covariate").reset_index()
+    best = ph.loc[ph.p_value.idxmin()]
+    ph.loc[len(ph)] = ["global", best.test_statistic, min(1.0, len(ph) * best.p_value)]
+    return ph, "scaled_schoenfeld_stratified"
+
+
+def _cox(params, ctx):
+    from lifelines import CoxPHFitter
+    from lifelines.exceptions import ConvergenceWarning
+
+    spec = params.model
+    numeric = [spec.duration, spec.event, *spec.covariates]
+    private = [spec.patient_cluster] if spec.patient_cluster else []
+    frame = _read(params, ctx, [*numeric, *spec.strata], private=private)
+    rows = _complete(frame.dropna(subset=spec.strata), numeric)
+    events = _binary(rows[spec.event])
+    if rows[spec.duration].lt(0).any():
+        raise _MethodError("Follow-up durations must be nonnegative.")
+    if not _supported(len(rows), ctx, events):
+        raise _small_cell()
+    _check_binary_terms(rows, spec.covariates, ctx)
+    codes = rows.groupby(spec.strata, sort=True, observed=True).ngroup() if spec.strata else pd.Series(0, index=rows.index)
+    group_rows = _group_rows(codes.map(lambda index: f"group_{index + 1}"), ctx, rows[spec.event])
+    if any(not isinstance(row[2], int) for row in group_rows):
+        raise _small_cell()
+    model = rows[[*numeric, *spec.strata]].copy()
+    if spec.patient_cluster:
+        bind_groups(model, rows, PlannedDependenceRequirement(group_source=spec.patient_cluster,
+                                                              group_derivation="identity"))
+    patients = groups_for(model)
+    if patients is not None:
+        support = pd.DataFrame({"stratum": codes, "event": rows[spec.event], "patient": patients})
+        if support.groupby(["stratum", "event"])["patient"].nunique().min() < _minimum(ctx):
+            raise _small_cell()
+    clustered = patients is not None and len(set(patients)) < len(patients)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ConvergenceWarning)
+            if spec.strata:
+                fit_frame, cluster_args = cox_fit_arguments(model)
+                fitter = CoxPHFitter().fit(fit_frame, duration_col=spec.duration, event_col=spec.event,
+                                           strata=spec.strata, **cluster_args)
+            else:
+                fit_frame = model
+                fitter = fit_landmark_cox(model, duration_col=spec.duration, event_col=spec.event)
+            ph, ph_method = _cox_diagnostics(model, spec, fitter, fit_frame, clustered)
+    except Exception:
+        raise _MethodError("The Cox model or PH diagnostic did not complete.") from None
+    method = "cox_ph_patient_sandwich" if clustered else "cox_ph"
+    estimates = []
+    for index, term in enumerate(spec.covariates, start=1):
+        row = fitter.summary.loc[term]
+        estimates.append(Estimate(
+            id=f"cox_{index}", label=term, measure="HR", method=method,
+            **_interval(row["exp(coef)"], row["exp(coef) lower 95%"], row["exp(coef) upper 95%"]),
+            p_value=float(row["p"]), n=_count(len(rows), ctx), events=_count(events, ctx),
+        ))
+    if not np.isfinite(ph[["test_statistic", "p_value"]].to_numpy(dtype=float)).all() or any(
+        not math.isfinite(item.p_value) for item in estimates
+    ):
+        raise _MethodError("The Cox model or PH diagnostic returned nonfinite inference.")
+    diagnostics = ResultTable(id="ph_test", title="Proportional hazards diagnostics",
+                              columns=["term", "statistic", "p_value"], rows=ph.iloc[:, :3].values.tolist())
+    return _result("Cox model and PH diagnostics computed.", estimates,
+                   [_group_table(group_rows), diagnostics],
+                   files=[_effect_plot(ctx, "cox", estimates)], ph_method=ph_method)
+
+
+def _check_fit(fit: EstimatorResult, n: int):
+    if not fit.converged or fit.separation_detected or fit.n != n:
+        raise _MethodError("The declared model did not produce a usable fit.")
+
+
+def _regression(params, ctx, *, kind):
+    spec = params.model
+    columns = [spec.outcome, *spec.covariates]
+    rows = _complete(_read(params, ctx, columns), columns)
+    events = _binary(rows[spec.outcome]) if kind == "logistic" else None
+    if not _supported(len(rows), ctx, events):
+        raise _small_cell()
+    _check_binary_terms(rows, spec.covariates, ctx)
+    fit = fit_estimator(cohort=None, X=rows[spec.covariates], y=rows[spec.outcome],
+                        kind=kind, term=spec.covariates[0])
+    _check_fit(fit, len(rows))
+    terms = {term.term: term for term in fit.terms}
+    measure = "OR" if kind == "logistic" else "coefficient"
+    estimates = []
+    for index, column in enumerate(spec.covariates, start=1):
+        term = terms[column]
+        estimates.append(Estimate(
+            id=f"{kind}_{index}", label=column, measure=measure, method=kind,
+            **_interval(term.estimate, term.ci_low, term.ci_high),
+            n=_count(fit.n, ctx), events=_count(events, ctx) if events is not None else None,
+        ))
+    group = ["Overall", _count(fit.n, ctx)]
+    if events is not None:
+        group.append(_count(events, ctx))
+    return _result("Regression computed on complete cases.", estimates,
+                   [_group_table([group], events=events is not None)],
+                   files=[_effect_plot(ctx, kind, estimates)])
+
+
+_PROPENSITY_OUTCOME = {
+    "mean_difference": "linear",
+    "risk_difference": "linear",
+    "risk_ratio": "glm_poisson",
+    "odds_ratio": "logistic",
+}
+
+
+def _require_arm_support(rows, spec, ctx):
+    for arm in (0, 1):
+        outcome = rows.loc[rows[spec.treatment].eq(arm), spec.outcome]
+        if not _supported(len(outcome), ctx, None if spec.effect == "mean_difference" else _binary(outcome)):
+            raise _small_cell()
+
+
+def _balance_table(rows, method, spec, weights, ctx):
+    # Bind the balance calculation to the exact complete-case row positions.
+    coordinate, weight = (f"__{uuid4().hex}" for _ in range(2))
+    balance = compute_covariate_balance(
+        rows.assign(**{coordinate: np.arange(len(rows)), weight: weights}),
+        {
+            "unit_id_column": coordinate,
+            "analysis_unit": "encounter",
+            "treatment_column": spec.treatment,
+            "covariates": [{"column": column, "kind": "continuous"} for column in spec.covariates],
+            "weight_column": weight,
+        },
+    )
+    out = []
+    for row in balance.rows:
+        values = [row.smd_before, row.smd_after]
+        if rows[row.covariate].nunique() == 2:
+            for index, cohort in enumerate((rows, rows.loc[weights > 0])):
+                cells = pd.crosstab(cohort[spec.treatment], cohort[row.covariate])
+                if cells.shape != (2, 2) or cells.to_numpy().min() < _minimum(ctx):
+                    values[index] = None
+        if any(value is not None and not math.isfinite(value) for value in values):
+            raise _MethodError("The balance table returned a nonfinite difference.")
+        out.append([row.covariate, *values])
+    return ResultTable(id="balance", title=f"{method.upper()} standardized differences (treated minus control)",
+                       columns=["covariate", "smd_before", "smd_after"], rows=out)
+
+
+def _propensity(params, ctx, *, kind):
+    from sklearn.exceptions import ConvergenceWarning
+
+    spec = params.model
+    columns = [spec.treatment, spec.outcome, *spec.covariates]
+    rows = _complete(_read(params, ctx, columns), columns).reset_index(drop=True)
+    _binary(rows[spec.treatment])
+    _require_arm_support(rows, spec, ctx)
+    _check_binary_terms(rows, spec.covariates, ctx)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        propensity = estimate_propensity_scores(rows[spec.treatment], rows[spec.covariates])
+    scores = pd.Series(propensity.propensity_scores, index=rows.index)
+    limits = scores.groupby(rows[spec.treatment]).agg(["min", "max"])
+    if limits["min"].max() > limits["max"].min():
+        raise _MethodError("The propensity score ranges do not overlap.")
+
+    if kind == "psm":
+        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity)
+        positions = np.asarray(matching.pairs, dtype=int).ravel()
+        analysis = rows.iloc[positions]
+        pairs = np.repeat(np.arange(matching.n_pairs), 2)
+        _require_arm_support(analysis, spec, ctx)
+        _check_binary_terms(analysis, spec.covariates, ctx)
+        weights = np.zeros(len(rows))
+        weights[positions] = 1
+        fit_args = {"variance_estimator": "cluster_robust", "cluster_groups": pairs}
+    else:
+        weighting = compute_iptw_weights(rows[spec.treatment], propensity)
+        if min(weighting.ess_treated, weighting.ess_control) < _minimum(ctx):
+            raise _small_cell()
+        analysis = rows
+        weights = np.asarray(weighting.weights)
+        fit_args = {"sample_weights": weights}
+
+    fit = fit_estimator(
+        cohort=None, X=analysis[[spec.treatment]], y=analysis[spec.outcome],
+        kind=_PROPENSITY_OUTCOME[spec.effect], term=spec.treatment, **fit_args,
+    )
+    _check_fit(fit, len(analysis))
+    event = analysis[spec.outcome] if spec.effect != "mean_difference" else None
+    groups = analysis[spec.treatment].map({0.0: "group_1", 1.0: "group_2"})
+    estimates = [Estimate(
+        id=f"{kind}_effect", label="Treated versus control", measure=spec.effect,
+        method="psm_paired_sandwich" if kind == "psm" else "stabilized_iptw_sandwich",
+        **_interval(fit.point_estimate, fit.ci_low, fit.ci_high),
+        n=_count(len(analysis), ctx), events=_count(int(event.sum()), ctx) if event is not None else None,
+    )]
+    balance = _balance_table(rows, kind, spec, weights, ctx)
+    return _result(
+        "Propensity adjustment computed. Group 1 is control and group 2 is treated.",
+        estimates, [_group_table(_group_rows(groups, ctx, event), events=event is not None), balance],
+        files=[_effect_plot(ctx, kind, estimates)],
+        estimand="matched_treated_population" if kind == "psm" else "average_treatment_effect",
+    )
+
+
+def _trajectory(params, ctx):
+    spec = params.model
+    frame = _read(params, ctx, spec.features)
+    matrix = frame.apply(pd.to_numeric).to_numpy(dtype=float, na_value=np.nan)
+    if np.isinf(matrix).any():
+        raise _MethodError("Trajectory coordinates must be finite when observed.")
+    scaled, _ = _scale_coordinates(matrix, columns=spec.features)
+    labels, _, _ = _fit_with_engine(
+        scaled, engine=DIAG_GMM_BEST_OF_10_ENGINE, n_components=spec.clusters,
+        seed=42, max_iter=500, tolerance=1e-6, regularization=1e-6,
+    )
+    groups = pd.Series(labels, index=frame.index).map(lambda label: f"cluster_{label + 1}")
+    group_rows = _group_rows(groups, ctx)
+    estimates = []
+    for group, _ in group_rows:
+        profile = matrix[groups.eq(group)]
+        for index, feature in enumerate(spec.features, start=1):
+            observed = profile[:, index - 1]
+            observed = observed[np.isfinite(observed)]
+            fields = dict(id=f"trajectory_{group}_{index}", label=f"{group} {feature}",
+                          measure="mean", method="observed_data_diagonal_gmm_profile")
+            n = _count(len(observed), ctx)
+            if n == _SUPPRESSED:
+                estimates.append(Estimate(**fields, supported=False, unsupported_reason="small_cell"))
+            else:
+                mean = float(observed.mean())
+                if not math.isfinite(mean):
+                    raise _MethodError("The trajectory profile returned a nonfinite mean.")
+                estimates.append(Estimate(**fields, estimate=mean, n=n))
+    if not any(item.supported for item in estimates):
+        raise _small_cell()
+    return _result(
+        "Trajectory clustering computed. Profile means describe the fitted groups.",
+        estimates, [_group_table(group_rows, events=False)],
+        files=_counts_plot(ctx, "trajectory", group_rows),
+    )
+
+
+def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
+    try:
+        if ctx.config.round_to < 10 or ctx.config.round_to % 10:
+            raise _MethodError("Count rounding must use a positive multiple of ten.")
+        with warnings.catch_warnings(record=True):
+            return run(params, ctx)
+    except _MethodError as exc:
+        return ToolResult(status="error", summary=str(exc), error_code="method_failed")
+    except Exception:
+        return ToolResult(status="error", error_code="method_failed",
+                          summary="The declared method could not run on the workspace table.")
+
+
+def _tool(verb, description, params, run):
+    return ToolSpec(f"pe_methods_{verb}", "methods", description, params,
+                    partial(_execute, run=run), mutating=True)
+
+
+TOOLS: tuple[ToolSpec, ...] = (
+    _tool("describe", "Generate a grouped Table 1 for declared levels and variables.", TableParams[DescribeSpec], _describe),
+    _tool("km", "Estimate Kaplan–Meier survival at declared times and run the grouped log-rank test.", TableParams[KMSpec], _km),
+    _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test.", TableParams[CoxSpec], _cox),
+    _tool("logistic", "Fit complete-case logistic regression and return odds ratios with intervals.",
+          TableParams[RegressionSpec], partial(_regression, kind="logistic")),
+    _tool("linear", "Fit complete-case linear regression and return coefficients with intervals.",
+          TableParams[RegressionSpec], partial(_regression, kind="linear")),
+    _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
+          TableParams[LandmarkSpec], _landmark),
+    _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
+          TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
+    _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
+          TableParams[PropensitySpec], partial(_propensity, kind="psm")),
+    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates.",
+          TableParams[TrajectorySpec], _trajectory),
+)

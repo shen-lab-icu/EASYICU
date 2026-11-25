@@ -1,0 +1,235 @@
+"""Synthetic-only tests for the pi-engine method adapters."""
+
+from dataclasses import replace
+from importlib import import_module
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, Estimate, ResultTable, ToolContext
+
+
+@pytest.fixture
+def methods():
+    return import_module("easyicu.pi_engine.tools_methods")
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    (tmp_path / "tables").mkdir()
+    return ToolContext("session", "run", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
+
+
+@pytest.fixture
+def frame():
+    rng = np.random.default_rng(61)
+    size = 373
+    arm = np.arange(size) % 2
+    score = rng.normal(0.15 * arm)
+    adjustment = rng.normal(size=size)
+    follow = rng.uniform(1, 35, size=size)
+    flag = rng.binomial(1, 1 / (1 + np.exp(-0.3 * score - 0.3 * arm)))
+    return pd.DataFrame({
+        "arm": arm, "score": score, "adjustment": adjustment, "flag": flag,
+        "follow": follow, "observed": np.where(flag, 40.0, follow),
+        "response": score + adjustment + arm + rng.normal(size=size),
+        "person_key": np.arange(size) // 2,
+        "marker_early": rng.normal(5 * arm, 0.4),
+        "marker_late": rng.normal(-5 * arm, 0.4),
+    })
+
+
+DESCRIBE = {"group_by": "arm", "group_levels": [0, 1], "variables": [{"column": "score"}]}
+KM = {"group_by": "arm", "group_levels": [0, 1], "duration": "follow",
+      "event": "flag", "evaluation_times": [10, 20]}
+COX = {"duration": "follow", "event": "flag", "covariates": ["score", "adjustment"]}
+LOGISTIC = {"outcome": "flag", "covariates": ["score", "adjustment"]}
+LINEAR = {"outcome": "response", "covariates": ["score", "adjustment"]}
+LANDMARK = {
+    "group_by": "arm", "group_levels": [0, 1], "event_time": "follow", "event": "flag",
+    "observation_duration": "observed", "landmark_hours": 4, "evaluation_times": [10, 20],
+}
+PROPENSITY = {"treatment": "arm", "covariates": ["score", "adjustment"],
+              "outcome": "flag", "effect": "risk_difference"}
+TRAJECTORY = {"features": ["marker_early", "marker_late"], "clusters": 2}
+
+
+def _run(methods, ctx, frame, method, model, *, table_path="tables/synthetic.parquet"):
+    frame.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    tool = next(item for item in methods.TOOLS if item.name == f"pe_methods_{method}")
+    assert tool.group == "methods" and tool.mutating
+    params = tool.params.model_validate({"table_path": str(table_path), "model": model})
+    return tool.run(params, ctx)
+
+
+def _tables(result):
+    return {row["id"]: ResultTable.model_validate(row) for row in result.data["tables"]}
+
+
+@pytest.mark.parametrize(("method", "model", "measure"), [
+    ("describe", DESCRIBE, None), ("km", KM, "survival_probability"),
+    ("cox", COX, "HR"), ("logistic", LOGISTIC, "OR"), ("linear", LINEAR, "coefficient"),
+    ("landmark", LANDMARK, "survival_probability"),
+    ("iptw", PROPENSITY, "risk_difference"), ("psm", PROPENSITY, "risk_difference"),
+    ("trajectory", TRAJECTORY, "mean"),
+])
+def test_methods_smoke(methods, ctx, frame, method, model, measure):
+    result = _run(methods, ctx, frame, method, model)
+    assert result.status == "ok"
+    assert result.files
+    for relative in result.files:
+        assert Path(relative).parent == Path("figures")
+        assert (ctx.workspace / relative).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    groups = _tables(result)["analysis_groups"]
+    assert all(isinstance(row[1], int) and row[1] % 10 == 0 for row in groups.rows)
+    estimates = [Estimate.model_validate(row) for row in result.data["estimates"]]
+    if measure:
+        supported = [row for row in estimates if row.supported]
+        assert supported and all(row.measure == measure for row in supported)
+        assert all(row.n and row.n % 10 == 0 for row in supported)
+        assert all(row.events is None or row.events % 10 == 0 for row in supported)
+        if method != "trajectory":
+            assert all(row.ci_low <= row.estimate <= row.ci_high for row in supported)
+    json.dumps(result.model_dump(), allow_nan=False)
+
+
+def test_describe_individual_cells_are_suppressed(methods, ctx, frame):
+    frame.loc[frame.index[frame["arm"].eq(1)][7:], "score"] = np.nan
+    frame["category"] = np.where(frame.index % 4 < 2, "common", "alternate")
+    frame.loc[frame.index[:3], "category"] = "rare"
+    model = {**DESCRIBE, "variables": [
+        {"column": "score"}, {"column": "category", "summary": "count_percent",
+                              "levels": ["common", "alternate", "rare"]},
+    ]}
+    result = _run(methods, ctx, frame, "describe", model)
+    table = _tables(result)["table_one"]
+    rows = [dict(zip(table.columns, row)) for row in table.rows]
+    sparse = next(row for row in rows if row["group"] == "group_2" and row["variable"] == "score")
+    assert sparse["n"] == "<10" and sparse["mean"] is None and sparse["median"] is None
+    categories = [row for row in rows if row["variable"] == "category"]
+    assert all(row["percentage"] is None for row in categories)
+    assert all(row["count"] == ("<10" if row["category"] == "level_3" else None) for row in categories)
+    assert all(row["group"] != "Overall" for row in rows)
+
+
+def test_km_hides_unsupported_horizons_and_logrank(methods, ctx, frame):
+    control = frame.index[frame["arm"].eq(0)]
+    frame.loc[control, "follow"] = frame.loc[control, "follow"].clip(lower=3)
+    frame.loc[control[:4], ["follow", "flag"]] = [2, 1]
+    frame.loc[control[-1], ["follow", "flag"]] = [35, 0]
+    frame.loc[frame["arm"].eq(1), "flag"] = 0
+    frame.loc[frame.index[frame["arm"].eq(1)][:3], "flag"] = 1
+    model = {**KM, "evaluation_times": [2, 10, 20, 34.9]}
+    result = _run(methods, ctx, frame, "km", model)
+    assert result.status == "ok"
+    for row in result.data["estimates"]:
+        if row["label"] in {"group_1 at 2", "group_1 at 34.9"} or row["label"].startswith("group_2"):
+            assert not row["supported"] and row["estimate"] is None
+    groups = _tables(result)["analysis_groups"]
+    assert groups.rows[1][0] == "group_2" and groups.rows[1][2] == "<10"
+    assert not result.data["logrank"]["supported"]
+    assert "p_value" not in result.data["logrank"]
+
+
+def test_clustered_cox_uses_patient_covariance(methods, ctx, frame):
+    model = {**COX, "patient_cluster": "person_key"}
+    standard = _run(methods, ctx, frame, "cox", COX)
+    clustered = _run(methods, ctx, frame, "cox", model)
+    assert standard.status == clustered.status == "ok"
+    std, robust = standard.data["estimates"][0], clustered.data["estimates"][0]
+    assert std["estimate"] == pytest.approx(robust["estimate"])
+    assert std["ci_low"] != pytest.approx(robust["ci_low"])
+    assert clustered.data["ph_method"] == "patient_cluster_sandwich_residual_trend"
+    assert "person_key" not in json.dumps(clustered.model_dump())
+
+
+def test_clustered_cox_withholds_few_distinct_patients(methods, ctx, frame):
+    frame["person_key"] %= 7
+    result = _run(methods, ctx, frame, "cox", {**COX, "patient_cluster": "person_key"})
+    assert result.status == "error" and result.summary == "The analysis has insufficient support for disclosure."
+    assert not result.data and not result.files
+
+
+def test_stratified_cox_fits_declared_strata(methods, ctx, frame):
+    from lifelines import CoxPHFitter
+
+    result = _run(methods, ctx, frame, "cox", {**COX, "strata": ["arm"], "patient_cluster": "person_key"})
+    expected = CoxPHFitter().fit(
+        frame[["follow", "flag", "score", "adjustment", "arm", "person_key"]],
+        duration_col="follow", event_col="flag", strata=["arm"], cluster_col="person_key", robust=True,
+    )
+    assert result.status == "ok"
+    assert result.data["ph_method"] == "scaled_schoenfeld_stratified"
+    assert result.data["estimates"][0]["estimate"] == pytest.approx(expected.hazard_ratios_["score"])
+    assert len(_tables(result)["analysis_groups"].rows) == 2
+
+
+def test_small_binary_outcome_withholds_regression(methods, ctx, frame):
+    frame["flag"] = 0
+    frame.loc[frame.index[:7], "flag"] = 1
+    result = _run(methods, ctx, frame, "logistic", LOGISTIC)
+    assert result.status == "error" and result.summary == "The analysis has insufficient support for disclosure."
+    assert not result.data and not result.files
+
+
+def test_model_failure_has_no_estimate_or_artifact(methods, ctx, frame, monkeypatch):
+    fit_estimator = methods.fit_estimator
+    monkeypatch.setattr(methods, "fit_estimator", lambda **args: replace(fit_estimator(**args), converged=False))
+    result = _run(methods, ctx, frame, "logistic", LOGISTIC)
+    assert result.status == "error" and result.summary == "The declared model did not produce a usable fit."
+    assert not result.data and not result.files
+
+
+@pytest.mark.parametrize("table_path", ["tables/escape.parquet", "tables/../outside.parquet"])
+def test_path_escape_refused(methods, ctx, frame, table_path):
+    outside = ctx.workspace / "outside.parquet"
+    frame.to_parquet(outside, index=False)
+    (ctx.workspace / "tables/escape.parquet").symlink_to(outside)
+    result = _run(methods, ctx, frame, "linear", LINEAR, table_path=table_path)
+    assert result.status == "error" and result.summary.startswith(("The workspace Parquet", "Select a workspace"))
+    assert not result.data and not result.files
+
+
+def test_identifier_column_refused_as_model_term(methods, ctx, frame):
+    result = _run(methods, ctx, frame, "linear", {**LINEAR, "covariates": ["person_key"]})
+    assert result.status == "error" and result.summary == "Model roles must use distinct non-identifier columns."
+    assert not result.data and not result.files
+
+
+def test_small_matched_cohort_withholds_effect_and_balance(methods, ctx, frame, monkeypatch):
+    monkeypatch.setattr(methods, "match_nearest_neighbor", lambda *args: SimpleNamespace(
+        pairs=list(zip(range(1, 14, 2), range(0, 14, 2))), n_pairs=7,
+    ))
+    result = _run(methods, ctx, frame, "psm", {**PROPENSITY, "outcome": "response",
+                                             "effect": "mean_difference"})
+    assert result.status == "error" and result.summary == "The analysis has insufficient support for disclosure."
+    assert not result.data and not result.files
+
+
+def test_propensity_balance_withholds_sparse_binary_cells(methods, ctx, frame):
+    frame["binary_feature"] = frame["arm"]
+    treated = frame.index[frame["arm"].eq(1)]
+    frame.loc[treated[:4], "binary_feature"] = 0
+    result = _run(methods, ctx, frame, "iptw", {
+        **PROPENSITY, "covariates": ["score", "adjustment", "binary_feature"],
+    })
+    assert result.status == "ok"
+    row = next(row for row in _tables(result)["balance"].rows if row[0] == "binary_feature")
+    assert row[1:] == [None, None]
+
+
+def test_small_trajectory_cluster_withholds_profile(methods, ctx, frame):
+    frame.loc[frame.index[7:], ["marker_early", "marker_late"]] = np.nan
+    frame.loc[frame.index[7:], "marker_early"] = np.linspace(-0.4, 0.4, len(frame) - 7)
+    frame.loc[frame.index[7:], "marker_late"] = np.linspace(0.4, -0.4, len(frame) - 7)
+    frame.loc[frame.index[:7], ["marker_early", "marker_late"]] += 20
+    result = _run(methods, ctx, frame, "trajectory", TRAJECTORY)
+    assert result.status == "ok"
+    groups = _tables(result)["analysis_groups"]
+    hidden = next(row[0] for row in groups.rows if row[1] == "<10")
+    assert all(not row["supported"] and row["estimate"] is None
+               for row in result.data["estimates"] if row["label"].startswith(hidden + " "))
