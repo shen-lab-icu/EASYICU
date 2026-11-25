@@ -199,7 +199,7 @@ def main():
             if passed:
                 stage = "measurement"
                 totals = measure(db, staged, keys, args.batch_stays)
-        observed = " ".join(f"{k}≥{int(rate * 1000) / 10:.1f}%" for k, rate in agreement.items())
+        observed = " ".join(f"{k}≥{min(99.9, int(rate * 1000) / 10):.1f}%" for k, rate in agreement.items())
         print("validation gate≥99%", observed, core.r10(v["n"]), *(core.r10(v["n"]-v[k]) for k in ("flag", "onset")), flush=True)
         if not passed:
             return 1

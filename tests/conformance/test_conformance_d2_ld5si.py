@@ -278,3 +278,17 @@ def test_stock_admission_restrictions_distinguish_unattributed_cultures(db, miss
     assert flag("hadm_id") == 1
     assert flag("same_or_null") == int(not missing_attribution)
     assert flag("attributed") == int(missing_attribution)
+
+
+def test_perfect_validation_agreement_uses_capped_floor(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(si.run, "private_tmp", lambda *_: tmp_path)
+    monkeypatch.setattr(si.run, "quiet", nullcontext)
+    monkeypatch.setattr(si, "setup", lambda db, *_: db.execute("create table icu(stay_id varchar)"))
+    monkeypatch.setattr(si, "validate", lambda *_: Counter(n=10, flag=10, onset=10))
+    monkeypatch.setattr(si, "measure", lambda *_: {"D1": Counter()})
+    monkeypatch.setattr("sys.argv", ["harness", "demo"])
+
+    assert si.main() == 0
+    output = capsys.readouterr().out
+    assert "flag≥99.9% onset≥99.9%" in output
+    assert "100.0" not in output
