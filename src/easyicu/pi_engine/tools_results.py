@@ -766,7 +766,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "pe_results_record", "results",
-        'Record pre-guarded aggregate results. Append updates named items in place.',
+        "Aggregate results. Append upserts. Replace uses given sections. First needs question and database.",
         RecordResultsParams, _record, mutating=True,
     ),
     ToolSpec(

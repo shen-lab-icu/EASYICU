@@ -1214,7 +1214,8 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),
     ToolSpec(
         "pe_data_build_table", "data",
-        'Write a private demo ICU-stay Parquet table from a population, concept windows and outcomes.',
+        "ICU-stay Parquet. Timed AKI needs windowed objects. AKI-only missing_components. "
+        "Dialysis flag overrides AKI default.",
         BuildTableParams, _build_table, mutating=True,
     ),
 )

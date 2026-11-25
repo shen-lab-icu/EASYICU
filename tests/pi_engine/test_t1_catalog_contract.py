@@ -40,7 +40,12 @@ def _schema_contract(schema):
 
 
 def _catalog_contract(published):
-    return {tool["name"]: {"mutating": tool.get("mutating"), **_schema_contract(tool["parameters"])} for tool in published}
+    contract = {tool["name"]: {"mutating": tool.get("mutating"), **_schema_contract(tool["parameters"])} for tool in published}
+    for tool in published:
+        name = tool["name"]
+        if name in {"pe_data_build_table", "pe_results_record"}:
+            contract[name]["description_sha256"] = sha256(tool["description"].encode()).hexdigest()
+    return contract
 
 
 def test_published_catalog_contract():
