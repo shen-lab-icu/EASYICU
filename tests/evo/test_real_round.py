@@ -99,10 +99,15 @@ json.dump(hooks[sys.argv[1]](), sys.stdout)
         return
 
     def engine(item, skills, task, out):
-        assert item in ITEMS and read_task(task / "engine", stub=False).studies
-        return skills / "skills"
+        keys = read_task(task / "engine", stub=False).studies
+        assert item in ITEMS and keys
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "pre.lock").write_text(json.dumps({"studies": dict.fromkeys(keys, row)}))
+        (out / "test.md").write_bytes((skills / "skills" / "test.md").read_bytes())
+        return out
 
-    monkeypatch.setattr(runner, "snapshot_allowed", lambda *_: True, raising=False)
+    row = dict(snapshot_id="synthetic", role="evolve")
+    row.update(registry_entry_sha256="a" * 64, manifest_sha256="b" * 64)
     monkeypatch.setattr(stub_round, "run_engine", engine)
     source = tmp_path / "source"
     source.mkdir()
@@ -122,9 +127,11 @@ json.dump(hooks[sys.argv[1]](), sys.stdout)
     run_round.main(args)
     ledger = work / "ledger/ledger.jsonl"
     runner.verify_ledger(ledger)
-    entries = map(json.loads, ledger.read_text().splitlines())
+    entries = list(map(json.loads, ledger.read_text().splitlines()))
     rows = {row["kind"]: row for row in entries}
     kinds = "run baseline failure_selected candidate reject probe bundle oracle_query promote stop"
     assert set(rows) == set(kinds.split())
     assert receipt.items() <= rows["run"].items()
+    for studies in (entry["studies"] for entry in entries if entry["kind"] == "run"):
+        assert studies and all(value == row for value in studies.values())
     assert rows["oracle_query"]["receipt"]["budget_left"] == 0
