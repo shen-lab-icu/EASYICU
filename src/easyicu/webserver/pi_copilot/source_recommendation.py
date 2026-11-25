@@ -1,4 +1,4 @@
-"""Which registered export the conversation recommends for a named database.
+"""Registered export offers for conversation data-source setup.
 
 A database the researcher names may have more than one validated EasyICU
 export.  The most complete one (the most ICU stays and the most modules) is
@@ -11,15 +11,19 @@ a database with registered exports is never described as unregistered.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, Literal, Mapping, Optional, Sequence
 
 from easyicu.databases.profiles import get_database_profile
 from easyicu.webserver import sources
 from easyicu.webserver.sources import source_reader_label
 
-from .contracts import PiQuestionSourceChoice
+from .contracts import PiQuestionSourceChoice, PiQuestionSourceDefault
 from .turn_authority import declines_registered_source, source_names_in
 
 SelectionReason = Literal[
@@ -215,13 +219,115 @@ def registered_source_choice(row: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class QuestionSourceOffer:
+    choices: list[PiQuestionSourceChoice]
+    default: PiQuestionSourceDefault | None = None
+
+
+def _question_choice(row: Mapping[str, Any]) -> PiQuestionSourceChoice:
+    projection = _registered_source_projection(row, active_path=None)
+    label = str(row.get("label") or "").strip()
+    if label and "/" not in label and "\\" not in label:
+        projection["label"] = label[:160]
+    projection["module_count"] = len(row.get("modules") or ())
+    generated = _generated_at(row)
+    timestamp = str(row.get("generated") or "").strip()
+    return PiQuestionSourceChoice(
+        database=projection["database"], **registered_source_choice(projection),
+        reference_release=str(row.get("version") or row.get("reference_release") or "")[:80] or None,
+        generated_time=generated.timetz().isoformat() if generated and len(timestamp) > 10 else None,
+        export_path_tail=Path(str(row["path"])).name,
+        short_id=str(row["id"]).removeprefix("src_"),
+    )
+
+
+def _required_source_concepts(study: Mapping[str, Any]) -> set[str]:
+    execution = study.get("execution_concepts") or {}
+    return {
+        concept
+        for concept in (
+            study.get("primary_exposure_concept"), execution.get("primary_exposure"),
+            execution.get("outcome"), *(execution.get("covariates") or ()),
+            *(row.get("concept") for field in ("stated_adjustments", "stated_subgroups")
+              for row in (study.get(field) or ())),
+        )
+        if concept
+    }
+
+
+def _question_source_offer(
+    candidates: list[Mapping[str, Any]], study: Mapping[str, Any],
+) -> QuestionSourceOffer:
+    """Rank by coverage, recency, project source, then validated cohort size."""
+    if len(candidates) < 2:
+        return QuestionSourceOffer([_question_choice(row) for row in candidates])
+
+    required_modules = set(study.get("modules") or ())
+    required_concepts = _required_source_concepts(study)
+    previous = (study.get("data_source") or {}).get("path")
+    previous_path = sources._norm_path(previous) if previous else None
+
+    def covers_study(row):
+        return (
+            bool(row.get("modules")) and row.get("complete") is not False
+            and required_modules.issubset(row["modules"])
+            and required_concepts.issubset(row.get("concepts") or ())
+        )
+
+    def rank(row):
+        date = _generated_at(row)
+        if date is not None and date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        stays = (row.get("summary") or {}).get("stays")
+        return (
+            not covers_study(row), -date.timestamp() if date else float("inf"),
+            sources._norm_path(row["path"]) != previous_path,
+            -stays if type(stays) is int and stays >= 0 else 1,
+            str(row["id"]),
+        )
+
+    selected = []
+    seen = set()
+    for row in sorted(candidates, key=rank):
+        database = row["database"]
+        digest = str(row.get("content_digest") or row.get("content_sha256") or "")
+        manifest = str(row.get("manifest_sha256") or "")
+        keys = {(database, "registration", row["id"])}
+        if re.fullmatch(r"[a-f0-9]{64}", digest):
+            keys.add((database, "content", digest))
+        if re.fullmatch(r"[a-f0-9]{64}", manifest):
+            keys.add((database, "manifest", sources._norm_path(row["path"]), manifest))
+        if not seen.intersection(keys):
+            selected.append(row)
+        seen.update(keys)
+
+    choices = [_question_choice(row) for row in selected]
+    row = selected[0]
+    reason = (
+        "coverage_unverified" if not covers_study(row)
+        else "complete_export_date_unavailable" if _generated_at(row) is None
+        else "most_recent_complete_export"
+    )
+    option = choices[0]
+    digest = hashlib.sha256(json.dumps({
+        "choices": [choice.model_dump(mode="json") for choice in choices],
+        "recommended_option_id": option.source_id,
+        "recommendation_reason": reason,
+    }, sort_keys=True).encode()).hexdigest()
+    return QuestionSourceOffer(choices, PiQuestionSourceDefault(
+        database=option.database, recommended_option_id=option.source_id,
+        confirm_action=option.source_id, recommendation_reason=reason, card_sha256=digest,
+    ))
+
+
 def registered_sources_named_in_question(
-    registry: Mapping[str, Any], question: str,
-) -> list[PiQuestionSourceChoice]:
-    """Return every validated export named by exact label or database family."""
+    registry: Mapping[str, Any], question: str, *, study: Mapping[str, Any] | None = None,
+) -> QuestionSourceOffer:
+    """Find the validated exports named by exact label or database family."""
 
     if declines_registered_source(question):
-        return []
+        return QuestionSourceOffer([])
     registered = [
         row for row in registry.get("sources") or []
         if isinstance(row, Mapping) and row.get("ok") and row.get("id") and row.get("path")
@@ -229,7 +335,7 @@ def registered_sources_named_in_question(
     labels = tuple(str(row.get("label") or "") for row in registered)
     databases, named_labels = source_names_in(question, labels)
     named_ids = {row["id"] for row, label in zip(registered, labels) if label in named_labels}
-    choices = {}
+    candidates = []
     for row, label in zip(registered, labels):
         try:
             profile = get_database_profile(str(row.get("database") or ""))
@@ -240,13 +346,8 @@ def registered_sources_named_in_question(
             not profile.is_public or not sources.is_official_demo_source(row)
         )
         if explicitly_named or family_matches:
-            projection = _registered_source_projection(row, active_path=None)
-            if label.strip() and "/" not in label and "\\" not in label:
-                projection["label"] = label.strip()[:160]
-            choices[row["id"]] = PiQuestionSourceChoice(
-                database=profile.key, **registered_source_choice(projection),
-            )
-    return list(choices.values())
+            candidates.append({**row, "database": profile.key, "label": label})
+    return _question_source_offer(candidates, study or {})
 
 
 def official_demo_exports(

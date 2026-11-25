@@ -7,6 +7,7 @@ StudyContext or the session authorization is changed.
 
 from __future__ import annotations
 
+import hmac
 from typing import Any, Dict, Mapping, Optional
 
 from easyicu.databases.profiles import get_database_profile
@@ -159,3 +160,24 @@ def bind_offered_registered_source(
     if result["status"] != "ok":
         raise PiCopilotError(result["code"], result["summary"], status_code=409)
     return updated
+
+
+def validate_recommended_source_confirmation(
+    record: PiSessionRecord, *, database: str, source_id: Optional[str],
+    expected_revision: Optional[int], offer_sha256: Optional[str],
+) -> None:
+    """Authorize the driver to confirm only the current, exact source default."""
+    authorization = record.data_source_authorization
+    default = authorization.question_source_default
+    if (
+        authorization.status != "pending" or default is None
+        or default.recommendation_reason == "coverage_unverified"
+        or database != default.database
+        or source_id != default.recommended_option_id or source_id != default.confirm_action
+        or expected_revision is None or expected_revision != record.binding.study_revision
+        or not offer_sha256 or not hmac.compare_digest(offer_sha256, default.card_sha256)
+    ):
+        raise PiCopilotError(
+            "pi_source_system_default_invalid", "Choose the current recommended registered export.",
+            status_code=409,
+        )

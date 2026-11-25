@@ -91,7 +91,10 @@ from .provider_config import (
     recommend_provider_model,
 )
 from .resource_lifecycle import WebMemoryAdmission
-from .registered_source_offer import bind_offered_registered_source, registered_source_offer
+from .registered_source_offer import (
+    bind_offered_registered_source, registered_source_offer,
+    validate_recommended_source_confirmation,
+)
 from .source_recommendation import registered_sources_named_in_question
 from .projections import (
     project_archived_job_stop,
@@ -2058,6 +2061,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         source_id: Optional[str] = None,
         expected_revision: Optional[int] = None,
         offer_sha256: Optional[str] = None,
+        confirm_recommended_default: bool = False,
     ) -> Dict[str, Any]:
         """Confirm one path-free source choice before a research conversation."""
 
@@ -2086,7 +2090,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "Choose a supported data-source confirmation action.",
                 status_code=422,
             )
-        if clean_action != demo_planning_action and (expected_revision is not None or offer_sha256 is not None):
+        if confirm_recommended_default and clean_action != "use_registered_source":
+            raise PiCopilotError(
+                "pi_source_system_default_invalid", "Choose the current recommended registered export.",
+                status_code=422,
+            )
+        if (clean_action != demo_planning_action and not confirm_recommended_default
+                and (expected_revision is not None or offer_sha256 is not None)):
             raise PiCopilotError(
                 "pi_data_source_offer_not_allowed",
                 "A planning-source offer belongs only to its displayed source choice.", status_code=422,
@@ -2145,6 +2155,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
 
         if clean_action == "use_registered_source":
+            if confirm_recommended_default:
+                validate_recommended_source_confirmation(
+                    record, database=clean_database, source_id=source_id,
+                    expected_revision=expected_revision, offer_sha256=offer_sha256,
+                )
             context = bind_offered_registered_source(
                 record, context, database=clean_database, source_id=source_id,
                 stale=self._stale_details(record),
@@ -2211,7 +2226,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 status_code=409,
             )
         if clean_action == "use_registered_source":
-            self._confirm_bound_registered_source(record, context, source)
+            self._confirm_bound_registered_source(
+                record, context, source, selected_source_id=source_id,
+                confirm_recommended_default=confirm_recommended_default,
+            )
             return {"ok": True, "session": self._public_session(record), "resource": None}
         if clean_action == demo_planning_action:
             record.binding = self._binding_for_context(context, run_id=record.binding.run_id)
@@ -2275,30 +2293,38 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     def _confirm_bound_registered_source(
         self, record: PiSessionRecord, context: Mapping[str, Any],
         source: PiSessionDataSourceReference, *, from_question: bool = False,
+        selected_source_id: Optional[str] = None,
+        confirm_recommended_default: bool = False,
     ) -> None:
         record.binding = self._binding_for_context(context, run_id=record.binding.run_id)
+        default = record.data_source_authorization.question_source_default
         record.data_source_authorization = PiSessionDataSourceAuthorization(
             status="confirmed", confirmation_mode=(
                 "resolved_from_question" if from_question else "select_registered_source"
             ), extraction_scope="study_required", source=source, confirmed_at=utc_now(),
+            confirmation_source="system" if confirm_recommended_default else None,
+            question_source_default=(
+                default if default and default.recommended_option_id == str(selected_source_id or "").strip()
+                else None
+            ),
         )
         self._save_record(record)
 
     def _resolve_question_data_source(self, record: PiSessionRecord, question: str) -> bool:
         registry = sources.load_registry(planning_metadata_only=True, registered_only=True)
-        choices = registered_sources_named_in_question(registry, question)
+        context = self._bound_study_context(record)
+        offer = registered_sources_named_in_question(registry, question, study=context)
         record.data_source_authorization = record.data_source_authorization.model_copy(
-            update={"question_source_choices": choices},
+            update={"question_source_choices": offer.choices, "question_source_default": offer.default},
         )
-        if len(choices) != 1:
+        if len(offer.choices) != 1 or offer.default is not None:
             self._save_record(record)
             return False
-        context = self._bound_study_context(record)
         if not context:
             raise PiCopilotError(
                 "study_context_not_found", "The project study could not be loaded.", status_code=409,
             )
-        choice = choices[0]
+        choice = offer.choices[0]
         updated = bind_offered_registered_source(
             record, context, database=choice.database, source_id=choice.source_id,
             stale=self._stale_details(record), question=question, registry=registry,

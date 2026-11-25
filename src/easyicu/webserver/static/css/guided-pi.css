@@ -558,6 +558,9 @@
 .gpi-data-consent-actions{display:flex;flex-wrap:wrap;gap:8px}
 .gpi-data-consent-waiting{width:min(720px,calc(100% - 40px));margin:6px auto 0;color:var(--ink-3);font-size:12.5px}
 .gpi-data-consent-body .gpi-data-consent-facts{color:#1f2937;font-variant-numeric:tabular-nums}.gpi-data-consent-choices{list-style:none;margin:0;padding:0;display:grid;gap:6px}.gpi-data-consent-choices li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;padding:6px 8px;border:1px solid #d5e8e5;border-radius:8px;background:#fff;font-variant-numeric:tabular-nums}.gpi-data-consent-choices li>span{min-width:0;overflow-wrap:anywhere}
+.gpi-data-consent-choices li > .btn.primary {
+  max-width: 100%; min-height: 28px; height: auto; padding-block: 4px; white-space: normal; overflow-wrap: anywhere; text-align: start;
+}
 
 @media (max-width:1100px){
   .gpi-head{align-items:flex-start}

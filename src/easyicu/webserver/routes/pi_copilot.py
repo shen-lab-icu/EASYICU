@@ -357,10 +357,15 @@ class PiDataSourceAuthorizationRequest(BaseModel):
     source_id: ShortText | None = None
     expected_revision: StrictInt | None = Field(default=None, ge=1)
     offer_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    confirm_recommended_default: StrictBool = False
 
     @model_validator(mode="after")
     def _require_exact_planning_offer(self):
-        if self.action == "use_official_demo_raw_for_plan":
+        if self.confirm_recommended_default:
+            if (self.action != "use_registered_source" or self.expected_revision is None
+                    or not self.offer_sha256 or not self.database or not self.source_id):
+                raise ValueError("Confirm the current recommended registered export.")
+        elif self.action == "use_official_demo_raw_for_plan":
             if (self.expected_revision is None or self.offer_sha256 is None
                     or self.database is not None or self.source_id is not None):
                 raise ValueError("Choose the displayed official Demo planning source without overrides.")
@@ -1578,7 +1583,8 @@ def post_pi_copilot_data_source_authorization(
             database=body.database,
             source_id=body.source_id,
             **({"expected_revision": body.expected_revision, "offer_sha256": body.offer_sha256}
-               if body.action == "use_official_demo_raw_for_plan" else {}),
+               if body.action == "use_official_demo_raw_for_plan" or body.confirm_recommended_default else {}),
+            **({"confirm_recommended_default": True} if body.confirm_recommended_default else {}),
         )
     except PiCopilotError as exc:
         _raise_http(exc)
