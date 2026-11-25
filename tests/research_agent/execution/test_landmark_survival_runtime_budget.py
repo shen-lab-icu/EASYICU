@@ -98,16 +98,16 @@ def test_single_thread_full_cohort_keeps_the_primary_and_renders(tmp_path, monke
     with threadpool_limits(limits=1):
         result = _run(authority, synthetic_cohort(94_458), tmp_path / "suite", runner_budget_seconds=3600)
         figure = render_signed_survival_figure(authority, tmp_path / "suite", tmp_path / "figure")
-    timings = result["scientific_runtime_receipt"]["component_timings"]
+    components = result["scientific_runtime_receipt"]["component_status"]
     assert {"cox_fit", "robust_variance", "schoenfeld", "rmst", "km", "prevalence_sensitivity"} <= {
-        item["component"] for item in timings if item["status"] == "completed"
+        item["component"] for item in components if item["status"] == "completed"
     }
     assert "hazard_ratio" in result
     assert figure["status"] == "ok"
     figure_receipt = json.loads(
         (tmp_path / "figure" / "landmark_survival_figure_runtime_receipt.json").read_text()
     )
-    assert figure_receipt["component_timings"][0]["component"] == "figure"
+    assert figure_receipt["component_status"][0]["component"] == "figure"
     assert time.monotonic() - started < 3600
 
 

@@ -92,7 +92,9 @@ class _LandmarkProgress:
             math.inf if budget_seconds is None
             else self.deadline - min(60.0, max(1.0, budget_seconds / 10))
         )
-        self.timings: list[dict[str, Any]] = []
+        # Signed receipts must be byte-stable, so they record which components
+        # ran and how each ended; wall seconds go only to the progress lines.
+        self.components: list[dict[str, str]] = []
         self.deferred: list[dict[str, str]] = []
         self.cox_table: Any = None
         self.active_component = ""
@@ -149,7 +151,7 @@ class _LandmarkProgress:
                 if previous_timer[0]:
                     signal.setitimer(signal.ITIMER_REAL, max(1e-6, previous_timer[0] - elapsed), previous_timer[1])
             self.active_component = parent
-            self.timings.append({"component": name, "status": status, "seconds": round(elapsed, 6)})
+            self.components.append({"component": name, "status": status})
             print(f"[landmark survival] {name} {status} in {elapsed:.3f}s", flush=True)
 
 
@@ -2123,7 +2125,7 @@ def _run_landmark_survival_suite(
         "interpretation": sealed.interpretation,
         "analysis_only": True,
         "human_attestation_required": True,
-        "component_timings": progress.timings,
+        "component_status": progress.components,
         **({"deferred_components": progress.deferred} if progress.deferred else {}),
     }
     receipt_path = out_dir / "landmark_survival_runtime_receipt.json"
@@ -2301,7 +2303,7 @@ def run_landmark_survival_figure(
                 ),
                 "adjustment_columns": list(sealed.adjustment_columns),
                 "effect_measure": sealed.effect_measure,
-                "component_timings": progress.timings,
+                "component_status": progress.components,
                 "promoted_adjustment_columns": (
                     [] if promotes_rmst else list(sealed.adjustment_columns)
                 ),
