@@ -1612,8 +1612,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         workspace = EngineWorkspace(self.workspace_root, str(record.project_id), record.binding.study_context_id or "")
         bound = (self._bound_study_context(record) or {}).get("data_source") if record.data_source_authorization.status in {"confirmed", "legacy_confirmed"} else None
         if isinstance(bound, Mapping) and bound.get("binding") == "evaluator_snapshot":
-            raise PiCopilotError("evaluator_snapshot_hosted_refused", "This data source is unavailable in Copilot.", status_code=403)
-        source = {"path": bound["path"], "database": bound["database"], "format": bound.get("format") or "auto"} if isinstance(bound, Mapping) and bound.get("path") and bound.get("database") else {}
+            raise PiCopilotError(
+                "evaluator_snapshot_hosted_refused",
+                "This data source is unavailable in Copilot.",
+                status_code=403,
+            )
+        source = (
+            {"path": bound["path"], "database": bound["database"], "format": bound.get("format") or "auto"}
+            if isinstance(bound, Mapping) and bound.get("path") and bound.get("database")
+            else {}
+        )
         run, specs = workspace.create_run(record.session_id, run_id, source, config), pi_engine_registry.all_tools(config)
         return RunReceipt(run, model, {s.name for s in specs}, {s.name for s in specs if s.group in {"validators", "numeric_audit"}})
 

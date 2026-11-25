@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import json
 import logging
 from math import lcm
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
+import sys
 from threading import Lock, get_ident
+import time
 from typing import Annotated, Literal, get_args
 from uuid import uuid4
 
@@ -39,7 +42,7 @@ from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
 from easyicu.resources import load_data_sources, matching_concept_variants, registered_definition, registered_variant_ids
-from easyicu.runtime.platform_compat import SecureDirectory, open_nofollow
+from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores import icu_mortality
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
 from easyicu.table.utils import aggregate_by
@@ -136,31 +139,89 @@ def _snapshot_signatures(root: Path) -> dict[str, _StatSignature] | None:
         return None
 
 
-def bind_snapshot(snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()) -> SnapshotEntry:
+def _unique_registry_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def _snapshot_cache_cutoff() -> int:
+    # Linux exposes CLOCK_REALTIME_COARSE even when Python omits its constant.
+    coarse = getattr(
+        time, "CLOCK_REALTIME_COARSE", 5 if sys.platform == "linux" else None
+    )
+    if coarse is not None:
+        try:
+            return time.clock_gettime_ns(coarse)
+        except OSError:
+            pass
+    return time.time_ns() - 1_000_000_000
+
+
+def bind_snapshot(
+    snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()
+) -> SnapshotEntry:
     default = Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
-    registry = os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default)
+    reg = Path(os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default))
     try:
-        with open(registry, "rb", opener=lambda p, f: open_nofollow(p, f | os.O_NONBLOCK)) as stream:
+        if not reg.is_absolute() or ".." in reg.parts:
+            raise ValueError
+        with (
+            SecureDirectory(reg.parent) as directory,
+            os.fdopen(
+                directory.open(reg.name, os.O_RDONLY | os.O_NONBLOCK), "rb"
+            ) as stream,
+        ):
             info = os.fstat(stream.fileno())
             if info.st_mode != stat.S_IFREG | 0o600 or info.st_uid != os.getuid():
                 raise ValueError
-            entries = TypeAdapter(list[SnapshotEntry]).validate_json(stream.read())
-        matches = [entry for entry in entries if entry.snapshot_id == snapshot_id]
-        if len(matches) > 1:
-            raise ValueError
+            payload = json.loads(stream.read(), object_pairs_hook=_unique_registry_keys)
+            entries = TypeAdapter(list[SnapshotEntry]).validate_python(payload)
+        registered = {}
+        for entry in entries:
+            if (
+                entry.snapshot_id in registered
+                or not os.path.isabs(entry.path)
+                or ".." in PurePosixPath(entry.path).parts
+            ):
+                raise ValueError
+            path = PurePosixPath(os.path.normpath("/" + entry.path.lstrip("/")))
+            if any(
+                path == other
+                or path.is_relative_to(other)
+                or other.is_relative_to(path)
+                for _, other in registered.values()
+            ):
+                raise ValueError
+            registered[entry.snapshot_id] = entry, Path(path)
     except (OSError, ValueError):
         raise Refused("snapshot_registry_invalid") from None
-    if not matches:
+    if snapshot_id not in registered:
         raise Refused("snapshot_unregistered")
-    entry, = matches
+    entry, path = registered[snapshot_id]
     if entry.role != "evolve":  # S2604: evaluator snapshots bind as evolve only
-        raise Refused("snapshot_role_refused")
+        raise Refused("role_not_allowed")
     if entry.database != database:
         raise Refused("snapshot_database_mismatch")
-    path = Path(entry.path)
+    raw = Path(
+        os.environ.get(
+            "PI_ENGINE_BASELINE_ROOT", Path.home() / "easyicu_dev9/baseline_s2432"
+        )
+    )
+    baseline = Path(os.path.realpath(raw.parent)) / raw.name
+    if baseline.is_relative_to(path) or (
+        path.is_relative_to(baseline)
+        and path.relative_to(baseline).parts[0].startswith(("sealed_ref", "build_ref"))
+    ):
+        raise Refused("snapshot_sealed_path_refused")
     try:
-        if path.resolve(strict=True) != path or any(path.is_relative_to(d) or d.is_relative_to(path) for d in excluded):
+        resolved = (Path(d).resolve(strict=False) for d in excluded)
+        if path.is_relative_to(baseline) or any(
+            path.is_relative_to(d) or d.is_relative_to(path) for d in resolved
+        ):
             raise ValueError
+        SecureDirectory(path).close()
     except (OSError, ValueError, RuntimeError):
         raise Refused("snapshot_path_refused") from None
     key = canonical_sha256(entry.model_dump())
@@ -169,6 +230,7 @@ def bind_snapshot(snapshot_id: str, database: str, *, excluded: tuple[Path, ...]
         if before is not None and before == _verified_snapshots.get(key):
             return entry
         _verified_snapshots.pop(key, None)
+    cutoff = _snapshot_cache_cutoff()
     try:
         if input_hashes(path, expected=entry.manifest) != entry.manifest:
             raise ValueError
@@ -177,7 +239,9 @@ def bind_snapshot(snapshot_id: str, database: str, *, excluded: tuple[Path, ...]
     # Cache only signatures that bracket a successful verification of the same members.
     if before is None or before.keys() != {"", *entry.manifest}:
         return entry
-    if before == _snapshot_signatures(path):
+    if all(
+        max(sig[3:]) < cutoff for sig in before.values()
+    ) and before == _snapshot_signatures(path):
         with _snapshot_cache_lock:
             _verified_snapshots[key] = before
             if len(_verified_snapshots) > 16:
@@ -766,7 +830,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         database = profile.schema_database
         source = Path(ctx.source["path"])
         if ctx.source.get("binding") == "evaluator_snapshot":
-            entry = bind_snapshot(ctx.source["snapshot_id"], ctx.source["database"])
+            entry = bind_snapshot(ctx.source["snapshot_id"], database)
             if source != Path(entry.path) or ctx.source["registry_entry_sha256"] != canonical_sha256(entry.model_dump()):
                 raise ValueError
         elif (demo := verified_public_demo_raw(source)) is None or demo.database != database:

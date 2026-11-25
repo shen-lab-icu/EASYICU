@@ -127,18 +127,27 @@ def read_task(root: Path, *, stub: bool) -> Task:
 def _write(path: Path, doc: dict) -> None:
     path.write_text(json.dumps(doc, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
-def stage_study(root: Path, item: str, task: Path, study: Study, skills: Path, *, stub: bool, seed: int = 1,
-                excluded: tuple[Path, ...] = ()) -> dict[str, str]:
+def stage_study(
+    root: Path, item: str, task: Path, study: Study, skills: Path, *,
+    stub: bool, seed: int = 1, excluded: tuple[Path, ...] = (),
+) -> dict[str, str]:
     source = {"database": study.database, "format": study.format}
     metadata = study.model_dump(include={"release", "restriction"}, exclude_none=True)
     if stub:
         source.update(binding="synthetic", path=str(root / "data/synthetic"))
     else:
-        entry = bind_snapshot(study.snapshot_id, study.database, excluded=(task, skills, root, *excluded))
+        entry = bind_snapshot(
+            study.snapshot_id, study.database, excluded=(task, skills, root, *excluded)
+        )
         metadata = {"release": entry.release, "restriction": entry.restriction}
-        source.update(binding="evaluator_snapshot", snapshot_id=entry.snapshot_id, role=entry.role, path=entry.path,
-                      registry_entry_sha256=canonical_sha256(entry.model_dump()),
-                      manifest_sha256=canonical_sha256(entry.manifest))
+        source.update(
+            binding="evaluator_snapshot",
+            snapshot_id=entry.snapshot_id,
+            role=entry.role,
+            path=entry.path,
+            registry_entry_sha256=canonical_sha256(entry.model_dump()),
+            manifest_sha256=canonical_sha256(entry.manifest),
+        )
     source.update(metadata)
     launch = launcher()
     staging = importlib.import_module("stage_pi")
@@ -251,7 +260,9 @@ def _check(check_id: str, doc: dict, row: dict, *, stub: bool, minimum: int) -> 
     return answer
 
 
-def _study_result(root: Path, study: Study, source: dict[str, str], *, stub: bool, minimum: int) -> dict:
+def _study_result(
+    root: Path, study: Study, source: dict[str, str], *, stub: bool, minimum: int
+) -> dict:
     from deliverables_bridge import project_results_document
 
     typed = root / "work/results/result_tables.json"
@@ -267,7 +278,10 @@ def _study_result(root: Path, study: Study, source: dict[str, str], *, stub: boo
             interval["level"] = levels.get(identifier)
     checks = _table_rows(raw, "r1_checks", "check_id")
     variables = _table_rows(raw, "r1_variables", "variable_id")
-    result = {"snapshot": study.snapshot_id, **study.model_dump(include={"split_lock"}, exclude_none=True)}
+    result = {
+        "snapshot": study.snapshot_id,
+        **study.model_dump(include={"split_lock"}, exclude_none=True),
+    }
     result.update({key: source[key] for key in ("release", "restriction") if key in source})
     result["checks"] = {name: _check(name, doc, checks.get(name, {}), stub=stub, minimum=minimum)
                         for name in study.check_ids}
@@ -337,7 +351,9 @@ def _run(args) -> int:
                     raise Refused("engine_run_failed")
                 if _files(root, task=True) != files:
                     raise Refused("task_changed")
-                results[name] = _study_result(attempt, task.studies[name], source, stub=args.stub, minimum=config.min_cell)
+                results[name] = _study_result(
+                    attempt, task.studies[name], source, stub=args.stub, minimum=config.min_cell
+                )
                 deliverables = attempt / "work/deliverables"
                 script = deliverables / "analysis.py"
                 if not script.is_file() or script.is_symlink():
@@ -346,7 +362,10 @@ def _run(args) -> int:
                 script_dir.mkdir(exist_ok=True, mode=0o700)
                 shutil.copyfile(script, script_dir / "analysis.py")
                 if not args.stub:
-                    shutil.copyfile(attempt / "work/receipts/run_receipt.json", script_dir / "run_receipt.json")
+                    receipt = attempt / "work/receipts/run_receipt.json"
+                    if not receipt.is_file() or receipt.is_symlink():
+                        raise Refused("run_receipt_missing")
+                    shutil.copyfile(receipt, script_dir / "run_receipt.json")
                 for name, path in (("events.jsonl", attempt / "events.jsonl"),
                                    ("lineage.jsonl", deliverables / "lineage.jsonl")):
                     with (out / name).open("ab") as sink:
