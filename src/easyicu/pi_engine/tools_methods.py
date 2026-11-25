@@ -14,6 +14,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from pydantic import (
     BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr,
     StringConstraints, model_validator,
@@ -41,6 +42,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
+from .tools_data import LANDMARK_HOURS_METADATA, LandmarkHours
 
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
@@ -108,7 +110,16 @@ class LandmarkSpec(_SurvivalGrid):
     landmark_hours: PositiveTime
 
 
-class CoxSpec(_Spec):
+class _RiskSetSpec(_Spec):
+    risk_set: Literal["admission", "landmark"] | None = Field(
+        default=None, description="Optional declaration of the table's risk set."
+    )
+    landmark_hours: LandmarkHours | None = Field(
+        default=None, description="If declared, match the table's landmark hours after ICU admission."
+    )
+
+
+class CoxSpec(_RiskSetSpec):
     duration: Column
     event: Column
     covariates: Covariates
@@ -121,6 +132,10 @@ class CoxSpec(_Spec):
 class RegressionSpec(_Spec):
     outcome: Column
     covariates: Covariates
+
+
+class LogisticSpec(RegressionSpec, _RiskSetSpec):
+    pass
 
 
 class PropensitySpec(RegressionSpec):
@@ -145,6 +160,10 @@ class _SmallCellError(_MethodError):
     """The analytic sample or a required subgroup cannot be disclosed."""
 
 
+class _RiskSetMismatch(_MethodError):
+    """The caller's risk set disagrees with the table metadata."""
+
+
 def _minimum(ctx):
     return max(10, ctx.config.min_cell)
 
@@ -160,7 +179,24 @@ def _small_cell():
     return _SmallCellError("The analysis has insufficient support for disclosure.")
 
 
-def _read(params, ctx, columns, *, private=()):
+def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
+    metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
+    raw_hours = metadata.get(LANDMARK_HOURS_METADATA)
+    if raw_hours is None:
+        matches = spec.risk_set != "landmark" and spec.landmark_hours is None
+    else:
+        try:
+            hours = float(raw_hours)
+        except ValueError:
+            hours = math.nan
+        matches = (math.isfinite(hours) and hours > 0 and spec.risk_set != "admission"
+                   and (spec.landmark_hours is None or spec.landmark_hours == hours))
+    if not matches:
+        raise _RiskSetMismatch("Match risk_set and landmark_hours to the table, or rebuild it for the intended risk set.")
+    handle.seek(0)
+
+
+def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = None):
     repeated = sorted({column for column in columns if columns.count(column) > 1})
     if repeated:
         raise _MethodError("Each model role needs its own column; one column was declared in several roles.",
@@ -176,6 +212,8 @@ def _read(params, ctx, columns, *, private=()):
             with os.fdopen(directory.open(path.name, flags), "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     raise OSError("regular file required")
+                if risk_set is not None:
+                    _check_risk_set(risk_set, handle)
                 return pd.read_parquet(handle, columns=[*columns, *private]).reset_index(drop=True)
     except OSError:
         raise _MethodError("The workspace Parquet table could not be opened.") from None
@@ -544,7 +582,7 @@ def _cox(params, ctx):
     spec = params.model
     numeric = [spec.duration, spec.event, *spec.covariates]
     private = [spec.patient_cluster] if spec.patient_cluster else []
-    frame = _read(params, ctx, [*numeric, *spec.strata], private=private)
+    frame = _read(params, ctx, [*numeric, *spec.strata], private=private, risk_set=spec)
     rows = _complete(frame.dropna(subset=spec.strata), numeric)
     events = _binary(rows[spec.event])
     if rows[spec.duration].lt(0).any():
@@ -614,7 +652,7 @@ def _check_fit(fit: EstimatorResult, n: int):
 def _regression(params, ctx, *, kind):
     spec = params.model
     columns = [spec.outcome, *spec.covariates]
-    rows = _complete(_read(params, ctx, columns), columns)
+    rows = _complete(_read(params, ctx, columns, risk_set=spec if kind == "logistic" else None), columns)
     events = _binary(rows[spec.outcome]) if kind == "logistic" else None
     if not _supported(len(rows), ctx, events):
         raise _small_cell()
@@ -787,6 +825,8 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
             return run(params, ctx)
     except _SmallCellError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
+    except _RiskSetMismatch as exc:
+        return ToolResult(status="error", summary=str(exc), error_code="method_risk_set_mismatch")
     except _MethodError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_failed", data=exc.detail)
     except Exception as exc:
@@ -806,9 +846,10 @@ def _tool(verb, description, params, run):
 TOOLS: tuple[ToolSpec, ...] = (
     _tool("describe", "Generate a grouped Table 1 for declared levels and variables.", TableParams[DescribeSpec], _describe),
     _tool("km", "Estimate Kaplan–Meier survival at declared times and run the grouped log-rank test.", TableParams[KMSpec], _km),
-    _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Fit complete-case logistic regression and return odds ratios with intervals.",
-          TableParams[RegressionSpec], partial(_regression, kind="logistic")),
+    _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test. "
+          "Accepts admission or landmark tables.", TableParams[CoxSpec], _cox),
+    _tool("logistic", "Fit complete-case logistic regression on an admission or landmark table.",
+          TableParams[LogisticSpec], partial(_regression, kind="logistic")),
     _tool("linear", "Fit complete-case linear regression and return coefficients with intervals.",
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
     _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
