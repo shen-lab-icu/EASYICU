@@ -1,7 +1,6 @@
-"""EasyICU's stable, side-effect-free package facade.
+"""EasyICU's stable package facade.
 
-``import easyicu`` intentionally performs no runtime configuration, cache
-cleanup, data access, plotting setup, or research-agent initialization.
+Application imports leave runtime configuration to the owning modules.
 Top-level attributes are resolved lazily from their owning modules so the broad
 EasyICU 1.x compatibility surface does not make every import pay for every
 subsystem.  New code should prefer the compact stable surface documented by
@@ -13,10 +12,16 @@ from __future__ import annotations
 import sys
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
+import os
 from types import ModuleType
 from typing import Any
 
 from ._public_api import ALL_EXPORTS, PUBLIC_NAMES
+
+if "EASYICU_EXTRACTION_WORKER_THREADS" in os.environ:
+    from .runtime.duckdb_spill import _prepare_extraction_default_connection
+
+    _prepare_extraction_default_connection()
 
 try:
     __version__ = version("easyicu")

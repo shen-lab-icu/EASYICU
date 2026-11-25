@@ -15,6 +15,7 @@ import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import RLock, get_native_id
 from typing import TYPE_CHECKING, Callable, Dict, List, Mapping, Optional, Sequence, Union
 
 import pandas as pd
@@ -227,7 +228,14 @@ def _cpu_execution_limits(
     if stop_bound:
         from ..runtime.parallel_config import get_cpu_count
 
-        engine_cap = min(get_cpu_count(), 4, worker_cap)
+        # Engine threads follow the CPU, not the memory tier: a 9,216 MiB
+        # default budget (75% of a 12 GiB machine) gave app-path eICU vitals
+        # 2 threads, 1.9 of 4 cores, and it did not finish in 15,944 s
+        # (dcd79b811, 11-25), while 4 threads at 12,288 finished in 11,735 s.
+        # The single-worker tier keeps one thread: a real 8 GiB cgroup run
+        # OOM-killed there (see the tier comment in
+        # _resource_budget_execution_limits).
+        engine_cap = 1 if worker_cap <= 1 else min(get_cpu_count(), 4)
         if max_workers is not None:
             engine_cap = min(engine_cap, int(max_workers))
         workers = 1
@@ -1664,7 +1672,7 @@ def run_guarded_extraction(
                 args=(operation, size, directory, budget.budget_mb, stop_bound, data_path),
                 daemon=False,
             )
-            proc.start()
+            _start_extraction_worker(proc, limits)
             try:
                 tripped, observation = _join_extraction_worker(proc, threshold, cancelled=cancelled)
                 if observation.get("process_tree_peak_rss_mb", 0) >= peak.get("process_tree_peak_rss_mb", 0):
@@ -2774,6 +2782,77 @@ def _get_extraction_mp_context(mp_module, *, platform_name: Optional[str] = None
     return mp_module.get_context(start_method)
 
 
+_EXTRACTION_SPAWN_LOCK = RLock()
+_NATIVE_THREAD_ENV = (
+    "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "POLARS_MAX_THREADS",
+    "RAYON_NUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMEXPR_MAX_THREADS",
+)
+
+
+def _start_extraction_worker(process, limits, *, stream_attempt=None):
+    """Pass native pool limits to spawn before it imports the caller's main."""
+    env = {}
+    threads = None
+    # Expert fork/forkserver overrides may have inherited native pool state.
+    if getattr(process, "_start_method", None) == "spawn":
+        if limits is None:
+            from ..runtime.parallel_config import get_global_config
+
+            default = max(1, min(_RESOURCE_BUDGET_MAX_ENGINE_THREADS, get_global_config().max_workers))
+            arrow = _worker_engine_threads("EASYICU_ARROW_THREADS", default)
+            duckdb = _worker_engine_threads("EASYICU_DUCKDB_THREADS", default)
+        else:
+            arrow = limits["arrow_threads"]
+            duckdb = limits["duckdb_threads"]
+        threads = max(arrow, duckdb)
+        env.update(dict.fromkeys(_NATIVE_THREAD_ENV, str(threads)))
+        env.update(ARROW_IO_THREADS=str(arrow), EASYICU_EXTRACTION_WORKER_THREADS=str(threads))
+    if stream_attempt is not None:
+        env["FORMAL_STREAM_ATTEMPT"] = stream_attempt
+    if not env:
+        process.start()
+        return
+    # multiprocessing.Process.start does not take an environment argument.
+    with _EXTRACTION_SPAWN_LOCK:
+        previous = {name: os.environ.get(name) for name in env}
+        os.environ.update(env)
+        affinity = None
+        try:
+            if threads is not None:
+                affinity = _limit_spawn_cpu_affinity(threads)
+            process.start()
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            if affinity is not None:
+                os.sched_setaffinity(0, affinity)
+
+
+def _limit_spawn_cpu_affinity(threads: int) -> Optional[set[int]]:
+    # Pools can do work concurrently. On Linux the spawn inherits the
+    # launching thread's mask, which bounds the combined CPU of its tree.
+    if not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        return None
+    allowed = os.sched_getaffinity(0)
+    if len(allowed) <= threads:
+        return None
+    cpus = sorted(allowed)
+    start = get_native_id() % len(cpus)
+    os.sched_setaffinity(0, {cpus[(start + i) % len(cpus)] for i in range(threads)})
+    return allowed
+
+
+def _worker_engine_threads(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
 # 特殊概念 — 需要专用加载函数而非 load_concepts
 _SPECIAL_CONCEPT_MODULES = {"sepsis3_sofa1", "sepsis3_sofa2"}
 
@@ -2879,6 +2958,19 @@ def _extract_worker_env_setup(
         from ..runtime.parallel_config import reset_global_config
 
         reset_global_config()
+    spawned = "EASYICU_EXTRACTION_WORKER_THREADS" in os.environ
+    if spawned or resource_budget_mb is not None or max_workers is not None:
+        # Arrow has process-wide CPU and I/O pools, also used outside the
+        # datasource scanner.  Apply the worker lever before batch processing.
+        import pyarrow as pa
+
+        arrow_threads = _worker_engine_threads(
+            "EASYICU_ARROW_THREADS", int(os.environ.get("ARROW_IO_THREADS", "1")) if spawned else 1,
+        )
+        if pa.cpu_count() != arrow_threads:
+            pa.set_cpu_count(arrow_threads)
+        if pa.io_thread_count() != arrow_threads:
+            pa.set_io_thread_count(arrow_threads)
     _src_dir = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
@@ -4401,15 +4493,7 @@ def _stream_module_batches_to_parquet(
                     # Carry the existing ledger's batch identity across that boundary.
                     attempt = {"module": module_name, "batch_index": index,
                                "start_offset": start, "attempt_id": uuid.uuid4().hex}
-                    previous_attempt = os.environ.get("FORMAL_STREAM_ATTEMPT")
-                    os.environ["FORMAL_STREAM_ATTEMPT"] = json.dumps(attempt)
-                    try:
-                        process.start()
-                    finally:
-                        if previous_attempt is None:
-                            os.environ.pop("FORMAL_STREAM_ATTEMPT", None)
-                        else:
-                            os.environ["FORMAL_STREAM_ATTEMPT"] = previous_attempt
+                    _start_extraction_worker(process, None, stream_attempt=json.dumps(attempt))
                     process.join()
                     worker_attempt = {"stream_attempt": attempt,
                                       "worker_pid": getattr(process, "pid", None),
@@ -10867,7 +10951,12 @@ def extract_database(
         group_threshold = _guard_threshold(module)
         group_rss_sampler = None if group_threshold is not None else _RSSPeakSampler(interval_seconds=0.5).start()
         try:
-            proc.start()
+            group_limits = (
+                stop_bound_limits
+                if _stop_bound_execution(database, group_mods + group_special, num_patients, resource_budget_mb)
+                else resource_execution_limits
+            )
+            _start_extraction_worker(proc, group_limits)
             tripped, observation = _join_extraction_worker(proc, group_threshold)
         finally:
             if group_rss_sampler is not None:

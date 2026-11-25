@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 from contextlib import contextmanager
 import errno
+import logging
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,7 @@ from easyicu.state_paths import state_root
 _OWNED_ROOT = "duckdb-spill"
 _PRIVATE_NAME = re.compile(r"^pid-([1-9][0-9]*)-[0-9a-f]{32}$")
 _directories: dict[Path, tuple[int, weakref.ReferenceType | None]] = {}
+logger = logging.getLogger(__name__)
 
 
 class DuckDBSpillError(RuntimeError):
@@ -113,12 +115,56 @@ def _new_directory() -> Path:
     return path
 
 
+def _worker_threads() -> int:
+    raw = os.environ.get("EASYICU_DUCKDB_THREADS")
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            logger.warning("Ignoring invalid EASYICU_DUCKDB_THREADS=%r", raw)
+    try:
+        from easyicu.runtime.parallel_config import get_global_config
+
+        return max(1, min(8, int(get_global_config().max_workers)))
+    except Exception:
+        return 1
+
+
+def _worker_memory_limit() -> str:
+    value = os.environ.get("EASYICU_DUCKDB_MEMORY_LIMIT")
+    if value:
+        return value
+    try:
+        from easyicu.runtime.memory_manager import get_effective_memory_info
+
+        available = get_effective_memory_info().effective_available_mb / 1024.0
+        return f"{max(1.0, min(available * 0.15, 4.0)):.1f}GB"
+    except Exception:
+        return "1GB"
+
+
+def _prepare_extraction_default_connection() -> None:
+    """Leave query parallelism to the worker's explicitly configured engines."""
+    # The public DuckDB package eagerly opens its default engine on import.
+    # The extension lets us provide a serial default before that import.
+    import _duckdb
+
+    _duckdb.set_default_connection(_duckdb.connect(":memory:", config={"threads": "1"}))
+
+
 def connect(*args, **kwargs) -> duckdb.DuckDBPyConnection:
     """Create an engine with private spill storage; never use a cwd fallback."""
     import duckdb
 
     path = _new_directory()
     config = dict(kwargs.pop("config", {}) or {})
+    # Worker budgets apply to every engine, including short-lived concept
+    # engines.  Configure the scheduler before DuckDB creates its pool.
+    configured = {str(key).lower() for key in config}
+    if "threads" not in configured:
+        config["threads"] = str(_worker_threads())
+    if not {"memory_limit", "max_memory"} & configured:
+        config["memory_limit"] = _worker_memory_limit()
     config["temp_directory"] = str(path)
     maximum = os.environ.get("EASYICU_DUCKDB_MAX_TEMP_SIZE")
     if maximum:
