@@ -10,6 +10,22 @@ from easyicu.api.extraction import _canonicalise_native_export_row_order, _order
 from easyicu.datasource import FilterOp, FilterSpec, ICUDataSource
 
 
+@pytest.mark.parametrize("filtered", [False, True])
+def test_read_parquet_dataset_matches_direct_read(stay_file, filtered):
+    expected = pd.read_parquet(stay_file)
+    spec = None
+    if filtered:
+        selected = expected["stay_id"].iloc[::2].tolist()
+        spec = FilterSpec("stay_id", FilterOp.IN, selected)
+        expected = expected.loc[expected["stay_id"].isin(selected)].reset_index(drop=True)
+
+    source = ICUDataSource.__new__(ICUDataSource)
+    actual = source._read_parquet_dataset(stay_file.parent, filter_spec=spec)
+
+    assert actual is not None
+    pd.testing.assert_frame_equal(actual, expected)
+
+
 @pytest.fixture
 def stay_file(tmp_path):
     path = tmp_path / "events.parquet"

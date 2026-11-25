@@ -3122,6 +3122,7 @@ class ICUDataSource:
             return None
 
             # 修复：使用传入的文件列表创建dataset，避免混合格式问题
+        try:
             if files is not None:
                 # 使用具体的parquet文件列表
                 dataset = ds.dataset(files, format="parquet")
