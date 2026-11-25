@@ -57,7 +57,7 @@ def run_binding(run_dir: Path, out: Path | None) -> dict:
         studies = loads((out / "pre.lock").read_bytes())["studies"]
         locked = {name: {k: study[k] for k in keys} for name, study in studies.items()}
         if locked and all(
-            b["role"] == "evolve" and None not in b.values() for b in locked.values()
+            b["role"] == "evolve" and all(b.values()) for b in locked.values()
         ):
             return {"studies": locked}
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
