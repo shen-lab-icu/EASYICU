@@ -196,9 +196,18 @@ _NAMED_MANUSCRIPT_COMMAND = (
 )
 _MANUSCRIPT_COMMAND = _NAMED_MANUSCRIPT_COMMAND + r"|\bwrite\s+(?:(?:it|this|them)\s+)?up\b"
 _MANUSCRIPT_ONLY = re.compile(rf"^\W*(?:\bplease\s+|请\s*)?(?:{_MANUSCRIPT_COMMAND})\W*$", re.IGNORECASE)
+# A delivered paper may name its document format ("a PDF manuscript",
+# 「…的 PDF 稿件」); the format names the same paper, so it is still the intent.
+_FORMATTED_MANUSCRIPT_NOUN = (
+    r"(?:(?:a|an|the)\s+)?(?:full\s+|research\s+)?(?:(?:pdf|typeset)\s+)?(?:paper|manuscript|article)\b"
+)
+_DELIVERED_MANUSCRIPT_ITEM = (
+    r"(?:交付|提供|给出|生成|导出)[^、,，;；。.\n]*?(?<!参考)(?:论文|稿件)(?:\s*(?:全文|PDF))?"
+    r"(?=\s*(?:$|[、,，;；。.]|和|及|与|并))"
+)
 _MANUSCRIPT_INTENT = re.compile(
-    rf"{_NAMED_MANUSCRIPT_COMMAND}|\b(?:prepare|compose|deliver|generate|provide|for)\s+{_MANUSCRIPT_NOUN}"
-    r"|(?:用于|为了|供)(?:撰写)?(?:论文|稿件)", re.IGNORECASE,
+    rf"{_NAMED_MANUSCRIPT_COMMAND}|\b(?:prepare|compose|deliver|generate|provide|for)\s+{_FORMATTED_MANUSCRIPT_NOUN}"
+    rf"|(?:用于|为了|供)(?:撰写)?(?:论文|稿件)|{_DELIVERED_MANUSCRIPT_ITEM}", re.IGNORECASE,
 )
 #: A request for the paper itself is delivered as these documents.
 MANUSCRIPT_DOCUMENT_KINDS: tuple[HostDeliveryKind, ...] = ("article_preview", "manuscript_pdf")
