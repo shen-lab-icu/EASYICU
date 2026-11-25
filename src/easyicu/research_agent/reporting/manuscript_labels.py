@@ -914,6 +914,55 @@ def audit_reader_display_labels(
     return tuple(findings)
 
 
+def replace_registered_reader_codes(
+    text: str, findings: Sequence[ReaderLabelFinding], labels: Mapping[str, str], *, language: str,
+) -> str:
+    """Replace audited prose terms using their exact registered display coordinate."""
+    from ..planning.method_vocabulary import VARIANCE_ESTIMATOR_DISPLAY_NAMES
+
+    names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
+    level_names: dict[str, set[str]] = {}
+    for name, label in names.items():
+        scope, separator, level = name.partition("=")
+        if separator:
+            level_names.setdefault(level.casefold(), set()).add(label)
+    edits = {}
+    for finding in sorted(findings, key=lambda item: "=" not in item.key):
+        if finding.surface != "prose" or finding.code != RAW_READER_LABEL:
+            continue
+        label = names.get(finding.key)
+        if not label or _UNSAFE_READER_NAME_RE.search(label) or prose_requires_numeric_provenance(label):
+            continue
+        scope, separator, level = finding.key.partition("=")
+        if language == "en" and has_cjk(label):
+            continue
+        if not separator:
+            pattern = _reader_token_pattern(scope)
+        elif not _READER_NUMBER.fullmatch(level) and len(level_names[level.casefold()]) == 1:
+            pattern = _reader_token_pattern(level)
+        else:
+            # Numeric and ambiguous levels need their registered scope.
+            scopes = {scope, scope.replace("_", " "), names.get(scope, scope)}
+            pattern = (
+                r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(scopes))) + r")"
+                r"(?:\s*[=:：]\s*|\s+(?:(?:group|level|category)\s+)?)"
+                + re.escape(level) + r"(?![\w]|\.\d)"
+            )
+        edits[pattern] = label
+    if not edits:
+        return text
+    pattern = re.compile(
+        r"(?P<markup>\{[^{}\n]+\}|\[[^\]\n]+\](?:\([^\n)]*\))?)|"
+        + "|".join(f"(?P<term{index}>{term})" for index, term in enumerate(edits)),
+        re.I,
+    )
+    replacements = tuple(edits.values())
+    return pattern.sub(
+        lambda match: match[0] if match.lastgroup == "markup" else replacements[int(match.lastgroup[4:])],
+        text,
+    )
+
+
 DEFINITION_NOT_FROM_DICTIONARY = "MANUSCRIPT_DEFINITION_NOT_FROM_DICTIONARY"
 DEFINITION_ABSENT_FROM_DICTIONARY = "MANUSCRIPT_DEFINITION_ABSENT_FROM_DICTIONARY"
 RESEARCHER_DEFINITION_PLACEHOLDER_PREFIX = (

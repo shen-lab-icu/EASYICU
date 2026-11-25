@@ -53,6 +53,7 @@ from .manuscript_finding_classes import (
     OUTCOME_RECORD_CONTRADICTION,
     PER_CHANGE_EDITORIAL_CODES,
     REQUIRED_SECTION_INCOMPLETE,
+    RESULT_CLAIM_REMOVED,
     SOURCE_RECORD_CONTRADICTION,
     UNVERIFIED_EVIDENCE,
     WRITER_FALLBACK_LITERATURE_PENDING,
@@ -211,6 +212,7 @@ class OpenEditorialItem:
     slot: str | None = None
     excerpt_hash: str | None = None
     plan_review_item: PlanReviewOpenItem | None = None
+    removal_reason: str | None = None
 
     def as_dict(self) -> dict[str, str]:
         item = {
@@ -220,6 +222,9 @@ class OpenEditorialItem:
         }
         if self.slot:
             item["slot"] = self.slot
+        if self.removal_reason:
+            item["claim_kind"] = self.slot
+            item["reason_code"] = self.removal_reason
         if self.excerpt_hash:
             item["excerpt_hash"] = self.excerpt_hash
         if self.plan_review_item is not None:
@@ -391,6 +396,7 @@ def _blocked_critique(
 
 def _bounded_open_item(
     code: str, section: str | None, slot: str | None = None, *, excerpt_hash: str | None = None,
+    removal_reason: str | None = None,
 ) -> OpenEditorialItem:
     normalized = str(code or "").strip()
     if not isinstance(excerpt_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", excerpt_hash):
@@ -402,6 +408,20 @@ def _bounded_open_item(
             instruction=visual_qa_layout_open_item_instruction(normalized),
         )
     instruction = editorial_open_item_instruction(normalized, section=section)
+    missing_authority = {
+        "numeric result": "a verified, registered numeric result supporting the claim",
+        "qualitative result": "a verified, registered result supporting the claim",
+        "reader terminology": "a registered reader display label for the term",
+        "clinical recommendation": "evidence authorizing the clinical recommendation",
+        "causal interpretation": "a registered causal result supporting the interpretation",
+    }
+    if (normalized == RESULT_CLAIM_REMOVED and slot in missing_authority
+            and removal_reason and classify_finding(removal_reason).blocking):
+        return OpenEditorialItem(
+            normalized, canonical_section_label(section),
+            f"A {slot} sentence was removed because it lacked {missing_authority[slot]}.",
+            slot=slot, excerpt_hash=excerpt_hash, removal_reason=removal_reason,
+        )
     if normalized in {"MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY", "MANUSCRIPT_SUBSECTION_MISSING_OR_EMPTY"}:
         if isinstance(slot, str) and re.fullmatch(r"[A-Za-z][A-Za-z /-]{0,79}", slot):
             return OpenEditorialItem(
@@ -665,7 +685,9 @@ def evaluate_editorial_draft_eligibility(
             metadata = facts if isinstance(facts, Mapping) else {}
             open_items.append(_bounded_open_item(
                 code, getattr(item, "path", None),
+                slot=metadata.get("claim_kind"),
                 excerpt_hash=metadata.get("excerpt_hash") or _excerpt_hash(metadata.get("excerpts") or metadata.get("excerpt")),
+                removal_reason=metadata.get("reason_code"),
             ))
 
     for finding in findings:
@@ -755,7 +777,10 @@ def _coerce_open_item(item: OpenEditorialItem | Mapping[str, Any]) -> OpenEditor
             str(item.get("slot") or ""),
             PlanReviewOpenItem.model_validate({key: item.get(key) for key in ("clause", "reason", "reason_code")}),
         )
-    return _bounded_open_item(item.get("code"), item.get("section"), item.get("slot"), excerpt_hash=item.get("excerpt_hash"))
+    return _bounded_open_item(
+        item.get("code"), item.get("section"), item.get("slot"),
+        excerpt_hash=item.get("excerpt_hash"), removal_reason=item.get("reason_code"),
+    )
 
 
 def render_open_items_appendix(
@@ -1048,6 +1073,8 @@ def maybe_deliver_editorial_draft(
         "reason_codes": list(dict.fromkeys(item.code for item in verdict.open_items)),
         "delivered_bound_sha256": bound_sha,
     }
+    if any(item.code == RESULT_CLAIM_REMOVED and item.slot for item in verdict.open_items):
+        delivered_block["result_cleanup_scaffold_sha256"] = hashlib.sha256(current.scaffold.encode()).hexdigest()
     if post_bind_placeholders:
         delivered_block["placeholders_inserted"] = [dict(row) for row in post_bind_placeholders]
     receipt["delivered_with_open_items"] = delivered_block
