@@ -13,6 +13,10 @@ Run models via `pe_methods_*` (or guarded `pe_sandbox_run_python`) against `<ws>
 - **Prior-art novelty & feasibility floor (新颖性分级与可行性下限):** Apply conservative prior-art novelty grading (`already_done < crowded_but_differentiable < sparse < apparently_gap`) and require minimum joint completeness (`n >= 100` and `>= 2%`) before recommending an idea. <!-- carry: src/easyicu/research_agent/discovery/idea_mining_priorart.py:173 -->
 - **Target-trial protocol (目标试验模拟要素):** Specify all target-trial protocol elements explicitly: treatment concepts, distinct initiate vs defer strategies, time zero (`<= 168 h`), grace period, outcome endpoint, indication criteria, and baseline confounders. <!-- carry: src/easyicu/research_agent/planning/target_trial_spec.py:174 -->
 
+- **Idea ranking (`pe_ideas_*`):** Rank ideas by demand × novelty × feasibility.
+- Never present an idea without its sources.
+- Drop an `addressed` idea or reframe it as a replication.
+
 ## Temporal Alignment & Bias Safeguards (时间零点与偏倚控制)
 - **Time zero & immortal-time bias (时间零点与永生时间偏倚):** Distinguish admission-anchored time zero from event-anchored time zero (e.g. syndrome onset or organ-support initiation) and trajectory windows; align eligibility, exposure, and follow-up at one explicit `T0` and never classify exposure from post-`T0` events while counting survival from an earlier `T0`. <!-- carry: src/easyicu/research_agent/research_context/temporal_semantics.py:21 -->
 - **Strict window ordering (暴露先于结局防泄漏):** Ensure exposure and predictor windows strictly precede outcome ascertainment windows to prevent outcome-window leakage. <!-- carry: src/easyicu/research_agent/icu_rules.py:881 -->
