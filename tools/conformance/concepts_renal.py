@@ -186,7 +186,7 @@ def weight_diagnose(ctx, spec, ref, easy):
     return {key: ("reference-choice", data[key].notna() & equal(data[key],easy.reindex(ctx.stays),spec))
             for key in ("daily_weight","converted_pounds")}
 def renal_spec(name, key, window, reference, text, proposal, **kwargs):
-    return ConceptSpec(name,key,window,"max",reference,text,KDIGO,fixes={"*":PROPOSALS[proposal]},**kwargs)
+    return ConceptSpec(name,key,window,"max",reference,text,PROPOSALS[proposal].split(":",1)[0].removeprefix("src/"),fixes={"*":PROPOSALS[proposal]},**kwargs)
 CONCEPTS = [
     *[renal_spec(f,"kdigo_creat",(0,168),creat_reference, "Stock kdigo_creatinine.sql, last observed hour (mg/dL).",
                  "creat",l1=False,kernel=creat_kernel,diagnose=creat_diagnose) for f in BASELINES],
