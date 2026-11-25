@@ -54,7 +54,11 @@ def setup(db, raw, staged):
         coalesce(charttime::timestamp, chartdate::timestamp + interval '12 hours') ct from raw_me""")
 
 def pair(db, abx, culture, linkage, stock, positive=False, order_anchor=False):
-    match = f"a.{linkage} = c.{linkage}" + (" and c.positive" if positive else "")
+    linkage, admission_filter = {
+        "same_or_null": ("subject_id", " and (c.hadm_id = a.hadm_id or c.hadm_id is null)"),
+        "attributed": ("subject_id", " and c.hadm_id is not null"),
+    }.get(linkage, (linkage, ""))
+    match = f"a.{linkage} = c.{linkage}" + (" and c.positive" if positive else "") + admission_filter
     before = "(a.t > c.ct and a.t <= c.ct + interval '72 hours')"
     after = "(a.t < c.ct and a.t >= c.ct - interval '24 hours')"
     if not stock:
@@ -137,14 +141,19 @@ def trial(db, switches=(), linkage=None, positive=False, hours=10000, exposure=F
     a, c, p, t, f, d = (part in switches for part in PARTS)
     abx = "stock_span" if exposure else ("stock_abx" if a else "native_abx")
     culture = ("stock_me" if c else "row_me") if t else ("stock_stay_me" if c else "native_me")
+    if c and t and not p:
+        culture = "(select * replace (coalesce(ct, cd + interval '12 hours') as ct) from stock_me)"
     return reduce(db, pair(db, abx, culture, linkage or ("subject_id" if t else "stay_id"), p, positive, order_anchor),
                   cutoff=not d, first=f, hours=hours).flag.astype(float)
 def measure(db, staged, keys, size):
     path = ("antibiotic", "attribution", "culture", "pairing")
     variants = {part: (part,) for part in PARTS} | dict(control=(), first_day=(), source_only=())
     variants.update({f"path_{j}": path[:j] for j in range(1, len(path) + 1)})
-    variants.update(stock_first=(*path, "first"), stock_no_cutoff=(*path, "cutoff"), stock_positive=path,
-                    stock_hadm=path, stock_first_day=path, stock_with_exposure=path, stock_order_anchor=path)
+    variants.update(stock_first=(*path, "first"), stock_positive=path,
+                    stock_hadm=path, stock_hadm_exclude_other=path, stock_hadm_exclude_null=path,
+                    stock_first_day=path, stock_with_exposure=path, stock_order_anchor=path)
+    admission_linkage = {"stock_hadm": "hadm_id", "stock_hadm_exclude_other": "same_or_null",
+                         "stock_hadm_exclude_null": "attributed"}
     totals = defaultdict(Counter)
     for start in range(0, len(keys), size):
         batch = keys.iloc[start:start + size]
@@ -156,10 +165,13 @@ def measure(db, staged, keys, size):
                             easy_only=int((base.eq(1) & ref.eq(0)).sum()), stock_only=int((base.eq(0) & ref.eq(1)).sum()))
         prior = base
         for name, switches in variants.items():
-            after = trial(db, switches, "hadm_id" if name == "stock_hadm" else None,
+            after = trial(db, switches, admission_linkage.get(name),
                           name == "stock_positive", 24 if name.endswith("first_day") else 10000,
                           name in ("source_only", "stock_with_exposure"), name == "stock_order_anchor").reindex(base.index)
             totals[name].update(d2.row_counts(ref, base, after, SPEC, None))
+            if name.startswith("stock_"):
+                totals[name].update(stock_add=int((ref.eq(0) & after.eq(1)).sum()),
+                                    stock_loss=int((ref.eq(1) & after.eq(0)).sum()))
             if name.startswith("path_"):
                 totals[name]["step_affected"] += int((d2.changed_mask(prior, after, SPEC) & (ref.notna() | base.notna())).sum())
                 prior = after
@@ -182,15 +194,21 @@ def main():
             ref = core.LANE / "ref" / ("demo22.duckdb" if args.dataset == "demo" else "miiv31.duckdb")
             stage = "validation"
             v = validate(db, ref, keys, args.batch_stays)
-            passed = bool(v["n"] and min(v["flag"], v["onset"]) / v["n"] >= .99)
+            agreement = {k: v[k] / v["n"] if v["n"] else 0 for k in ("flag", "onset")}
+            passed = min(agreement.values()) >= 0.99
             if passed:
                 stage = "measurement"
                 totals = measure(db, staged, keys, args.batch_stays)
-        print("validation", core.r10(v["n"]), *(core.r10(v["n"]-v[k]) for k in ("flag", "onset")), flush=True)
+        observed = " ".join(f"{k}≥{int(rate * 1000) / 10:.1f}%" for k, rate in agreement.items())
+        print("validation gate≥99%", observed, core.r10(v["n"]), *(core.r10(v["n"]-v[k]) for k in ("flag", "onset")), flush=True)
         if not passed:
             return 1
         for name, count in totals.items():
             print(name, d2.summary(count), flush=True)
+            if name.startswith("stock_"):
+                add, loss = count["stock_add"], count["stock_loss"]
+                print(name, "vs stock replay", f"changed={core.r10(add + loss)}",
+                      f"added={core.r10(add)} lost={core.r10(loss)}", flush=True)
         print("D1 direction", *(core.r10(totals["D1"][k]) for k in ("easy_only", "stock_only")))
         return 0
     except Exception as error:

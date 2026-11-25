@@ -222,3 +222,59 @@ def test_stage_excludes_prohibited_fields(db, tmp_path, monkeypatch):
         "subject_id", "hadm_id", "admittime", "dischtime"
     ]
     assert db.read_parquet(str(staged / "patients.parquet")).columns == ["subject_id", "anchor_year"]
+
+
+def test_stock_background_contrasts_count_flag_transitions(monkeypatch):
+    index = pd.Index(["alpha", "bravo", "charlie", "delta"], name="stay_id")
+    keys = index.to_frame(index=False)
+    native = pd.Series([1.0, 0.0, 1.0, 0.0], index=index)
+    stock = pd.Series([0.0, 1.0, 0.0, 1.0], index=index)
+    positive_culture_arm = pd.Series([1.0, 0.0, 1.0, 1.0], index=index)
+    active = None
+
+    def batch_tables(_, batch):
+        nonlocal active
+        active = batch["stay_id"]
+
+    def trial(_, switches, linkage=None, positive=False, *args):
+        if positive:
+            return positive_culture_arm.loc[active]
+        return (stock if "pairing" in switches else native).loc[active]
+
+    monkeypatch.setattr(si, "batch_tables", batch_tables)
+    monkeypatch.setattr(si, "stock_exposure", lambda _: None)
+    monkeypatch.setattr(si, "native", lambda *_: native.loc[active])
+    monkeypatch.setattr(si, "trial", trial)
+    totals = si.measure(None, None, keys, 2)
+
+    arm = totals["stock_positive"]
+    assert arm["stock_add"] == 2
+    assert arm["stock_loss"] == 1
+    assert arm["affected"] == 1
+    assert totals["stock_first"]["stock_add"] == totals["stock_first"]["stock_loss"] == 0
+    assert "stock_add" not in totals["path_4"]
+
+
+def test_path_3_retains_date_only_cultures(db):
+    temporal_fixture(db)
+    db.execute("create view stock_abx as select * from antibiotic")
+    db.execute("""create view stock_me as
+                  select subject_id, hadm_id, cast(null as timestamp) ct, cast(t as date) cd
+                  from antibiotic""")
+    path_3 = ("antibiotic", "attribution", "culture")
+    assert si.trial(db, path_3).item() == 1
+
+
+@pytest.mark.parametrize("missing_attribution", [False, True])
+def test_stock_admission_restrictions_distinguish_unattributed_cultures(db, missing_attribution):
+    temporal_fixture(db)
+    if missing_attribution:
+        db.execute("update specimens set hadm_id = null where ct < (select intime from batch)")
+
+    def flag(linkage):
+        return si.reduce(db, si.pair(db, "antibiotic", "specimens", linkage, True)).flag.item()
+
+    assert flag("subject_id") == 0
+    assert flag("hadm_id") == 1
+    assert flag("same_or_null") == int(not missing_attribution)
+    assert flag("attributed") == int(missing_attribution)
