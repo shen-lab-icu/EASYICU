@@ -35,6 +35,8 @@ from easyicu.research_agent.concept_availability import availability_source_snap
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
 from easyicu.resources import load_data_sources, matching_concept_variants, registered_definition, registered_variant_ids
 from easyicu.runtime.platform_compat import SecureDirectory
+
+from .errors import masked_cause as _masked_cause
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
 from easyicu.table.utils import aggregate_by
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
@@ -297,23 +299,6 @@ class _ColumnError(ValueError):
     def __init__(self, reason: str, **detail: object) -> None:
         super().__init__(reason)
         self.detail = detail
-
-
-_PATH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*")
-_HEX_TOKEN = re.compile(r"\b[0-9a-fA-F]{12,}\b")
-_NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:[.,]\d+)*(?![A-Za-z_])")
-
-
-def _masked_cause(exc: BaseException) -> str:
-    """First line of the innermost cause, with paths, long hex tokens and standalone numbers masked."""
-    seen, inner = set(), exc
-    while (nxt := inner.__cause__ or inner.__context__) is not None and id(nxt) not in seen and len(seen) < 8:
-        seen.add(id(inner))
-        inner = nxt
-    text = (str(inner).splitlines() or [""])[0]
-    text = _NUMBER.sub("#", _HEX_TOKEN.sub("<id>", _PATH.sub("<path>", text)))
-    text = re.sub(r"[^A-Za-z0-9_ <>#'.:,()=-]", "", text).strip()[:160]
-    return f"{type(inner).__name__}: {text}" if text else type(inner).__name__
 
 
 def _window_example(column_key: str, values: pd.Series) -> dict:

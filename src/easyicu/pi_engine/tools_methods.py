@@ -35,11 +35,12 @@ from easyicu.research_agent.methods.ph_schoenfeld import ph_test
 from easyicu.research_agent.methods.propensity_weighting import (
     compute_covariate_balance, compute_iptw_weights, estimate_propensity_scores, match_nearest_neighbor,
 )
-from easyicu.research_agent.methods.table_one import _closed_masks, build_grouped_table_one
+from easyicu.research_agent.methods.table_one import TableOneContractError, _closed_masks, build_grouped_table_one
 from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_estimator
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
+from .errors import masked_cause, validation_fields
 
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
@@ -133,7 +134,11 @@ class TrajectorySpec(_Spec):
 
 
 class _MethodError(ValueError):
-    """An error whose fixed summary may be returned to the caller."""
+    """An error whose fixed summary may be returned to the caller, with value-free detail for the next call."""
+
+    def __init__(self, summary: str, **detail: object) -> None:
+        super().__init__(summary)
+        self.detail = detail
 
 
 class _SmallCellError(_MethodError):
@@ -156,8 +161,11 @@ def _small_cell():
 
 
 def _read(params, ctx, columns, *, private=()):
-    if (len(columns) != len(set(columns)) or set(columns).intersection(private)
-            or any(_IDENTIFIER.search(column) for column in columns)):
+    repeated = sorted({column for column in columns if columns.count(column) > 1})
+    if repeated:
+        raise _MethodError("Each model role needs its own column; one column was declared in several roles.",
+                           repeated_columns=repeated)
+    if set(columns).intersection(private) or any(_IDENTIFIER.search(column) for column in columns):
         raise _MethodError("Model roles must use distinct non-identifier columns.")
     path = Path(params.table_path)
     if path.is_absolute() or path.parts[:1] != ("tables",) or ".." in path.parts or path.suffix != ".parquet":
@@ -199,9 +207,52 @@ def _check_binary_terms(rows, covariates, ctx):
             raise _small_cell()
 
 
+_TRUTH = {"0": False, "1": True, "false": False, "true": True}
+
+
+def _binary_kind(series):
+    if pd.api.types.is_bool_dtype(series.dtype):
+        return "boolean"
+    values = series.dropna()
+    if pd.api.types.is_numeric_dtype(series.dtype) and len(values) and values.isin([0, 1]).all():
+        return "zero_one"
+    return None
+
+
+def _truth(level):
+    if isinstance(level, bool):
+        return level
+    if isinstance(level, (int, float)) and level in (0, 1):
+        return bool(level)
+    if isinstance(level, str):
+        return _TRUTH.get(level.strip().lower())
+    return None
+
+
+def _declared_levels(series, levels, *, column):
+    """Declared closed levels in the column's own encoding; a binary column accepts any false/true or 0/1 spelling."""
+    kind = _binary_kind(series)
+    if kind is None:
+        return list(levels)
+    mapped = [_truth(level) for level in levels] if levels else [False, True]
+    if None in mapped or len(set(mapped)) != len(mapped):
+        raise _MethodError("Declared levels do not match a binary column; declare its levels as false and true.",
+                           column=column, accepted_levels=["false", "true"])
+    return mapped if kind == "boolean" else [int(value) for value in mapped]
+
+
+def _closed(series, levels, *, column):
+    try:
+        return _closed_masks(series, levels, label="declared column")
+    except TableOneContractError:
+        raise _MethodError("A declared column has values outside its declared levels; declare every category "
+                           "of that column in its levels.", column=column) from None
+
+
 def _group_labels(series, levels):
     labels = pd.Series(index=series.index, dtype="object")
-    for number, mask in enumerate(_closed_masks(series, levels, label="grouping column"), start=1):
+    levels = _declared_levels(series, levels, column=str(series.name))
+    for number, mask in enumerate(_closed(series, levels, column=str(series.name)), start=1):
         labels.loc[mask] = f"group_{number}"
     return labels
 
@@ -275,20 +326,42 @@ def _counts_plot(ctx, method, rows):
 def _describe(params, ctx):
     spec = params.model
     frame = _read(params, ctx, [spec.group_by, *(item.column for item in spec.variables)])
-    table = build_grouped_table_one(frame, {
+    group_levels = _declared_levels(frame[spec.group_by], spec.group_levels, column=spec.group_by)
+    _closed(frame[spec.group_by], group_levels, column=spec.group_by)
+    levels = {}
+    for item in spec.variables:
+        if item.summary != "count_percent":
+            continue
+        if not item.levels and _binary_kind(frame[item.column]) is None:
+            raise _MethodError("A count_percent variable needs the closed categories of its column in levels.",
+                               column=item.column)
+        levels[item.column] = _declared_levels(frame[item.column], item.levels, column=item.column)
+        _closed(frame[item.column], levels[item.column], column=item.column)
+    try:
+        table = _table_one(frame, spec, group_levels, levels)
+    except TableOneContractError as exc:
+        raise _MethodError("Table 1 rejected the declaration; see cause.", cause=masked_cause(exc)) from None
+    return _describe_result(spec, table, ctx)
+
+
+def _table_one(frame, spec, group_levels, levels):
+    return build_grouped_table_one(frame, {
         "schema_version": "easyicu.table_one/3",
         "group_by": spec.group_by,
-        "group_levels": spec.group_levels,
+        "group_levels": group_levels,
         "p_values_required": False,
         "p_value_adjustment": "not_applicable_data_derived_groups",
         "variables": [{
             "name": item.column,
             "summary": item.summary,
-            "levels": item.levels,
+            "levels": levels.get(item.column, item.levels),
             "variable_kind": "categorical" if item.summary == "count_percent" else "continuous",
             "test": "none_descriptive_smd_only",
         } for item in spec.variables],
     })
+
+
+def _describe_result(spec, table, ctx):
     grouped = table.loc[table.group_order.ne(0)]
     counts = grouped.drop_duplicates("group_order")[["group_order", "denominator_n"]]
     group_rows = [[f"group_{order}", _count(n, ctx)] for order, n in counts.itertuples(index=False)]
@@ -527,8 +600,15 @@ def _cox(params, ctx):
 
 
 def _check_fit(fit: EstimatorResult, n: int):
-    if not fit.converged or fit.separation_detected or fit.n != n:
-        raise _MethodError("The declared model did not produce a usable fit.")
+    # Each failure names what the next call can change.
+    if fit.n != n:
+        raise _MethodError("The estimator dropped rows with missing model values; restrict the table to complete "
+                           "cases for the declared columns or impute them before fitting.")
+    if fit.separation_detected:
+        raise _MethodError("A covariate perfectly separates the outcome, so the estimate is not identifiable; "
+                           "drop or coarsen that covariate, or report the result as not estimable.")
+    if not fit.converged:
+        raise _MethodError("The model did not converge; reduce the covariates or merge sparse categorical levels.")
 
 
 def _regression(params, ctx, *, kind):
@@ -708,11 +788,14 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
     except _SmallCellError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _MethodError as exc:
-        return ToolResult(status="error", summary=str(exc), error_code="method_failed")
+        return ToolResult(status="error", summary=str(exc), error_code="method_failed", data=exc.detail)
     except Exception as exc:
         # Library exceptions may embed private values: report the class only, so the agent can adapt the request.
-        return ToolResult(status="error", error_code="method_failed", data={"error_class": type(exc).__name__},
-                          summary="The declared method could not run on the workspace table; see error_class.")
+        data = {"error_class": type(exc).__name__, "cause": masked_cause(exc)}
+        if (fields := validation_fields(exc)) is not None:
+            data["invalid_fields"] = fields
+        return ToolResult(status="error", error_code="method_failed", data=data,
+                          summary="The declared method could not run on the workspace table; see data.")
 
 
 def _tool(verb, description, params, run):

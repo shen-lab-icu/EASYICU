@@ -180,7 +180,7 @@ def test_model_failure_has_no_estimate_or_artifact(methods, ctx, frame, monkeypa
     fit_estimator = methods.fit_estimator
     monkeypatch.setattr(methods, "fit_estimator", lambda **args: replace(fit_estimator(**args), converged=False))
     result = _run(methods, ctx, frame, "logistic", LOGISTIC)
-    assert result.status == "error" and result.summary == "The declared model did not produce a usable fit."
+    assert result.status == "error" and result.summary.startswith("The model did not converge")
     assert not result.data and not result.files
 
 
@@ -235,14 +235,14 @@ def test_small_trajectory_cluster_withholds_profile(methods, ctx, frame):
                for row in result.data["estimates"] if row["label"].startswith(hidden + " "))
 
 
-def test_library_failure_reports_only_its_class(methods, ctx, frame, monkeypatch):
+def test_library_failure_reports_its_class_and_a_masked_cause(methods, ctx, frame, monkeypatch):
     def fail(**args):
         raise RuntimeError("synthetic private detail 4242")
 
     monkeypatch.setattr(methods, "fit_estimator", fail)
     result = _run(methods, ctx, frame, "logistic", LOGISTIC)
     assert result.status == "error" and result.error_code == "method_failed"
-    assert result.data == {"error_class": "RuntimeError"}
+    assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError: synthetic private detail #"}
     assert "4242" not in result.model_dump_json()
 
 
@@ -259,3 +259,86 @@ def test_method_results_reach_the_agent_through_guarded_dispatch(ctx, frame, met
     assert result["data"]["estimates"] or result["data"]["tables"]
     for item in result["data"]["estimates"]:
         assert item["id"].startswith(item["model_id"] + "_")
+
+
+def test_schema_failures_name_fields_without_inputs(methods, ctx, frame, monkeypatch):
+    from pydantic import BaseModel, Field
+
+    class Inner(BaseModel):
+        levels: list[str] = Field(min_length=1)
+
+    def fail(**_args):
+        Inner.model_validate({"levels": []})
+
+    monkeypatch.setattr(methods, "fit_estimator", fail)
+    result = _run(methods, ctx, frame, "logistic", LOGISTIC)
+    assert result.data["error_class"] == "ValidationError"
+    assert result.data["invalid_fields"] == ["levels: List should have at least # item after validation, not #"]
+
+
+@pytest.mark.parametrize(("fit", "phrase"), [
+    ({"n": 1, "separation_detected": False, "converged": True}, "complete cases"),
+    ({"separation_detected": True, "converged": True}, "perfectly separates"),
+    ({"separation_detected": False, "converged": False}, "did not converge"),
+])
+def test_unusable_fits_name_what_to_change(methods, fit, phrase):
+    from types import SimpleNamespace
+
+    with pytest.raises(methods._MethodError, match=phrase):
+        methods._check_fit(SimpleNamespace(**({"n": 100} | fit)), 100)
+
+
+@pytest.mark.parametrize("encoding", ["bool", "zero_one"])
+@pytest.mark.parametrize("declared", [[0, 1], [False, True], ["False", "True"], ["0", "1"], ["false", "true"]])
+def test_binary_levels_follow_the_column_encoding(methods, ctx, frame, encoding, declared):
+    frame["arm"] = frame["arm"].astype(bool) if encoding == "bool" else frame["arm"]
+    frame["flag"] = frame["flag"].astype(bool) if encoding == "bool" else frame["flag"]
+    model = {"group_by": "arm", "group_levels": declared,
+             "variables": [{"column": "flag", "summary": "count_percent", "levels": declared}]}
+    result = _run(methods, ctx, frame, "describe", model)
+    assert result.status == "ok", (result.summary, result.data)
+    rows = _tables(result)["table_one"].rows
+    assert {row[3] for row in rows} == {"level_1", "level_2"}
+    km = _run(methods, ctx, frame, "km", {**KM, "group_levels": declared})
+    assert km.status == "ok", (km.summary, km.data)
+
+
+def test_binary_count_percent_without_levels_uses_the_binary_domain(methods, ctx, frame):
+    frame["flag"] = frame["flag"].astype(bool)
+    model = {**DESCRIBE, "variables": [{"column": "flag", "summary": "count_percent"}]}
+    result = _run(methods, ctx, frame, "describe", model)
+    assert result.status == "ok", (result.summary, result.data)
+    assert {row[3] for row in _tables(result)["table_one"].rows} == {"level_1", "level_2"}
+
+
+def test_level_refusals_name_the_column_and_what_to_declare(methods, ctx, frame):
+    frame["category"] = np.where(frame.index % 2, "common", "alternate")
+    missing = _run(methods, ctx, frame, "describe",
+                   {**DESCRIBE, "variables": [{"column": "category", "summary": "count_percent"}]})
+    assert missing.error_code == "method_failed" and missing.data == {"column": "category"}
+    assert "closed categories" in missing.summary
+    partial = _run(methods, ctx, frame, "describe",
+                   {**DESCRIBE, "variables": [{"column": "category", "summary": "count_percent",
+                                               "levels": ["common"]}]})
+    assert partial.data == {"column": "category"} and "outside its declared levels" in partial.summary
+    wrong = _run(methods, ctx, frame, "describe", {**DESCRIBE, "group_levels": ["no", "yes"]})
+    assert wrong.data == {"column": "arm", "accepted_levels": ["false", "true"]}
+    for result in (missing, partial, wrong):
+        assert not any(character.isdigit() for character in result.summary)
+
+
+def test_repeated_role_names_the_column(methods, ctx, frame):
+    result = _run(methods, ctx, frame, "iptw", {**PROPENSITY, "covariates": ["flag", "score"]})
+    assert result.error_code == "method_failed" and result.data == {"repeated_columns": ["flag"]}
+    identifier = _run(methods, ctx, frame, "logistic", {**LOGISTIC, "covariates": ["person_key"]})
+    assert identifier.summary == "Model roles must use distinct non-identifier columns."
+
+
+def test_table_one_contract_failures_carry_a_masked_cause(methods, ctx, frame, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise methods.TableOneContractError("Table 1 input columns are missing: stay 30001234")
+
+    monkeypatch.setattr(methods, "build_grouped_table_one", fail)
+    result = _run(methods, ctx, frame, "describe", DESCRIBE)
+    assert result.summary == "Table 1 rejected the declaration; see cause."
+    assert result.data == {"cause": "TableOneContractError: Table # input columns are missing: stay #"}
