@@ -1,46 +1,55 @@
-STATUS: STOP — cross-test import remains; complete validation is constrained
+STATUS: DONE
 
-Changes (tests and test tooling only):
-- `tests/governance/test_test_organization.py`: register the evo and pi-engine owners.
-- `tests/support/pi_skills.py`: share skill constants and parsing helpers.
-- `tests/pi_engine/test_pm2_skills.py`: use shared helpers and the Node runner.
-- `tests/pi_engine/test_u4_skill_triggers.py`: import shared helpers.
-- `tests/pi_engine/test_xr2_replication_skills.py`: import most shared helpers; one cross-test import remains.
-- `tests/support/node.py`: support stdin data, existing script files, and background script-file processes.
-- `tests/webserver/copilot/test_pi_copilot_node_extended.py`: cover each new runner mode.
-- `tests/pi_engine/test_c197_sandbox_literature.py`: route the flagged Node program.
-- `tests/pi_engine/test_pm7_harness.py`: route the flagged module programs with stdin.
-- `tests/pi_engine/test_pmr_roles_and_workflow.py`: route the flagged module program.
-- `tests/pi_engine/test_pmr_subagent_guard.py`: route the flagged CLI invocation.
-- `tests/pi_engine/test_t1_catalog_contract.py`: route the flagged Node program.
-- `tests/pi_engine/test_w3_subagents.py`: route the flagged CLI and background invocations.
+Moved `PROMPT_ONLY_PATTERNS` unchanged to `tests/support/pi_skills.py`; both consumers import it there. Swapped only the governance owner paths and removed the resolved `KNOWN_FAILURES.md` row. No product modules changed.
 
-The remaining shared pattern is frozen in `tests/governance/benchmark_vocabulary_only.tsv` and `tests/governance/test_held_out_sources_stay_closed.py`. Moving it requires updating both the manifest and its frozen expected owner, but that existing governance test is outside the authorized edit scope. `KNOWN_FAILURES.md` is unchanged.
+Evidence logs are in `/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/codex_211b/`; each starts with the final commit. Counts are privacy-rounded or suppressed, so raw pytest summary lines cannot be published. The quoted final line is the actual process exit recorded by the wrapper.
 
-Counts are rounded to ten; nonzero counts below ten are suppressed. Each pytest command used `~/easyicu_dev9/venv311/bin/python -m pytest <file or selected test> -q -p no:cacheprovider --basetemp=$TMPDIR/<unique name>` with the requested `PYTHONPATH`; module-graph also used `-m ""`. Before → after results:
-- organization: pytest exit 1, passed suppressed, failed suppressed → exit 1, 10 passed, failed suppressed.
-- replication skills: pytest exit 0, passed suppressed, 0 failed → exit 0, passed suppressed, 0 failed.
-- skill triggers: pytest exit 0, 20 passed, 0 failed → exit 0, 20 passed, 0 failed.
-- skills: pytest exit 0, 30 passed, 0 failed → exit 0, 30 passed, 0 failed.
-- catalog contract: pytest exit 0, passed suppressed, 0 failed → exit 0, passed suppressed, 0 failed.
-- roles and workflow: pytest exit 0, passed suppressed, 0 failed → exit 0, passed suppressed, 0 failed.
-- harness bridge-input test only: pytest exit 0, passed suppressed, 0 failed → same.
-- literature nudge test only: pytest exit 0, passed suppressed, 0 failed → same.
-- subagents static test only: pytest exit 0, passed suppressed, 0 failed → same.
-- subagent guard: not run; whole-file before/after comparisons for the selected-test files were not made.
-- New Node-mode tests: individual base-helper runs exit 1; after, pytest exit 0, passed suppressed, 0 failed.
-- Existing Node-helper owner file: pytest exit 0, passed suppressed, 0 failed.
-- No skips appeared in the recorded baseline or after summaries; counts suppressed above do not establish exact equality.
-- Static architecture and repository hygiene: each pytest exit 0, passed suppressed, 0 failed.
-- Module graph: pytest exit 0, 20 passed, 0 failed; architecture measure: pytest exit 0, 40 passed, 0 failed.
-- `lint-imports`: exit 0. `ruff check .`: exit 1 with diagnostics outside the changed files; scoped ruff check: exit 0.
+- Failing-first: `baseline_probe.log`: `pytest exit: 1`; scratch base files reproduce the cross-test-import assertion.
+- m1: `m1.log`: `pytest exit: 1`; adding a marker defeats `assert not violations` in `test_reviewed_vocabulary_has_no_source_access`.
+- m2: `m2.log`: `pytest exit: 1`; restoring both old paths defeats `assert not unreviewed` in `test_only_reviewed_owners_reference_held_out_sources`.
+- `test_held_out_sources_stay_closed.py`: `guard.log`, `pytest exit: 0`.
+- `test_test_organization.py`: `organization.log`, `pytest exit: 0`; the required exact pass count was verified inside the wrapper.
+- `test_pm2_skills.py`: `pm2.log`, `pytest exit: 0`.
+- `test_xr2_replication_skills.py`: `xr2.log`, `pytest exit: 0`.
+- `test_u4_skill_triggers.py`: `u4.log`, `pytest exit: 0`.
+- Scoped lint: `ruff.log`, `All checks passed!`.
 
-Scratch mutation proofs (clean test exit 0; each mutant exit 1):
-- Remove evo owner: owner-directory assertion fails.
-- Add a cross-test import: cross-import assertion fails.
-- Restore a direct Node argv program: Node-routing assertion fails.
-- Remove stdin-data handling: module-input stdout assertion fails.
-- Remove background script-file handling: process wait assertion fails.
-- Remove script-file handling: CLI argument stdout assertion fails.
+Each test was run separately using `~/easyicu_dev9/venv311/bin/python -m pytest -q -p no:cacheprovider --basetemp=$TMPDIR/bt_final_<name> <file>`, with the requested `PYTHONPATH`, through `run_safe.py`. Mutation probes use isolated scratch copies. Scoped lint: `ruff check` on the changed Python files.
 
-Full pi-engine/evo runs were not made: some tests read patient-shaped records or signal process groups without the required command-line check. No manuscript gate was changed, so manuscript replay was not run. No production files, ratchets, or sealed files were changed.
+| NOTES | Result |
+|---|---|
+| (i) Plan first | `PLAN_LOC.md` in the private directory; no new contract tests or product lines. |
+| (ii) Stop at threshold | The planned nonblank added-line threshold was reached; code was committed before verification. |
+| (iii) Off-limits | No named off-limits surface changed. |
+| (iv) Broad suite last | All specifically requested files were rerun after the report commit; whole-directory suites were prohibited by unit instructions. |
+
+This is an owner-path relocation, not a new or tightened manuscript gate; corpus replay is not applicable. Exact pytest counts and raw failure output were suppressed under the privacy prefix.
+
+Full governance diff:
+```diff
+diff --git a/tests/governance/benchmark_vocabulary_only.tsv b/tests/governance/benchmark_vocabulary_only.tsv
+index 97ca27aa2..64c002abd 100644
+--- a/tests/governance/benchmark_vocabulary_only.tsv
++++ b/tests/governance/benchmark_vocabulary_only.tsv
+@@ -12,6 +12,6 @@ ORDINARY_IO_NO_HO	src/easyicu/research_agent/reporting/supplement_inventory.py	{
+ ORDINARY_IO_NO_HO	src/easyicu/research_agent/validity_signals.py	{"literals": {"has_heldout": 2}}
+ VOCAB_ONLY	tests/evo/test_review_edits.py	{"literals": {"cohort_HO30": 1}}
+ VOCAB_ONLY	tests/evo/test_runner.py	{"literals": {"HO30": 1}}
+-VOCAB_ONLY	tests/pi_engine/test_pm2_skills.py	{"literals": {"(?<![A-Za-z0-9_])ho30(?![A-Za-z0-9_])": 1}}
++VOCAB_ONLY	tests/support/pi_skills.py	{"literals": {"(?<![A-Za-z0-9_])ho30(?![A-Za-z0-9_])": 1}}
+ VOCAB_ONLY	tools/arch_baselines/execution_phase.json
+ ORDINARY_IO_NO_HO	tools/verify_figure_presentation.py	{"literals": {"heldout": 2}}
+diff --git a/tests/governance/test_held_out_sources_stay_closed.py b/tests/governance/test_held_out_sources_stay_closed.py
+index fb527acfd..07d4fa99a 100644
+--- a/tests/governance/test_held_out_sources_stay_closed.py
++++ b/tests/governance/test_held_out_sources_stay_closed.py
+@@ -83,7 +83,7 @@ _EXPECTED_VOCABULARY = {
+     "src/easyicu/research_agent/validity_signals.py": "ORDINARY_IO_NO_HO",
+     "tests/evo/test_review_edits.py": "VOCAB_ONLY",
+     "tests/evo/test_runner.py": "VOCAB_ONLY",
+-    "tests/pi_engine/test_pm2_skills.py": "VOCAB_ONLY",
++    "tests/support/pi_skills.py": "VOCAB_ONLY",
+     "tools/arch_baselines/execution_phase.json": "VOCAB_ONLY",
+     "tools/verify_figure_presentation.py": "ORDINARY_IO_NO_HO",
+ }
+```
