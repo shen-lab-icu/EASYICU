@@ -22,6 +22,7 @@ ToolGroup = Literal[
     "sandbox",       # guarded local code execution (M5)
     "replicate",     # cross-database replication (XR)
     "ideas",         # idea mining signals (IM1) and generation (PM8)
+    "safeguards",    # discovery prespecification and confirmation (IM2)
 ]
 GuardStatus = Literal["passed", "redacted", "blocked"]
 ENGINE_TOOL_PREFIX = "pe_"
