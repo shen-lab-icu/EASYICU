@@ -226,7 +226,8 @@ def test_missing_producer_advisories(ctx):
             assert producer in finding["message"]
 
 
-def test_replay_deviation_receipt_controls_disclosure(ctx, monkeypatch):
+@pytest.mark.parametrize("explain", [True, False])
+def test_replay_deviation_receipt_controls_disclosure(ctx, monkeypatch, explain):
     import importlib
     import importlib.util
     from pathlib import Path
@@ -246,21 +247,28 @@ def test_replay_deviation_receipt_controls_disclosure(ctx, monkeypatch):
         "status": "ok", "data": {"estimates": replayed}
     })
     write(ctx, "manuscript/manuscript.md", "## Methods\n\nWe conducted a replication with EasyICU.\n")
-
     assert "validator_input_missing" in codes(ctx, "replication_claims", from_records=True)
     with pytest.raises(SystemExit):
         replay.main(ctx.workspace)
-    result = dispatch("pe_validators_replication_claims", {"from_records": True}, ctx)
-    assert result["status"] == "ok"
-    findings = result["data"]["findings"]
-    assert len(findings) == 1
-    assert findings[0]["code"] == "replication_disclosure_issue"
-    assert "outside" in findings[0]["message"]
-    assert "within" not in findings[0]["message"]
+
+    def findings():
+        result = dispatch("pe_validators_replication_claims", {"from_records": True}, ctx)
+        assert result["status"] == "ok"
+        return result["data"]["findings"]
+
+    manuscript = "## Methods\n\nWe conducted a replication with EasyICU."
+    if explain:
+        manuscript += " We explain deviations."
+    write(ctx, "manuscript/manuscript.md", manuscript + "\n")
+    actual = findings()
+    expected = [("replication_disclosure_issue", "outside: outside_replay_tolerance", "warning")]
+    if not explain:
+        expected.append(("replication_disclosure_issue", "Showcase manuscript does not explain replication deviations/limitations.", "error"))
+    assert [(f["code"], f["message"], f["severity"]) for f in actual] == expected
 
     replayed[1]["estimate"] = recorded[1]["estimate"]
     replay.main(ctx.workspace)
-    assert codes(ctx, "replication_claims", from_records=True) == []
+    assert findings() == []
 
 
 def test_record_schemas_keep_selectors_and_hide_internal_graphs():

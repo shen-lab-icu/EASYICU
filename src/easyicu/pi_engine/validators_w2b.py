@@ -28,7 +28,8 @@ from pydantic.json_schema import WithJsonSchema
 
 from easyicu.research_agent.audits import manuscript_claims, nominal_groups
 from easyicu.research_agent.audits.figures import FigureSourceDataValidator
-from easyicu.research_agent.audits.publication import PublicationClaimAuditor
+from easyicu.research_agent.audits.publication import PublicationClaimAuditor, ReplicationDesignAuditor
+from easyicu.research_agent.schema import PaperProfile
 from easyicu.research_agent.audits.validators import ConceptUsageAuditor
 from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
 from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
@@ -679,8 +680,16 @@ def _deliverables(params: _Deliverables, ctx: ToolContext) -> ToolResult:
     return _feedback(findings)
 
 
+_REPLICATION_PROFILE = PaperProfile(paper_source="pi_engine", paper_type="descriptive")
+
+
 def _replication(text: str, params: _Replication, _ctx: ToolContext) -> Iterator[_Finding]:
-    for item in PublicationClaimAuditor().audit(manuscript_text=text, deviation_report=params.deviations):
+    # Sealed v4 auditor entry point (S2640): a supported profile yields only the deviation findings.
+    design = ReplicationDesignAuditor().audit(
+        paper_profile=_REPLICATION_PROFILE, deviation_report=params.deviations
+    )
+    claims = PublicationClaimAuditor().audit(manuscript_text=text, deviation_report=params.deviations)
+    for item in design + claims:
         # The owner messages for this check use fixed phrases and do not quote arbitrary manuscript text.
         yield _finding("replication_disclosure_issue", item.message,
                        "Identify the replication and source, attribute prior results and disclose protocol deviations.",
@@ -748,34 +757,21 @@ def _record_context(build, question, protocol):
         key = row["key"]
         if key == "population":
             continue
-        column = row | build.get("columns", {}).get(key, {})
-        dtype = column.get("dtype", "unknown")
+        col = row | build.get("columns", {}).get(key, {})
+        dtype = col.get("dtype", "unknown")
         hint = classify_variable(key, dtype)
-        variable = {
-            field: column[field]
-            for field in ConceptDescriptor.model_fields.keys() & column.keys()
-        }
-        for field in (
-            "role",
-            "is_ordinal",
-            "ordinal_levels",
-            "valid_range",
-            "aggregation_default",
-        ):
-            if field == "role" and variable.get("is_ordinal"):
-                variable.setdefault(field, "ordinal_score")
-            else:
-                variable.setdefault(field, getattr(hint, field))
-        variable.update(
-            name=key,
-            unit=column.get("unit") or column.get("units") or hint.unit,
-            dtype=dtype,
-            description=" ".join(
-                r["disclosure"]
-                for r in row.get("rule_elements", {}).values()
-                if r["applied"]
-            ),
-        )
+        fields = ConceptDescriptor.model_fields.keys() & col.keys()
+        variable = {field: col[field] for field in fields}
+        if variable.get("is_ordinal"):
+            variable.setdefault("role", "ordinal_score")
+        for (
+            field
+        ) in "role is_ordinal ordinal_levels valid_range aggregation_default".split():
+            variable.setdefault(field, getattr(hint, field))
+        rules = row.get("rule_elements", {}).values()
+        description = " ".join(r["disclosure"] for r in rules if r["applied"])
+        variable.update(name=key, unit=col.get("unit") or col.get("units") or hint.unit)
+        variable.update(dtype=dtype, description=description)
         if key == outcome:
             variable["role"] = "outcome"
         variables.append(variable)
@@ -830,15 +826,7 @@ def _record_inputs(name, ctx, notes):
             for key, delta in deltas.items()
             if not delta.passed
         ]
-        for item in items:
-            notes.append(_finding(
-                "replication_disclosure_issue",
-                f"Replay estimate {item['item']} failed tolerance.",
-                "Disclose the replay deviation.",
-                _MANUSCRIPT,
-                severity="error",
-            ))
-        return {"deviations": {"items": []}}
+        return {"deviations": {"items": items}}
     if producer:
         raise _MissingRecord(producer)
     if name == "literature_completeness":
