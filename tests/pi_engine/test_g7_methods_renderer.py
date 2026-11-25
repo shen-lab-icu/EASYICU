@@ -190,7 +190,7 @@ def test_typed_choices_and_provenance_are_taken_from_records(source, render):
     ctx, *_ = source
     table = build(ctx)
     # Project a guarded synthetic prediction result through the native typed journal.
-    record_analysis(ctx, "pe_methods_prediction_validation", {
+    record_analysis(ctx, "pe_methods_prediction_validation", (supplied := {
         "table_path": table["path"],
         "model": {
             "validation": {
@@ -205,8 +205,11 @@ def test_typed_choices_and_provenance_are_taken_from_records(source, render):
             },
             "optimism": {"replicates": 20, "seed": 23, "covariates": ["synthetic_predictor"], "development_split": "synthetic_training"},
         },
-    }, {"status": "ok", "guard": "passed", "data": {"estimates": [{"id": "synthetic_auc"}]}})
+    }), {"status": "ok", "guard": "passed", "data": {"estimates": [{"id": "synthetic_auc"}]}})
     journal = read_analysis(ctx)
+    recorded = journal["analyses"][-1]
+    assert recorded["arguments"] == supplied
+    assert recorded["effective_arguments"] != supplied
     journal["builder_definitions"][0]["criteria"] = [
         {"include": "synthetic eligibility", "missing_policy": "exclude"}
     ]

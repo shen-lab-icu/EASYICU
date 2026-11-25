@@ -465,7 +465,7 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     journal = read_analysis(ctx)
     calls = []
     for call in journal.get("analyses", ()):
-        arguments = dict(call.get("arguments") or {})
+        arguments = {**(call.get("arguments") or {}), **(call.get("effective_arguments") or {})}
         table = arguments.pop("table_path", None)
         if "matching" in call:
             arguments["matching"] = call["matching"]

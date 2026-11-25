@@ -195,7 +195,8 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                 journal["analyses"].append(
                     {
                         "tool": name,
-                        "arguments": typed,
+                        "arguments": arguments,
+            "effective_arguments": typed,
                         "database": ctx.source.get("database"),
                         "table": table,
                         **(
