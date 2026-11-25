@@ -12,7 +12,7 @@ import os
 import re
 import time
 import operator
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
@@ -33,6 +33,7 @@ from ..datasource import (
     _duckdb_path,
 )
 from ..storage_layout import StorageIntegrityError
+from ..runtime.memory_manager import extraction_cache_stats
 from ..utils.declared_units import UndeclaredUnitError
 from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
@@ -1027,6 +1028,8 @@ class ConceptResolver:
         # Key: (concept_name, patient_ids_hash, agg_token)
         # Legacy key: (concept_name, patient_ids_hash)
         self._raw_concept_cache: Dict[tuple, ICUTable] = {}
+        self._shared_inputs: Dict[tuple, ICUTable] = {}
+        self._shared_input_names: set[str] = set()
         # Grid of each raw entry: key -> (weakref to the stored table, grid).
         self._raw_concept_grid: Dict[tuple, tuple] = {}
         # 🚀 预聚合缓存：存储 change_interval 之前的原始数据
@@ -1138,13 +1141,14 @@ class ConceptResolver:
         with self._cache_lock:
             self._table_cache.clear()
             self._concept_cache.clear()
+            self._shared_inputs.clear()
             if not keep_concept_cache:
                 self._concept_data_cache.clear()  # 🚀 清除概念数据缓存
                 self._clear_raw_concept_cache()   # 🆕 清除原始数据缓存
                 self._pre_agg_cache.clear()        # 🆕 清除预聚合缓存
                 self._drop_cache_accounting()
             else:
-                self._drop_cache_accounting('table', 'concept')
+                self._drop_cache_accounting('table', 'concept', 'shared')
             # 清除 rgx_itm DISTINCT 缓存
             if hasattr(self, '_rgx_distinct_cache'):
                 self._rgx_distinct_cache.clear()
@@ -1168,6 +1172,7 @@ class ConceptResolver:
             'raw': self._raw_concept_cache,
             'data': self._concept_data_cache,
             'concept': self._concept_cache,
+            'shared': self._shared_inputs,
         }[role]
 
     def _cache_touch(self, role: str, key: object) -> None:
@@ -1206,12 +1211,15 @@ class ConceptResolver:
             self._cache_entry_bytes[(role, key)] = size
             self._cache_total_bytes += size
             if budget is not None:
-                while self._cache_total_bytes > budget and len(self._cache_entry_bytes) > 1:
-                    oldest = next(iter(self._cache_entry_bytes))
-                    if oldest == (role, key):
-                        break
+                while self._cache_total_bytes > budget:
+                    # Shared dependencies can be needed again after another
+                    # score has filled the ordinary cache with intermediates.
+                    oldest = next(
+                        (entry for entry in self._cache_entry_bytes if entry[0] != "shared"),
+                        next(iter(self._cache_entry_bytes)),
+                    )
                     self._evict_cache_entry(*oldest)
-            return True
+            return (role, key) in self._cache_entry_bytes
 
     def _evict_cache_entry(self, role: str, key: object) -> None:
         with self._cache_lock:
@@ -1911,6 +1919,20 @@ class ConceptResolver:
             # normal byte-bounded caches.
             self._thread_local.requested_names = frozenset(names)
             self._thread_local.requested_results = {}
+            consumers = Counter(names)
+            pending = list(required_names)
+            visited = set()
+            while pending:
+                name = pending.pop()
+                if name in visited:
+                    continue
+                visited.add(name)
+                definition = self.dictionary.get(name)
+                if definition is not None:
+                    inputs = set(definition.depends_on) | set(definition.sub_concepts)
+                    consumers.update(inputs)
+                    pending.extend(inputs)
+            self._shared_input_names = {name for name, uses in consumers.items() if uses > 1}
             # The batch's stays scope every stay-origin table read of this
             # call (``_stay_table``): one read per table per batch.
             self._batch_stays = _batch_stay_scope(patient_ids)
@@ -2920,6 +2942,8 @@ class ConceptResolver:
         """The call's shared caches, then the allocator."""
         with self._cache_lock:
             self._concept_cache.clear()
+            self._shared_inputs.clear()
+            self._shared_input_names.clear()
             # 🔧 _concept_data_cache 始终清除：在全患者规模(200K+)下
             # 保留会导致 ~30GB 内存占用，引发严重的 swap 性能退化
             self._concept_data_cache.clear()
@@ -2930,7 +2954,7 @@ class ConceptResolver:
                 self._table_cache.clear()
                 self._drop_cache_accounting()
             else:
-                self._drop_cache_accounting('concept', 'data')
+                self._drop_cache_accounting('concept', 'data', 'shared')
 
         # Request-owned component references were dropped first
         # (``_clear_request_state``): keeping them past ``release_memory``
@@ -3096,11 +3120,26 @@ class ConceptResolver:
             # 🔧 FIX: 当数据源未配置时，返回空表而不是报错
             # 这样用户可以继续提取其他概念，并在结果中看到哪些概念没有数据
             db_name = config.name if hasattr(config, 'name') else 'unknown'
-            default_id_cols = _default_id_columns_for_db(db_name)
+            text_value = definition.class_name in ("chr_cncpt", "fct_cncpt")
+            cache_stats = extraction_cache_stats.get()
+            schema_hit = False
+            if cache_stats is None:
+                default_id_cols = _default_id_columns_for_db(db_name)
+            else:
+                # Only cache schema after the live definition has proved it
+                # is unmapped. A mapped table that is empty for this batch
+                # can never seed or hit this cache.
+                schema_key = (str(db_name), concept_name, "string" if text_value else "object")
+                ids, schema_hit = cache_stats.empty_schema(
+                    schema_key, lambda: _default_id_columns_for_db(db_name),
+                )
+                default_id_cols = list(ids)
             
             # 记录友好的警告信息
             warn_key = (str(db_name), str(concept_name))
-            if warn_key not in _MISSING_SOURCE_WARNED:
+            if not schema_hit and (
+                cache_stats is not None or warn_key not in _MISSING_SOURCE_WARNED
+            ):
                 logger.info(
                     f"⚠️  Concept '{concept_name}' has no data source configured in database '{db_name}'; returning an empty result."
                     f"(expected: this feature may not be available in this database)"
@@ -3108,7 +3147,7 @@ class ConceptResolver:
                 _MISSING_SOURCE_WARNED.add(warn_key)
             
             empty_df = pd.DataFrame(columns=default_id_cols + ['charttime', concept_name])
-            if definition.class_name in ("chr_cncpt", "fct_cncpt"):
+            if text_value:
                 # Preserve unavailable text receipts across Parquet (R5-SIC-015).
                 empty_df[concept_name] = pd.Series(dtype="string")
             return ICUTable(
@@ -3431,6 +3470,9 @@ class ConceptResolver:
                 cached_required |= set(SICDB_MINUTE_COLUMNS)
             if cached_table is not None and not cached_required.issubset(cached_table.data.columns):
                 cached_table = None
+            cache_stats = extraction_cache_stats.get()
+            if cache_stats is not None:
+                cache_stats.lookup(source.table, cached_table is not None)
             if cached_table is not None:
                 if verbose or DEBUG_MODE:
                     if DEBUG_MODE: print(f"   ♻️  使用缓存的表: {source.table} (跳过 {len(patient_filter_in_filters.value) if patient_filter_in_filters else 0} 个患者的加载)")
@@ -9759,25 +9801,40 @@ class ConceptResolver:
             raise ValueError("fwd_concept callback is missing concept name.")
 
         base_name = match.group(1)
-        # 🔧 FIX 2025-02-13: Disable fill_gaps for fwd_concept base concepts
-        base_tables = self.load_concepts(
-            [base_name],
-            data_source,
-            merge=False,
-            aggregate=None,
-            patient_ids=patient_ids,
-            r_compatible=False,  # 确保返回原始 ICUTable 格式
-        )
-        if isinstance(base_tables, ICUTable):
-            base_table = base_tables
-        elif isinstance(base_tables, dict):
-            base_table = base_tables[base_name]
+        key = ("forward", id(data_source), base_name, _compute_patient_ids_hash(patient_ids))
+        with self._cache_lock:
+            base_table = self._shared_inputs.get(key)
+            if base_table is not None:
+                self._cache_touch("shared", key)
+        if base_table is not None:
+            if isinstance(data_source, ICUDataSource):
+                from ..storage_layout import validate_concept_layouts
+
+                validate_concept_layouts(data_source, self.dictionary, [base_name])
+            cache_stats = extraction_cache_stats.get()
+            if cache_stats is not None:
+                for table in {
+                    source.table for source in self.dictionary[base_name].for_data_source(data_source.config)
+                    if source.table
+                }:
+                    cache_stats.lookup(table, True)
         else:
-            # 如果返回的是 DataFrame（不应该发生，但做防御性处理）
-            raise TypeError(
-                f"Expected ICUTable or dict, got {type(base_tables).__name__} "
-                f"when loading '{base_name}' for fwd_concept in '{concept_name}'"
+            # Forwarding needs its exact ungridded input and must not use
+            # an hourly result cached by another consumer of the concept.
+            base_tables = self.load_concepts(
+                [base_name], data_source, merge=False, aggregate=None,
+                patient_ids=patient_ids, r_compatible=False,
             )
+            if isinstance(base_tables, ICUTable):
+                base_table = base_tables
+            elif isinstance(base_tables, dict):
+                base_table = base_tables[base_name]
+            else:
+                raise TypeError(
+                    f"Expected ICUTable or dict, got {type(base_tables).__name__} "
+                    f"when loading '{base_name}' for fwd_concept in '{concept_name}'"
+                )
+            self._bounded_cache_store("shared", key, base_table)
 
         data = base_table.data.copy()
         # 🔧 FIX 2025-03-07: WinTbl 可能带有错误的 value_column 元数据（例如被设成 index 列）
@@ -10321,6 +10378,7 @@ class ConceptResolver:
         kwargs_hash = hash(frozenset(cache_kwargs)) if cache_kwargs else 0
         concept_cache_key = (concept_name, patient_ids_hash, str(interval), str(agg_value), kwargs_hash)
         raw_cache_scope = self._raw_cache_scope(kwargs)
+        shared_key = ("resolved", id(data_source), align_to_admission, concept_cache_key)
 
         if not _skip_concept_cache:
             active_result = self._active_requested_result(
@@ -10334,6 +10392,10 @@ class ConceptResolver:
         # 这用于回调内部加载概念，避免污染主缓存
         if not _skip_concept_cache:
             with self._cache_lock:
+                shared = self._shared_inputs.get(shared_key)
+                if shared is not None:
+                    self._cache_touch("shared", shared_key)
+                    return shared
                 # 检查增强的概念数据缓存
                 if concept_cache_key in self._concept_data_cache:
                     if verbose and logger.isEnabledFor(logging.DEBUG):
@@ -10681,6 +10743,8 @@ class ConceptResolver:
             with self._cache_lock:
                 self._get_inflight().discard(concept_name)
         if not _skip_concept_cache:
+            if concept_name in self._shared_input_names:
+                self._bounded_cache_store("shared", shared_key, result)
             self._remember_active_requested_result(
                 concept_name,
                 concept_cache_key,
@@ -11283,6 +11347,7 @@ class ConceptResolver:
                 self._concept_cache.clear()
                 self._concept_data_cache.clear()
                 self._clear_raw_concept_cache()
+                self._shared_inputs.clear()
                 self._table_cache.clear()
                 self._drop_cache_accounting()
             if data_source is not None:

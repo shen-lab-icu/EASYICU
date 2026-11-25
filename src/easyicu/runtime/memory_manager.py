@@ -26,13 +26,66 @@ import json
 import logging
 import math
 import tempfile
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Optional, List, Literal, Union, Dict
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+
+class ExtractionCacheStats:
+    """Module-local counters and a transferable cache of unmapped schemas."""
+
+    _MAX_UNMAPPED = 256
+
+    def __init__(self, unmapped=()):
+        self.unmapped = {tuple(key): tuple(ids) for key, ids in unmapped}
+        self.tables = {}
+        self.batches = 0
+        self._lock = Lock()
+
+    def empty_schema(self, key, id_columns):
+        with self._lock:
+            if key in self.unmapped:
+                return self.unmapped[key], True
+            ids = tuple(id_columns())
+            if len(self.unmapped) < self._MAX_UNMAPPED:
+                self.unmapped[key] = ids
+            return ids, False
+
+    def lookup(self, table, hit):
+        with self._lock:
+            counts = self.tables.setdefault(table, {"hits": 0, "misses": 0})
+            counts["hits" if hit else "misses"] += 1
+
+    def unmapped_schemas(self):
+        return list(self.unmapped.items())
+
+    def absorb_batch(self, receipt):
+        for table, counts in receipt["tables"].items():
+            totals = self.tables.setdefault(table, {"hits": 0, "misses": 0})
+            totals["hits"] += counts["hits"]
+            totals["misses"] += counts["misses"]
+        for key, ids in receipt["unmapped"]:
+            self.empty_schema(tuple(key), lambda: ids)
+
+
+extraction_cache_stats = ContextVar("extraction_cache_stats", default=None)
+
+
+@contextmanager
+def observe_extraction_cache(unmapped=()):
+    stats = ExtractionCacheStats(unmapped)
+    token = extraction_cache_stats.set(stats)
+    try:
+        yield stats
+    finally:
+        extraction_cache_stats.reset(token)
 
 
 @dataclass(frozen=True)
@@ -825,18 +878,23 @@ def _subprocess_load_worker(args: dict) -> None:
         absence_sink = TypedAbsenceSink()
         load_kwargs["_typed_absence_sink"] = absence_sink
 
-    result = _load_concepts(
-        concepts=args['concepts'],
-        patient_ids=args['patient_ids'],
-        database=args['database'],
-        data_path=args.get('data_path'),
-        verbose=False,
-        r_compatible=args.get('r_compatible', True),
-        merge=args.get('merge', True),
-        dict_path=args.get('dict_path'),
-        use_sofa2=args.get('use_sofa2', False),
-        **load_kwargs,
+    cache_scope = (
+        observe_extraction_cache(args["unmapped_schemas"])
+        if "unmapped_schemas" in args else nullcontext()
     )
+    with cache_scope as cache_stats:
+        result = _load_concepts(
+            concepts=args['concepts'],
+            patient_ids=args['patient_ids'],
+            database=args['database'],
+            data_path=args.get('data_path'),
+            verbose=False,
+            r_compatible=args.get('r_compatible', True),
+            merge=args.get('merge', True),
+            dict_path=args.get('dict_path'),
+            use_sofa2=args.get('use_sofa2', False),
+            **load_kwargs,
+        )
     
     output_prefix = args['output_prefix']
     if not isinstance(result, (pd.DataFrame, dict)):
@@ -846,6 +904,10 @@ def _subprocess_load_worker(args: dict) -> None:
     receipt = {"shards": sorted(Path(path).name for path in shards)}
     if absence_sink is not None:
         receipt["absences"] = absence_sink.codes()
+    if cache_stats is not None:
+        receipt["cache"] = {
+            "tables": cache_stats.tables, "unmapped": cache_stats.unmapped_schemas(),
+        }
     Path(f"{output_prefix}.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
 
 
@@ -1068,6 +1130,7 @@ def subprocess_batch_load(
     
     easyicu_data_path = os.environ.get('EASYICU_DATA_PATH', '')
     absence_sink = kwargs.pop("_typed_absence_sink", None)
+    cache_stats = extraction_cache_stats.get()
 
     # 检测是否在 daemon 进程中
     # daemon 进程不允许 mp.Process.start()，但 os.fork() 不受此限制
@@ -1108,6 +1171,8 @@ def subprocess_batch_load(
                 'load_kwargs': kwargs,
                 'collect_typed_absences': absence_sink is not None,
             }
+            if cache_stats is not None:
+                args["unmapped_schemas"] = cache_stats.unmapped_schemas()
             try:
                 exitcode = _run_batch_process(args, attempt_dir, batch_num, mode)
                 if exitcode != 0:
@@ -1151,6 +1216,10 @@ def subprocess_batch_load(
                 path.replace(temp_dir / path.name)
             if absence_sink is not None:
                 absence_receipts.append(codes)
+            if cache_stats is not None:
+                if "cache" in payload:
+                    cache_stats.absorb_batch(payload["cache"])
+                cache_stats.batches += 1
             part_number += 1
 
     try:
@@ -1241,6 +1310,7 @@ def inprocess_batch_load(
     representative_batch_mb = 0.0
     spill_dir: Optional[str] = None
     spill_batches = 0
+    cache_stats = extraction_cache_stats.get()
     
     for i in range(0, total, batch_size):
         batch_num = i // batch_size + 1
@@ -1259,6 +1329,8 @@ def inprocess_batch_load(
             patient_ids={id_col: batch_ids},
             **load_kwargs,
         )
+        if cache_stats is not None:
+            cache_stats.batches += 1
         
         if spill_dir is None:
             if representative_batch_mb == 0.0:
@@ -1375,6 +1447,7 @@ def inprocess_batch_load_streaming(
     representative_batch_mb = 0.0
     spill_dir: Optional[str] = None
     spill_batches = 0
+    cache_stats = extraction_cache_stats.get()
 
     for batch_num, patient_id_batch in enumerate(patient_batches, start=1):
         id_col = list(patient_id_batch.keys())[0]
@@ -1393,6 +1466,8 @@ def inprocess_batch_load_streaming(
             patient_ids={id_col: batch_ids},
             **load_kwargs,
         )
+        if cache_stats is not None:
+            cache_stats.batches += 1
 
         if spill_dir is None:
             if representative_batch_mb == 0.0:

@@ -77,7 +77,11 @@ from easyicu.export_publication import (
     unpublished_reason,
     verify_member_integrity,
 )
-from easyicu.runtime.memory_manager import ExtractionMemoryBudget, resolve_extraction_memory_budget
+from easyicu.runtime.memory_manager import (
+    ExtractionMemoryBudget,
+    observe_extraction_cache,
+    resolve_extraction_memory_budget,
+)
 from easyicu.outcome_availability import structural_outcome_unavailability
 from easyicu.scores.aki_profiles import renal_bundle_column_unavailability
 from easyicu.webserver import entity_ids as entity_id_contract
@@ -2854,7 +2858,7 @@ def _export_time_resolution(
 def _write_export_module_attempt(
     batch_size, out, *, mod, load_plan, module_concepts, load_kwargs,
     cohort_contract, sepsis_load_kwargs, stay_time_upper_bounds, export_format,
-    provenance_capture, database_class_prefixes, staged=False,
+    provenance_capture, database_class_prefixes, unmapped_schemas, staged=False,
 ):
     import easyicu.api as api
     from easyicu.api import extraction
@@ -2870,7 +2874,7 @@ def _write_export_module_attempt(
     module_availability: Dict[str, ConceptAvailabilityRecord] = {}
     metadata_file_bindings = []
     runtime_unavailable = []
-    with bounds_scope() as module_source_records:
+    with observe_extraction_cache(unmapped_schemas) as cache, bounds_scope() as module_source_records:
         df = extraction._load_module_concepts(
             api.load_concepts,
             module_name=mod,
@@ -2957,6 +2961,8 @@ def _write_export_module_attempt(
     return (
         written, [binding.to_dict() for binding in metadata_file_bindings], runtime_unavailable,
         module_source_records, provenance_capture.finish()["snapshots"],
+        cache.unmapped_schemas(),
+        {"executed_batches": cache.batches or 1, "keep_cache_by_source_table": cache.tables},
     )
 
 
@@ -3066,11 +3072,13 @@ def _run_guarded_web_module(operation, out, *, patient_ids, size, budget, bindin
     from shutil import move
     from tempfile import TemporaryDirectory
     from easyicu.api import extraction
+    from easyicu.runtime.memory_manager import ExtractionCacheStats
 
     kwargs = operation.keywords
     database, path = (kwargs["load_kwargs"][key] for key in ("database", "data_path"))
     (id_col, ids), = patient_ids.items()
     ordered, planned, _ = extraction._order_stream_patient_ids(ids, size, database)
+    cache = ExtractionCacheStats(kwargs["unmapped_schemas"])
     parts, receipts, offset = [], [], 0
     with TemporaryDirectory(prefix=".easyicu-web-", dir=out) as work:
         staging = Path(work)
@@ -3082,14 +3090,17 @@ def _run_guarded_web_module(operation, out, *, patient_ids, size, budget, bindin
                 for entry in result[0]:
                     move(directory / entry["file"], target / entry["file"])
 
+            partition_operation = partial(operation, unmapped_schemas=cache.unmapped_schemas())
             result, receipt = extraction.run_guarded_extraction(
-                partial(_write_web_partition, operation=operation, id_col=id_col,
+                partial(_write_web_partition, operation=partition_operation, id_col=id_col,
                         ids=ordered[offset:offset + size], binding=binding, cohort_size=len(ordered)),
                 database=database, module=kwargs["mod"], cohort_size=len(ordered), batch_size=size,
                 budget=budget, data_path=path, publish=publish,
                 cancelled=lambda: getattr(job, "cancel_requested", False),
             )
-            parts.append(result)
+            written, bindings, unavailable, source_records, snapshots, unmapped, execution, bounded = result
+            cache.absorb_batch({"tables": execution["keep_cache_by_source_table"], "unmapped": unmapped})
+            parts.append((written, bindings, unavailable, source_records, snapshots, bounded))
             receipts.append(receipt)
             size = receipt["final_batch_size"]
             offset += size
@@ -3101,7 +3112,11 @@ def _run_guarded_web_module(operation, out, *, patient_ids, size, budget, bindin
             result = parts[0][:5]
         else:
             result = _assemble_web_partitions(parts, staging, out, kwargs)
-    return result, sum(part[5] for part in parts), {
+    execution = {
+        "planned_batches": planned, "executed_batches": len(parts),
+        "keep_cache_by_source_table": cache.tables,
+    }
+    return (*result, cache.unmapped_schemas(), execution), sum(part[5] for part in parts), {
         **max(receipts, key=lambda receipt: receipt.get("process_tree_peak_rss_mb", 0)),
         "final_batch_size": size, "downgrades": [event for receipt in receipts for event in receipt["downgrades"]],
         "planned_partition_count": planned, "executed_partition_count": len(parts),
@@ -3318,6 +3333,8 @@ def make_export_runner(
         )
         total = len(sel)
         module_resource_plans: Dict[str, Dict[str, object]] = {}
+        module_execution: Dict[str, Dict[str, Any]] = {}
+        unmapped_schemas = []
         stay_time_upper_bounds = None
         bounded_stays = 0
         if guarded:
@@ -3421,8 +3438,10 @@ def make_export_runner(
                         export_format=export_format,
                         provenance_capture=ExtractionProvenanceCapture(),
                         database_class_prefixes=metadata_class_prefixes,
+                        unmapped_schemas=unmapped_schemas,
                     )
                     size = int(module_resource_plan["batch_size"])
+                    module_started = time.monotonic()
                     if guarded:
                         module_result, bounded, rss_guard[mod] = _run_guarded_web_module(
                             operation, out, patient_ids=patient_ids, size=size, budget=execution_budget,
@@ -3442,7 +3461,15 @@ def make_export_runner(
                         module_result = operation(size, out, load_kwargs={
                             **operation.keywords["load_kwargs"], "patient_ids": patient_ids,
                         })
-                    written, bindings, unavailable, source_records, snapshots = module_result
+                    (
+                        written, bindings, unavailable, source_records, snapshots,
+                        unmapped_schemas, execution,
+                    ) = module_result
+                    module_execution[mod] = {
+                        "planned_batches": max(1, (cohort_size + size - 1) // size),
+                        **execution,
+                        "wall_seconds": round(time.monotonic() - module_started, 3),
+                    }
                     metadata_file_bindings.extend(
                         ColumnMetadataFileBinding.from_dict(binding) for binding in bindings
                     )
@@ -3640,6 +3667,9 @@ def make_export_runner(
             "module_resource_plans": module_resource_plans,
             "resource_budget": budget.to_manifest_dict(),
             "rss_guard": rss_guard,
+            # The root manifest participates in downstream content identity.
+            # Runtime measurements belong to the job result only.
+            "module_execution": module_execution,
             "column_metadata": metadata_ref.file,
             "column_metadata_sha256": metadata_ref.sha256,
         }
