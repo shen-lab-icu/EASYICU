@@ -883,6 +883,14 @@
         writer_provider_transport_unavailable: tr('Every analysis step finished, but the model service could not be reached while the manuscript draft was being written. Try again later.', '所有分析步骤都已完成，但撰写论文稿时一直无法连接模型服务。请稍后重试。'),
         continuous_survival_interval_result_not_estimable: intervalResultNotEstimableText(cause),
         landmark_survival_interval_result_not_estimable: intervalResultNotEstimableText(cause),
+        landmark_survival_runtime_budget_exceeded: tr(
+          'A required part of the landmark survival analysis reached its execution budget. Review the named component and revise the analysis plan before rerunning.',
+          '固定时间点生存分析的一项必需计算达到运行时限。请查看记录中的计算环节，修订分析计划后重新运行。',
+        ),
+        landmark_survival_figure_runtime_budget_exceeded: tr(
+          'The landmark survival figure reached its rendering budget. Review the figure step in the analysis plan before rerunning.',
+          '固定时间点生存分析图达到绘图时限。请检查分析计划中的绘图步骤后重新运行。',
+        ),
         continuous_survival_exposure_has_one_value: tr('Every analysed stay had the same value of the continuous exposure, so no association with it can be estimated. The run has no primary result. Choose an exposure, summary or window whose values differ between stays, then generate the plan again.', '分析人群中每次入住的连续暴露取值都相同，无法估计与它的关联。这次运行没有主结果。请选用在不同入住之间取值不同的暴露、汇总方式或窗口，再生成计划。'),
         // A prediction step's own stops (contracts/executor_stop.py, static_prediction_model).
         prediction_predictor_unobserved: tr('A predictor in the plan has no value in any development stay, so the model would have been fitted without it. The run stopped; revise the plan\'s predictors, then generate the plan again.', '计划里有一个预测变量在开发集里一个值都没有，模型会在缺少它的情况下拟合，所以运行停止了。请修改计划的预测变量，再重新生成计划。'),

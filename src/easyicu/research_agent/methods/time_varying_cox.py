@@ -11,8 +11,9 @@ input the design does not accept; the caller decides what each means.
 from __future__ import annotations
 
 import math
+import time
 import warnings
-from typing import Any, Literal, Sequence, get_args
+from typing import Any, Callable, Literal, Sequence, get_args
 
 #: Data conditions under which the sealed design has no estimate.
 TimeVaryingNotEstimableReason = Literal[
@@ -23,6 +24,7 @@ TimeVaryingNotEstimableReason = Literal[
     "non_finite_estimate",
 ]
 TIME_VARYING_NOT_ESTIMABLE_REASONS = frozenset(get_args(TimeVaryingNotEstimableReason))
+LandmarkIntervalUnavailableReason = TimeVaryingNotEstimableReason | Literal["runner_budget_exceeded"]
 
 
 class TimeVaryingCoxError(ValueError):
@@ -51,6 +53,7 @@ def fit_piecewise_time_varying_cox(
     covariates: Sequence[str],
     interval_cutpoints: Sequence[float],
     exposure_col: str,
+    before_patient_refits: Callable[[int, float], None] | None = None,
 ) -> Any:
     """Fit an extended Cox model with one coefficient per time interval.
 
@@ -66,6 +69,7 @@ def fit_piecewise_time_varying_cox(
     from lifelines.exceptions import ConvergenceWarning
     from scipy.stats import norm
 
+    started = time.monotonic()
     columns = [str(value) for value in covariates]
     if not columns or len(columns) != len(set(columns)):
         raise TimeVaryingCoxError("time-varying Cox covariates must be unique")
@@ -250,8 +254,11 @@ def fit_piecewise_time_varying_cox(
             "time-varying Cox produced non-finite estimates",
             reason="non_finite_estimate",
         )
-    from .patient_cluster_survival import clustered_interval_table, has_repeated_patients
+    from .patient_cluster_survival import clustered_interval_table, groups_for, has_repeated_patients
     if has_repeated_patients(frame):
+        if before_patient_refits is not None:
+            before_patient_refits(len(pd.unique(groups_for(frame))), time.monotonic() - started)
+
         def coefficients(subset):
             subset = subset.copy()
             subset.attrs.clear()

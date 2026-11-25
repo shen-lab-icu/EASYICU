@@ -11,10 +11,16 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
+import signal
 import textwrap
+import threading
+import time
 import warnings
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -46,7 +52,7 @@ from ...contracts.manuscript_tables import (
 from ...contracts.manuscript_result_structure import PRIMARY_RESULT_HEADINGS_BY_FAMILY
 from ...gates.publication_disclosure import SMALL_CELL_BELOW
 from ...schema import AnalysisPlan, AnalysisStep
-from ...methods.patient_cluster_survival import bind_groups, cox_fit_arguments, group_structure, groups_for
+from ...methods.patient_cluster_survival import bind_groups, fit_landmark_cox, group_structure, groups_for
 from .plausibility_receipt import render_standard_plausibility_receipt_code
 from .typed_input_binding import sole_typed_cohort_input
 
@@ -62,6 +68,95 @@ LANDMARK_SURVIVAL_FIGURE_ANALYSIS_KIND = "signed_landmark_survival_figure"
 #: risk set, the primary complete-case model and every sensitivity re-fit.
 _MINIMUM_MODEL_ROWS = 100
 _MINIMUM_MODEL_EVENTS = 10
+
+
+class _LandmarkBudgetExceeded(RuntimeError):
+    def __init__(self, component: str) -> None:
+        super().__init__(f"runner_budget_exceeded: {component}")
+        self.component = component
+
+
+class _LandmarkProgress:
+    def __init__(self, budget_seconds: float | None = None) -> None:
+        deadline = os.environ.get("EASYICU_RUNNER_DEADLINE_EPOCH")
+        if budget_seconds is None and deadline is not None:
+            budget_seconds = float(deadline) - time.time()
+        now = time.monotonic()
+        self.deadline = (
+            math.inf if budget_seconds is None
+            else now + budget_seconds - min(10.0, max(0.0, budget_seconds / 10))
+        )
+        # Leave time for required output assembly when a diagnostic overruns.
+        self.diagnostic_deadline = (
+            math.inf if budget_seconds is None
+            else self.deadline - min(60.0, max(1.0, budget_seconds / 10))
+        )
+        self.timings: list[dict[str, Any]] = []
+        self.deferred: list[dict[str, str]] = []
+        self.cox_table: Any = None
+        self.active_component = ""
+
+    def project_patient_refits(self, component: str, deadline: float, patients: int, seconds: float) -> None:
+        # Every deletion refits the interval model on almost the entire
+        # cohort. Allow for subset construction and slower convergence.
+        if 2 * patients * seconds >= deadline - time.monotonic():
+            raise _LandmarkBudgetExceeded(component)
+
+    def defer(self, error: _LandmarkBudgetExceeded) -> None:
+        self.deferred.append({
+            "component": error.component,
+            "reason_code": "runner_budget_exceeded",
+            "forward_action": "edit_plan",
+        })
+
+    @contextmanager
+    def component(self, name: str, *, optional: bool = False, nested: bool = False):
+        started = time.monotonic()
+        deadline = self.diagnostic_deadline if optional else self.deadline
+        print(f"[landmark survival] {name} started", flush=True)
+        parent = self.active_component
+        self.active_component = name
+        status = "failed"
+        armed = (
+            math.isfinite(deadline) and not nested and hasattr(signal, "setitimer")
+            and threading.current_thread() is threading.main_thread()
+        )
+        previous = None
+        previous_timer = (0.0, 0.0)
+
+        def interrupt(_signum, _frame):
+            raise _LandmarkBudgetExceeded(self.active_component)
+
+        try:
+            if started >= deadline:
+                raise _LandmarkBudgetExceeded(name)
+            if armed:
+                previous_timer = signal.getitimer(signal.ITIMER_REAL)
+                if not previous_timer[0] or previous_timer[0] > deadline - started:
+                    previous = signal.signal(signal.SIGALRM, interrupt)
+                    signal.setitimer(signal.ITIMER_REAL, deadline - started)
+            yield partial(self.project_patient_refits, name, deadline)
+            status = "completed"
+        except _LandmarkBudgetExceeded:
+            status = "deferred"
+            raise
+        finally:
+            elapsed = time.monotonic() - started
+            if previous is not None:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, previous)
+                if previous_timer[0]:
+                    signal.setitimer(signal.ITIMER_REAL, max(1e-6, previous_timer[0] - elapsed), previous_timer[1])
+            self.active_component = parent
+            self.timings.append({"component": name, "status": status, "seconds": round(elapsed, 6)})
+            print(f"[landmark survival] {name} {status} in {elapsed:.3f}s", flush=True)
+
+
+def _stop_for_budget(out_dir: Path, reason_code: str, error: _LandmarkBudgetExceeded) -> ExecutorStop:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stop = ExecutorStop(reason_code, cause_code=error.component, detail=str(error))
+    write_executor_stop_record(out_dir, stop)
+    return stop
 
 
 def landmark_survival_executor_owns_step(
@@ -209,7 +304,7 @@ def _landmark_finite_float(value: Any, *, label: str) -> float:
 
 
 def _adjusted_cox_fit(
-    model_frame: Any, *, sealed: LandmarkSurvivalRuntimeAuthority
+    model_frame: Any, *, sealed: LandmarkSurvivalRuntimeAuthority, progress: _LandmarkProgress | None = None
 ) -> tuple[Any, Optional[str]]:
     """The adjusted Cox fit of one complete-case frame, and why it is no result.
 
@@ -218,17 +313,15 @@ def _adjusted_cox_fit(
     The second value is the first such warning, else ``None``.
     """
 
-    from lifelines import CoxPHFitter
     from lifelines.exceptions import ConvergenceWarning
 
-    fit_frame, kwargs = cox_fit_arguments(model_frame)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ConvergenceWarning)
-        fitter = CoxPHFitter().fit(
-            fit_frame,
+        fitter = fit_landmark_cox(
+            model_frame,
             duration_col=sealed.derived_time_column,
             event_col=sealed.derived_event_column,
-            **kwargs,
+            robust_progress=partial(progress.component, "robust_variance", nested=True) if progress else None,
         )
     nonconvergence = [
         str(item.message).split(". ", 1)[0]
@@ -476,6 +569,19 @@ def _measurement_audit_table(
     )
 
 
+def _prevalence_fit_counts(model_frame: Any, *, sealed: LandmarkSurvivalRuntimeAuthority, hours: float) -> dict[str, Any]:
+    return {
+        "prevalent_exposure_cutoff_hours": float(hours),
+        "n_analysis": int(len(model_frame)),
+        "n_exposed": int(model_frame[sealed.derived_exposure_column].sum()),
+        "n_events": int(model_frame[sealed.derived_event_column].sum()),
+        "ph_global_p_value": None,
+        "ph_exposure_p_value": None,
+        "estimates": [],
+        "not_reported": None,
+    }
+
+
 def _prevalence_sensitivity_fit(
     model_frame: Any,
     *,
@@ -483,6 +589,7 @@ def _prevalence_sensitivity_fit(
     covariates: list[str],
     hours: float,
     constant_estimand: bool,
+    before_patient_refits=None,
 ) -> dict[str, Any]:
     """Re-fit the primary estimand on one restricted complete-case frame.
 
@@ -502,16 +609,7 @@ def _prevalence_sensitivity_fit(
     )
 
     exposure = sealed.derived_exposure_column
-    fit: dict[str, Any] = {
-        "prevalent_exposure_cutoff_hours": float(hours),
-        "n_analysis": int(len(model_frame)),
-        "n_exposed": int(model_frame[exposure].sum()),
-        "n_events": int(model_frame[sealed.derived_event_column].sum()),
-        "ph_global_p_value": None,
-        "ph_exposure_p_value": None,
-        "estimates": [],
-        "not_reported": None,
-    }
+    fit = _prevalence_fit_counts(model_frame, sealed=sealed, hours=hours)
     cutpoints = sealed.time_varying_interval_cutpoints_days
     if not constant_estimand and sealed.time_varying_effect_method is None:
         return {**fit, "not_reported": "the primary estimate is withheld"}
@@ -537,7 +635,7 @@ def _prevalence_sensitivity_fit(
         else:
             table = fit_piecewise_time_varying_cox(
                 model_frame, covariates=covariates, interval_cutpoints=cutpoints,
-                exposure_col=exposure, **columns,
+                exposure_col=exposure, before_patient_refits=before_patient_refits, **columns,
             )
             rows = table.loc[table["is_exposure"]]
             if len(rows) != len(cutpoints) + 1:
@@ -1350,6 +1448,33 @@ def run_landmark_survival_suite(
     input_product: str,
     input_evidence_id: str,
     input_sha256: str,
+    runner_budget_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Execute the sealed suite within the runner's effective deadline."""
+    progress = _LandmarkProgress(runner_budget_seconds)
+    try:
+        return _run_landmark_survival_suite(
+            frame=frame, authority=authority, runtime_projection_sha256=runtime_projection_sha256,
+            out_dir=out_dir, input_product=input_product, input_evidence_id=input_evidence_id,
+            input_sha256=input_sha256, progress=progress,
+        )
+    except _LandmarkBudgetExceeded as error:
+        stop = _stop_for_budget(out_dir, "landmark_survival_runtime_budget_exceeded", error)
+        if progress.cox_table is not None:
+            progress.cox_table.to_csv(out_dir / "landmark_cox_summary.csv", index=False)
+        raise stop from error
+
+
+def _run_landmark_survival_suite(
+    *,
+    frame: Any,
+    authority: LandmarkSurvivalRuntimeAuthority | Mapping[str, Any],
+    runtime_projection_sha256: str,
+    out_dir: Path,
+    input_product: str,
+    input_evidence_id: str,
+    input_sha256: str,
+    progress: _LandmarkProgress,
 ) -> dict[str, Any]:
     """Execute the exact sealed landmark survival suite."""
 
@@ -1373,285 +1498,296 @@ def run_landmark_survival_suite(
     if missing:
         raise ValueError("landmark survival input lacks columns: " + ", ".join(missing))
 
-    working = frame[list(sealed.required_columns)].copy()
-    numeric_columns = {
-        sealed.exposure_status_column,
-        sealed.exposure_onset_column,
-        sealed.event_column,
-        sealed.followup_time_column,
-        *(
-            column
-            for column in sealed.adjustment_columns
-            if column not in sealed.categorical_adjustment_columns
-        ),
-    }
-    for column in numeric_columns:
-        working[column] = pd.to_numeric(working[column], errors="coerce")
-
-    exposure_status = working[sealed.exposure_status_column]
-    exposure_onset = working[sealed.exposure_onset_column]
-    event = working[sealed.event_column]
-    followup = working[sealed.followup_time_column]
-    endpoint_valid = (
-        event.isin([0, 1])
-        & followup.notna()
-        & np.isfinite(followup)
-        & followup.ge(0)
-        & followup.le(float(sealed.endpoint_horizon_days))
-        & (event.eq(1) | followup.ge(float(sealed.endpoint_horizon_days)))
-    )
-    landmark_days = sealed.landmark_hours / 24.0
-    alive_at_landmark = followup.gt(landmark_days)
-    status_valid = exposure_status.isin([0, 1])
-    timing_known = exposure_status.eq(0) | exposure_onset.notna()
-    prevalent = exposure_status.eq(1) & exposure_onset.le(
-        float(sealed.prevalent_exposure_cutoff_hours)
-    )
-    # The exposure window closes before its end, as every landmark window does:
-    # a first record at the window's end, the landmark at the latest, is not
-    # an exposure by then.
-    incident = (
-        exposure_status.eq(1)
-        & exposure_onset.gt(float(sealed.prevalent_exposure_cutoff_hours))
-        & exposure_onset.lt(float(sealed.exposure_window_hours[1]))
-    )
-    exposure_supported = exposure_status.eq(0) | incident
-    eligible_mask = (
-        endpoint_valid
-        & alive_at_landmark
-        & status_valid
-        & timing_known
-        & ~prevalent
-        & exposure_supported
-    )
-    analysis = working.loc[eligible_mask].copy()
-    analysis[sealed.derived_exposure_column] = incident.loc[eligible_mask].astype(int)
-    analysis[sealed.derived_event_column] = event.loc[eligible_mask].astype(int)
-    analysis[sealed.derived_time_column] = followup.loc[eligible_mask] - landmark_days
-    if (
-        len(analysis) < _MINIMUM_MODEL_ROWS
-        or analysis[sealed.derived_exposure_column].nunique() != 2
-    ):
-        raise ValueError(
-            "landmark survival risk set lacks an estimable exposure contrast"
-        )
-    if int(analysis[sealed.derived_event_column].sum()) < _MINIMUM_MODEL_EVENTS:
-        raise ValueError("landmark survival risk set has insufficient event support")
-
-    missingness_measurement_audit = {
-        "source_n": int(len(working)),
-        "landmark_population_n": int(len(analysis)),
-        "source_missing_n_by_column": {
-            column: int(working[column].isna().sum())
-            for column in sealed.required_columns
-        },
-        "landmark_missing_n_by_model_column": {
-            column: int(analysis[column].isna().sum())
-            for column in sealed.adjustment_columns
-        },
-    }
-
-    risk_rows = [
-        ("source_rows", len(working)),
-        ("valid_fixed_horizon_endpoint", int(endpoint_valid.sum())),
-        (
-            "alive_and_observed_at_landmark",
-            int((endpoint_valid & alive_at_landmark).sum()),
-        ),
-        (
-            "exposure_status_and_timing_supported",
-            int(
-                (endpoint_valid & alive_at_landmark & status_valid & timing_known).sum()
+    with progress.component("risk_set"):
+        working = frame[list(sealed.required_columns)].copy()
+        numeric_columns = {
+            sealed.exposure_status_column,
+            sealed.exposure_onset_column,
+            sealed.event_column,
+            sealed.followup_time_column,
+            *(
+                column
+                for column in sealed.adjustment_columns
+                if column not in sealed.categorical_adjustment_columns
             ),
-        ),
-        ("landmark_analysis_population", len(analysis)),
-    ]
-    risk_flow = pd.DataFrame(
-        [
-            {
-                "stage_order": index + 1,
-                "stage": stage,
-                "count": int(count),
-                "source_denominator": int(len(working)),
-                "percent_of_source": (
-                    100.0 * count / len(working) if len(working) else None
-                ),
-                "excluded_since_prior_stage": (
-                    0 if index == 0 else int(risk_rows[index - 1][1] - count)
-                ),
-            }
-            for index, (stage, count) in enumerate(risk_rows)
-        ]
-    )
+        }
+        for column in numeric_columns:
+            working[column] = pd.to_numeric(working[column], errors="coerce")
 
-    table_one = _table_one(analysis, sealed)
-    km_rows: list[dict[str, Any]] = []
-    for exposure_value in (0, 1):
-        subset = analysis.loc[
-            analysis[sealed.derived_exposure_column].eq(exposure_value)
-        ]
-        estimate = km_estimate(
-            subset[sealed.derived_time_column], subset[sealed.derived_event_column]
+        exposure_status = working[sealed.exposure_status_column]
+        exposure_onset = working[sealed.exposure_onset_column]
+        event = working[sealed.event_column]
+        followup = working[sealed.followup_time_column]
+        endpoint_valid = (
+            event.isin([0, 1])
+            & followup.notna()
+            & np.isfinite(followup)
+            & followup.ge(0)
+            & followup.le(float(sealed.endpoint_horizon_days))
+            & (event.eq(1) | followup.ge(float(sealed.endpoint_horizon_days)))
         )
-        for time, survival, at_risk in zip(
-            estimate["time"], estimate["survival"], estimate["at_risk"]
+        landmark_days = sealed.landmark_hours / 24.0
+        alive_at_landmark = followup.gt(landmark_days)
+        status_valid = exposure_status.isin([0, 1])
+        timing_known = exposure_status.eq(0) | exposure_onset.notna()
+        prevalent = exposure_status.eq(1) & exposure_onset.le(
+            float(sealed.prevalent_exposure_cutoff_hours)
+        )
+        # The exposure window closes before its end, as every landmark window does:
+        # a first record at the window's end, the landmark at the latest, is not
+        # an exposure by then.
+        incident = (
+            exposure_status.eq(1)
+            & exposure_onset.gt(float(sealed.prevalent_exposure_cutoff_hours))
+            & exposure_onset.lt(float(sealed.exposure_window_hours[1]))
+        )
+        exposure_supported = exposure_status.eq(0) | incident
+        eligible_mask = (
+            endpoint_valid
+            & alive_at_landmark
+            & status_valid
+            & timing_known
+            & ~prevalent
+            & exposure_supported
+        )
+        analysis = working.loc[eligible_mask].copy()
+        analysis[sealed.derived_exposure_column] = incident.loc[eligible_mask].astype(int)
+        analysis[sealed.derived_event_column] = event.loc[eligible_mask].astype(int)
+        analysis[sealed.derived_time_column] = followup.loc[eligible_mask] - landmark_days
+        if (
+            len(analysis) < _MINIMUM_MODEL_ROWS
+            or analysis[sealed.derived_exposure_column].nunique() != 2
         ):
-            km_rows.append(
-                {
-                    "exposure_group": exposure_value,
-                    "time_from_landmark_days": float(time),
-                    "survival_probability": float(survival),
-                    "at_risk": int(at_risk),
-                    "group_n": int(estimate["n"]),
-                    "group_events": int(estimate["n_events"]),
-                }
+            raise ValueError(
+                "landmark survival risk set lacks an estimable exposure contrast"
             )
-    km_table = pd.DataFrame(km_rows)
+        if int(analysis[sealed.derived_event_column].sum()) < _MINIMUM_MODEL_EVENTS:
+            raise ValueError("landmark survival risk set has insufficient event support")
 
-    model_source = analysis[
-        [
-            sealed.derived_time_column,
-            sealed.derived_event_column,
-            sealed.derived_exposure_column,
-            *sealed.adjustment_columns,
+        missingness_measurement_audit = {
+            "source_n": int(len(working)),
+            "landmark_population_n": int(len(analysis)),
+            "source_missing_n_by_column": {
+                column: int(working[column].isna().sum())
+                for column in sealed.required_columns
+            },
+            "landmark_missing_n_by_model_column": {
+                column: int(analysis[column].isna().sum())
+                for column in sealed.adjustment_columns
+            },
+        }
+
+        risk_rows = [
+            ("source_rows", len(working)),
+            ("valid_fixed_horizon_endpoint", int(endpoint_valid.sum())),
+            (
+                "alive_and_observed_at_landmark",
+                int((endpoint_valid & alive_at_landmark).sum()),
+            ),
+            (
+                "exposure_status_and_timing_supported",
+                int(
+                    (endpoint_valid & alive_at_landmark & status_valid & timing_known).sum()
+                ),
+            ),
+            ("landmark_analysis_population", len(analysis)),
         ]
-    ].copy()
-    categorical_sources = list(sealed.categorical_adjustment_columns)
-    numeric_adjustments = [
-        column
-        for column in sealed.adjustment_columns
-        if column not in sealed.categorical_adjustment_columns
-    ]
-    for column in numeric_adjustments:
-        model_source[column] = pd.to_numeric(model_source[column], errors="coerce")
-    pieces = [
-        model_source[
+        risk_flow = pd.DataFrame(
+            [
+                {
+                    "stage_order": index + 1,
+                    "stage": stage,
+                    "count": int(count),
+                    "source_denominator": int(len(working)),
+                    "percent_of_source": (
+                        100.0 * count / len(working) if len(working) else None
+                    ),
+                    "excluded_since_prior_stage": (
+                        0 if index == 0 else int(risk_rows[index - 1][1] - count)
+                    ),
+                }
+                for index, (stage, count) in enumerate(risk_rows)
+            ]
+        )
+
+    with progress.component("table_one"):
+        table_one = _table_one(analysis, sealed)
+
+    with progress.component("km"):
+        km_rows: list[dict[str, Any]] = []
+        for exposure_value in (0, 1):
+            subset = analysis.loc[
+                analysis[sealed.derived_exposure_column].eq(exposure_value)
+            ]
+            estimate = km_estimate(
+                subset[sealed.derived_time_column], subset[sealed.derived_event_column]
+            )
+            for time, survival, at_risk in zip(
+                estimate["time"], estimate["survival"], estimate["at_risk"]
+            ):
+                km_rows.append(
+                    {
+                        "exposure_group": exposure_value,
+                        "time_from_landmark_days": float(time),
+                        "survival_probability": float(survival),
+                        "at_risk": int(at_risk),
+                        "group_n": int(estimate["n"]),
+                        "group_events": int(estimate["n_events"]),
+                    }
+                )
+        km_table = pd.DataFrame(km_rows)
+
+    with progress.component("model_frame"):
+        model_source = analysis[
             [
                 sealed.derived_time_column,
                 sealed.derived_event_column,
                 sealed.derived_exposure_column,
-                *numeric_adjustments,
+                *sealed.adjustment_columns,
+            ]
+        ].copy()
+        categorical_sources = list(sealed.categorical_adjustment_columns)
+        numeric_adjustments = [
+            column
+            for column in sealed.adjustment_columns
+            if column not in sealed.categorical_adjustment_columns
+        ]
+        for column in numeric_adjustments:
+            model_source[column] = pd.to_numeric(model_source[column], errors="coerce")
+        pieces = [
+            model_source[
+                [
+                    sealed.derived_time_column,
+                    sealed.derived_event_column,
+                    sealed.derived_exposure_column,
+                    *numeric_adjustments,
+                ]
             ]
         ]
-    ]
-    for column in categorical_sources:
-        encoded = pd.get_dummies(
-            model_source[column].astype("string"),
-            prefix=column,
-            drop_first=True,
-            dtype=float,
-        )
-        encoded.loc[model_source[column].isna(), :] = float("nan")
-        if encoded.empty:
-            raise ValueError(
-                f"landmark survival categorical column {column!r} has no contrast"
+        for column in categorical_sources:
+            encoded = pd.get_dummies(
+                model_source[column].astype("string"),
+                prefix=column,
+                drop_first=True,
+                dtype=float,
             )
-        pieces.append(encoded)
-    model_frame = pd.concat(pieces, axis=1).dropna().astype(float)
-    bind_groups(model_frame, analysis, sealed.dependence)
-    bind_groups(analysis, analysis, sealed.dependence)
-    if (
-        len(model_frame) < _MINIMUM_MODEL_ROWS
-        or int(model_frame[sealed.derived_event_column].sum()) < _MINIMUM_MODEL_EVENTS
-    ):
-        raise ValueError("landmark survival complete-case model is not estimable")
-    covariates = [
-        column
-        for column in model_frame.columns
-        if column not in {sealed.derived_time_column, sealed.derived_event_column}
-    ]
-    fitter, nonconvergence = _adjusted_cox_fit(model_frame, sealed=sealed)
-    if nonconvergence is not None:
-        raise ValueError(
-            f"landmark survival Cox model did not converge: {nonconvergence}"
-        )
-    summary = fitter.summary.reset_index().rename(columns={"covariate": "term"})
-    if "term" not in summary.columns:
-        summary = summary.rename(columns={summary.columns[0]: "term"})
-    cox_table = pd.DataFrame(
-        {
-            "term": summary["term"].astype(str),
-            "coefficient": summary["coef"].astype(float),
-            "standard_error": summary["se(coef)"].astype(float),
-            "hazard_ratio": summary["exp(coef)"].astype(float),
-            "ci_low": summary["exp(coef) lower 95%"].astype(float),
-            "ci_high": summary["exp(coef) upper 95%"].astype(float),
-            "p_value": summary["p"].astype(float),
-        }
-    )
-    primary_rows = cox_table.loc[cox_table["term"].eq(sealed.derived_exposure_column)]
-    if len(primary_rows) != 1:
-        raise ValueError("landmark survival Cox result lacks one exposure row")
-    primary_row = primary_rows.iloc[0].to_dict()
-    for name in ("hazard_ratio", "ci_low", "ci_high", "standard_error", "p_value"):
-        _landmark_finite_float(primary_row[name], label=name)
+            encoded.loc[model_source[column].isna(), :] = float("nan")
+            if encoded.empty:
+                raise ValueError(
+                    f"landmark survival categorical column {column!r} has no contrast"
+                )
+            pieces.append(encoded)
+        model_frame = pd.concat(pieces, axis=1).dropna().astype(float)
+        bind_groups(model_frame, analysis, sealed.dependence)
+        bind_groups(analysis, analysis, sealed.dependence)
+        if (
+            len(model_frame) < _MINIMUM_MODEL_ROWS
+            or int(model_frame[sealed.derived_event_column].sum()) < _MINIMUM_MODEL_EVENTS
+        ):
+            raise ValueError("landmark survival complete-case model is not estimable")
+        covariates = [
+            column
+            for column in model_frame.columns
+            if column not in {sealed.derived_time_column, sealed.derived_event_column}
+        ]
 
-    decision = _proportional_hazards_decision(model_frame, sealed=sealed, covariates=covariates)
-    if decision is None:
-        raise ValueError("landmark survival PH audit lacks global or exposure result")
-    ph_table, global_p, exposure_p, ph_violation = decision
-    if ph_violation:
-        ph_status = (
-            "violation_report_only"
-            if sealed.proportional_hazards_policy == "report_only"
-            else "violation_block_paper_authorization"
+    with progress.component("cox_fit"):
+        fitter, nonconvergence = _adjusted_cox_fit(model_frame, sealed=sealed, progress=progress)
+        if nonconvergence is not None:
+            raise ValueError(
+                f"landmark survival Cox model did not converge: {nonconvergence}"
+            )
+        summary = fitter.summary.reset_index().rename(columns={"covariate": "term"})
+        if "term" not in summary.columns:
+            summary = summary.rename(columns={summary.columns[0]: "term"})
+        cox_table = pd.DataFrame(
+            {
+                "term": summary["term"].astype(str),
+                "coefficient": summary["coef"].astype(float),
+                "standard_error": summary["se(coef)"].astype(float),
+                "hazard_ratio": summary["exp(coef)"].astype(float),
+                "ci_low": summary["exp(coef) lower 95%"].astype(float),
+                "ci_high": summary["exp(coef) upper 95%"].astype(float),
+                "p_value": summary["p"].astype(float),
+            }
         )
-    else:
-        ph_status = "not_rejected"
-    ph_table = ph_table.copy()
-    ph_table["declared_alpha"] = sealed.proportional_hazards_alpha
-    ph_table["handling_policy"] = sealed.proportional_hazards_policy
-    ph_table["ph_status"] = ph_status
-    ph_table["paper_authorization_allowed"] = not ph_violation
+        primary_rows = cox_table.loc[cox_table["term"].eq(sealed.derived_exposure_column)]
+        if len(primary_rows) != 1:
+            raise ValueError("landmark survival Cox result lacks one exposure row")
+        primary_row = primary_rows.iloc[0].to_dict()
+        for name in ("hazard_ratio", "ci_low", "ci_high", "standard_error", "p_value"):
+            _landmark_finite_float(primary_row[name], label=name)
+
+        progress.cox_table = cox_table
+
+    with progress.component("schoenfeld"):
+        decision = _proportional_hazards_decision(model_frame, sealed=sealed, covariates=covariates)
+        if decision is None:
+            raise ValueError("landmark survival PH audit lacks global or exposure result")
+        ph_table, global_p, exposure_p, ph_violation = decision
+        if ph_violation:
+            ph_status = (
+                "violation_report_only"
+                if sealed.proportional_hazards_policy == "report_only"
+                else "violation_block_paper_authorization"
+            )
+        else:
+            ph_status = "not_rejected"
+        ph_table = ph_table.copy()
+        ph_table["declared_alpha"] = sealed.proportional_hazards_alpha
+        ph_table["handling_policy"] = sealed.proportional_hazards_policy
+        ph_table["ph_status"] = ph_status
+        ph_table["paper_authorization_allowed"] = not ph_violation
 
     rmst_table = None
     if sealed.rmst_product is not None:
-        tau = float(sealed.endpoint_horizon_days) - landmark_days
-        comparator = analysis.loc[analysis[sealed.derived_exposure_column].eq(0)]
-        exposed_group = analysis.loc[analysis[sealed.derived_exposure_column].eq(1)]
-        comparator_rmst = rmst(
-            comparator[sealed.derived_time_column],
-            comparator[sealed.derived_event_column],
-            tau,
-        )
-        exposed_rmst = rmst(
-            exposed_group[sealed.derived_time_column],
-            exposed_group[sealed.derived_event_column],
-            tau,
-        )
-        contrast = rmst_difference(
-            analysis[sealed.derived_time_column],
-            analysis[sealed.derived_event_column],
-            analysis[sealed.derived_exposure_column],
-            tau,
-        )
-        contrast_ci_low, contrast_ci_high = contrast["ci"]
-        rmst_table = pd.DataFrame(
-            [
-                {
-                    "contrast": (
-                        f"{sealed.exposed_group_label} versus "
-                        f"{sealed.comparator_group_label}"
-                    ),
-                    "tau_days_from_landmark": tau,
-                    "exposed_rmst_days": exposed_rmst.rmst,
-                    "exposed_rmst_ci_low": exposed_rmst.ci_low,
-                    "exposed_rmst_ci_high": exposed_rmst.ci_high,
-                    "comparator_rmst_days": comparator_rmst.rmst,
-                    "comparator_rmst_ci_low": comparator_rmst.ci_low,
-                    "comparator_rmst_ci_high": comparator_rmst.ci_high,
-                    "rmst_difference_days": -float(contrast["diff"]),
-                    "standard_error": float(contrast["se_diff"]),
-                    "ci_low": -float(contrast_ci_high),
-                    "ci_high": -float(contrast_ci_low),
-                    "p_value": float(contrast["p_value"]),
-                    "adjustment": "unadjusted_kaplan_meier_plugin",
-                }
-            ]
-        )
-        if sealed.dependence is not None:
-            from .survival_patient_intervals import clustered_rmst_table
-            rmst_table = clustered_rmst_table(analysis, sealed=sealed, table=rmst_table, tau=tau)
+        with progress.component("rmst"):
+            tau = float(sealed.endpoint_horizon_days) - landmark_days
+            comparator = analysis.loc[analysis[sealed.derived_exposure_column].eq(0)]
+            exposed_group = analysis.loc[analysis[sealed.derived_exposure_column].eq(1)]
+            comparator_rmst = rmst(
+                comparator[sealed.derived_time_column],
+                comparator[sealed.derived_event_column],
+                tau,
+            )
+            exposed_rmst = rmst(
+                exposed_group[sealed.derived_time_column],
+                exposed_group[sealed.derived_event_column],
+                tau,
+            )
+            contrast = rmst_difference(
+                analysis[sealed.derived_time_column],
+                analysis[sealed.derived_event_column],
+                analysis[sealed.derived_exposure_column],
+                tau,
+            )
+            contrast_ci_low, contrast_ci_high = contrast["ci"]
+            rmst_table = pd.DataFrame(
+                [
+                    {
+                        "contrast": (
+                            f"{sealed.exposed_group_label} versus "
+                            f"{sealed.comparator_group_label}"
+                        ),
+                        "tau_days_from_landmark": tau,
+                        "exposed_rmst_days": exposed_rmst.rmst,
+                        "exposed_rmst_ci_low": exposed_rmst.ci_low,
+                        "exposed_rmst_ci_high": exposed_rmst.ci_high,
+                        "comparator_rmst_days": comparator_rmst.rmst,
+                        "comparator_rmst_ci_low": comparator_rmst.ci_low,
+                        "comparator_rmst_ci_high": comparator_rmst.ci_high,
+                        "rmst_difference_days": -float(contrast["diff"]),
+                        "standard_error": float(contrast["se_diff"]),
+                        "ci_low": -float(contrast_ci_high),
+                        "ci_high": -float(contrast_ci_low),
+                        "p_value": float(contrast["p_value"]),
+                        "adjustment": "unadjusted_kaplan_meier_plugin",
+                    }
+                ]
+            )
+            if sealed.dependence is not None:
+                from .survival_patient_intervals import clustered_rmst_table
+                rmst_table = clustered_rmst_table(analysis, sealed=sealed, table=rmst_table, tau=tau)
 
     # The interval estimates are the result when the PH test rejects the
     # constant one.  Otherwise they are a prespecified secondary model, which
@@ -1661,17 +1797,26 @@ def run_landmark_survival_suite(
     interval_reason: Optional[str] = None
     if sealed.time_varying_effect_method is not None:
         try:
-            time_varying_table = fit_piecewise_time_varying_cox(
-                model_frame,
-                duration_col=sealed.derived_time_column,
-                event_col=sealed.derived_event_column,
-                covariates=covariates,
-                interval_cutpoints=sealed.time_varying_interval_cutpoints_days,
-                exposure_col=sealed.derived_exposure_column,
-            )
-        except TimeVaryingCoxError as error:
-            if error.reason not in TIME_VARYING_NOT_ESTIMABLE_REASONS:
+            with progress.component("time_varying_cox", optional=not ph_violation) as check_refits:
+                time_varying_table = fit_piecewise_time_varying_cox(
+                    model_frame,
+                    duration_col=sealed.derived_time_column,
+                    event_col=sealed.derived_event_column,
+                    covariates=covariates,
+                    interval_cutpoints=sealed.time_varying_interval_cutpoints_days,
+                    exposure_col=sealed.derived_exposure_column,
+                    before_patient_refits=check_refits,
+                )
+        except (_LandmarkBudgetExceeded, TimeVaryingCoxError) as error:
+            if isinstance(error, _LandmarkBudgetExceeded):
+                if ph_violation:
+                    raise
+                progress.defer(error)
+                interval_reason = "runner_budget_exceeded"
+            elif error.reason not in TIME_VARYING_NOT_ESTIMABLE_REASONS:
                 raise
+            else:
+                interval_reason = error.reason
             if ph_violation:
                 # A stop the host reads as codes; the message keeps its prefix.
                 stop = ExecutorStop(
@@ -1685,7 +1830,6 @@ def run_landmark_survival_suite(
                 )
                 write_executor_stop_record(out_dir, stop)
                 raise stop from error
-            interval_reason = error.reason
             exposure_intervals = pd.DataFrame()
             time_varying_table = pd.DataFrame(
                 [
@@ -1724,11 +1868,18 @@ def run_landmark_survival_suite(
             restricted = model_frame.loc[
                 ~model_frame.index.isin(analysis.index[early.to_numpy()])
             ]
+            try:
+                with progress.component("prevalence_sensitivity", optional=True) as check_refits:
+                    fit = _prevalence_sensitivity_fit(
+                        restricted, sealed=sealed, covariates=covariates, hours=hours,
+                        constant_estimand=not ph_violation, before_patient_refits=check_refits,
+                    )
+            except _LandmarkBudgetExceeded as error:
+                progress.defer(error)
+                fit = {**_prevalence_fit_counts(restricted, sealed=sealed, hours=hours),
+                       "not_reported": "the refit exceeded the available execution budget"}
             prevalence_fits.append({
-                **_prevalence_sensitivity_fit(
-                    restricted, sealed=sealed, covariates=covariates, hours=hours,
-                    constant_estimand=not ph_violation,
-                ),
+                **fit,
                 "n_landmark_population": int(len(analysis) - early.sum()),
                 "n_excluded_early_exposed": int(early.sum()),
             })
@@ -1851,67 +2002,69 @@ def run_landmark_survival_suite(
             ),
         }
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    table_one_path = out_dir / "landmark_table_one.csv"
-    risk_path = out_dir / "landmark_risk_set_flow.csv"
-    km_path = out_dir / "landmark_km_curve.csv"
-    cox_path = out_dir / "landmark_cox_summary.csv"
-    ph_path = out_dir / "landmark_ph_diagnostics.csv"
-    rmst_path = out_dir / "landmark_rmst_summary.csv"
-    time_varying_path = out_dir / "landmark_time_varying_cox_summary.csv"
-    analysis_path = out_dir / "landmark_analysis_cohort.parquet"
-    table_one.to_csv(table_one_path, index=False)
-    risk_flow.to_csv(risk_path, index=False)
-    km_table.to_csv(km_path, index=False)
-    cox_table.to_csv(cox_path, index=False)
-    ph_table.to_csv(ph_path, index=False)
-    if rmst_table is not None:
-        rmst_table.to_csv(rmst_path, index=False)
-    if time_varying_table is not None:
-        time_varying_table.to_csv(time_varying_path, index=False)
-    prevalence_path = out_dir / "landmark_prevalence_sensitivity.csv"
-    onset_hours_path = out_dir / "landmark_exposure_onset_hours.csv"
-    if sealed.prevalence_sensitivity_product is not None:
-        primary_estimates = (
-            [{
-                "hazard_ratio": float(primary_row["hazard_ratio"]),
-                "ci_low": float(primary_row["ci_low"]),
-                "ci_high": float(primary_row["ci_high"]),
-            }]
-            if not ph_violation
-            else [
-                {
-                    "start_days": float(row.interval_start_days),
-                    "end_days": float(row.interval_end_days),
-                    "hazard_ratio": float(row.hazard_ratio),
-                    "ci_low": float(row.ci_low),
-                    "ci_high": float(row.ci_high),
-                }
-                for row in exposure_intervals.itertuples(index=False)
-            ]
-            if exposure_intervals is not None
-            else []
-        )
-        primary_fit = {
-            "prevalent_exposure_cutoff_hours": float(sealed.prevalent_exposure_cutoff_hours),
-            "n_landmark_population": int(len(analysis)),
-            "n_excluded_early_exposed": 0,
-            "n_analysis": int(len(model_frame)),
-            "n_exposed": int(model_frame[sealed.derived_exposure_column].sum()),
-            "n_events": int(model_frame[sealed.derived_event_column].sum()),
-            "ph_global_p_value": global_p,
-            "ph_exposure_p_value": exposure_p,
-            "estimates": primary_estimates,
-            "not_reported": None if primary_estimates else "the primary estimate is withheld",
-        }
-        _prevalence_sensitivity_table(
-            primary_fit, prevalence_fits, constant_estimand=not ph_violation
-        ).to_csv(prevalence_path, index=False)
-        _exposure_onset_hours_table(sealed, analysis).to_csv(onset_hours_path, index=False)
-    measurement_path = out_dir / "landmark_measurement_audit.csv"
-    if sealed.measurement_audit_product is not None:
-        _measurement_audit_table(sealed, working, analysis).to_csv(measurement_path, index=False)
-    analysis.to_parquet(analysis_path, index=False)
+    with progress.component("output_tables"):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        table_one_path = out_dir / "landmark_table_one.csv"
+        risk_path = out_dir / "landmark_risk_set_flow.csv"
+        km_path = out_dir / "landmark_km_curve.csv"
+        cox_path = out_dir / "landmark_cox_summary.csv"
+        ph_path = out_dir / "landmark_ph_diagnostics.csv"
+        rmst_path = out_dir / "landmark_rmst_summary.csv"
+        time_varying_path = out_dir / "landmark_time_varying_cox_summary.csv"
+        analysis_path = out_dir / "landmark_analysis_cohort.parquet"
+        table_one.to_csv(table_one_path, index=False)
+        risk_flow.to_csv(risk_path, index=False)
+        km_table.to_csv(km_path, index=False)
+        cox_table.to_csv(cox_path, index=False)
+        ph_table.to_csv(ph_path, index=False)
+        if rmst_table is not None:
+            rmst_table.to_csv(rmst_path, index=False)
+        if time_varying_table is not None:
+            time_varying_table.to_csv(time_varying_path, index=False)
+        prevalence_path = out_dir / "landmark_prevalence_sensitivity.csv"
+        onset_hours_path = out_dir / "landmark_exposure_onset_hours.csv"
+        if sealed.prevalence_sensitivity_product is not None:
+            primary_estimates = (
+                [{
+                    "hazard_ratio": float(primary_row["hazard_ratio"]),
+                    "ci_low": float(primary_row["ci_low"]),
+                    "ci_high": float(primary_row["ci_high"]),
+                }]
+                if not ph_violation
+                else [
+                    {
+                        "start_days": float(row.interval_start_days),
+                        "end_days": float(row.interval_end_days),
+                        "hazard_ratio": float(row.hazard_ratio),
+                        "ci_low": float(row.ci_low),
+                        "ci_high": float(row.ci_high),
+                    }
+                    for row in exposure_intervals.itertuples(index=False)
+                ]
+                if exposure_intervals is not None
+                else []
+            )
+            primary_fit = {
+                "prevalent_exposure_cutoff_hours": float(sealed.prevalent_exposure_cutoff_hours),
+                "n_landmark_population": int(len(analysis)),
+                "n_excluded_early_exposed": 0,
+                "n_analysis": int(len(model_frame)),
+                "n_exposed": int(model_frame[sealed.derived_exposure_column].sum()),
+                "n_events": int(model_frame[sealed.derived_event_column].sum()),
+                "ph_global_p_value": global_p,
+                "ph_exposure_p_value": exposure_p,
+                "estimates": primary_estimates,
+                "not_reported": None if primary_estimates else "the primary estimate is withheld",
+            }
+            _prevalence_sensitivity_table(
+                primary_fit, prevalence_fits, constant_estimand=not ph_violation
+            ).to_csv(prevalence_path, index=False)
+            _exposure_onset_hours_table(sealed, analysis).to_csv(onset_hours_path, index=False)
+        measurement_path = out_dir / "landmark_measurement_audit.csv"
+        if sealed.measurement_audit_product is not None:
+            _measurement_audit_table(sealed, working, analysis).to_csv(measurement_path, index=False)
+        analysis.to_parquet(analysis_path, index=False)
+
     receipt = {
         "schema_version": "easyicu.landmark_survival_runtime_receipt/1",
         "protocol_content_sha256": sealed.protocol_content_sha256,
@@ -1959,6 +2112,8 @@ def run_landmark_survival_suite(
         "interpretation": sealed.interpretation,
         "analysis_only": True,
         "human_attestation_required": True,
+        "component_timings": progress.timings,
+        **({"deferred_components": progress.deferred} if progress.deferred else {}),
     }
     receipt_path = out_dir / "landmark_survival_runtime_receipt.json"
     receipt_path.write_text(
@@ -2095,18 +2250,23 @@ def run_landmark_survival_figure(
         ):
             raise ValueError("landmark survival figure source changed while copying")
         copied_sources.append(destination.name)
-    outputs = _render_figure(
-        km_table=pd.DataFrame(km_table),
-        cox_row=primary.iloc[0].to_dict(),
-        rmst_table=None if rmst_table is None else pd.DataFrame(rmst_table),
-        time_varying_table=(
-            None if time_varying_table is None else pd.DataFrame(time_varying_table)
-        ),
-        risk_flow=pd.DataFrame(risk_flow),
-        ph_table=pd.DataFrame(ph_table),
-        sealed=sealed,
-        out_dir=out_dir,
-    )
+    progress = _LandmarkProgress()
+    try:
+        with progress.component("figure"):
+            outputs = _render_figure(
+                km_table=pd.DataFrame(km_table),
+                cox_row=primary.iloc[0].to_dict(),
+                rmst_table=None if rmst_table is None else pd.DataFrame(rmst_table),
+                time_varying_table=(
+                    None if time_varying_table is None else pd.DataFrame(time_varying_table)
+                ),
+                risk_flow=pd.DataFrame(risk_flow),
+                ph_table=pd.DataFrame(ph_table),
+                sealed=sealed,
+                out_dir=out_dir,
+            )
+    except _LandmarkBudgetExceeded as error:
+        raise _stop_for_budget(out_dir, "landmark_survival_figure_runtime_budget_exceeded", error) from error
     receipt_path = out_dir / "landmark_survival_figure_runtime_receipt.json"
     ph_statuses = {
         str(value).strip()
@@ -2129,6 +2289,7 @@ def run_landmark_survival_figure(
                 ),
                 "adjustment_columns": list(sealed.adjustment_columns),
                 "effect_measure": sealed.effect_measure,
+                "component_timings": progress.timings,
                 "promoted_adjustment_columns": (
                     [] if promotes_rmst else list(sealed.adjustment_columns)
                 ),

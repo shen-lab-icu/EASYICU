@@ -24,7 +24,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..methods.time_varying_cox import TimeVaryingNotEstimableReason
+from ..methods.time_varying_cox import LandmarkIntervalUnavailableReason, TimeVaryingNotEstimableReason
 from .model_terms import DataPreparationPlan
 
 EXECUTED_METHOD_DESIGN_KEY = "executed_method_design"
@@ -195,7 +195,7 @@ class LandmarkSurvivalDesign(_ExecutedDesign):
     #: Why the prespecified interval model had no estimate; a design whose
     #: interval model was estimated, or that has none, omits it, as one
     #: written before it does.
-    interval_model_not_estimable_reason: TimeVaryingNotEstimableReason | None = None
+    interval_model_not_estimable_reason: LandmarkIntervalUnavailableReason | None = None
 
     @model_serializer(mode="wrap")
     def _preserve_unstated_fields(self, handler):
