@@ -192,6 +192,12 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
             for section, fields in _SECTION_KEYS.items():
                 if section not in updates:
                     continue
+                if section == "definitions":
+                    refined = {(item.get("role"), item.get("key")) for item in updates[section] if item.get("variant")}
+                    prior[section] = [
+                        item for item in prior.get(section, [])
+                        if item.get("variant") or (item.get("role"), item.get("key")) not in refined
+                    ]
                 indexed = {}
                 for item in (*prior.get(section, ()), *updates[section]):
                     identity = tuple(item.get(field) for field in fields) if fields else item
