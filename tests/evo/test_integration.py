@@ -70,6 +70,10 @@ def test_stub_round_receipts_and_budget(tmp_path, rounds, reason, monkeypatch, c
     for events in runs:
         assert (events.parent / "pre.lock").is_file()
         assert (events.parent / "post.lock").is_file()
+        assert (events.parent / "runs/0/work/receipts/run_receipt.json").is_file()
+        assert (events.parent / "runs/0/meter.json").is_file()
+        post = json.loads(events.with_name("post.lock").read_bytes())["sha256"]
+        assert not any(path.split("/")[0] == "runs" for path in post)
 
     for number in range(1, rounds + 1):
         kinds = [row["kind"] for row in rows if row["round"] == number]

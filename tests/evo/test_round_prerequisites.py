@@ -1,5 +1,6 @@
 import json
 from hashlib import sha256
+from unittest.mock import Mock
 
 import pytest
 
@@ -15,21 +16,16 @@ def test_round(tmp_path, monkeypatch, fault):
         (tmp_path / path.removeprefix("skills/")).write_text("base\n")
     edits.init_root(tmp_path, None, root)
     applier = edits.GitApplier(paths)
-    ledger, calls = runner.Ledger(tmp_path / "ledger"), []
-    item, output = "EVX01", work / "runs/1"
+    log, item = tmp_path / "ledger", "EVX01"
     task = (work / "tasks" / item, "target")
-    output.mkdir(parents=True)
-    (output / "pre.lock").write_text("pre")
-    (output / "post.lock").write_text("post")
+    (tmp_path / "pre.lock").write_text("pre")
+    (tmp_path / "post.lock").write_text("post")
     for number in () if fault == "receipt" else (10, 2):
-        receipt = output / f"runs/{number}/work/receipts/run_receipt.json"
+        receipt = tmp_path / f"runs/{number}/work/receipts/run_receipt.json"
         receipt.parent.mkdir(parents=True)
         identity = dict(sent_system_sha256="a" * 64, sent_system_bytes=number)
         receipt.write_text(json.dumps(dict(engine_identity=identity)))
-
-    def run(_, tree, *_args):
-        calls.append(tree)
-        return output
+    run = Mock(return_value=tmp_path)
 
     def propose(evidence):
         assert evidence.keys() == {"item_id", "check_id", "cause", "pointers"}
@@ -39,24 +35,28 @@ def test_round(tmp_path, monkeypatch, fault):
             diff = f"--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-base\n+{text}\n"
             yield runner.Candidate(diff, [(item, "target")], "", *audit)
 
-    verdict = dict(cause="bad" if fault == "cause" else "unit", out_dir=output)
+    verdict = dict(cause="bad" if fault == "cause" else "unit", out_dir=tmp_path)
     verdict["signoff_id"] = "" if fault == "signoff" else "signed"
-    hooks = (run, lambda _: {"target": calls[-1] != root}, lambda *_: verdict)
+    score = Mock(side_effect=lambda _: {"target": run.call_args.args[1] != root})
+    hooks = run, score, lambda *_: verdict
     probes = (lambda _: runner.ProbeSet(task, task, task, task), propose)
     oracle = BudgetedOracle(lambda *_: False, 1, tmp_path / "oracle")
-    case = (root, [item], *hooks, *probes, applier, oracle, work, ledger)
+    case = (root, [item], *hooks, *probes, applier, oracle, work, runner.Ledger(log))
     monkeypatch.setattr(runner, "snapshot_allowed", lambda *_: True)
     options = dict(signed_manifest=applier.manifest(root), audit=locks.run_audit)
+    if fault == "none":
+        with pytest.raises(locks.IntegrityError):
+            runner.run_rounds(*case, stub=False, **(options | {"audit": None}))
+        assert not run.called and not (tmp_path / "oracle/queries.jsonl").exists()
     result = runner.run_rounds(*case, **options)
-    records = ledger.path.read_text().splitlines()
-    by_kind = {r["kind"]: r for r in map(json.loads, records)}
+    by_kind = {r["kind"]: r for r in map(json.loads, log.read_text().splitlines())}
     if fault in {"receipt", "signoff", "cause"}:
         assert result.stop_reason == "integrity"
     elif fault != "none":
         reason = "audit_fields" if fault == "audit" else "edit_refused"
         assert by_kind["reject"]["reason"] == reason
     else:
-        assert calls.count(root) == 2
+        assert sum(call.args[1] == root for call in run.call_args_list) == 2
         assert by_kind["failure_selected"]["signoff_id"] == "signed"
         commit = runner._git(root, "rev-parse", "refs/evo/r1/bundle")
         assert by_kind["oracle_query"]["commit"] == commit

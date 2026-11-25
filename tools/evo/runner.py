@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .locks import snapshot_allowed
+from .locks import IntegrityError, snapshot_allowed
 
 CAUSES = frozenset(
     "cohort_definition variable_mapping window unit estimator ci_method "
@@ -141,7 +141,8 @@ def run_rounds(
     stub: bool = False,
     registry_path: Path = Path.home() / "easyicu_dev9/eval_registry/snapshots.json",
 ):
-    """Resolve probe tasks within the evolve directories under work_dir/tasks."""
+    if not stub and audit is None:
+        raise IntegrityError("audit is required for non-stub rounds")
     root, work = Path(skills_root).absolute(), Path(work_dir).resolve()
     tasks = {
         item: Path(tasks[item]).resolve()
@@ -219,9 +220,8 @@ def run_rounds(
         regressions = 0
         if passed and regress_scope == "evolve":
             for item, task in tasks.items():
-                _, after, _ = evaluate(tree, item, task)
-                regressions += len(baseline[item][1] - after)
-        return dict(passed=passed, gain=gain, evolve_regressions=regressions)
+                regressions += len(baseline[item][1] - evaluate(tree, item, task)[1])
+        return passed, gain, regressions
 
     reason = "max_rounds"
     try:
@@ -286,15 +286,16 @@ def run_rounds(
                         diff_size=len(patch),
                         **cid,
                     )
-                    stats = probe(tree, cases)
-                    note("probe", **stats, **cid)
-                    if not stats["passed"] or occupied & units:
-                        reason = "unit_conflict" if stats["passed"] else "probe"
+                    passed, gain, regressions = probe(tree, cases)
+                    result = {"passed": passed, "gain": gain}
+                    note("probe", evolve_regressions=regressions, **result, **cid)
+                    if not passed or occupied & units:
+                        reason = "unit_conflict" if passed else "probe"
                         note("reject", reason=reason, **cid)
                         continue
                     diffs.append(candidate.diff)
                     occupied.update(units)
-                    singles[tree] = (stats["gain"], -len(patch))
+                    singles[tree] = (gain, -len(patch))
                 if not diffs:
                     raise _Stop("no_eligible")
                 best = max(singles, key=singles.__getitem__)

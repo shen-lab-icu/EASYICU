@@ -12,7 +12,7 @@ from tools.evo.oracle import BudgetedOracle
 def candidate(name="alpha", item="EVX01"):
     path = f"skills/{name}.md"
     diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+fixed\n"
-    return runner.Candidate(diff, [(item, "target")], "synthetic")
+    return runner.Candidate(diff, [(item, "target")], "synthetic", "fake", "signed")
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def execute(tmp_path, scenario, candidates=None, *, accept=False, **options):
 
     def propose(evidence):
         if candidates is None:
-            return [candidate(item=evidence[0].item_id)]
+            return [candidate(item=evidence["item_id"])]
         return candidates
 
     state = tmp_path / "oracle"
@@ -63,13 +63,14 @@ def execute(tmp_path, scenario, candidates=None, *, accept=False, **options):
         items,
         run,
         scores.__getitem__,
-        lambda *_: "window",
+        lambda *_: {"cause": "window", "signoff_id": "signed"},
         lambda _: runner.ProbeSet(probe, probe, probe, second),
         propose,
         applier,
         BudgetedOracle(lambda *_: (1 if accept else -1, (0, 1)), 3, state),
         work,
         runner.Ledger(log_path),
+        audit=lambda _: {},
         **{k: v for k, v in opts.items() if k in supported},
     )
     rows = [json.loads(line) for line in log_path.read_text().splitlines()]
