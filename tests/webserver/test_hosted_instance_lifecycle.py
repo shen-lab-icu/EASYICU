@@ -9,6 +9,8 @@ import sys
 
 import psutil
 import pytest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tools import hosted_instances as tooling
 
@@ -31,15 +33,16 @@ with socket.socket(socket.AF_UNIX) as listener:
 @pytest.fixture
 def instance(tmp_path_factory):
     # Keep the pathname within the Unix socket address limit.
-    root = tmp_path_factory.mktemp("i") / "synth"
-    root.mkdir(mode=0o700)
-    (root / "run").mkdir(mode=0o700)
-    env = {"EASYICU_WEB_UNIX_SOCKET": str(root / "run/web.sock"),
-           "EASYICU_CODE_ROOT": str(tooling.CHECKOUT)}
-    path = root / "instance.env"
-    path.write_text("".join(f"{key}={json.dumps(value)}\n" for key, value in env.items()))
-    path.chmod(0o600)
-    return root
+    # Skip the xdist worker directory so the Unix socket pathname stays short.
+    with TemporaryDirectory(prefix="i", dir=tmp_path_factory.getbasetemp().parent) as directory:
+        root = Path(directory)
+        (root / "run").mkdir(mode=0o700)
+        env = {"EASYICU_WEB_UNIX_SOCKET": str(root / "run/web.sock"),
+               "EASYICU_CODE_ROOT": str(tooling.CHECKOUT)}
+        path = root / "instance.env"
+        path.write_text("".join(f"{key}={json.dumps(value)}\n" for key, value in env.items()))
+        path.chmod(0o600)
+        yield root
 
 
 @pytest.fixture
