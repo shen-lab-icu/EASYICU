@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.pi_engine.test_pm2_skills import (
+from tests.support.pi_skills import (
     EXPECTED_SKILLS,
     FORBIDDEN_BENCHMARK_PATTERNS,
     MAX_BYTES,

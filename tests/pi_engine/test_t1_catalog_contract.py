@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from tests.support.node import run_node
+
 import json
-import subprocess
 from hashlib import sha256
 from pathlib import Path
 
@@ -65,7 +66,7 @@ const system = fs.readFileSync(path.join(root, "system_prompt.md"), "utf8");
 const sentSystemBytes = Buffer.byteLength([system, ...sections].join("\n\n"));
 console.log(JSON.stringify([sections.length, leadingFrontMatter, sentSystemBytes]));
 """
-    result = subprocess.run(["node", "-e", script], cwd=_ROOT, capture_output=True, check=True, text=True)
+    result = run_node("node", script, cwd=_ROOT, check=True)
     skill_sections, leading_front_matter, sent_system_bytes = json.loads(result.stdout)
     assert skill_sections == len(list((_ROOT / "src/easyicu/pi_engine/skills").rglob("*.md")))
     assert leading_front_matter == 0

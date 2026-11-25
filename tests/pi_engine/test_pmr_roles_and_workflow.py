@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from tests.support.node import run_node
+
 import hashlib
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 from typing import get_args
 
@@ -124,13 +125,7 @@ for (const entry of fs.readdirSync(dir).sort()) {{
 console.log(JSON.stringify(parsed));
 """
     env = {**os.environ, "PI_CODING_AGENT_DIR": str(empty_agent_dir), "NODE_PATH": str(node_modules)}
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
+    proc = run_node("node", script, module=True, check=True, env=env)
     loaded = json.loads(proc.stdout)
     assert {item["frontmatter"]["name"] for item in loaded} == EXPECTED_ROLES
     for item in loaded:

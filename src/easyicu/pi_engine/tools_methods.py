@@ -415,13 +415,20 @@ def _describe_result(spec, table, ctx, missing_group=0):
     for (variable_order, order), subset in grouped.groupby(["variable_order", "group_order"], sort=False):
         variable = spec.variables[variable_order - 1]
         prefix = [variable.column, f"group_{order}", _count(subset.nonmissing_n.iloc[0], ctx)]
+        missing = _count(int(subset.missing_n.iloc[0]), ctx)
+        all_groups = grouped.loc[grouped.variable_order.eq(variable_order)]
         if variable.summary == "count_percent":
             # Exact percentages in a partition can reconstruct a sole suppressed cell.
             safe = all(_supported(row.nonmissing_n, ctx, int(row.count)) for row in subset.itertuples())
             for level, row in enumerate(subset.itertuples(index=False), start=1):
                 count = _count(row.count, ctx)
+                category_rows = all_groups.loc[all_groups.category.eq(row.category)]
+                supported = all(_supported(cell.nonmissing_n, ctx, int(cell.count))
+                                for cell in category_rows.itertuples())
+                smd = row.standardized_mean_difference
+                diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
                 rows.append([*prefix, f"level_{level}", count if safe or count == _SUPPRESSED else None,
-                             float(row.percentage) if safe else None, *([None] * 5)])
+                             float(row.percentage) if safe else None, *([None] * 5), *diagnostics])
             continue
         values = [None] * 5
         if prefix[-1] != _SUPPRESSED:
@@ -432,7 +439,10 @@ def _describe_result(spec, table, ctx, missing_group=0):
                 values[2:] = [row["median"], row["q25"], row["q75"]]
             if any(value is not None and not math.isfinite(value) for value in values):
                 raise _MethodError("Table one returned a nonfinite summary.")
-        rows.append([*prefix, None, None, None, *values])
+        smd = subset.standardized_mean_difference.iloc[0]
+        supported = all(_supported(n, ctx) for n in all_groups.nonmissing_n)
+        diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
+        rows.append([*prefix, None, None, None, *values, *diagnostics])
     return _result(
         "Grouped Table one computed. Group and category labels follow the declared order.",
         tables=[_group_table(group_rows, events=False), *([ResultTable(
@@ -441,7 +451,7 @@ def _describe_result(spec, table, ctx, missing_group=0):
         )] if missing_group else []), ResultTable(
             id="table_one", title="Grouped Table 1",
             columns=["variable", "group", "n", "category", "count", "percentage",
-                     "mean", "sd", "median", "q25", "q75"], rows=rows,
+                     "mean", "sd", "median", "q25", "q75", "missing_n", "smd"], rows=rows,
         )], files=_counts_plot(ctx, "describe", group_rows),
     )
 
@@ -750,6 +760,7 @@ def _propensity(params, ctx, *, kind):
     if limits["min"].max() > limits["max"].min():
         raise _MethodError("The propensity score ranges do not overlap.")
 
+    matching_details = {}
     if kind == "psm":
         matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity)
         positions = np.asarray(matching.pairs, dtype=int).ravel()
@@ -757,6 +768,9 @@ def _propensity(params, ctx, *, kind):
         pairs = np.repeat(np.arange(matching.n_pairs), 2)
         _require_arm_support(analysis, spec, ctx)
         _check_binary_terms(analysis, spec.covariates, ctx)
+        matching_details["matching"] = {
+            "method": matching.method, "caliper": matching.caliper, "seed": matching.random_state,
+        }
         weights = np.zeros(len(rows))
         weights[positions] = 1
         fit_args = {"variance_estimator": "cluster_robust", "cluster_groups": pairs}
@@ -786,6 +800,7 @@ def _propensity(params, ctx, *, kind):
         "Propensity adjustment computed. Group 1 is control and group 2 is treated.",
         estimates, [_group_table(_group_rows(groups, ctx, event), events=event is not None), balance],
         files=[_effect_plot(ctx, kind, estimates)],
+        **matching_details,
         estimand="matched_treated_population" if kind == "psm" else "average_treatment_effect",
     )
 

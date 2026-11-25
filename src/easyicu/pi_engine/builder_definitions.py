@@ -208,10 +208,23 @@ def _display(value):
     return str(value).replace("<", "below ")
 
 
+def render_cohort(builds: list[dict]) -> str:
+    lines = []
+    for build in builds:
+        population = next((record for record in build.get("definitions", ()) if record.get("key") == "population"), {})
+        for field in ("population_rules", "index_stay", "criteria", "cohort_flow"):
+            value = build.get(field, population.get(field))
+            if value:
+                lines.append(f"- **{build['path']}** {field.replace('_', ' ')}: {_display(value)}")
+    return "\n".join(lines)
+
+
 def render_definitions(builds: list[dict]) -> str:
     lines = []
     for build in builds:
         for record in build["definitions"]:
+            if record.get("key") == "population":
+                continue
             reasons = record["null_reasons"]
             fields = (
                 f"{key.replace('_', ' ').capitalize()} = "
@@ -227,4 +240,4 @@ def render_definitions(builds: list[dict]) -> str:
                         detail += f"; {rule['disclosure']}"
                     slots.append(f"{slot}: {_display(rule['value'])} [{rule['origin']}{detail}]")
                 lines.append("  - " + " | ".join(slots))
-    return "\n\n### Builder definitions\n\n" + "\n".join(lines) if lines else ""
+    return "\n".join(lines)

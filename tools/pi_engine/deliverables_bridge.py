@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import shutil
 from typing import Any
+from easyicu.pi_engine.flow_projection import flow_with_denominators
 from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
 from easyicu.pi_engine.workspace import atomic_write
 from sandbox_pi import import_s2432
@@ -16,7 +17,7 @@ _REPLAY = "pe_tool_replay.py"
 ENGINE_SECTION = "# === SECTION 1: ENGINE-GENERATED — replay of governed pe_* calls ==="
 AGENT_SECTION = "# === SECTION 2: AGENT-WRITTEN sandbox scripts (parsed, exit 0, run order) ==="
 _SANDBOX = "pe_sandbox_run_python"
-_SCRIPT_RUNNER = """
+_SCRIPT_RUNNER = '''
 def _run_sandbox_script(order, filename, source):
     if __name__ != "__main__":
         return
@@ -26,9 +27,6 @@ def _run_sandbox_script(order, filename, source):
     from pathlib import Path
     from tempfile import TemporaryDirectory
 
-    for call in globals().get("CALLS", ()):
-        if call.get("order") == order and call["tool"] == "pe_sandbox_run_python":
-            return
     workspace = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[1]
     workspace = workspace.resolve()
     with TemporaryDirectory(dir=workspace) as directory:
@@ -39,19 +37,17 @@ def _run_sandbox_script(order, filename, source):
         if result.returncode:
             print(f"Section 2 script failed with exit code {result.returncode}", file=sys.stderr)
             raise SystemExit(result.returncode)
-"""
+'''
 _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
 
 
 def project_results_document(doc: dict[str, Any]) -> dict[str, Any]:
     if all(sec in doc for sec in REQUIRED_S2432_SECTIONS):
         return {sec: doc[sec] for sec in REQUIRED_S2432_SECTIONS}
-    cohort_flow, initial_n = [], None
-    for step in doc.get("cohort_flow", []):
-        if isinstance(step, dict):
-            if initial_n is None and isinstance(step.get("n"), int):
-                initial_n = step["n"]
-            cohort_flow.append({"name": step.get("step") or step.get("name") or "stage", "n": step.get("n"), "excluded": step.get("excluded"), "denominator": initial_n, **({"reason": step["reason"]} if step.get("reason") else {})})
+    cohort_flow = []
+    steps = (step for step in doc.get("cohort_flow", []) if isinstance(step, dict))
+    for step, denominator in flow_with_denominators(steps, lambda step: step.get("n")):
+        cohort_flow.append({"name": step.get("step") or step.get("name") or "stage", "n": step.get("n"), "excluded": step.get("excluded"), "denominator": denominator, **({"reason": step["reason"]} if step.get("reason") else {})})
     definition_keys: dict[str, Any] = {}
     for item in doc.get("definitions", []):
         if isinstance(item, dict):
@@ -214,6 +210,7 @@ def _write_analysis(run, replay, dest):
     if not replay.parent.is_symlink() and _has_file(replay):
         section_one = replay.read_text(encoding="utf-8").rstrip()
     failures, scripts = [], []
+    sandbox_paths = {}
     for order, name, reason, source in _sandbox_scripts(run):
         script_path = Path(name)
         if _SANDBOX_DIRECTORY.fullmatch(script_path.parent.name):
@@ -222,14 +219,20 @@ def _write_analysis(run, replay, dest):
             failures.append(f"# {name}: {reason}")
         else:
             # Keep each script a separate Python module, including its future imports.
+            sandbox_paths[order] = "code/" + name
             lines = "\n".join(f"        {line!r}" for line in source.splitlines(keepends=True))
             scripts.append(
                 f"# --- {name} ---\nif __name__ == '__main__':\n"
                 f"    _run_sandbox_script({order}, {name!r}, (\n{lines}\n    ))"
             )
+    if "def _finish_replay(" in section_one:
+        section_one = section_one.replace('if __name__ == "__main__":', 'if __name__ == "__main__":\n    _REPLAY_COMBINED = True\n    _SANDBOX_SCRIPTS = ' + repr(sandbox_paths), 1)
     parts = [ENGINE_SECTION, section_one, AGENT_SECTION, *failures]
     if scripts:
         parts.extend(("", _SCRIPT_RUNNER.rstrip(), *scripts))
+    if "def _finish_replay(" in section_one:
+        refs_arg = ", replay_refs" if "replay_refs = main(*args)" in section_one else ""
+        parts.append(f'if __name__ == "__main__":\n    _finish_replay(Path(args[0]){refs_arg})')
     atomic_write(dest, "\n".join(parts) + "\n")
 
 

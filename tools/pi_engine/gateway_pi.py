@@ -31,6 +31,11 @@ def strict_json(payload: bytes | str) -> Any:
 REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and source path."""
 
 import json
+from typing import Any
+
+from easyicu.pi_engine.flow_projection import flow_with_denominators
+
+{projection}
 import math
 import sys
 from itertools import zip_longest
@@ -39,6 +44,7 @@ from pathlib import Path
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.tools_replication import bind_demo_source
+from easyicu.pi_engine.validators import _finite_float
 from easyicu.pi_engine.workspace import atomic_write
 
 CALLS = json.loads({calls!r})
@@ -64,7 +70,7 @@ def estimate_deviation(before, after):
         "rel_diff": difference / abs(recorded) if difference is not None and recorded else None,
         "tolerance": TOLERANCE,
         "passed": passed,
-    }}, same_metadata
+    }}
 
 
 def remap_arguments(value, refs):
@@ -91,34 +97,91 @@ def main(workspace, source_path=None):
     )
     deviations = {{}}
     refs: dict[str, str] = {{}}
+    rows = []
     for call in CALLS:
         tool = call["tool"]
-        result = dispatch_recorded(tool, remap_arguments(call["arguments"], refs), ctx)
+        if tool.startswith("pe_sandbox_"):
+            script = globals().get("_SANDBOX_SCRIPTS", {{}}).get(call.get("order"))
+            row = {{"tool": tool, "replayed_in": "section2", "script": script, "passed": bool(script)}}
+            if not script:
+                row["error"] = "sandbox_script_missing"
+            rows.append(row)
+            continue
+        try:
+            result = dispatch_recorded(tool, remap_arguments(call["arguments"], refs), ctx)
+        except Exception as error:
+            result = {{"status": "error", "error_code": type(error).__name__}}
         print(
             tool, result.get("status"), result.get("error_code") or result.get("summary", ""),
             flush=True,
         )
         if result.get("status") != "ok":
-            sys.exit(1)
+            error = result.get("error_code")
+            code = (
+                error if isinstance(error, str) and error.isidentifier() and len(error) < 80
+                else "ToolError"
+            )
+            rows.append({{"tool": tool, "passed": False, "error": code}})
+            continue
+        previous = len(deviations)
+        call_refs = {{}}
         if "estimates" in call:
             actual = (result.get("data") or {{}}).get("estimates", [])
             for before, after in zip_longest(call["estimates"], actual, fillvalue={{}}):
                 estimate_id = (before or after)["id"]
                 key = estimate_id if estimate_id not in deviations else f"{{estimate_id}}#{{len(deviations) + 1}}"
-                deviations[key], same_metadata = estimate_deviation(before, after)
-                if same_metadata and before.get("id") and after.get("id"):
-                    refs[before["id"]] = after["id"]
-            if any(not row["passed"] for row in deviations.values()):
-                break
+                deviations[key] = estimate_deviation(before, after)
+                if (
+                deviations[key]["passed"]
+                and isinstance(before.get("id"), str)
+                and isinstance(after.get("id"), str)
+                and before["id"]
+                and after["id"]
+            ):
+                    call_refs[before["id"]] = after["id"]
+        passed = all(row["passed"] for row in list(deviations.values())[previous:])
+        if passed:
+            refs.update(call_refs)
+        row = {{"tool": tool, "passed": passed}}
+        if not passed:
+            row["error"] = "replay_estimate_mismatch"
+        rows.append(row)
     summary = {{
         "n_compared": len(deviations),
         "n_failed": sum(not row["passed"] for row in deviations.values()),
         "ref_remaps": len(refs),
     }}
-    report = {{"estimates": deviations, "summary": summary}}
+    report = {{
+        "schema_version": 1, "estimates": deviations, "summary": summary, "calls": rows
+    }}
     atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
-    if summary["n_failed"]:
-        sys.exit(f"{{tool}}: replay estimate mismatch")
+    if not globals().get("_REPLAY_COMBINED") or any(not row["passed"] for row in rows):
+        _finish_replay(root, refs)
+    return refs
+
+
+def _finish_replay(root, refs):
+    report_path = root / "results/replay_deviation.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    row = next((row for row in report["calls"] if not row["passed"]), None)
+    if row is None:
+        try:
+            if not (root / "results/result_tables.json").exists() and not (root / "results/result_tables.json").is_symlink(): return
+            raw = (root / "results/result_tables.json").read_text(encoding="utf-8")
+            document = json.loads(raw, parse_float=_finite_float, parse_constant=_finite_float)
+            recorded_ids = {{live: recorded for recorded, live in refs.items()}}
+            for estimate in document.get("estimates", []):
+                if isinstance(estimate, dict) and isinstance(estimate_id := estimate.get("id"), str):
+                    estimate["id"] = recorded_ids.get(estimate_id, estimate_id)
+            payload = json.dumps(project_results_document(document), indent=2, allow_nan=False)
+            atomic_write(root / "deliverables/result_tables.json", payload + "\\n")
+            return
+        except Exception as error:
+            row = {{"tool": "project_results_document", "passed": False, "error": type(error).__name__}}
+            report["calls"].append(row)
+            atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
+    reason = row["error"]
+    sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}')
 
 
 if __name__ == "__main__":
@@ -128,7 +191,7 @@ if __name__ == "__main__":
     if len(args) not in (1, 2):
         sys.exit("Usage: analysis.py [workspace [source_path]]")
     try:
-        main(*args)
+        replay_refs = main(*args)
     except Exception as error:
         sys.exit(f"Replay failed: {{type(error).__name__}}")
 '''
@@ -231,13 +294,16 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             path.chmod(0o600)
 
     def write_replay(self, path: Path) -> None:
+        from inspect import getsource
+        from deliverables_bridge import REQUIRED_S2432_SECTIONS, project_results_document
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         stage = getattr(self, "stage", {})
         path.write_text(
             REPLAY_TEMPLATE.format(
-                calls=json.dumps(self.call_log, indent=1, ensure_ascii=True),
+                projection=f"REQUIRED_S2432_SECTIONS = {REQUIRED_S2432_SECTIONS!r}\n" + getsource(project_results_document),
+            calls=json.dumps(self.call_log, indent=1, ensure_ascii=True),
                 source=json.dumps(
                     {k: v for k, v in self.source.items() if k != "path"}
                 ),
@@ -386,6 +452,13 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
                 gw.failure = "stub_guard_evidence_missing"
                 self._send(400, "application/json", b'{"error":"stub_guard_evidence_missing"}')
                 return
+            try:
+                metadata = subprocess.check_output([str(gw.node_bin or ""), str(TOOLS_DIR / "codex_bridge_request.mjs"), "--system-metadata"], input=json.dumps(request).encode(), stderr=subprocess.DEVNULL, timeout=30)
+                sent_system = tuple(json.loads(metadata))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                sent_system = (None, None)
+            with gw.lock:
+                gw.sent_system_turns[index] = sent_system
             self._stream_sse((ln for chunk in fixture(index, gw.stub_rounds, gw.model) for ln in chunk.splitlines(keepends=True)), selected)
         elif gw.relay is not None:
             self._forward_relay(json.dumps(request).encode("utf-8"), selected)

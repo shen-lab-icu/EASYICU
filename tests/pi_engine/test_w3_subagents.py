@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.support.node import run_node
+
 import json
 import os
 import re
@@ -145,11 +147,11 @@ export default function (pi: ExtensionAPI) {{
 
 
 def _run_pi_json(pi_cli: Path, extensions: list[Path], env: dict[str, str], prompt: str) -> list[dict[str, Any]]:
-    args = [str(sandbox_pi.node_binary()), str(pi_cli), "--mode", "json", "-p", "--no-session", "-ne", "--model", "stub-w5/gpt-6-luna:medium"]
+    args = [str(pi_cli), "--mode", "json", "-p", "--no-session", "-ne", "--model", "stub-w5/gpt-6-luna:medium"]
     for ext in extensions:
         args.extend(["-e", str(ext)])
     args.append(prompt)
-    proc = subprocess.run(args, capture_output=True, text=True, env=env, timeout=60)
+    proc = run_node(str(sandbox_pi.node_binary()), *args, script_file=True, env=env, timeout=60)
     assert proc.returncode == 0, f"pi failed (rc={proc.returncode}): stderr={proc.stderr!r}"
     events = []
     for line in proc.stdout.splitlines():
@@ -271,8 +273,8 @@ def test_cancel_kills_subagent_processes(tmp_path: Path) -> None:
     env["EASYICU_PI_RUN_PIDS_FILE"] = str(cancel.pids_file(ws))
     env["EASYICU_PI_CANCEL_GRACE_MS"] = "400"
 
-    proc = subprocess.Popen(
-        [str(sandbox_pi.node_binary()), str(pi_cli), "--mode", "json", "-p", "--no-session", "-ne", "--model", "stub-w5/gpt-6-luna:medium", "-e", str(stub), "-e", str(SUBAGENT_EXT), "Start sleeping subagent"],
+    proc = run_node(
+        str(sandbox_pi.node_binary()), str(pi_cli), "--mode", "json", "-p", "--no-session", "-ne", "--model", "stub-w5/gpt-6-luna:medium", "-e", str(stub), "-e", str(SUBAGENT_EXT), "Start sleeping subagent", script_file=True, background=True,
         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     recorded: list[dict[str, Any]] = []

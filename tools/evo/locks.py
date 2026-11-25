@@ -25,6 +25,8 @@ def load_evolve_manifest(path: Path) -> tuple[list[str], int]:
     items, budget = data["evolve"], data["thresholdout_budget"]
     if not isinstance(items, list) or type(budget) is not int:
         raise IntegrityError("manifest fields")
+    if set(items).intersection(data.get("denied_to_EVO", ())):
+        raise IntegrityError("manifest denied to EVO")
     return items, budget
 
 

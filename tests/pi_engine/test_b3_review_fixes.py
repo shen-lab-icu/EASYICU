@@ -161,7 +161,7 @@ Path("script-ran").touch()
 """
     journal = "\n".join(
         [
-            export.note("duplicate", b"raise RuntimeError('duplicate')", 1),
+            export.note("duplicate", b"from pathlib import Path\nPath('sandbox-replayed').touch()\n", 1),
             export.note("independent", script, 2),
         ]
     )
@@ -186,10 +186,13 @@ Path("script-ran").touch()
         "receipts.dispatch_recorded = dispatch\n"
         "sys.argv = sys.argv[1:]\n"
         "runpy.run_path(sys.argv[0], run_name='__main__')\n"
-        "assert calls == ['pe_sandbox_run_python']\n",
+        "assert calls == []\n",
         encoding="utf-8",
     )
+    (workspace / "results").mkdir(exist_ok=True)
+    (workspace / "results/result_tables.json").write_text("{}", encoding="utf-8")
     proc = _run(driver, tmp_path, path, workspace, tmp_path / "source")
     assert proc.returncode == 0
     assert (workspace / "script-ran").is_file()
     assert not (tmp_path / "script-ran").is_file()
+    assert (workspace / "sandbox-replayed").is_file()

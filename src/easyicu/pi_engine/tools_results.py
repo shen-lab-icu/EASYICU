@@ -35,10 +35,11 @@ from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
 
-from .builder_definitions import render_definitions
+from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .flow_projection import flow_with_denominators
 from .guard import _unsafe_text
-from .receipts import read_analysis, read_builder_definitions
+from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
 from .validators_w2 import _measure
 
@@ -188,13 +189,24 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
             return _error("invalid_results_document", "The saved results document could not be read or validated.")
 
         updates = params.model_dump(exclude_unset=True, exclude={"mode"}, exclude_none=True)
+        superseded = []
         if params.mode == "append":
             for section, fields in _SECTION_KEYS.items():
                 if section not in updates:
                     continue
+                if section == "definitions":
+                    u = updates[section]
+                    for x in [*prior.get(section, []), *u]:
+                        x['variant'] = (x.get('variant') or '').strip() or None
+                    refined = {(x["role"], x["key"]) for x in u if x.get("variant")}
+                    # Bare definitions with a refined twin are dropped.
                 indexed = {}
                 for item in (*prior.get(section, ()), *updates[section]):
                     identity = tuple(item.get(field) for field in fields) if fields else item
+                    if section == "definitions" and identity[:2] in refined and not identity[2]:
+                        if item in prior[section]:
+                            superseded.append(f"{item['role']}:{item['key']}")
+                        continue
                     indexed[identity] = item
                 updates[section] = list(indexed.values())
         try:
@@ -203,7 +215,7 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
         _write_artifact(ctx.workspace, _RESULTS, payload)
-    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS])
+    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
 
 
 def _curated_citations() -> dict[str, CitationRecord]:
@@ -434,6 +446,74 @@ def _analysis_status(document, ctx):
         status = "not_completed"
     return {"analysis_status": status, "endpoints": states}
 
+def _render_design(protocol, coverage, document: ToolContext) -> str:
+    if protocol is None:
+        return "Design not recorded." + ("\n\nprotocol: missing" if coverage.get("protocol") == "missing" else "")
+    lines = []
+    design = protocol.model_dump(mode="json", exclude_none=True)
+    for label in ("kind", "estimand", "index_time", "sensitivity_variants"):
+        value = design.get(label)
+        if value is not None:
+            lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
+    states = {key: state for state, keys in coverage.get("endpoints", {}).items() for key in keys}
+    for endpoint in protocol.endpoints or ():
+        fields = endpoint.model_dump(mode="json", exclude={"id", "outcome"}, exclude_none=True)
+        state = states.get(endpoint.id, "not recorded")
+        lines.append(f"- Endpoint **{endpoint.id}** ({endpoint.outcome.key}): {state}. {_display(fields)}")
+        if state == "not_estimable":
+            reasons = dict.fromkeys(e.not_estimable_reason for e in document.estimates
+                                    if e.endpoint_id == endpoint.id and e.not_estimable_reason)
+            lines.extend(f"  - Reason: {reason}" for reason in reasons)
+    idea, parent = protocol.idea_id, protocol.amends
+    if parent:
+        lines.append(f"- Protocol deviation: **{idea}** amends **{parent}**.")
+    return "\n".join(lines) or "Design not recorded."
+
+
+def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dict) -> str:
+    from .discovery_safeguards import latest_protocol
+
+    builds = read_builder_definitions(ctx)
+    journal = read_analysis(ctx)
+    calls = []
+    for call in journal.get("analyses", ()):
+        arguments = {**(call.get("arguments") or {}), **(call.get("effective_arguments") or {})}
+        table = arguments.pop("table_path", None)
+        if "matching" in call:
+            arguments["matching"] = call["matching"]
+        source = f" on **{table}**" if table else ""
+        calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
+    identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
+    if not identity:
+        with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:
+            identity = json.load(handle)
+    provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
+                                                  "source_tree_dirty") if identity.get(key) is not None}
+    sections = {
+        "Design": _render_design(latest_protocol(ctx), coverage, document),
+        "Cohort": render_cohort(builds) or "Cohort not recorded.",
+        "Definitions": render_definitions(builds) or "Definitions not recorded.",
+        "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
+    }
+    sections["Statistical analysis"] += (
+        f"\n\nAnalysis status: {coverage['analysis_status']}.\n\n"
+        f"Engine provenance: {_display(provenance) or 'not recorded'}."
+    )
+    return "".join(f"\n\n### {heading}\n\n{body}" for heading, body in sections.items())
+
+
+def _with_table_one(document: ResultsDocument, ctx: ToolContext) -> ResultsDocument:
+    for call in reversed(read_analysis(ctx).get("analyses", [])):
+        for table in call.get("tables", ()):
+            if call.get("tool") == "pe_methods_describe" and table.get("id") == "table_one":
+                measured = ResultTable.model_validate(table)
+                tables = list(document.tables)
+                index = next((i for i, item in enumerate(tables) if item.id == measured.id), len(tables))
+                tables[index:index + 1] = [measured]
+                return document.model_copy(update={"tables": tables})
+    return document
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -446,13 +526,13 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 spec.key: _ensure_section_heading(spec, prose[spec.key])
                 for spec in manuscript_section_specs()
             }
-            sections["methods"] += render_definitions(read_builder_definitions(ctx))
             coverage = _analysis_status(document, ctx)
+            sections["methods"] += _recorded_methods(document, ctx, coverage)
             markdown = _assemble_scientific_sections(sections)
             completed = coverage["analysis_status"] != "not_completed"
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
             markdown = markdown if completed else _NOT_COMPLETED_NOTE + markdown
-            tables = _table_exhibits(document)
+            tables = _table_exhibits(_with_table_one(document, ctx))
             figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
             exhibits = _markdown_exhibits(tables, figure_paths)
             bibliography, bibtex = _literature_bundle(params, document, ctx)
@@ -487,7 +567,8 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
-    return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.", files=list(_MANUSCRIPT))
+    return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
+                      data={**coverage}, files=list(_MANUSCRIPT))
 
 
 def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ctx: ToolContext) -> dict:
@@ -510,10 +591,8 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         return (value + step // 2) // step * step
 
     flow = []
-    prior_n = None
-    for stage in document.cohort_flow:
+    for stage, denominator in flow_with_denominators(document.cohort_flow, lambda stage: stage.n):
         path = f"cohort_flow.{stage.step}"
-        denominator = stage.n if prior_n is None else prior_n
         row = {
             "step": stage.step, "n": count(stage.n, f"{path}.n"),
             "denominator": count(denominator, f"{path}.denominator"),
@@ -522,7 +601,6 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         if stage.reason:
             row["reason"] = stage.reason
         flow.append(row)
-        prior_n = stage.n
 
     def summaries(name: str, entries: dict[str, AggregateSummary]) -> dict:
         output = {}

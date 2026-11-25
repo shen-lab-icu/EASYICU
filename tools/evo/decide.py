@@ -66,11 +66,14 @@ def make_evaluate(
     owned = info.st_mode == stat.S_IFDIR | 0o700 and info.st_uid == os.getuid()
     if not owned:
         raise IntegrityError("invalid evaluator directory")
-    if type(seed) is not int or type(resamples) is not int or resamples < 1:
+    valid_seed = seed is None or type(seed) is int
+    if not valid_seed or type(resamples) is not int or resamples < 1:
         raise ValueError("invalid bootstrap settings")
 
     def evaluate(incumbent, candidate):
         try:
+            if seed is None:
+                return score_decision(incumbent, candidate)
             return _compare(score_decision, (incumbent, candidate), seed, resamples)
         except Exception as error:
             raise IntegrityError(type(error).__name__) from None

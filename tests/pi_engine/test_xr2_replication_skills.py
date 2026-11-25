@@ -5,15 +5,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tests.pi_engine.test_pm2_skills import (
+from tests.support.pi_skills import (
     FORBIDDEN_BENCHMARK_PATTERNS,
     ID_VALUE_PATTERN,
     LONG_INTEGER_PATTERN,
     MAX_BYTES,
     MAX_LINES,
     MIN_LINES,
-    PI_ENGINE_DIR,
-    PROMPT_ONLY_PATTERNS,
+    PI_ENGINE_DIR, PROMPT_ONLY_PATTERNS,
     SKILLS_DIR,
     TOTAL_MAX_LINES,
     _skill_paths,
