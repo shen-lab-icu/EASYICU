@@ -1643,7 +1643,7 @@
     "src/easyicu/webserver/zotero_probe.py"
   ],
   "scorer_tree_root": "benchmarks/figure2_canonical9/successor_v4",
-  "scorer_tree_sha256": "2976c1fe54691693de21f60f2a292e9af03cc8748ac9ceec20e02c2b9352ceae",
+  "scorer_tree_sha256": "058fb5521ae58ff1edbdbb33764760ce59a67f9be23e030778b6d3330608fbc6",
   "suite_projection_sha256": "11c39afac69c9a0b560c6aa92be19f05725f04c66b9d2c499cfdb353c40295ab",
   "suite_ref": "easyicu_evaluation_protocol_suite/v2",
   "tasks": [
