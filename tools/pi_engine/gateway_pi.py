@@ -137,7 +137,8 @@ def main(workspace, source_path=None):
             ):
                     call_refs[before["id"]] = after["id"]
         passed = all(row["passed"] for row in list(deviations.values())[previous:])
-        if passed: refs.update(call_refs)
+        if passed:
+            refs.update(call_refs)
         row = {{"tool": tool, "passed": passed}}
         if not passed:
             row["error"] = "replay_estimate_mismatch"
@@ -165,8 +166,9 @@ def _finish_replay(root):
     except Exception as error:
         report["calls"].append({{"tool": "project_results_document", "passed": False, "error": type(error).__name__}})
         atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
-    if any(not row["passed"] for row in report["calls"]):
-        sys.exit(next(row["tool"] for row in report["calls"] if not row["passed"]) + (": replay estimate mismatch" if row.get("error") == "replay_estimate_mismatch" else ": " + row.get("error", "replay_failed")))
+    if (row := next((row for row in report["calls"] if not row["passed"]), None)) is not None:
+        reason = row["error"]
+        sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}')
 
 
 if __name__ == "__main__":
