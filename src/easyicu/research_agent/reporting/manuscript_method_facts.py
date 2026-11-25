@@ -36,6 +36,7 @@ from ..schema import AnalysisPlan, EvidenceRecord, ResearchContext, ValidationFi
 from .manuscript_labels import (
     RegisteredLabelSpans, _dictionary_concept_label, has_cjk, host_fact_display_labels,
     is_derived_flag, normalize_paper_language, paper_display_text_projector, paper_language_display_labels, project_internal_display_label,
+    registered_estimand_group_labels, registered_unit_rule_label,
 )
 from .manuscript_finding_classes import (
     CovariateRoster, RecordedCoordinate, RegisteredSentenceFacts, _MODELS, _database_key, _model, _words,
@@ -151,7 +152,7 @@ def _registered_source_facts(evidence, source, context, labels, names):
             yield _fact(source, f"variables[{index}].item_ids", f"Registered source item identifiers for {label} were {items}", "software")
         if unit_rule := variable.unit_normalization or variable.unit:
             yield _fact(source, f"variables[{index}].{'unit_normalization' if variable.unit_normalization else 'unit'}",
-                        f"The registered unit rule for {label} was “{unit_rule.rstrip('.')}”", "software")
+                        f"The registered unit rule for {label} was “{registered_unit_rule_label(unit_rule.rstrip('.'))}”", "software")
 
 
 def _registered_spline_facts(evidence, steps):
@@ -200,6 +201,8 @@ def registered_study_facts(evidence, steps, *, language=None):
         for index, field, introduction, value, sections in _study_definition(study):
             if not isinstance(value, str) or not _SAFE_SOURCE_TEXT.fullmatch(value):
                 continue
+            if field == "estimand" and context.primary_exposure:
+                value = registered_estimand_group_labels(value, context.primary_exposure, labels)
             text = f"{introduction} “{project(value.rstrip('.'))}”"
             facts.extend(_fact(plan_record, f"{prefix}design_selection.candidates[{index}].{field}",
                                text, section) for section in sections)

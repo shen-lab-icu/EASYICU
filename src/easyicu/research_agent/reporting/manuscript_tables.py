@@ -819,6 +819,7 @@ def _registered_event_group_labels(
         raise ManuscriptTableProjectionError("Grouping has no registered exposure definition")
 
     registered = source.levels
+    definition_levels = source.definition_levels
     # Names already used by an executed caption must agree with the exact
     # source. Keep opaque level codes legal and render them with the source term.
     def normalized(text: str) -> str:
@@ -830,9 +831,11 @@ def _registered_event_group_labels(
             continue
         if separator:
             code = _level_code(level)
-            allowed = (code, registered.get(code, ""), f"Group {code}")
+            allowed = (code, registered.get(code, ""), definition_levels.get(code, ""), f"Group {code}")
         else:
-            allowed = (source.description, source.term, f"Recorded {source.term} status")
+            allowed = (source.description, source.term, f"Recorded {source.term} status",
+                       source.definition_description, source.definition_term,
+                       f"Recorded {source.definition_term} status" if source.definition_term else "")
         if not label or normalized(label) not in {normalized(value) for value in allowed if value}:
             raise ManuscriptTableProjectionError(
                 "Grouping label does not match the registered exposure definition"

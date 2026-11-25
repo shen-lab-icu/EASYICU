@@ -142,6 +142,34 @@ def _drop_id_announcement(match: "re.Match[str]") -> str:
     return f"{leading_space}{noun}"
 
 
+_FOLLOWUP_QUESTIONS = re.compile(
+    r"(?im)^(?:\*\*)?[ \t]*(?P<heading>可以继续问|继续追问|追问建议|Follow-up questions?)"
+    r"[ \t]*[:：](?:\*\*)?[ \t]*\n(?P<questions>(?:[ \t]*[-*•][ \t]+[^\n]+(?:\n|$))+)[ \t]*\Z"
+)
+
+
+def _project_followup_labels(text: str) -> str:
+    match = _FOLLOWUP_QUESTIONS.search(text)
+    if match is None:
+        return text
+    from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, registered_concept_short_label
+
+    language = "en" if match["heading"].lower().startswith("follow-up") else "zh"
+    names: dict[str, set[str]] = {}
+    for concept, descriptions in CONCEPT_DESCRIPTIONS.items():
+        if label := registered_concept_short_label(concept, language=language):
+            for description in descriptions:
+                if description and description != label:
+                    names.setdefault(description, set()).add(label)
+    questions = match["questions"]
+    # Only replace a verbatim dictionary description, and only in a suggested question.
+    for description in sorted(names, key=len, reverse=True):
+        if len(names[description]) == 1:
+            label, = names[description]
+            questions = questions.replace(description, label)
+    return text[:match.start("questions")] + questions + text[match.end("questions"):]
+
+
 def sanitize_user_visible_text(value: str, *, fragment: bool = False) -> str:
     """Remove machine-facing identifiers from one user-facing string.
 
@@ -165,7 +193,7 @@ def sanitize_user_visible_text(value: str, *, fragment: bool = False) -> str:
         _INTERNAL_TOKEN_SPAN,
     ):
         text = pattern.sub("", text)
-    return _collapse(text, fragment=fragment)
+    return _collapse(text if fragment else _project_followup_labels(text), fragment=fragment)
 
 
 def project_user_turn_text(value: str) -> str:

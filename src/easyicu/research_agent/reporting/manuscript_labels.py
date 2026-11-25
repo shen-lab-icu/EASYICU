@@ -12,9 +12,12 @@ import re
 from typing import Any, Literal
 from uuid import uuid4
 
+from easyicu.concept.catalog import registered_concept_short_label
+
 from ..authority.evidence_store import prose_requires_numeric_provenance
 from ..contracts.manuscript_sentence_context import AUDIT_MARKUP_RE
 from ..contracts.registered_event_labels import RegisteredEventGroupLabels
+from .manuscript_sentence_context import sentence_spans
 from .manuscript_surface import in_sentence_label
 
 PaperLanguage = Literal["en", "zh"]
@@ -72,32 +75,8 @@ def _dictionary_concept_label(
     *,
     language: PaperLanguage,
 ) -> str | None:
-    """Look up an exact concept label in the read-only catalog / concept-dict.json."""
-    key = str(concept_id or "").strip().lower()
-    if not key:
-        return None
-    try:
-        from easyicu.concept.catalog import CONCEPT_DICTIONARY
-
-        entry = CONCEPT_DICTIONARY.get(key)
-        if isinstance(entry, Sequence) and not isinstance(entry, str) and len(entry) >= 2:
-            candidate = " ".join(str(entry[1] if language == "zh" else entry[0] or "").split())
-            if candidate and (language == "zh" or not has_cjk(candidate)):
-                return candidate
-    except Exception:
-        pass
-    if language == "en":
-        try:
-            from easyicu.concept.loader import _load_concept_dict_cached
-
-            raw = _load_concept_dict_cached().get(key)
-            if isinstance(raw, Mapping):
-                desc = " ".join(str(raw.get("description") or "").split())
-                if desc and not has_cjk(desc):
-                    return desc[:1].upper() + desc[1:] if desc[0].islower() else desc
-        except Exception:
-            pass
-    return None
+    """Look up a short label from the registered catalog."""
+    return registered_concept_short_label(concept_id, language=language)
 
 
 def is_derived_flag(variable: Any) -> bool:
@@ -131,6 +110,55 @@ def _recorded_flag_labels(variables, labels, language):
     return result
 
 
+def _shorten_source_description(variable, label, language):
+    """Keep authored labels while shortening registered dictionary descriptions."""
+    from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS
+    from easyicu.concept.loader import _load_concept_dict_cached
+
+    concept = getattr(variable, "source_concept", None)
+    label = " ".join(str(label or "").split())
+    if not concept or not label:
+        return label
+    raw = _load_concept_dict_cached().get(concept) or {}
+    for description in (*(CONCEPT_DESCRIPTIONS.get(concept) or ()), raw.get("description")):
+        description = " ".join(str(description or "").split())
+        if not description or not label.casefold().endswith(description.casefold()):
+            continue
+        prefix = label[:-len(description)]
+        if not prefix or prefix.endswith(": "):
+            short = registered_concept_short_label(concept, language=language)
+            return prefix + short if short else label
+    return label
+
+
+_GROUP_EXPRESSION = re.compile(r"(?P<scope>[\w-]+)\s*(?P<operator>>=|<=|≥|≤|>|<|=)\s*(?P<value>[^=<>≤≥]+)")
+_GROUP_RULE_WORDS = {
+    "en": {"=": "equal to", "<": "below", ">": "above", "<=": "at most", ">=": "at least", "≤": "at most", "≥": "at least"},
+    "zh": {"=": "等于", "<": "小于", ">": "大于", "<=": "不超过", ">=": "至少", "≤": "不超过", "≥": "至少"},
+}
+
+
+def _registered_group_labels(variables, labels, language):
+    result = dict(labels)
+    for name, variable in variables.items():
+        if event := RegisteredEventGroupLabels.from_variable(variable):
+            for code, label in event.levels_for(language).items():
+                key = f"{name}={code}"
+                old = event.definition_levels.get(code)
+                if result.get(key, key).casefold() in {key.casefold(), code, (old or key).casefold()}:
+                    result[key] = label
+    for key, label in tuple(result.items()):
+        match = _GROUP_EXPRESSION.fullmatch(key)
+        if match is None or label.casefold() != key.casefold():
+            continue
+        scope, operator, value = (match[field].strip() for field in ("scope", "operator", "value"))
+        if operator == "=" and (alias := result.get(f"{scope}={_reader_level_code(value)}")) and alias != key:
+            result[key] = alias
+        elif scope in variables and (term := result.get(scope)) and _READER_NUMBER.fullmatch(value):
+            result[key] = f"{term} {_GROUP_RULE_WORDS[language][operator]} {value}"
+    return result
+
+
 def paper_language_display_labels(
     context: Any,
     labels: Mapping[str, str] | None,
@@ -158,6 +186,8 @@ def paper_language_display_labels(
         if getattr(var, "name", "")
     }
     for name, variable in variables.items():
+        if name in raw_labels:
+            raw_labels[name] = _shorten_source_description(variable, raw_labels[name], lang)
         if getattr(variable, "source_concept", None) != "adm":
             continue
         levels = (getattr(variable, "observed_domain", None) or {}).get("levels") or ()
@@ -187,7 +217,7 @@ def paper_language_display_labels(
                         zh_label = _dictionary_concept_label(sc, language="zh")
                 if zh_label:
                     result[name] = zh_label
-        return _recorded_flag_labels(variables, result, lang)
+        return _registered_group_labels(variables, _recorded_flag_labels(variables, result, lang), lang)
 
     resolved = source_bound_manuscript_labels(
         context, raw_labels, language="en", include_unlabeled=include_unlabeled,
@@ -239,7 +269,7 @@ def paper_language_display_labels(
         )
         if replacement:
             cleaned[key] = replacement
-    return _recorded_flag_labels(variables, cleaned, lang)
+    return _registered_group_labels(variables, _recorded_flag_labels(variables, cleaned, lang), lang)
 
 
 def host_fact_display_labels(context, labels, *, language="en") -> dict[str, str]:
@@ -332,7 +362,7 @@ def paper_display_text_projector(
                     flag_alias_candidates.setdefault(source.casefold(), set()).add(target)
         return _registered_reader_text_projector(
             labels, replacements, language=lang, protected_lines=protected_lines, label_spans=label_spans,
-            internal_aliases=_reader_internal_aliases(context, supplied, labels),
+            internal_aliases=_reader_internal_aliases(context, supplied, labels, language=lang),
             flag_aliases={key: next(iter(values)) for key, values in flag_alias_candidates.items() if len(values) == 1},
         )
     if not replacements:
@@ -411,7 +441,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
             continue
         if _is_row_identity(variable):
             continue
-        description = str(getattr(variable, "description", None) or "").strip()
+        description = _shorten_source_description(variable, getattr(variable, "description", None), "en")
         if not description or description.casefold() == name.casefold() or _INTERNAL_LABEL_SHAPE.search(description):
             description = _dictionary_concept_label(name, language="en") or ""
             concept = str(getattr(variable, "source_concept", "") or "").strip()
@@ -440,7 +470,7 @@ def source_bound_manuscript_labels(context, labels: Mapping[str, str], *, langua
         variable = variables.get(name)
         if variable is None or _is_row_identity(variable):
             continue
-        description = str(getattr(variable, "description", None) or "").strip()
+        description = _shorten_source_description(variable, getattr(variable, "description", None), "en")
         if not separator:
             if description and not has_cjk(description):
                 term = _recorded_term(variable)
@@ -537,11 +567,12 @@ def project_internal_display_label(value: str, display: str | None, *, language=
     """Project a registered label slot, without interpreting prose or measurements."""
     label = str(display or value).strip()
     if _INTERNAL_LABEL_SHAPE.search(label):
-        return _UNNAMED_DISPLAY[normalize_paper_language(language)].capitalize()
+        language = normalize_paper_language(language)
+        return _dictionary_concept_label(label, language=language) or _UNNAMED_DISPLAY[language].capitalize()
     return label
 
 
-def _reader_internal_aliases(context, supplied, resolved) -> dict[str, str | None]:
+def _reader_internal_aliases(context, supplied, resolved, *, language) -> dict[str, str | None]:
     """Collect shaped aliases only from registered concept and status coordinates."""
     targets: dict[str, set[str | None]] = {}
 
@@ -561,6 +592,7 @@ def _reader_internal_aliases(context, supplied, resolved) -> dict[str, str | Non
     for key, value in supplied.items():
         # The slot owner has already resolved the scope when this is a level label.
         add(value, resolved.get(key))
+    concepts = set()
     for var in getattr(context, "variables", ()) or ():
         if _is_row_identity(var):
             continue
@@ -570,14 +602,21 @@ def _reader_internal_aliases(context, supplied, resolved) -> dict[str, str | Non
         # A column without a concept, definition, or display name still uses
         # the existing unregistered-reader-code audit.
         if concept or definition or (label and label.casefold() != var.name.casefold()):
-            add(var.name, label)
-        for alias in (concept, getattr(var, "description", None), getattr(definition, "definition", None)):
+            if var.name != concept:
+                add(var.name, label)
+        if concept:
+            concepts.add(concept)
+        for alias in (getattr(var, "description", None), getattr(definition, "definition", None)):
             add(alias, label)
         add(getattr(definition, "version", None), label)
         validation = getattr(definition, "validation_status", None)
-        add(validation, resolved.get(validation) or _validation_status_name(validation), status=True)
+        add(validation, resolved.get(validation) or _validation_status_name(validation)
+            or _UNNAMED_DISPLAY[language].capitalize(), status=True)
         for status in (getattr(definition, "database_conformance", None) or {}).values():
             add(status, resolved.get(status) or _DATABASE_CONFORMANCE_NAMES.get(status), status=True)
+    for concept in concepts:
+        add(concept, resolved.get(concept)
+            or registered_concept_short_label(concept, language=language, source_bound=True))
     return {key: next(iter(labels)) if len(labels) == 1 else None for key, labels in targets.items()}
 
 
@@ -588,6 +627,9 @@ class ReaderLabelFinding:
     surface: str
     key: str
     code: ReaderLabelCode
+    section: str | None = field(default=None, compare=False)
+    excerpt: str = field(default="", compare=False)
+    sentence_index: int | None = field(default=None, compare=False)
 
     @property
     def blocking(self) -> bool:
@@ -610,6 +652,14 @@ _READER_GROUP = re.compile(r"(?:groups?|categor(?:y|ies)|levels?|strata|stratum|
 
 def _reader_token_pattern(value: str) -> str:
     return r"(?<![\w])" + re.escape(value) + r"(?![\w])"
+
+
+def _reader_coordinate_pattern(value: str) -> str:
+    coordinate = _GROUP_EXPRESSION.fullmatch(value)
+    if coordinate is None:
+        return _reader_token_pattern(value)
+    scope, operator, level = (re.escape(coordinate[field].strip()) for field in ("scope", "operator", "value"))
+    return rf"(?<!\w){scope}[ \t]*{operator}[ \t]*{level}(?![\w]|\.\d)"
 
 
 def _reader_level_code(value: Any) -> str:
@@ -635,6 +685,9 @@ def _registered_reader_text_projector(
     sources: dict[str, set[str]] = {}
     for key, label in {**names, **aliases, **flag_aliases}.items():
         scope, sep, level = key.partition("=")
+        if (coordinate := _GROUP_EXPRESSION.fullmatch(key.casefold())) and label.casefold() != key.casefold():
+            normalized = "".join(coordinate[field].strip() for field in ("scope", "operator", "value"))
+            sources.setdefault(normalized, set()).add(label)
         source = level if sep else scope
         if not source or source.casefold() == label.casefold():
             continue
@@ -644,8 +697,9 @@ def _registered_reader_text_projector(
     replacements = {
         key: next(iter(values)) for key, values in sources.items() if len(values) == 1
         and not _UNSAFE_READER_NAME_RE.search(next(iter(values)))
-        and not prose_requires_numeric_provenance(key)
-        and (label_spans is not None or not prose_requires_numeric_provenance(next(iter(values))))
+        and (_GROUP_EXPRESSION.fullmatch(key) or not prose_requires_numeric_provenance(key))
+        and (label_spans is not None or _GROUP_EXPRESSION.fullmatch(key)
+             or not prose_requires_numeric_provenance(next(iter(values))))
         and (language != "en" or not has_cjk(next(iter(values))))
     }
     safe = {label.casefold() for key, label in names.items() if label and key.casefold() != label.casefold()}
@@ -664,7 +718,7 @@ def _registered_reader_text_projector(
         + r"^\[\^[^\n]+|" + AUDIT_MARKUP_RE.pattern
         + r"|\{claim:[^}\n]+\}|\[(?:@|\^)[^\]\n]+\]|\[[^\]\n]+\]\([^\n)]*\)"
         + ("|(?P<overlap>" + "|".join(map(_reader_token_pattern, overlaps)) + ")" if overlaps else "")
-        + ("|" + "|".join(map(_reader_token_pattern, terms)) if terms else "")
+        + ("|" + "|".join(map(_reader_coordinate_pattern, terms)) if terms else "")
         + "|" + "|".join(regex.pattern for regex, _ in internal),
         AUDIT_MARKUP_RE.flags | re.M | re.I,
     )
@@ -676,11 +730,13 @@ def _registered_reader_text_projector(
         if match.lastgroup == "overlap":
             return token.partition(" ")[2]
         key = token.casefold()
+        if coordinate := _GROUP_EXPRESSION.fullmatch(key):
+            key = "".join(coordinate[field].strip() for field in ("scope", "operator", "value"))
         registered = replacements.get(key)
         if key in internal_aliases:
-            registered = internal_aliases[key] or _UNNAMED_DISPLAY[language].capitalize()
+            registered = internal_aliases[key]
             if language == "en" and has_cjk(registered):
-                registered = _UNNAMED_DISPLAY[language].capitalize()
+                registered = None
         label = registered or next(
             (label for regex, label in internal if regex.fullmatch(token)), None,
         )
@@ -732,11 +788,16 @@ def audit_reader_display_labels(
         without_executed_model_disclosure,
     )
 
-    findings: dict[ReaderLabelFinding, None] = {}
+    findings: dict[tuple, ReaderLabelFinding] = {}
     english = language is not None and normalize_paper_language(language) == "en"
     names = {**VARIANCE_ESTIMATOR_DISPLAY_NAMES, **labels}
-    internal_aliases = _reader_internal_aliases(context, labels, labels)
+    internal_aliases = _reader_internal_aliases(context, labels, labels, language=normalize_paper_language(language))
     missing_aliases = {label for label, target in internal_aliases.items() if not target}
+    threshold_patterns = tuple(
+        (key, re.compile(_reader_coordinate_pattern(key), re.I))
+        for key, label in names.items()
+        if label != key and (match := _GROUP_EXPRESSION.fullmatch(key)) and match["operator"] != "="
+    )
     missing_pattern = re.compile("|".join(map(_reader_token_pattern, sorted(
         missing_aliases | set(_UNNAMED_DISPLAY.values()), key=lambda value: (-len(value), value),
     ))), re.I)
@@ -775,18 +836,20 @@ def audit_reader_display_labels(
     }, key=lambda label: (-len(label), label))
     safe_names = re.compile("|".join(map(_reader_token_pattern, display_names)), re.I) if display_names else None
 
-    def note(surface: str, key: str, code: ReaderLabelCode) -> None:
-        findings[ReaderLabelFinding(surface, key, code)] = None
+    def note(surface, key, code, section, excerpt, sentence_index):
+        findings[surface, key, code, section, sentence_index, excerpt] = ReaderLabelFinding(
+            surface, key, code, section, excerpt, sentence_index,
+        )
 
-    def check_level(surface: str, scope: str, token: str) -> None:
+    def check_level(emit, scope: str, token: str) -> None:
         entry = levels.get(scope, {}).get(_reader_level_code(token))
         if entry is None:
             return
         key, label = entry
         if not label:
-            note(surface, key, UNREGISTERED_READER_CODE if "_" in token else MISSING_READER_LABEL)
+            emit(key, UNREGISTERED_READER_CODE if "_" in token else MISSING_READER_LABEL)
         elif label.casefold() != token.strip().casefold():
-            note(surface, key, RAW_READER_LABEL)
+            emit(key, RAW_READER_LABEL)
 
     # Contextual numeric coordinates can be named in prose and in captions.
     # Requiring the group word or variable name keeps measured values, counts,
@@ -818,43 +881,53 @@ def audit_reader_display_labels(
         )
 
     def visit(surface: str, value: str, scope: str | None = None, *, exact_level: bool = False,
-              registered_labels: re.Pattern[str] | None = None) -> None:
+              registered_labels: re.Pattern[str] | None = None, section=None, excerpt=None, sentence_index=None) -> None:
         text = _READER_LINK_MARKUP.sub("", str(value or "")).strip()
         if not text:
             return
-        if missing_pattern.search(text):
-            note(surface, "", MISSING_READER_LABEL)
+
+        def emit(key, code):
+            note(surface, key, code, section or surface, excerpt or value.strip(), sentence_index)
+
+        for missing in missing_pattern.finditer(text):
+            key = missing[0].casefold()
+            emit(key, UNREGISTERED_READER_CODE if key in missing_aliases else MISSING_READER_LABEL)
+        if surface == "prose" and (rule := _UNIT_RULE_LINE.match(text)):
+            emit(rule["rule"], UNREGISTERED_READER_CODE)
+        for key, pattern in threshold_patterns:
+            if pattern.search(text):
+                emit(key, RAW_READER_LABEL)
         for match in READER_INTERNAL_TERMS_RE.finditer(text):
-            note(surface, match.group(0).casefold(), RAW_READER_LABEL)
+            emit(match.group(0).casefold(), RAW_READER_LABEL)
         if english and surface != "prose" and has_cjk(text):
-            note(surface, "", CJK_READER_LABEL)
+            emit("", CJK_READER_LABEL)
         if registered_labels:
             text = registered_labels.sub(" ", text).strip()
         if exact_level and scope:
             exact = _READER_HEADER_COUNT.sub("", text)
             if exact.casefold() not in {label.casefold() for _, label in levels.get(scope, {}).values()}:
                 exact = re.sub(r"^(?:group|level|category|分组)\s+", "", exact, flags=re.I)
-                check_level(surface, scope, exact)
+                check_level(emit, scope, exact)
         for group, pattern in coordinate_patterns.items():
             for coordinate in pattern.finditer(text):
                 if coordinate.group().casefold() in {label.casefold() for _, label in levels[group].values()}:
                     continue
                 for token in coordinate.groups():
                     if token is not None:
-                        check_level(surface, group, token)
+                        check_level(emit, group, token)
         scan = safe_names.sub(" ", text) if safe_names else text
         if raw_tokens:
             for token in raw_tokens.finditer(scan):
                 raw = token[0].casefold()
                 if raw in keys:
-                    note(surface, keys[raw], RAW_READER_LABEL)
+                    emit(keys[raw], RAW_READER_LABEL)
                 if raw in unlabeled_variables:
-                    note(surface, unlabeled_variables[raw], UNREGISTERED_READER_CODE)
+                    emit(unlabeled_variables[raw], UNREGISTERED_READER_CODE)
                 choices = bare.get(raw, [])
                 if scope in choices:
-                    check_level(surface, scope, token[0])
+                    check_level(emit, scope, token[0])
                 elif len(choices) == 1 and raw not in {"no", "yes", "none", "unknown", "other", "missing"}:
-                    check_level(surface, choices[0], token[0])
+                    check_level(emit, choices[0], token[0])
 
     reader, _ = strip_audit_and_provenance_for_reader(
         without_executed_model_disclosure(manuscript), preserve_numeric_markers=True,
@@ -863,16 +936,20 @@ def audit_reader_display_labels(
     # That named identifier slot has meaning only when the context declares it.
     concept_ids = {getattr(variable, "source_concept", None) for variable in getattr(context, "variables", ())}
     software = re.search(r"(?ms)^### Software and reproducibility[ \t]*\r?\n(.*?)(?=^#{2,3}[ \t]|\Z)", reader)
-    if software and concept_ids:
-        content = re.sub(
-            r"(?m)^The registered extraction concept identifier “(?P<code>[A-Za-z][A-Za-z0-9_-]*)”(?= denotes )",
-            lambda match: "The registered extraction concept" if match["code"] in concept_ids else match[0],
-            software[1],
-        )
-        reader = reader[:software.start(1)] + content + reader[software.end(1):]
-    for paragraph in re.split(r"\n\s*\n", reader):
-        line = " ".join(paragraph.splitlines())
-        visit("prose", line)
+    coordinate = 0
+    for span in sentence_spans(reader, include_structural=True, inline_sections=True):
+        excerpt = reader[span.start:span.end]
+        text = " ".join(excerpt.splitlines())
+        if software and software.start(1) <= span.start < software.end(1):
+            text = re.sub(
+                r"^The registered extraction concept identifier “(?P<code>[A-Za-z][A-Za-z0-9_-]*)”(?= denotes )",
+                lambda match: "The registered extraction concept" if match["code"] in concept_ids else match[0],
+                text,
+            )
+        if not span.structural:
+            coordinate += 1
+        visit("prose", text, section=span.section, excerpt=excerpt,
+              sentence_index=None if span.structural else coordinate)
     for table in tables:
         scope = getattr(table, "group_variable", None) or default_scope
         local_labels = sorted(getattr(table, "registered_display_labels", ()), key=lambda label: (-len(label), label))
@@ -889,7 +966,7 @@ def audit_reader_display_labels(
         for variable, level in getattr(table, "unlabeled_levels", ()):
             entry = levels.get(variable, {}).get(_reader_level_code(level))
             if entry is None or not entry[1]:
-                note("table category", f"{variable}={level}", MISSING_READER_LABEL)
+                note("table category", f"{variable}={level}", MISSING_READER_LABEL, "table category", table.caption, None)
     for caption in figure_captions:
         visit("figure caption", caption, default_scope)
     # A data-quality row label can name a separate timestamp whose source
@@ -911,7 +988,64 @@ def audit_reader_display_labels(
                   registered_labels=timestamp_tick if label.is_variable_axis else None)
         else:
             visit("figure label", label, default_scope, exact_level=True)
-    return tuple(findings)
+    return tuple(findings.values())
+
+
+_UNIT_RULE_LINE = re.compile(
+    r'^The registered unit rule for [^\n]+? was “(?P<rule>[a-z][a-z0-9]*(?:_[a-z0-9]+)+)”', re.M,
+)
+_UNIT_RULE_NAMES = {
+    "stay_level_unique_value": "a single distinct value per stay",
+    "whole_stay_any_truthy": "any positive observation during the stay",
+    "first_truthy_event_time": "time of the first positive observation",
+    "window_nonnull_count": "count of nonmissing observations in the window",
+    "window_measurement_status": "whether any nonmissing observation was recorded in the window",
+    "window_first_time": "time of the first observation in the window",
+    "window_last_time": "time of the last observation in the window",
+    "hospital_followup_event_status": "whether the event was recorded during hospital follow-up",
+    "hospital_followup_event_time": "elapsed time from ICU admission to the hospital event",
+    "hospital_followup_observation_duration": "elapsed hospital observation time after ICU admission",
+}
+_WINDOW_RULE = re.compile(r"window_(?P<kind>presence|numeric)_(?P<operation>max|min|mean|first|last|sum)")
+_AGGREGATION_NAMES = {"max": "maximum", "min": "minimum", "mean": "mean", "first": "first", "last": "last", "sum": "sum"}
+
+
+def registered_unit_rule_label(rule: str) -> str:
+    """Project the registered materialization rule from a source Methods slot."""
+    from ..contracts.host_derivations import host_derived_transform
+
+    if rule in _UNIT_RULE_NAMES:
+        return _UNIT_RULE_NAMES[rule]
+    if match := _WINDOW_RULE.fullmatch(rule):
+        if match["kind"] == "presence" and match["operation"] == "max":
+            return "any positive observation in the window"
+        value = "recorded indicator" if match["kind"] == "presence" else "recorded value"
+        return f'{_AGGREGATION_NAMES[match["operation"]]} {value} in the window'
+    if host_derived_transform(rule):
+        return rule.replace("_", " ")
+    return rule
+
+
+_ESTIMAND_LEVELS = re.compile(
+    r"\(levels? (?P<levels>[^();\n]+); reference (?P<reference>[^,();\n]+), "
+    r"primary contrast (?P<contrast>[^();\n]+)\)"
+)
+
+
+def registered_estimand_group_labels(text: str, scope: str, labels: Mapping[str, str]) -> str:
+    """Expand the signed categorical estimand's level codes as one complete rule."""
+    def replace(match: re.Match[str]) -> str:
+        def label(value):
+            value = value.strip()
+            return labels.get(f"{scope}={value}") or labels.get(f"{scope}={_reader_level_code(value)}")
+
+        levels = [label(value) for value in match["levels"].split(",")]
+        reference, contrast = label(match["reference"]), label(match["contrast"])
+        if not (all(levels) and reference and contrast):
+            return match[0]
+        return f"(groups {', '.join(levels)}; reference {reference}, primary contrast {contrast})"
+
+    return _ESTIMAND_LEVELS.sub(replace, text)
 
 
 def replace_registered_reader_codes(
@@ -927,7 +1061,15 @@ def replace_registered_reader_codes(
         if separator:
             level_names.setdefault(level.casefold(), set()).add(label)
     edits = {}
+    estimand_scopes = set()
+    unit_rules = set()
     for finding in sorted(findings, key=lambda item: "=" not in item.key):
+        if finding.surface == "prose" and finding.code == UNREGISTERED_READER_CODE:
+            if _UNIT_RULE_LINE.match(finding.excerpt):
+                unit_rules.add(finding.key)
+        if finding.surface == "prose" and finding.code == RAW_READER_LABEL and "=" in finding.key:
+            if "The prespecified estimand was" in finding.excerpt:
+                estimand_scopes.add(finding.key.partition("=")[0])
         if finding.surface != "prose" or finding.code != RAW_READER_LABEL:
             continue
         label = names.get(finding.key)
@@ -949,6 +1091,18 @@ def replace_registered_reader_codes(
                 + re.escape(level) + r"(?![\w]|\.\d)"
             )
         edits[pattern] = label
+    if len(estimand_scopes) == 1:
+        scope = next(iter(estimand_scopes))
+        def edit_estimand(match):
+            return registered_estimand_group_labels(match[0], scope, names)
+        text = re.sub(r"The prespecified estimand was [^\n]+", edit_estimand, text)
+    if unit_rules:
+        def edit_unit_rule(match):
+            rule = match["rule"]
+            if rule not in unit_rules:
+                return match[0]
+            return match[0].replace(f"“{rule}”", f"“{registered_unit_rule_label(rule)}”")
+        text = _UNIT_RULE_LINE.sub(edit_unit_rule, text)
     if not edits:
         return text
     pattern = re.compile(

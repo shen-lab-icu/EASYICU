@@ -2989,6 +2989,9 @@ def reader_label_excerpts(text, findings):
     for finding in findings:
         if finding.code not in _LABEL_REPAIR_CODES or finding.surface != "prose":
             continue
+        if finding.excerpt:
+            excerpts.setdefault(finding.code, []).append(finding.excerpt)
+            continue
         matching = [
             text[span.start:span.end] for span in spans
             if _label_occurs(AUDIT_SENTENCE_CITATIONS_RE.sub("", text[span.start:span.end]), finding.key)
@@ -3022,6 +3025,11 @@ def integrity_diagnostics(
         if not item.blocking:
             continue
         leaked = (item.key,) if item.key else ()
+        if item.excerpt:
+            result.append(IntegrityFinding(
+                item.code, item.section or item.surface, item.sentence_index, item.excerpt, leaked_codes=leaked,
+            ))
+            continue
         matches = [
             IntegrityFinding(item.code, span.section, index, raw, leaked_codes=leaked)
             for index, span in spans

@@ -31,6 +31,7 @@ from .writer_stop import WriterFailureCode, writer_stop
 
 MANUSCRIPT_TABLE_PROJECTION_BLOCKED = "manuscript_table_projection_blocked"
 MANUSCRIPT_CRITIQUE_BLOCKED = "manuscript_critique_blocked"
+MANUSCRIPT_INTEGRITY_BLOCKED = "strict_evidence_enforcement_failed"
 CRITIQUE_FORWARD_ACTION = "Resolve the critique concern and regenerate the manuscript from the verified analysis."
 TABLE_PROJECTION_FORWARD_ACTION = (
     "Recompile and approve the plan with the registered event labels, then rerun the analysis and regenerate the manuscript."
@@ -141,9 +142,9 @@ def completion_outcomes(
             status="not_passed", reason_code=MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
             concern=concern, forward_action=TABLE_PROJECTION_FORWARD_ACTION,
         )
-    elif analysis.status == "completed" and (integrity_stop := axes.get("manuscript_integrity_stop")):
+    elif axes.get("execution_complete") is True and (integrity_stop := axes.get("manuscript_integrity_stop")):
         manuscript = ManuscriptOutcome(
-            status="not_passed", reason_code="strict_evidence_enforcement_failed",
+            status="not_passed", reason_code=MANUSCRIPT_INTEGRITY_BLOCKED,
             reason_codes=integrity_stop["reason_codes"], forward_action=integrity_stop["forward_action"],
         )
     elif (analysis.status == "completed" and isinstance(concern := axes.get("manuscript_critique_concern"), str)
@@ -279,10 +280,21 @@ def blocked_article_preview_detail(run_dir: Path, axes: Mapping[str, Any]) -> di
     return _strict_article_preview_stop(run_dir, axes) or blocked_manuscript_critique_detail(run_dir)
 
 
-def _recorded_integrity_stop(run_dir: Path) -> dict[str, Any]:
-    from ..contracts.product_files import read_host_delivery_source
+def recorded_manuscript_integrity_stop(run_dir: Path, axes: Mapping[str, Any]) -> dict[str, Any]:
+    """Recover the Writer's registered stop after completed execution."""
+    if (
+        axes.get("execution_complete") is not True or axes.get("manuscript_generated") is not False
+        or axes.get("manuscript_requested") is False or axes.get("plan_truncated") is True
+    ):
+        return {}
+    from ..contracts.product_files import HOST_DELIVERY_SOURCES, read_host_delivery_source
+    from .manuscript_state import read_manuscript_state
 
     try:
+        bound = read_host_delivery_source(run_dir, HOST_DELIVERY_SOURCES["article_preview"][0])
+        state = read_manuscript_state(bound.decode("utf-8"))
+        if state is None or state.kind != "blocked" or state.reason_code != MANUSCRIPT_INTEGRITY_BLOCKED:
+            return {}
         receipt = json.loads(read_host_delivery_source(run_dir, "manuscript_audit_repair.json"))
         stop = receipt.get("integrity_stop") if isinstance(receipt, dict) else None
     except (OSError, ValueError):
@@ -330,16 +342,15 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
     )
     from .host_delivery_receipt import write_host_delivery_receipt
 
-    if not host_delivery_checks_apply(gates):
-        return
-    integrity_stop = _recorded_integrity_stop(run_dir) if gates.get("manuscript_generated") is False else {}
-    if integrity_stop:
+    if integrity_stop := recorded_manuscript_integrity_stop(run_dir, gates):
         gates.update(
             manuscript_integrity_stop=integrity_stop,
             manuscript_ready=False, manuscript_draft_with_open_items=False,
             publication_ready=False, submission_ready=False, publication_artifacts_ready=False,
             paper_authorized=False,
         )
+    if not host_delivery_checks_apply(gates):
+        return
     if gates.get("manuscript_draft_with_open_items"):
         if failure := _editorial_delivery_failure(run_dir):
             gates.update(

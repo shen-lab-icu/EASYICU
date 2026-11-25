@@ -4590,7 +4590,7 @@ def _readiness_axes(run_dir: Path) -> Dict[str, Any]:
         gates = {}
     merged = dict(gates)
     merged.update(readiness)
-    return {
+    axes = {
         key: merged.get(key)
         for key in (
             "execution_complete",
@@ -4628,12 +4628,19 @@ def _readiness_axes(run_dir: Path) -> Dict[str, Any]:
             "writer_stop",
             "manuscript_table_projection_concern",
             "manuscript_critique_concern",
+            "manuscript_integrity_stop",
             "manuscript_requested",
             "host_delivery_steps",
             "host_delivery_failure",
         )
         if key in merged
     }
+    if not axes.get("manuscript_integrity_stop"):
+        from easyicu.research_agent.reporting.completion import recorded_manuscript_integrity_stop
+
+        if stop := recorded_manuscript_integrity_stop(run_dir, axes):
+            axes["manuscript_integrity_stop"] = stop
+    return axes
 
 
 def _provider_usage_projection(wrapper_dir: Path) -> Optional[Dict[str, Any]]:
@@ -4712,17 +4719,24 @@ def _failed_closed_detail(axes: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
 def _gate_from_axes(axes: Mapping[str, Any], *, pending: bool) -> Dict[str, Any]:
     from easyicu.research_agent.reporting.completion import (
-        MANUSCRIPT_CRITIQUE_BLOCKED, MANUSCRIPT_TABLE_PROJECTION_BLOCKED, completion_outcomes, host_delivery_checks_apply,
+        MANUSCRIPT_CRITIQUE_BLOCKED, MANUSCRIPT_INTEGRITY_BLOCKED, MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
+        completion_outcomes, host_delivery_checks_apply,
     )
 
     outcomes = completion_outcomes(axes, pending=pending)
     delivery_failure = axes.get("host_delivery_failure") if not pending and host_delivery_checks_apply(axes) else None
     manuscript = outcomes["manuscript_outcome"]
     writer_failed = manuscript["reason_code"] in WRITER_FAILURE_CODES
+    integrity_blocked = (
+        manuscript["reason_code"] == MANUSCRIPT_INTEGRITY_BLOCKED and bool(manuscript.get("reason_codes"))
+    )
     projection_blocked = writer_failed or manuscript["reason_code"] in {
         MANUSCRIPT_CRITIQUE_BLOCKED, MANUSCRIPT_TABLE_PROJECTION_BLOCKED,
     }
-    blocked_reason = manuscript["reason_code"] if projection_blocked else delivery_failure
+    blocked_reason = (
+        "research_agent_pipeline_failed_closed" if integrity_blocked else
+        manuscript["reason_code"] if projection_blocked else delivery_failure
+    )
     analysis_complete = outcomes["analysis_outcome"]["status"] == "completed"
     status = "analysis_only" if analysis_complete and not blocked_reason else "blocked"
     reason = blocked_reason or (
@@ -4756,8 +4770,13 @@ def _gate_from_axes(axes: Mapping[str, Any], *, pending: bool) -> Dict[str, Any]
     return {
         **outcomes,
         **({"manuscript_detail": {key: value for key, value in manuscript.items() if key != "status"}}
-           if projection_blocked else {}),
+           if projection_blocked or integrity_blocked else {}),
         **({"detail": writer_stop(axes.get("writer_stop"))} if writer_failed else {}),
+        **({"detail": {
+            "reason_code": "manuscript_checks_not_passed",
+            "cause_code": MANUSCRIPT_INTEGRITY_BLOCKED,
+            "reason_codes": manuscript["reason_codes"],
+        }} if integrity_blocked else {}),
         "status": status,
         "reason": reason,
         "reportable": False,
@@ -5436,7 +5455,7 @@ def _write_projection(
             foundation_failure = _foundation_selection_failure(selection, wrapper_dir)
     # Read after any blocked reason replaced the gate's own: a detail names
     # the cause of the reason it sits beside.
-    if gate.get("reason") == "research_agent_pipeline_failed_closed":
+    if gate.get("reason") == "research_agent_pipeline_failed_closed" and "detail" not in gate:
         failed_closed = _failed_closed_detail(axes)
         if failed_closed is not None:
             gate["detail"] = failed_closed
