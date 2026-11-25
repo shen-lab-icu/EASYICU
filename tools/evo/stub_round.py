@@ -1,5 +1,7 @@
 import argparse
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 from . import edits
@@ -7,93 +9,102 @@ from .oracle import BudgetedOracle
 from .runner import Candidate, Ledger, ProbeSet, _git, run_rounds
 
 
-def _synthetic(work: Path, regress_scope: str) -> None:
-    root, source = work / "skills", work / "source"
-    for directory in ("skills", "rules"):
-        (source / directory).mkdir(parents=True)
-    for skill in ("alpha", "beta"):
-        (source / "skills" / f"{skill}.md").write_text("base\n")
-    rule = '{"rule_id":"rule","validator":"synthetic","kind":"mapping","data":{}}'
-    (source / "rules" / "rule.json").write_text(rule)
-    edits.init_root(source / "skills", source / "rules", root)
+def write_task(task_dir, item_id, *, snapshot_id, stub=False, data_root=None):
+    if data_root is not None and not stub:
+        raise ValueError("data_root requires stub mode")
+    task = {"item_id": item_id, "snapshot_id": snapshot_id}
+    if data_root is not None:
+        task["data_root"] = str(data_root)
+    task_dir.mkdir(parents=True, exist_ok=True)
+    (task_dir / "task.json").write_text(json.dumps(task))
+
+
+def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False):
+    tree = _git(skills_dir, "rev-parse", "HEAD^{tree}")
+    cmd = [sys.executable, "-m", "easyicu.pi_engine.evo", "run", "--item", item]
+    dirs = dict(skills=skills_dir, task=task_dir / "engine", out=out_dir)
+    for name, path in dirs.items():
+        cmd.extend((f"--{name}-dir", str(path)))
+    try:
+        subprocess.run(
+            [*cmd, "--stub"] if stub else cmd, check=True, capture_output=True
+        )
+        pre = json.loads((out_dir / "pre.lock").read_text())
+        post = json.loads((out_dir / "post.lock").read_text())
+        if pre["skills"]["tree"] == tree and post["sha256"]:
+            return out_dir
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+        pass
+    raise edits.IntegrityError("engine locks")
+
+
+def _synthetic(work, regress_scope):
+    source, root, task = work / "source", work / "skills", work / "task"
+    source.mkdir(parents=True)
+    for name in ("alpha", "beta"):
+        (source / f"{name}.md").write_text("before\n" * 3)
+    edits.init_root(source, None, root)
+    applier = edits.GitApplier(row["path"] for row in edits.inventory(root))
     items = [f"EVX{i:02}" for i in range(1, 5)]
-    engine = Path(__file__).resolve().parents[1] / "pi_engine" / "run_engine_pi.sh"
+    snapshot = "synthetic-snapshot"
+    (task / "engine").mkdir(parents=True)
+    (task / "engine/prompt.md").write_text("Compute synthetic summaries.")
+    study = dict(snapshot=snapshot, release="synthetic", restriction="synthetic")
+    study.update(database="miiv", data_root="unused", check_ids=["b1.1"])
+    spec = {"seed": 1, "studies": {"synthetic": study}}
+    (task / "engine/task.json").write_text(json.dumps(spec))
     cache, scores = {}, {}
 
-    applier = edits.GitApplier(entry["path"] for entry in edits.inventory(root))
-
-    def run(item, skills_dir, task_dir, out_dir):
-        key = _git(skills_dir, "rev-parse", "HEAD^{tree}")
-        if key not in cache:
-            out_dir.parent.mkdir(parents=True, exist_ok=True)
-            cmd = [str(engine), "DE1", str(out_dir), "--stub", "--synthetic"]
-            subprocess.run(cmd, check=True, capture_output=True)
-            cache[key] = out_dir
-        out = cache[key]
-        catalog = out / "pi_config/tool_catalog.json"
-        cap = applier.catalog[1] if applier.catalog else catalog.stat().st_size
-        applier.catalog = catalog, cap
+    def run(item, skills, _task, out):
+        tree = _git(skills, "rev-parse", "HEAD^{tree}")
+        if tree not in cache:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            cache[tree] = run_engine(item, skills, task, out, stub=True)
         fixed = sum(
-            p.read_text().count("fixed") for p in skills_dir.glob("skills/*.md")
+            p.read_text().count("fixed") for p in (skills / "skills").glob("*.md")
         )
-        needed = 2 * int(item[-1]) - 1
-        scores[out] = {"target": item == items[-1] or fixed >= needed}
-        return out
+        scores[cache[tree]] = {"target": fixed >= 2 * int(item[-1]) - 1}
+        return cache[tree]
 
     def propose(evidence):
-        ids = [(f.item_id, f.check_id) for f in evidence]
-        for path in sorted(root.glob("skills/*.md")):
-            unit = path.relative_to(root).as_posix()
-            before = path.read_text().splitlines()[-1]
-            after = f"fixed {before}"
-            header = f"diff --git a/{unit} b/{unit}\n--- a/{unit}\n+++ b/{unit}\n"
-            diff = header + f"@@ -1 +1 @@\n-{before}\n+{after}\n"
-            yield Candidate(diff, ids, "synthetic marker")
+        ids = [(evidence[0].item_id, evidence[0].check_id)]
+        for file in sorted((root / "skills").glob("*.md")):
+            path = file.relative_to(root).as_posix()
+            count = file.read_text().count("fixed")
+            header = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}"
+            diff = f"{header}\n@@ -{count + 1} +{count + 1} @@\n-before\n+fixed\n"
+            yield Candidate(diff, ids, "synthetic")
 
     def probes(failure):
-        first = (work / "tasks" / failure.item_id, "target")
-        return ProbeSet(first, first, first, (work / "tasks" / items[-1], "target"))
+        first = work / "tasks" / failure.item_id, "target"
+        return ProbeSet(first, first, first, (work / "tasks" / items[0], "target"))
 
-    run(items[0], root, None, work / "bootstrap")
     (work / "ledger").mkdir()
-    log = Ledger(work / "ledger" / "ledger.jsonl")
+    ledger = Ledger(work / "ledger/ledger.jsonl")
+    hooks = (run, scores.__getitem__, lambda *_: "window", probes, propose)
+    oracle = BudgetedOracle(lambda *_: (1.0, (0.0, 2.0)), 3, work / "oracle_private")
+    signed = applier.manifest(root)
+    inputs = (root, items, *hooks, applier, oracle, work, ledger)
     result = run_rounds(
-        root,
-        items,
-        run,
-        scores.__getitem__,
-        lambda *_: "unit",
-        probes,
-        lambda evidence: list(propose(evidence)),
-        applier,
-        BudgetedOracle(lambda *_: (1, (0, 1)), 3, work / "oracle_private"),
-        work,
-        log,
-        regress_scope=regress_scope,
+        *inputs, signed_manifest=signed, stub=True, regress_scope=regress_scope
     )
-    print(f"stop reason: {result.stop_reason}")
+    print(f"stop={result.stop_reason}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stub", action="store_true")
-    parser.add_argument("--synthetic", action="store_true")
+    for flag in ("stub", "synthetic", "dry-run"):
+        parser.add_argument(f"--{flag}", action="store_true")
     parser.add_argument("--work", type=Path)
-    parser.add_argument(
-        "--regress-scope", choices=("probes", "evolve"), default="probes"
-    )
     parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    if args.manifest:
-        if not args.dry_run:
-            parser.error("--manifest requires --dry-run")
+    if args.dry_run and args.manifest:
         try:
             items, budget = edits.load_evolve_manifest(args.manifest)
-        except (edits.IntegrityError, OSError, ValueError, KeyError, TypeError):
-            parser.error("evolve manifest integrity check failed")
-        print(f"evolve_count={len(items)} budget={budget}")
-    elif args.stub and args.synthetic and args.work and not args.dry_run:
-        _synthetic(args.work.resolve(), args.regress_scope)
+        except (OSError, ValueError, KeyError, IndexError, edits.IntegrityError):
+            parser.error("manifest integrity")
+        print(f"evolve={len(items)} budget={budget}")
+    elif args.stub and args.synthetic and args.work:
+        _synthetic(args.work.resolve(), "probes")
     else:
-        parser.error("use --manifest with --dry-run or --stub --synthetic --work")
+        parser.error("use --stub --synthetic --work or --dry-run --manifest")
