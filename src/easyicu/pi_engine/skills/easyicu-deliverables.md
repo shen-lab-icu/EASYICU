@@ -4,7 +4,7 @@ description: "Consult before calling pe_results_record, pe_validators_*, pe_resu
 triggers:
   tools: ["pe_results_record", "pe_results_write_manuscript", "pe_export_package", "pe_validators_*", "pe_numeric_audit_manuscript", "pe_literature_search"]
   families: []
-  methods: []
+  methods: {}
 sections:
   results_document_contract: "`ResultsDocument` Contract (`contracts.py`)"
   figures_manuscript_refs: "Figures, Manuscript & References (图表、论文手稿与参考文献)"

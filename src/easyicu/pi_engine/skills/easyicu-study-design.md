@@ -1,14 +1,23 @@
 ---
 name: easyicu-study-design
-description: "Consult before choosing pe_methods_* models or finalizing cohort risk sets: enforce time zero, landmark risk-set choice for early-window [0, L] or delayed exposures, immortal-time bias, prevalent/chronic-dialysis exclusions, confounding, competing risks, missing data, repeat stays, and diagnostics (研究设计、界标风险集与偏倚控制)."
+description: Consult before calling pe_methods_* to plan study design, time zero and landmark risk-set choice.
 triggers:
   tools: ["pe_methods_*", "pe_spec_*", "pe_replicate_*"]
-  families: ["los_mortality", "outcome"]
-  methods: ["survival", "causal", "prediction", "missing", "multiplicity", "descriptive"]
+  families: [outcome]
+  methods:
+    causal: [doubly_robust, gformula, iptw, psm, target_trial, time_varying_panel]
+    descriptive: [describe, ordered_trends, trajectory]
+    missing: [ipw_missing, missing_data]
+    multiplicity: [multiple_testing]
+    prediction: [decision_curve, delong_auc, external_validation, fairness, linear, logistic, prediction_validation]
+    survival: [competing_risks, cox, km, landmark, rmst, time_varying_cox]
 sections:
-  design_scoping_protocol: "Design Scoping & Protocol (研究框架与方案设计)"
-  temporal_alignment_bias: "Temporal Alignment & Bias Safeguards (时间零点与偏倚控制)"
-  missing_modeling_sensitivity: "Missing Data, Modeling & Sensitivity (缺失值、统计建模与敏感性分析)"
+  descriptive: "Design Scoping & Protocol (研究框架与方案设计)"
+  causal: &time "Temporal Alignment & Bias Safeguards (时间零点与偏倚控制)"
+  missing: &modeling "Missing Data, Modeling & Sensitivity (缺失值、统计建模与敏感性分析)"
+  survival: *time
+  prediction: *modeling
+  multiplicity: *modeling
 ---
 
 # ICU Study Design & Bias Safeguards (临床研究设计与偏倚控制)

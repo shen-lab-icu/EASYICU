@@ -3,13 +3,21 @@ name: easyicu-data
 description: "Consult before calling pe_data_sources, pe_concepts_*, or pe_data_build_table: verify data sources, units, time-zero alignment, hospital-lab linkage, and disclose accepted builder defaults while keeping row-level tables in the workspace (数据源、构表默认参数与变量提取决策点)."
 triggers:
   tools: ["pe_data_sources", "pe_concepts_*", "pe_data_build_table", "pe_data_outcomes", "pe_ideas_*"]
-  families: ["chemistry", "blood gas", "vitals", "output", "medications", "respiratory", "outcome"]
-  methods: []
+  families: [cardiovascular, demographics, labs, medications, microbiology, neurological, outcome, output, renal, respiratory, severity, vitals]
+  methods: {}
 sections:
-  core_tool_flow: "Core Tool Flow (`pe_data_*` / `pe_concepts_*`)"
-  time_alignment_semantics: "Time Alignment, Aggregation & Data Semantics (时间对齐、聚合与数据语义)"
+  core_tool_flow: &core "Core Tool Flow (`pe_data_*` / `pe_concepts_*`)"
+  time_alignment_semantics: &time "Time Alignment, Aggregation & Data Semantics (时间对齐、聚合与数据语义)"
   lab_linkage_window: "Hospital-Lab Linkage & Time Window (检验指标与入ICU时间窗)"
   privacy_workspace: "Privacy & Workspace Boundary (隐私红线与工作区边界)"
+  family_demographics: *core
+  family_medications: *core
+  family_microbiology: *core
+  family_severity: *core
+  family_cardiovascular: *time
+  family_neurological: *time
+  family_renal: *time
+  family_respiratory: *time
 ---
 
 # EasyICU Data & Concepts (数据源、队列与变量提取)

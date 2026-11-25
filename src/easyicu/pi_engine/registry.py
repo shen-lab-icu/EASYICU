@@ -1,18 +1,31 @@
 """Tool registry and single-point guarded dispatch for pi_engine."""
+
 from __future__ import annotations
+
 import json
+import logging
 import re
+from collections import OrderedDict
 from collections.abc import Iterator, Mapping
+from contextvars import ContextVar, copy_context
+from fnmatch import fnmatchcase
+from functools import lru_cache
 from importlib import import_module
+from threading import Lock
 from typing import Any
+
+import yaml
 from pydantic import ValidationError
-from . import guard
+
+from . import config, guard
+from .builder_definitions import _rule_family
 from .contracts import ENGINE_TOOL_PREFIX, EngineConfig, ToolContext, ToolResult, ToolSpec
 
 _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards")
 _TOOL_EXTENSIONS = {
     "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
 }
+
 _SCHEMA_BUDGET = 6_000
 _SHALLOW_FIELD_HINT = "Validated by the engine; an invalid value returns invalid_fields with the failing path."
 
@@ -126,6 +139,111 @@ def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -
         guarded["data"]["findings"] = list(guarded["data"]["findings"].values())
     return guarded, status
 
+
+_RUNNING_TOOL = ContextVar("running_tool", default=False)
+_SKILL_LOCK = Lock()
+_SKILL_USES = OrderedDict()
+
+
+def _section_text(body):
+    blocks = re.finditer(
+        r"(?m)^ {0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,})[^\n]*\n"
+        r"(?s:.*?)(?:^ {0,3}(?P=fence)(?P=mark)*[ \t]*$|\Z)"
+        r"|^ {0,3}#{1,6}[ \t]+(?P<heading>.+)$",
+        body,
+    )
+    headings = [match for match in blocks if match["heading"]]
+    ends = [match.start() for match in headings[1:]] + [len(body)]
+    return {
+        match["heading"].strip(): body[match.end() : end].strip()
+        for match, end in zip(headings, ends)
+    }
+
+
+@lru_cache
+def _skill_metadata(paths):
+    skills = []
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            match = re.match(r"(?ms)\A---[ \t]*\n(.*?)^---[ \t]*\n(.*)", text)
+            front, body = match.groups()
+            meta = yaml.safe_load(front)
+            triggers = meta["triggers"]
+            methods = triggers["methods"]
+            for values in (triggers["tools"], triggers["families"], *methods.values()):
+                if not isinstance(values, list) or set(map(type, values)) - {str}:
+                    raise TypeError
+            headings = _section_text(body)
+            sections = {
+                key: (title, headings[title] or title)
+                for key, title in meta["sections"].items()
+            }
+            skills.append((path, triggers, sections))
+        except Exception:
+            logging.getLogger(__name__).warning("Skipping malformed skill %s", path.name)
+    return skills
+
+
+def _excerpt(text: str) -> str:
+    prefix = text[:600]
+    if len(text) <= 600 or text[600].isspace() or prefix[-1].isspace():
+        return prefix.rstrip()
+    return prefix.rsplit(maxsplit=1)[0]
+
+
+def _skill_pointers(name: str, params: Any, ctx: ToolContext):
+    columns = []
+    if name == "pe_data_build_table":
+        columns = params.concepts + params.outcome_columns()
+    families = {_rule_family(column.key, for_skill=True) for column in columns}
+    default = "windowed_default" if any(c.window is not None for c in columns) else None
+    ranked, window = [], None
+    disabled = ctx.config.disabled_skills
+    method_name = name.removeprefix("pe_methods_")
+    paths = config.skill_files(ctx.skills_dir, recursive=ctx.skills_dir is not None)
+    for path, triggers, sections in _skill_metadata(tuple(paths)):
+        if path.stem in disabled or path.name in disabled:
+            continue
+        globs = [pattern for pattern in triggers["tools"] if fnmatchcase(name, pattern)]
+        prefixes = (re.split(r"[*?\[]", pattern, maxsplit=1)[0] for pattern in globs)
+        specificity = max(map(len, prefixes), default=-1) + (name in globs)
+        matched = families.intersection(triggers["families"])
+        methods = triggers["methods"]
+        method = next((key for key in methods if method_name in methods[key]), None)
+        family_keys = (f"family_{family}" for family in sorted(matched))
+        anchors = (name, *family_keys, method)
+        anchor = next((key for key in anchors if key in sections), None)
+        has_window = default is not None and default in sections
+        if has_window:
+            window = (path.stem, default, sections)
+        if (globs or matched or method) and (anchor or not has_window):
+            rank = (not (has_window and matched), -specificity, not matched, anchor is None)
+            ranked.append((rank, path.stem, anchor, sections))
+    selected = [entry[1:] for entry in sorted(ranked)[:2]]
+    if window:
+        selected = [*selected[:1], window]
+    if not selected:
+        return {}
+    run = (ctx.workspace, ctx.run_id)
+    uses = _SKILL_USES.setdefault(run, set())
+    _SKILL_USES.move_to_end(run)
+    if len(_SKILL_USES) > 64:
+        _SKILL_USES.popitem(last=False)
+    pointers = []
+    for skill, anchor, sections in selected:
+        pointer = {"skill": skill}
+        if anchor:
+            pointer["section"] = anchor
+            heading, text = sections[anchor]
+            use = (skill, heading)
+            if use not in uses:
+                pointer["excerpt"] = _excerpt(text)
+                uses.add(use)
+        pointers.append(pointer)
+    return {"skills": pointers}
+
+
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
@@ -147,7 +265,18 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             return observer(name, args, ctx, run)
         except (OSError, ValueError, KeyError):
             if not invoked:
-                _dispatch(name, {key: value for key, value in args.items() if key not in {"idea_id", "spec_hash"}}, ctx)
+                fallback = copy_context()
+                fallback.run(_RUNNING_TOOL.set, True)
+                fallback.run(
+                    _dispatch,
+                    name,
+                    {
+                        key: value
+                        for (key, value) in args.items()
+                        if key not in {'idea_id', 'spec_hash'}
+                    },
+                    ctx,
+                )
             return {**_err("discovery_audit_failed", "Could not record the discovery audit."), "guard": "blocked"}
     return _dispatch(name, args, ctx)
 
@@ -160,7 +289,12 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
         else:
             tool, advisory = spec.name, spec.group == "validators" or name == "pe_validators_discovery"
             try:
-                res = spec.run(spec.params.model_validate(args), ctx)
+                params = spec.params.model_validate(args)
+                token = _RUNNING_TOOL.set(True)
+                try:
+                    res = spec.run(params, ctx)
+                finally:
+                    _RUNNING_TOOL.reset(token)
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
             except ValidationError as exc:
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
@@ -196,4 +330,10 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
         guard.log_guard(ctx, tool, status, None)
     except Exception:
         return {**_err("pe_guard_log_failed", "The PI engine could not record the guard decision."), "guard": "blocked"}
+    if not (advisory or _RUNNING_TOOL.get()) and guarded.get("status") == "ok":
+        try:
+            with _SKILL_LOCK:
+                guarded.update(_skill_pointers(name, params, ctx))
+        except Exception:
+            logging.getLogger(__name__).warning("Could not resolve skill pointers")
     return guarded

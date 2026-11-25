@@ -58,7 +58,9 @@ _FAMILY_DEFAULTS = {
     },
 }
 
-def _rule_family(key, registered):
+def _rule_family(key: str, registered=None, *, for_skill=False) -> str | None:
+    if registered is None and for_skill:
+        registered = registered_definition(key)
     if is_aki(key):
         return "aki"
     groups = CONCEPT_GROUPS_INTERNAL
@@ -75,6 +77,8 @@ def _rule_family(key, registered):
         return "output" if key in groups["renal"] and key.startswith(("urine", "uo_")) else None
     if key in groups["outcome"]:
         return "outcome"
+    if for_skill and category != "outcome":
+        return {"neurology": "neurological", "ventilator": "ventilation"}.get(category, category)
     return "vitals" if category == "vitals" else None
 
 

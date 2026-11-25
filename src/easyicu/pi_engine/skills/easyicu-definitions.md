@@ -3,21 +3,21 @@ name: easyicu-definitions
 description: "Consult before calling pe_concepts_* or freezing cohort, exposure, and endpoint definitions in pe_data_build_table: choose registered variants, handle KDIGO missing components via missing_components, screen chronic dialysis/ESRD, and disclose deviations (临床定义、KDIGO缺失组分与慢性透析筛查决策点)."
 triggers:
   tools: ["pe_concepts_*", "pe_data_build_table", "pe_validators_definitions"]
-  families: ["kdigo", "sepsis", "ventilation", "vasopressor", "urine", "los_mortality", "chemistry", "blood gas", "vitals", "output", "medications", "respiratory", "outcome"]
-  methods: []
+  families: ["aki", labs, outcome, output, sepsis, vasopressors, ventilation, vitals]
+  methods: {}
 sections:
   registered_first: "Registered-First Rule (优先使用已注册定义)"
   definition_pitfalls: "Key EasyICU Definition Pitfalls (常见定义陷阱)"
   disclosing_deviations: "Disclosing Deviations (偏离标准定义的披露)"
-  family_windowed: "Windowed Concept Defaults"
+  windowed_default: "Windowed Concept Defaults"
   family_labs: "Labs (crea, lact)"
   family_vitals: "Vitals (map, hr)"
-  family_kdigo: "KDIGO / AKI"
+  family_aki: "KDIGO / AKI"
   family_sepsis: "Sepsis-3 (sep3)"
   family_ventilation: "Ventilation (mech_vent, vent_ind)"
   family_vasopressors: "Vasopressors (norepi_rate, vaso_ind, norepi_equiv)"
-  family_urine: "Urine Output (urine, urine24)"
-  family_los_mortality: "LOS & Mortality"
+  family_output: "Urine Output (urine, urine24)"
+  family_outcome: "LOS & Mortality"
 ---
 # EasyICU Clinical Definitions (临床定义与标准口径)
 When to use: Read before `pe_concepts_*` or `pe_data_build_table` for KDIGO missing-component ascertainment, chronic-dialysis screening, family defaults, and deviations.
