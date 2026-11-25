@@ -64,7 +64,15 @@ def estimate_deviation(before, after):
         "rel_diff": difference / abs(recorded) if difference is not None and recorded else None,
         "tolerance": TOLERANCE,
         "passed": passed,
-    }}
+    }}, same_metadata
+
+
+def remap_arguments(value, refs):
+    if isinstance(value, dict):
+        return {{key: remap_arguments(item, refs) for key, item in value.items()}}
+    if isinstance(value, list):
+        return [remap_arguments(item, refs) for item in value]
+    return refs.get(value, value) if isinstance(value, str) else value
 
 
 def main(workspace, source_path=None):
@@ -82,9 +90,10 @@ def main(workspace, source_path=None):
         literature_packet=root.parent / "docs/literature",
     )
     deviations = {{}}
+    refs: dict[str, str] = {{}}
     for call in CALLS:
         tool = call["tool"]
-        result = dispatch_recorded(tool, call["arguments"], ctx)
+        result = dispatch_recorded(tool, remap_arguments(call["arguments"], refs), ctx)
         print(
             tool, result.get("status"), result.get("error_code") or result.get("summary", ""),
             flush=True,
@@ -96,10 +105,16 @@ def main(workspace, source_path=None):
             for before, after in zip_longest(call["estimates"], actual, fillvalue={{}}):
                 estimate_id = (before or after)["id"]
                 key = estimate_id if estimate_id not in deviations else f"{{estimate_id}}#{{len(deviations) + 1}}"
-                deviations[key] = estimate_deviation(before, after)
+                deviations[key], same_metadata = estimate_deviation(before, after)
+                if same_metadata and before.get("id") and after.get("id"):
+                    refs[before["id"]] = after["id"]
             if any(not row["passed"] for row in deviations.values()):
                 break
-    summary = {{"n_compared": len(deviations), "n_failed": sum(not row["passed"] for row in deviations.values())}}
+    summary = {{
+        "n_compared": len(deviations),
+        "n_failed": sum(not row["passed"] for row in deviations.values()),
+        "ref_remaps": len(refs),
+    }}
     report = {{"estimates": deviations, "summary": summary}}
     atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
     if summary["n_failed"]:
