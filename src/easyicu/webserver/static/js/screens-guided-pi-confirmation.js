@@ -42,7 +42,7 @@
       reviewedPopulationSpecHtml, hostStatedPopulationHtml, populationPreparationHtml, populationAcceptanceHtml,
       localizedAuthorizationQuestion, localizedDecisionEvidence, survivalLandmarkDecisionCopy,
       staleConfirmationHtml, latestAttemptFailureHtml, planConversationHtml,
-      runnableTimingCard, timingAlternativesHtml, firstStaySettingHtml, unlistedPopulationHtml,
+      runnableTimingCard, timingAlternativesHtml, firstStaySettingHtml, unlistedPopulationHtml, decisionCopyOptionsHtml,
     } = window.EasyICU.guidedPi.require('confirmationData').create(host);
     const cohortEligibilityDecisionHtml = typeof host.cohortEligibilityDecisionHtml === 'function'
       ? host.cohortEligibilityDecisionHtml : () => '';
@@ -1105,9 +1105,9 @@
         tr, esc, disabled: host.busy(),
       }) || '';
       const failureNotice = latestAttemptFailureHtml();
-      const decisionActions = window.EasyICU.guidedPi.optional('planDecisions')?.decisionOptionsHtml?.(
+      const decisionActions = window.EasyICU.guidedPi.optional('planDecisions')?.preferredOptionsHtml?.(
         firstDecisionItem, firstDecisionCopy, { tr, esc, disabled: host.busy() },
-      ) || '';
+      ) || decisionCopyOptionsHtml(firstDecisionItem, firstDecisionCopy);
       const timingAlternatives = timingAlternativesHtml(firstDecisionCopy);
       // Plan-card extras owned by planDecisions: the review's forward actions and host-derived bindings.
       const { forwardActions: planForward = '', bindings: hostBindings = '' } = window.EasyICU.guidedPi.optional('planDecisions')?.cardExtras?.(review, confirmation.code, { tr, esc, disabled: host.busy(), skipForward: Boolean(timingAlternatives) }) || {};

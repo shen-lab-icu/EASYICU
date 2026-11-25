@@ -580,8 +580,15 @@
       ))}">${esc(tr('Change in the conversation', '在对话中修改'))}</button></div>`).join('');
     }
 
+    // The decision copy's own options: the plan card's buttons when no typed option applies.
+    function decisionCopyOptionsHtml(item, copy) {
+      if (!copy || !Array.isArray(copy.options)) return '';
+      const card = copy.cardSha256 ? ` data-gpi-plan-decision-card="${esc(copy.cardSha256)}"` : '';
+      return copy.options.map(option => `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(String(item && item.code || ''))}" data-gpi-plan-decision-option="${esc(option.optionId)}"${card}><strong>${esc(option.label)}</strong><span>${esc(option.effect)}</span>${option.requirement ? `<small>${esc(option.requirement)}</small>` : ''}</button>`).join('');
+    }
+
     return Object.freeze({
-      runnableTimingCard, timingAlternativesHtml, firstStaySettingHtml, unlistedPopulationHtml,
+      runnableTimingCard, decisionCopyOptionsHtml, timingAlternativesHtml, firstStaySettingHtml, unlistedPopulationHtml,
       preparedDataStatus, validDeferredInputScope, deferredInputScopeHtml,
       reviewedPopulationSpecHtml, hostStatedPopulationHtml, populationPreparationHtml, populationAcceptanceHtml,
       localizedAuthorizationQuestion, localizedDecisionEvidence, survivalLandmarkDecisionCopy,

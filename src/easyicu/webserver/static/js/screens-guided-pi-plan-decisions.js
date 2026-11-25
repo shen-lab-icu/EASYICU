@@ -67,15 +67,6 @@
     return optionsHtml(item, helpers, copy);
   }
 
-  // The plan card's decision buttons: typed options first, else the decision copy's options.
-  function decisionOptionsHtml(item, copy, helpers) {
-    const typed = preferredOptionsHtml(item, copy, helpers);
-    if (typed || !copy || !Array.isArray(copy.options)) return typed || '';
-    const { esc } = helpers;
-    const card = copy.cardSha256 ? ` data-gpi-plan-decision-card="${esc(copy.cardSha256)}"` : '';
-    return copy.options.map(option => `<button class="gpi-decision-option" type="button" data-gpi-plan-decision-code="${esc(String(item && item.code || ''))}" data-gpi-plan-decision-option="${esc(option.optionId)}"${card}><strong>${esc(option.label)}</strong><span>${esc(option.effect)}</span>${option.requirement ? `<small>${esc(option.requirement)}</small>` : ''}</button>`).join('');
-  }
-
   function forwardActionsHtml(review, helpers) {
     if (!review || typeof review !== 'object') return '';
     const seen = new Set();
@@ -263,7 +254,6 @@
   window.EasyICU.guidedPi.declare('planDecisions', {
     optionsHtml,
     preferredOptionsHtml,
-    decisionOptionsHtml,
     forwardActionsHtml,
     hostDerivedBindingsHtml,
     cardExtras,
