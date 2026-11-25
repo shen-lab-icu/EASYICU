@@ -53,7 +53,7 @@ def _synthetic(work, regress_scope):
     (task / "engine/prompt.md").write_text("Compute synthetic summaries.")
     study = dict.fromkeys(("snapshot", "release", "restriction"), "synthetic")
     study.update(database="miiv", data_root=None, check_ids=["b1.1"])
-    spec = {"studies": {"synthetic": study}}
+    spec = {"seed": 1, "studies": {"synthetic": study}}
     (task / "engine/task.json").write_text(json.dumps(spec))
     cache, scores = {}, {}
 
