@@ -1,0 +1,10 @@
+/* Owner: Settings research-engine card (screens-settings-pi-engine.js). */
+.set-pi-engine { display: grid; gap: 12px; }
+.set-pi-engine fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; min-width: 0; }
+.set-pi-engine fieldset:disabled { opacity: .55; }
+.set-pi-engine legend { padding: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.set-pi-engine-engine { grid-auto-flow: column; justify-content: start; gap: 16px !important; }
+.set-pi-engine-engine label, .set-pi-engine-check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); min-width: 0; }
+.set-pi-engine-check span { overflow-wrap: anywhere; }
+.set-pi-engine-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px 14px; }
+.set-pi-engine-note { margin: 0; font-size: 12px; color: var(--ink-3); }

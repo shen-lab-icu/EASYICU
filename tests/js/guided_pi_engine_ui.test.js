@@ -1,0 +1,195 @@
+'use strict';
+/* engine=pi Copilot UI contracts (screens-guided-pi-engine.js and
+   screens-settings-pi-engine.js). The engine-run endpoints are mocked here
+   from fixture receipts and results; production code holds no mock. */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+require(path.resolve('tests/js/guided_pi_module_harness.cjs'));
+
+const listeners = {};
+global.document = {
+  addEventListener(type, handler) { listeners[type] = handler; },
+  querySelectorAll: () => [],
+  querySelector: () => null,
+};
+global.window = { EU_LANG: 'en' };
+
+// ---- Fixture server: the frozen UI endpoints from pi_engine/INTERFACES.md ----
+const RESULTS = {
+  schema_version: 'easyicu.pi_engine.results/1',
+  question: 'Does early vasopressin lower 28-day mortality?', database: 'miiv_demo',
+  cohort_flow: [{ step: 'ICU stays', n: 140 }, { step: 'Adults with septic shock', n: 60, excluded: 80, reason: 'no shock' }],
+  definitions: [{ role: 'exposure', key: 'vasopressin_early', variant: 'within_6h' }, { role: 'outcome', key: 'death_28d', note: 'from admission' }],
+  estimates: [
+    { id: 'e1', label: 'Early vasopressin vs none', measure: 'HR', estimate: 0.8234, ci_low: 0.711, ci_high: 0.951, p_value: 0.0004, n: 60, events: 20, method: 'Cox PH' },
+    { id: 'e2', label: 'Subgroup <script>x</script>', measure: 'HR', method: 'Cox PH', supported: false, unsupported_reason: 'n<10' },
+  ],
+  tables: [{ id: 't1', title: 'Baseline', columns: ['Variable', 'Value'], rows: [['Age, median', 64]] }],
+  limitations: ['Demo data only'],
+};
+const server = {
+  configs: {
+    legacyProject: { engine: 'legacy', disabled_tool_groups: [], disabled_tools: [], disabled_skills: [], raw_tables_mode: false, min_cell: 10, round_to: 10 },
+    piProject: { engine: 'pi', disabled_tool_groups: ['literature'], disabled_tools: [], disabled_skills: ['idea-mining'], raw_tables_mode: false, min_cell: 10, round_to: 10 },
+  },
+  skills: ['cohort-design', 'idea-mining', 'survival'],
+  runs: { piProject: [
+    { run_id: 'run-1', started: '2026-11-25T08:00:00Z', ended: '2026-11-25T08:20:00Z', status: 'done', engine: 'pi' },
+    { run_id: 'run-2', started: '2026-11-25T09:00:00Z', ended: null, status: 'running', engine: 'pi' },
+  ] },
+  receipts: {
+    'run-2': {
+      run_id: 'run-2', job_id: 'job-42', model: 'stub-model', started: '2026-11-25T09:00:00Z', ended: null, status: 'running',
+      engine_config: {}, deliverables: [], validator_findings: [],
+      tools_called: [
+        { tool: 'pe_data_cohort', ts: '2026-11-25T09:00:05Z', guard_status: 'passed' },
+        { tool: 'pe_methods_cox', ts: '2026-11-25T09:01:00Z', guard_status: 'redacted' },
+        { tool: 'pe_sandbox_run_python', ts: '2026-11-25T09:02:00Z', guard_status: 'blocked' },
+      ],
+    },
+  },
+  files: {
+    'run-2/results/result_tables.json': JSON.stringify(RESULTS),
+    'run-2/manuscript/manuscript.md': '# Early vasopressin\n\nWe studied **60** stays.',
+  },
+};
+const calls = [];
+window.fetch = async (url, options = {}) => {
+  const method = options.method || 'GET';
+  calls.push({ method, url, body: options.body });
+  const parsed = new URL(url, 'http://local');
+  const project = parsed.searchParams.get('project_id');
+  const json = value => ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(value)), text: async () => JSON.stringify(value) });
+  if (parsed.pathname === '/api/copilot/pi/engine-config' && method === 'GET') return json({ ...server.configs[project], available_skills: server.skills });
+  if (parsed.pathname === '/api/copilot/pi/engine-config' && method === 'PUT') {
+    const body = JSON.parse(options.body);
+    server.configs[project] = body;
+    return json({ ok: true, config: body });
+  }
+  if (parsed.pathname === '/api/copilot/pi/engine-runs') return json(server.runs[project] || []);
+  let match = parsed.pathname.match(/^\/api\/copilot\/pi\/engine-runs\/([^/]+)\/receipt$/);
+  if (match) return json(server.receipts[decodeURIComponent(match[1])]);
+  match = parsed.pathname.match(/^\/api\/copilot\/pi\/engine-runs\/([^/]+)\/files\/(.+)$/);
+  if (match) {
+    const key = decodeURIComponent(match[1]) + '/' + match[2].split('/').map(decodeURIComponent).join('/');
+    if (!(key in server.files)) return { ok: false, status: 404 };
+    return { ok: true, status: 200, json: async () => JSON.parse(server.files[key]), text: async () => server.files[key] };
+  }
+  return { ok: false, status: 404 };
+};
+const cancelled = [];
+window.EU_API = { cancelJob: async (jobId, reason) => { cancelled.push([jobId, reason]); return { ok: true }; } };
+
+for (const file of process.argv.slice(2)) require(path.resolve(file));
+const engine = window.EasyICU.guidedPi.require('piEngine');
+const settings = window.EU_SETTINGS_PI_ENGINE;
+const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+
+(async () => {
+  // 1. engine=legacy: nothing renders and no engine-run endpoint is read.
+  engine.render({ projectId: 'legacyProject' });
+  await engine.load('legacyProject');
+  assert.equal(engine.render({ projectId: 'legacyProject' }), '', 'legacy conversations hold no engine markup');
+  assert.ok(!calls.some(call => call.url.includes('/engine-runs')), 'legacy never reads engine runs');
+  const sessionView = fs.readFileSync(path.resolve('src/easyicu/webserver/static/js/screens-guided-pi-session-view.js'), 'utf8');
+  assert.match(sessionView, /MODULES\.optional\('piEngine'\)\?\.render\(\{ projectId: projectId\(\) \}\) \|\| ''/,
+    'the conversation adds only the owner output, which is empty for legacy');
+
+  // 2. engine=pi, running run: progress from the fixture receipt.
+  engine.render({ projectId: 'piProject' });
+  await engine.load('piProject');
+  await flush();
+  let html = engine.render({ projectId: 'piProject' });
+  assert.match(html, /data-gpi-engine/);
+  assert.match(html, /Research run · Running/);
+  assert.match(html, /stub-model/);
+  assert.match(html, /3 tool calls · 1 passed · 1 redacted · 1 blocked/);
+  assert.match(html, /<code>pe_methods_cox<\/code><span class="gpi-engine-chip is-redacted">redacted<\/span>/);
+  assert.match(html, /<code>pe_sandbox_run_python<\/code><span class="gpi-engine-chip is-blocked">blocked<\/span>/);
+  assert.match(html, /data-gpi-engine-cancel="job-42"/);
+  assert.ok(!html.includes('gpi-engine-files'), 'deliverables wait until the run ends');
+
+  // 3. Cancel posts to the existing jobs API with the receipt's job id.
+  const button = { disabled: false, dataset: { gpiEngineCancel: 'job-42', gpiEngineRun: 'run-2' } };
+  assert.equal(listeners.click({ target: { closest: selector => selector === '[data-gpi-engine-cancel]' ? button : null } }), true);
+  await flush();
+  assert.deepEqual(cancelled, [['job-42', 'user_requested']]);
+  assert.match(engine.render({ projectId: 'piProject' }), /data-gpi-engine-cancel="job-42" data-gpi-engine-run="run-2" disabled>Stopping…/);
+
+  // 4. The run ends: deliverables render from the fixture receipt and results.
+  server.runs.piProject[1] = { ...server.runs.piProject[1], status: 'done', ended: '2026-11-25T09:30:00Z' };
+  server.receipts['run-2'] = { ...server.receipts['run-2'], status: 'done', ended: '2026-11-25T09:30:00Z',
+    deliverables: [
+      { path: 'results/result_tables.json', sha256: 'a', bytes: 2048 },
+      { path: 'manuscript/manuscript.md', sha256: 'b', bytes: 900 },
+      { path: 'manuscript/manuscript.pdf', sha256: 'c', bytes: 40960 },
+      { path: 'figures/km_curve.png', sha256: 'd', bytes: 30000 },
+      { path: 'tables/analysis.parquet', sha256: 'e', bytes: 1 },
+      { path: 'code/analysis.py', sha256: 'f', bytes: 1 },
+      { path: 'results/../tables/analysis.parquet', sha256: 'g', bytes: 1 },
+    ],
+    validator_findings: [{ severity: 'warning', code: 'flow_mismatch', message: 'Flow <b>n</b> differs', fix_hint: 'Recount step 2', location: 'results/result_tables.json#cohort_flow' }] };
+  await engine.refresh('piProject');
+  listeners.toggle({ target: { open: true, dataset: { gpiEngineOpen: 'deliverables:run-2' } } });
+  await flush();
+  html = engine.render({ projectId: 'piProject' });
+  assert.match(html, /Research run · Complete/);
+  assert.ok(!html.includes('data-gpi-engine-cancel'), 'an ended run offers no Cancel');
+  assert.match(html, /href="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/manuscript\/manuscript\.pdf"/);
+  assert.match(html, /<p class="gpi-md-heading">Early vasopressin<\/p><p>We studied <strong>60<\/strong> stays\.<\/p>/, 'manuscript markdown is previewed through the markdown owner');
+  assert.match(html, /<caption>Cohort flow<\/caption>/);
+  assert.match(html, /<td>Adults with septic shock<\/td><td>60<\/td><td>80<\/td><td>no shock<\/td>/);
+  assert.match(html, /<td>exposure<\/td><td>vasopressin_early<\/td><td>within_6h<\/td>/);
+  assert.match(html, /<td>0\.82 \(0\.71–0\.95\)<\/td><td>&lt;0\.001<\/td><td>60<\/td><td>20<\/td><td>Cox PH<\/td>/);
+  assert.match(html, /Not supported: n&lt;10/);
+  assert.match(html, /<caption>Baseline<\/caption>/);
+  assert.match(html, /<img src="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/figures\/km_curve\.png"/);
+  assert.match(html, /Validator findings \(advisory\)/);
+  assert.match(html, /Fix: Recount step 2/);
+  assert.ok(!html.includes('<script>') && !html.includes('<b>n</b>'), 'run text is escaped');
+  for (const hidden of ['tables/', 'code/', 'analysis.parquet', 'analysis.py']) {
+    assert.ok(!html.includes(hidden), `the UI never lists ${hidden}`);
+  }
+  assert.ok(!calls.some(call => /\/files\/(tables|code)\//.test(call.url) || call.url.includes('..')), 'tables/ and code/ are never fetched');
+  assert.equal(engine.readable('tables/x.parquet'), false);
+  assert.equal(engine.readable('code/a.py'), false);
+  assert.equal(engine.readable('results/../code/a.py'), false);
+  assert.equal(engine.readable('figures/a.png'), true);
+  await assert.rejects(engine.transport.loadFile('run-2', 'tables/analysis.parquet'));
+
+  // 5. Settings toggles round-trip through GET/PUT engine-config.
+  assert.equal(engine.currentProject(), 'piProject');
+  await settings.load();
+  assert.deepEqual(settings.state.skills, ['cohort-design', 'idea-mining', 'survival']);
+  let card = settings.cardHtml();
+  assert.match(card, /data-set-pi-engine-toggle="group" value="literature" >/, 'a disabled group is unchecked');
+  assert.match(card, /data-set-pi-engine-toggle="group" value="sandbox" checked>/);
+  assert.match(card, /data-set-pi-engine-toggle="skill" value="idea-mining" >/);
+  settings.toggle('group', 'sandbox', false);
+  settings.toggle('group', 'literature', true);
+  settings.toggle('skill', 'survival', false);
+  settings.toggle('skill', 'idea-mining', true);
+  settings.toggle('raw_tables_mode', 'raw_tables_mode', true);
+  await settings.save();
+  const put = calls.filter(call => call.method === 'PUT').pop();
+  assert.equal(put.url, '/api/copilot/pi/engine-config?project_id=piProject');
+  assert.deepEqual(JSON.parse(put.body), {
+    engine: 'pi', disabled_tool_groups: ['sandbox'], disabled_tools: [], disabled_skills: ['survival'],
+    raw_tables_mode: true, min_cell: 10, round_to: 10,
+  }, 'the PUT body is exactly an EngineConfig');
+  settings.state.saved = null; settings.state.draft = null;
+  await settings.load();
+  card = settings.cardHtml();
+  assert.match(card, /value="sandbox" >/);
+  assert.match(card, /value="literature" checked>/);
+  assert.match(card, /value="survival" >/);
+  assert.match(card, /value="raw_tables_mode" checked>/);
+
+  // 6. Switching the project to legacy hides the conversation view at once.
+  settings.toggle('engine', 'legacy', true);
+  await settings.save();
+  assert.equal(JSON.parse(calls.filter(call => call.method === 'PUT').pop().body).engine, 'legacy');
+  assert.equal(engine.render({ projectId: 'piProject' }), '');
+  console.log('pi engine UI contracts passed');
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,37 @@
+/* Owner: engine=pi run progress and deliverables in the Copilot conversation
+   (screens-guided-pi-engine.js). The deliverables pane reuses the run-files
+   frame and file table from guided-pi-run-files.css. */
+.gpi-engine { margin: 12px 0; min-width: 0; font-size: 13px; color: var(--ink-2); }
+.gpi-engine-progress { border: 1px solid var(--line, #deded8); border-radius: 10px; padding: 10px 12px; }
+.gpi-engine-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.gpi-engine-head time, .gpi-engine-head small { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.gpi-engine-head .btn { margin-left: auto; }
+.gpi-engine-tools { margin-top: 8px; font-size: 12px; }
+.gpi-engine-tools > summary { cursor: pointer; color: var(--ink-3); }
+.gpi-engine-tools ol { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 3px; }
+.gpi-engine-tools li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.gpi-engine-tools code { overflow-wrap: anywhere; }
+.gpi-engine-tools time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.gpi-engine-chip { display: inline-block; padding: 0 6px; border: 1px solid var(--line, #deded8); border-radius: 999px; font-size: 11px; line-height: 17px; color: var(--ink-3); }
+.gpi-engine-chip.is-passed { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.gpi-engine-chip.is-redacted { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.gpi-engine-chip.is-blocked { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+.gpi-engine-files h4 { margin: 14px 0 6px; font-size: 13px; }
+.gpi-engine-files h5 { margin: 10px 0 4px; font-size: 12px; }
+.gpi-engine-results, .gpi-engine-figures, .gpi-engine-findings { min-width: 0; overflow-x: auto; }
+.gpi-engine-table { width: 100%; border-collapse: collapse; margin: 6px 0 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.gpi-engine-table caption { text-align: left; font-weight: 600; padding-bottom: 4px; color: var(--ink-2); }
+.gpi-engine-table th { text-align: left; font-weight: 500; color: var(--ink-3); border-bottom: 1px solid var(--line, #deded8); padding: 4px 8px 4px 0; }
+.gpi-engine-table td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line-2, #efefea); vertical-align: top; overflow-wrap: anywhere; }
+.gpi-engine-figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.gpi-engine-figures h4 { grid-column: 1 / -1; }
+.gpi-engine-figures figure { margin: 0; min-width: 0; }
+.gpi-engine-figures img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line-2, #efefea); border-radius: 6px; background: #fff; }
+.gpi-engine-figures figcaption { font-size: 11px; color: var(--ink-3); overflow-wrap: anywhere; }
+.gpi-engine-findings ul { margin: 4px 0; padding-left: 18px; display: grid; gap: 6px; font-size: 12px; }
+.gpi-engine-findings li p { margin: 2px 0 0; color: var(--ink-3); }
+.gpi-engine-findings li.is-error > strong { color: var(--danger); }
+.gpi-engine-findings li.is-warning > strong { color: var(--warn); }
+.gpi-engine-manuscript { margin: 8px 0; font-size: 12px; }
+.gpi-engine-md { max-height: 420px; overflow: auto; padding: 8px 10px; border: 1px solid var(--line-2, #efefea); border-radius: 6px; }
+.gpi-engine-md pre { white-space: pre-wrap; overflow-wrap: anywhere; }
