@@ -11,6 +11,6 @@
 .gpi-plan-deliverables legend{padding:0 4px;font-weight:600}
 .gpi-plan-deliverable-choices{display:flex;flex-wrap:wrap;gap:6px 12px;margin-bottom:8px}
 .gpi-plan-deliverable-choices label{display:inline-flex;align-items:center;gap:5px}
-.gpi-plan-deliverable-choices select{width:auto;max-width:100%;color:inherit;font:inherit}
+.gpi-plan-deliverable-choices select{width:auto;max-width:100%;min-height:28px;color:inherit;font:inherit}
 .gpi-plan-deliverables [data-gpi-deliverables-article]{margin-bottom:7px}
 .gpi-plan-deliverables [data-gpi-deliverables-article][hidden]{display:none}

@@ -34,9 +34,12 @@ def _validate_resume_session_key(value: Any) -> Optional[Tuple[str, str, str]]:
 def analysis_only_after_input_validation(
     pipeline: RunEntryRuntime, requested: bool, resume_session_key: Any,
 ) -> bool:
-    """Preserve checkpoint stops and enforce profiles that omit a manuscript."""
+    """Preserve checkpoint stops and honor the reviewed analysis-only scope."""
     _validate_resume_session_key(resume_session_key)
-    return True if first_result(pipeline._config) or pipeline._config.generate_manuscript is False else requested
+    config = pipeline._config
+    selection = getattr(config, "bound_plan_deliverables", None) or {}
+    analysis_default = selection.get("source") == "system_default" and not selection.get("requested")
+    return requested or first_result(config) or config.generate_manuscript is False or analysis_default
 
 
 def seal_plan_tier(plan, config: PipelineConfig, *, resumed: bool):

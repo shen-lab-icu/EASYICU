@@ -62,11 +62,34 @@
 
   const DELIVERABLE_KINDS = ['manuscript_pdf', 'article_preview', 'references'];
 
-  function deliverablesField(selection, { tr, esc, disabled, clarification }) {
+  function deliverablesField(selection, { tr, esc, disabled, clarification, recommendation }) {
     if (!selection) return '';
     const names = ['PDF', tr('Online preview', '在线预览'), tr('References', '参考文献')];
-    const requested = selection.requested || [];
-    const check = selection.check || [];
+    const suggested = recommendation?.decision_context?.selection;
+    const requested = suggested?.requested || selection.requested || [];
+    const check = suggested ? [] : selection.check || [];
+    const defaults = selection.recommended_default;
+    const outputNames = {
+      manuscript_pdf: 'PDF', article_preview: names[1], references: names[2],
+      result_tables: tr('Result tables', '结果表格'), figures: tr('Figures', '图形'),
+      methods_results_summary: tr('Short methods and results summary', '简要方法与结果摘要'),
+    };
+    const basis = {
+      stated_manuscript_requirement: tr('The plan’s stated requirements call for a manuscript.', '方案记录的明确要求包含论文。'),
+      request_manuscript_intent: tr('The research request calls for a manuscript.', '研究请求提出撰写论文。'),
+      no_manuscript_intent: tr('The research request states no manuscript intent.', '研究请求未提出撰写论文。'),
+    };
+    const chosen = selection.source === 'system_default';
+    const summary = defaults && (recommendation || chosen)
+      ? `<p>${esc(defaults.outputs.map(kind => outputNames[kind]).filter(Boolean).join(tr(', ', '、')))}${chosen
+        ? `<br><small>${esc(tr('System-confirmed default.', '系统已确认默认交付物。'))} ${esc(basis[defaults.basis] || '')}</small>`
+        : ''}</p>`
+      : '';
+    const action = recommendation
+      ? window.EasyICU.guidedPi.optional('planDecisions')?.preferredOptionsHtml?.(
+          recommendation, null, { tr, esc, disabled },
+        ) || ''
+      : '';
     const fields = DELIVERABLE_KINDS.map((kind, index) => {
       const pending = check.includes(kind);
       const deferred = selection.deferred?.includes(kind);
@@ -81,13 +104,14 @@
         ${unanswered ? option('unanswered', tr('Unanswered', '未选择')) : ''}
       </select></label>`;
     }).join('');
-    const articleConflict = selection.article_required && requested.length;
+    const articleConflict = !recommendation && selection.article_required && requested.length;
     const stop = clarification?.type === 'human_stop' && clarification.location === 'plan_review_deliverables';
     const pending = stop ? DELIVERABLE_KINDS.flatMap((kind, index) =>
       clarification.pending_fields.includes(kind) ? [names[index]] : []).join(tr(', ', '、')) : '';
     return `<form data-gpi-plan-deliverables${stop ? ' data-gpi-human-stop="plan_deliverables"' : ''}${selection.article_required ? ' data-gpi-analysis-deliverables' : ''}>
       <fieldset class="gpi-plan-deliverables">
         <legend>${esc(tr('Deliverables', '交付物'))}</legend>
+        ${summary}${action}
         ${stop ? `<p role="status">${esc(tr(
           `Choose Yes or No below for ${pending}, then generate the revised plan.`,
           `请为下方的 ${pending} 选择“是”或“否”，然后重新生成计划。`,
@@ -96,7 +120,7 @@
         <div data-gpi-deliverables-article${articleConflict ? '' : ' hidden'}>
           <small>${esc(tr('A paper with its PDF and references needs the container runtime: start Docker and make sure the EasyICU runner image is available, then run again.', '需要论文、PDF 和参考文献时，请先启动 Docker 并确保 EasyICU 运行镜像可用，再重新运行。'))}</small>
           <small>${esc(tr('Generate a fresh plan for analysis only to defer the items marked Yes.', '重新生成仅分析计划，将选“是”的交付物留到论文任务。'))}</small>
-          <button type="button" class="btn sm" data-gpi-confirm-edit${disabled ? ' disabled' : ''}>${esc(tr('Revise in the conversation', '在对话里修改'))}</button>
+          ${chosen && articleConflict ? '' : `<button type="button" class="btn sm" data-gpi-confirm-edit${disabled ? ' disabled' : ''}>${esc(tr('Revise in the conversation', '在对话里修改'))}</button>`}
         </div>
         <button type="submit" class="btn primary sm" data-gpi-deliverables-apply${disabled || (!stop && (!articleConflict || check.length)) ? ' disabled' : ''}>${esc(tr('Generate fresh plan', '重新生成计划'))}</button>
       </fieldset>
@@ -1162,7 +1186,7 @@
       }
       const session = host.session() || {};
       const binding = session.binding || {};
-      const expectedRevision = Number(binding.study_revision || 0);
+      const expectedRevision = Number(selection.study_revision ?? binding.study_revision ?? 0);
       const runId = String(binding.run_id || '').trim();
       const api = host.api();
       if (!expectedRevision || !runId || typeof api.confirmPiCopilotPlanDecision !== 'function') return;

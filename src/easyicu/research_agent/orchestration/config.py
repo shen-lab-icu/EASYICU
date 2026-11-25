@@ -47,6 +47,7 @@ _ADDITIVE_FIELDS = frozenset(
         "bound_target_trial",
         "carried_unapplied_population_criteria",
         "default_plan_deliverables",
+        "infer_plan_deliverables",
         "enable_exposure_grouping",
         "generate_manuscript",
         "execution_tier",
@@ -484,6 +485,7 @@ class PipelineConfig:
     # nor lists (planning.carried_population, S1751).
     carried_unapplied_population_criteria: Optional[Dict[str, Any]] = None
     default_plan_deliverables: tuple[HostDeliveryKind, ...] | None = None
+    infer_plan_deliverables: bool | None = None
     # Host-issued content from an accepted metadata-only candidate, separate
     # from the prompt seed. Persisted/hashed so fresh planning and recovery
     # cannot silently forget a baseline requirement.
@@ -759,9 +761,11 @@ class PipelineConfig:
             from ..contracts.product_files import PlanDeliverables
 
             selection = PlanDeliverables.model_validate(self.bound_plan_deliverables)
-            if selection.source != "user_edit" or not self.require_human_plan_review:
-                raise ValueError("Edited deliverables require a human-reviewed plan.")
+            if not selection.confirmed or selection.source == "detector_prefill" or not self.require_human_plan_review:
+                raise ValueError("Confirmed deliverables require a human-reviewed plan.")
             object.__setattr__(self, "bound_plan_deliverables", selection.model_dump(mode="json"))
+        if self.infer_plan_deliverables and not self.require_human_plan_review:
+            raise ValueError("Recommended deliverables require plan review.")
         if self.default_plan_deliverables is not None:
             from ..contracts.product_files import HOST_DELIVERY_KINDS
 

@@ -26,6 +26,11 @@ TESTS = ROOT / "tests" / "js"
 JS = ROOT / "src" / "easyicu" / "webserver" / "static" / "js"
 
 CONTRACTS: dict[str, list[str]] = {
+    "guided_pi_plan_forward_invariant.test.js": [
+        "html-escape.js", "screens-guided-pi-plan-decisions.js", "screens-guided-pi-target-trial.js",
+        "screens-guided-pi-confirmation-data.js",
+        "screens-guided-pi-confirmation.js", "screens-guided-pi-plan-actions.js",
+    ],
     "c167_extraction_memory_setting.test.js": [],
     "c110_manuscript_editorial_appendix.test.js": [],
     "cohort_clinical_semantics.test.js": [],

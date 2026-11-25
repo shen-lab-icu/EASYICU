@@ -667,13 +667,13 @@
       if (code === 'first_result_delivery_requires_article' || code === 'host_delivery_request_ambiguous') {
         const selection = workflow.plan_review_summary?.deliverables;
         const inlineChoice = code === 'host_delivery_request_ambiguous'
-          ? Boolean(selection?.check?.length) : Boolean(selection?.article_required);
+          ? Boolean(selection?.check?.length || workflow.plan_review_summary?.deliverables_recommendation) : Boolean(selection?.article_required);
         return {
           code, grants: [], nonApprovable: true, clarification: true,
           hideEdit: inlineChoice,
           editLabel: tr('Revise in the conversation', '在对话里修改'),
           title: code === 'host_delivery_request_ambiguous'
-            ? tr('Clarify the requested deliverables', '请明确交付要求')
+            ? (workflow.plan_review_summary?.deliverables_recommendation ? tr('Recommended deliverables', '推荐交付物') : tr('Clarify the requested deliverables', '请明确交付要求'))
             : tr('The requested deliverables require an article run', '所请求的交付物需要在论文任务中生成'),
           note: inlineChoice ? '' : code === 'host_delivery_request_ambiguous' ? tr(
             'This plan cannot be approved until you clarify which deliverables to include. Specify your choices in the conversation.',
@@ -1102,7 +1102,7 @@
         ? adjustmentOwner.render(((host.workflow() || {}).plan_review_summary || {}).source_adjustments) : '';
       const planActions = window.EasyICU.guidedPi.optional('planActions');
       const deliverables = planActions?.deliverablesField?.(review && review.deliverables, {
-        tr, esc, disabled: host.busy(), clarification: review?.delivery_clarification,
+        tr, esc, disabled: host.busy(), clarification: review?.delivery_clarification, recommendation: review?.deliverables_recommendation,
       }) || '';
       const failureNotice = latestAttemptFailureHtml();
       const decisionActions = window.EasyICU.guidedPi.optional('planDecisions')?.preferredOptionsHtml?.(
@@ -1131,7 +1131,7 @@
       const conversationOnlyNote = conversationOnly ? `<p class="gpi-confirmation-reason">${esc(confirmation.code === 'agent_plan_revision_nonconvergent'
         ? tr('Automatic revision has stopped and cannot run again from here; describe the change you want in the conversation.', '自动修订已停止，这里无法再次发起；请在对话中说明你要做的修改。')
         : tr('No automatic plan revision can resolve these review findings; describe the change you want in the conversation.', '这些审阅问题无法通过自动修订计划解决，请在对话中说明你要做的修改。'))}</p>` : '';
-      const hasRecovery = showEdit || stopEdits || decisionActions || forwardActions || review?.delivery_clarification || readiness?.connect || (showPrimaryAction && !primaryDisabled) || blockedApprovalActionHtml?.(confirmation);
+      const hasRecovery = showEdit || stopEdits || decisionActions || forwardActions || review?.deliverables_recommendation || review?.delivery_clarification || readiness?.connect || (showPrimaryAction && !primaryDisabled) || blockedApprovalActionHtml?.(confirmation);
       return `${planConversation}<section class="gpi-confirmation${confirmation.code === 'plan_scientific_changes_required' ? ' is-science-review' : ''}${confirmation.compactApproval ? ' is-plan-approval' : ''}"${hasRecovery ? ' data-gpi-review-recovery' : ''}${confirmation.clarification ? ' data-gpi-clarification' : ''} aria-label="${tr('Workflow confirmation required', '需要确认科研流程')}">
         <span class="gpi-confirmation-icon" aria-hidden="true">${iconHtml('shield', 17)}</span>
         <div class="gpi-confirmation-body">${failureNotice}<strong>${esc(displayedTitle)}</strong>${confirmation.reason && !firstDecisionCopy ? `<p class="gpi-confirmation-reason">${esc(confirmation.reason)}</p>` : ''}${displayedNote ? `<small>${esc(displayedNote)}</small>` : ''}${conversationOnlyNote}${desktopProfile}${reviewedPopulation}${deferredInputScope}${populationPreparation}${populationAcceptance}${sourceAdjustments}${deliverables}${hostBindings}${flowSteps}${dataStatus}${pendingPreparation}${repeatedStaysDefault}${icdSourceNotice}${reviewStatus}${studyReadings}${trialBody}${groupNotes}${questionNotes}${reviewMaterials}${compactOtherAction}</div>

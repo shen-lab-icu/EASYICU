@@ -257,7 +257,10 @@ class ConversationWalk:
         workflow = snapshot.get("workflow") or {}
         review = workflow.get("plan_review_summary") or {}
         run_id = review.get("run_id")
-        questions = review.get("authorization_questions") or ()
+        questions = [
+            *([review["deliverables_recommendation"]] if review.get("deliverables_recommendation") else []),
+            *(review.get("authorization_questions") or ()),
+        ]
         if not run_id or not questions:
             return False
         binding = self._session(key).get("binding") or {}
@@ -270,17 +273,22 @@ class ConversationWalk:
             recommended = decision.get("recommended_option_id")
             code = question.get("code")
             roster = code == "ROSTER_ARRANGEMENT_CHOICE" and decision.get("role") == "exposure"
-            trajectory = (
-                code == "TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED"
-                and decision.get("study_revision") == revision
+            bound_recommendation = (
+                decision.get("study_revision") == revision
                 and any(
                     option.get("option_id") == recommended
                     and option.get("kind") == "decision" and option.get("recommended") is True
                     for option in decision.get("options") or ()
                 )
             )
+            trajectory = code == "TRAJECTORY_LONGITUDINAL_OWNER_NOT_SEALED" and bound_recommendation
+            deliverables = (
+                code == "PLAN_DELIVERABLES_DEFAULT"
+                and bound_recommendation
+                and decision.get("confirmation_source") == "system"
+            )
             if (
-                not (roster or trajectory)
+                not (roster or trajectory or deliverables)
                 or not recommended or decision.get("confirm_action") != recommended
                 or not decision.get("card_sha256")
             ):

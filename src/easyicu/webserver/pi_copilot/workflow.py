@@ -63,6 +63,7 @@ from .contracts import (
     plan_approval_allowed,
 )
 from .plan_projection import project_plan_conversation_preview
+from .deliverables_default import deliverables_default_card
 from .exposure_group_notes import project_exposure_groups
 from .question_requirement_notes import (
     REQUIREMENT_REVIEW_DECISION_CODES,
@@ -943,7 +944,12 @@ def build_research_workflow_snapshot(
                 "article_required": review_authority.get("deliverables_require_article") is True,
             }
             fields = [kind for kind in HOST_DELIVERY_KINDS if kind in (deliverables.get("check") or ())]
-            if HOST_DELIVERY_CLARIFICATION in active_plan_review_codes and fields:
+            recommended = deliverables_default_card(study_row, run_row, review_authority)
+            if recommended is not None:
+                card, selection = recommended
+                plan_review_summary["deliverables_recommendation"] = card
+                plan_review_summary["deliverables"]["recommended_default"] = selection.recommended_default.model_dump(mode="json")
+            elif HOST_DELIVERY_CLARIFICATION in active_plan_review_codes and fields:
                 plan_review_summary["delivery_clarification"] = {
                     "type": "human_stop", "field": "plan_deliverables",
                     "pending_fields": fields, "allowed_values": ["yes", "no"],

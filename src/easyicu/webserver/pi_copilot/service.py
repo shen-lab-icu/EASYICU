@@ -4341,6 +4341,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         """Persist one host-rendered scientific choice without a provider turn."""
 
         from .baseline_plan_decision import DECISION_CODE as BASELINE_DECISION, confirm_baseline_choice
+        from .deliverables_default import DECISION_CODE as DELIVERABLES_DEFAULT, deliverables_default_card
         from .population_spec_review import POPULATION_DECISION, population_missing_policy_question
         from .question_requirement_notes import PENDING_CHECK_PREFIX, confirm_pending_plan_check
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
@@ -4359,7 +4360,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             }
         pending_check = clean_code.startswith(PENDING_CHECK_PREFIX)
         if confirm_recommended_default and not pending_check and clean_code not in {
-            POPULATION_DECISION, plan_decisions.ROSTER_ARRANGEMENT_DECISION,
+            POPULATION_DECISION, plan_decisions.ROSTER_ARRANGEMENT_DECISION, DELIVERABLES_DEFAULT,
         }:
             raise PiCopilotError(
                 "plan_decision_system_default_invalid",
@@ -4431,6 +4432,49 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "The reviewed plan is no longer available for this project.",
                 status_code=409,
             )
+        if clean_code == DELIVERABLES_DEFAULT:
+            from easyicu.webserver.agent_pipeline_runs import pending_review
+
+            with self._lock:
+                choice = deliverables_default_card(context, row, pending_review(bound_run_id) or {})
+                if choice is None or record.session_id in self._busy_sessions:
+                    raise PiCopilotError(
+                        "plan_decision_source_superseded", "Reload the current deliverables recommendation.", status_code=409,
+                    )
+                card, selection = choice
+                coordinates = card["decision_context"]
+                if (
+                    option_id != coordinates["confirm_action"] or not card_sha256
+                    or not hmac.compare_digest(card_sha256, coordinates["card_sha256"])
+                ):
+                    raise PiCopilotError(
+                        "plan_decision_card_mismatch", "Select the current deliverables recommendation.", status_code=409,
+                    )
+                try:
+                    plan_review_progress.validate_choice_source(context, row)
+                    updated = study_contexts.upsert_context(
+                        {"id": context_id, "plan_deliverables": selection.model_dump(mode="json")},
+                        active=False, expected_revision=current_revision, require_revision=True, lifecycle_write=False,
+                        _server_plan_deliverables_write=True,
+                    )
+                    plan_review_progress.record_choice(
+                        before=context, after=updated, run=row, decision_code=clean_code,
+                        option_id=option_id, confirmation_source="system",
+                    )
+                except plan_decisions.PlanDecisionError as exc:
+                    raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
+                except study_contexts.StudyContextError as exc:
+                    raise PiCopilotError(
+                        str(exc.detail.get("error") or "plan_decision_update_blocked"),
+                        "The StudyContext owner rejected the deliverables selection.", status_code=409, details=exc.detail,
+                    ) from exc
+                record.binding = self._binding_for_context(updated, run_id=bound_run_id)
+                self._save_record(record)
+                return {
+                    "ok": True, "status": "confirmed", "code": "plan_decision_confirmed",
+                    "decision_code": clean_code, "option_id": option_id, "next_action": "replan",
+                    "confirmation_source": "system",
+                }
         review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
         payloads = review.get("artifact_payloads")
         payloads = payloads if isinstance(payloads, Mapping) else {}

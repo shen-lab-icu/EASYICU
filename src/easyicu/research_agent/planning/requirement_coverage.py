@@ -16,7 +16,9 @@ both without the Planner-facing question-requirement owner.
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -40,10 +42,12 @@ from ..contracts.product_files import (
     HOST_DELIVERY_REASON,
     HostDeliveryKind,
     PlanDeliverables,
+    RecommendedDeliverables,
     RUN_DELIVERY_SCHEMA_VERSION,
     delivery_requests,
     host_delivery_coverage,
     host_delivery_owners,
+    manuscript_delivery_intent,
 )
 from ..contracts.product_identity import is_canonical_typed_product_token, typed_product
 from ..methods.descriptive_inputs import REQUESTED_CONCEPT_NO_DATA, context_columns_without_data
@@ -922,17 +926,63 @@ def landmark_survival_design_evidence(
 
 
 def prefill_plan_deliverables(
-    question: str, *, defaults: Sequence[HostDeliveryKind] = (),
+    question: str, *, defaults: Sequence[HostDeliveryKind] = (), infer_default: bool = False,
+    stated_requirements: Sequence[Mapping[str, Any]] = (),
 ) -> PlanDeliverables:
     requests = delivery_requests(question)
+    requested = tuple(kind for kind, state in requests.items() if state is DeliveryRequest.REQUESTED)
+    excluded = tuple(kind for kind, state in requests.items() if state is DeliveryRequest.NOT_REQUESTED)
     check = tuple(kind for kind, state in requests.items() if state is DeliveryRequest.CHECK)
+    default = recommend_plan_deliverables(
+        question, stated_requirements=stated_requirements, requested=requested, excluded=excluded,
+    ) if infer_default and (check or not requested) else None
     return PlanDeliverables(
         requested=tuple(
             kind for kind, state in requests.items()
-            if state is DeliveryRequest.REQUESTED or (state is DeliveryRequest.UNMENTIONED and kind in defaults)
+            if state is DeliveryRequest.REQUESTED
+            or (not infer_default and state is DeliveryRequest.UNMENTIONED and kind in defaults)
         ),
-        excluded=tuple(kind for kind, state in requests.items() if state is DeliveryRequest.NOT_REQUESTED),
-        check=check, confirmed=not check, source="detector_prefill",
+        excluded=excluded,
+        check=check, confirmed=not (check or default), source="detector_prefill",
+        recommended_default=default,
+    )
+
+
+def recommend_plan_deliverables(
+    question: str, *, stated_requirements: Sequence[Mapping[str, Any]] = (),
+    requested: Sequence[HostDeliveryKind] = (), excluded: Sequence[HostDeliveryKind] = (),
+) -> RecommendedDeliverables:
+    if any(
+        row.get("kind") in {"delivery", "analysis"}
+        and (
+            "manuscript_pdf" in (row.get("deliverable_kinds") or ())
+            or manuscript_delivery_intent(str(row.get("quote") or ""))
+        )
+        for row in stated_requirements
+    ):
+        basis = "stated_manuscript_requirement"
+    elif manuscript_delivery_intent(question) or "manuscript_pdf" in requested:
+        basis = "request_manuscript_intent"
+    else:
+        basis = "no_manuscript_intent"
+    documents = ("manuscript_pdf", "references") if basis != "no_manuscript_intent" else ()
+    outputs = tuple(dict.fromkeys(
+        kind for kind in (*documents, *requested, "figures", "result_tables")
+        if kind not in excluded
+    ))
+    if basis == "no_manuscript_intent":
+        outputs = (*requested, "result_tables", "figures", "methods_results_summary")
+    return RecommendedDeliverables(basis=basis, outputs=outputs)
+
+
+def confirmed_deliverables_default(
+    selection: PlanDeliverables, default: RecommendedDeliverables,
+) -> PlanDeliverables:
+    requested = tuple(kind for kind in HOST_DELIVERY_KINDS if kind in default.outputs)
+    return PlanDeliverables(
+        requested=requested, excluded=selection.excluded,
+        deferred=tuple(kind for kind in selection.deferred if kind not in requested),
+        confirmed=True, source="system_default", recommended_default=default,
     )
 
 
@@ -967,15 +1017,27 @@ def bind_requested_host_delivery(plan: AnalysisPlan, *, question: str | None = N
 
 def bind_run_deliverables(
     plan: AnalysisPlan, *, question: str, defaults: Sequence[HostDeliveryKind] | None,
-    edit: Mapping[str, object] | None,
+    edit: Mapping[str, object] | None, infer_default: bool = False,
+    stated_requirements: Sequence[Mapping[str, Any]] = (), run_dir: Path | None = None,
 ) -> AnalysisPlan:
     """Apply tier defaults and record what the human changed on the review card."""
+    if infer_default and edit is None and run_dir is not None:
+        path = run_dir / "question_requirements.json"
+        if path.is_file():
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(record, Mapping) and record.get("question") == question:
+                stated_requirements = tuple(row for row in record.get("stated") or () if isinstance(row, Mapping))
     first = first_result(plan)
-    prefill = prefill_plan_deliverables(question, defaults=() if first else defaults or ())
+    prefill = prefill_plan_deliverables(
+        question, defaults=() if first else defaults or (),
+        infer_default=infer_default and edit is None, stated_requirements=stated_requirements,
+    )
     if edit is None:
         return bind_confirmed_host_delivery(plan, prefill)
 
     edited = PlanDeliverables.model_validate(edit)
+    if edited.source == "system_default":
+        return bind_confirmed_host_delivery(plan, edited)
     requested = edited.requested
     excluded = set(edited.excluded) | set(prefill.excluded)
     deferred = set(edited.deferred) if first else set()

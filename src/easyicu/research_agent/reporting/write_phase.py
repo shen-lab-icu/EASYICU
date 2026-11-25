@@ -3801,7 +3801,9 @@ def _record_host_deliveries(
         except (OSError, ValueError):
             continue
         deliveries[kind] = {"step_id": step_id, "sha256_by_artifact": digests}
-    write_host_delivery_receipt(run_dir, plan_sha256=plan_sha256, owners=owners, deliveries=deliveries)
+    write_host_delivery_receipt(
+        run_dir, plan_sha256=plan_sha256, owners=owners, deliveries=deliveries, selection=plan.deliverables,
+    )
 
 
 def _run_post_binding_causal_audit(

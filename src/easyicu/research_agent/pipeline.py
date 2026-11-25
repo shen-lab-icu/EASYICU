@@ -2849,6 +2849,7 @@ class ResearchAgentPipeline:
             plan = bind_run_deliverables(
                 _final_plan.bind_confirmed_outcome(plan, context=context), question=context.research_question,
                 defaults=self._config.default_plan_deliverables, edit=self._config.bound_plan_deliverables,
+                infer_default=self._config.infer_plan_deliverables is True, run_dir=run_dir,
             )
             from .planning.carried_population import bind_carried_population_limitations
             plan = bind_carried_population_limitations(plan, self._config.carried_unapplied_population_criteria)
