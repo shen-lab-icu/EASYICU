@@ -125,7 +125,7 @@ def prepare_pi_config_bundle(root: Path, config: EngineConfig) -> tuple[Path, Pa
     bundle.mkdir(mode=0o700, exist_ok=True)
     catalog_entries = list(registry.catalog(config))
     catalog_path, prompt_path, skills_dst = bundle / "tool_catalog.json", bundle / "system_prompt.md", bundle / "pi_skills"
-    catalog_path.write_text(json.dumps(catalog_entries, indent=2) + "\n", encoding="utf-8")
+    catalog_path.write_text(json.dumps(catalog_entries, separators=(",", ":")), encoding="utf-8")
     prompt_path.write_text(load_research_system_prompt(config), encoding="utf-8")
     catalog_path.chmod(0o400)
     prompt_path.chmod(0o400)
