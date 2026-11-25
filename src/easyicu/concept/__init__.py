@@ -13,6 +13,7 @@ import re
 import time
 import operator
 from collections import Counter, OrderedDict
+from functools import partial
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
@@ -1001,6 +1002,41 @@ _RESOLVER_CALLS: contextvars.ContextVar = contextvars.ContextVar(
 _TOP_CALL: contextvars.ContextVar = contextvars.ContextVar("easyicu_top_call", default=None)
 
 
+def _sofa_request_key(patient_ids, interval, aggregator, align_to_admission, options):
+    def scalar(value):
+        kind = type(value)
+        if value is None or kind in (str, int, bool):
+            return kind, value
+        if kind is pd.Timedelta:
+            return kind, value.asm8.dtype, value
+        if kind is float and value == value:
+            return kind, value.hex()
+        raise TypeError
+
+    def stays(values):
+        if type(values) not in (list, tuple, set, frozenset):
+            raise TypeError
+        return type(values), tuple(scalar(value) for value in values)
+
+    try:
+        # Retain types and order wherever caller inputs can affect the result.
+        cohort = (
+            tuple((scalar(name), stays(values)) for name, values in patient_ids.items())
+            if type(patient_ids) is dict
+            else stays(patient_ids)
+        )
+        return (
+            type(patient_ids),
+            cohort,
+            scalar(interval),
+            scalar(aggregator),
+            scalar(align_to_admission),
+            tuple((name, scalar(value)) for name, value in options.items()),
+        )
+    except TypeError:
+        return None
+
+
 class ConceptResolver:
     """Resolve concept definitions into concrete tabular data."""
 
@@ -1874,9 +1910,13 @@ class ConceptResolver:
         _skip_concept_cache: bool = False,  # 🔧 跳过概念缓存，用于回调内部加载
         availability_sink: Optional[MutableMapping[str, ConceptAvailabilityRecord]] = None,
         _typed_absence_sink: Optional[TypedAbsenceSink] = None,
+        sofa_cache: dict | None = None,
         **kwargs,  # Additional parameters for callbacks (e.g., win_length, worst_val_fun)
     ):
         names = [name for name in concept_names]
+        # An explicit cache can also be shared by consecutive calls for one batch.
+        if sofa_cache is None and "sep3" in names and "sofa" in names:
+            sofa_cache = {}
         defer_empty_columns_to_arrow = bool(
             kwargs.pop("_defer_empty_columns_to_arrow", False)
         )
@@ -2614,6 +2654,7 @@ class ConceptResolver:
                 kwargs,
                 _skip_concept_cache=_skip_concept_cache,
                 availability_context=availability_context,
+                                sofa_cache=sofa_cache,
             )
             declare_resolved_time_index(
                 concept_table, align_to_admission=align_to_admission,
@@ -2974,6 +3015,7 @@ class ConceptResolver:
         interval: Optional[pd.Timedelta] = None,
         align_to_admission: bool = True,
         availability_context: Optional[_AvailabilityLoadContext] = None,
+        sofa_cache: dict | None = None,
         **kwargs,  # Additional parameters for callbacks
     ) -> ICUTable:
         if minute_resolution_requested(kwargs, interval) and active_minute_rate_grid() is None:
@@ -3032,7 +3074,7 @@ class ConceptResolver:
             use_recursive = not has_direct_source
         
         if use_recursive:
-            return self._load_recursive_concept(
+            load_recursive = partial(self._load_recursive_concept,
                 concept_name,
                 definition,
                 data_source,
@@ -3043,6 +3085,27 @@ class ConceptResolver:
                 align_to_admission=align_to_admission,  # Pass align flag
                 **kwargs,  # Pass kwargs to recursive concept
             )
+            if concept_name == "sep3" and sofa_cache is not None:
+                return load_recursive(sofa_cache=sofa_cache)
+            if concept_name != "sofa" or definition.callback != "sofa_score" or sofa_cache is None:
+                return load_recursive()
+
+            options = dict(kwargs)
+            # SOFA always permits missing component inputs and defaults to a 24-hour window.
+            options.pop("_allow_missing_concept", None)
+            if options.get("win_length") is None:
+                options["win_length"] = pd.Timedelta(hours=24)
+            key = _sofa_request_key(patient_ids, interval, aggregator, align_to_admission, options)
+            if key is None:
+                return load_recursive()
+            key = (id(self), id(data_source), id(self.dictionary), *key)
+            with self._cache_lock:
+                if key in sofa_cache:
+                    return sofa_cache[key][-1].copy()
+                result = load_recursive()
+                if isinstance(result, ICUTable):
+                    sofa_cache[key] = (self, data_source, self.dictionary, result.copy())
+                return result
         
         # Check if this concept has a concept-level callback
         # Skip callback if _bypass_callback flag is set (to avoid infinite recursion)
@@ -8400,6 +8463,7 @@ class ConceptResolver:
         verbose: bool = True,
         interval: Optional[pd.Timedelta] = None,
         align_to_admission: bool = True,
+        sofa_cache: dict | None = None,
         **kwargs,  # Additional parameters for callbacks
     ) -> ICUTable:
         if not definition.callback:
@@ -8518,6 +8582,7 @@ class ConceptResolver:
             # already cached its hourly median under the default cache key.
             _skip_concept_cache=definition.callback == "bounds_qc",
             **sub_kwargs,  # Pass kwargs with allow_missing flag
+                         sofa_cache=sofa_cache if concept_name == "sep3" else None,
         )
 
         # 🔧 释放子概念加载过程中的碎片内存
@@ -10348,6 +10413,7 @@ class ConceptResolver:
         kwargs: Dict[str, object],
         _skip_concept_cache: bool = False,  # 🔧 跳过概念缓存
         availability_context: Optional[_AvailabilityLoadContext] = None,
+        sofa_cache: dict | None = None,
     ) -> ICUTable:
         # 🚀 优化：增强概念数据缓存（避免重复加载相同概念，如urine、vaso_ind、pafi）
         # 🔧 使用统一的 hash 函数，确保 list 和 dict 形式得到相同的 hash
@@ -10561,6 +10627,7 @@ class ConceptResolver:
                 align_to_admission=align_to_admission,
                 availability_context=availability_context,
                 **kwargs,
+                         sofa_cache=sofa_cache,
             )
             
             # CRITICAL: Expand WinTbl to time series if interval is specified
