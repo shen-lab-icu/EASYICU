@@ -210,6 +210,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
             raise LaunchError("leak_self_test_failed")
+        meter_mod.write_json(root / "work/engine_identity.json", engine_identity())
         fd = os.open(bridge, os.O_DIRECTORY)
         try:
             gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=event_time, source_override=source_override, skills_dir=root / "skills/pi_skills" if locked else None)
