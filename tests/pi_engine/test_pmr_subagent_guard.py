@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from tests.support.node import run_node
+
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 import pytest
@@ -341,7 +342,6 @@ def _read_guard_log(ws: Path) -> list[dict]:
 
 def _run_pi_json(pi_cli: Path, extensions: list[Path], env: dict[str, str], prompt: str) -> list[dict]:
     args = [
-        "node",
         str(pi_cli),
         "--mode",
         "json",
@@ -354,7 +354,7 @@ def _run_pi_json(pi_cli: Path, extensions: list[Path], env: dict[str, str], prom
     for ext in extensions:
         args.extend(["-e", str(ext)])
     args.append(prompt)
-    proc = subprocess.run(args, capture_output=True, text=True, env=env, timeout=60)
+    proc = run_node("node", *args, script_file=True, env=env, timeout=60)
     assert proc.returncode == 0, f"pi failed (rc={proc.returncode}): stderr={proc.stderr!r}\nstdout={proc.stdout[:1000]!r}"
     events = []
     for line in proc.stdout.splitlines():

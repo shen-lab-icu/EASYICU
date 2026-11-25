@@ -12,19 +12,23 @@ Verifies each skill under ``src/easyicu/pi_engine/skills/`` against:
 
 from __future__ import annotations
 
+from tests.support.node import run_node
+from tests.support.pi_skills import (
+    EXPECTED_SKILLS, FORBIDDEN_BENCHMARK_PATTERNS, ID_VALUE_PATTERN,
+    LONG_INTEGER_PATTERN, MAX_BYTES, MAX_DESCRIPTION_LENGTH, MAX_LINES, MIN_LINES,
+    PI_ENGINE_DIR, SKILLS_DIR, TOTAL_MAX_LINES, _skill_paths, parse_pi_frontmatter,
+)
+
 import json
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SKILLS_DIR = REPO_ROOT / "src" / "easyicu" / "pi_engine" / "skills"
 CARRYOVER_PATH = REPO_ROOT / "src" / "easyicu" / "pi_engine" / "DESIGN_CARRYOVER.md"
 CARRY_COMMENT_RE = re.compile(r"<!--\s*carry:\s*([^\s>]+)\s*-->")
 SUBSECTION_HOME_RE = re.compile(r"^###\s+.*`(?P<home>[^`]+)`")
@@ -46,71 +50,11 @@ PI_SKILLS_JS = (
     / "skills.js"
 )
 
-EXPECTED_SKILLS = (
-    "easyicu-data",
-    "easyicu-definitions",
-    "easyicu-study-design",
-    "easyicu-deliverables",
-    "easyicu-disclosure",
-)
-
 # Mirrors @earendil-works/pi-coding-agent 1.6.0 dist/core/skills.js:9-11,66
 MAX_NAME_LENGTH = 64
-MAX_DESCRIPTION_LENGTH = 1024
 NAME_PATTERN = re.compile(r"^[a-z0-9-]+$")
 
-# Size budget: per-file and total markdown lines across all skill files
-MIN_LINES = 15
-MAX_LINES = 60
-MAX_BYTES = 8192
-TOTAL_MAX_LINES = 600
-
 CJK_PATTERN = re.compile(r"[\u4e00-\u9fff]")
-
-# Disallowed identifier patterns (no 5+ digit numbers or explicit ID=value pairs)
-LONG_INTEGER_PATTERN = re.compile(r"\b\d{5,}\b")
-ID_VALUE_PATTERN = re.compile(
-    r"\b(?:subject_id|hadm_id|stay_id|icustay_id|patientunitstayid|patientid|admissionid)\s*[:=]\s*['\"]?\d+",
-    re.IGNORECASE,
-)
-
-# Disallowed benchmark / evaluation phrases
-FORBIDDEN_BENCHMARK_PATTERNS = (
-    re.compile(r"\bdev9\b", re.IGNORECASE),
-    re.compile(r"\bs2432\b", re.IGNORECASE),
-    re.compile(r"s2432_import_audit", re.IGNORECASE),
-    re.compile(r"easyicu_datalayer", re.IGNORECASE),
-    re.compile(r"sealed_ref", re.IGNORECASE),
-    re.compile(r"build_ref", re.IGNORECASE),
-    re.compile(r"\b51bf\b", re.IGNORECASE),
-    re.compile(r"\bde1\b", re.IGNORECASE),
-    re.compile(r"\be2_miiv\b", re.IGNORECASE),
-    re.compile(r"\bc180\b", re.IGNORECASE),
-    re.compile(r"\bpm2\b", re.IGNORECASE),
-    re.compile(r"\bs273\b", re.IGNORECASE),
-    re.compile(r"\bs2151\b", re.IGNORECASE),
-    re.compile(r"\bs2138\b", re.IGNORECASE),
-    re.compile(r"\bscorer\b", re.IGNORECASE),
-    re.compile(r"\brubric\b", re.IGNORECASE),
-    re.compile(r"\bbenchmark\b", re.IGNORECASE),
-)
-
-
-def parse_pi_frontmatter(raw_content: str) -> tuple[dict, str]:
-    """Mirror @earendil-works/pi-coding-agent dist/utils/frontmatter.js:4-25."""
-    content = raw_content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    assert content.startswith("---\n"), "Skill must start with '---\\n' YAML frontmatter delimiter"
-    end_idx = content.find("\n---", 3)
-    assert end_idx != -1, "Skill frontmatter missing closing '\\n---' delimiter"
-    yaml_str = content[4:end_idx]
-    body = content[end_idx + 4 :].strip()
-    parsed = yaml.safe_load(yaml_str)
-    assert isinstance(parsed, dict), "Frontmatter must parse to a YAML mapping"
-    return parsed, body
-
-
-def _skill_paths() -> list[Path]:
-    return sorted(p for p in SKILLS_DIR.glob("*.md") if not p.name.startswith("."))
 
 
 def test_expected_skill_files_exist() -> None:
@@ -241,11 +185,9 @@ def test_pi_coding_agent_1_6_0_loader_accepts_all_skills() -> None:
         "const xml = formatSkillsForPrompt(res.skills);"
         "console.log(JSON.stringify({ skills: res.skills, diagnostics: res.diagnostics, xml }));"
     )
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_script, PI_SKILLS_JS.as_uri(), str(SKILLS_DIR)],
-        check=True,
-        capture_output=True,
-        text=True,
+    proc = run_node(
+        "node", node_script, PI_SKILLS_JS.as_uri(), str(SKILLS_DIR),
+        module=True, check=True,
     )
     payload = json.loads(proc.stdout)
     assert payload["diagnostics"] == [], f"Unexpected pi skill diagnostics: {payload['diagnostics']}"
@@ -258,7 +200,6 @@ def test_pi_coding_agent_1_6_0_loader_accepts_all_skills() -> None:
         assert f"<name>{skill['name']}</name>" in payload["xml"]
 
 
-PI_ENGINE_DIR = Path(__file__).resolve().parents[2] / "src/easyicu/pi_engine"
 RUNNER = Path(__file__).resolve().parents[2] / "tools/pi_engine/pi_runner.mjs"
 PROMPT_ONLY_PATTERNS = (
     re.compile(r"(?<![A-Za-z0-9_])ho30(?![A-Za-z0-9_])", re.IGNORECASE),  # word-bounded, no path-like escape
@@ -387,5 +328,5 @@ def test_an_incomplete_export_does_not_end_the_run(text: str, exported: bool, in
     assert "input = incomplete ? INCOMPLETE_NUDGE : NUDGE;" in source
     script = ("let exported = false; let incomplete = false; const e = {name: 'pe_export_package'};"
               f"const text = {json.dumps(text)};" + block.group(1) + "\nconsole.log(JSON.stringify({exported, incomplete}));")
-    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    out = run_node("node", script, check=True, timeout=30)
     assert json.loads(out.stdout) == {"exported": exported, "incomplete": incomplete}

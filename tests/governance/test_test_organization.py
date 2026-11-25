@@ -12,7 +12,9 @@ DATE_NAMED_TEST = re.compile(r"(?:^|_)20\d{6}(?:_|\.py$)")
 OWNER_DIRECTORIES = {
     "benchmarks",
     "core",
+    "evo",
     "governance",
+    "pi_engine",
     "research_agent",
     "webserver",
 }

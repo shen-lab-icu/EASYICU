@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tests.pi_engine.test_pm2_skills import (
+from tests.support.pi_skills import (
     FORBIDDEN_BENCHMARK_PATTERNS,
     ID_VALUE_PATTERN,
     LONG_INTEGER_PATTERN,
@@ -13,11 +13,12 @@ from tests.pi_engine.test_pm2_skills import (
     MAX_LINES,
     MIN_LINES,
     PI_ENGINE_DIR,
-    PROMPT_ONLY_PATTERNS,
     SKILLS_DIR,
     TOTAL_MAX_LINES,
     _skill_paths,
 )
+
+from tests.pi_engine.test_pm2_skills import PROMPT_ONLY_PATTERNS
 
 STUDY_DESIGN_SKILL = SKILLS_DIR / "easyicu-study-design.md"
 DELIVERABLES_SKILL = SKILLS_DIR / "easyicu-deliverables.md"

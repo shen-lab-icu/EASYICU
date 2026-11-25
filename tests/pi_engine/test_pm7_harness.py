@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.support.node import run_node
+
 import ast
 import importlib.util
 import json
@@ -639,16 +641,16 @@ def test_codex_bridge_forwards_the_developer_system_prompt(private_scratch: Path
         "const out=translate(JSON.parse(s),{api:'a',provider:'p',id:'m'},0);"
         "process.stdout.write(JSON.stringify(out));});"
     )
-    proc = subprocess.run([str(sandbox_pi.node_binary()), "--input-type=module", "-e", script],
-                          input=json.dumps(request), capture_output=True, text=True, timeout=30)
+    proc = run_node(str(sandbox_pi.node_binary()), script, module=True,
+                    stdin_data=json.dumps(request), timeout=30)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
     assert out["systemPrompt"] == "SYSTEM RULES + SKILL"
     assert [message["role"] for message in out["messages"]] == ["user", "assistant", "toolResult"]
     assert out["messages"][2]["toolName"] == "pe_data_sources" and out["tools"][0]["name"] == "pe_data_sources"
     with_instructions = json.dumps({**request, "instructions": "BASE"})
-    proc = subprocess.run([str(sandbox_pi.node_binary()), "--input-type=module", "-e", script],
-                          input=with_instructions, capture_output=True, text=True, timeout=30)
+    proc = run_node(str(sandbox_pi.node_binary()), script, module=True,
+                    stdin_data=with_instructions, timeout=30)
     assert json.loads(proc.stdout)["systemPrompt"] == "BASE\n\nSYSTEM RULES + SKILL"
     bridge = (TOOLS_PI_DIR / "codex_bridge.mjs").read_text()
     assert "translate(req, model)" in bridge and "req.instructions ||" not in bridge

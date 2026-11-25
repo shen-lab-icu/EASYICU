@@ -10,6 +10,7 @@ such limit.
 from __future__ import annotations
 
 import subprocess
+import tempfile
 
 # ``node -`` lists "-" as process.argv[1]. Dropping it before the program runs
 # keeps the ``--eval`` layout harnesses read: process.argv[1] is the first
@@ -18,8 +19,10 @@ _EVAL_ARGV = "data:text/javascript,process.argv.splice(1,1)"
 
 
 def run_node(
-    node: str, program: str, *args: str, module: bool = False, **kwargs
-) -> subprocess.CompletedProcess[str]:
+    node: str, program: str, *args: str, module: bool = False,
+    stdin_data: str | None = None, background: bool = False,
+    script_file: bool = False, **kwargs
+) -> subprocess.CompletedProcess[str] | subprocess.Popen[str]:
     """``subprocess.run([node, "--eval", program, *args])`` without the argv limit.
 
     ``module`` runs the program as an ES module (``--input-type=module``).
@@ -27,12 +30,36 @@ def run_node(
     whatever the locale. ``check``, ``cwd``, ``env`` and ``timeout`` pass
     through to :func:`subprocess.run`.
 
+    ``stdin_data`` supplies input to a program via a temporary script file.
+    ``script_file`` runs an existing script with its native CLI arguments;
+    ``background`` returns a running script-file process instead of waiting for it.
+
     The argv preload rides in ``process.execArgv``, which ``child_process.fork``
     and ``Worker`` inherit by default: a harness that forks must pass its own
     ``execArgv`` or the child loses its ``argv[1]``.
     """
 
     check = kwargs.pop("check", False)
+    if script_file:
+        if stdin_data is not None or module:
+            raise ValueError("script_file cannot be combined with stdin_data or module")
+        if background:
+            if check:
+                raise ValueError("background cannot be combined with check")
+            return subprocess.Popen([node, program, *args], **kwargs)
+        return subprocess.run(
+            [node, program, *args], capture_output=True, encoding="utf-8", check=check, **kwargs
+        )
+    if background:
+        raise ValueError("background requires script_file")
+    if stdin_data is not None:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".mjs" if module else ".cjs") as script:
+            script.write(program)
+            script.flush()
+            return subprocess.run(
+                [node, "--import", _EVAL_ARGV, script.name, *args],
+                input=stdin_data, capture_output=True, encoding="utf-8", check=check, **kwargs,
+            )
     argv = [
         node,
         "--import",
