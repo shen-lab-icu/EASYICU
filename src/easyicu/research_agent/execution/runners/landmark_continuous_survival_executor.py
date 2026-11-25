@@ -1169,6 +1169,7 @@ def run_landmark_continuous_survival_suite(
     # constant one.  Otherwise they are a prespecified secondary model, which
     # data may leave without an estimate: it is then reported as such.
     interval_reason: Optional[str] = None
+    interval_variance = None
     try:
         time_varying_table = fit_piecewise_time_varying_cox(
             stepped_frame,
@@ -1219,6 +1220,7 @@ def run_landmark_continuous_survival_suite(
         time_varying_table = time_varying_table.assign(
             model_status="estimated", not_estimable_reason=None
         )
+        interval_variance = time_varying_table["variance_method"].iat[0]
 
     time_varying_table["exposure_increment"] = np.where(
         time_varying_table["is_exposure"].astype(bool), step.value, np.nan
@@ -1369,6 +1371,10 @@ def run_landmark_continuous_survival_suite(
             else {"descriptive_grouping_reason": grouping_reason}
         ),
         "time_varying_status": interval_reason or "estimated",
+        **(
+            {"time_varying_variance_estimator": interval_variance}
+            if interval_variance is not None else {}
+        ),
         "paper_authorization_allowed": not ph_violation,
         "interpretation": sealed.interpretation,
         "analysis_only": True,

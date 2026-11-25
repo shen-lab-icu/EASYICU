@@ -53,6 +53,7 @@ from ...contracts.manuscript_result_structure import PRIMARY_RESULT_HEADINGS_BY_
 from ...gates.publication_disclosure import SMALL_CELL_BELOW
 from ...schema import AnalysisPlan, AnalysisStep
 from ...methods.patient_cluster_survival import bind_groups, fit_landmark_cox, group_structure, groups_for
+from ...methods.time_varying_cox import TimeVaryingVarianceEstimator
 from .plausibility_receipt import render_standard_plausibility_receipt_code
 from .typed_input_binding import sole_typed_cohort_input
 
@@ -635,7 +636,8 @@ def _prevalence_sensitivity_fit(
         else:
             table = fit_piecewise_time_varying_cox(
                 model_frame, covariates=covariates, interval_cutpoints=cutpoints,
-                exposure_col=exposure, before_patient_refits=before_patient_refits, **columns,
+                exposure_col=exposure, before_patient_refits=before_patient_refits,
+                variance_estimator=sealed.interval_variance_estimator, **columns,
             )
             rows = table.loc[table["is_exposure"]]
             if len(rows) != len(cutpoints) + 1:
@@ -1406,6 +1408,7 @@ def _executed_survival_design(
     sealed: LandmarkSurvivalRuntimeAuthority,
     *,
     interval_model_not_estimable_reason: Optional[str] = None,
+    time_varying_variance_estimator: TimeVaryingVarianceEstimator | None = None,
 ) -> dict[str, Any]:
     """The design this run applied, read from the sealed contract it executed."""
 
@@ -1435,6 +1438,7 @@ def _executed_survival_design(
                 else [float(hour) for hour in sealed.prevalence_sensitivity_cutoffs_hours]
             ),
             interval_model_not_estimable_reason=interval_model_not_estimable_reason,
+            time_varying_variance_estimator=time_varying_variance_estimator,
         )
     )
 
@@ -1795,6 +1799,7 @@ def _run_landmark_survival_suite(
     time_varying_table = None
     exposure_intervals = None
     interval_reason: Optional[str] = None
+    interval_variance = None
     if sealed.time_varying_effect_method is not None:
         try:
             with progress.component("time_varying_cox", optional=not ph_violation) as check_refits:
@@ -1805,6 +1810,7 @@ def _run_landmark_survival_suite(
                     covariates=covariates,
                     interval_cutpoints=sealed.time_varying_interval_cutpoints_days,
                     exposure_col=sealed.derived_exposure_column,
+                    variance_estimator=sealed.interval_variance_estimator,
                     before_patient_refits=check_refits,
                 )
         except (_LandmarkBudgetExceeded, TimeVaryingCoxError) as error:
@@ -1855,6 +1861,7 @@ def _run_landmark_survival_suite(
             time_varying_table = time_varying_table.assign(
                 model_status="estimated", not_estimable_reason=None
             )
+            interval_variance = time_varying_table["variance_method"].iat[0]
 
     # The prevalence-definition sensitivity analysis: every hour of the sealed
     # grid also excludes the exposed records first recorded by it, from the
@@ -2108,6 +2115,10 @@ def _run_landmark_survival_suite(
             if sealed.time_varying_effect_method is not None
             else {}
         ),
+        **(
+            {"time_varying_variance_estimator": interval_variance}
+            if interval_variance is not None else {}
+        ),
         "paper_authorization_allowed": not ph_violation,
         "interpretation": sealed.interpretation,
         "analysis_only": True,
@@ -2150,7 +2161,8 @@ def _run_landmark_survival_suite(
         # roots first and then this order, so the design's few numbers bind
         # as one exact Methods fact whatever the size of the rest.
         EXECUTED_METHOD_DESIGN_KEY: _executed_survival_design(
-            sealed, interval_model_not_estimable_reason=interval_reason
+            sealed, interval_model_not_estimable_reason=interval_reason,
+            time_varying_variance_estimator=interval_variance,
         ),
         "typed_cohort_input": input_product,
         "input_evidence_id": input_evidence_id,

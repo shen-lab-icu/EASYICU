@@ -66,6 +66,82 @@ def _prefix_cox_scores(fitter, X, E, weights):
     return (event[:, None] * (x - mean) - phi[:, None] * expected) * weights[:, None]
 
 
+def _efron_interval_scores(x, start, stop, event, coefficients):
+    """Compute Lin–Wei score residuals within one piecewise interval.
+
+    Each row is at risk at event times in (start, stop]. Subtract endpoint
+    prefix sums for its expected score, then correct tied failures for their
+    fractional removal during the Efron substeps.
+    """
+    failures = np.flatnonzero(event)
+    if not len(failures):
+        return np.zeros_like(x)
+    times, tie, counts = np.unique(stop[failures], return_inverse=True, return_counts=True)
+    first = np.r_[0, counts.cumsum()[:-1]]
+    substep = np.arange(len(failures)) - np.repeat(first, counts)
+    fraction = substep / np.repeat(counts, counts)
+    substep_tie = np.repeat(np.arange(len(times)), counts)
+
+    left = np.searchsorted(times, start, side="right")
+    right = np.searchsorted(times, stop, side="right")
+    at_risk = left < right
+    x = x - x[at_risk].mean(axis=0)
+    eta = x @ coefficients
+    risk = np.zeros(len(x))
+    risk[at_risk] = np.exp(eta[at_risk] - eta[at_risk].max())
+    moments = np.column_stack((risk, risk[:, None] * x))
+    changes = np.zeros((len(times) + 1, moments.shape[1]))
+    np.add.at(changes, right, moments)
+    np.add.at(changes, left, -moments)
+    tied = np.zeros_like(changes[:-1])
+    np.add.at(tied, tie, moments[failures])
+    adjusted = (
+        changes[:0:-1].cumsum(axis=0)[::-1][substep_tie]
+        - fraction[:, None] * tied[substep_tie]
+    )
+    denominator = adjusted[:, :1]
+    if not np.isfinite(adjusted).all() or np.any(denominator <= 0):
+        raise ValueError("invalid Efron risk sums for patient covariance")
+    mean = adjusted[:, 1:] / denominator
+    integrals = np.column_stack((np.ones(len(mean)), mean)) / denominator
+
+    prefix = np.vstack((np.zeros((1, moments.shape[1])), integrals.cumsum(axis=0)))
+    boundaries = np.r_[first, len(failures)]
+    expected = prefix[boundaries[right]] - prefix[boundaries[left]]
+    scores = risk[:, None] * (expected[:, 1:] - x * expected[:, :1])
+
+    event_mean = np.add.reduceat(mean, first, axis=0) / counts[:, None]
+    correction = np.add.reduceat(integrals * fraction[:, None], first, axis=0)[tie]
+    scores[failures] += (
+        x[failures] - event_mean[tie]
+        + risk[failures, None] * (x[failures] * correction[:, :1] - correction[:, 1:])
+    )
+    return scores
+
+
+def counting_process_covariance(
+    x, start, stop, event, groups, coefficients, information_inverse, cutpoints,
+):
+    """Cluster the scores and apply the bread of the unweighted Efron fit.
+
+    No episode row spans a cutpoint, so score integration can restart at
+    each cutpoint. Scaling hazards within each block prevents predictors
+    in other intervals from dominating its risk weights. Patient scores
+    still sum across all blocks before the outer product.
+    """
+    cluster, labels = pd.factorize(groups, sort=False)
+    if len(labels) < 2:
+        raise ValueError("patient covariance requires at least two clusters")
+    cluster_scores = np.zeros((len(labels), x.shape[1]))
+    intervals = np.searchsorted(cutpoints, start, side="right")
+    for index in range(len(cutpoints) + 1):
+        rows = intervals == index
+        scores = _efron_interval_scores(x[rows], start[rows], stop[rows], event[rows], coefficients)
+        np.add.at(cluster_scores, cluster[rows], scores)
+    influences = cluster_scores @ information_inverse
+    return influences.T @ influences
+
+
 def fit_landmark_cox(frame, *, duration_col, event_col, robust_progress=None):
     """Fit the lifelines Efron Cox model with its patient sandwich covariance.
 
@@ -120,13 +196,14 @@ def has_repeated_patients(frame):
     return groups is not None and len(pd.unique(groups)) < len(groups)
 
 
-def jackknife_covariance(frame, estimate):
+def jackknife_covariance(frame, estimate, *, groups=None):
     """Delete one whole patient at a time; never delete individual stays.
 
     This fallback serves estimators without an analytic patient sandwich.
     Every deletion must be estimable. There is no successful-only variance.
     """
-    groups = groups_for(frame)
+    if groups is None:
+        groups = groups_for(frame)
     if groups is None:
         raise ValueError("patient jackknife requires bound grouping")
     unique = pd.unique(groups)
@@ -212,8 +289,8 @@ def clustered_ph_test(
     )
 
 
-def clustered_interval_table(frame, table, estimate):
-    covariance = jackknife_covariance(frame, estimate)
+def clustered_interval_table(frame, table, estimate, *, groups):
+    covariance = jackknife_covariance(frame, estimate, groups=groups)
     se = np.sqrt(np.maximum(np.diag(covariance), 0))
     result = table.copy()
     beta = result["coefficient"].to_numpy(dtype=float)
