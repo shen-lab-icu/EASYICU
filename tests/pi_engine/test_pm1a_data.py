@@ -1,5 +1,8 @@
 from importlib import import_module
+import json
 import logging
+import re
+from threading import Thread
 from types import SimpleNamespace
 
 import pandas as pd
@@ -144,6 +147,45 @@ def test_build_reports_rounded_and_suppressed_schema_only(tools_data, context, d
     )
     assert result.data["cohort_flow"]["first_icu_stay"]["excluded"] == "<10"
     assert "Synthetic loader diagnostic" not in caplog.text
+
+
+def test_extraction_warning_stays_out_of_logs_and_tool_output(tools_data, context, demo_stub, caplog, monkeypatch):
+    from easyicu.pi_engine.registry import dispatch
+
+    warning = "dropping %d X row(s) outside the ICU episode"
+    original = tools_data.api.load_concepts
+
+    def warn():
+        logging.getLogger("easyicu.concept").warning(warning, 7)
+
+    def extract(key, **kwargs):
+        warn()
+        worker = Thread(target=warn)
+        worker.start()
+        worker.join()
+        return original(key, **kwargs)
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", extract)
+    result = dispatch("pe_data_build_table", {
+        "name": "synthetic_table", "population": {"adult": True, "icu_stays": "first"},
+        "concepts": [{"key": "synthetic_exposure", "window": {"start_hours": 0, "end_hours": 1},
+                      "aggregation": "mean"}],
+        "outcomes": ["death"],
+    }, context)
+    assert result["status"] == "ok"
+    surface = json.dumps({key: result[key] for key in ("summary", "data", "files")})
+    assert "outside the ICU episode" not in surface
+    assert re.search(r"\b7\b", surface) is None
+    assert not any(record.msg == warning for record in caplog.records)
+
+    result = dispatch("pe_sandbox_run_python", {
+        "code": f"import sys\nprint({warning!r} % 7, file=sys.stderr)",
+    }, context)
+    assert result["error_code"] == "sandbox_output_rejected"
+    assert result["data"] == {"reason": "unsafe_stream"}
+    surface = json.dumps({key: result[key] for key in ("summary", "data", "files")})
+    assert "outside the ICU episode" not in surface
+    assert re.search(r"\b7\b", surface) is None
 
 
 def test_build_refuses_unverified_source_before_reading_rows(tools_data, context, demo_stub, monkeypatch):

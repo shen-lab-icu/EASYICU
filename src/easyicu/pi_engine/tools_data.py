@@ -9,6 +9,7 @@ from math import lcm
 import os
 from pathlib import Path
 import re
+import stat
 from threading import get_ident
 from typing import Annotated, Literal, get_args
 from uuid import uuid4
@@ -17,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from easyicu import api
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
@@ -34,10 +35,11 @@ from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS, stru
 from easyicu.patient_filter import PatientFilter
 from easyicu.research_agent.acquisition.first_icu_stay import COORDINATE_FLAG_COLUMN, COORDINATE_STAY_COLUMN
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
 from easyicu.resources import load_data_sources, matching_concept_variants, registered_definition, registered_variant_ids
-from easyicu.runtime.platform_compat import SecureDirectory
+from easyicu.runtime.platform_compat import SecureDirectory, open_nofollow
 from easyicu.scores import icu_mortality
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
 from easyicu.table.utils import aggregate_by
@@ -63,6 +65,74 @@ LandmarkHours = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
 
 class EmptyParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class Refused(ValueError):
+    """A fixed, non-identifying source or EVO failure code."""
+
+
+class SnapshotEntry(EmptyParams):
+    snapshot_id: str
+    database: str
+    release: str
+    restriction: str
+    role: Literal["dev", "evolve", "held_out"]
+    path: str
+    manifest: dict[str, str] = Field(min_length=1)
+
+
+def input_hashes(root: Path, *, task: bool = False, expected: dict[str, str] | None = None) -> dict[str, str]:
+    if not root.is_dir() or root.is_symlink():
+        raise Refused("invalid_input_directory")
+    result, directories = {}, [root]
+    for directory in directories:
+        for member in directory.iterdir():
+            key = member.relative_to(root).as_posix()
+            if task and re.search(r"sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)|baseline_s2432", key, re.I):
+                raise Refused("invalid_task_member")
+            mode = member.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                directories.append(member)
+            elif stat.S_ISREG(mode) and (expected is None or key in expected):
+                result[key] = sha256_file(member)
+            else:
+                raise Refused("invalid_input_member")
+    return result
+
+
+def bind_snapshot(snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()) -> SnapshotEntry:
+    default = Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
+    registry = os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default)
+    try:
+        with open(registry, "rb", opener=lambda p, f: open_nofollow(p, f | os.O_NONBLOCK)) as stream:
+            info = os.fstat(stream.fileno())
+            if info.st_mode != stat.S_IFREG | 0o600 or info.st_uid != os.getuid():
+                raise ValueError
+            entries = TypeAdapter(list[SnapshotEntry]).validate_json(stream.read())
+        matches = [entry for entry in entries if entry.snapshot_id == snapshot_id]
+        if len(matches) > 1:
+            raise ValueError
+    except (OSError, ValueError):
+        raise Refused("snapshot_registry_invalid") from None
+    if not matches:
+        raise Refused("snapshot_unregistered")
+    entry, = matches
+    if entry.role not in {"evolve", "dev"}:
+        raise Refused("snapshot_role_refused")
+    if entry.database != database:
+        raise Refused("snapshot_database_mismatch")
+    path = Path(entry.path)
+    try:
+        if path.resolve(strict=True) != path or any(path.is_relative_to(d) or d.is_relative_to(path) for d in excluded):
+            raise ValueError
+    except (OSError, ValueError, RuntimeError):
+        raise Refused("snapshot_path_refused") from None
+    try:
+        if input_hashes(path, expected=entry.manifest) != entry.manifest:
+            raise ValueError
+    except (OSError, ValueError):
+        raise Refused("snapshot_manifest_mismatch") from None
+    return entry
 
 
 class SearchParams(EmptyParams):
@@ -497,7 +567,7 @@ def _mute_extraction_logs() -> Iterator[None]:
     thread = get_ident()
 
     def allow(record: logging.LogRecord) -> bool:
-        return record.thread != thread
+        return record.thread != thread and not (record.name + ".").startswith("easyicu.concept.")
 
     loggers = [logging.getLogger(), *tuple(logging.Logger.manager.loggerDict.values())]
     handlers = {handler for logger in loggers for handler in getattr(logger, "handlers", ())}
@@ -635,11 +705,14 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         profile = _profile(ctx)
         database = profile.schema_database
         source = Path(ctx.source["path"])
-        demo = verified_public_demo_raw(source)
+        if ctx.source.get("binding") == "evaluator_snapshot":
+            entry = bind_snapshot(ctx.source["snapshot_id"], ctx.source["database"])
+            if source != Path(entry.path) or ctx.source["registry_entry_sha256"] != canonical_sha256(entry.model_dump()):
+                raise ValueError
+        elif (demo := verified_public_demo_raw(source)) is None or demo.database != database:
+            raise ValueError
     except (KeyError, TypeError, ValueError, OSError):
-        return _error("A verified, bound public demo source is required.")
-    if demo is None or demo.database != database:
-        return _error("A verified, bound public demo source is required.")
+        return _error("A verified, bound analysis source is required.")
     if any(
         registered_definition(column.key) is None and not profile.concept(column.key).defined
         for column in columns

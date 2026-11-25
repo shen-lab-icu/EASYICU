@@ -65,6 +65,8 @@ class EngineWorkspace:
     def session_settings(self, session_id: str) -> Path:
         return _workspace_path(self.root, *self.project_parts, "sessions", _coordinate(session_id), "engine_config.json")
     def create_run(self, session_id: str, run_id: str, source: Mapping[str, Any], config: EngineConfig) -> ToolContext:
+        if source.get("binding") == "evaluator_snapshot":
+            raise ValueError("evaluator_snapshot_hosted_refused")
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid PI engine workspace run coordinate.")
         runs = _workspace_path(self.root, *self.study_parts, "runs")
