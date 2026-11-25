@@ -104,7 +104,7 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
         parameters = spec.params.model_json_schema()
         properties = parameters.get("properties", {})
         if spec.name.startswith("pe_methods_"):
-            label = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            label = {"type": "string"}  # optional; omitted means None (S2651)
             properties.update({key: label for key in ENDPOINT_LABELS})
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Discovery idea name."},

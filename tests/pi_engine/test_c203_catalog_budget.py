@@ -60,7 +60,7 @@ def test_catalog_only_shallows_oversized_schemas():
         properties = full.get("properties", {})
         if spec.name.startswith("pe_methods_"):
             # G2 endpoint labels are catalog-only; dispatch strips them before the method model.
-            label = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            label = {"type": "string"}
             properties.update({key: label for key in ENDPOINT_LABELS})
         if spec.group == "methods" and "table_path" in properties:
             properties.update(
