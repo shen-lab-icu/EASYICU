@@ -116,6 +116,15 @@ EXPECTED_PI_COPILOT_ROUTES = [
         "/api/copilot/pi/resource-status",
         "get_pi_copilot_resource_status",
     ),
+    ("GET", "/api/copilot/pi/engine-config", "get_pi_engine_config"),
+    ("PUT", "/api/copilot/pi/engine-config", "put_pi_engine_config"),
+    ("GET", "/api/copilot/pi/engine-runs", "get_pi_engine_runs"),
+    ("GET", "/api/copilot/pi/engine-runs/{run_id}/receipt", "get_pi_engine_receipt"),
+    (
+        "GET",
+        "/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}",
+        "get_pi_engine_run_file",
+    ),
     (
         "POST",
         "/api/copilot/pi/session-maintenance",

@@ -2947,5 +2947,10 @@
     "guarded_fields": [],
     "writes": "instance home",
     "write_owner": "Instance project root, session replay and content-addressed candidate evidence; host resolves all locations."
-  }
+  },
+  {"method": "GET", "route": "/api/copilot/pi/engine-config", "fields": ["query:project_id"], "reaches": "Initialized project workspace and PI engine configuration.", "protection": "hosted.guard_request; project registry resolves the workspace.", "writes": "instance home", "write_owner": "PI engine configuration owner uses the project workspace."},
+  {"method": "PUT", "route": "/api/copilot/pi/engine-config", "fields": ["query:project_id"], "reaches": "Initialized project workspace and validated PI engine configuration.", "protection": "hosted.guard_request; project registry resolves the workspace; typed configuration is validated.", "writes": "instance home", "write_owner": "PI engine configuration owner saves within the project workspace."},
+  {"method": "GET", "route": "/api/copilot/pi/engine-runs", "fields": ["query:project_id"], "reaches": "Initialized project and its PI engine run receipts.", "protection": "hosted.guard_request; project registry and run workspace checks.", "writes": "instance home", "write_owner": "PI engine run owner reads the project workspace."},
+  {"method": "GET", "route": "/api/copilot/pi/engine-runs/{run_id}/receipt", "fields": ["path:run_id"], "reaches": "PI engine run receipt in the instance workspace.", "protection": "hosted.guard_request; run coordinate validation and unique run lookup.", "writes": "instance home", "write_owner": "PI engine run owner reads the instance workspace."},
+  {"method": "GET", "route": "/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}", "fields": ["path:run_id", "path:relative_path"], "reaches": "Receipt-listed PI engine public file in the instance workspace.", "protection": "hosted.guard_request; unique run lookup, public directory confinement and receipt digest validation.", "writes": "instance home", "write_owner": "PI engine run owner reads the instance workspace."}
 ]
