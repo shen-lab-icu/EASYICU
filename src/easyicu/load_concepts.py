@@ -687,15 +687,11 @@ class ConceptLoader:
         user_concept_workers = kwargs.get('concept_workers')
         if user_concept_workers is None:
             # 自动计算最佳并行数
-            import os
+            from .runtime.parallel_config import get_cpu_count
+
             num_concepts = len(concept_objs)
-            if num_concepts >= 3:
-                cpu_count = os.cpu_count() or 4
-                parallel_workers = min(num_concepts, max(2, cpu_count // 2))
-            elif num_concepts == 2:
-                parallel_workers = 2
-            else:
-                parallel_workers = 1
+            cpu_count = get_cpu_count()
+            parallel_workers = max(1, min(num_concepts, cpu_count, max(2, cpu_count // 2)))
         else:
             parallel_workers = user_concept_workers
             
