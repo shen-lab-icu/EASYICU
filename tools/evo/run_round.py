@@ -96,6 +96,6 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(int(main().stop in {"isolation", "integrity"}))
+        raise SystemExit(int(main().stop_reason in {"isolation", "integrity"}))
     except Exception as exc:
         raise SystemExit(type(exc).__name__) from None

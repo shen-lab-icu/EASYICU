@@ -1,4 +1,5 @@
 import json
+import runpy
 import shlex
 import sys
 from hashlib import sha256
@@ -52,7 +53,7 @@ def test_pack(tmp_path, fault):
         build_packs(pack, tasks)
 
 
-@pytest.mark.parametrize("fault", "denied work pack link unknown good".split())
+@pytest.mark.parametrize("fault", "denied work pack link unknown good 0 1".split())
 def test_cli(tmp_path, monkeypatch, fault):
     from tools.evo import run_round
 
@@ -89,7 +90,8 @@ json.dump(hooks[sys.argv[1]](), sys.stdout)
     if fault == "unknown":
         assert set(run_round.parser()._option_string_actions) == set(args[::2])
         args.append("--unknown")
-    if fault != "good":
+    stop_reasons = {"0": "budget", "1": "isolation"}
+    if fault != "good" and fault not in stop_reasons:
         error = ValueError if fault == "unknown" else locks.IntegrityError
         match = {"denied": "manifest denied", "unknown": None}.get(fault, "custody")
         with pytest.raises(error, match=match):
@@ -109,6 +111,14 @@ json.dump(hooks[sys.argv[1]](), sys.stdout)
     fields = "sent_system_sha256 sent_system_bytes pre_lock_sha256 post_lock_sha256"
     receipt = dict.fromkeys(fields.split(), "fake")
     monkeypatch.setattr(locks, "run_audit", lambda _: receipt)
+    if fault in stop_reasons:
+        monkeypatch.setattr(sys, "argv", [run_round.__file__, *args])
+        result = runner.RoundResult("synthetic", stop_reasons[fault])
+        monkeypatch.setattr(runner, "run_rounds", lambda *args, **kwargs: result)
+        with pytest.raises(SystemExit) as caught:
+            runpy.run_path(run_round.__file__, run_name="__main__")
+        assert caught.value.code == int(fault)
+        return
     run_round.main(args)
     ledger = work / "ledger/ledger.jsonl"
     runner.verify_ledger(ledger)
