@@ -1018,10 +1018,13 @@ def _sofa_request_key(patient_ids, interval, aggregator, align_to_admission, opt
             raise TypeError
         return type(values), tuple(scalar(value) for value in values)
 
+    if type(patient_ids) is dict and len(patient_ids) != 1:
+        return None
+
     try:
         # Retain types and order wherever caller inputs can affect the result.
         cohort = (
-            tuple((scalar(name), stays(values)) for name, values in patient_ids.items())
+            tuple((scalar(name), stays(values)) for name, values in sorted(patient_ids.items()))
             if type(patient_ids) is dict
             else stays(patient_ids)
         )
@@ -1031,7 +1034,8 @@ def _sofa_request_key(patient_ids, interval, aggregator, align_to_admission, opt
             scalar(interval),
             scalar(aggregator),
             scalar(align_to_admission),
-            tuple((name, scalar(value)) for name, value in options.items()),
+            tuple((name, scalar(value)) for name, value in sorted(options.items())),
+            scalar(active_minute_rate_grid()),
         )
     except TypeError:
         return None
@@ -1915,7 +1919,10 @@ class ConceptResolver:
     ):
         names = [name for name in concept_names]
         # An explicit cache can also be shared by consecutive calls for one batch.
-        if sofa_cache is None and "sep3" in names and "sofa" in names:
+        # The caller must reset sofa_cache for each batch.
+        if _skip_concept_cache:
+            sofa_cache = None
+        elif sofa_cache is None and "sep3" in names and "sofa" in names:
             sofa_cache = {}
         defer_empty_columns_to_arrow = bool(
             kwargs.pop("_defer_empty_columns_to_arrow", False)
@@ -3025,7 +3032,7 @@ class ConceptResolver:
                 return self._load_single_concept(
                     concept_name, data_source, aggregator=aggregator, patient_ids=patient_ids,
                     verbose=verbose, interval=interval, align_to_admission=align_to_admission,
-                    availability_context=availability_context, **kwargs,
+                    availability_context=availability_context, sofa_cache=sofa_cache, **kwargs,
                 )
         storage: ConceptDataSourceStorage = data_source
         # 🔧 批量加载模式：减少诊断输出
