@@ -127,7 +127,12 @@ def test_stub_gateway_searches_and_records_staged_literature(tmp_path, stub_pdf,
     assert (packet / "references.bib").read_text(encoding="utf-8") == bib
     assert dispatch("pe_export_package", {}, ToolContext(
         "synthetic", "synthetic", work, {}, EngineConfig(engine="pi"), work / "guard.jsonl",
-    ))["data"].get("reason") is None
+    ))["data"] == {
+        "analysis_status": "not_completed",
+        "protocol": "missing",
+        "reason": "protocol_missing",
+        "protocol_nudged": True,
+    }
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required")

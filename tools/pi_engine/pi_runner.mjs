@@ -74,19 +74,24 @@ const deadline = Date.now() + Number(process.env.PI_ENGINE_WALL_S || 1800) * 100
 const NUDGE = "The study is not finished: pe_export_package has not succeeded yet. Continue with the pe_* tools now. "
   + "A failed or privacy-blocked tool result is feedback: change the request and carry on. "
   + "Finish with pe_results_record, pe_results_write_manuscript and pe_export_package.";
-const INCOMPLETE_NUDGE = "The exported package records the analysis as not completed. Time remains, so recover now: "
-  + "read the error data of the failed tool results, correct the request, or compute the estimate with pe_sandbox_run_python. "
-  + "If the bibliography is empty, find supporting sources with pe_literature_search and record their citation_keys. "
-  + "Then record the result, rewrite the manuscript and export again.";
+const INCOMPLETE_NUDGE = "Resolve protocol, analysis, or bibliography findings and retry export.";
 if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const customTools = JSON.parse(fs.readFileSync(process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
     name: e.name, label: e.name, description: e.description || e.name,
     parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
     async execute(_callId, args) {
       const text = await callToolBridge(e.name, args);
-    if (e.name === "pe_export_package" && /"status"\s*:\s*"ok"/.test(text)) {
-      incomplete = /"analysis_status"\s*:\s*"not_completed"/.test(text);
-      exported = !incomplete;
+    if (e.name === "pe_export_package") {
+      let result;
+      try {
+        result = JSON.parse(text);
+      } catch {
+        result = {};
+      }
+      if (result?.status === "ok") {
+        exported = ["completed", "completed_not_estimable"].includes(result.data?.analysis_status);
+        incomplete = !exported;
+      }
     }
       return { content: [{ type: "text", text }], details: {} };
     },

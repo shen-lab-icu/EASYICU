@@ -5,9 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    model_serializer,
+    model_validator,
+)
 
 ToolGroup = Literal[
     "data",          # sources, cohorts, outcomes, analysis-table export (M1a)
@@ -99,6 +106,20 @@ class Definition(BaseModel):
     )
 
 
+NotEstimable = Literal[
+    "concept_unavailable",
+    "outcome_horizon_unavailable",
+    "insufficient_events",
+    "model_not_identifiable",
+    "design_not_supported",
+    "computation_failed",
+    "source_unavailable",
+]
+EstimateStatus = Literal["delivered", "completed_with_suppression", "not_estimable"]
+ENDPOINT_LABELS = ("endpoint_id", "variant_id")
+_ESTIMATE_METADATA = (*ENDPOINT_LABELS, "not_estimable_reason", "error_code")
+
+
 class Estimate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
@@ -114,6 +135,48 @@ class Estimate(BaseModel):
     model_id: str | None = None
     supported: bool = True
     unsupported_reason: str | None = None
+    endpoint_id: str | None = None
+    variant_id: str | None = None
+    declared_status: EstimateStatus | None = Field(default=None, alias="status", exclude=True)
+    not_estimable_reason: NotEstimable | None = None
+    error_code: str | None = None
+
+
+    def completion_status(self, min_cell: int) -> EstimateStatus:
+        if self.unsupported_reason == "small_cell" or (
+            self.supported
+            and any(count is not None and count < min_cell for count in (self.n, self.events))
+        ):
+            return "completed_with_suppression"
+        return "delivered" if self.supported else "not_estimable"
+
+    @computed_field
+    @property
+    def status(self) -> EstimateStatus:
+        return self.completion_status(EngineConfig().min_cell)
+
+    @model_validator(mode="after")
+    def _validate_status(self):
+        if self.declared_status is not None and self.declared_status != self.status:
+            raise ValueError("estimate status disagrees with support or suppression")
+        if self.not_estimable_reason is not None and (
+            self.status != "not_estimable"
+            or self.unsupported_reason in get_args(NotEstimable)
+            and self.unsupported_reason != self.not_estimable_reason
+        ):
+            raise ValueError("estimate reason disagrees with support or the unsupported reason")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = {
+            key: value
+            for key, value in handler(self).items()
+            if value is not None or key not in _ESTIMATE_METADATA
+        }
+        if self.declared_status is None and not any(key in data for key in _ESTIMATE_METADATA):
+            data.pop("status", None)
+        return data
 
 
 class ResultTable(BaseModel):

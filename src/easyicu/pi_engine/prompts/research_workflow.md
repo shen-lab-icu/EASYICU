@@ -35,6 +35,8 @@ Summarize the plan and applicable advisory adjustments, then call `questionnaire
 2. Run `pe_validators_*` and `pe_numeric_audit_*` on the generated results.
 3. If validators flag issues, dispatch a targeted fix to `subagent` with `agent: "analyst"` and re-check with `pe_validators_*`.
 
+- At CP2, prepare the frozen protocol with `kind`, `estimand`, `index_time`, and `sensitivity_variants`. Set `amends` for a revision.
+
 ## Stage 3 — Writer, Advisory Auditor & Revise (Round 2)
 1. Call `subagent` with `agent: "writer"` to draft `<ws>/manuscript/manuscript.md` and `<ws>/manuscript/references.bib` grounded strictly in `result_tables.json` and `pe_literature_*`.
 2. Call `subagent` with `agent: "auditor"` to perform an advisory validation and numeric binding audit (`pe_validators_*`, `pe_numeric_audit_*`). Log the round in `work/receipts/run_receipt.json`; never block.

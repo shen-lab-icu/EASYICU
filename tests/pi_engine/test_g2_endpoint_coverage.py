@@ -1,0 +1,242 @@
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from pydantic import ValidationError
+
+from easyicu.pi_engine import discovery_safeguards, tools_results
+from easyicu.pi_engine.contracts import (
+    EngineConfig,
+    Estimate,
+    ResultsDocument,
+    ToolContext,
+)
+from easyicu.pi_engine.receipts import read_analysis, record_analysis
+from easyicu.pi_engine.registry import catalog, dispatch
+
+
+METHOD = "pe_methods_logistic"
+MODEL = {"outcome": "response", "covariates": ["intervention"]}
+ARGS = {"table_path": "tables/synthetic.parquet", "model": MODEL}
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    for directory in ("manuscript", "receipts", "results"):
+        (tmp_path / directory).mkdir()
+    for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
+        (tmp_path / "manuscript" / name).write_text("Synthetic artifact")
+    return ToolContext(
+        "session",
+        "run",
+        tmp_path,
+        {"database": "miiv"},
+        EngineConfig(engine="pi"),
+        tmp_path / "guard",
+    )
+
+
+def estimate(name="main", **kwargs):
+    return {
+        "id": name,
+        "label": name,
+        "measure": "OR",
+        "estimate": 1.5,
+        "method": "logistic",
+        **kwargs,
+    }
+
+
+def freeze(ctx, *ids):
+    with patch.object(discovery_safeguards, "_registered", return_value=True):
+        result = dispatch(
+            "pe_spec_freeze",
+            {
+                "idea_id": "synthetic",
+                "discovery_db": "miiv",
+                "population": {},
+                "exposure": {"key": "intervention"},
+                "outcome": {"key": "response"},
+                "covariates": [],
+                "method": {
+                    "tool": METHOD,
+                    "arguments": {**ARGS, "table_path": "tables/synthetic.parquet"},
+                },
+                "endpoints": [
+                    {
+                        "id": name,
+                        "priority": "primary",
+                        "kind": "effect",
+                        "outcome": {"key": "response"},
+                        "exposure": "intervention",
+                        "measure": "OR",
+                    }
+                    for name in ids
+                ],
+            },
+            ctx,
+        )
+    assert result["status"] == "ok"
+
+
+def record(ctx, *estimates):
+    result = tools_results._record(
+        tools_results.RecordResultsParams(
+            question="Synthetic question", database="miiv", estimates=list(estimates)
+        ),
+        ctx,
+    )
+    assert result.status == "ok"
+
+
+def export(ctx):
+    result = tools_results._export(tools_results.ExportPackageParams(), ctx)
+    assert result.status == "ok"
+    return result.data
+
+
+def analysis(ctx, row, *, model=MODEL):
+    record_analysis(
+        ctx,
+        METHOD,
+        {**ARGS, "model": model, "endpoint_id": row["endpoint_id"]},
+        {"status": "ok", "guard": "passed", "data": {"estimates": [row.copy()]}},
+    )
+
+
+def test_coverage_delivered_suppressed_and_typed_failure(ctx):
+    freeze(ctx, "main", "masked", "failed")
+    main = estimate(endpoint_id="main")
+    masked = estimate("masked", endpoint_id="masked", n=20, events=5)
+    failed = estimate(
+        "failed",
+        endpoint_id="failed",
+        estimate=None,
+        supported=False,
+        unsupported_reason="concept_unavailable",
+        not_estimable_reason="concept_unavailable",
+        error_code="pe_column_unavailable",
+    )
+    analysis(ctx, main)
+    analysis(ctx, masked)
+    record(ctx, main, masked, failed)
+    assert export(ctx) == {
+        "analysis_status": "completed",
+        "endpoints": {
+            "delivered": ["main"],
+            "suppressed": ["masked"],
+            "not_estimable": ["failed"],
+            "open": [],
+            "substituted": [],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("role", "measure"), [("alternate_response", "OR"), ("response", "RR")]
+)
+def test_substitution_does_not_cover_endpoint(ctx, role, measure):
+    freeze(ctx, "main")
+    row = estimate(endpoint_id="main", measure=measure)
+    analysis(ctx, row, model={**MODEL, "outcome": role})
+    record(ctx, row)
+    feedback = export(ctx)
+    assert feedback["analysis_status"] == "not_completed"
+    assert feedback["endpoints"]["substituted"] == ["main"]
+
+
+def test_all_not_estimable_is_distinct(ctx):
+    freeze(ctx, "main", "pending")
+    row = estimate(
+        endpoint_id="main",
+        estimate=None,
+        supported=False,
+        unsupported_reason="No stable fit",
+        not_estimable_reason="computation_failed",
+        error_code="sandbox_failed",
+    )
+    record(ctx, row)
+    feedback = export(ctx)
+    assert feedback["analysis_status"] == "not_completed"
+    assert feedback["endpoints"]["open"] == ["pending"]
+    record(ctx, row, {**row, "id": "pending", "endpoint_id": "pending"})
+    assert export(ctx)["analysis_status"] == "completed_not_estimable"
+
+
+def test_missing_protocol_nudges_once_and_is_disclosed(ctx, monkeypatch):
+    record(ctx, estimate())
+    first = export(ctx)
+    assert first["analysis_status"] == "not_completed"
+    assert first["reason"] == "protocol_missing"
+    second = export(ctx)
+    assert second["analysis_status"] == "completed"
+    assert "reason" not in second
+    assert first["protocol"] == second["protocol"] == "missing"
+
+
+def test_estimate_rejects_contradiction():
+    with pytest.raises(ValidationError, match="estimate status"):
+        Estimate.model_validate(estimate(supported=False, status="delivered"))
+    with pytest.raises(ValidationError, match="estimate reason"):
+        Estimate.model_validate(estimate(not_estimable_reason="concept_unavailable"))
+
+
+def test_old_document_round_trips_unchanged():
+    old = {
+        "question": "Synthetic",
+        "database": "miiv",
+        "cohort_flow": [],
+        "definitions": [],
+        "estimates": [estimate()],
+    }
+    document = ResultsDocument.model_validate(old)
+    assert document.estimates[0].status == "delivered"
+    assert document.model_dump(exclude_unset=True) == old
+    assert set(document.model_dump()["estimates"][0]).isdisjoint(
+        {"endpoint_id", "variant_id", "status", "not_estimable_reason", "error_code"}
+    )
+
+
+def test_method_endpoint_arguments_are_injected_and_stamped(ctx, monkeypatch):
+    from easyicu.pi_engine import tools_methods
+    from easyicu.pi_engine.contracts import ToolResult
+    from easyicu.pi_engine.receipts import dispatch_recorded
+
+    method = next(tool for tool in tools_methods.TOOLS if tool.name == METHOD)
+    from dataclasses import replace
+
+    fake = replace(
+        method,
+        run=lambda *_: ToolResult(
+            status="ok",
+            summary="Synthetic",
+            data={
+                "estimates": [estimate("fit_response", model_id="fit")],
+                "tables": [],
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        tools_methods,
+        "TOOLS",
+        tuple(fake if tool is method else tool for tool in tools_methods.TOOLS),
+    )
+    schema = next(
+        tool["parameters"] for tool in catalog(ctx.config) if tool["name"] == METHOD
+    )
+    assert {"endpoint_id", "variant_id"} <= schema["properties"].keys()
+    result = dispatch_recorded(
+        METHOD, {**ARGS, "endpoint_id": "main", "variant_id": "alternate"}, ctx
+    )
+    assert result["status"] == "ok"
+    journal = read_analysis(ctx)["analyses"]
+    assert journal[0]["estimates"][0].get("endpoint_id") == "main"
+    assert journal[0]["estimates"][0].get("variant_id") == "alternate"
+
+
+def test_system_prompt_has_generic_endpoint_nudge():
+    prompt = (Path(tools_results.__file__).parent / "system_prompt.md").read_text()
+    assert (
+        "for each id in endpoints.open or endpoints.substituted, estimate it or record it not_estimable with a reason code"
+        in prompt
+    )

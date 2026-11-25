@@ -1,0 +1,267 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from easyicu.pi_engine import discovery_safeguards, registry
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    for directory in ("manuscript", "results", "receipts", "deliverables"):
+        (tmp_path / directory).mkdir()
+    for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
+        (tmp_path / "manuscript" / name).write_text("synthetic")
+    return ToolContext(
+        "session",
+        "run",
+        tmp_path,
+        {"database": "miiv"},
+        EngineConfig(engine="pi"),
+        tmp_path / "guard",
+    )
+
+
+def estimate(key="fit_response_term", **overrides):
+    return {
+        "id": key,
+        "label": "intervention",
+        "measure": "OR",
+        "method": "synthetic",
+        "model_id": "fit_response",
+        "estimate": 1.4,
+        **overrides,
+    }
+
+
+def record(ctx, *estimates):
+    return dispatch(
+        "pe_results_record",
+        {"question": "Synthetic contrast", "database": "miiv", "estimates": list(estimates)},
+        ctx,
+    )
+
+
+def freeze(ctx, monkeypatch, *endpoints):
+    monkeypatch.setattr(discovery_safeguards, "_registered", lambda *args: True)
+    result = dispatch(
+        "pe_spec_freeze",
+        {
+            "idea_id": "synthetic",
+            "discovery_db": "miiv",
+            "population": {},
+            "exposure": {"key": "intervention"},
+            "outcome": {"key": "response"},
+            "covariates": [],
+            "method": {
+                "tool": "pe_methods_logistic",
+                "arguments": {
+                    "table_path": "tables/synthetic.parquet",
+                    "model": {"outcome": "response", "covariates": ["intervention"]},
+                },
+            },
+            "endpoints": [
+                {
+                    "priority": "primary",
+                    "kind": "effect",
+                    "outcome": {"key": "response"},
+                    "exposure": "intervention",
+                    "measure": "OR",
+                    **item,
+                }
+                for item in endpoints
+            ],
+        },
+        ctx,
+    )
+    assert result["status"] == "ok"
+
+
+def stub_tool(monkeypatch, name, result):
+    all_tools = registry.all_tools
+    monkeypatch.setattr(
+        registry,
+        "all_tools",
+        lambda config: tuple(
+            replace(spec, run=lambda _params, _ctx: result) if spec.name == name else spec
+            for spec in all_tools(config)
+        ),
+    )
+
+
+def stub_analysis(monkeypatch, name, row):
+    if name.startswith("pe_sandbox_"):
+        data = {"aggregates": {row["id"]: {"estimate": 1.4, "n": 40}}}
+    else:
+        public_row = {
+            key: value for key, value in row.items() if key not in {"endpoint_id", "variant_id"}
+        }
+        data = {"estimates": [public_row], "tables": []}
+    stub_tool(monkeypatch, name, ToolResult(status="ok", summary="Synthetic", data=data))
+
+
+def export(ctx):
+    result = dispatch("pe_export_package", {}, ctx)
+    assert result["status"] == "ok"
+    return result["data"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "model", "measure"),
+    [
+        (
+            "describe",
+            {
+                "variables": [{"column": "response"}],
+                "group_by": "intervention",
+                "group_levels": ["baseline", "enhanced"],
+            },
+            "proportion",
+        ),
+    ],
+)
+def test_method_schema_roles(ctx, monkeypatch, tool, model, measure):
+    freeze(ctx, monkeypatch, {"id": "primary", "measure": measure}, {"id": "secondary"})
+    row = estimate(measure=measure, endpoint_id="primary")
+    name = "pe_methods_" + tool
+    stub_analysis(monkeypatch, name, row)
+    result = dispatch_recorded(
+        name,
+        {"table_path": "tables/synthetic.parquet", "model": model, "endpoint_id": "primary"},
+        ctx,
+    )
+    assert result["status"] == "ok"
+    unavailable = estimate(
+        "unavailable",
+        endpoint_id="secondary",
+        supported=False,
+        estimate=None,
+        unsupported_reason="concept_unavailable",
+        not_estimable_reason="concept_unavailable",
+    )
+    assert record(ctx, row, unavailable)["status"] == "ok"
+    endpoints = export(ctx)["endpoints"]
+    assert endpoints["delivered"] == ["primary"]
+    assert endpoints["not_estimable"] == ["secondary"]
+
+
+def test_regression_confounder_does_not_cover(ctx, monkeypatch):
+    freeze(ctx, monkeypatch, {"id": "primary"})
+    row = estimate(label="adjustment", endpoint_id="primary")
+    name = "pe_methods_logistic"
+    stub_analysis(monkeypatch, name, row)
+    result = dispatch_recorded(
+        name,
+        {
+            "table_path": "tables/synthetic.parquet",
+            "model": {"outcome": "response", "covariates": ["intervention", "adjustment"]},
+            "endpoint_id": "primary",
+        },
+        ctx,
+    )
+    assert result["status"] == "ok"
+    assert record(ctx, row)["status"] == "ok"
+    assert export(ctx)["endpoints"]["substituted"] == ["primary"]
+
+
+def test_first_export_nudges_without_prior_run_artifacts(ctx):
+    assert record(ctx, estimate())["status"] == "ok"
+    ctx.guard_log.unlink(missing_ok=True)
+    receipt = ctx.workspace / "receipts/deliverables.json"
+    first = export(ctx)
+    assert first["reason"] == "protocol_missing"
+    assert first == {k: v for k, v in json.loads(receipt.read_text()).items() if k != "files"}
+    second = export(ctx)
+    assert second["analysis_status"] == "completed"
+    assert second["protocol"] == "missing"
+
+
+def test_bibliography_recovery_preserves_feedback_and_pending_nudge(ctx):
+    assert record(ctx, estimate())["status"] == "ok"
+    bibliography = ctx.workspace / "manuscript/references.bib"
+    bibliography.write_text(EMPTY_BIBTEX)
+    (ctx.workspace / "manuscript/manuscript.md").write_text("## Introduction\nSynthetic.")
+    receipt = ctx.workspace / "receipts/deliverables.json"
+    assert export(ctx) == {k: v for k, v in json.loads(receipt.read_text()).items() if k != "files"}
+    bibliography.write_text("@article{synthetic, title={Synthetic}}")
+    assert export(ctx)["reason"] == "protocol_missing"
+
+
+def test_declared_status_and_reason_cannot_disagree(ctx):
+    row = estimate(endpoint_id="primary", n=30, events=5)
+    assert record(ctx, {**row, "status": "delivered"})["status"] == "error"
+    assert (
+        record(
+            ctx,
+            {
+                **row,
+                "status": "completed_with_suppression",
+                "not_estimable_reason": "insufficient_events",
+            },
+        )["status"]
+        == "error"
+    )
+
+
+def test_cp2_freezes_and_covers_an_unexposed_protocol(ctx, monkeypatch):
+    monkeypatch.setattr(discovery_safeguards, "_registered", lambda *args: True)
+    name = "pe_methods_describe"
+    arguments = {
+        "table_path": "tables/synthetic.parquet",
+        "model": {
+            "variables": [{"column": "response"}],
+            "group_by": "context_group",
+            "group_levels": ["baseline", "enhanced"],
+        },
+    }
+    spec = {
+        "idea_id": "descriptive_original",
+        "discovery_db": "miiv",
+        "kind": "descriptive",
+        "population": {},
+        "outcome": {"key": "response"},
+        "covariates": [{"key": "context_group"}],
+        "method": {"tool": name, "arguments": arguments},
+        "estimand": {
+            "population_summary": "Eligible observations",
+            "contrast": "Observed proportion",
+            "measure": "proportion",
+            "intercurrent": "Report unavailable measurements",
+        },
+        "index_time": {"anchor": "icu_admission"},
+        "endpoints": [
+            {
+                "id": "primary",
+                "priority": "primary",
+                "kind": "descriptive",
+                "outcome": {"key": "response"},
+                "measure": "proportion",
+                "method_tool": name,
+            }
+        ],
+        "sensitivity_variants": [
+            {"id": "alternate", "axis": "missingness", "change": "Use eligible complete records"}
+        ],
+    }
+    assert dispatch("pe_spec_freeze", spec, ctx)["status"] == "ok"
+    amended = {**spec, "idea_id": "descriptive_revised", "amends": spec["idea_id"]}
+    assert dispatch("pe_spec_freeze", amended, ctx)["status"] == "ok"
+    protocol = discovery_safeguards.latest_protocol(ctx)
+    assert protocol is not None and protocol.exposure is None
+    assert protocol.amends == spec["idea_id"]
+    assert protocol.sensitivity_variants[0].axis == "missingness"
+    row = estimate(endpoint_id="primary", measure="proportion")
+    stub_analysis(monkeypatch, name, row)
+    assert dispatch_recorded(name, {**arguments, "endpoint_id": "primary"}, ctx)["status"] == "ok"
+    assert record(ctx, row)["status"] == "ok"
+    assert export(ctx)["endpoints"]["delivered"] == ["primary"]
+    root = Path(discovery_safeguards.__file__).parent
+    fields = ("kind", "estimand", "index_time", "sensitivity_variants", "amends")
+    for filename in ("prompts/research_workflow.md", "agents/planner.md", "system_prompt.md"):
+        contents = (root / filename).read_text()
+        assert any(all(field in line for field in fields) for line in contents.splitlines())
