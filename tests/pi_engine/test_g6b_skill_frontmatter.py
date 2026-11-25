@@ -5,29 +5,29 @@ from __future__ import annotations
 import fnmatch
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 import pytest
 import yaml
 
+from easyicu.pi_engine.builder_definitions import _rule_family
+from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.registry import all_tools
+from easyicu.resources import (
+    registered_definition,
+    registered_derived_outcome_ids,
+    registered_variant_ids,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = REPO_ROOT / "src" / "easyicu" / "pi_engine" / "skills"
 
-ALLOWED_DERIVED_FAMILIES = frozenset(
-    {"kdigo", "sepsis", "ventilation", "vasopressor", "urine", "los_mortality"}
+ALLOWED_FAMILIES = frozenset(
+    family
+    for key in registered_variant_ids() | registered_derived_outcome_ids()
+    if (family := _rule_family(key, registered_definition(key), for_skill=True)) is not None
 )
-ALLOWED_CATEGORY_FAMILIES = frozenset(
-    {
-        "chemistry",
-        "blood gas",
-        "vitals",
-        "output",
-        "medications",
-        "respiratory",
-        "outcome",
-    }
-)
-ALLOWED_FAMILIES = ALLOWED_DERIVED_FAMILIES | ALLOWED_CATEGORY_FAMILIES
 ALLOWED_METHODS = frozenset(
     {"survival", "causal", "prediction", "missing", "multiplicity", "descriptive"}
 )
@@ -38,15 +38,15 @@ HEADING_RE = re.compile(r"^#{2,3}\s+(.+?)\s*$", re.MULTILINE)
 TOOL_GLOB_RE = re.compile(r"^pe_[a-z0-9_*?\[\]-]+$")
 
 EXPECTED_DEFINITION_FAMILY_ANCHORS = (
-    "family_windowed",
+    "windowed_default",
     "family_labs",
     "family_vitals",
-    "family_kdigo",
+    "family_aki",
     "family_sepsis",
     "family_ventilation",
     "family_vasopressors",
-    "family_urine",
-    "family_los_mortality",
+    "family_output",
+    "family_outcome",
 )
 
 EXPECTED_RULE_SLOTS = (
@@ -104,6 +104,18 @@ def validate_skill_frontmatter(path: Path) -> list[str]:
             )
         for key in sorted(REQUIRED_TRIGGER_KEYS & keys):
             val = triggers[key]
+            if key == "methods":
+                if not isinstance(val, dict) or val.keys() - ALLOWED_METHODS:
+                    errors.append(f"{path.name}: invalid method families")
+                elif any(
+                    not isinstance(names, list)
+                    or not names
+                    or any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name)
+                           for name in names)
+                    for names in val.values()
+                ):
+                    errors.append(f"{path.name}: invalid method names")
+                continue
             if not isinstance(val, list) or not all(
                 isinstance(item, str) and item.strip() for item in val
             ):
@@ -119,10 +131,6 @@ def validate_skill_frontmatter(path: Path) -> list[str]:
                 bad = set(val) - ALLOWED_FAMILIES
                 if bad:
                     errors.append(f"{path.name}: unknown families {sorted(bad)}")
-            elif key == "methods":
-                bad = set(val) - ALLOWED_METHODS
-                if bad:
-                    errors.append(f"{path.name}: unknown methods {sorted(bad)}")
 
     sections = fm.get("sections")
     headings = {m.group(1).strip() for m in HEADING_RE.finditer(body)}
@@ -245,12 +253,12 @@ def test_per_file_and_total_skill_budgets() -> None:
         (
             "M2_drop_triggers_methods_key",
             "easyicu-data.md",
-            lambda s: s.replace("  methods: []\n", "", 1),
+            lambda s: s.replace("  methods: {}\n", "", 1),
         ),
         (
             "M3_invalid_family_value",
             "easyicu-definitions.md",
-            lambda s: s.replace('"kdigo"', '"unknown_family"', 1),
+            lambda s: s.replace('"aki"', '"unknown_family"', 1),
         ),
         (
             "M4_invalid_anchor_name",
@@ -265,7 +273,7 @@ def test_per_file_and_total_skill_budgets() -> None:
         (
             "M6_invalid_method_family",
             "easyicu-study-design.md",
-            lambda s: s.replace('"survival"', '"bogus_method"', 1),
+        lambda s: s.replace("    multiplicity: ", "    invented_family: ", 1),
         ),
     ],
 )
@@ -282,3 +290,19 @@ def test_s2015_mutation_proof_kills_schema_and_heading_mutants(
 
     errors = validate_skills_dir(scratch_skills)
     assert errors, f"{mutant_id}: mutant survived validation!"
+
+
+def test_registered_method_families_are_closed():
+    skill = SKILLS_DIR / "easyicu-study-design.md"
+    meta, _ = parse_frontmatter(skill.read_text(encoding="utf-8"))
+    mapping = meta["triggers"]["methods"]
+    assert isinstance(mapping, dict)
+    registered = {
+        tool.name for tool in all_tools(EngineConfig(engine="pi"))
+        if tool.name.startswith("pe_methods_")
+    }
+    for family, names in mapping.items():
+        assert family in meta["sections"]
+        assert isinstance(names, list) and names
+        assert all(isinstance(name, str) for name in names)
+    assert Counter(f"pe_methods_{name}" for names in mapping.values() for name in names) == Counter(registered)

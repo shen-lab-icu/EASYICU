@@ -3,8 +3,8 @@ name: easyicu-disclosure
 description: "Consult before finalizing pe_results_record, pe_results_write_manuscript, or pe_export_package: verify disclosure of builder defaults, landmark risk set, KDIGO missing-component ascertainment, chronic-dialysis screening, cohort flow, units, missingness, uncertainty, limitations, and unsupported estimates (透明披露、默认参数与风险集核查决策点)."
 triggers:
   tools: ["pe_results_record", "pe_results_write_manuscript", "pe_export_package", "pe_validators_*", "pe_replicate_*"]
-  families: ["kdigo", "sepsis", "los_mortality"]
-  methods: []
+  families: [aki, sepsis, outcome]
+  methods: {}
 sections:
   cohort_definitions_defaults: "Cohort, Definitions & Defaults (队列、定义与默认参数)"
   uncertainty_limitations_replication: "Uncertainty, Limitations & Replication (不确定性、局限与跨库验证)"
