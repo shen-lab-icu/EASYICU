@@ -27,7 +27,7 @@ function collectSkillPrompts(rootDir) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) walk(full);
       else if (e.isFile() && e.name.endsWith(".md")) {
-        const body = fs.readFileSync(full, "utf8").trim();
+        const body = fs.readFileSync(full, "utf8").replace(/^---\r?\n(?:.*\r?\n)*?---(?:\r?\n|$)/, "").trim();
         if (body) sections.push(`# Skill: ${path.relative(rootDir, full)}\n\n${body}`);
       }
     }

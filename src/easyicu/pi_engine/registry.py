@@ -16,6 +16,7 @@ from typing import Any
 
 import yaml
 from pydantic import ValidationError
+from pydantic.json_schema import GenerateJsonSchema
 
 from . import config, guard
 from .builder_definitions import _rule_family
@@ -80,32 +81,34 @@ def _schema_at(schema: dict, defs: dict, path: tuple = ()) -> Iterator[dict]:
             yield from _schema_at(child, defs, tuple(rest))
 
 
-def _published_parameters(parameters: dict) -> dict:
-    defs = parameters.get("$defs")
-    if not defs or len(json.dumps(parameters, separators=(",", ":")).encode()) <= _SCHEMA_BUDGET:
-        return parameters
-    for name, field in parameters.get("properties", {}).items():
-        if '"$ref":' not in json.dumps(field, separators=(",", ":")):
-            continue
-        types = list(dict.fromkeys(s.get("type") for s in _schema_at(field, defs)))
-        shallow = {}
-        if types and None not in types:
-            shallow["type"] = types[0] if len(types) == 1 else types
-        description = field.get("description")
-        shallow["description"] = f"{description}\n{_SHALLOW_FIELD_HINT}" if description else _SHALLOW_FIELD_HINT
-        parameters["properties"][name] = shallow
-    del parameters["$defs"]
+class _CatalogSchema(GenerateJsonSchema):
+    def field_title_should_be_set(self, schema) -> bool:
+        return False
+
+
+def _published_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
+    if (defs := parameters.get("$defs")) and len(json.dumps(parameters, separators=(",", ":"))) > _SCHEMA_BUDGET:
+        for name, field in parameters.get("properties", {}).items():
+            if '"$ref":' in json.dumps(field, separators=(",", ":")):
+                types = list(dict.fromkeys(s.get("type") for s in _schema_at(field, defs)))
+                descriptions = (field.get("description"), _SHALLOW_FIELD_HINT)
+                shallow = {"description": "\n".join(filter(None, descriptions))}
+                if types and None not in types:
+                    shallow["type"] = types[0] if len(types) == 1 else types
+                parameters["properties"][name] = shallow
+        del parameters["$defs"]
+    for schema in (parameters, *parameters.get("$defs", {}).values()):
+        schema.pop("title", None)
     return parameters
 
 
 def catalog(config: EngineConfig) -> list[dict[str, Any]]:
     rows = []
     for spec in all_tools(config):
-        parameters = spec.params.model_json_schema()
+        parameters = spec.params.model_json_schema(schema_generator=_CatalogSchema)
         properties = parameters.get("properties", {})
         if spec.name.startswith("pe_methods_"):
-            label = {"type": "string"}  # optional; omitted means None (S2651)
-            properties.update({key: label for key in ENDPOINT_LABELS})
+            properties.update(dict.fromkeys(ENDPOINT_LABELS, {"type": "string"}))
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Discovery idea name."},
                               spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."})

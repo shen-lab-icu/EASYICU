@@ -5,7 +5,7 @@ import json
 import pytest
 
 from easyicu.pi_engine.contracts import ENDPOINT_LABELS, EngineConfig, ToolContext
-from easyicu.pi_engine.registry import all_tools, catalog, dispatch
+from easyicu.pi_engine.registry import _CatalogSchema, _published_parameters, all_tools, catalog, dispatch
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
 from easyicu.research_agent.schema import ResearchContext
 
@@ -38,8 +38,8 @@ def validator_arguments():
 
 def test_catalog_budget():
     published = catalog(EngineConfig(engine="pi"))
-    assert max(len(_compact(tool)) for tool in published) <= 12_000
-    assert len(_compact(published)) <= 120_000
+    assert max(len(_compact(tool)) for tool in published) <= 3_887
+    assert len(_compact(published)) <= 89_774
 
 
 def test_catalog_only_shallows_oversized_schemas():
@@ -57,6 +57,7 @@ def test_catalog_only_shallows_oversized_schemas():
             assert published[spec.name]["properties"].keys() == full["properties"].keys()
             continue
         small += 1
+        full = spec.params.model_json_schema(schema_generator=_CatalogSchema)
         properties = full.get("properties", {})
         if spec.name.startswith("pe_methods_"):
             # G2 endpoint labels are catalog-only; dispatch strips them before the method model.
@@ -67,7 +68,7 @@ def test_catalog_only_shallows_oversized_schemas():
                 idea_id={"type": "string", "description": "Discovery idea name."},
                 spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."},
             )
-        assert _compact(published[spec.name]) == _compact(full), spec.name
+        assert _compact(published[spec.name]) == _compact(_published_parameters(full)), spec.name
     assert small and large
 
 
