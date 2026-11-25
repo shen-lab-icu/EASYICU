@@ -1,20 +1,265 @@
-"""Model-visible output guard. STUB until M5 lands: fail closed (only the summary passes)."""
+"""Project tool results onto the model-visible aggregate surface."""
 
 from __future__ import annotations
 
 import json
+import math
+import re
 import time
 from typing import Any
 
 from .contracts import GuardStatus, ToolContext
 
+_COUNTS = frozenset({
+    "n", "count", "counts", "denominator", "numerator", "events", "excluded",
+    "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
+})
+_DENOMINATORS = frozenset({"n", "count", "denominator", "sample_size", "n_rows", "n_total"})
+_LABELS = frozenset({"label", "group", "name", "step", "key", "term", "variable", "column", "dtype", "title"})
+_STATS = frozenset({
+    "mean", "median", "sd", "variance", "rate", "percent", "proportion", "estimate",
+    "lower", "upper", "ci_low", "ci_high", "p_value", "q25", "q75", "iqr", "se",
+    "odds_ratio", "risk_difference", "hazard_ratio",
+})
+_INTERVALS = frozenset({"ci", "confidence_interval", "bounds"})
+_IDENTIFIER = re.compile(
+    r"(?:^|_)(?:patient(?:_?unit_?stay|_?health_?system_?stay)?|subject|person|"
+    r"hadm|icu_?stay|stay|admission|encounter|record|row|case)_?"
+    r"(?:id|identifier|key|index|hash|number)(?:_|$)"
+    r"|(?:^|_)(?:mrn|dob|ssn|uniquepid|pid|identifier|first_name|last_name|"
+    r"patient_name|medical_record_number)(?:_|$)",
+)
+_HEX = re.compile(r"[\da-fA-F]{20,}")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
+_INLINE_COUNT = re.compile(
+    r"\b(?:n|count|events|excluded)\s*[:=]\s*\d|"
+    r"\b\d[\d,.]*\s+(?:patients?|subjects?|stays?|observations?|rows?|records?|events?)\b",
+    re.I,
+)
+_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+_NUMERIC_FIELDS = re.compile(rf"^\s*{_NUMBER}(?:[\s,;|]+{_NUMBER})*\s*$")
+_FILE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\Z")
+_SANDBOX_DIRECTORY = re.compile(r"sandbox-[a-f0-9]{32}\Z")
+_LABEL = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}\Z")
+_ERROR_CODE = re.compile(r"[a-z][a-z_]{0,63}\Z")
+_SANDBOX_BLOCKS = frozenset({"sandbox_output_blocked", "sandbox_artifact_blocked"})
+_REASONS = frozenset({
+    "small_cell", "rounded_count", "identifier_key", "row_like", "unsafe_text",
+    "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted",
+})
+
+
+def _normalize(key: str) -> str:
+    key = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
+    return re.sub(r"[^a-z0-9]+", "_", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()).strip("_")
+
+
+def _identifier(key: str) -> bool:
+    normalized = _normalize(key)
+    return normalized == "id" or _IDENTIFIER.search(normalized) is not None
+
+
+def _blob(value: str) -> bool:
+    if _HEX.search(value):
+        return True
+    return any(
+        len(token) >= 64 or any(char.isdigit() or char in "+/=" for char in token)
+        or (any(char.islower() for char in token) and sum(char.isupper() for char in token) >= 4)
+        for token in _BASE64.findall(value)
+    )
+
+
+def _unsafe_text(value: str) -> bool:
+    return (
+        len(value) > 2000
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+        or "traceback" in value.lower()
+        or _NUMERIC_FIELDS.fullmatch(value) is not None
+        or _INLINE_COUNT.search(value) is not None
+        or _blob(value)
+        or any(_identifier(key) for key in re.findall(r"[\w.-]+(?=\s*[:=,;|])", value))
+    )
+
+
+def safe_file_part(part: str) -> bool:
+    """Check an artifact path component before disclosing its name."""
+    return bool(_FILE_PART.fullmatch(part)) and not (
+        _identifier(part.split(".", 1)[0]) or _blob(part) or re.search(r"\d{5,}", part)
+    )
+
+
+def _safe_files(files: Any) -> bool:
+    if not isinstance(files, list):
+        return False
+    for path in files:
+        if not isinstance(path, str) or len(path) > 512:
+            return False
+        parts = path.split("/")
+        if not all(
+            safe_file_part(part) or (i == 1 and _SANDBOX_DIRECTORY.fullmatch(part))
+            for i, part in enumerate(parts)
+        ):
+            return False
+    return True
+
+
+def _is_count(key: str) -> bool:
+    return key in _COUNTS or key.startswith("n_") or key.endswith(("_count", "_n"))
+
+
+def _count(value: Any, minimum: int, step: int) -> int | str | None:
+    if value is None or value == f"<{minimum}":
+        return value
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid_count")
+    if value < minimum:
+        return f"<{minimum}"
+    return (value * 2 + step) // (step * 2) * step
+
+
+def _number(value: Any) -> bool:
+    return (type(value) is int and value.bit_length() < 100) or (type(value) is float and math.isfinite(value))
+
+
+def _aggregate_record(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    names = {_normalize(key) for key in value if isinstance(key, str)}
+    return bool(names & _DENOMINATORS) or (
+        {"name", "dtype"} <= names <= _LABELS | _COUNTS | {"n_non_missing", "n_missing"}
+        and isinstance(value.get("name"), str)
+        and isinstance(value.get("dtype"), str)
+    )
+
+
+def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int = 0) -> Any:
+    if depth > 12:
+        raise ValueError("row_like")
+    if isinstance(value, dict):
+        result = {}
+        counts = {}
+        for key, item in value.items():
+            if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
+                raise ValueError("identifier_key")
+            normalized = _normalize(key)
+            if _is_count(normalized):
+                counts[key] = _count(item, minimum, step)
+            else:
+                result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1)
+        if f"<{minimum}" in counts.values():
+            result = {
+                key: item for key, item in result.items()
+                if _normalize(key) in _LABELS and isinstance(item, str)
+            }
+        return {**result, **counts}
+    if isinstance(value, list):
+        if name in _INTERVALS and len(value) == 2 and all(_number(item) for item in value):
+            return value
+        if not (all(isinstance(item, str) for item in value) or all(map(_aggregate_record, value))):
+            raise ValueError("row_like")
+        return [_project(item, minimum, step, depth=depth + 1) for item in value]
+    if isinstance(value, str) and not _unsafe_text(value):
+        return value
+    if value is None or type(value) is bool or _number(value):
+        return value
+    raise ValueError("unsafe_text")
+
+
+def _blocked(code: str = "privacy_blocked", files: list[str] | None = None) -> tuple[dict, GuardStatus]:
+    return {
+        "status": "error",
+        "summary": "Tool output was blocked by the privacy guard.",
+        "data": {},
+        "files": files or [],
+        "error_code": code,
+    }, "blocked"
+
 
 def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, Any], GuardStatus]:
-    summary = str(payload.get("summary", ""))[:500]
-    return {"status": payload.get("status", "error"), "summary": summary, "data": {}, "files": []}, "blocked"
+    minimum, step = ctx.config.min_cell, ctx.config.round_to
+    if minimum < 1 or step < 1:
+        return _blocked()
+    data = payload.get("data", {})
+    files = payload.get("files", [])
+    status = payload.get("status", "error")
+    if status not in ("ok", "error") or not isinstance(data, dict) or not _safe_files(files):
+        return _blocked()
+    code = payload.get("error_code")
+    if status == "error" and isinstance(code, str) and code in _SANDBOX_BLOCKS:
+        return _blocked(code, files)
+    try:
+        projected = _project(data, minimum, step)
+    except (ValueError, RecursionError):
+        return _blocked()
+
+    summary = payload.get("summary", "")
+    redacted = projected != data
+    if (not isinstance(summary, str) or _unsafe_text(summary) or re.search(r"\d", summary)
+            or (redacted and status == "ok")):
+        summary = "Tool results were privacy-filtered." if status == "ok" else "Tool execution failed."
+        redacted = True
+    output = {"status": status, "summary": summary, "data": projected, "files": files}
+    if status == "error" and isinstance(code, str) and _ERROR_CODE.fullmatch(code) and not _blob(code):
+        output["error_code"] = code
+    return output, "redacted" if redacted else "passed"
+
+
+def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_value: str) -> None:
+    raise ValueError("non_finite_number")
+
+
+def parse_sandbox_streams(stdout: bytes, stderr: bytes) -> dict[str, Any]:
+    """Accept only C180-style aggregate JSON from an untrusted subprocess.
+
+    Keep counts intact here so the registry can apply the configured thresholds
+    once to the complete tool result. Never return either stream verbatim.
+    """
+    if stderr:
+        raise ValueError("unsafe_stream")
+    if not stdout.strip():
+        return {}
+    try:
+        body = json.loads(
+            stdout.decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_reject_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError("invalid_aggregate_shape") from exc
+    if not isinstance(body, dict) or body.keys() != {"aggregates"} or not isinstance(body["aggregates"], dict):
+        raise ValueError("invalid_aggregate_shape")
+    for label, group in body["aggregates"].items():
+        if not _LABEL.fullmatch(label) or _identifier(label) or _blob(label):
+            raise ValueError("invalid_aggregate_label")
+        if not isinstance(group, dict) or not {"n"} <= group.keys() <= _COUNTS | _STATS:
+            raise ValueError("invalid_aggregate_shape")
+        for key, value in group.items():
+            if key in _COUNTS:
+                if type(value) is not int or not 0 <= value <= 10**9:
+                    raise ValueError("invalid_count")
+            elif value is not None and (not _number(value) or abs(value) > 10**12):
+                raise ValueError("invalid_statistic")
+    return body
 
 
 def log_guard(ctx: ToolContext, tool: str, status: GuardStatus, detail: Any = None) -> None:
+    if isinstance(detail, dict):
+        detail = detail.get("reasons")
+    if isinstance(detail, str):
+        detail = [detail]
+    reasons = sorted({
+        reason for reason in detail if isinstance(reason, str) and reason in _REASONS
+    }) if isinstance(detail, (list, tuple)) else []
+    if not reasons and status != "passed":
+        reasons = ["output_blocked" if status == "blocked" else "output_redacted"]
+    record = {"ts": time.time(), "run_id": ctx.run_id, "tool": tool, "status": status, "reasons": reasons}
     ctx.guard_log.parent.mkdir(parents=True, exist_ok=True)
     with ctx.guard_log.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"ts": time.time(), "run_id": ctx.run_id, "tool": tool, "status": status, "reasons": detail}) + "\n")
+        handle.write(json.dumps(record) + "\n")

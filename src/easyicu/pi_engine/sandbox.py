@@ -1,0 +1,263 @@
+"""Offline Python computation with private mounts and bounded aggregate output."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import selectors
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .contracts import ToolContext, ToolResult, ToolSpec
+from .guard import parse_sandbox_streams, safe_file_part
+
+_TIMEOUT = 60
+_MEMORY_BYTES = 2 * 1024**3
+_MAX_OUTPUT = 65_536
+_MAX_FILE_BYTES = 32 * 1024**2
+_MAX_ARTIFACTS = 128
+_WRITABLE = ("code", "results", "figures")
+_FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)[_.-])", re.I)
+
+
+class _Params(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=65_536, description="Python source to save and run.")
+
+
+def _walk_error(exc: OSError) -> None:
+    raise exc
+
+
+def _input(path: Path, *, directory: bool = False) -> Path:
+    if any(_FORBIDDEN_INPUT.search(part) for part in path.parts):
+        raise ValueError("disallowed_input")
+    path = path.absolute()
+    if path.resolve(strict=True) != path:
+        raise ValueError("input_link")
+    mode = path.stat().st_mode
+    if not directory and stat.S_ISREG(mode):
+        return path
+    if not stat.S_ISDIR(mode):
+        raise ValueError("invalid_input")
+    for folder, dirs, files in os.walk(path, onerror=_walk_error):
+        for name in dirs + files:
+            if _FORBIDDEN_INPUT.search(name):
+                raise ValueError("disallowed_input")
+            entry = (Path(folder) / name).lstat()
+            if not stat.S_ISDIR(entry.st_mode) and not stat.S_ISREG(entry.st_mode):
+                raise ValueError("unsafe_input")
+    return path
+
+
+def _directory(path: Path) -> None:
+    path.mkdir(mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        raise ValueError("unsafe_directory")
+
+
+def _command(
+    workspace: Path, tables: Path, raw: Path | None, stage: Path, script: Path,
+) -> list[str]:
+    # Absolute destinations preserve the caller's workspace path inside the sandbox.
+    # Only the interpreter, libraries, inputs, and fresh per-call outputs are mounted.
+    argv = [
+        "/usr/bin/bwrap", "--die-with-parent", "--unshare-all", "--cap-drop", "ALL",
+        "--new-session", "--clearenv",
+    ]
+    runtime = dict.fromkeys((
+        Path("/usr/bin"), Path("/usr/lib"), Path("/usr/lib64"),
+        Path("/bin"), Path("/lib"), Path("/lib64"),
+        Path(sys.base_prefix), Path(sys.prefix),
+    ))
+    for path in runtime:
+        if path.is_dir():
+            argv.extend(("--ro-bind", str(path), str(path)))
+    argv.extend(("--dev-bind", "/dev/null", "/dev/null"))
+    argv.extend(("--dev-bind", "/dev/urandom", "/dev/urandom"))
+    argv.extend(("--ro-bind", str(tables), str(workspace / "tables")))
+    for name in _WRITABLE:
+        argv.extend(("--bind", str(stage / name), str(workspace / name)))
+    argv.extend(("--ro-bind", str(script), str(workspace / "code" / script.name)))
+    if raw is not None:
+        target = workspace / "raw_tables"
+        if raw.is_file():
+            target /= raw.name
+        argv.extend(("--ro-bind", str(raw), str(target)))
+        argv.extend(("--setenv", "EASYICU_RAW_TABLES", str(target)))
+    state = str(workspace / "code" / ".state")
+    env = {
+        "HOME": state,
+        "TMPDIR": state,
+        "MPLCONFIGDIR": state,
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "TZ": "UTC",
+        "EASYICU_SANDBOX_WORKSPACE": str(workspace),
+        **dict.fromkeys(("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"), "1"),
+    }
+    for name, value in env.items():
+        argv.extend(("--setenv", name, value))
+    return [
+        *argv, "--remount-ro", "/", "--chdir", str(workspace), "--",
+        "/usr/bin/prlimit", f"--as={_MEMORY_BYTES}:{_MEMORY_BYTES}",
+        f"--cpu={_TIMEOUT}:{_TIMEOUT}", f"--fsize={_MAX_FILE_BYTES}:{_MAX_FILE_BYTES}",
+        "--", sys.executable, "-I", "-B", str(workspace / "code" / script.name),
+    ]
+
+
+def _cmdline(pid: int) -> bytes:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _capture(argv: list[str]) -> tuple[int, bytes, bytes]:
+    # Discard both streams on timeout or overflow. The bwrap monitor owns the
+    # PID namespace and tears down its descendants when killed.
+    if not _cmdline(os.getpid()):
+        raise OSError("sandbox_requires_proc")
+    with subprocess.Popen(
+        argv, env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as process:
+        expected = _cmdline(process.pid)
+        deadline = time.monotonic() + _TIMEOUT
+        streams = {"stdout": bytearray(), "stderr": bytearray()}
+        size = 0
+        try:
+            with selectors.DefaultSelector() as poll:
+                poll.register(process.stdout, selectors.EVENT_READ, "stdout")
+                poll.register(process.stderr, selectors.EVENT_READ, "stderr")
+                while poll.get_map():
+                    remaining = deadline - time.monotonic()
+                    ready = poll.select(remaining) if remaining > 0 else []
+                    if not ready:
+                        raise TimeoutError("sandbox_timeout")
+                    for key, _ in ready:
+                        chunk = os.read(key.fd, min(8192, _MAX_OUTPUT + 1 - size))
+                        if not chunk:
+                            poll.unregister(key.fd)
+                            continue
+                        size += len(chunk)
+                        if size > _MAX_OUTPUT:
+                            raise ValueError("sandbox_output_blocked")
+                        streams[key.data].extend(chunk)
+            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            return code, bytes(streams["stdout"]), bytes(streams["stderr"])
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError("sandbox_timeout") from exc
+        finally:
+            if process.poll() is None and expected and _cmdline(process.pid) == expected:
+                process.kill()
+
+
+def _artifacts(stage: Path) -> list[tuple[str, Path]]:
+    artifacts = []
+    for area in _WRITABLE:
+        root = stage / area
+        for folder, dirs, files in os.walk(root, onerror=_walk_error):
+            if area == "code" and Path(folder) == root:
+                if ".state" in dirs:
+                    dirs.remove(".state")
+                files.remove("analysis.py")
+            for name in sorted(dirs + files):
+                entry = Path(folder) / name
+                info = entry.lstat()
+                relative = entry.relative_to(root)
+                if not safe_file_part(name) or len(relative.parts) > 6 or len(relative.as_posix()) > 400:
+                    raise ValueError("sandbox_artifact_blocked")
+                if stat.S_ISDIR(info.st_mode):
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o7000:
+                    raise ValueError("sandbox_artifact_blocked")
+                artifacts.append((area, relative))
+                if len(artifacts) > _MAX_ARTIFACTS:
+                    raise ValueError("sandbox_artifact_blocked")
+    return sorted(artifacts)
+
+
+def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path]]) -> Iterator[str]:
+    for area, relative in files:
+        destination = workspace / area / run
+        if area == "code":
+            destination /= "generated"
+        destination /= relative
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (stage / area / relative).rename(destination)
+        yield destination.relative_to(workspace).as_posix()
+
+
+def _failure(code: str, files: list[str]) -> ToolResult:
+    return ToolResult(status="error", summary="Sandbox computation failed.", error_code=code, files=files)
+
+
+def _run(params: _Params, ctx: ToolContext) -> ToolResult:
+    workspace = ctx.workspace.resolve()
+    files: list[str] = []
+    try:
+        for name in _WRITABLE:
+            _directory(workspace / name)
+        tables = _input(workspace / "tables", directory=True)
+        raw = None
+        if ctx.config.raw_tables_mode:
+            raw_path = Path(ctx.source["path"]).absolute()
+            if workspace.is_relative_to(raw_path):
+                raise ValueError("overlapping_input")
+            raw = _input(raw_path)
+        run = f"sandbox-{uuid4().hex}"
+        code_dir = workspace / "code" / run
+        code_dir.mkdir(mode=0o700)
+        script = code_dir / "analysis.py"
+        script.write_text(params.code, encoding="utf-8")
+        files.append(script.relative_to(workspace).as_posix())
+
+        with tempfile.TemporaryDirectory(dir=code_dir, prefix=".stage-") as temporary:
+            stage = Path(temporary)
+            for name in _WRITABLE:
+                (stage / name).mkdir()
+            (stage / "code" / ".state").mkdir()
+            (stage / "code" / script.name).touch()
+            argv = _command(workspace, tables, raw, stage, script)
+            try:
+                returncode, stdout, stderr = _capture(argv)
+                data = parse_sandbox_streams(stdout, stderr)
+            except TimeoutError:
+                return _failure("sandbox_timeout", files)
+            except ValueError:
+                return _failure("sandbox_output_blocked", files)
+            if returncode:
+                return _failure("sandbox_failed", files)
+            try:
+                artifacts = _artifacts(stage)
+            except (OSError, ValueError):
+                return _failure("sandbox_artifact_blocked", files)
+            files.extend(_publish(stage, workspace, run, artifacts))
+    except (OSError, ValueError, TypeError, KeyError):
+        return _failure("sandbox_unavailable", files)
+    return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
+
+
+TOOLS = (
+    ToolSpec(
+        name="pe_sandbox_run_python",
+        group="sandbox",
+        description=(
+            "Run offline Python from the workspace. Read tables/ and, when enabled, raw_tables. "
+            "Write to results/, figures/, or code/. For a model-visible result, print one JSON object "
+            'like {"aggregates":{"group":{"n":20,"mean":4.2}}}. Keep stderr empty.'
+        ),
+        params=_Params,
+        run=_run,
+        mutating=True,
+    ),
+)
