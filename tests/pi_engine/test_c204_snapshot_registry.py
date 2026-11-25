@@ -579,3 +579,26 @@ def test_real_launch_records_evaluator_binding_with_oversized_stub_catalog(
         "snapshot_id": "synthetic",
     }
     assert (attempt / "pi_config/tool_catalog.json").stat().st_size > 120_000
+
+
+@pytest.mark.parametrize(
+    "module,name",
+    [("os", "scandir"), ("os", "access"), ("builtins", "open"), ("io", "open")],
+)
+def test_observer_records_additional_io(monkeypatch, tmp_path, module, name):
+    path = tmp_path if name in {"scandir", "access"} else tmp_path / "synthetic"
+    if path != tmp_path:
+        path.write_text("synthetic")
+    with monkeypatch.context() as patch:
+        paths = _observe_io(patch)
+        operation = getattr(__import__(module), name)
+        args = (path, os.F_OK) if name == "access" else (path,)
+        namespace = {
+            "__name__": tools_data.__name__,
+            "operation": operation,
+            "args": args,
+        }
+        exec("result = operation(*args)", namespace)
+        if hasattr(namespace["result"], "close"):
+            namespace["result"].close()
+        assert path in paths
