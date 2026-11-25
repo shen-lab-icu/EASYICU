@@ -119,11 +119,13 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):
                 raise TypeError("non_dict_tool_result")
+            call = {"tool": name, "arguments": arguments}
+            if (order := _CALL_ORDER.get()) is not None:
+                call["order"] = order
             if result.get("status") == "ok":
-                call = {"tool": name, "arguments": arguments}
-                if (order := _CALL_ORDER.get()) is not None:
-                    call["order"] = order
                 self.call_log.append(call)
+            else:  # Keep what the agent saw for diagnosis; the replay stays success-only.
+                self.failed_calls.append({**call, **{k: result.get(k) for k in ("error_code", "summary", "guard", "data")}})
             return result
         except Exception as exc:
             err = type(exc).__name__
@@ -136,6 +138,17 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
     @cached_property
     def call_log(self) -> list[dict[str, Any]]:
         return []
+
+    @cached_property
+    def failed_calls(self) -> list[dict[str, Any]]:
+        return []
+
+    def write_failed_calls(self, path: Path) -> None:
+        """Write refused or failed pe_* calls (arguments plus the guarded result) outside the agent workspace."""
+        if self.failed_calls:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_text(json.dumps(self.failed_calls, indent=1, ensure_ascii=True, default=str) + "\n", encoding="utf-8")
+            path.chmod(0o600)
 
     def write_replay(self, path: Path) -> None:
         """Write the run's successful pe_* calls as a runnable internal replay script."""

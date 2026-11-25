@@ -104,7 +104,7 @@ def test_stub_gateway_searches_and_records_staged_literature(tmp_path, stub_pdf,
     (packet / "abstracts.jsonl").write_text(json.dumps({"key": key, "abstract": abstract}) + "\n",
                                          encoding="utf-8")
     gateway = SimpleNamespace(
-        run=tmp_path, config=EngineConfig(engine="pi"), source={}, stub=True, call_log=[],
+        run=tmp_path, config=EngineConfig(engine="pi"), source={}, stub=True, call_log=[], failed_calls=[],
         allowed_tools={"pe_literature_search", "pe_results_record", "pe_results_write_manuscript"},
     )
 

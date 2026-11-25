@@ -509,9 +509,16 @@ def test_gateway_writes_runnable_replay_of_successful_calls(monkeypatch, tmp_pat
     results = {"pe_data_sources": {"status": "ok"}, "pe_concepts_search": {"status": "error"}}
     monkeypatch.setattr(registry, "dispatch", lambda name, args, ctx: results[name])
     gw = types.SimpleNamespace(allowed_tools=set(results), run=tmp_path / "run", config=EngineConfig(engine="pi"),
-                               source={"database": "miiv", "path": str(tmp_path / "src"), "format": "parquet"}, call_log=[])
+                               source={"database": "miiv", "path": str(tmp_path / "src"), "format": "parquet"}, call_log=[],
+                               failed_calls=[])
     for name in ("pe_data_sources", "pe_concepts_search"):
         gateway_pi.PiGateway.dispatch_tool(gw, name, {"query": "lactate"} if name != "pe_data_sources" else {})
+    # The failed call keeps its arguments and what the agent saw, in a run-root file outside the workspace.
+    failed = tmp_path / "run/failed_tool_calls.json"
+    gateway_pi.PiGateway.write_failed_calls(gw, failed)
+    assert json.loads(failed.read_text()) == [{"tool": "pe_concepts_search", "arguments": {"query": "lactate"},
+                                               "error_code": None, "summary": None, "guard": None, "data": None}]
+    assert failed.stat().st_mode & 0o777 == 0o600
     script = tmp_path / "run/work/code/pe_tool_replay.py"
     gateway_pi.PiGateway.write_replay(gw, script)
     workspace = tmp_path / "replay_ws"
