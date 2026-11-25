@@ -429,15 +429,21 @@ def _survival_design_text(design: LandmarkSurvivalDesign) -> str:
     if design.time_varying_cutpoints_days:
         split = f"split at days {_days(design.time_varying_cutpoints_days)} after the landmark"
         reason = design.interval_model_not_estimable_reason
-        text += (
-            f"; interval-specific contrasts came from a piecewise Cox model {split}"
-            if reason is None
-            else (
+        if reason == "runner_budget_exceeded":
+            text += (
                 f"; a piecewise Cox model {split} was prespecified for "
-                "interval-specific contrasts and was not estimable, because "
-                f"{_INTERVAL_NOT_ESTIMABLE_WORDS[reason]}"
+                "interval-specific contrasts and was unavailable within the execution budget"
             )
-        )
+        else:
+            text += (
+                f"; interval-specific contrasts came from a piecewise Cox model {split}"
+                if reason is None
+                else (
+                    f"; a piecewise Cox model {split} was prespecified for "
+                    "interval-specific contrasts and was not estimable, because "
+                    f"{_INTERVAL_NOT_ESTIMABLE_WORDS[reason]}"
+                )
+            )
     if design.rmst_horizon_days is not None:
         text += (
             "; the restricted mean survival time difference was unadjusted over the "

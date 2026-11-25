@@ -4,10 +4,37 @@ import numpy as np
 from scipy.stats import norm
 
 from ...methods.patient_cluster_survival import (
+    groups_for,
     has_repeated_patients,
     jackknife_covariance,
 )
 from ...methods.rmst import rmst
+
+
+def _administrative_rmst_deletions(frame, *, sealed, tau):
+    """Exact delete-patient KM areas when censoring occurs only at the horizon."""
+    import pandas as pd
+
+    duration = frame[sealed.derived_time_column].to_numpy()
+    event = frame[sealed.derived_event_column].to_numpy()
+    if np.any((event == 0) & (duration < tau)):
+        return None
+
+    groups, patients = pd.factorize(groups_for(frame))
+    exposure = frame[sealed.derived_exposure_column].to_numpy()
+    means = []
+    for level in (1, 0):
+        mask = exposure == level
+        removed = np.bincount(groups[mask], minlength=len(patients))
+        remaining = np.count_nonzero(mask) - removed
+        if np.any(remaining == 0):
+            raise ValueError("patient-deletion RMST loses an exposure group")
+        # Up to tau the KM survival is the empirical survival function.
+        # Its integral is the mean of the observed durations clipped at tau.
+        times = np.minimum(duration[mask], tau)
+        deleted_time = np.bincount(groups[mask], weights=times, minlength=len(patients))
+        means.append((times.sum() - deleted_time) / remaining)
+    return np.column_stack((*means, means[0] - means[1]))
 
 
 def clustered_rmst_table(frame, *, sealed, table, tau):
@@ -29,7 +56,12 @@ def clustered_rmst_table(frame, *, sealed, table, tau):
             )
         return [*values, values[0] - values[1]]
 
-    covariance = jackknife_covariance(frame, estimates)
+    values = _administrative_rmst_deletions(frame, sealed=sealed, tau=tau)
+    if values is None:
+        covariance = jackknife_covariance(frame, estimates)
+    else:
+        centered = values - values.mean(axis=0)
+        covariance = (len(values) - 1) / len(values) * centered.T @ centered
     se = np.sqrt(np.maximum(np.diag(covariance), 0))
     result = table.copy()
     for index, prefix in enumerate(

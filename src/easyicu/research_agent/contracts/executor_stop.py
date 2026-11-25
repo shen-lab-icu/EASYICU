@@ -100,6 +100,19 @@ EXECUTOR_STOP_REASONS: Mapping[str, ExecutorStopReason] = MappingProxyType(
             cause_codes=frozenset(TIME_VARYING_NOT_ESTIMABLE_REASONS),
             repeats_on_unchanged_retry=True,
         ),
+        "landmark_survival_runtime_budget_exceeded": ExecutorStopReason(
+            owner="signed_landmark_survival_suite",
+            cause_codes=frozenset({
+                "risk_set", "table_one", "km", "model_frame", "cox_fit", "robust_variance",
+                "schoenfeld", "rmst", "time_varying_cox", "output_tables",
+            }),
+            repeats_on_unchanged_retry=False,
+        ),
+        "landmark_survival_figure_runtime_budget_exceeded": ExecutorStopReason(
+            owner="signed_landmark_survival_figure",
+            cause_codes=frozenset({"figure"}),
+            repeats_on_unchanged_retry=False,
+        ),
         # Every modelled record has the same exposure value, so the suite
         # has no step to report its hazard ratios per and no association to
         # estimate.

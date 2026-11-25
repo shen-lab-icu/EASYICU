@@ -126,6 +126,7 @@ HOST_OWNED_RUNNER_ENV_KEYS = frozenset(
         _RUN_ARTIFACT_AUTHORITY_ERROR_ENV,
         "EASYICU_RESOLVED_INPUTS_JSON",
         "EASYICU_HOST_RENDERED_ONLY",
+        "EASYICU_RUNNER_DEADLINE_EPOCH",
         "HOME",
         "TMPDIR",
         "TMP",
@@ -1583,6 +1584,7 @@ class CodeRunner:
                 "is not isolated; use DockerRunner for untrusted generated code."
             )
         try:
+            env["EASYICU_RUNNER_DEADLINE_EPOCH"] = str(time.time() + self.timeout_seconds)
             proc = self._execute_command(
                 cmd,
                 cwd=str(execution_cwd),
@@ -2249,6 +2251,7 @@ class DockerRunner:
             "EASYICU_OUTPUT_DIR": container_output_dir,
             "EASYICU_STEP_OUT_DIR": container_output_dir,
             "EASYICU_STEP_ID": step_id,
+            "EASYICU_RUNNER_DEADLINE_EPOCH": str(time.time() + self.timeout_seconds),
             "EASYICU_RUN_DIR": self.CONTAINER_RUN_ROOT,
             "EASYICU_EVIDENCE_DIR": f"{self.CONTAINER_RUN_ROOT}/evidence",
             "EASYICU_MANIFEST_PARTIAL": (

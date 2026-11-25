@@ -27,7 +27,7 @@ from typing import Any, Literal, Mapping, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..methods.time_varying_cox import TimeVaryingNotEstimableReason
+from ..methods.time_varying_cox import LandmarkIntervalUnavailableReason
 from .prespecified_rule_outcomes import (
     RULE_OUTCOMES_KEY,
     ProportionalHazardsTestOutcome,
@@ -115,7 +115,7 @@ class _TimeVaryingNotEstimable(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     status: Literal["not_estimable"]
-    reason: TimeVaryingNotEstimableReason
+    reason: LandmarkIntervalUnavailableReason
     method: Literal["piecewise_time_varying_cox"]
     adjustment_columns: list[str]
 

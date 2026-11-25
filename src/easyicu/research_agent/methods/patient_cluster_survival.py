@@ -7,6 +7,8 @@ and sensitivity restrictions; it is not a model covariate.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
@@ -45,6 +47,50 @@ def cox_fit_arguments(frame):
     if key in frame.columns:
         raise ValueError("patient cluster column collides with a model term")
     return frame.assign(**{key: groups}), {"cluster_col": key, "robust": True}
+
+
+def _prefix_cox_scores(fitter, X, E, weights):
+    """Factor lifelines' row-ordered score residuals into two prefix sums."""
+    x = X.to_numpy()
+    event = E.to_numpy(dtype=int)
+    weights = weights.to_numpy()
+    phi = np.exp(x @ (fitter.params_.values * fitter._norm_std.values))
+    weighted_phi = weights * phi
+    risk = weighted_phi[::-1].cumsum()[::-1]
+    risk_x = (x * weighted_phi[:, None])[::-1].cumsum(axis=0)[::-1]
+    mean = risk_x / risk[:, None]
+    event_weight = event * weights / risk
+    expected = x * event_weight.cumsum()[:, None] - (
+        mean * event_weight[:, None]
+    ).cumsum(axis=0)
+    return (event[:, None] * (x - mean) - phi[:, None] * expected) * weights[:, None]
+
+
+def fit_landmark_cox(frame, *, duration_col, event_col, robust_progress=None):
+    """Fit the lifelines Efron Cox model with its patient sandwich covariance.
+
+    The locked lifelines sandwich uses row order within ties. Keep that
+    convention and reuse its centering, risk sums and patient aggregation.
+    """
+    from lifelines import CoxPHFitter
+    from lifelines.fitters.coxph_fitter import SemiParametricPHFitter
+
+    class PrefixScoreModel(SemiParametricPHFitter):
+        def _compute_score_within_strata(self, X, _T, E, weights, entries):
+            return _prefix_cox_scores(self, X, E, weights)
+
+        def _compute_sandwich_estimator(self, X, T, E, weights):
+            with robust_progress() if robust_progress is not None else nullcontext():
+                return super()._compute_sandwich_estimator(X, T, E, weights)
+
+    class LandmarkCoxPHFitter(CoxPHFitter):
+        def _fit_model_breslow(self, *args, **kwargs):
+            model = PrefixScoreModel(alpha=self.alpha)
+            return model.fit(*args, **kwargs)
+
+    fit_frame, kwargs = cox_fit_arguments(frame)
+    fitter = LandmarkCoxPHFitter() if kwargs else CoxPHFitter()
+    return fitter.fit(fit_frame, duration_col=duration_col, event_col=event_col, **kwargs)
 
 
 def group_structure(frame):
