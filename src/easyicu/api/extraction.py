@@ -1504,7 +1504,8 @@ def _serialize_worker_failure(exc, *, traceback_only=False):
         except Exception:
             continue
         if isinstance(candidate, (str, int)) and candidate != "":
-            code = candidate
+            # Strip custom subclass state so the fallback remains picklable.
+            code = str(candidate) if isinstance(candidate, str) else int(candidate)
             break
     fallback = (qualified, str(exc), code, trace)
     try:
