@@ -153,7 +153,7 @@ def run_rounds(
         if kind in {"baseline", "promote"}:
             fields.update(commit=incumbent, tree=_git(root, "rev-parse", "HEAD^{tree}"))
         if kind in {"baseline", "probe"}:
-            fields["seed_honoured"] = False
+            fields.update(seed_honoured=False, stub=stub)
         ledger.append(kind, round=number, **fields)
 
     def verify(tree):
@@ -174,9 +174,9 @@ def run_rounds(
             out = run(item, tree, task, run_dir)
         finally:
             verify(tree)
-            bindings = {} if stub else run_binding(run_dir, out)
-        fields = audit(out) if audit else {}
-        note("run", item_id=item, seed_honoured=False, stub=stub, **bindings, **fields)
+            bindings = {"stub": True} if stub else run_binding(run_dir, out)
+        if audit:
+            note("run", item_id=item, seed_honoured=False, **bindings, **audit(out))
         checks = score(out)
         return out, {key for key in checks if checks[key]}, set(checks)
 
