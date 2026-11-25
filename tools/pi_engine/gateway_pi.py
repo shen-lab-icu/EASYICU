@@ -33,6 +33,8 @@ REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and 
 import json
 from typing import Any
 
+from easyicu.pi_engine.flow_projection import flow_with_denominators
+
 {projection}
 import math
 import sys

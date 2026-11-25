@@ -37,6 +37,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 
 from .builder_definitions import render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .flow_projection import flow_with_denominators
 from .guard import _unsafe_text
 from .receipts import read_analysis, read_builder_definitions
 from .replication_artifacts import replication_artifacts
@@ -510,10 +511,8 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         return (value + step // 2) // step * step
 
     flow = []
-    prior_n = None
-    for stage in document.cohort_flow:
+    for stage, denominator in flow_with_denominators(document.cohort_flow, lambda stage: stage.n):
         path = f"cohort_flow.{stage.step}"
-        denominator = stage.n if prior_n is None else prior_n
         row = {
             "step": stage.step, "n": count(stage.n, f"{path}.n"),
             "denominator": count(denominator, f"{path}.denominator"),
@@ -522,7 +521,6 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         if stage.reason:
             row["reason"] = stage.reason
         flow.append(row)
-        prior_n = stage.n
 
     def summaries(name: str, entries: dict[str, AggregateSummary]) -> dict:
         output = {}
