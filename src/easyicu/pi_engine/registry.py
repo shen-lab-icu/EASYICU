@@ -313,9 +313,15 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
         guarded, status = _guard_result(public, ctx, advisory=advisory)
         if status == "blocked":
             code = guarded.get("error_code")
-            if code != "sandbox_output_rejected":
-                code = "pe_output_blocked" if code in guard._SANDBOX_BLOCKS else "privacy_blocked"
+            if code == "sandbox_output_rejected":
+                guarded["files"] = public.get("files", [])
+            else:
+                sandbox_block = code in guard._SANDBOX_BLOCKS
+                files = guarded["files"] if sandbox_block else []
+                code = code if sandbox_block else "privacy_blocked"
                 guarded = _err(code, "The PI engine guard withheld this tool result.")
+                if files:
+                    guarded["files"] = files
         elif status not in ("passed", "redacted"):
             raise ValueError("Invalid PI engine guard status.")
         elif is_err:

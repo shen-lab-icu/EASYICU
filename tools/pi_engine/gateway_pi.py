@@ -28,41 +28,75 @@ def strict_json(payload: bytes | str) -> Any:
     return import_s2432("collect").strict_json(payload.decode("utf-8") if isinstance(payload, bytes) else payload)
 
 
-REPLAY_TEMPLATE = '''"""Re-run this study's EasyICU engine=pi tool calls in their original order.
+REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and source path."""
 
-Usage: python pe_tool_replay.py <workspace> <source_path>
-Each call goes through the same registry and privacy guard; only aggregate outputs are printed.
-"""
 import json
+import math
 import sys
 from pathlib import Path
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.tools_replication import bind_demo_source
 
 CALLS = json.loads({calls!r})
 SOURCE = json.loads({source!r})
 
 
-def main(workspace: str, source_path: str) -> None:
+def reproduced(expected, actual):
+    return len(expected) == len(actual) and all(
+        before["label"] == after["label"]
+        and before["measure"] == after["measure"]
+        and before.get("supported", True) == after.get("supported", True)
+        and all(
+            left == right if left is None or right is None
+            else math.isclose(left, right, rel_tol=1e-8, abs_tol=1e-8)
+            for left, right in ((before.get(key), after.get(key))
+                                for key in ("estimate", "ci_low", "ci_high", "p_value"))
+        )
+        for before, after in zip(expected, actual)
+    )
+
+
+def main(workspace, source_path=None):
     root = Path(workspace)
-    source = {{**SOURCE, "path": source_path}}
-    ctx = ToolContext(session_id="replay", run_id="replay", workspace=root, source=source,
-                      config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl",
-                      literature_packet=root.parent / "docs/literature")
+    if source_path is None and SOURCE.get("format") == "parquet":
+        source = bind_demo_source(SOURCE["database"], archive_sha256={archive})
+        if source is None:
+            sys.exit("Verified parquet source unavailable")
+    else:
+        staged = root.parent / "data" / {raw_directory}
+        source = dict(SOURCE, path=source_path or str(staged))
+    ctx = ToolContext(
+        session_id="replay", run_id="replay", workspace=root, source=source,
+        config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl",
+        literature_packet=root.parent / "docs/literature",
+    )
     for call in CALLS:
-        result = dispatch_recorded(call["tool"], call["arguments"], ctx)
-        print(call["tool"], result.get("status"), result.get("summary", ""))
+        tool = call["tool"]
+        result = dispatch_recorded(tool, call["arguments"], ctx)
+        print(
+            tool, result.get("status"), result.get("error_code") or result.get("summary", ""),
+            flush=True,
+        )
+        if result.get("status") != "ok":
+            sys.exit(1)
+        if "estimates" in call and not reproduced(
+            call["estimates"], result.get("data", {{}}).get("estimates", [])
+        ):
+            sys.exit(f"{{tool}}: replay estimate mismatch")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1 and Path(__file__).parent.name == "deliverables":
-        workspace = Path(__file__).resolve().parents[1]
-        main(workspace, str(workspace.parent / "data" / {raw_directory}))
-    elif len(sys.argv) == 3:
-        main(sys.argv[1], sys.argv[2])
-    else:
-        sys.exit(__doc__)
+    args = sys.argv[1:]
+    if not args and Path(__file__).parent.name == "deliverables":
+        args = [Path(__file__).resolve().parents[1]]
+    if len(args) not in (1, 2):
+        sys.exit("Usage: analysis.py [workspace [source_path]]")
+    try:
+        main(*args)
+    except Exception as error:
+        sys.exit(f"Replay failed: {{type(error).__name__}}")
 '''
 def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     """Bind the product's verified demo cache when the staged archive is that release, else the staged raw files."""
@@ -130,6 +164,10 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             if (order := _CALL_ORDER.get()) is not None:
                 call["order"] = order
             if result.get("status") == "ok":
+                if name.startswith("pe_methods_") and (
+                    estimates := result.get("data", {}).get("estimates")
+                ):
+                    call["estimates"] = estimates
                 self.call_log.append(call)
             else:  # Keep what the agent saw for diagnosis; the replay stays success-only.
                 self.failed_calls.append({**call, **{k: result.get(k) for k in ("error_code", "summary", "guard", "data")}})
@@ -159,11 +197,21 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             path.chmod(0o600)
 
     def write_replay(self, path: Path) -> None:
-        """Write the run's successful pe_* calls as a runnable internal replay script."""
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_text(REPLAY_TEMPLATE.format(calls=json.dumps(self.call_log, indent=1, ensure_ascii=True), source=json.dumps({k: v for k, v in self.source.items() if k != "path"}), raw_directory=repr(getattr(self, "stage", {}).get("raw_directory", ""))), encoding="utf-8")
+        stage = getattr(self, "stage", {})
+        path.write_text(
+            REPLAY_TEMPLATE.format(
+                calls=json.dumps(self.call_log, indent=1, ensure_ascii=True),
+                source=json.dumps(
+                    {k: v for k, v in self.source.items() if k != "path"}
+                ),
+                raw_directory=repr(stage.get("raw_directory", "")),
+                archive=repr(stage.get("archive_sha256")),
+            ),
+            encoding="utf-8",
+        )
 
     def consume(self, event: dict[str, Any]) -> None:
         if event.get("type") not in {"response.completed", "response.incomplete"}:

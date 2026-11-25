@@ -6,9 +6,9 @@ import json
 import math
 from pathlib import Path
 import shutil
-from tempfile import NamedTemporaryFile
 from typing import Any
 from easyicu.pi_engine.guard import _safe_files, safe_file_part
+from easyicu.pi_engine.workspace import atomic_write
 from sandbox_pi import import_s2432
 
 REQUIRED_S2432_SECTIONS = ("cohort_flow", "definition_keys", "exposure_summaries", "outcomes", "estimates", "intervals", "missing_reasons")
@@ -16,15 +16,29 @@ _REPLAY = "pe_tool_replay.py"
 ENGINE_SECTION = "# === SECTION 1: ENGINE-GENERATED — replay of governed pe_* calls ==="
 AGENT_SECTION = "# === SECTION 2: AGENT-WRITTEN sandbox scripts (parsed, exit 0, run order) ==="
 _SANDBOX = "pe_sandbox_run_python"
-_SCRIPT_RUNNER = """def _run_sandbox_script(order, filename, source):
-    if any(call.get("order") == order and call["tool"] == "pe_sandbox_run_python" for call in CALLS):
-        return  # The engine replay already ran this script through the sandbox.
-    try:
-        exec(compile(source, filename, "exec", dont_inherit=True),
-             {"__name__": "__main__", "__file__": filename})
-    except SystemExit as exc:
-        if exc.code not in (None, 0):
-            raise
+_SCRIPT_RUNNER = """
+def _run_sandbox_script(order, filename, source):
+    if __name__ != "__main__":
+        return
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    for call in globals().get("CALLS", ()):
+        if call.get("order") == order and call["tool"] == "pe_sandbox_run_python":
+            return
+    workspace = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[1]
+    workspace = workspace.resolve()
+    with TemporaryDirectory(dir=workspace) as directory:
+        script = Path(directory) / Path(filename).name
+        script.write_text(source, encoding="utf-8")
+        env = os.environ | {"EASYICU_SANDBOX_WORKSPACE": str(workspace)}
+        result = subprocess.run([sys.executable, str(script)], cwd=workspace, env=env)
+        if result.returncode:
+            print(f"Section 2 script failed with exit code {result.returncode}", file=sys.stderr)
+            raise SystemExit(result.returncode)
 """
 _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
 
@@ -154,30 +168,41 @@ def _sandbox_scripts(run):
             if record.get("tool") == _SANDBOX and type(record.get("order")) is int:
                 records.append(record)
     recorded = {_REPLAY}
-    for record in sorted(records, key=lambda item: item["order"]):
+    for record in sorted(records, key=lambda record: record["order"]):
+        order = record["order"]
+        error = None
+        if record.get("status") != "ok":
+            error = record.get("error_code")
+            if not isinstance(error, str) or not safe_file_part(error):
+                error = "sandbox_error"
         filename = record.get("sandbox_script")
-        if not isinstance(filename, str) or not _safe_files([filename]):
-            continue
-        parts = Path(filename).parts
-        if len(parts) != 3 or parts[0] != "code" or parts[2] != "analysis.py":
-            continue
-        if not parts[1].startswith("sandbox-"):
-            continue
-        name = "/".join(parts[1:])
+        parts = Path(filename).parts if _safe_files([filename]) else ()
+        match parts:
+            case ("code", directory, "analysis.py") if directory.startswith("sandbox-"):
+                name = f"{directory}/analysis.py"
+            case _:
+                if error:
+                    yield order, _SANDBOX, error, ""
+                continue
         recorded.add(name)
+        if error and error != "sandbox_failed":
+            yield order, name, error, ""
+            continue
         path = code / name
         if path.parent.is_symlink() or not _has_file(path):
+            yield order, name, error or "missing_script", ""
             continue
-        source = path.read_text(encoding="utf-8")
         try:
+            source = path.read_text(encoding="utf-8")
             ast.parse(source)
         except (SyntaxError, ValueError):
-            yield record["order"], name, "parse_error", ""
+            reason = f"parse_error ({error})" if error else "parse_error"
+            yield order, name, reason, ""
             continue
-        if record.get("status") == "ok":
-            yield record["order"], name, None, source
-        elif record.get("error_code") == "sandbox_failed":
-            yield record["order"], name, "nonzero_exit", ""
+        if error:
+            yield order, name, f"nonzero_exit ({error})", ""
+        else:
+            yield order, name, None, source
     for path in sorted(code.rglob("*.py")):
         name = path.relative_to(code).as_posix()
         if name not in recorded and _has_file(path) and _safe_files([f"code/{name}"]):
@@ -202,14 +227,7 @@ def _write_analysis(run, replay, dest):
     parts = [ENGINE_SECTION, section_one, AGENT_SECTION, *failures]
     if scripts:
         parts.extend(("", _SCRIPT_RUNNER.rstrip(), *scripts))
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=dest.parent, delete=False) as stream:
-        staged = Path(stream.name)
-        try:
-            stream.write("\n".join(parts) + "\n")
-            stream.close()
-            staged.replace(dest)
-        finally:
-            staged.unlink(missing_ok=True)
+    atomic_write(dest, "\n".join(parts) + "\n")
 
 
 def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, bool]:

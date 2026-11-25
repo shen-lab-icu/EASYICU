@@ -1,0 +1,228 @@
+"""Exercise the exported Python file with a verified, synthetic parquet source."""
+
+import json
+import math
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine import receipts, tools_data
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.webserver import demo_source_storage as storage
+from tests.support.official_demo_raw import official_raw as official_raw
+
+TOOLS = Path(__file__).resolve().parents[2] / "tools" / "pi_engine"
+PREDICTOR, RESPONSE = "synthetic_predictor", "synthetic_response"
+METHOD = "pe_methods_linear"
+SANDBOX = "pe_sandbox_run_python"
+TOLERANCE = 1e-8
+
+
+def configure_source(digest, archive_size, scale):
+    source = next(source for source in storage.SOURCES if source.database == "eicu_demo")
+    storage.SOURCES = (replace(source, size_bytes=archive_size, archive_sha256=digest),)
+    concept = SimpleNamespace(
+        defined=True, mapped=True, derivation_status=None, derivation_reason_code=None
+    )
+    tools_data._profile = lambda _: SimpleNamespace(
+        database="eicu_demo", schema_database="eicu_demo", concept=lambda _: concept
+    )
+
+    def select_stays(_population, database, source):
+        key = tools_data.api.get_id_col_for_database(database)
+        frame = pd.read_parquet(source / "patient.parquet", columns=[key])
+        return frame[key].tolist(), {}
+
+    def load_column(column, _database, source, id_col, _stays):
+        frame = pd.read_parquet(source / "patient.parquet", columns=[id_col, column.key])
+        if column.key == RESPONSE:
+            frame[column.key] *= scale
+        return frame, None
+
+    tools_data._select_stays = select_stays
+    tools_data._load_column = load_column
+
+
+def prepare_workspace(root):
+    for name in ("code", "tables", "figures", "results", "receipts"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+
+
+@pytest.fixture
+def replay(official_raw, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from deliverables_bridge import bridge_deliverables
+    from gateway_pi import PiGateway, bound_source
+
+    paths, spec, manifest = official_raw
+    data = paths.raw / "patient.parquet"
+    predictor = np.linspace(-2, 2, 60)
+    pd.DataFrame(
+        {
+            "patientunitstayid": np.arange(predictor.size),
+            "uniquepid": [f"synthetic-{index}" for index in range(predictor.size)],
+            PREDICTOR: predictor,
+            RESPONSE: 2 * predictor + np.cos(predictor),
+        }
+    ).to_parquet(data, index=False)
+    stat = data.stat()
+    manifest["tables"][0]["outputs"][0].update(size_bytes=stat.st_size, mtime_ns=stat.st_mtime_ns)
+    (paths.raw / "conversion_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    monkeypatch.setattr(tools_data, "_profile", tools_data._profile)
+    monkeypatch.setattr(tools_data, "_select_stays", tools_data._select_stays)
+    monkeypatch.setattr(tools_data, "_load_column", tools_data._load_column)
+    configure_source(spec.archive_sha256, spec.size_bytes, 1)
+
+    run = tmp_path / "run"
+    workspace = run / "work"
+    prepare_workspace(workspace)
+    stage = {"db": spec.database, "archive_sha256": spec.archive_sha256}
+    source = bound_source(run, stage)
+    assert source["format"] == "parquet"
+    config = EngineConfig(engine="pi")
+    gateway = SimpleNamespace(
+        run=run,
+        source=source,
+        stage=stage,
+        config=config,
+        allowed_tools={"pe_data_build_table", METHOD},
+        call_log=[],
+        failed_calls=[],
+    )
+    build = PiGateway.dispatch_tool(
+        gateway,
+        "pe_data_build_table",
+        {"name": "synthetic", "concepts": [{"key": key} for key in (PREDICTOR, RESPONSE)]},
+    )
+    assert build.get("status") == "ok", build.get("error_code")
+    fit = PiGateway.dispatch_tool(
+        gateway,
+        METHOD,
+        {
+            "table_path": "tables/synthetic.parquet",
+            "model": {"outcome": RESPONSE, "covariates": [PREDICTOR]},
+        },
+    )
+    assert fit.get("status") == "ok", fit.get("error_code")
+    assert fit["data"]["estimates"]
+
+    relative = "code/sandbox-fixture/analysis.py"
+    script = workspace / relative
+    script.parent.mkdir()
+    script.write_text(
+        "import os\nimport sys\nfrom pathlib import Path\n"
+        "assert Path(__file__).is_file()\n"
+        "assert sys.argv == [__file__]\n"
+        "assert Path.cwd() == Path(os.environ['EASYICU_SANDBOX_WORKSPACE'])\n"
+        "if Path('fail-section-two').exists():\n    raise SystemExit(23)\n"
+        "Path('section-two-ran').touch()\n",
+        encoding="utf-8",
+    )
+    original = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=workspace,
+        env={**os.environ, "EASYICU_SANDBOX_WORKSPACE": str(workspace)},
+        capture_output=True,
+        timeout=60,
+    )
+    assert original.returncode == 0
+    (workspace / "section-two-ran").unlink()
+    (run / "guard.jsonl").write_text(
+        json.dumps({"order": 1, "tool": SANDBOX, "status": "ok", "sandbox_script": relative})
+        + "\n",
+        encoding="utf-8",
+    )
+    PiGateway.write_replay(gateway, workspace / "code" / "pe_tool_replay.py")
+    bridge_deliverables(run, stage, {})
+
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "sitecustomize.py").write_text(
+        "import os\nimport runpy\nfrom pathlib import Path\n"
+        "if guard := os.getenv('RUN_WW3_GUARD'):\n"
+        "    runpy.run_path(str(Path(guard) / 'sitecustomize.py'))\n"
+        "from tests.pi_engine.test_b3_replay_e2e import configure_source\n"
+        "configure_source(os.environ['B3_FIXTURE_DIGEST'], int(os.environ['B3_FIXTURE_SIZE']),\n"
+        "                 float(os.environ['B3_FIXTURE_SCALE']))\n",
+        encoding="utf-8",
+    )
+    return SimpleNamespace(
+        path=workspace / "deliverables" / "analysis.py",
+        work=workspace,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(stub) + os.pathsep + os.environ["PYTHONPATH"],
+            "B3_FIXTURE_DIGEST": spec.archive_sha256,
+            "B3_FIXTURE_SIZE": str(spec.size_bytes),
+            "B3_FIXTURE_SCALE": "1",
+        },
+        ctx=ToolContext("synthetic", "synthetic", workspace, source, config, run / "guard.jsonl"),
+    )
+
+
+def execute(replay, cwd, *args, **env):
+    return subprocess.run(
+        [sys.executable, str(replay.path), *map(str, args)],
+        cwd=cwd,
+        env={**replay.env, **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def estimates(ctx):
+    analyses = receipts.read_analysis(ctx)["analyses"]
+    return [row["estimates"][0]["estimate"] for row in analyses if row["tool"] == METHOD]
+
+
+@pytest.mark.parametrize("mode", ["default", "workspace", "section-two-failure"])
+def test_generated_analysis_reproduces_estimates(replay, tmp_path, mode):
+    recorded = estimates(replay.ctx)
+    assert len(recorded) == 1
+    target = replay.work if mode == "default" else tmp_path / "explicit-workspace"
+    prepare_workspace(target)
+    if mode == "section-two-failure":
+        (target / "fail-section-two").touch()
+    args = () if mode == "default" else (target,)
+    result = execute(replay, tmp_path, *args)
+    assert result.returncode == (23 if mode == "section-two-failure" else 0)
+    if mode == "section-two-failure":
+        assert "Section 2 script failed with exit code 23" in result.stderr
+    assert "pe_data_build_table ok" in result.stdout
+    assert f"{METHOD} ok" in result.stdout
+    actual = estimates(replace(replay.ctx, workspace=target))
+    assert len(actual) == (2 if mode == "default" else 1)
+    if not math.isclose(actual[-1], recorded[0], abs_tol=TOLERANCE, rel_tol=TOLERANCE):
+        pytest.fail("The replayed estimate differs from the recorded estimate")
+    assert (target / "section-two-ran").exists() == (mode != "section-two-failure")
+    assert not (tmp_path / "section-two-ran").exists()
+
+
+def test_generated_analysis_rejects_bad_binding_and_estimate_drift(replay, tmp_path):
+    unbound = execute(replay, tmp_path, B3_FIXTURE_DIGEST="different-source")
+    assert unbound.returncode != 0
+    assert "Verified parquet source unavailable" in unbound.stderr
+
+    changed = execute(replay, tmp_path, B3_FIXTURE_SCALE="2")
+    assert changed.returncode != 0
+    assert f"{METHOD}: replay estimate mismatch" in changed.stderr
+
+
+def test_finalized_receipt_tool_counts_are_not_builder_evidence(tmp_path):
+    prepare_workspace(tmp_path)
+    (tmp_path / receipts.RECEIPT_FILE).write_text(
+        json.dumps({"tools_called": {"pe_data_build_table": 1}}), encoding="utf-8"
+    )
+    context = ToolContext(
+        "synthetic", "synthetic", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl"
+    )
+    assert receipts.read_builder_definitions(context) == []

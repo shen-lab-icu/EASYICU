@@ -121,7 +121,7 @@ def read_builder_definitions(ctx: ToolContext) -> list[dict]:
     if "builder_definitions" in journal:
         return journal["builder_definitions"]
     return [call for call in (read_receipt(ctx.workspace) or {}).get("tools_called", [])
-            if call.get("tool") == "pe_data_build_table" and "definitions" in call]
+            if isinstance(call, dict) and call.get("tool") == "pe_data_build_table" and "definitions" in call]
 
 
 def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> None:

@@ -173,21 +173,28 @@ def test_bridge_delivers_standalone_analysis_and_value_free_lineage(tmp_path, mo
     code = tmp_path / "work/code"
     code.mkdir(parents=True)
     (code / "analysis.py").write_text("assert sum((2, 3)) == 5\n", encoding="utf-8")
-    calls = [
-        {"tool": "pe_data_build_table", "arguments": {"concepts": [
-            {"key": "synthetic_measure", "window": {"start_hours": 0, "end_hours": 12}, "aggregation": "mean"},
-        ]}},
-        {"tool": "pe_methods_multiplicity", "arguments": {
-            "tests": [{"p_value": 0.1234, "family": "secret_result"}], "alpha": 0.05,
-        }},
-    ]
-    PiGateway.write_replay(SimpleNamespace(call_log=calls, source={}), code / "pe_tool_replay.py")
+    calls = [{"tool": "pe_data_sources", "arguments": {}}]
+    PiGateway.write_replay(SimpleNamespace(call_log=calls, source={"database": "miiv"}), code / "pe_tool_replay.py")
     guards = [
-        {"tool": "pe_data_build_table", "status": "ok"},
+        {
+            "tool": "pe_data_build_table",
+            "status": "error",
+            "arguments": {
+                "concepts": [
+                    {
+                        "key": "synthetic_measure",
+                        "window": {"start_hours": 0, "end_hours": 12},
+                        "aggregation": "mean",
+                    }
+                ],
+            },
+        },
         {"tool": "pe_concepts_get", "status": "error", "arguments": {
             "key": "synthetic_missing", "value": 0.1234, "comment": "secret_result",
         }},
-        {"tool": "pe_methods_multiplicity", "status": "ok"},
+        {"tool": "pe_data_sources", "status": "ok", "data": {
+            "tests": [{"p_value": 0.1234, "family": "secret_result"}], "alpha": 0.05,
+        }},
     ]
     (tmp_path / "guard.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in guards), encoding="utf-8",
@@ -200,7 +207,7 @@ def test_bridge_delivers_standalone_analysis_and_value_free_lineage(tmp_path, mo
     run = subprocess.run(
         [sys.executable, "deliverables/analysis.py"], cwd=deliverables.parent, capture_output=True, timeout=30
     )
-    assert run.returncode == 0 and b"pe_data_build_table " in run.stdout
+    assert run.returncode == 0 and b"pe_data_sources ok" in run.stdout
     assert bridged.get("lineage.jsonl") is True
     lineage = (deliverables / "lineage.jsonl").read_text(encoding="utf-8")
     rows = [json.loads(line) for line in lineage.splitlines()]
