@@ -32,7 +32,9 @@ from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
 
+from .builder_definitions import render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .receipts import read_builder_definitions
 from .replication_artifacts import replication_artifacts
 
 _RESULTS = "results/result_tables.json"
@@ -287,6 +289,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 spec.key: _ensure_section_heading(spec, prose[spec.key])
                 for spec in manuscript_section_specs()
             }
+            sections["methods"] += render_definitions(read_builder_definitions(ctx))
             markdown = _assemble_scientific_sections(sections)
             completed = _analysis_status(document) == "completed"
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
