@@ -231,7 +231,8 @@ def _write_analysis(run, replay, dest):
     if scripts:
         parts.extend(("", _SCRIPT_RUNNER.rstrip(), *scripts))
     if "def _finish_replay(" in section_one:
-        parts.append('if __name__ == "__main__":\n    _finish_replay(Path(args[0]))')
+        refs_arg = ", replay_refs" if "replay_refs = main(*args)" in section_one else ""
+        parts.append(f'if __name__ == "__main__":\n    _finish_replay(Path(args[0]){refs_arg})')
     atomic_write(dest, "\n".join(parts) + "\n")
 
 

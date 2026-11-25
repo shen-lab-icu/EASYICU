@@ -70,7 +70,7 @@ def test_tool_only_export_has_two_sections(export):
     assert "pe_data_sources" in replay
     spec = importlib.util.spec_from_file_location("exported_analysis", path)
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
-    expected = 'if __name__ == "__main__":\n    _finish_replay(Path(args[0]))'
+    expected = 'if __name__ == "__main__":\n    _finish_replay(Path(args[0]), replay_refs)'
     assert ast.dump(ast.parse(agent)) == ast.dump(ast.parse(expected))
     ast.parse(source)
 
