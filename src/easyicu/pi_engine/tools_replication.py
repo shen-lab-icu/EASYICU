@@ -109,7 +109,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         return _DatabaseResult(status="source_unavailable", reason="no_verified_source")
 
     table = call["table"]
-    keys = [column["key"] for column in table.get("concepts", [])] + table.get("outcomes", [])
+    columns = [*table.get("concepts", []), *table.get("outcomes", [])]
+    keys = [column if isinstance(column, str) else column["key"] for column in columns]
     target = replace(ctx, source=source)
     gaps = _coverage(target, keys)
     if "absent" in gaps.values():

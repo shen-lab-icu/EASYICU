@@ -18,7 +18,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from easyicu import api
-from easyicu.concept.availability_signal import ConceptAvailabilityRecord
+from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
 from easyicu.concept.merge_time_index import RELATIVE_HOURS
@@ -27,7 +27,7 @@ from easyicu.concept_output_sources import (
 )
 from easyicu.databases.profiles import get_packaged_registry
 from easyicu.databases.research_capabilities import ResearchCapabilityProfile, research_capability_profile
-from easyicu.datasource import ICUDataSource
+from easyicu.datasource import ICUDataSource, LAB_AUDIT_ATTR, LAB_PRE_ICU_LOOKBACK_HOURS, LAB_WINDOW_HOURS
 from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS, structural_outcome_unavailability
 from easyicu.patient_filter import PatientFilter
 from easyicu.research_agent.acquisition.first_icu_stay import COORDINATE_FLAG_COLUMN, COORDINATE_STAY_COLUMN
@@ -39,12 +39,17 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from .errors import masked_cause as _masked_cause
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
 from easyicu.table.utils import aggregate_by
+from easyicu.utils.time_units import ICU_TIME_POST_DISCHARGE_HOURS, ICU_TIME_PRE_ADMISSION_HOURS
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay
 
+from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition, apply_aki_mode, criterion_combinations, is_aki
+from .builder_definitions import definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
+_ADULT_YEARS = 18
+_DIALYSIS_FLAGS = ("esrd_dialysis", "ph_dialysis", "renal_excl")
 
 
 class EmptyParams(BaseModel):
@@ -69,10 +74,14 @@ class Population(EmptyParams):
     age_max: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     los_min_hours: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     los_max_hours: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    exclude_chronic_dialysis: bool | None = None
+
+    def effective_age_min(self):
+        return max(_ADULT_YEARS, self.age_min or 0) if self.adult else self.age_min
 
     @model_validator(mode="after")
     def ordered_bounds(self) -> Population:
-        age_min = max(self.age_min or 0, 18 if self.adult else 0)
+        age_min = self.effective_age_min() or 0
         if self.age_max is not None and self.age_max < age_min:
             raise ValueError("Maximum age precedes the lower age bound.")
         if self.los_max_hours is not None and self.los_max_hours < (self.los_min_hours or 0):
@@ -94,11 +103,14 @@ class Window(EmptyParams):
 class ConceptColumn(GetParams):
     window: Window | None = Field(default=None, description="Half-open ICU admission-relative window in hours.")
     aggregation: Literal["mean", "median", "min", "max"] | None = None
+    missing_components: MissingComponents | None = None
 
     @model_validator(mode="after")
     def window_with_aggregation(self) -> ConceptColumn:
         if (self.window is None) != (self.aggregation is None):
             raise ValueError("Supply a window and aggregation together for a timed concept.")
+        if self.missing_components is not None and self.key not in AKI_REFERENCE_VALUES:
+            raise ValueError("Missing-component modes apply to AKI reference values.")
         return self
 
 
@@ -106,11 +118,15 @@ class BuildTableParams(EmptyParams):
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
     population: Population = Field(default_factory=Population)
     concepts: list[ConceptColumn] = Field(default_factory=list)
-    outcomes: list[str] = Field(default_factory=list)
+    outcomes: list[str | ConceptColumn] = Field(default_factory=list)
+    missing_components: MissingComponents = "available_criteria"
+
+    def outcome_columns(self) -> list[ConceptColumn]:
+        return [ConceptColumn(key=item) if isinstance(item, str) else item for item in self.outcomes]
 
     @model_validator(mode="after")
     def distinct_columns(self) -> BuildTableParams:
-        keys = [column.key for column in self.concepts] + self.outcomes
+        keys = [column.key for column in (*self.concepts, *self.outcome_columns())]
         if not keys or len(keys) != len(set(keys)):
             raise ValueError("Select at least one concept or outcome and use each key once.")
         return self
@@ -268,16 +284,15 @@ def _outcomes(params: EmptyParams, ctx: ToolContext) -> ToolResult:
 
 def _public_count(n: int, ctx: ToolContext) -> int | str:
     if n < max(10, ctx.config.min_cell):
-        return "<10"
+        return f"<{max(10, ctx.config.min_cell)}"
     multiple = lcm(10, max(10, ctx.config.round_to))
     return (n + multiple // 2) // multiple * multiple
 
 
 def _select_stays(population: Population, database: str, source: Path):
     cohort = PatientFilter(database=database, data_path=source, verbose=False)
-    age_min = max(18, population.age_min or 0) if population.adult else population.age_min
     stays = cohort.filter(
-        age_min=age_min, age_max=population.age_max,
+        age_min=population.effective_age_min(), age_max=population.age_max,
         los_min=population.los_min_hours, los_max=population.los_max_hours,
     )
     steps = cohort.last_selection_steps()
@@ -285,10 +300,16 @@ def _select_stays(population: Population, database: str, source: Path):
     for step in steps:
         flow[step["criterion"]] = {"n": step["n_remaining"], "excluded": step["n_excluded"]}
     if population.icu_stays == "first":
-        derived, _receipt = derive_raw_source_first_icu_stay(data_path=source, database=database)
+        derived, source_receipt = derive_raw_source_first_icu_stay(data_path=source, database=database)
+        order = getattr(derived, "receipt", source_receipt)
         first_stays = set(derived.frame.loc[derived.frame[COORDINATE_FLAG_COLUMN], COORDINATE_STAY_COLUMN])
         selected = [stay for stay in stays if stay in first_stays]
-        flow["first_icu_stay"] = {"n": len(selected), "excluded": len(stays) - len(selected)}
+        flow["first_icu_stay"] = {
+            "n": len(selected), "excluded": len(stays) - len(selected),
+            "definition": {key: order[key] for key in
+                           ("scope", "order_rule", "order_column", "first_order_value",
+                            "missing_order_policy", "tie_policy") if key in order} or None,
+        }
         stays = selected
     return stays, flow
 
@@ -338,8 +359,7 @@ def _load_column(
     column: ConceptColumn, database: str, source: Path, id_col: str, stays: list,
 ) -> tuple[pd.DataFrame, ConceptAvailabilityRecord | None]:
     key = column.key
-    # An executable output alias (sep3_sofa1 -> sep3) loads through its producer key and keeps the requested name.
-    load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(key, key)
+    load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else key)
     definition = registered_definition(load_key)
     # Composite callbacks, including scores, retain the product's regular grid.
     interval = "1h" if definition and (definition.sub_concepts or definition.depends_on) else None
@@ -355,29 +375,55 @@ def _load_column(
     except Exception as exc:  # noqa: BLE001 - library failures become a masked, column-scoped reason
         raise _ColumnError("The producer raised an error for this concept; see cause.", cause=_masked_cause(exc)) from exc
     frame = item if isinstance(item, pd.DataFrame) else item.data
-    record = availability.get(load_key)
+    record = availability.get(load_key) or table_availability(item, load_key)
     if record and (record.status == "blocked" or record.evaluation_status == "not_evaluable"):
-        raise _ColumnError("The producer could not evaluate the concept.")
+        raise _ColumnError("The producer could not evaluate the concept.",
+                           availability_reason=record.reason_code or record.reason)
     # Multi-column producers (kdigo_aki, kdigo_creat) declare which column carries the concept's value.
     value_col = getattr(item, "value_column", None) or load_key
+    if key in AKI_REFERENCE_VALUES:
+        value_col = "aki_stage_reference" if key == "kdigo_aki" else key
+        if frame.empty and value_col not in frame:
+            frame = frame.assign(**{value_col: pd.Series(dtype="Int64")})
     if id_col not in frame or value_col not in frame:
         raise _ColumnError("The producer did not return the requested stay-grain column.")
     if value_col != key:
         frame = frame.drop(columns=[key], errors="ignore").rename(columns={value_col: key})
 
     time_col = getattr(item, "index_column", None)
+    owner = {field: frame.attrs[field] for field in
+             ("linkage", "baseline", "units", "terminal_clipping", "unit_validation") if field in frame.attrs}
+    if LAB_AUDIT_ATTR in frame.attrs:
+        owner.setdefault("linkage", (
+            "Admission-linked labs roll to the earliest ICU discharge at or after collection, "
+            "or the last eligible discharge. Labs without admission linkage use the same order "
+            f"among the patient's stay windows extended by {LAB_WINDOW_HOURS} hours on each side. "
+            f"The fallback selects the earliest eligible ICU admission within {LAB_PRE_ICU_LOOKBACK_HOURS} hours, "
+            "subject to the source admission interval."
+        ))
+        pre_hours = definition.pre_admission_lookback_hours if definition else None
+        if pre_hours is None:
+            pre_hours = ICU_TIME_PRE_ADMISSION_HOURS
+        owner.setdefault("terminal_clipping", (
+            f"The source episode clip includes {pre_hours:g} hours before ICU admission "
+            f"through {ICU_TIME_POST_DISCHARGE_HOURS:g} hours after ICU discharge, with inclusive bounds."
+        ))
     if column.window is None:
         if time_col is not None:
             raise _ColumnError("A timed concept requires a window and aggregation.",
                                **_window_example(key, frame[key]))
-        return frame[[id_col, key]], record
+        values = frame[[id_col, key]].copy()
+        values.attrs = {"pi_definition": owner}
+        return values, record
 
     if time_col is None or time_col not in frame or getattr(item, "dur_var", None) is not None:
         raise _ColumnError("Window aggregation requires an admission-relative point coordinate.")
     if getattr(item, "time_basis", None) not in (None, RELATIVE_HOURS):
         raise _ColumnError("The producer declared a different time basis.")
     hours = frame[time_col]
-    if pd.api.types.is_timedelta64_dtype(hours):
+    if frame.empty:
+        hours = hours.astype(float)
+    elif pd.api.types.is_timedelta64_dtype(hours):
         hours = hours.dt.total_seconds() / 3600
     if not pd.api.types.is_numeric_dtype(hours) or pd.api.types.is_bool_dtype(hours):
         raise _ColumnError("Expected numeric ICU-relative hours.")
@@ -385,7 +431,52 @@ def _load_column(
         raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
     window = column.window
     in_window = hours.ge(window.start_hours) & hours.lt(window.end_hours)
-    return aggregate_by(frame.loc[in_window, [id_col, key]], id_col, {key: column.aggregation}), record
+    if column.missing_components is not None:
+        stage, observed = apply_aki_mode(frame.assign(**{time_col: hours}), key, id_col, time_col,
+                                        column.missing_components)
+        frame = frame.assign(**{key: stage})
+        if column.missing_components == "available_criteria":
+            owner["observed"] = observed.loc[in_window].set_axis(frame.loc[in_window, id_col])
+    values = aggregate_by(frame.loc[in_window, [id_col, key]], id_col, {key: column.aggregation})
+    values.attrs = {"pi_definition": owner}
+    return values, record
+
+
+def _screen_dialysis(stays, flow, profile, source, id_col, enabled):
+    screen = {"status": "disabled", "used": [], "unavailable": {}, "not_used": list(_DIALYSIS_FLAGS)}
+    if not enabled or not stays:
+        if enabled:
+            screen["status"] = "empty_cohort"
+            flow["chronic_dialysis"] = {"n": 0, "excluded": 0}
+        return stays, screen
+    flags = pd.DataFrame(index=pd.Index(stays))
+    for key in _DIALYSIS_FLAGS:
+        # C565 defines past-history dialysis only for eICU.
+        if not profile.concept(key).mapped or (key == "ph_dialysis" and not profile.schema_database.startswith("eicu")):
+            screen["unavailable"][key] = "No registered source evidence for this flag."
+            continue
+        if key == "renal_excl" and not flags.empty:
+            continue
+        try:
+            values, _ = _load_column(ConceptColumn(key=key), profile.schema_database, source, id_col, stays)
+        except _ColumnError as exc:
+            if "availability_reason" not in exc.detail:
+                raise
+            screen["unavailable"][key] = exc.detail["availability_reason"]
+            continue
+        flags[key] = values.set_index(id_col, verify_integrity=True)[key].astype("boolean")
+        screen["used"].append(key)
+    if not screen["used"]:
+        raise _ColumnError("Chronic dialysis history could not be screened.", unavailable=screen["unavailable"])
+    excluded = flags.any(axis=1)
+    if flags.loc[~excluded].isna().any().any():
+        raise _ColumnError("Chronic dialysis history is incomplete among otherwise eligible stays.")
+    selected = flags.index[~excluded].tolist()
+    flow["chronic_dialysis"] = {"n": len(selected), "excluded": len(stays) - len(selected)}
+    screen.update(status="applied", not_used=sorted(set(_DIALYSIS_FLAGS) - set(screen["used"]) - screen["unavailable"].keys()))
+    if "renal_excl" in screen["used"]:
+        screen["rule"] = "The registered renal history composite also includes kidney transplant."
+    return selected, screen
 
 
 @contextmanager
@@ -425,9 +516,10 @@ def _write_table(table: pd.DataFrame, destination: Path) -> None:
 
 
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
-    if any(key not in _OUTCOMES for key in params.outcomes):
+    outcomes = params.outcome_columns()
+    if any(column.key not in _OUTCOMES and column.key not in AKI_REFERENCE_VALUES for column in outcomes):
         return _error("All outcome keys must be registered.")
-    columns = [*params.concepts, *(ConceptColumn(key=key) for key in params.outcomes)]
+    columns = [*params.concepts, *outcomes]
     try:
         profile = _profile(ctx)
         database = profile.schema_database
@@ -447,13 +539,38 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
     relative = Path("tables") / f"{params.name}.parquet"
     absence_semantics = {}
+    definitions = []
     try:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
             stays, flow = _select_stays(params.population, database, source)
+            population = params.population
+            enabled = population.exclude_chronic_dialysis
+            if enabled is None:
+                enabled = any(is_aki(column.key) for column in columns)
+            stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
+            rules = {
+                "icu_stays": population.icu_stays,
+                "first_stay_order": flow.get("first_icu_stay", {}).get("definition"),
+                "adult_threshold_years": _ADULT_YEARS if population.adult else None,
+                "age_min_years": population.effective_age_min(), "age_max_years": population.age_max,
+                "los_min_hours": population.los_min_hours, "los_max_hours": population.los_max_hours,
+                "bounds": "Age and length-of-stay bounds include their endpoints.",
+                "chronic_dialysis": screen,
+            }
+            rules["null_reasons"] = {key: "No restriction specified." for key, value in rules.items() if value is None}
+            if population.icu_stays == "first" and rules["first_stay_order"] is None:
+                rules["null_reasons"]["first_stay_order"] = "The source did not declare an ordering key."
+            definitions.append(definition_record("population", rules))
             table = pd.DataFrame({id_col: stays})
             for column in columns:
                 record = None
+                owner = {}
+                mode = None
+                if column.key in AKI_REFERENCE_VALUES:
+                    mode = column.missing_components or params.missing_components
+                    column = column.model_copy(update={"missing_components": mode})
+                    owner = aki_definition(mode, column.key)
                 if stays:
                     try:
                         values, record = _load_column(column, database, source, id_col, stays)
@@ -461,12 +578,29 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         return ToolResult(status="error", error_code="pe_column_unavailable",
                                           summary="A requested column could not be built; see data.",
                                           data={"column": column.key, "reason": str(exc), **exc.detail})
+                    owner.update(values.attrs.pop("pi_definition", {}))
                     table = table.merge(values, on=id_col, how="left", validate="one_to_one")
                 else:
                     table[column.key] = pd.Series(dtype="float64")
-                if semantics := _column_absence(column.key, database, source, record):
+                semantics = _column_absence(column.key, database, source, record)
+                if semantics:
                     absence_semantics[column.key] = semantics
+                if mode == "available_criteria":
+                    owner["criterion_combinations"] = criterion_combinations(
+                        owner.pop("observed", pd.DataFrame(columns=["creatinine", "urine", "rrt"], dtype=bool)),
+                        stays, lambda n: _public_count(n, ctx),
+                    )
+                window = ({
+                    **column.window.model_dump(), "basis": "ICU admission-relative hours",
+                    "bounds": "half-open, start inclusive, end exclusive", "builder_terminal_clipping": False,
+                } if column.window else "stay-level")
+                definitions.append(definition_record(
+                    column.key, rules, window=window, aggregation=column.aggregation or "none",
+                    semantics=semantics, owner=owner, availability=record,
+                ))
             _write_table(table, ctx.workspace / relative)
+    except _ColumnError as exc:
+        return ToolResult(status="error", error_code="pe_population_unavailable", summary=str(exc), data=exc.detail)
     except Exception as exc:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
         return ToolResult(status="error", error_code="pe_table_failed",
@@ -480,13 +614,14 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         data={
             "path": relative.as_posix(),
             "absence_semantics": absence_semantics,
+            "definitions": definitions,
             "n_rows": _public_count(len(table), ctx),
             "columns": {column.key: {
                 "dtype": str(table[column.key].dtype),
                 "non_missing": _public_count(int(table[column.key].count()), ctx),
             } for column in columns},
             "cohort_flow": {
-                step: {field: _public_count(count, ctx) for field, count in counts.items()}
+                step: {field: _public_count(count, ctx) for field, count in counts.items() if field != "definition"}
                 for step, counts in flow.items()
             },
         },
@@ -501,7 +636,10 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "pe_data_build_table", "data",
         "Write a private demo ICU-stay Parquet table from a population, concept windows and outcomes. "
-        "Composite callbacks retain the hourly ICU grid. Returns its relative path, aggregate schema and cohort flow.",
+        "Use windowed outcome objects for timed AKI outcomes. Composite callbacks retain the hourly ICU grid. "
+        "AKI missing_components modes are available_criteria (default), all_required and coalesced (legacy). "
+        "Set population.exclude_chronic_dialysis to override the default screen for AKI builds. "
+        "Returns its relative path, aggregate schema, cohort flow and builder definitions.",
         BuildTableParams, _build_table, mutating=True,
     ),
 )

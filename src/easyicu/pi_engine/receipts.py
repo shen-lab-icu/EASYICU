@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.research_agent.canonical_json import sha256_file
+from .builder_definitions import is_definition_record
 from .contracts import ToolContext
 from .workspace import atomic_write, public_file
 
@@ -47,12 +48,15 @@ class RunReceipt:
             self._tools.append(call)
             if not self._last_tool_failed:
                 if call["tool"] == "pe_data_build_table":
-                    semantics = result.get("data", {}).get("absence_semantics")
+                    data = result.get("data", {})
+                    semantics = data.get("absence_semantics")
                     if isinstance(semantics, dict):
                         call["absence_semantics"] = {
                             key: kind for key, kind in semantics.items()
                             if isinstance(key, str) and kind in _ABSENCE_TYPES
                         }
+                    if isinstance(data.get("definitions"), list) and all(map(is_definition_record, data["definitions"])):
+                        call.update(definitions=data["definitions"], path=data.get("path"))
                 for rel in result.get("files", []):
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
@@ -78,6 +82,14 @@ def read_analysis(ctx: ToolContext) -> dict[str, Any]:
     return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
 
 
+def read_builder_definitions(ctx: ToolContext) -> list[dict]:
+    journal = read_analysis(ctx)
+    if "builder_definitions" in journal:
+        return journal["builder_definitions"]
+    return [call for call in (read_receipt(ctx.workspace) or {}).get("tools_called", [])
+            if call.get("tool") == "pe_data_build_table" and "definitions" in call]
+
+
 def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> None:
     if result.get("status") != "ok" or result.get("guard") not in {"passed", "redacted"}:
         return
@@ -100,6 +112,8 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                 if path not in result["files"]:
                     raise ValueError("Missing native table artifact")
                 journal["tables"][path] = typed
+                if definitions := result.get("data", {}).get("definitions"):
+                    journal.setdefault("builder_definitions", []).append({"path": path, "definitions": definitions})
             else:
                 table = journal["tables"].get(typed["table_path"])
                 journal["analyses"].append({

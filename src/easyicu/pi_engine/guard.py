@@ -10,6 +10,7 @@ from typing import Any, get_args
 
 from easyicu.concept.export_metadata import AbsenceSemantics
 
+from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
 
 _COUNTS = frozenset({
@@ -176,6 +177,7 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
     if isinstance(value, dict):
         result = {}
         counts = {}
+        builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         for key, item in value.items():
             if isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
@@ -187,7 +189,11 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
             ):
                 raise ValueError("unsafe_text")
             normalized = _normalize(key)
-            if _is_count(normalized):
+            if builder and key == "definitions":
+                if not isinstance(item, list) or not item or not all(map(is_definition_record, item)):
+                    raise ValueError("row_like")
+                result[key] = [_project(row, minimum, step, depth=depth + 1) for row in item]
+            elif _is_count(normalized):
                 counts[key] = _count(item, minimum, step)
             else:
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1)
@@ -196,6 +202,7 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
                 key: item for key, item in result.items()
                 if (_normalize(key) in _LABELS and isinstance(item, str))
                 or (depth == 0 and key == "absence_semantics")
+                or (builder and key in {"definitions", "columns", "cohort_flow", "path"})
             }
         return {**result, **counts}
     if isinstance(value, list):
@@ -272,6 +279,8 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
     if status == "error" and isinstance(code, str) and code in _SANDBOX_BLOCKS:
         return _blocked(code, files)
     try:
+        if {"definitions", "columns", "cohort_flow", "path"} <= data.keys():
+            minimum, step = max(10, minimum), math.lcm(10, step)
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:
