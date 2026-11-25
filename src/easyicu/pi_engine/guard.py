@@ -177,6 +177,43 @@ def _blocked(code: str = "privacy_blocked", files: list[str] | None = None) -> t
     }, "blocked"
 
 
+def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict, bool]:
+    """Guard typed method tables and estimates, retaining generated analysis coordinates."""
+    estimates, tables = data["estimates"], data["tables"]
+    if not isinstance(estimates, list) or not isinstance(tables, list):
+        raise ValueError("row_like")
+    projected = _project({k: v for k, v in data.items() if k not in {"estimates", "tables"}}, minimum, step)
+    projected["estimates"], projected["tables"] = [], []
+    changed = False
+    for item in estimates:
+        model_id = item.get("model_id", "")
+        estimate_id = item.get("id", "")
+        if (not re.fullmatch(r"[a-f0-9]{32}", model_id)
+                or not re.fullmatch(rf"{model_id}_[a-z][a-z0-9_]{{0,63}}", estimate_id)):
+            raise ValueError("identifier_key")
+        metrics = {key: value for key, value in item.items() if key not in {"id", "model_id"}}
+        safe = _project(metrics, minimum, step)
+        if safe != metrics and any(value == f"<{minimum}" for value in safe.values()):
+            safe.update(supported=False, unsupported_reason="small_cell")
+        changed |= safe != metrics
+        projected["estimates"].append({"id": estimate_id, "model_id": model_id, **safe})
+    for table in tables:
+        if table.keys() != {"id", "title", "columns", "rows"} or not safe_file_part(table["id"]):
+            raise ValueError("identifier_key")
+        columns = table["columns"]
+        metadata = _project({"title": table["title"], "columns": columns}, minimum, step)
+        rows = []
+        for row in table["rows"]:
+            metrics = dict(zip(columns, row, strict=True))
+            if len(metrics) != len(columns) or any(isinstance(value, (dict, list)) for value in row):
+                raise ValueError("row_like")
+            safe = _project(metrics, minimum, step)
+            changed |= safe != metrics
+            rows.append([safe.get(column) for column in columns])
+        projected["tables"].append({"id": table["id"], **metadata, "rows": rows})
+    return projected, changed
+
+
 def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, Any], GuardStatus]:
     minimum, step = ctx.config.min_cell, ctx.config.round_to
     if minimum < 1 or step < 1:
@@ -190,12 +227,15 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
     if status == "error" and isinstance(code, str) and code in _SANDBOX_BLOCKS:
         return _blocked(code, files)
     try:
-        projected = _project(data, minimum, step)
-    except (ValueError, RecursionError):
+        if {"estimates", "tables"} <= data.keys():
+            projected, redacted = _native_method_projection(data, minimum, step)
+        else:
+            projected = _project(data, minimum, step)
+            redacted = projected != data
+    except (ValueError, RecursionError, TypeError, AttributeError):
         return _blocked()
 
     summary = payload.get("summary", "")
-    redacted = projected != data
     if (not isinstance(summary, str) or _unsafe_text(summary) or re.search(r"\d", summary)
             or (redacted and status == "ok")):
         summary = "Tool results were privacy-filtered." if status == "ok" else "Tool execution failed."

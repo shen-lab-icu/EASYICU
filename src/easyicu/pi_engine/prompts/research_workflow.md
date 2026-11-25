@@ -29,6 +29,7 @@ Summarize the plan and applicable advisory adjustments, then call `questionnaire
 
 ## Stage 2 — Analyst, Validators & Fix
 1. Call `subagent` with `agent: "analyst"` to execute the plan, writing `<ws>/tables/`, `<ws>/results/result_tables.json`, and `<ws>/figures/`.
+   Call `pe_replicate_across_dbs` when available, using the primary estimate reference supplied by the analyst. Give the writer the replication output and its coverage gaps.
 2. Run `pe_validators_*` and `pe_numeric_audit_*` on the generated results.
 3. If validators flag issues, dispatch a targeted fix to `subagent` with `agent: "analyst"` and re-check with `pe_validators_*`.
 

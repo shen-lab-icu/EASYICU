@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.registry import dispatch
+from easyicu.pi_engine.receipts import dispatch_recorded
 
 CALLS = json.loads(r\'\'\'{calls}\'\'\')
 SOURCE = json.loads(r\'\'\'{source}\'\'\')
@@ -48,7 +48,7 @@ def main(workspace: str, source_path: str) -> None:
     ctx = ToolContext(session_id="replay", run_id="replay", workspace=root, source=source,
                       config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl")
     for call in CALLS:
-        result = dispatch(call["tool"], call["arguments"], ctx)
+        result = dispatch_recorded(call["tool"], call["arguments"], ctx)
         print(call["tool"], result.get("status"), result.get("summary", ""))
 
 
@@ -59,13 +59,11 @@ if __name__ == "__main__":
 '''
 def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     """Bind the product's verified demo cache when the staged archive is that release, else the staged raw files."""
+    from easyicu.pi_engine.tools_replication import bind_demo_source
+
     database = stage.get("library_database", stage.get("db", "miiv"))
-    storage = importlib.import_module("easyicu.webserver.demo_source_storage")
-    for spec in storage.SOURCES:
-        if spec.archive_sha256 and spec.archive_sha256 == stage.get("archive_sha256"):
-            raw = storage.source_paths(spec).raw
-            if storage.verified_public_demo_raw(raw) is not None:
-                return {"database": database, "path": str(raw), "format": "parquet"}
+    if (digest := stage.get("archive_sha256")) and (source := bind_demo_source(database, archive_sha256=digest)):
+        return source
     return {"database": database, "path": str(run / "data" / stage["raw_directory"]), "format": "csv.gz"}
 
 
@@ -108,10 +106,10 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
     def dispatch_tool(self, name: Any, arguments: Any) -> dict[str, Any]:
         if not isinstance(name, str) or name not in self.allowed_tools or not isinstance(arguments, dict):
             return {"status": "error", "error_code": "invalid_tool_request", "summary": "Tool rejected by allowlist.", "data": {}, "files": [], "guard": "blocked"}
-        registry = importlib.import_module("easyicu.pi_engine.registry")
+        receipts = importlib.import_module("easyicu.pi_engine.receipts")
         ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work", source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl")
         try:
-            result = registry.dispatch(name, arguments, ctx)
+            result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):
                 raise TypeError("non_dict_tool_result")
             if result.get("status") == "ok":
