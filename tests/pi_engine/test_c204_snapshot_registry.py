@@ -470,6 +470,9 @@ def test_registry_checks_do_not_touch_protected_paths(fixture, monkeypatch, case
             assert not any(
                 p.is_relative_to(held) or p.is_relative_to(baseline) for p in accessed
             )
+        accessed.clear()
+        exec("open(p).close()", {"__name__": tools_data.__name__, "p": registry_path})
+        assert registry_path in accessed
 
 
 def test_hosted_service_refuses_evaluator_binding(tmp_path):
