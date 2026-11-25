@@ -88,7 +88,7 @@ _Opaque = Annotated[_T, WithJsonSchema({"type": "object"})]
 
 
 class _Script(_NoParams):
-    script_path: str = Field(description="Relative path of a Python script under code/.")
+    script_path: str = Field(description="Relative Python script path in code/")
     step: _Opaque[AnalysisStep] | None = None
 
 
