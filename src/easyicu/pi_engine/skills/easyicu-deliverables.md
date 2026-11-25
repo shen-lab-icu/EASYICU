@@ -10,11 +10,13 @@ Write `<ws>/results/result_tables.json` conforming strictly to `ResultsDocument`
 - **Metadata:** `question`, `database`.
 - **Flow & definitions:** `cohort_flow` (`FlowStep`: `step`, `n`, `excluded`, `reason`) and `definitions` (`Definition`: `role`, `key`, `variant`, `note`).
 - **Estimates & tables:** `estimates` (`Estimate`: `id`, `label`, `measure`, `estimate`, `ci_low`, `ci_high`, `p_value`, `n`, `events`, `method`, `model_id`, `supported`, `unsupported_reason`) and `tables` (`ResultTable`: `id`, `title`, `columns`, `rows`).
+- **Exact p-value formatting (精确P值格式):** Format exact p-values with a lower floor of `1e-300` (never printing `0.000` from underflow) and consistent reader-facing decimal precision. <!-- carry: src/easyicu/research_agent/reporting/p_values.py:8 -->
 - **Artifacts & caveats:** `figures` (relative paths under `<ws>/figures/`) and `limitations`.
 
 ## Figures, Manuscript & References (图表、论文手稿与参考文献)
-- **Figures (`<ws>/figures/`):** Save publication-ready PNG/SVG with clear titles, axis labels, units, and rounded aggregate sample sizes; never plot per-patient identifiers or unmasked small cells (`<min_cell`).
-- **Manuscript (`<ws>/manuscript/manuscript.md`, `manuscript.pdf`):** Include Title, Abstract, Introduction, Methods, Results, Discussion, Limitations, and References. **Every number in the text must trace directly to `<ws>/results/result_tables.json`** (数值全链路溯源); never invent, round inconsistently, or copy unverified scratch numbers.
+- **Figure family roles (主图分工与结构):** Structure main manuscript figures with distinct chart types covering family roles: cohort/data quality, descriptive exposure-outcome, primary estimand, and robustness/calibration. <!-- carry: src/easyicu/research_agent/planning/figure_strategy.py:56 -->
+- **Publication typography & privacy (出版级图表规范):** Enforce publication-grade figure typography (minimum annotation font 5.5 pt, log-spaced ticks for ratio scales, no overlapping labels, paired SVG+PNG output) with clear titles, units, and rounded aggregate sample sizes; never plot per-patient identifiers or `<min_cell` counts. <!-- carry: src/easyicu/research_agent/figures/publication.py:45 -->
+- **Manuscript IMRaD & numeric traceability (论文结构与数值溯源):** Structure `<ws>/manuscript/manuscript.md` (`manuscript.pdf`) with IMRaD sections (structured Abstract, Introduction, Methods with Design/Variables/Statistics, Results, Discussion, Limitations, Conclusions) and zero internal tool jargon; **every number in prose must trace directly to `<ws>/results/result_tables.json`**. <!-- carry: src/easyicu/research_agent/reporting/manuscript_quality.py:52 -->
 - **BibTeX (`<ws>/manuscript/references.bib`):** Populate verified citations via `pe_literature_*` matching every in-text citation key; never fabricate authors, titles, journals, or DOIs.
 
 ## Required Finish Sequence (标准收尾顺序)

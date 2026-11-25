@@ -13,6 +13,9 @@ description: "Select and document registered EasyICU clinical definitions and va
 ## Key EasyICU Definition Pitfalls (常见定义陷阱)
 - **KDIGO AKI ascertainment (AKI 判定完整性):** Extract `aki_stage` together with `aki_stage_creat`, `aki_stage_uo`, `aki_stage_rrt`, and `aki_ascertainment`. Stage 0 means true non-AKI **only** when `aki_ascertainment == "negative_complete"`; partial or indeterminate rows must not be pooled into non-AKI controls.
 - **Sepsis-3 & severity scores (脓毒症与评分):** Use registered `sep3`, `sofa`, or `sofa2` (with component sub-scores when organ breakdown is needed) rather than hand-coding thresholds from raw labs/vitals.
+- **Diagnosis codes are stay-level (诊断编码无发病时间戳):** Treat ICU diagnosis codes as stay-level cohort membership rather than timestamped onset times. <!-- carry: src/easyicu/research_agent/icu_rules.py:788 -->
+- **Exposure groupings & reference level (暴露分组与参照组):** Define exposure groupings as mutually exclusive ordered intervals with an explicit policy for unmeasured stays (separate group vs excluded) and an explicit reference level. <!-- carry: src/easyicu/research_agent/planning/exposure_group_spec.py:124 -->
+- **Eligibility missing-value policy (纳排标准缺失值策略):** Require an explicit missing-value policy (`complete_case`, `treat_as_not_met`, or `stop`) for every cohort inclusion/exclusion criterion referencing a partially observed variable. <!-- carry: src/easyicu/research_agent/planning/population_spec.py:316 -->
 - **Units & time windows (单位与时间窗校验):** Verify measurement units (e.g. mmol/L vs mg/dL, mmHg, hours vs days), baseline reference windows, and hospital-lab linkage (pre-/post-ICU window vs ICU-only) before freezing a definition.
 
 ## Disclosing Deviations (偏离标准定义的披露)

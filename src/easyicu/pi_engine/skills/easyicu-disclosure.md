@@ -1,6 +1,6 @@
 ---
 name: easyicu-disclosure
-description: "Verify complete scientific and privacy disclosure across cohort flow, definitions, units, exclusions, missingness, uncertainty, limitations, and unsupported estimates. Use before finalizing ResultsDocument and manuscript text (透明披露清单、缺失率、不确定性、局限性与无法估计项说明)."
+description: "Verify complete scientific and privacy disclosure across cohort flow, definitions, units, exclusions, missingness, uncertainty, causal assumptions, limitations, and unsupported estimates. Use before finalizing ResultsDocument and manuscript text (透明披露清单、缺失率、不确定性、局限性与无法估计项说明)."
 ---
 
 # EasyICU Disclosure Checklist (研究透明披露核查清单)
@@ -13,5 +13,7 @@ Confirm every item below is explicitly documented in `<ws>/results/result_tables
 - **Exclusions (排除标准与数量):** Every exclusion criterion—age/pediatric, repeat stays, pre-landmark events, prevalent exposure, missing key fields, or indeterminate ascertainment—with rounded excluded counts or `<min_cell` suppression.
 - **Missingness (缺失率与处理):** Per-variable missingness percentage, assumed mechanism/pattern, handling strategy (multiple imputation, complete-case, or missing indicator), and sensitivity check against complete-case or alternative assumptions.
 - **Uncertainty (不确定性与检验诊断):** Point estimates paired with 95% confidence intervals (and p-values/SEs where appropriate), effect measure scale (HR, OR, RR, RD, RMST), clustering/balance/PH diagnostics, and guard rounding note.
+- **Causal assumptions & claim ceiling (因果假设与结论边界):** Disclose untestable causal assumptions (consistency, conditional exchangeability, positivity, non-informative censoring) and cap automated emulation claims at `analysis_only` unless confirmed. <!-- carry: src/easyicu/research_agent/methods/target_trial.py:466 -->
+- **Repeated-stay dependence (重复入ICU相关性披露):** When repeated ICU stays per patient are possible without verified patient grouping or first-stay restriction, restrict descriptive/inferential claims to counts-only or disclose the dependence limitation. <!-- carry: src/easyicu/research_agent/planning/dependence_authority.py:462 -->
 - **Limitations (研究局限性):** Residual confounding, observational design, database/lab-linkage windows, ascertainment gaps, sample size/power, and generalizability (`ResultsDocument.limitations`).
 - **Unsupported estimates (无法支持/无法估计的结果及原因):** Never fabricate or force an estimate when data cannot support it (e.g. cell `<min_cell`, zero events, non-convergence, complete separation, missing required concept, or insufficient ascertainment). Set `Estimate.supported = false`, `estimate = null`, and state the exact `unsupported_reason` in both JSON and manuscript text.
