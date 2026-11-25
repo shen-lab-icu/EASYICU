@@ -21,7 +21,7 @@ from ..contracts.manuscript_sentence_context import (
     prose_sentences,
     sentence_deletion_bounds,
 )
-from .manuscript_sections import MANUSCRIPT_SECTION_SPECS, manuscript_section_key
+from .manuscript_surface import MANUSCRIPT_SECTION_LENGTH_TARGETS, manuscript_section_key
 
 __all__ = [
     "ContextualSentenceDeletion",
@@ -40,7 +40,7 @@ __all__ = [
 NUMERIC_REMOVAL = "MANUSCRIPT_UNBINDABLE_NUMERIC_SENTENCE"
 LOSS_STOP = "MANUSCRIPT_BINDING_FILTER_LOSS_STOP"
 
-_SECTION_KEYS = {spec.key for spec in MANUSCRIPT_SECTION_SPECS}
+_SECTION_KEYS = frozenset((*MANUSCRIPT_SECTION_LENGTH_TARGETS, "title", "conclusion"))
 _EVIDENCE_REFERENCE = re.compile(rf"(?P<token>{EVIDENCE_TOKEN_PATTERN})|(?P<link>{EVIDENCE_LINK_PATTERN})")
 
 

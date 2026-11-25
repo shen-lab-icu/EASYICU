@@ -23,7 +23,10 @@ from .administrative_authority import (
 )
 from .manuscript_baseline import baseline_naming_instruction, baseline_reporting_mentions
 from .manuscript_result_structure import required_result_subsections, result_section_instruction
-from .manuscript_surface import MANUSCRIPT_SECTION_LENGTH_TARGETS
+from .manuscript_surface import (
+    MANUSCRIPT_SECTION_LENGTH_TARGETS, WRITER_SECTION_ALIASES as _WRITER_SECTION_ALIASES,
+    manuscript_section_key as manuscript_section_key,
+)
 from .population_selection import analyzed_population, writer_population_block
 from ..planning.analysis_types import canonical_analysis_family
 from ..bounded_repair import (
@@ -1160,35 +1163,6 @@ _BINDING_TOKEN_RE = re.compile(r"\{(?:evidence|claim):[^{}\s]+\}|\[@[^\]\n]+\]")
 def manuscript_binding_tokens(text: str) -> list[str]:
     """Exact binding identities shared by the repair prompt and its guard."""
     return _BINDING_TOKEN_RE.findall(text)
-
-
-_WRITER_SECTION_ALIASES = {
-    "摘要": "abstract",
-    "background": "introduction",
-    "背景": "introduction",
-    "引言": "introduction",
-    "method": "methods",
-    "materials and methods": "methods",
-    "methods and analysis": "methods",
-    "方法": "methods",
-    "findings": "results",
-    "结果": "results",
-    "研究结果": "results",
-    "讨论": "discussion",
-    "strengths and limitations": "limitations",
-    "局限性": "limitations",
-    "conclusions": "conclusion",
-    "结论": "conclusion",
-}
-
-
-def manuscript_section_key(section_name: str) -> str:
-    """Locate contract feedback on the same section key the Writer receives."""
-    name = section_name.strip().casefold()
-    return next(
-        (spec.key for spec in MANUSCRIPT_SECTION_SPECS if spec.section_name.casefold() == name),
-        _WRITER_SECTION_ALIASES.get(name, name),
-    )
 
 
 _FINDING_LINE_SPLIT_RE = re.compile(

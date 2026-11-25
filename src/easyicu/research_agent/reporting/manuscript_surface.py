@@ -587,6 +587,33 @@ MANUSCRIPT_SECTION_LENGTH_TARGETS: Mapping[
     "limitations": ((150, 250), (1, 1)),
 }
 
+WRITER_SECTION_ALIASES = {
+    "title and keywords": "title",
+    "摘要": "abstract",
+    "background": "introduction",
+    "背景": "introduction",
+    "引言": "introduction",
+    "method": "methods",
+    "materials and methods": "methods",
+    "methods and analysis": "methods",
+    "方法": "methods",
+    "findings": "results",
+    "结果": "results",
+    "研究结果": "results",
+    "讨论": "discussion",
+    "strengths and limitations": "limitations",
+    "局限性": "limitations",
+    "conclusions": "conclusion",
+    "结论": "conclusion",
+}
+
+
+def manuscript_section_key(section_name: str) -> str:
+    """Locate contract feedback on the same section key the Writer receives."""
+    name = section_name.strip().casefold()
+    return WRITER_SECTION_ALIASES.get(name, name)
+
+
 _PROSE_SECTION_ALIASES = {
     "abstract": {"abstract"},
     "introduction": {"introduction", "background"},

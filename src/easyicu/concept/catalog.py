@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .dose_rate import RATE_MAX_CONCEPTS
 
 from ..concept_output_sources import (
@@ -1423,3 +1425,23 @@ OPT_IN_ONLY_CONCEPTS = frozenset(
     - {concept for concepts in CONCEPT_GROUPS_INTERNAL.values() for concept in concepts}
 )
 
+
+
+def registered_concept_short_label(concept: str, *, language: str = "en", source_bound: bool = False) -> str | None:
+    """Name a catalog concept or a concept declared by a registered source."""
+    key = str(concept or "").strip().lower()
+    names = CONCEPT_DICTIONARY.get(key) or ()
+    index = 1 if language == "zh" else 0
+    if name := (names[index] if len(names) > index else None):
+        return " ".join(name.split())
+    if not (names or key in CONCEPT_DESCRIPTIONS or source_bound):
+        from .loader import _load_concept_dict_cached
+
+        if key not in _load_concept_dict_cached():
+            return None
+    if language == "zh" and names and names[0]:
+        return " ".join(names[0].split())
+    if not re.fullmatch(r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*", key):
+        return None
+    words = key.replace("_", " ").replace("-", " ")
+    return words[:1].upper() + words[1:]
