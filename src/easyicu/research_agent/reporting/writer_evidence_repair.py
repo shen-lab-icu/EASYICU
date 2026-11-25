@@ -3,8 +3,8 @@
 This module owns a deliberately narrow post-draft protocol. The model cannot
 rewrite a claim: it may only select registered evidence ids for the exact
 sentence, replace a qualitative assertion with one exact host-issued claim, or
-ask the host to drop it. The host applies the decision and runs the unchanged
-strict evidence gate again.
+ask the host to drop it. The targeted reader-label path also accepts a
+plain-language rephrase. The host applies and rechecks every decision.
 """
 
 from __future__ import annotations
@@ -58,8 +58,9 @@ def decide_writer_evidence_repairs(
     claim_required_sentences: Sequence[str] = (),
     language: str = "en",
     repair_feedback: Sequence[RepairFeedback] = (),
+    label_repair_indexes: Sequence[int] = (),
 ) -> List[WriterRepairDecision]:
-    """Return validated cite/drop/host-claim decisions for rejected prose."""
+    """Return validated decisions for the supplied rejected sentences."""
 
     sentences = [str(sentence).strip() for sentence in missing_sentences]
     if not sentences:
@@ -72,7 +73,7 @@ def decide_writer_evidence_repairs(
         )
     )
     allowed_set = set(allowed_ids)
-    if not allowed_ids:
+    if not allowed_ids and not label_repair_indexes and not claim_required_sentences:
         raise ValueError(
             "Writer evidence repair requires at least one registered evidence id"
         )
@@ -96,6 +97,13 @@ def decide_writer_evidence_repairs(
         if str(language).lower().startswith(("zh", "cn", "chinese"))
         else "Keep the sentence language unchanged."
     )
+    label_indexes = frozenset(label_repair_indexes)
+    label_instruction = (
+        ' For reader-label items only, "rephrase" with a single plain clinical sentence in "replacement", '
+        'preserving the meaning and omitting the code. Include no numbers, citations, or markup. '
+        'Drop the sentence if its meaning cannot be stated accurately without the code.'
+        if label_indexes else ""
+    )
     messages = [
         LLMMessage(
             role="system",
@@ -103,7 +111,7 @@ def decide_writer_evidence_repairs(
                 "You are a manuscript evidence-repair classifier. Never rewrite, "
                 "paraphrase, merge, or invent a scientific claim. Choose only among "
                 "citing registered evidence for the exact original sentence, "
-                "selecting one exact host-issued scientific claim, and dropping it."
+                "selecting one exact host-issued scientific claim, and dropping it." + label_instruction
             ),
         ),
         LLMMessage(
@@ -128,7 +136,7 @@ def decide_writer_evidence_repairs(
                 "Every input index must appear exactly once. Never invent an id.\n"
                 "An item marked `requires_scientific_claim` may only use `claim` "
                 "or `drop`; an ordinary evidence item may only use `cite` or `drop`.\n"
-                f"{language_instruction}\n\n"
+                f"{label_instruction} {language_instruction}\n\n"
                 "ALLOWED EVIDENCE IDS:\n"
                 + json.dumps(allowed_ids, ensure_ascii=False)
                 + "\n\nHOST-ISSUED SCIENTIFIC CLAIMS:\n"
@@ -141,6 +149,7 @@ def decide_writer_evidence_repairs(
                             "sentence": sentence,
                             "requires_scientific_claim": sentence
                             in claim_required,
+                            **({"reader_label_only": index in label_indexes} if label_indexes else {}),
                         }
                         for index, sentence in enumerate(sentences)
                     ],
@@ -186,6 +195,10 @@ def decide_writer_evidence_repairs(
                 raise ValueError(
                     "writer evidence repair selected an unregistered evidence id"
                 )
+            if index in label_indexes and decision.action not in {"rephrase", "drop"}:
+                raise ValueError("reader-label decisions require a rephrase or removal")
+            if decision.action == "rephrase" and index not in label_indexes:
+                raise ValueError("rephrasing requires a reader-label finding")
             if decision.action == "cite" and sentences[index] in claim_required:
                 raise ValueError(
                     "scientific-claim sentences cannot borrow evidence citations"

@@ -113,6 +113,7 @@ from .manuscript_audit_repair import (
     enforce_after_evidence_removals,
     enforce_outside_stale_evidence,
     numeric_removal_feedback,
+    reader_label_excerpts,
     remove_unsupported_editorial_prose,
     removal_losses,
     require_stale_citation_section_tokens,
@@ -125,11 +126,11 @@ from .manuscript_labels import (
     UNREGISTERED_READER_CODE, ReaderLabelFinding,
     RegisteredLabelSpans,
     audit_reader_display_labels, normalize_paper_language, paper_display_text_projector,
-    paper_language_display_labels, reader_claim_labels,
+    paper_language_display_labels, reader_claim_labels, replace_registered_reader_codes,
 )
 from .manuscript_finding_classes import (
     ADVISORY_STYLE_CODES,
-    CAUSAL_ASSOCIATIONAL_CLAIM, CRITIC_REVIEW_UNAVAILABLE, CRITIC_RESULT_CONCERN,
+    CAUSAL_ASSOCIATIONAL_CLAIM, CLINICAL_RECOMMENDATION, CRITIC_REVIEW_UNAVAILABLE, CRITIC_RESULT_CONCERN,
     CRITIQUE_UNCLASSIFIED, FINDING_INTEGRITY_BREACH, NUMERIC_PROVENANCE_FAILED, REGISTERED_LABEL_REPLACED,
     UNSUPPORTED_RESULT_CLAIM, UNVERIFIED_EVIDENCE, apply_binding_findings_to_critique,
     classify_finding, classify_finding_code,
@@ -887,6 +888,7 @@ class _DraftStageResult:
     host_refill_sections: tuple[str, ...] = ()
     writer_failure: Mapping[str, Any] | None = None
     writer_failure_request: dict | None = None
+    label_repair_feedback: tuple[RepairFeedback, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2009,6 +2011,7 @@ def _draft_manuscript(
     emit_progress: Callable[..., None],
     section_repair: tuple[str, dict[str, tuple[str, ...]]] | None = None,
     request_receipts: list[dict] | None = None,
+    defer_text_integrity_repair: bool = False,
 ) -> _DraftStageResult:
     """Generate and minimally repair the evidence-aware manuscript scaffold."""
     if evidence.get("first_observed_source_flow") is not None:
@@ -2370,7 +2373,20 @@ def _draft_manuscript(
                 # deletion on both first execution and resume.
                 defer_validation = True
         except EvidenceEnforcementError as exc:
-            strict_missing_sentences, strict_scientific_claim_sentences = _strict_writer_rejections(exc)
+            if (defer_text_integrity_repair and not unregistered_evidence
+                    and set(exc.detail.get("reason_codes") or ()) == {CLINICAL_RECOMMENDATION}):
+                defer_validation = True
+            else:
+                strict_missing_sentences, strict_scientific_claim_sentences = _strict_writer_rejections(exc)
+        if (defer_text_integrity_repair and not unregistered_evidence
+                and (strict_scientific_claim_sentences
+                     or any(re.search(r"\d|%", sentence) for sentence in strict_missing_sentences))
+                and not any("{claim:" in sentence for sentence in (
+                    *strict_scientific_claim_sentences, *strict_missing_sentences,
+                ))):
+            defer_validation = True
+            strict_missing_sentences = []
+            strict_scientific_claim_sentences = []
         # Keep duplicate sentences: the same unsupported prose can appear in
         # Abstract, Results and Conclusion, and each occurrence must be removed
         # or replaced before the unchanged STRICT gate can pass.
@@ -2456,7 +2472,7 @@ def _draft_manuscript(
         findings=findings,
         defer_validation=defer_validation,
     )
-    if section_repair is None:
+    if section_repair is None and (not defer_text_integrity_repair or unregistered_evidence):
         # Keep stale tokens in the checkpoint until a repair passes. A resume
         # must observe the same removal and loss guard as the original run.
         checkpoint = before_evidence_removal if unregistered_evidence else scaffold
@@ -2966,6 +2982,31 @@ def _registered_label_repairs(before, after, context, labels, language):
     )
 
 
+def _reject_repairable_bound_text(
+    bound, *, critique_codes, critique, label_findings,
+    evidence, per_step_records, run_dir, numeric_binding_map,
+):
+    from .manuscript_draft_delivery import stop_for_integrity_codes
+
+    codes = set(critique_codes) | {item.code for item in label_findings if item.blocking}
+    # Match post-projection labels back to entire Writer sentences in the repair owner.
+    excerpts = reader_label_excerpts(bound, label_findings)
+    if UNSUPPORTED_RESULT_CLAIM in critique_codes and not (set(critique.concerns) - {CRITIC_RESULT_CONCERN}):
+        excerpts[UNSUPPORTED_RESULT_CLAIM] = critique.unsupported_claims
+    if not critique_codes or set(critique_codes) == {UNSUPPORTED_RESULT_CLAIM}:
+        causal = _causal_delivery_blockers(
+            bound=bound, evidence_records=evidence.current_verified_records(per_step_records), run_dir=run_dir,
+            numeric_binding_map=numeric_binding_map, evidence_aliases=evidence.aliases(),
+        )
+        if causal:
+            codes.add(CAUSAL_ASSOCIATIONAL_CLAIM)
+            excerpts[CAUSAL_ASSOCIATIONAL_CLAIM] = [item.sentence for item in causal]
+    if codes and codes <= excerpts.keys():
+        raise stop_for_integrity_codes(
+            codes, {"text_integrity_sentences": excerpts}, body=BlockedBody(bound, "bound"),
+        )
+
+
 def _binding_integrity_codes(quality_errors, findings, *, bound, numeric_binding_map):
     literals = extract_bound_numeric_literals(bound, numeric_binding_map)
     codes = set()
@@ -3080,6 +3121,7 @@ def _bind_and_review_manuscript(
     host_refill_sections: Sequence[str] = (),
     host_writer_fallback: bool = False,
     review_critic: Callable | None = None,
+    repair_text_integrity: bool = False,
 ) -> _BindingStageResult:
     """Bind manuscript claims to current evidence and persist the critique."""
     finding_start = len(findings)
@@ -3349,6 +3391,17 @@ def _bind_and_review_manuscript(
         bound, _ = ensure_registered_source_database_facts(
             bound, database=context.cohort.database, language=manuscript_language, context=context,
         )
+    audited_reader_labels = None
+    if repair_text_integrity and not manuscript_output_blockers:
+        audited_reader_labels = _audit_bound_reader_labels(
+            bound, plan=plan, context=context, evidence=evidence, findings=findings,
+            per_step_records=per_step_records, run_dir=run_dir, language=manuscript_language,
+        )
+        _reject_repairable_bound_text(
+            bound, critique_codes=critique_integrity_codes, critique=manuscript_critique,
+            label_findings=audited_reader_labels, evidence=evidence, per_step_records=per_step_records,
+            run_dir=run_dir, numeric_binding_map=numeric_binding_map,
+        )
     bound, bound_path, bound_evidence_id = _register_bound_scaffold(
         bound, evidence=evidence, run_dir=run_dir, context=context,
         writer_probe_mode=writer_probe_mode, writer_probe_failed_steps=writer_probe_failed_steps,
@@ -3420,6 +3473,7 @@ def _bind_and_review_manuscript(
             question_coverage_findings.append(outcome_finding)
     findings.extend(question_coverage_findings)
     reader_label_findings = (
+        audited_reader_labels if audited_reader_labels is not None else
         _audit_bound_reader_labels(bound, plan=plan, context=context, evidence=evidence, findings=findings,
                                   per_step_records=per_step_records, run_dir=run_dir, language=manuscript_language)
         if not writer_probe_mode and not manuscript_output_blockers else ()
@@ -3819,6 +3873,22 @@ def _run_post_binding_causal_audit(
         )
 
 
+def _require_pdf_source_bytes(path: Path, expected: bytes, *, run_dir: Path, evidence: Any) -> None:
+    """Require the persisted render input to match the audited projection."""
+    from .manuscript_draft_delivery import stop_for_integrity_codes
+
+    try:
+        matches = path.read_bytes() == expected
+    except OSError:
+        matches = False
+    if not matches:
+        for name in ("manuscript_scaffold.tex", "manuscript_scaffold.pdf", "manuscript_pdf_receipt.json"):
+            (run_dir / name).unlink(missing_ok=True)
+        raise stop_for_integrity_codes(
+            ("MANUSCRIPT_REPAIR_AUTHORITY_CHANGED",), run_dir=run_dir, evidence=evidence,
+        )
+
+
 def _publish_and_audit_manuscript(
     pipeline: Any,
     *,
@@ -3842,7 +3912,7 @@ def _publish_and_audit_manuscript(
     """Render publication artifacts and run post-binding scientific audits."""
     from ..contracts.product_files import EMPTY_BIBTEX, host_delivery_owners
     from ..gates.visual_qa_classes import has_open_layout_visual_qa_findings
-    from .manuscript_draft_delivery import is_delivered_with_open_items
+    from .manuscript_draft_delivery import ManuscriptIntegrityError, is_delivered_with_open_items
 
     requested = host_delivery_owners(plan.model_dump(mode="json")) if isinstance(plan, AnalysisPlan) else {}
     written: set[str] = set()
@@ -3942,6 +4012,7 @@ def _publish_and_audit_manuscript(
                     context, plan.display_labels if plan else {}, language=paper_language,
                 )
                 effective_title = project_text(effective_title)
+            _require_pdf_source_bytes(bound_path, bound.encode("utf-8"), run_dir=run_dir, evidence=evidence)
             write_manuscript_audit_appendix(
                 run_dir,
                 bound_text=bound,
@@ -3973,6 +4044,8 @@ def _publish_and_audit_manuscript(
             )
             tex_path = run_dir / "manuscript_scaffold.tex"
             tex_path.write_text(tex, encoding="utf-8")
+            checked_tex = tex.encode("utf-8")
+            _require_pdf_source_bytes(tex_path, checked_tex, run_dir=run_dir, evidence=evidence)
             if evidence.get("manuscript_scaffold_tex") is None:
                 evidence.register_file(
                     kind="log",
@@ -3993,6 +4066,8 @@ def _publish_and_audit_manuscript(
                 if pdf_result.success and pdf_result.pdf_path is not None:
                     if pdf_result.receipt_path is None:
                         raise ValueError("manuscript_pdf_receipt_missing")
+                    _require_pdf_source_bytes(tex_path, checked_tex, run_dir=run_dir, evidence=evidence)
+                    _require_pdf_source_bytes(bound_path, bound.encode("utf-8"), run_dir=run_dir, evidence=evidence)
                     _bind_pdf_receipt_to_bound_manuscript(
                         receipt_path=pdf_result.receipt_path, bound_path=bound_path, bound=bound, run_dir=run_dir,
                         bind_empty_bibliography=layout_draft and not bibtex and bib_path.name in written,
@@ -4062,6 +4137,8 @@ def _publish_and_audit_manuscript(
                     "step_id": exc.step_id,
                 },
             ))
+        except ManuscriptIntegrityError:
+            raise
         except ManuscriptTableProjectionError as exc:
             findings.append(ValidationFinding(
                 validator="manuscript_table_projection", severity="error", message=str(exc),
@@ -4456,6 +4533,11 @@ def _draft_bind_and_repair_manuscript(
     initial_draft = None
     request_receipts: list[dict] = []
     review_critic = cache(partial(_classify_critic_review, critic))
+    supplied_labels = execute_result.plan.display_labels or {}
+    registered_labels = paper_language_display_labels(
+        context, supplied_labels, language=run_language, include_unlabeled=True, allow_code_fallback=False,
+    )
+    project_text = paper_display_text_projector(context, supplied_labels, language=run_language, registered_codes=True)
 
     def draft_candidate(section_repair):
         nonlocal initial_draft
@@ -4483,7 +4565,19 @@ def _draft_bind_and_repair_manuscript(
             emit_progress=emit_progress,
             section_repair=section_repair,
             request_receipts=request_receipts,
+            defer_text_integrity_repair=not writer_probe_mode,
         )
+        if not writer_probe_mode and candidate.scaffold and not getattr(candidate, "unregistered_evidence", ()):
+            label_findings = audit_reader_display_labels(
+                candidate.scaffold, registered_labels, context=context, language=run_language,
+            )
+            repaired = replace_registered_reader_codes(
+                candidate.scaffold, label_findings, registered_labels, language=run_language,
+            )
+            if repaired != candidate.scaffold:
+                candidate = replace(candidate, scaffold=repaired, label_repair_feedback=_registered_label_repairs(
+                    candidate.scaffold, repaired, context, supplied_labels, run_language,
+                ))
         if section_repair is None:
             if getattr(candidate, "writer_failure", None) and not writer_probe_mode:
                 from .manuscript_host_convergence import build_registered_writer_fallback
@@ -4503,7 +4597,7 @@ def _draft_bind_and_repair_manuscript(
 
     def bind_candidate(draft):
         host_fallback = bool(getattr(draft, "writer_failure", None) and draft.host_refill_sections)
-        return _bind_and_review_manuscript(
+        binding = _bind_and_review_manuscript(
             pipeline,
             critic=critic,
             evidence=evidence,
@@ -4530,7 +4624,49 @@ def _draft_bind_and_repair_manuscript(
             host_refill_sections=getattr(draft, "host_refill_sections", ()),
             host_writer_fallback=host_fallback,
             review_critic=review_critic,
+            repair_text_integrity=not writer_probe_mode,
         )
+        if feedback := getattr(draft, "label_repair_feedback", ()):
+            binding = replace(binding, editorial_feedback=(*binding.editorial_feedback, *feedback))
+        return binding
+
+    def repair_text(sentences, codes, feedback):
+        from ..providers.structured_retry import StructuredResponseFailure
+
+        try:
+            llm = role_resolver("writer")
+        except ProgressControlSignal:
+            raise
+        except Exception:
+            return None
+        if llm is None:
+            return None
+        claims = evidence.authoritative_scientific_claims(per_step_records)
+        claim_text = {claim.claim_ref: claim.render_text() for claim in claims}
+        label_indexes = tuple(
+            index for index, code in enumerate(codes) if code in {RAW_READER_LABEL, UNREGISTERED_READER_CODE}
+        )
+        claim_sentences = tuple(
+            sentence for index, sentence in enumerate(sentences)
+            if index not in label_indexes and codes[index] != CLINICAL_RECOMMENDATION
+        )
+        try:
+            decisions = decide_writer_evidence_repairs(
+                llm, evidence_ids=initial_draft.current_evidence_names, evidence_digest=None,
+                missing_sentences=sentences, scientific_claims=claim_text if claim_sentences else {},
+                claim_required_sentences=claim_sentences, language=run_language,
+                repair_feedback=(*feedback, RepairFeedback(UNSUPPORTED_RESULT_CLAIM, "decisions", {
+                    "instruction": "Choose a claim only for the same result, population, and analysis. Otherwise drop.",
+                })),
+                **({"label_repair_indexes": label_indexes} if label_indexes else {}),
+            )
+        except StructuredResponseFailure as exc:
+            raise ValueError("Writer did not supply a valid result repair.") from exc
+        except (ProgressControlSignal, ValueError):
+            raise
+        except Exception:
+            return None
+        return decisions, claim_text
 
     def section_errors(draft, binding):
         from .cohort_and_diagnostic_facts import registered_diagnostic_kinds_from_records
@@ -4585,6 +4721,7 @@ def _draft_bind_and_repair_manuscript(
             draft=draft_candidate, bind=bind_candidate, section_errors=section_errors,
             findings=findings, run_dir=run_dir, evidence=evidence, skip_repair=writer_probe_mode, context=context,
             write_editorial_body=write_editorial_body,
+            repair_text=repair_text, project_text=project_text,
         )
     finally:
         persist_writer_request_receipts(run_dir, evidence, request_receipts)
@@ -4600,9 +4737,7 @@ def _draft_bind_and_repair_manuscript(
         )
         _persist_manuscript_critique(critique=critique, run_dir=run_dir, evidence=evidence, producer="pipeline")
         binding = replace(binding, manuscript_critique=critique)
-    if draft.scaffold != initial_draft.scaffold or (
-        getattr(initial_draft, "unregistered_evidence", ()) and draft is not initial_draft
-    ):
+    if evidence is not None and (not writer_probe_mode or draft.scaffold != initial_draft.scaffold):
         _store_raw_scaffold(run_dir, draft.scaffold, evidence=evidence, prompt_version=prompt_version)
     _report_absent_owner_claim_targets(draft.absent_owner_claim_targets, findings)
     return draft, binding

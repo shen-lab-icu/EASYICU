@@ -1207,6 +1207,10 @@ def _try_host_repair(root, text, evidence, steps, plan, context, literature, lan
     detail = {}
     try:
         with protected_cohort_authority(root, proofs):
+            if bound_fallback:
+                # A rendered result cannot substitute for a registered Writer
+                # checkpoint when selecting or dropping unsupported claims.
+                evidence.enforce_evidence_bound_scaffold(scaffold, per_step_records=steps)
             binding = run_host_repair(
                 root, scaffold, evidence=evidence, steps=steps, plan=plan, context=context,
                 literature=literature, language=language, roles=roles, explanation=explanation,

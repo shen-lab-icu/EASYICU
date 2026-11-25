@@ -12,11 +12,12 @@ The invariants below are the ones that hold regardless of which manuscript the
 decision is applied to:
 
 * the sentence index is a real, non-negative position;
-* the action is exactly one of cite, claim, or drop;
+* the action is one of cite, claim, drop, or rephrase;
 * ``cite`` names 1-3 evidence ids and no claim;
 * ``claim`` names exactly one host claim ref and no evidence ids — the model
   selects an existing claim, it never authors one;
-* ``drop`` names neither.
+* ``drop`` names neither;
+* ``rephrase`` carries only replacement prose for a reader-label finding.
 
 They are checked once, in ``__post_init__``, so a ``WriterRepairDecision`` that
 exists is a decision of a legal shape. What stays with the applier is the part
@@ -30,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Literal, Mapping, Sequence
 
-WriterRepairAction = Literal["cite", "claim", "drop"]
+WriterRepairAction = Literal["cite", "claim", "drop", "rephrase"]
 
 #: A cite decision names at least one and at most this many evidence ids.
 MAX_CITE_EVIDENCE_IDS = 3
@@ -62,14 +63,17 @@ class WriterRepairDecision:
     action: WriterRepairAction
     evidence_ids: tuple[str, ...] = ()
     claim_ref: str = ""
+    replacement: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.index, int) or isinstance(self.index, bool):
             raise ValueError("writer evidence decision index must be an integer")
         if self.index < 0:
             raise ValueError("writer evidence decision index must not be negative")
-        if self.action not in ("cite", "claim", "drop"):
-            raise ValueError("writer evidence action must be cite, claim, or drop")
+        if self.action not in ("cite", "claim", "drop", "rephrase"):
+            raise ValueError("writer evidence action must be cite, claim, or drop, or rephrase a reader label")
+        if not isinstance(self.replacement, str) or bool(self.replacement.strip()) != (self.action == "rephrase"):
+            raise ValueError("only label rephrasing requires replacement text")
         if self.action == "cite":
             if not 1 <= len(self.evidence_ids) <= MAX_CITE_EVIDENCE_IDS:
                 raise ValueError(
@@ -87,9 +91,9 @@ class WriterRepairDecision:
                 )
         else:
             if self.evidence_ids:
-                raise ValueError("drop decisions cannot include evidence ids")
+                raise ValueError(f"{self.action} decisions cannot include evidence ids")
             if self.claim_ref:
-                raise ValueError("drop decisions cannot select a claim_ref")
+                raise ValueError(f"{self.action} decisions cannot select a claim_ref")
 
     # -- constructors ---------------------------------------------------
 
@@ -115,6 +119,7 @@ class WriterRepairDecision:
             action=str(payload.get("action") or "").strip().lower(),  # type: ignore[arg-type]
             evidence_ids=_clean_ids(payload.get("evidence_ids", ())),
             claim_ref=str(payload.get("claim_ref") or "").strip(),
+            replacement=payload.get("replacement", ""),
         )
 
     # -- projection -----------------------------------------------------
@@ -128,6 +133,8 @@ class WriterRepairDecision:
         }
         if self.claim_ref:
             record["claim_ref"] = self.claim_ref
+        if self.replacement:
+            record["replacement"] = self.replacement
         return record
 
 
