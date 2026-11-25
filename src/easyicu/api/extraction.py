@@ -6277,6 +6277,10 @@ def _extract_special_worker(
     )
 
 
+def _extraction_keep_cache_enabled() -> bool:
+    return os.environ.get("EASYICU_EXTRACTION_KEEP_CACHE") == "1"
+
+
 def _extract_module_group_worker(
     module_specs: List[tuple],
     special_modules: List[str],
@@ -6301,10 +6305,7 @@ def _extract_module_group_worker(
     ``stay_binding`` is the extraction run's source binding; every module of
     the group verifies against it (``storage_binding``).
 
-    keep_cache 让组内模块共享 raw/table 缓存（受 EASYICU_CACHE_BUDGET_MB
-    字节预算约束），chartevents/labevents 等重表每组只扫一次，而不是每
-    模块重扫一遍；子进程退出后 OS 仍完整回收内存。分组因此是“缓存复用”
-    与“内存隔离”之间的折中：组内复用，组间隔离。
+    组内模块共享加载器。设置 EASYICU_EXTRACTION_KEEP_CACHE=1 可跨调用保留 raw/table 缓存。
 
     module_specs: [(module_name, [concepts...]), ...]，每个模块写
     ``output_root/<module_name>/``；特殊模块写 ``output_root/_special/``。
@@ -6335,7 +6336,8 @@ def _extract_module_group_worker(
     from easyicu.storage_binding import binding_unit
 
     needs_loader = special_modules or any(name != FIRST_IN_HOSP_FROZEN for name, _ in module_specs)
-    cache = _keep_cache(database=database, data_path=data_path, use_sofa2=use_sofa2) if needs_loader else nullcontext()
+    cache = _keep_cache(database=database, data_path=data_path, use_sofa2=use_sofa2,
+                        _retain_source_cache=_extraction_keep_cache_enabled()) if needs_loader else nullcontext()
     with binding_unit(stay_binding), cache as _loader:
         for module_name, concepts in module_specs:
             out_dir = os.path.join(output_root, module_name)
@@ -10036,9 +10038,7 @@ def extract_database(
       * 概念按 20 个模块分组(EXTRACT_MODULE_ORDER)，每个模块一次性
         load_concepts(模块全部概念)，共享源表只扫一次。
       * 共享同族源表的模块进一步合并为分组(_EXTRACT_MODULE_GROUP_AFFINITY)，
-        每组一个子进程、组内用 keep_cache 复用 raw/table 缓存：
-        chartevents/labevents 等重表每组只扫一次，而不是每模块重扫一遍；
-        SOFA 闭包只算一次并被 sofa1/sofa2/sep3_* 复用。缓存受
+        每组一个子进程，共享加载器。跨调用缓存需设置 EASYICU_EXTRACTION_KEEP_CACHE=1，且受
         EASYICU_CACHE_BUDGET_MB 字节预算约束（默认物理内存的 25%）；
         固定预算同时限制线程、缓冲区和缓存；运行时硬上限仍需外部监控。
       * 每组在独立子进程中运行，组退出后 OS 完整回收内存（含 pymalloc
@@ -10393,6 +10393,7 @@ def extract_database(
         "num_patients": num_patients,
         "batch_size": batch_size,
         "adaptive_stream_batches": _adaptive_stream_batches,
+        "keep_cache": _extraction_keep_cache_enabled(),
         "stream_retry_history": [],
         "stream_output_batches": any_streamed_module,
         "resource_plan": resource_plan.to_dict(),

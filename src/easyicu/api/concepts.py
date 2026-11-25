@@ -466,7 +466,7 @@ def clear_global_loader():
 
 @contextmanager
 def keep_cache(
-    database=None, data_path=None, dict_path=None, use_sofa2=False, verbose=False
+    database=None, data_path=None, dict_path=None, use_sofa2=False, verbose=False, *, _retain_source_cache=True
 ):
     """Context manager: keep raw/table cache between sequential load_concepts calls.
 
@@ -485,7 +485,7 @@ def keep_cache(
         verbose=verbose,
     )
     resolver = loader.concept_resolver
-    resolver._keep_cache_between_calls = True
+    resolver._keep_cache_between_calls = _retain_source_cache
     try:
         yield loader
     finally:
@@ -1589,6 +1589,7 @@ def load_concepts(
     from ..runtime.memory_manager import (
         auto_batch_size,
         estimate_memory_mb,
+        extraction_cache_stats,
         inprocess_batch_load,
         inprocess_batch_load_streaming,
         subprocess_batch_load,
@@ -2287,6 +2288,9 @@ def load_concepts(
             result, concepts_list[0], interval
         )
 
+    cache_stats = extraction_cache_stats.get()
+    if cache_stats is not None:
+        cache_stats.batches += 1
     return result
 
 
