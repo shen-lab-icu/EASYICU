@@ -57,6 +57,7 @@ def configure_source(digest, archive_size, scale):
 def prepare_workspace(root):
     for name in ("code", "tables", "figures", "results", "receipts"):
         (root / name).mkdir(parents=True, exist_ok=True)
+    (root / "results/result_tables.json").write_text("{}", encoding="utf-8")
 
 
 def write_fixture_data(official_raw, predictor, response):
@@ -224,7 +225,7 @@ def check_deviations(recorded, replayed, workspace, *, mismatch):
     try:
         report = json.loads((workspace / "results/replay_deviation.json").read_text(encoding="utf-8"))
         deviations = report["estimates"]
-        assert set(report) == {"estimates", "summary"}
+        assert set(report) == {"schema_version", "estimates", "summary", "calls"}
         assert set(deviations) == {row["id"] for row in recorded} and deviations
         for before_row, after_row in zip(recorded, replayed, strict=True):
             estimate_id = before_row["id"]
@@ -241,7 +242,7 @@ def check_deviations(recorded, replayed, workspace, *, mismatch):
         assert report["summary"] == {
             "n_compared": len(deviations),
             "n_failed": len(deviations) if mismatch else 0,
-            "ref_remaps": len(deviations),
+            "ref_remaps": 0 if mismatch else len(deviations),
         }
     except (AssertionError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         pytest.fail(type(error).__name__, pytrace=False)
@@ -285,6 +286,8 @@ def test_generated_analysis_rebuilds_table_in_fresh_workspace(replay, tmp_path):
     shutil.copy2(replay.path, exported)
     assert not (workspace / "tables").exists()
 
+    (workspace / "results").mkdir(exist_ok=True)
+    (workspace / "results/result_tables.json").write_text("{}", encoding="utf-8")
     result = execute(SimpleNamespace(**{**vars(replay), "path": exported}), tmp_path, workspace)
 
     assert result.returncode == 0
@@ -412,5 +415,5 @@ def test_generated_analysis_does_not_map_mismatched_estimate(reference_replay):
     result = reference_replay.run()
     assert result.returncode != 0
     assert f"{LOGISTIC}: replay estimate mismatch" in result.stderr
-    assert REPLICATE not in result.stdout
+    assert f"{REPLICATE} error not_replicable\n" in result.stdout
     assert reference_replay.summary().get("ref_remaps") == 0

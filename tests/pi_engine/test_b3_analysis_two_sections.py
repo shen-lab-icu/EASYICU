@@ -1,6 +1,7 @@
 """S2508 export contract using synthetic tool calls and scripts."""
 
 import ast
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -67,7 +68,10 @@ def test_tool_only_export_has_two_sections(export):
     replay, marker, agent = source.partition(AGENT + "\n")
     assert marker, "agent marker was omitted"
     assert "pe_data_sources" in replay
-    assert not ast.parse(agent).body
+    spec = importlib.util.spec_from_file_location("exported_analysis", path)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    expected = 'if __name__ == "__main__":\n    _finish_replay(Path(args[0]))'
+    assert ast.dump(ast.parse(agent)) == ast.dump(ast.parse(expected))
     ast.parse(source)
 
 
@@ -110,6 +114,8 @@ def test_combined_analysis_executes_replay_and_scripts(export):
     )
     export.sandbox("next", "print('next-ran')\n", 3)
     path = export.write()
+    (export.work / "results").mkdir(exist_ok=True)
+    (export.work / "results/result_tables.json").write_text("{}", encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "deliverables/analysis.py"],
         cwd=path.parent.parent,
