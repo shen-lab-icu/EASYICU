@@ -17,7 +17,15 @@ ALLOWED_DERIVED_FAMILIES = frozenset(
     {"kdigo", "sepsis", "ventilation", "vasopressor", "urine", "los_mortality"}
 )
 ALLOWED_CATEGORY_FAMILIES = frozenset(
-    {"chemistry", "blood gas", "vitals", "output", "medications", "respiratory", "outcome"}
+    {
+        "chemistry",
+        "blood gas",
+        "vitals",
+        "output",
+        "medications",
+        "respiratory",
+        "outcome",
+    }
 )
 ALLOWED_FAMILIES = ALLOWED_DERIVED_FAMILIES | ALLOWED_CATEGORY_FAMILIES
 ALLOWED_METHODS = frozenset(
@@ -96,8 +104,12 @@ def validate_skill_frontmatter(path: Path) -> list[str]:
             )
         for key in sorted(REQUIRED_TRIGGER_KEYS & keys):
             val = triggers[key]
-            if not isinstance(val, list) or not all(isinstance(item, str) and item.strip() for item in val):
-                errors.append(f"{path.name}: triggers.{key} must be a list of non-empty strings")
+            if not isinstance(val, list) or not all(
+                isinstance(item, str) and item.strip() for item in val
+            ):
+                errors.append(
+                    f"{path.name}: triggers.{key} must be a list of non-empty strings"
+                )
                 continue
             if key == "tools":
                 for glob in val:
@@ -121,7 +133,9 @@ def validate_skill_frontmatter(path: Path) -> list[str]:
             if not isinstance(anchor, str) or not ANCHOR_RE.fullmatch(anchor):
                 errors.append(f"{path.name}: invalid anchor {anchor!r}")
             if not isinstance(heading, str) or heading not in headings:
-                errors.append(f"{path.name}: section {anchor!r} -> {heading!r} not found in headings")
+                errors.append(
+                    f"{path.name}: section {anchor!r} -> {heading!r} not found in headings"
+                )
 
     return errors
 
@@ -145,7 +159,9 @@ def test_no_aki_ascertainment_anywhere_under_skills() -> None:
     for path in sorted(SKILLS_DIR.rglob("*")):
         if path.is_file():
             text = path.read_text(encoding="utf-8", errors="ignore")
-            assert "aki_ascertainment" not in text.lower(), f"Stale aki_ascertainment found in {path.name}"
+            assert "aki_ascertainment" not in text.lower(), (
+                f"Stale aki_ascertainment found in {path.name}"
+            )
 
 
 def test_definitions_has_all_nine_family_sections_within_excerpt_limit() -> None:
@@ -156,8 +172,16 @@ def test_definitions_has_all_nine_family_sections_within_excerpt_limit() -> None
         assert anchor in sections, f"Missing family anchor {anchor!r}"
 
     for slot in EXPECTED_RULE_SLOTS:
-        assert slot in body, f"Missing rule-element slot {slot!r} in easyicu-definitions.md"
-    for field in ("window.clip", "aggregation", "absence", "missing_components", "declare{"):
+        assert slot in body, (
+            f"Missing rule-element slot {slot!r} in easyicu-definitions.md"
+        )
+    for field in (
+        "window.clip",
+        "aggregation",
+        "absence",
+        "missing_components",
+        "declare{",
+    ):
         assert field in body, f"Missing typed field/slot hint {field!r}"
 
     parts = re.split(r"(?m)^(?=### )", body)
@@ -165,7 +189,9 @@ def test_definitions_has_all_nine_family_sections_within_excerpt_limit() -> None
     for anchor in EXPECTED_DEFINITION_FAMILY_ANCHORS:
         heading = sections[anchor]
         assert heading in by_heading, f"Heading {heading!r} missing from body"
-        assert len(by_heading[heading]) <= 600, f"Section {anchor!r} exceeds 600-char excerpt limit"
+        assert len(by_heading[heading]) <= 600, (
+            f"Section {anchor!r} exceeds 600-char excerpt limit"
+        )
 
 
 def test_tool_globs_match_expected_spine_dispatch() -> None:
@@ -181,10 +207,16 @@ def test_tool_globs_match_expected_spine_dispatch() -> None:
             if any(fnmatch.fnmatchcase(tool_name, pat) for pat in trig["tools"])
         }
 
-    assert {"easyicu-data", "easyicu-definitions"} <= matched_by_tool("pe_data_build_table")
+    assert {"easyicu-data", "easyicu-definitions"} <= matched_by_tool(
+        "pe_data_build_table"
+    )
     assert "easyicu-study-design" in matched_by_tool("pe_methods_cox")
-    assert {"easyicu-deliverables", "easyicu-disclosure"} <= matched_by_tool("pe_results_write_manuscript")
-    assert {"easyicu-deliverables", "easyicu-disclosure"} <= matched_by_tool("pe_export_package")
+    assert {"easyicu-deliverables", "easyicu-disclosure"} <= matched_by_tool(
+        "pe_results_write_manuscript"
+    )
+    assert {"easyicu-deliverables", "easyicu-disclosure"} <= matched_by_tool(
+        "pe_export_package"
+    )
 
 
 def test_per_file_and_total_skill_budgets() -> None:
@@ -194,7 +226,9 @@ def test_per_file_and_total_skill_budgets() -> None:
         raw = path.read_text(encoding="utf-8")
         lines = raw.splitlines()
         nbytes = len(raw.encode("utf-8"))
-        assert 15 <= len(lines) <= 60, f"{path.name}: {len(lines)} lines outside [15, 60]"
+        assert 15 <= len(lines) <= 60, (
+            f"{path.name}: {len(lines)} lines outside [15, 60]"
+        )
         assert nbytes <= 8192, f"{path.name}: {nbytes} bytes > 8192"
         total_lines += len(lines)
     assert total_lines <= 600, f"Total lines {total_lines} > 600"
