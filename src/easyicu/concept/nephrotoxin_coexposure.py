@@ -77,8 +77,14 @@ def vpt_coexposure_callback(tables, ctx):
     from ..table import ICUTable
 
     vanco, piptazo = tables.get(VANCOMYCIN), tables.get(PIPTAZO)
-    if vanco is None or piptazo is None:
-        raise CoexposureDerivationError("coexposure_input_unavailable", f"{VANCOMYCIN} and {PIPTAZO} required")
+    if any(t is None or (t.data.empty and (not t.id_columns or not t.index_column
+           or any(c not in t.data for c in [*t.id_columns, t.index_column]))) for t in (vanco, piptazo)):
+        from .callbacks import _infection_empty_result
+
+        return _infection_empty_result(
+            {k: v for k, v in tables.items() if v is not None}, ctx,
+            reason_code="required_component_missing", evaluation_status="not_evaluable",
+        )
     ids, index = list(vanco.id_columns), vanco.index_column
     if list(piptazo.id_columns) != ids or not index or piptazo.index_column != index:
         raise CoexposureDerivationError("concept_identity_mismatch", "same id and time columns required")
