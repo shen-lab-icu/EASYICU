@@ -335,3 +335,4 @@ def test_native_methods_reject_invalid_labels(ctx, monkeypatch, label, value):
     assert direct["status"] == "error"
     assert direct["error_code"] == "pe_invalid_arguments"
     assert not read_analysis(ctx)["analyses"]
+    assert [json.loads(line)["status"] for line in ctx.guard_log.read_text().splitlines()] == ["blocked"] * 2
