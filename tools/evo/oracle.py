@@ -52,6 +52,10 @@ def _json_number(value: float) -> float | str:
     return value if math.isfinite(value) else str(value)
 
 
+def _private_file(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW, 0o600)
+
+
 class BudgetedOracle:
     def __init__(
         self,
@@ -59,17 +63,24 @@ class BudgetedOracle:
         budget: int,
         state_dir: Path,
     ) -> None:
+        if budget <= 0:
+            raise ValueError("budget must be positive")
         self._evaluate = evaluate
         self._budget = budget
         self._state_dir = Path(state_dir)
         self._state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._state_dir.chmod(0o700)
 
     def query(self, incumbent: str, candidate: str) -> Receipt:
         with (self._state_dir / "queries.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            with (self._state_dir / "queries.jsonl").open(
-                "a+", encoding="utf-8"
+            with open(
+                self._state_dir / "queries.jsonl",
+                "a+",
+                encoding="utf-8",
+                opener=_private_file,
             ) as journal:
+                os.fchmod(journal.fileno(), 0o600)
                 rows = _read_queries(journal)
                 budget = rows[0]["budget"] if rows else self._budget
                 current = rows[0]["incumbent"] if rows else incumbent
@@ -104,9 +115,13 @@ class BudgetedOracle:
             "ci95": None,
         }
         try:
+            # The evaluator adapts (accept, delta, ci) to this hook's (delta_pp, (lo, hi)).
             delta, (lo, hi) = self._evaluate(incumbent, candidate)
+            if isinstance(delta, bool):
+                raise TypeError("boolean delta")
+            delta, lo, hi = float(delta), float(lo), float(hi)
             row.update(
-                accept=math.isfinite(delta) and delta > 0,
+                accept=bool(math.isfinite(delta) and delta > 0),
                 delta_pp=_json_number(delta),
                 ci95=(_json_number(lo), _json_number(hi)),
             )
