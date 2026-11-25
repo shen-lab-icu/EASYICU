@@ -98,6 +98,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         self.proxy_env, self.event_sink, self.guard_sink = dict(proxy_env or {}), event_sink, guard_sink
         self.events, self.utc_now, self.trace, self.lock = events_cls(), utc_now_fn, [], Lock()
         self.calls, self.model_requests, self.failure = 0, 0, None
+        self.sent_system_turns: dict[int, tuple[str | None, int | None]] = {}
         self.tool_call_counts, self.guard_status_counts, self.stub_rounds = Counter(), Counter(), build_rounds(self.allowed_tools)
         super().__init__(str(endpoint), _PiGatewayHandler)
 
@@ -116,7 +117,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work",
                           source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl",
                           literature_packet=packet if packet.is_dir() and not packet.is_symlink() else None,
-                          skills_dir=getattr(self, "skills_dir", None))
+                          skills_dir=getattr(self, "skills_dir", None), private_dir=self.run / "private")
         try:
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):
@@ -301,7 +302,7 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         elif gw.relay is not None:
             self._forward_relay(json.dumps(request).encode("utf-8"), selected)
         else:
-            self._forward_codex(json.dumps(request).encode("utf-8"), selected)
+            self._forward_codex(json.dumps(request).encode("utf-8"), selected, index)
 
     def _observe(self, line: bytes, selected: set[str]) -> None:
         if not line.startswith(b"data: "):
@@ -320,7 +321,7 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         with self.server.lock:
             self.server.consume(event)
 
-    def _forward_codex(self, payload: bytes, selected: set[str]) -> None:
+    def _forward_codex(self, payload: bytes, selected: set[str], index: int) -> None:
         gw = self.server
         env = {**os.environ, **gw.proxy_env, "PI_ENGINE_NODE_MODULES": str(gw.pi_modules)}
         try:
@@ -335,6 +336,14 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             gw.audit(gw.event_sink, {"type": "provider.error", "timestamp": gw.utc_now(), "provider": "openai-codex", "code": None if res is None else res.returncode})
             self._send(502, "application/json", b'{"error":"codex_bridge_failed"}')
             return
+        markers = re.findall(rb"(?m)^sent_system sha256=([0-9a-f]{64}|null) bytes=([0-9]+|null)$", res.stderr)
+        if len(markers) != 1 or ((markers[0][0] == b"null") != (markers[0][1] == b"null")):
+            gw.failure = "codex_bridge_system_metadata_missing"
+            self._send(502, "application/json", b'{"error":"codex_bridge_system_metadata_missing"}')
+            return
+        digest, length = markers[0]
+        with gw.lock:
+            gw.sent_system_turns[index] = (None, None) if digest == b"null" else (digest.decode(), int(length))
         self._stream_sse(res.stdout.splitlines(keepends=True), selected)
 
     def _forward_relay(self, payload: bytes, selected: set[str]) -> None:

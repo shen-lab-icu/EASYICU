@@ -34,7 +34,7 @@ REQUIRED_DESCRIPTION_TRIGGERS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"\bpe_concepts_\*"),
         re.compile(r"\bpe_data_build_table\b"),
         re.compile(r"\bkdigo\b", re.I),
-        re.compile(r"\baki_ascertainment\b"),
+        re.compile(r"\bmissing_components\b"),
         re.compile(r"chronic[- ]dialysis", re.I),
     ),
     "easyicu-study-design": (
@@ -72,7 +72,7 @@ SAFEGUARD_REQUIREMENTS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ("easyicu-disclosure", re.compile(r"landmark time `L`.*risk-set", re.I)),
     ),
     "kdigo_missing_component_handling": (
-        ("easyicu-definitions", re.compile(r"aki_ascertainment", re.I)),
+        ("easyicu-definitions", re.compile(r"missing_components", re.I)),
         ("easyicu-definitions", re.compile(r"urine output,\s*creatinine,\s*or rrt is missing", re.I)),
         ("easyicu-disclosure", re.compile(r"kdigo component availability", re.I)),
     ),
@@ -200,7 +200,7 @@ def _drop_line_matching(raw: str, needle: str) -> str:
         (
             "M5_drop_kdigo_missing_component_rule",
             "easyicu-definitions",
-            lambda s: _drop_line_matching(s, "aki_ascertainment"),
+            lambda s: _drop_line_matching(s, "missing_components"),
             "safeguard",
         ),
         (

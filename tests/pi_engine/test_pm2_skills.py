@@ -184,7 +184,7 @@ def test_skill_domain_requirements_and_contracts_alignment() -> None:
 
     # 2. easyicu-definitions
     def_txt = texts["easyicu-definitions"]
-    for token in ("registered", "variant", "deviation", "aki_ascertainment"):
+    for token in ("registered", "variant", "deviation", "missing_components"):
         assert token in def_txt.lower()
 
     # 3. easyicu-study-design

@@ -233,7 +233,9 @@ def test_unlabelled_logistic_keeps_native_result(engine, monkeypatch):
     disabled = replace(ctx, config=EngineConfig(engine="pi", disabled_tool_groups=["safeguards"]))
     baseline = registry.dispatch("pe_methods_logistic", args, disabled)
     assert baseline["status"] == "ok"
-    assert bool(enabled == baseline and enabled["data"]["estimates"] and enabled["data"]["tables"])
+    assert enabled["skills"]
+    assert bool({key: value for key, value in enabled.items() if key != "skills"}
+        == {key: value for key, value in baseline.items() if key != "skills"} and enabled["data"]["estimates"] and enabled["data"]["tables"])
     attempt = json.loads((ctx.workspace / "results/ideas/ledger.jsonl").read_bytes())
     assert attempt["primary"]["estimate"] == baseline["data"]["estimates"][0]["estimate"]
 

@@ -51,6 +51,7 @@ _INLINE_COUNT = re.compile(
 _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _NUMERIC_FIELDS = re.compile(rf"^\s*{_NUMBER}(?:[\s,;|]+{_NUMBER})*\s*$")
 _FILE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\Z")
+_COHORT_FLOW_FILE = re.compile(r"cohort_flow_([A-Za-z][A-Za-z0-9_-]{0,63})\.json\Z")
 _SANDBOX_DIRECTORY = re.compile(r"sandbox-[a-f0-9]{32}\Z")
 _LABEL = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}\Z")
 _ERROR_CODE = re.compile(r"[a-z][a-z_]{0,63}\Z")
@@ -104,6 +105,10 @@ def _unsafe_text(value: str) -> bool:
     )
 
 
+def safe_text(value: str) -> bool:
+    return not _unsafe_text(value)
+
+
 def safe_file_part(part: str) -> bool:
     """Check an artifact path component before disclosing its name."""
     return bool(_FILE_PART.fullmatch(part)) and not (
@@ -118,6 +123,13 @@ def _safe_files(files: Any) -> bool:
         if not isinstance(path, str) or len(path) > 512:
             return False
         parts = path.split("/")
+        if (
+            len(parts) == 2
+            and parts[0] == "results"
+            and not _FILE_PART.fullmatch(parts[1])
+            and (flow := _COHORT_FLOW_FILE.fullmatch(parts[1]))
+        ):
+            parts = [parts[0], f"{flow[1]}.parquet"]
         if not all(
             safe_file_part(part) or (i == 1 and _SANDBOX_DIRECTORY.fullmatch(part))
             for i, part in enumerate(parts)
