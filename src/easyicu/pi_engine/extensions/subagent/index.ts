@@ -41,6 +41,55 @@ const MAX_CONCURRENCY = 4;
 const COLLAPSED_ITEM_COUNT = 10;
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
 const TRUNCATION_NOTICE_RESERVE = 256;
+const MAX_REVIEW_ROUNDS = 2;
+const REVIEW_ROLES = new Set(["reviewer", "auditor"]);
+
+interface ReviewState {
+	rounds: number;
+	capHits: number;
+}
+
+function countFindings(text: string): number {
+	if (!text) return 0;
+	try {
+		const parsed = JSON.parse(text);
+		if (Array.isArray(parsed?.findings)) return parsed.findings.length;
+	} catch {}
+	let inSection = false, count = 0;
+	for (const raw of text.split(/\r?\n/)) {
+		const line = raw.trim();
+		if (/^#{2,3}\s+/.test(line)) { inSection = /major|minor|finding|required fix|issue/i.test(line); continue; }
+		if (!inSection) continue;
+		const m = line.match(/^(?:[-*]|\d+\.)\s+(.+)$/);
+		if (m && !/^(?:none|no issues|no findings|n\/a)\b/i.test(m[1].trim())) count += 1;
+	}
+	return count;
+}
+
+function updateReviewReceipt(mutator: (data: Record<string, unknown>) => void): void {
+	const receiptPath = process.env.EASYICU_RUN_RECEIPT_PATH || (process.env.EASYICU_WORKSPACE ? path.join(process.env.EASYICU_WORKSPACE, "receipts", "run_receipt.json") : "");
+	if (!receiptPath) return;
+	fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
+	let data: Record<string, unknown> = {};
+	try {
+		if (fs.existsSync(receiptPath)) {
+			const parsed = JSON.parse(fs.readFileSync(receiptPath, "utf-8"));
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+		}
+	} catch { data = {}; }
+	mutator(data);
+	const tmp = `${receiptPath}.tmp.${process.pid}.${Date.now()}`;
+	fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf-8");
+	fs.renameSync(tmp, receiptPath);
+}
+
+function advisoryTextResult(agent: string, agentSource: "user" | "project" | "unknown", task: string, step: number | undefined, text: string): SingleResult {
+	return {
+		agent, agentSource, task, status: "completed", exitCode: 0, stderr: "", step,
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+		messages: [{ role: "assistant", content: [{ type: "text", text }], api: "advisory", provider: "local", model: "advisory", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() } as Message],
+	};
+}
 
 function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -375,6 +424,7 @@ async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	reviewState?: ReviewState,
 ): Promise<SingleResult> {
 	if (signal?.aborted) {
 		return createUnstartedResult(agentName, task, step, "aborted", "Subagent was aborted before starting");
@@ -391,6 +441,17 @@ async function runSingleAgent(
 			"failed",
 			`Unknown agent: "${agentName}". Available agents: ${available}.`,
 		);
+	}
+
+	const isAdvisory = REVIEW_ROLES.has(agentName);
+	let reviewRound = 0;
+	if (isAdvisory && reviewState) {
+		if (reviewState.rounds >= MAX_REVIEW_ROUNDS) {
+			reviewState.capHits += 1;
+			updateReviewReceipt((d) => { d.review_cap_hits = reviewState.capHits; });
+			return advisoryTextResult(agentName, agent.source, task, step, `Review/revise round limit (${MAX_REVIEW_ROUNDS}) reached for ${agentName}; continuing without blocking.`);
+		}
+		reviewRound = ++reviewState.rounds;
 	}
 
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
@@ -523,7 +584,8 @@ async function runSingleAgent(
 			};
 
 			try {
-				proc = spawn(invocation.command, invocation.args, { cwd: effectiveCwd, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+				const childEnv = agent.tools?.length ? { ...process.env, EASYICU_PI_SUBAGENT_TOOLS: agent.tools.join(",") } : process.env;
+				proc = spawn(invocation.command, invocation.args, { cwd: effectiveCwd, env: childEnv, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
 				const pidsFile = proc.pid && ((globalThis as any).__easyicuRunPidsFile?.(dispatchDefaults.sessionId) || process.env.EASYICU_PI_RUN_PIDS_FILE);
 				if (pidsFile) { try { fs.appendFileSync(pidsFile, `${JSON.stringify({ pid: proc.pid, pgid: proc.pid, kind: "subagent" })}\n`, "utf8"); } catch {} }
 			} catch (error) {
@@ -583,6 +645,14 @@ async function runSingleAgent(
 		} else {
 			currentResult.status = "completed";
 		}
+		if (isAdvisory && reviewRound > 0 && !wasAborted) {
+			const failed = isFailedResult(currentResult);
+			const finding_count = failed ? 0 : countFindings(getFinalOutput(currentResult.messages));
+			const action = failed ? "advisory_error_continued" : finding_count > 0 ? "advisory_revise" : "advisory_ok";
+			const entry = { round: reviewRound, role: agentName, finding_count, action, ts: new Date().toISOString() };
+			updateReviewReceipt((d) => { d.review_rounds = [...(Array.isArray(d.review_rounds) ? d.review_rounds : []), entry]; });
+			if (failed) return advisoryTextResult(agentName, agent.source, task, step, `${agentName} produced advisory fallback; continuing without blocking.`);
+		}
 		return currentResult;
 	} finally {
 		if (tmpPromptPath) {
@@ -632,6 +702,7 @@ const SubagentParams = Type.Object({
 });
 
 export default function (pi: ExtensionAPI) {
+	const reviewState: ReviewState = { rounds: 0, capHits: 0 };
 	// Tool execute results cannot set runtime error state directly, so patch it through the result hook.
 	pi.on("tool_result", (event) => {
 		if (event.toolName !== "subagent") return;
@@ -762,6 +833,7 @@ export default function (pi: ExtensionAPI) {
 						signal,
 						chainUpdate,
 						makeDetails("chain"),
+						reviewState,
 					);
 					results.push(result);
 
@@ -853,6 +925,7 @@ export default function (pi: ExtensionAPI) {
 							}
 						},
 						makeDetails("parallel"),
+						reviewState,
 					);
 					allResults[index] = result;
 					emitParallelUpdate();
@@ -889,6 +962,7 @@ export default function (pi: ExtensionAPI) {
 					signal,
 					onUpdate,
 					makeDetails("single"),
+					reviewState,
 				);
 				const isError = isFailedResult(result);
 				if (isError) {

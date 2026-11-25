@@ -1,14 +1,16 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 
+const HERE_FILE = fileURLToPath(import.meta.url);
 const modelId = process.env.PI_ENGINE_MODEL || "gpt-6-luna", thinkingLevel = process.env.PI_ENGINE_EFFORT || "medium";
 const cwd = process.cwd(), agentDir = "/runtime/home/pi";
 const BRIDGE_ERR = '{"status":"error","summary":"bridge_unavailable","data":{},"files":[],"guard":"blocked"}';
 const callToolBridge = (name, args) => new Promise((resolve) => {
   const payload = JSON.stringify({ name, arguments: args ?? {} });
-  const req = http.request({ socketPath: "/bridge/gateway.sock", path: "/tool", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } }, (res) => {
+  const req = http.request({ socketPath: process.env.EASYICU_PI_GATEWAY_SOCK || "/bridge/gateway.sock", path: "/tool", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } }, (res) => {
     const chunks = [];
     res.on("data", (c) => chunks.push(c));
     res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
@@ -33,6 +35,36 @@ function collectSkillPrompts(rootDir) {
   walk(rootDir);
   return sections;
 }
+function matchRoleTools(entries, rawPatterns) {
+  if (!rawPatterns) return entries;
+  const rx = rawPatterns.split(",").map((p) => p.trim()).filter((p) => p.startsWith("pe_")).map((p) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`));
+  return rx.length ? entries.filter((e) => rx.some((r) => r.test(e.name))) : [];
+}
+export function buildSubagentLoaderConfig(env = process.env) {
+  if (!/^(1|true)$/i.test(String(env.PI_ENGINE_SUBAGENTS ?? "").trim())) return null;
+  const workflowPath = env.EASYICU_PI_WORKFLOW_PROMPT || "/pi_engine/prompts/research_workflow.md";
+  const workflowText = fs.existsSync(workflowPath) ? fs.readFileSync(workflowPath, "utf8").trim() : "";
+  return {
+    additionalExtensionPaths: [env.EASYICU_PI_GUARD_HOOK || "/pi_engine/extensions/guard_hook.ts", env.EASYICU_PI_SUBAGENT_EXT || "/pi_engine/extensions/subagent/index.ts"],
+    appendSystemPrompt: workflowText ? [`# Workflow\n\n${workflowText}`] : [],
+  };
+}
+const providerModelSpec = () => ({ id: modelId, name: modelId, reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 16_384 });
+// Extension entrypoint for spawned subagent pi CLI processes inside the sandbox.
+export default function registerBridgeExtension(pi) {
+  if (process.env.PI_ENGINE_BASE_URL) {
+    pi.registerProvider("s2432", { baseUrl: process.env.PI_ENGINE_BASE_URL, apiKey: "local-bridge", api: "openai-responses", models: [providerModelSpec()] });
+  }
+  const catalogPath = process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json";
+  if (!fs.existsSync(catalogPath)) return;
+  for (const e of matchRoleTools(JSON.parse(fs.readFileSync(catalogPath, "utf8")), process.env.EASYICU_PI_SUBAGENT_TOOLS)) {
+    pi.registerTool({
+      name: e.name, label: e.name, description: e.description || e.name,
+      parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
+      async execute(_callId, args) { return { content: [{ type: "text", text: await callToolBridge(e.name, args) }], details: {} }; },
+    });
+  }
+}
 // A text-only turn ends pi's prompt(); the study is finished only once pe_export_package succeeds
 // with a completed analysis. An export marked not completed is honest, but while budget remains it is not an end.
 let exported = false;
@@ -46,34 +78,41 @@ const INCOMPLETE_NUDGE = "The exported package records the analysis as not compl
   + "read the error data of the failed tool results, correct the request, or compute the estimate with pe_sandbox_run_python. "
   + "If the bibliography is empty, find supporting sources with pe_literature_search and record their citation_keys. "
   + "Then record the result, rewrite the manuscript and export again.";
-const customTools = JSON.parse(fs.readFileSync("/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
-  name: e.name, label: e.name, description: e.description || e.name,
-  parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
-  async execute(_callId, args) {
-    const text = await callToolBridge(e.name, args);
+if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
+  const customTools = JSON.parse(fs.readFileSync(process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
+    name: e.name, label: e.name, description: e.description || e.name,
+    parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
+    async execute(_callId, args) {
+      const text = await callToolBridge(e.name, args);
     if (e.name === "pe_export_package" && /"status"\s*:\s*"ok"/.test(text)) {
       incomplete = /"analysis_status"\s*:\s*"not_completed"/.test(text);
       exported = !incomplete;
     }
-    return { content: [{ type: "text", text }], details: {} };
-  },
-}));
-const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: true } });
-const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
-modelRuntime.registerProvider("s2432", { baseUrl: process.argv[2], apiKey: "local-bridge", api: "openai-responses", models: [{ id: modelId, name: modelId, reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 16_384 }] });
-const model = modelRuntime.getModel("s2432", modelId);
-if (!model) process.exit(78);
-const sub = process.env.PI_ENGINE_SUBAGENTS === "1" ? await (await import("./subagents_pi.mjs")).createSubagentConfig({ cwd, agentDir, model, modelRuntime, settingsManager, thinkingLevel, customTools }) : null;
-const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(sub ? { extensionFactories: sub.extensionFactories, additionalExtensionPaths: sub.additionalExtensionPaths } : {}) });
-await resourceLoader.reload();
-const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools, tools: sub ? sub.toolNames : customTools.map((t) => t.name) });
-try {
-  let input = fs.readFileSync(0, "utf8");
-  for (let nudges = 0; ; nudges++) {
-    await session.prompt(input);
-    const last = session.messages.at(-1);
-    if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
-    if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) break;
-    input = incomplete ? INCOMPLETE_NUDGE : NUDGE;
+      return { content: [{ type: "text", text }], details: {} };
+    },
+  }));
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: true } });
+  const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
+  modelRuntime.registerProvider("s2432", { baseUrl: process.argv[2], apiKey: "local-bridge", api: "openai-responses", models: [providerModelSpec()] });
+  const model = modelRuntime.getModel("s2432", modelId);
+  if (!model) process.exit(78);
+  const sub = buildSubagentLoaderConfig();
+  if (sub) {
+    process.env.PI_ENGINE_BASE_URL = process.argv[2];
+    const exts = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS || "").split(path.delimiter).filter(Boolean);
+    if (!exts.includes(HERE_FILE)) process.env.EASYICU_PI_SUBAGENT_EXTENSIONS = [...exts, HERE_FILE].join(path.delimiter);
   }
-} finally { session.dispose(); }
+  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(sub ? { additionalExtensionPaths: sub.additionalExtensionPaths } : {}) });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools, tools: sub ? [...customTools.map((t) => t.name), "subagent"] : customTools.map((t) => t.name) });
+  try {
+    let input = fs.readFileSync(0, "utf8");
+    for (let nudges = 0; ; nudges++) {
+      await session.prompt(input);
+      const last = session.messages.at(-1);
+      if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
+      if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) break;
+      input = incomplete ? INCOMPLETE_NUDGE : NUDGE;
+    }
+  } finally { session.dispose(); }
+}
