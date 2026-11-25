@@ -1,43 +1,44 @@
 STATUS: DONE
-
-Candidate 57a606e49e8326a2b7b0082cfb3f233889623fd8 on s732/pp6. Base fb8fe058d.
-Formatted product additions 80. Git diff records product +68/-1 and tests +102/-0.
-
-The agreement driver loads SOFA and sep3 separately for the same stays, hourly interval and retained components. Its explicit SOFA window matches the default used by the sep3 dependency.
-The resolver memoizes before recursive SOFA evaluation, keyed by source, cohort, interval, window and score options. [Batch call sites](/home/zhuhb/easyicu_dev9/eval_design_s2432/T/full/workspaces/easyicu/submission/agreement.py:238) [sep3 dependency](/home/zhuhb/workspace/claude-ws/_wt/wt_s732pp6/src/easyicu/data/concept-dict.json:22178) [SOFA evaluator](/home/zhuhb/workspace/claude-ws/_wt/wt_s732pp6/src/easyicu/concept/callbacks.py:3540) [Cache key](/home/zhuhb/workspace/claude-ws/_wt/wt_s732pp6/src/easyicu/concept/__init__.py:1005).
-For separate loads, initialize common["sofa_cache"] = {} inside each batch and pass common to both calls. Grouped SOFA and sep3 requests allocate their cache for the call.
-
-| Demo cProfile per batch | load_sofa | sep3 | SOFA computations |
-| --- | ---: | ---: | ---: |
-| Base | 1 | 1 | 2 |
-| Candidate | 1 | 0 | 1 |
-
-| Cohort | Direct SOFA and sep3 vs base | PF1 sofa2_score vs base at 12,288 MiB | PF1 vs sealed r14 |
-| --- | --- | --- | --- |
-| Public MIMIC-IV demo | sep3 EQUAL / EQUAL (60), sofa EQUAL / EQUAL (14480) | sofa2_score EQUAL / EQUAL (14850) | — |
-| Public eICU demo | sep3 EQUAL / EQUAL (220), sofa EQUAL / EQUAL (180400) | sofa2_score EQUAL / EQUAL (183360) | — |
-| PF1 MIMIC-IV slice | sep3 EQUAL / EQUAL (7580), sofa EQUAL / EQUAL (1939810) | sofa2_score EQUAL / EQUAL (1972660) | base DIFF (1972660 / 1681640), candidate DIFF (1972660 / 1681640) |
-
-Equality entries show column/schema verdict, file-byte verdict and rounded row count. C138 sorts canonical keys with multiplicity, then hashes Arrow CSV with SHA-256.
-The web run uses the MIMIC-IV key miiv and the PF1 cohort cap. PF1 defaults planned 9,216 MiB in the 12-GiB scope and passed the same app comparisons. The table records separate runs with the explicit 12,288-MiB budget.
-Final equality runs used the PF1 import environment after a preflight run inherited the test guard’s DuckDB wrapper.
-MIMIC-IV source files changed during the direct candidate run. The storage guard stopped the run. Its closed pairs matched base and the remaining batches resumed in a fresh scope after the source stabilized.
-
-| Check | Exit | Full pytest final summary |
-| --- | ---: | --- |
-| New cache tests | 0 | 4 passed in 1.50s |
-| Static architecture | 0 | 2 passed in 0.02s |
-| Repository hygiene | 0 | 5 passed in 5.10s |
-
-[Full pytest receipts](/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/codex_pp6/pytest_receipt.md) include all collected file summaries and paired base reruns. lint-imports and ruff check exited 0.
-Paired pytest timeouts are recorded with the runner exception because those processes stopped before their final summary. The focused cache, Sepsis-3, SOFA time-index and governance checks passed.
-[PF1 copy checksums](/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/codex_pp6/pf1/SHA256SUMS).
-
-| Mutation | Expected test exit | Full pytest final summary |
-| --- | ---: | --- |
-| output | 1 | 1 failed in 1.54s |
-| repeat | 1 | 1 failed in 1.75s |
-| window | 1 | 1 failed in 2.06s |
-| option | 1 | 1 failed in 1.58s |
-| stays | 1 | 1 failed in 1.97s |
-| run_scope | 1 | 1 failed in 1.51s |
+Commits: base 0b4e9038b; implementation adc578b07c283bd0ac39e50920b0517d90502d39; report HEAD.
+Changes: `src/easyicu/concept/__init__.py:1005` keys the active grid; `:1024` and `:1034` sort dictionaries; `:1920` disables skipped caches; `:3029` forwards the cache. Caller resets it per batch.
+fmtloc: `TOTAL_PY_FORMATTED added=11 deleted=3; OTHER_RAW added=0 deleted=0; PRODUCT_LOC_ADDED=11`. Copy hashes: private `copy_sha256.txt`.
+| Mutation | Failing test (`test_sep3_sofa_batch_cache.py::`) | Exit; full summary |
+| --- | --- | --- |
+| resolver | test_cache_is_scoped_to_resolver_source_and_dictionary | 1; <10 failed, ~10 passed in 1.71s |
+| source | test_cache_is_scoped_to_resolver_source_and_dictionary | 1; <10 failed, ~10 passed in 1.80s |
+| dictionary | test_cache_is_scoped_to_resolver_source_and_dictionary | 1; <10 failed, ~10 passed in 1.67s |
+| interval | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.87s |
+| aggregator | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.66s |
+| align_to_admission | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.68s |
+| keep_components | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.72s |
+| worst_val_fun | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.68s |
+| patient_type | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.58s |
+| patient_dict | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.57s |
+| patient_none_bypass | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.63s |
+| sort_options | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.60s |
+| sort_patient_ids | test_request_key_fields_and_canonical_order | 1; <10 failed, ~10 passed in 1.70s |
+| minute_grid | test_active_minute_grid_distinguishes_cache_key | 1; <10 failed, ~10 passed in 1.70s |
+| guard_sofa | test_cache_guard_rejects_non_sofa_name | 1; <10 failed, ~10 passed in 1.56s |
+| guard_sofa_score | test_cache_guard_rejects_other_callback | 1; <10 failed, ~10 passed in 1.59s |
+| copy_return | test_cached_tables_do_not_alias | 1; <10 failed, ~10 passed in 1.49s |
+| copy_store | test_cached_tables_do_not_alias | 1; <10 failed, ~10 passed in 1.86s |
+| forward | test_minute_recursion_forwards_cache | 1; <10 failed, ~10 passed in 1.53s |
+| skip_allocation | test_skip_cache_does_not_auto_allocate | 1; <10 failed, ~10 passed in 1.68s |
+| skip_supplied | test_skip_cache_disables_supplied_and_automatic_cache | 1; <10 failed, ~10 passed in 1.68s |
+Equality vs P6: sofa: schema/per-column sha256 EQUAL; bytes EQUAL; rows ~14480; sep3: schema/per-column sha256 EQUAL; bytes EQUAL; rows ~60.
+| Verification file | Exit; full summary |
+| --- | --- |
+| `tests/core/test_grouped_web_sofa_gw1.py` | 0; ~20 passed, <10 warning in 87.93s (0:01:27) |
+| `tests/core/test_native_grouped_export_sofa.py` | 0; <10 passed in 2.48s |
+| `tests/core/test_sep3_batch_invariance.py` | 0; <10 passed, <10 warnings in 1.38s |
+| `tests/core/test_sep3_declared_definitions.py` | 0; ~20 passed in 1.36s |
+| `tests/core/test_sep3_sofa2_unscored_hours.py` | 0; <10 passed in 1.27s |
+| `tests/core/test_sep3_sofa_batch_cache.py` | 0; ~10 passed in 2.28s |
+| `tests/core/test_sepsis.py` | 0; ~10 passed, <10 warning in 1.37s |
+| `tests/core/test_sepsis3_execution_mode_parity.py` | 0; <10 passed in 2.98s |
+| `tests/core/test_sepsis_batch_invariant_receipts.py` | 0; ~10 passed in 1.99s |
+| `tests/core/test_sofa_partition_invariance.py` | 0; ~10 skipped in 0.38s |
+| `tests/governance/test_repository_hygiene.py` | 0; <10 passed in 4.87s |
+| `tests/governance/test_static_architecture_policy.py` | 0; <10 passed in 0.02s |
+ruff: changed files exit 0; repository exit 1 from unchanged base files (~10 diagnostics).
+lint-imports exit 0; sealed_check exit 0, 0 BLOCKING, expected INFO.
