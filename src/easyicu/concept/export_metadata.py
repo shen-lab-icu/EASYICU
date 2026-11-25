@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Literal, Optional, Sequence
 
+from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS
+
 
 AbsenceSemantics = Literal["positive_only_event", "missing_is_unknown", "explicit_negative"]
 
@@ -19,6 +21,7 @@ AbsenceSemantics = Literal["positive_only_event", "missing_is_unknown", "explici
 # This is about interpreting missing values, independent of the export column role.
 ABSENCE_SEMANTICS_EXEMPTIONS: dict[str, tuple[AbsenceSemantics, str]] = {
     "cam_icu": ("missing_is_unknown", "An unassessable stay has no explicit assessment result."),
+    "delirium_positive": ("missing_is_unknown", "An absent charted assessment cannot establish no delirium."),
     "death_during_case": ("missing_is_unknown", "Case disposition may be unknown."),
     "death_time_during_case_hours": ("missing_is_unknown", "A death timestamp may be unknown or inapplicable."),
     "acute_rrt_input": ("missing_is_unknown", "The input aliases RRT, whose modality coverage can be incomplete."),
@@ -46,6 +49,10 @@ ABSENCE_SEMANTICS_EXEMPTIONS: dict[str, tuple[AbsenceSemantics, str]] = {
     "delirium_tx_evidence": ("missing_is_unknown", "Treatment evidence explicitly distinguishes unavailable from negative."),
     "sofa2_cns_ascertainment": ("missing_is_unknown", "CNS ascertainment distinguishes unavailable from negative."),
     "sofa2_cns_delirium_tx_ascertainment": ("missing_is_unknown", "Clause ascertainment requires recorded evidence."),
+    **dict.fromkeys(FIXED_HORIZON_MORTALITY_ENDPOINTS,
+                    ("missing_is_unknown", "A negative requires documented support at the horizon.")),
+    **dict.fromkeys((f"{key}_assumption_based" for key in FIXED_HORIZON_MORTALITY_ENDPOINTS),
+                    ("missing_is_unknown", "Missing follow-up provenance cannot establish documented follow-up.")),
     **dict.fromkeys(
         ("esrd_dialysis", "kidney_tx", "ph_dialysis", "ph_kidney_tx", "renal_excl"),
         ("explicit_negative", "The stay-level history mapping emits explicit negatives."),

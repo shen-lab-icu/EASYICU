@@ -164,3 +164,12 @@ def test_methods_paraphrase_is_accepted(context, disclosure):
 def test_typed_coding_wins_and_methods_can_supply_missing_coding(context):
     assert _advice(context, _UNKNOWN, False, _DISCLOSURES[0]) == []
     assert _advice(context, _UNKNOWN, None, _DISCLOSURES[0]) == [_UNKNOWN_NEGATIVE]
+
+
+@pytest.mark.parametrize("key", (
+    "delirium_positive",
+    *tools_data.FIXED_HORIZON_MORTALITY_ENDPOINTS,
+    *(f"{key}_assumption_based" for key in tools_data.FIXED_HORIZON_MORTALITY_ENDPOINTS),
+))
+def test_assessment_and_horizon_columns_preserve_unknowns(context, key):
+    assert tools_data._column_absence(key, "miiv", context.workspace, None) == _UNKNOWN
