@@ -18,6 +18,8 @@ Goal for today: an end-to-end `engine=pi` research run in the existing pi copilo
 | `webserver/pi_copilot/node_app/src/main.mjs`, `tools.py` routing, `service.py` engine switch | M4 | wiring only, behind `engine` |
 | UI (existing panes only) | M6 (agy) | after M4 |
 | `tools/pi_engine/run_engine_pi.sh`, harness glue | M7 (agy) | S2432 harness → 51bf scorer |
+| `src/easyicu/pi_engine/extensions/subagent/` (vendored pi example), `agents/*.md`, `prompts/research_workflow.md` | PMR (agy) | roles as agent .md files (planner/design, scientific reviewer (advisory), analyst/executor, writer, manuscript auditor, idea miner), each with its own tool allow-list and model; one workflow template: plan → review → execute → validate → write; ≤3 human confirm points (data source, study design, export) via the plan-mode/questionnaire extensions |
+| `src/easyicu/pi_engine/DESIGN_CARRYOVER.md` | PE8 (agy) appends below the lead rows | design-rule inventory of the old pipeline |
 | `tests/pi_engine/test_<unit>_*.py` | each unit | own tests only |
 
 No unit edits another unit's file. Need a change in someone else's file? Write it in your final.md under "requests to the lead".
@@ -59,8 +61,27 @@ Where `<ws>` lives: under the existing pi copilot workspace for the study (M4 de
 - Writer: the existing manuscript/scaffold templates and the PDF/BibTeX writers.
 Cite each function you wrap (file:line) in final.md.
 
+## Subagents
+Subagents are pi subprocesses (the vendored subagent extension). The guard applies inside them too: PM5's hook covers spawned pi processes, and PMR adds a test.
+
 ## Rules
 - Aggregates only, demo data only in tests. No Dev9/S2432 wording. Never read `sealed_ref*`, `build_ref*` or scorer prompts.
 - Sealed files untouched (concept-dict.json, sofa2-dict.json, research_agent/schema.py, authority/evidence_store.py, authority/runtime_artifacts.py, Figure 2 scorer/rubric). No edits to screens-guided-pi.js or screens-guided-pi-confirmation.js.
 - No new gates, cards or orchestration. pi is the loop.
 - Speed: a working first E2E beats completeness. Mark what you cut in final.md.
+## Anti-bloat rule (user via supervisor 11-25; binding for every pi_engine unit)
+- Write thin wrappers over existing library functions. Add **no** new authority, receipt or contract layers, and no defensive re-validation of inputs the library already checks. Add no stop codes, gate cards or multi-layer receipts: the integration review rejects anything that rebuilds the old pipeline's patterns.
+- LOC budgets (non-test source lines; an overrun needs a written reason in final.md):
+
+| Unit | Budget |
+|---|---|
+| PM1a data tools | ≤ 600 |
+| PM1b methods tools | ≤ 700 |
+| PM1c results/manuscript/export | ≤ 500 |
+| PM3 validators | ≤ 600 |
+| PM5 guard + sandbox | ≤ 800 (cancel wrapper ≤ 150 of it) |
+| PM4 registry/config/receipts/workspace + wiring | ≤ 500 |
+| PMR subagent extension vendoring + agents + workflow | vendored code as-is, plus ≤ 300 of our own (agents and prompts ≤ 400 lines of md) |
+| PM2 skills | ≤ 600 lines of md |
+| PM6 UI | ≤ 800 |
+| PM7 harness glue | ≤ 400 |
