@@ -1,0 +1,184 @@
+from importlib import import_module
+import logging
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.table import ICUTable
+
+
+@pytest.fixture
+def tools_data():
+    return import_module("easyicu.pi_engine.tools_data")
+
+
+@pytest.fixture
+def context(tmp_path):
+    return ToolContext(
+        session_id="test-session",
+        run_id="test-run",
+        workspace=tmp_path,
+        source={"database": "miiv", "path": str(tmp_path / "demo"), "format": "parquet"},
+        config=EngineConfig(engine="pi"),
+        guard_log=tmp_path / "guard_log.jsonl",
+    )
+
+
+def invoke(module, tool_name, context, **args):
+    tool = next(tool for tool in module.TOOLS if tool.name == tool_name)
+    return tool.run(tool.params.model_validate(args), context)
+
+
+@pytest.fixture
+def demo_stub(tools_data, monkeypatch):
+    stays = list(range(24))
+    monkeypatch.setattr(
+        tools_data, "verified_public_demo_raw",
+        lambda _path: SimpleNamespace(database="miiv"),
+    )
+    monkeypatch.setattr(
+        tools_data, "registered_definition",
+        lambda key: SimpleNamespace(family=None, sub_concepts=(), depends_on=()) if key == "synthetic_exposure" else None,
+    )
+
+    class SyntheticFilter:
+        def __init__(self, **kwargs):
+            pass
+
+        def filter(self, **kwargs):
+            assert kwargs["age_min"] == 18
+            return stays[3:]
+
+        def last_selection_steps(self):
+            return ({"criterion": "age", "n_before": 24, "n_remaining": 21, "n_excluded": 3},)
+
+    monkeypatch.setattr(tools_data, "PatientFilter", SyntheticFilter)
+    monkeypatch.setattr(
+        tools_data, "derive_raw_source_first_icu_stay",
+        lambda **kwargs: (
+            SimpleNamespace(frame=pd.DataFrame({
+                "stay_id": stays,
+                "first_icu_stay": [value < 19 for value in stays],
+            })),
+            {},
+        ),
+    )
+
+    def extract(key, **kwargs):
+        logging.getLogger(__name__).warning("Synthetic loader diagnostic")
+        if key == "synthetic_exposure":
+            frame = pd.DataFrame({
+                "stay_id": [stays[3]] * 4,
+                "charttime": [-1.0, 0.0, 0.5, 1.0],
+                key: [900.0, 12.0, 18.0, 800.0],
+            })
+            return {key: ICUTable(frame, id_columns=["stay_id"], index_column="charttime")}
+        assert key == "death"
+        ids = kwargs["patient_ids"]["stay_id"]
+        frame = pd.DataFrame({"stay_id": ids, key: pd.array([False] * len(ids), dtype="boolean")})
+        return {key: frame}
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", extract)
+
+
+def build(module, context, *, name="synthetic_table"):
+    return invoke(
+        module, "pe_data_build_table", context,
+        name=name,
+        population={"adult": True, "icu_stays": "first"},
+        concepts=[{
+            "key": "synthetic_exposure",
+            "window": {"start_hours": 0, "end_hours": 1},
+            "aggregation": "mean",
+        }],
+        outcomes=["death"],
+    )
+
+
+def test_sources_and_registered_definitions(tools_data, context):
+    sources = invoke(tools_data, "pe_data_sources", context)
+    lookup = invoke(tools_data, "pe_concepts_search", context, query="sofa", limit=3)
+    definition = invoke(tools_data, "pe_concepts_get", context, key="sofa")
+    outcomes = invoke(tools_data, "pe_data_outcomes", context)
+
+    assert sources.data["bound_source"] == {"database": "miiv", "format": "parquet"}
+    assert "miiv" in sources.data["available_databases"]
+    assert set(lookup.data["concepts"]) >= {"sofa", "sofa2"}
+    assert "sofa2" in definition.data["variants"]
+    assert "labevents" in definition.data["source_tables"]
+    assert definition.data["available"]
+    assert outcomes.data["outcomes"]["mort_28d"]["available"]
+    assert outcomes.data["outcomes"]["mort_28d"]["time_origin"] == "icu_admission"
+    assert outcomes.data["outcomes"]["los_icu"]["units"] == ["days"]
+    assert "admissions" in outcomes.data["outcomes"]["death"]["source_tables"]
+    assert not outcomes.data["outcomes"]["vent_free_days_28"]["available"]
+
+
+def test_build_uses_full_source_first_stays_and_half_open_window(tools_data, context, demo_stub):
+    result = build(tools_data, context)
+    assert result.status == "ok"
+    assert result.files == ["tables/synthetic_table.parquet"]
+    table = pd.read_parquet(context.workspace / result.files[0])
+    matches_first_stays = table["stay_id"].tolist() == list(range(3, 19))
+    matches_window_mean = table["synthetic_exposure"].dropna().tolist() == [15.0]
+    assert matches_first_stays
+    assert matches_window_mean
+    assert table["death"].dtype.name == "boolean"
+    assert set(result.data["cohort_flow"]) == {"source_icu_stays", "age", "first_icu_stay"}
+
+
+def test_build_reports_rounded_and_suppressed_schema_only(tools_data, context, demo_stub, caplog):
+    result = build(tools_data, context)
+    assert result.data["n_rows"] == 20
+    assert result.data["columns"] == {
+        "synthetic_exposure": {"dtype": "float64", "non_missing": "<10"},
+        "death": {"dtype": "boolean", "non_missing": 20},
+    }
+    assert all(
+        step["n"] == 20 for step in result.data["cohort_flow"].values()
+    )
+    assert result.data["cohort_flow"]["first_icu_stay"]["excluded"] == "<10"
+    assert "Synthetic loader diagnostic" not in caplog.text
+
+
+def test_build_refuses_unverified_source_before_reading_rows(tools_data, context, demo_stub, monkeypatch):
+    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _path: None)
+    observed = []
+    monkeypatch.setattr(tools_data, "PatientFilter", lambda **_kwargs: observed.append("read_attempt"))
+    result = build(tools_data, context)
+    assert not observed
+    assert result.status == "error"
+    assert result.files == []
+
+
+def test_build_refuses_unavailable_producer(tools_data, context, demo_stub, monkeypatch):
+    baseline_extract = tools_data.api.load_concepts
+
+    def extract(key, **kwargs):
+        outputs = baseline_extract(key, **kwargs)
+        kwargs["availability_sink"][key] = SimpleNamespace(
+            status="blocked", evaluation_status="not_evaluable"
+        )
+        return outputs
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", extract)
+    result = build(tools_data, context)
+    assert result.status == "error"
+    assert result.files == []
+    assert not (context.workspace / "tables/synthetic_table.parquet").exists()
+
+
+def test_build_refuses_symlinked_table_directory(tools_data, context, demo_stub):
+    elsewhere = context.workspace / "elsewhere"
+    elsewhere.mkdir()
+    (context.workspace / "tables").symlink_to(elsewhere, target_is_directory=True)
+    result = build(tools_data, context)
+    assert result.status == "error"
+    assert not list(elsewhere.iterdir())
+
+
+def test_build_name_cannot_escape_workspace(tools_data, context):
+    with pytest.raises(ValueError):
+        build(tools_data, context, name="../escape")
