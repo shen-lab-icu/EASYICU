@@ -435,15 +435,18 @@ def kdigo_creatinine(
         bounds_48 = np.searchsorted(hours, hours - 48.0 * (1 + REL_EPS), side='left')
         bounds_7d = np.searchsorted(hours, hours - 168.0 * (1 + REL_EPS), side='left')
         
+        right = 0
         for i in range(1, n):
+            if i and hours[i - 1] < hours[i]:
+                right = i
             left_48 = bounds_48[i]
-            if left_48 < i:  # at least one previous measurement in window
-                window_48 = creas[left_48:i]
+            if left_48 < right:  # at least one previous measurement in window
+                window_48 = creas[left_48:right]
                 baseline_n_48hr[_idx_sorted[i]] = len(window_48)
                 creat_low_48hr[_idx_sorted[i]] = np.min(window_48)
             left_7d = bounds_7d[i]
-            if left_7d < i:
-                window_7d = creas[left_7d:i]
+            if left_7d < right:
+                window_7d = creas[left_7d:right]
                 baseline_n_7day[_idx_sorted[i]] = len(window_7d)
                 baseline_offset = int(np.argmin(window_7d))
                 baseline_position = left_7d + baseline_offset
