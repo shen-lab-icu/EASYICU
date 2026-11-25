@@ -84,6 +84,7 @@
   function T(en, zh) { return t(en, zh); }
   function extensionUi() { return window.EU_SETTINGS_EXTENSIONS || {}; }
   function personalSection() { return window.EU_SETTINGS_PERSONALIZATION ? window.EU_SETTINGS_PERSONALIZATION.section() : ''; }
+  function piEngineSection() { return window.EU_SETTINGS_PI_ENGINE ? window.EU_SETTINGS_PI_ENGINE.section() : ''; }
 
   function row(t, d, ctl) {
     return `<div class="set-row"><div class="sr-main"><div class="sr-t">${t}</div><div class="sr-d">${d}</div></div><div class="sr-ctl">${ctl}</div></div>`;
@@ -614,6 +615,7 @@
             [T('Storage locations', '存储位置'), 'folder', 'set-storage'],
             [T('Privacy', '隐私'), 'shield', 'set-privacy'],
             [T('Research Agent', '研究代理'), 'agent', 'set-research-agent'],
+            [T('Research engine', '研究引擎'), 'layers', 'set-pi-engine'],
             [T('Personal', '个人'), 'edit', 'set-personal'],
             [T('Language', '语言'), 'globe', 'set-language'],
             [T('About', '关于'), 'help', 'set-about'],
@@ -666,6 +668,7 @@
           `<button class="btn sm" data-settings-open="guided">${icon('spark', 12)} ${T('Open research conversation', '打开研究对话')}</button>`)}
       </div>
 
+      ${piEngineSection()}
       ${personalSection()}
       ${languageSection()}
 
@@ -728,6 +731,7 @@
         extensionUi().bind(root, { rerender, setNotice });
       }
       if (window.EU_SETTINGS_PERSONALIZATION) window.EU_SETTINGS_PERSONALIZATION.bind(root);
+      if (window.EU_SETTINGS_PI_ENGINE) window.EU_SETTINGS_PI_ENGINE.bind(root);
       const persist = (key, value, msg) => {
         if (key && window.EU_API && window.EU_API.saveSetting) {
           window.EU_API.saveSetting(key, value).then(() => {

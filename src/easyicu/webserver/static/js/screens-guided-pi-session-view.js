@@ -512,6 +512,8 @@
         return html;
       }, renderSegment);
       const outcome = showProjectResults ? RUN_OUTCOME.render(state.latestRun, state.workflow) : '';
+      // engine=pi runs (owner: screens-guided-pi-engine.js); empty for engine=legacy.
+      const engineRun = workspace || lightweight ? '' : (MODULES.optional('piEngine')?.render({ projectId: projectId() }) || '');
       const emptyResearch = !workspace && !lightweight && !messages && !outcome && !continuation && !dataConsentRequired;
       const resultsView = Boolean(outcome) && !dataConsentRequired;
       // Workflow completion may arrive before the separate run-file catalog.
@@ -620,6 +622,7 @@
                 ? `<div class="gpi-empty"><strong>${tr('Build something in this project', '在当前项目中创建产物')}</strong><span>${tr('EasyICU Copilot can read, write, edit, check, and preview files in this project’s isolated workspace, while retaining EasyICU research tools.', 'EasyICU 研究助手可以在当前项目的隔离工作区中读取、写入、编辑、检查并预览文件，同时保留 EasyICU 研究工具。')}</span></div>`
                 : emptyResearch ? emptyResearchHtml : '')}
             ${outcome}
+            ${engineRun}
             ${dataConsentHtml}
             ${continuation}
           </div>
