@@ -33,8 +33,12 @@ function render(code, summary, extra = {}, readiness) {
   }).workflowConfirmationHtml();
 }
 
-const enabled = (html, selector) => (html.match(/<button\b[^>]*>/g) || [])
-  .filter(button => button.includes(selector) && !/\sdisabled\b/.test(button));
+function enabled(html, selector) {
+  // The article instructions can contain an edit button inside a hidden form section.
+  const visible = html.replace(/<div data-gpi-deliverables-article hidden>[\s\S]*?<\/div>/g, '');
+  return (visible.match(/<button\b[^>]*>/g) || [])
+    .filter(button => button.includes(selector) && !/\s(?:disabled|hidden)\b/.test(button));
+}
 
 test('the deliverables recommendation is a single enabled C149 control, without form completion', () => {
   const html = render('host_delivery_request_ambiguous', {
