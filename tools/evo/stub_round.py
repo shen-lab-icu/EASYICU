@@ -16,6 +16,7 @@ def write_task(task_dir, item_id, *, snapshot_id, stub=False, data_root=None):
     task = {"item_id": item_id, "snapshot_id": snapshot_id}
     if data_root is not None:
         task["data_root"] = str(data_root)
+    task_dir /= "engine"
     task_dir.mkdir(parents=True, exist_ok=True)
     (task_dir / "task.json").write_text(json.dumps(task))
 
@@ -27,6 +28,7 @@ def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False):
     for name, path in dirs.items():
         cmd.extend((f"--{name}-dir", str(path)))
     try:
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [*cmd, "--stub"] if stub else cmd, check=True, capture_output=True
         )
@@ -61,7 +63,6 @@ def _synthetic(work, regress_scope):
     def run(item, skills, _task, out):
         tree = _git(skills, "rev-parse", "HEAD^{tree}")
         if tree not in cache:
-            out.parent.mkdir(parents=True, exist_ok=True)
             cache[tree] = run_engine(item, skills, task, out, stub=True)
         files = (skills / "skills").glob("*.md")
         fixed = sum(p.read_text().count("fixed") for p in files)
