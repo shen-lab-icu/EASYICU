@@ -260,12 +260,14 @@ def _skill_pointers(name: str, params: Any, ctx: ToolContext):
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
-    if name.startswith("pe_methods_"):
+    if name.startswith("pe_methods_") and args.keys() & set(ENDPOINT_LABELS):
         from .receipts import endpoint_labels
 
         try:
             endpoint_labels(args)
         except ValidationError:
+            names = {spec.name for spec in all_tools(ctx.config)}
+            guard.log_guard(ctx, name if name in names else "unknown_tool", "blocked")
             return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
     model = args.get("model")

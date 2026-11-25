@@ -285,11 +285,12 @@ def test_legacy_protocol_uses_supported_estimate_completion(ctx):
     assert export(ctx) == {"analysis_status": "completed"}
 
 
-def test_null_legacy_analysis_arguments_do_not_block_export(ctx):
+@pytest.mark.parametrize("legacy", [METHOD, "pe_methods_describe"])
+def test_null_legacy_analysis_arguments_do_not_block_export(ctx, legacy):
     freeze(ctx, "main")
     journal = read_analysis(ctx)
     journal["analyses"].append(
-        {"tool": METHOD, "arguments": None, "table": None, "estimates": []}
+        {"tool": legacy, "arguments": None, "table": None, "estimates": []}
     )
     path = ctx.workspace / "receipts" / "analysis_calls.json"
     path.write_text(json.dumps(journal))

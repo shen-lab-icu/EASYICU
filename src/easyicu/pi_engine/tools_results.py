@@ -365,7 +365,7 @@ def _binds(call, estimate, endpoint, status):
     from .discovery_safeguards import _describe_variables, _endpoint
 
     roles = (call.get("arguments") or {}).get("model") or {}
-    described = _describe_variables(call["tool"], roles) or ()
+    described = "variables" in roles and _describe_variables(call["tool"], roles) or ()
     outcomes = {_endpoint(roles), *(item["column"] for item in described)}
     exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment")} - {None}
     covariates = roles.get("covariates", ())
