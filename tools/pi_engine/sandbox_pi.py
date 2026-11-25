@@ -73,11 +73,15 @@ def base() -> list[str]:
     return ["bwrap", "--die-with-parent", "--unshare-all", "--cap-drop", "ALL", "--new-session", "--clearenv", "--proc", "/proc", "--dev", "/dev", "--dir", "/etc", *(x for p in ro if Path(p).exists() for x in ("--ro-bind", p, p))]
 
 
-def agent_command(run: Path, bridge: Path, node_bin: Path, pi_modules: Path, *, system_prompt_file: Path, tool_catalog_file: Path, pi_skills_dir: Path | None = None, model: str = "gpt-6-luna", effort: str = "medium", max_nudges: int = 8) -> list[str]:
+def agent_command(run: Path, bridge: Path, node_bin: Path, pi_modules: Path, *, system_prompt_file: Path, tool_catalog_file: Path, pi_skills_dir: Path | None = None, model: str = "gpt-6-luna", effort: str = "medium", max_nudges: int = 8, subagents: bool = False) -> list[str]:
     binds = [("--bind", run / "runtime", "/runtime"), ("--ro-bind", run / "PROMPT.md", "/pi_engine/PROMPT.md"), ("--ro-bind", system_prompt_file, "/pi_engine/system_prompt.md"), ("--ro-bind", tool_catalog_file, "/pi_engine/tool_catalog.json"), ("--ro-bind", TOOLS_DIR / "runtime_pi.py", "/pi_engine/runtime_pi.py"), ("--ro-bind", TOOLS_DIR / "pi_runner.mjs", "/pi_engine/pi_runner.mjs"), ("--ro-bind", pi_modules, "/pi_engine/node_modules"), ("--ro-bind", node_bin, "/pi_engine/node"), ("--ro-bind", bridge, "/bridge")]
     if pi_skills_dir is not None and pi_skills_dir.is_dir():
         binds.append(("--ro-bind", pi_skills_dir, "/pi_engine/pi_skills"))
     env = {"HOME": "/runtime/home", "TMPDIR": "/runtime/tmp", "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": "/runtime/home/cache", "XDG_CONFIG_HOME": "/runtime/home/config", "XDG_DATA_HOME": "/runtime/home/data", "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1", "EASYICU_ENGINE": "pi", "PI_ENGINE_MODEL": model, "PI_ENGINE_EFFORT": effort, "PI_ENGINE_MAX_NUDGES": str(max_nudges)}
+    if subagents:
+        pi_src = REPO_ROOT / "src/easyicu/pi_engine"
+        binds.extend([("--ro-bind", TOOLS_DIR / "subagents_pi.mjs", "/pi_engine/subagents_pi.mjs"), ("--ro-bind", pi_src / "agents", "/pi_engine/agents"), ("--ro-bind", pi_src / "extensions", "/pi_engine/extensions"), ("--ro-bind", pi_src / "prompts", "/pi_engine/prompts")])
+        env.update({"PI_ENGINE_SUBAGENTS": "1", "EASYICU_PI_AGENTS_DIR": "/pi_engine/agents", "EASYICU_PI_GUARD_HOOK": "/pi_engine/extensions/guard_hook.ts", "EASYICU_PI_WORKFLOW_PROMPT": "/pi_engine/prompts/research_workflow.md", "EASYICU_RUN_RECEIPT_PATH": "/runtime/receipts/run_receipt.json", "EASYICU_GUARD_LOG": "/runtime/guard_log.jsonl", "EASYICU_WORKSPACE": "/runtime"})
     return [*base(), *(p for f, s, d in binds for p in (f, str(s), d)), "--chdir", "/runtime", *(p for k, v in env.items() for p in ("--setenv", k, v)), "--", "/usr/bin/python3", "-B", "/pi_engine/runtime_pi.py", "/pi_engine/node"]
 
 
