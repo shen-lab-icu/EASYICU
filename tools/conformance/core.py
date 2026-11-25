@@ -1,5 +1,5 @@
 """In-memory, aggregate-only ICU concept comparisons."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import csv
 import importlib
 from pathlib import Path
@@ -39,6 +39,7 @@ class Context:
     db: object
     source: Path
     stays: pd.Index
+    scratch: dict = field(default_factory=dict)
 
     def sql(self, query, params=None):
         return self.db.execute(query, params).df()
@@ -49,16 +50,15 @@ class Context:
         options = dict(interval=None, aggregate=False, merge=False, r_compatible=False,
                        parallel_workers=1, concept_workers=1, verbose=False, progress=False,
                        align_to_admission=True)
-        return load_concepts(keys, database=DATABASE, data_path=self.source,
-                             patient_ids={ID: stays}, **(options | kwargs))
+        result = load_concepts(keys, database=DATABASE, data_path=self.source, patient_ids={ID: stays}, **(options | kwargs))
+        return {k: v if isinstance(v, pd.DataFrame) else v.data for k, v in result.items()}
 
 def discover():
     return [spec for file in sorted(Path(__file__).parent.glob("concepts_*.py"))
             for spec in importlib.import_module(f"{__package__}.{file.stem}").CONCEPTS]
 
 def compare_tables(a, b, key=ID):
-    if str(CODEX) not in sys.path:
-        sys.path.insert(0, str(CODEX))
+    sys.path[:0] = [str(CODEX)] if str(CODEX) not in sys.path else []
     from safe_compare import safe_compare
 
     result = safe_compare(a, b, keys=[key])
@@ -78,12 +78,11 @@ def gate(ctx):
     return counts, not any(counts[k] for k in ("delta", "reference_only", "easy_only"))
 
 def dialysis_flow(ctx, batches):
-    from easyicu.pi_engine.tools_data import _profile, _screen_dialysis
-
+    from easyicu.pi_engine.tools_data import _screen_dialysis, research_capability_profile
     excluded = unavailable = 0
     for batch in batches:
         try:
-            keep, screen = _screen_dialysis(batch, [], _profile(DATABASE), ctx.source, ID, True)
+            keep, screen = _screen_dialysis(batch, {}, research_capability_profile(DATABASE), ctx.source, ID, True)
             if screen.get("status") == "unavailable":
                 unavailable += len(batch)
             else:
@@ -105,33 +104,29 @@ def reduce_window(frame, key, window, aggregation, time_col=None):
     grouped = frame.groupby(ID, sort=False)[key]
     return grouped.sum(min_count=1) if aggregation == "sum" else grouped.agg(aggregation)
 
-def run_layers(ctx, spec, batches):
+def run_layers(ctx, spec, batch, results, errors):
     from easyicu.pi_engine.tools_data import ConceptColumn, Window, _ColumnError, _load_column
-
-    results, errors = {"L1": [], "L2": []}, {}
-    for batch in batches:
-        for layer in results:
-            try:
-                if layer == "L1":
-                    if not spec.l1:
-                        raise _ColumnError({"code": "harness_definition"})
-                    w = Window(start_hours=spec.window[0], end_hours=spec.window[1]) if spec.window else None
-                    column = ConceptColumn(key=spec.key, window=w,
-                                           aggregation=spec.aggregation if w else None)
-                    frame, _ = _load_column(column, DATABASE, ctx.source, ID, batch)
-                    values = frame.set_index(ID, verify_integrity=True)[spec.key]
-                elif spec.kernel:
-                    values = spec.kernel(ctx, spec, batch)
-                else:
-                    frame = ctx.load([spec.key], batch).get(spec.key)
-                    values = (pd.Series(dtype=float) if frame is None or frame.empty else
-                              reduce_window(frame, spec.key, spec.window, spec.aggregation))
-                results[layer].append(values)
-            except Exception as e:
-                reason = "l1_unavailable:_ColumnError" if isinstance(e, _ColumnError) else type(e).__name__
-                reasons = errors.setdefault(layer, {})
-                reasons[reason] = reasons.get(reason, 0) + len(batch)
-    return {k: pd.concat(v) if v else pd.Series(dtype=float) for k, v in results.items() if k not in errors}, errors
+    for layer in results:
+        try:
+            if layer == "L1":
+                if not spec.l1:
+                    raise _ColumnError("No registered builder output for this quantity.")
+                w = Window(start_hours=spec.window[0], end_hours=spec.window[1]) if spec.window else None
+                mode = "available_criteria" if spec.key == "kdigo_aki" else None
+                column = ConceptColumn(key=spec.key, window=w, aggregation=spec.aggregation if w else None, missing_components=mode)
+                frame, _ = _load_column(column, DATABASE, ctx.source, ID, batch)
+                values = frame.set_index(ID, verify_integrity=True)[spec.key]
+            elif spec.kernel:
+                values = spec.kernel(ctx, spec, batch)
+            else:
+                frame = ctx.load([spec.key], batch).get(spec.key)
+                values = (pd.Series(dtype=float) if frame is None or frame.empty else
+                          reduce_window(frame, spec.key, spec.window, spec.aggregation))
+            results[layer].append(values)
+        except Exception as e:
+            reason = "l1_unavailable:_ColumnError" if isinstance(e, _ColumnError) else type(e).__name__
+            reasons = errors.setdefault(layer, {})
+            reasons[reason] = reasons.get(reason, 0) + len(batch)
 
 def r10(n):
     return "<10" if abs(n) < 10 else str((abs(n) // 10 * 10) * (-1 if n < 0 else 1))
@@ -177,10 +172,15 @@ def metrics(ref, easy, stays, spec, diagnostics=None):
                                 for a in spec.categories) if spec.confusion else ())
 
 def collect(ctx, specs, batches):
+    prepared = [(s, s.reference(ctx, s), {"L1": [], "L2": []}, {}) for s in specs]
+    for batch in batches:
+        ctx.scratch["batch_frames"] = {}
+        for spec, _, results, errors in prepared:
+            run_layers(ctx, spec, batch, results, errors)
+    del ctx.scratch["batch_frames"]
     rows = []
-    for spec in specs:
-        ref = spec.reference(ctx, spec)
-        values, errors = run_layers(ctx, spec, batches)
+    for spec, ref, results, errors in prepared:
+        values = {k: pd.concat(v) if v else pd.Series(dtype=float) for k, v in results.items() if k not in errors}
         for layer, left, right in [("L1", "reference", "L1"), ("L2", "reference", "L2"), ("L1–L2", "L2", "L1")]:
             failures = errors.get(right, {}) | errors.get(left, {})
             if failures:
@@ -199,7 +199,7 @@ def write(out, notes, rows):
     lines = ["# Concept conformance", "", *notes, "",
              "| Concept | Window | Layer | n_union | Agreement % | Main discrepancy categories (count) |",
              "|---|---|---|---:|---:|---|"]
-    details = []
+    details, prior = [], None
     with (out / "conformance.tsv").open("w", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t")
         writer.writerow(header)
@@ -211,7 +211,7 @@ def write(out, notes, rows):
             lines.append(f"| {spec.name} | {window} | {layer} | {row['n_union']} | {row['rate']} | {summary} |")
             writer.writerow([spec.name, window, layer, *(row.get(k, "NA") for k in fields),
                              ", ".join(f"{k}={r10(n)}" for k, n in counts.items()), row.get("confusion", "")])
-            if not details or prior != (spec.name, window):
+            if prior != (spec.name, window):
                 details.extend(["", f"## {spec.name} · {window}", "", spec.definition,
                                 f"EasyICU `{spec.key}` · `{spec.owner}`.", ""])
             prior = spec.name, window

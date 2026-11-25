@@ -45,15 +45,15 @@ def main():
                 raise ValueError
             specs = [s for s in specs if chosen == {"all"} or s.name in chosen]
             path = LANE / "ref" / ("demo22.duckdb" if args.dataset == "demo" else "miiv31.duckdb")
-            config = {"threads": "8", "temp_directory": str(LANE / "codex_ld1/tmp/duckdb")}
+            config = {"threads": "8", "memory_limit": "12GB", "temp_directory": str(LANE / "codex_ld1/tmp/duckdb")}
             with duckdb.connect(str(path), read_only=True, config=config) as db:
                 ctx = Context(db, source(args.dataset), pd.Index([]))
                 counts, matched = gate(ctx)
                 notes = [f"Reference mimic-code v3.0.1 · MIMIC-IV {'demo 2.2' if args.dataset == 'demo' else '3.1'}.",
                          f"Stay gate {'matched' if matched else 'mismatch'} · " + ", ".join(f"{k}={r10(n)}" for k, n in counts.items()),
                          "Builder uses available criteria, no terminal clip and the full unscreened cohort."]
-                write(args.out, notes, [])
                 if not matched:
+                    write(args.out, notes, [])
                     raise ReleaseMismatch
                 if args.dataset == "miiv31":
                     check_lab_dictionary(ctx)

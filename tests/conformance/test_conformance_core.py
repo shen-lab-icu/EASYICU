@@ -12,11 +12,16 @@ def compare(ref, easy, *, categories=(), diagnose=None):
                    stays, spec, diagnose(stays) if diagnose else None)
 
 
+def diagnostic(stays):
+    return {"probe": ("reference-choice", pd.Series(True, index=stays))}
+
+
 def test_both_missing_counts_as_agreement():
-    row = compare([None] * 10 + [1] * 10, [None] * 10 + [2] * 10)
+    row = compare([None] * 10 + [1] * 10, [None] * 10 + [2] * 10, diagnose=diagnostic)
     assert row["rate"] == "50.0"
     assert row["both_missing"] == "10"
     assert row["n_both"] == "10"
+    assert row["counts"]["probe"] == 10
 
 
 def test_tolerance_uses_reference_magnitude():
@@ -36,8 +41,7 @@ def test_categorical_matches_exactly_and_confusion_has_stage_order():
 
 
 def test_na_vs_zero_and_recomputed_category_apply_only_to_disagreements():
-    diagnose = lambda stays: {"probe": ("reference-choice", pd.Series(True, index=stays))}
-    row = compare([None, 0, 2, None, 3] * 10, [0, None, None, 1, 3] * 10, diagnose=diagnose)
+    row = compare([None, 0, 2, None, 3] * 10, [0, None, None, 1, 3] * 10, diagnose=diagnostic)
     assert row["counts"]["na_vs_zero"] == 20
     assert row["counts"]["missing_ref_only"] == 20
     assert row["counts"]["missing_easy_only"] == 20

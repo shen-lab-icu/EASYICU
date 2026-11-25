@@ -22,10 +22,13 @@ The runner discovers these files automatically. Each spec describes one window.
   `confusion=True` reports counts in that order, reference on rows.
   Otherwise equality uses max(`absolute`, `relative` × |reference|).
 - By default L2 loads `key` with `ctx.load([key], stays)` and aggregates the
-  unmerged frame. `kernel(ctx, spec, stays)` can override this, returning a
+  unmerged frame. The loader returns a mapping of keys to pandas frames.
+  `kernel(ctx, spec, stays)` can override this, returning a
   numeric Series indexed by stay for the batch. `reduce_window` accepts a
   frame, key, window, reduction and optional time-column name. Numeric times
   must be in hours. Timedeltas are converted to hours.
+- `ctx.scratch` is per-run memory for derived intermediate results. Use keys
+  scoped to the spec and window. The runner resets `batch_frames` each batch.
 - Set `l1=False` for a quantity the builder cannot represent. Builder
   `_ColumnError` is reported under its masked class.
 - `diagnose(ctx, spec, ref, easy)` optionally returns
