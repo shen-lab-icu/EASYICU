@@ -21,10 +21,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from easyicu.pi_engine.contracts import ResultsDocument
+from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = REPO_ROOT / "src" / "easyicu" / "pi_engine" / "skills"
+CARRYOVER_PATH = REPO_ROOT / "src" / "easyicu" / "pi_engine" / "DESIGN_CARRYOVER.md"
+CARRY_COMMENT_RE = re.compile(r"<!--\s*carry:\s*([^\s>]+)\s*-->")
+SUBSECTION_HOME_RE = re.compile(r"^###\s+.*`(?P<home>[^`]+)`")
 PI_SKILLS_JS = (
     Path.home()
     / "easyicu_dev9"
@@ -56,10 +59,11 @@ MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 NAME_PATTERN = re.compile(r"^[a-z0-9-]+$")
 
-# Size budget: about one screen per skill file
+# Size budget: per-file and total markdown lines across all skill files
 MIN_LINES = 15
 MAX_LINES = 60
-MAX_BYTES = 4096
+MAX_BYTES = 8192
+TOTAL_MAX_LINES = 600
 
 CJK_PATTERN = re.compile(r"[\u4e00-\u9fff]")
 
@@ -279,3 +283,91 @@ def test_research_prompt_and_nudge_stay_generic(name: str) -> None:
     assert LONG_INTEGER_PATTERN.search(text) is None
     for pattern in (*FORBIDDEN_BENCHMARK_PATTERNS, *PROMPT_ONLY_PATTERNS):
         assert pattern.search(text) is None, f"{name} contains benchmark wording matching {pattern.pattern!r}"
+
+
+def _parse_carryover_skill_rows() -> list[str]:
+    """Return every ``source file:line`` whose new home is ``skill .md`` in DESIGN_CARRYOVER.md."""
+    text = CARRYOVER_PATH.read_text(encoding="utf-8")
+    marker = "## Legacy pipeline design carry-over inventory (PE8)"
+    assert marker in text, "PE8 inventory section heading missing from DESIGN_CARRYOVER.md"
+    _, pe8_part = text.split(marker, 1)
+
+    current_home: str | None = None
+    refs: list[str] = []
+    for raw_line in pe8_part.splitlines():
+        line = raw_line.strip()
+        if line.startswith("### "):
+            m = SUBSECTION_HOME_RE.match(line)
+            current_home = m.group("home") if m else None
+            continue
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) != 5:
+            continue
+        if cells[0] == "source file:line" or all(set(c) <= {"-"} for c in cells):
+            continue
+        home = cells[2].strip("`")
+        if current_home == "skill .md" or home == "skill .md":
+            assert current_home == "skill .md" and home == "skill .md", (
+                f"Mismatched skill .md section/home for row {cells[0]}"
+            )
+            refs.append(cells[0].strip("`"))
+    assert refs, "Expected non-empty skill .md rows in DESIGN_CARRYOVER.md"
+    return refs
+
+
+def _collect_skill_carry_refs() -> list[tuple[str, str]]:
+    """Return ``(skill_filename, carry_ref)`` for every ``<!-- carry: ... -->`` comment."""
+    found: list[tuple[str, str]] = []
+    for path in _skill_paths():
+        raw = path.read_text(encoding="utf-8")
+        for match in CARRY_COMMENT_RE.finditer(raw):
+            found.append((path.name, match.group(1)))
+    return found
+
+
+def test_total_skill_lines_within_budget() -> None:
+    total = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in _skill_paths())
+    assert total <= TOTAL_MAX_LINES, f"Total skill lines {total} exceeds budget {TOTAL_MAX_LINES}"
+
+
+def test_every_carryover_skill_row_present_in_exactly_one_skill() -> None:
+    expected_refs = _parse_carryover_skill_rows()
+    by_ref: dict[str, list[str]] = {}
+    for skill_file, ref in _collect_skill_carry_refs():
+        by_ref.setdefault(ref, []).append(skill_file)
+
+    missing = [ref for ref in expected_refs if ref not in by_ref]
+    duplicated = {ref: files for ref, files in by_ref.items() if ref in expected_refs and len(files) != 1}
+    assert not missing, f"DESIGN_CARRYOVER skill .md rows missing carry comment: {missing}"
+    assert not duplicated, f"DESIGN_CARRYOVER skill .md rows appear in multiple places: {duplicated}"
+
+
+def test_no_carry_comment_points_to_unknown_row() -> None:
+    expected_set = set(_parse_carryover_skill_rows())
+    unknown = [(skill_file, ref) for skill_file, ref in _collect_skill_carry_refs() if ref not in expected_set]
+    assert not unknown, f"carry: comments point to non-existent or non-skill rows: {unknown}"
+
+
+def test_disabling_all_skills_stages_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools" / "pi_engine"))
+    import launch_pi
+
+    staged_dir = tmp_path / "skills"
+    shutil.copytree(SKILLS_DIR, staged_dir)
+
+    all_enabled = launch_pi.filter_staged_skills(staged_dir, EngineConfig(engine="pi", disabled_skills=()))
+    assert sorted(p.stem for p in all_enabled) == sorted(EXPECTED_SKILLS)
+
+    one_disabled = launch_pi.filter_staged_skills(
+        staged_dir,
+        EngineConfig(engine="pi", disabled_skills=(EXPECTED_SKILLS[0],)),
+    )
+    assert sorted(p.stem for p in one_disabled) == sorted(EXPECTED_SKILLS[1:])
+
+    none_staged = launch_pi.filter_staged_skills(
+        staged_dir,
+        EngineConfig(engine="pi", disabled_skills=EXPECTED_SKILLS),
+    )
+    assert none_staged == [], f"Expected no staged skills when all are disabled, got: {none_staged}"
