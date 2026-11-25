@@ -67,7 +67,9 @@ def test_tool_only_export_has_two_sections(export):
     replay, marker, agent = source.partition(AGENT + "\n")
     assert marker, "agent marker was omitted"
     assert "pe_data_sources" in replay
-    assert not ast.parse(agent).body
+    assert len(ast.parse(agent).body) == 1
+    assert isinstance(ast.parse(agent).body[0].value.func, ast.Name)
+    assert ast.parse(agent).body[0].value.func.id == "_finish_replay"
     ast.parse(source)
 
 
@@ -110,6 +112,8 @@ def test_combined_analysis_executes_replay_and_scripts(export):
     )
     export.sandbox("next", "print('next-ran')\n", 3)
     path = export.write()
+    (export.work / "results").mkdir(exist_ok=True)
+    (export.work / "results/result_tables.json").write_text("{}", encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "deliverables/analysis.py"],
         cwd=path.parent.parent,

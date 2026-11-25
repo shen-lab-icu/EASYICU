@@ -243,6 +243,8 @@ def test_replay_deviation_receipt_controls_disclosure(ctx, monkeypatch, explain)
     spec = importlib.util.spec_from_file_location("synthetic_replay", script)
     replay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(replay)
+    (ctx.workspace / "results").mkdir(exist_ok=True)
+    (ctx.workspace / "results/result_tables.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(replay, "dispatch_recorded", lambda *_: {
         "status": "ok", "data": {"estimates": replayed}
     })

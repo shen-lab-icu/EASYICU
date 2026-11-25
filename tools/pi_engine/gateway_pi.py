@@ -164,7 +164,7 @@ def _finish_replay(root):
         report["calls"].append({{"tool": "project_results_document", "passed": False, "error": type(error).__name__}})
         atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
     if any(not row["passed"] for row in report["calls"]):
-        sys.exit("Replay failed")
+        sys.exit(next(row["tool"] for row in report["calls"] if not row["passed"]) + " replay estimate mismatch")
 
 
 if __name__ == "__main__":

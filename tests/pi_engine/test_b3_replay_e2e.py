@@ -57,6 +57,7 @@ def configure_source(digest, archive_size, scale):
 def prepare_workspace(root):
     for name in ("code", "tables", "figures", "results", "receipts"):
         (root / name).mkdir(parents=True, exist_ok=True)
+    (root / "results/result_tables.json").write_text("{}", encoding="utf-8")
 
 
 def write_fixture_data(official_raw, predictor, response):
