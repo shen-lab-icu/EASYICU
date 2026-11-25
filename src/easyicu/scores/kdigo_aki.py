@@ -34,6 +34,8 @@ Date: 2026-01-26
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, List, Mapping
 import pandas as pd
+
+from .kdigo_mimic import stock_inputs_for_path, stock_urine
 import numpy as np
 import logging
 
@@ -300,12 +302,22 @@ def _valid_weight_patient_ids(
     return set(patient_ids) if len(patient_ids) == 1 else set()
 
 
+def _is_stock(value, default):
+    if value not in (default, "mimic_code_v3_0_1"):
+        raise ValueError(f"Unknown KDIGO definition: {value!r}")
+    return value != default
+
+
 def kdigo_creatinine(
     crea_df: pd.DataFrame,
     id_col: Optional[str] = None,
     time_col: Optional[str] = None,
     value_col: str = 'crea',
     time_unit: Optional[str] = None,
+    *,
+    history_definition="stay_attributed_v1",
+    icu_stays: pd.DataFrame | None = None,
+    patient_labs: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Calculate creatinine-based AKI staging using KDIGO criteria.
     
@@ -331,6 +343,18 @@ def kdigo_creatinine(
         DataFrame with columns: id_col, time_col, crea, creat_low_past_48hr, 
         creat_low_past_7day, aki_stage_creat
     """
+    stock = _is_stock(history_definition, "stay_attributed_v1")
+    if stock:
+        if icu_stays is None or patient_labs is None:
+            raise ValueError("Stock history requires ICU stays and raw labevents")
+        labs = patient_labs.query("itemid == 50912 and 0 < valuenum <= 150")
+        events = icu_stays.merge(labs[["subject_id", "charttime", "valuenum"]], on="subject_id")
+        hours = (events.charttime - events.intime).dt.total_seconds() / 3600
+        events = events.loc[hours.ge(-168) & events.charttime.le(events.outtime)]
+        # One value per timestamp makes the existing prior slice strict in time.
+        events = events.assign(charttime=hours, crea=events.valuenum)
+        crea_df = events.groupby(["stay_id", "charttime"], as_index=False).crea.mean()
+        id_col, time_col, value_col, time_unit = "stay_id", "charttime", "crea", "hours"
     if crea_df.empty:
         return pd.DataFrame()
     
@@ -493,6 +517,8 @@ def kdigo_creatinine(
     # Rename columns for clarity
     result = result.rename(columns={value_col: 'crea'})
     
+    if stock:
+        result = result.loc[result[time_col].ge(0)]
     return result[[
         id_col,
         time_col,
@@ -562,6 +588,9 @@ def kdigo_uo(
     source_is_rate: bool = False,
     interval: Optional[pd.Timedelta] = None,
     time_unit: Optional[str] = None,
+    *,
+    uo_definition="collection_trimmed_v1",
+    weight_durations=None,
 ) -> pd.DataFrame:
     """Calculate urine output-based AKI staging using KDIGO criteria.
     
@@ -592,6 +621,7 @@ def kdigo_uo(
     Returns:
         DataFrame with uo rates and aki_stage_uo
     """
+    stock = _is_stock(uo_definition, "collection_trimmed_v1")
     if urine_df.empty:
         return pd.DataFrame()
     
@@ -607,6 +637,11 @@ def kdigo_uo(
         )
     
     # Calculate UO rates using simplified windowed average
+    if stock:
+        if source_is_rate or time_unit not in (None, "hours") or weight_durations is None:
+            raise ValueError("Stock urine requires relative hours, volumes and weight durations")
+        keys = id_col, time_col
+        return stock_urine(urine_df, weight_df, weight_durations, keys, urine_col, weight_col)
     result = _calculate_uo_rates_simple(
         urine_df, weight_df, 
         id_col, time_col, 
@@ -1112,6 +1147,10 @@ def kdigo_stages(
     observation_window_coverage: Optional[Mapping[Any, str]] = None,
     rrt_source_complete: bool = False,
     component_sources: Optional[KDIGOComponentSources] = None,
+    history_definition="stay_attributed_v1",
+    uo_definition="collection_trimmed_v1",
+    history_inputs=None,
+    weight_durations: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Calculate component-neutral KDIGO AKI staging.
     
@@ -1174,6 +1213,11 @@ def kdigo_stages(
                 reason_code=f"kdigo_{component}_source_not_dataframe",
                 message=f"{component} source must be a pandas DataFrame when supplied",
             )
+    stock_creat = _is_stock(history_definition, "stay_attributed_v1")
+    _is_stock(uo_definition, "collection_trimmed_v1")
+    if stock_creat:
+        kwargs = history_inputs or {}
+        crea_df = kdigo_creatinine(crea_df, history_definition=history_definition, **kwargs)
     crea_present = _component_source_present("creatinine", crea_df, component_sources)
     urine_present = _component_source_present("urine", urine_df, component_sources)
     rrt_present = _component_source_present("rrt", rrt_df, component_sources)
@@ -1212,8 +1256,8 @@ def kdigo_stages(
     )
     anchor_keys = anchor_keys.dropna(subset=[id_col, time_col]).drop_duplicates()
 
-    crea_staging = pd.DataFrame()
-    if isinstance(crea_df, pd.DataFrame) and not crea_df.empty:
+    crea_staging = crea_df if stock_creat else pd.DataFrame()
+    if not stock_creat and isinstance(crea_df, pd.DataFrame) and not crea_df.empty:
         missing = [
             column
             for column in (id_col, time_col, crea_col)
@@ -1263,6 +1307,7 @@ def kdigo_stages(
                 urine_col,
                 weight_col,
                 source_is_rate=urine_source_is_rate,
+                uo_definition=uo_definition, weight_durations=weight_durations,
                 interval=interval,
                 time_unit=time_unit,
             )
@@ -1698,6 +1743,8 @@ def load_kdigo_aki(
     preloaded_data: Optional[Dict[str, pd.DataFrame]] = None,
     observation_window_coverage: Optional[Mapping[Any, str]] = None,
     rrt_source_complete: bool = False,
+    history_definition="stay_attributed_v1",
+    uo_definition="collection_trimmed_v1",
 ) -> pd.DataFrame:
     """Load KDIGO AKI staging for a given database using EasyICU concepts.
     
@@ -1733,6 +1780,13 @@ def load_kdigo_aki(
     """
     from easyicu.api import load_concepts  # was `from .api` -> resolved to non-existent easyicu.scores.api
 
+    stock_creat = _is_stock(history_definition, "stay_attributed_v1")
+    stock_uo = _is_stock(uo_definition, "collection_trimmed_v1")
+    options = {}
+    if stock_creat or stock_uo:
+        scope = database, data_path, patient_ids, max_patients
+        patient_ids, options = stock_inputs_for_path(scope, stock_creat, stock_uo)
+        options.update(history_definition=history_definition, uo_definition=uo_definition)
     _pre = preloaded_data or {}
     legacy_input_names = {
         "kdigo_creatinine_input": "crea",
@@ -1783,10 +1837,13 @@ def load_kdigo_aki(
     
     # Load all KDIGO components before deciding whether the patient has an
     # assessable timeline.  Creatinine is not a membership prerequisite.
-    crea_df = _load_or_reuse('kdigo_creatinine_input')
+    crea_df = pd.DataFrame() if stock_creat else _load_or_reuse('kdigo_creatinine_input')
     urine_df = _load_or_reuse('kdigo_urine_input')
     weight_df = _load_or_reuse('weight')
     rrt_df = _load_or_reuse('acute_rrt_input')
+    if stock_uo and not weight_df.empty:
+        weight_df = weight_df.loc[weight_df["stay_id"].isin(options["pounds"])]
+    options.pop("pounds", None)
 
     def _normalise_input_column(
         frame: pd.DataFrame, source_name: str, target_name: str
@@ -1803,7 +1860,7 @@ def load_kdigo_aki(
     )
     rrt_df = _normalise_input_column(rrt_df, "acute_rrt_input", "rrt")
 
-    if not any(
+    if not options and not any(
         isinstance(frame, pd.DataFrame) and not frame.empty
         for frame in (crea_df, urine_df, rrt_df)
     ):
@@ -1824,6 +1881,7 @@ def load_kdigo_aki(
         interval=pd.Timedelta(hours=1),
         observation_window_coverage=observation_window_coverage,
         rrt_source_complete=rrt_source_complete,
+        **options,
         component_sources=kdigo_component_sources_for_path(
             database, data_path
         ),
