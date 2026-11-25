@@ -9,6 +9,8 @@ def build_rounds(available_tools: set[str]) -> list[tuple[str, dict[str, Any]]]:
     rounds: list[tuple[str, dict[str, Any]]] = []
     if "pe_data_describe" in available_tools:
         rounds.append(("pe_data_describe", {"include_docs": True}))
+    elif "pe_data_sources" in available_tools:
+        rounds.append(("pe_data_sources", {}))
     if "pe_results_write" in available_tools:
         rounds.append(("pe_results_write", {"title": "Synthetic Aggregate Dry Run", "analysis_n": 30}))
     elif "pe_results_record" in available_tools:

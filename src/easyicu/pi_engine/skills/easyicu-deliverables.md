@@ -17,7 +17,7 @@ Write `<ws>/results/result_tables.json` conforming strictly to `ResultsDocument`
 - **Figure family roles (主图分工与结构):** Structure main manuscript figures with distinct chart types covering family roles: cohort/data quality, descriptive exposure-outcome, primary estimand, and robustness/calibration. <!-- carry: src/easyicu/research_agent/planning/figure_strategy.py:56 -->
 - **Publication typography & privacy (出版级图表规范):** Enforce publication-grade figure typography (minimum annotation font 5.5 pt, log-spaced ticks for ratio scales, no overlapping labels, paired SVG+PNG output) with clear titles, units, and rounded aggregate sample sizes; never plot per-patient identifiers or `<min_cell` counts. <!-- carry: src/easyicu/research_agent/figures/publication.py:45 -->
 - **Manuscript IMRaD & numeric traceability (论文结构与数值溯源):** Structure `<ws>/manuscript/manuscript.md` (`manuscript.pdf`) with IMRaD sections (structured Abstract, Introduction, Methods with Design/Variables/Statistics, Results, Discussion, Limitations, Conclusions) and zero internal tool jargon; **every number in prose must trace directly to `<ws>/results/result_tables.json`**. <!-- carry: src/easyicu/research_agent/reporting/manuscript_quality.py:52 -->
-- **BibTeX (`<ws>/manuscript/references.bib`):** Populate verified citations via `pe_literature_*` matching every in-text citation key; never fabricate authors, titles, journals, or DOIs.
+- **BibTeX (`<ws>/manuscript/references.bib`):** Find supporting sources with `pe_literature_search`, save the selected `citation_keys` with `pe_results_record`, and use those keys in the manuscript.
 
 ## Required Finish Sequence (标准收尾顺序)
 Validators give structured feedback rather than hard gates—fix every flagged issue and re-run until clean:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,12 +18,14 @@ from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field
 
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
-from easyicu.research_agent.bibliographic_metadata import CitationRecord, complete_missing_authors
+from easyicu.research_agent.bibliographic_metadata import (
+    CitationRecord, LiteratureScreeningDecision, complete_missing_authors,
+)
 from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
-from easyicu.research_agent.literature import _CURATED, LiteratureBundle
+from easyicu.research_agent.literature import _CURATED, LiteratureBundle, manuscript_citable_keys
 from easyicu.research_agent.planning.method_literature import method_literature_citations
 from easyicu.research_agent.reporting.bibtex import render_bibtex
-from easyicu.research_agent.reporting.latex import scaffold_to_latex
+from easyicu.research_agent.reporting.latex import _LITERATURE_CITATION_PATTERN, scaffold_to_latex
 from easyicu.research_agent.reporting.manuscript_sections import (
     _assemble_scientific_sections,
     _ensure_section_heading,
@@ -33,6 +36,7 @@ from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
 
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .guard import _unsafe_text
 from .replication_artifacts import replication_artifacts
 
 _RESULTS = "results/result_tables.json"
@@ -51,9 +55,14 @@ _SECTION_KEYS = {
     "tables": ("id",),
     "figures": (),
     "limitations": (),
+    "citation_keys": (),
 }
 _IO_ERRORS = (OSError, AuthorityFilesystemError)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_BIB_ENTRY = re.compile(r"(?m)^[ \t]*@(?!comment\b|string\b|preamble\b)[a-z]+\s*\{\s*([\w.:-]+)\s*,", re.I)
+_BIB_BRACES = re.compile(r"\\[{}]|[{}]")
+_BIB_FIELD = re.compile(r'(?is)(\w+)\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|"([^"]*)"|(\d+))')
+_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\n+\s*([^#\s])", re.M | re.I)
 
 
 class RecordResultsParams(BaseModel):
@@ -68,6 +77,7 @@ class RecordResultsParams(BaseModel):
     tables: list[ResultTable] = Field(default_factory=list)
     figures: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    citation_keys: list[str] = Field(default_factory=list, description="BibTeX keys selected from pe_literature_search.")
 
 
 class ManuscriptSections(BaseModel):
@@ -200,28 +210,106 @@ def _curated_citations() -> dict[str, CitationRecord]:
     return {record["key"]: CitationRecord.model_validate(record) for record in records}
 
 
-def _search_literature(params: LiteratureSearchParams, _ctx: ToolContext) -> ToolResult:
+def _bib_entries(text: str) -> Iterator[tuple[str, str, dict[str, str]]]:
+    for header in _BIB_ENTRY.finditer(text):
+        depth = 1
+        for brace in _BIB_BRACES.finditer(text, header.end()):
+            depth += (brace[0] == "{") - (brace[0] == "}")
+            if depth == 0:
+                fields = {
+                    name.casefold(): braced or quoted or bare or ""
+                    for name, braced, quoted, bare in _BIB_FIELD.findall(text[header.end():brace.start()])
+                }
+                if fields:
+                    yield header[1], text[header.start():brace.end()].strip(), fields
+                break
+
+
+def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, str]]:
+    if ctx.literature_packet is None:
+        return {}
+    try:
+        with _open_artifact(ctx.literature_packet, "references.bib") as handle:
+            text = handle.read().decode("utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    abstracts = {}
+    try:
+        with _open_artifact(ctx.literature_packet, "abstracts.jsonl") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict):
+                    key = item.get("key") or item.get("bibtex_key") or item.get("citation_key")
+                    abstract = item.get("abstract") or item.get("abstract_snippet") or item.get("snippet")
+                    if isinstance(key, str) and isinstance(abstract, str):
+                        abstracts[key] = abstract
+    except FileNotFoundError:
+        pass
+    records = {}
+    for key, entry, fields in _bib_entries(text):
+        if not fields.get("title"):
+            continue
+        record = CitationRecord(
+            key=key, title=fields["title"], year=fields.get("year", "n/a"),
+            authors=re.split(r"\s+and\s+", fields["author"]) if fields.get("author") else [],
+            venue=fields.get("journal") or fields.get("booktitle"), doi=fields.get("doi"),
+            pmid=fields.get("pmid"), url=fields.get("url"),
+        )
+        records.setdefault(key, (record, entry, abstracts.get(key, fields.get("abstract", ""))))
+    return records
+
+
+def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> ToolResult:
     words = params.query.casefold().split()
-    matches = [
-        record for record in _curated_citations().values()
-        if all(word in f"{record.key} {record.title} {record.venue or ''}".casefold() for word in words)
-    ]
+    packet = _packet_citations(ctx)
+    records = {key: record for key, (record, _, _) in packet.items()}
+    for key, record in _curated_citations().items():
+        records.setdefault(key, record)
     metadata = {"title", "year", "authors", "venue", "doi", "pmid", "url"}
-    return ToolResult(
-        status="ok", summary="Searched the built-in offline citation catalog.",
-        data={"citations": {
-            record.key: record.model_dump(include=metadata, exclude_none=True)
-            for record in matches[:params.limit]
-        }},
-    )
+    matches = {}
+    for key, record in records.items():
+        abstract = packet[key][2] if key in packet else ""
+        if not all(word in f"{key} {record.title} {record.venue or ''} {abstract}".casefold() for word in words):
+            continue
+        item = record.model_dump(include=metadata, exclude_none=True)
+        for field in ("year", "pmid"):
+            if re.fullmatch(r"[0-9]{1,12}", item.get(field, "")):
+                item[field] = int(item[field])
+        snippets = (part[:600].strip() for part in re.split(r"\r?\n|(?<=[.!?])\s+", abstract))
+        if snippet := max((part for part in snippets if part and not _unsafe_text(part)),
+                          key=lambda part: sum(word in part.casefold() for word in words), default=""):
+            item["abstract"] = snippet
+        matches[key] = item
+        if len(matches) == params.limit:
+            break
+    return ToolResult(status="ok", summary="Searched the offline literature sources.", data={"citations": matches})
 
 
-def _literature_bundle(params: WriteManuscriptParams, question: str) -> LiteratureBundle:
-    bundle = params.literature or LiteratureBundle(research_question=question, citations=[])
-    citations = _curated_citations() if params.citation_keys else {}
+def _literature_bundle(params: WriteManuscriptParams, document: ResultsDocument, ctx: ToolContext) -> tuple[LiteratureBundle, str]:
+    bundle = params.literature or LiteratureBundle(research_question=document.question, citations=[])
+    keys = dict.fromkeys((*document.citation_keys, *params.citation_keys))
+    packet = _packet_citations(ctx) if keys else {}
+    citations = _curated_citations() | {key: record for key, (record, _, _) in packet.items()} if keys else {}
     selected = {record.key for record in bundle.citations}
-    extra = [citations[key] for key in dict.fromkeys(params.citation_keys) if key not in selected]
-    return bundle.model_copy(update={"citations": [*bundle.citations, *extra]})
+    extra = [citations[key] for key in keys if key not in selected]
+    staged = {record.key: packet[record.key][1] for record in extra if record.key in packet}
+    decisions = [LiteratureScreeningDecision(
+        citation_key=key, source="staged_packet", disposition="include", evidence_role="related_context",
+        rationale="Selected from the run's staged offline literature packet.",
+    ) for key in staged]
+    bundle = bundle.model_copy(update={"citations": [*bundle.citations, *extra],
+                                       "screening_decisions": [*bundle.screening_decisions, *decisions]})
+    eligible = set(manuscript_citable_keys(bundle))
+    other = bundle.model_copy(update={"citations": [
+        record for record in bundle.citations if record.key in eligible and record.key not in staged
+    ]})
+    bibtex = render_bibtex(other) + "".join(entry + "\n" for key, entry in staged.items() if key in eligible)
+    return bundle, bibtex or EMPTY_BIBTEX
 
 
 def _figure_path(value: str) -> PurePosixPath:
@@ -294,8 +382,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             tables = _table_exhibits(document)
             figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
             exhibits = _markdown_exhibits(tables, figure_paths)
-            bibliography = _literature_bundle(params, document.question)
-            bibtex = render_bibtex(bibliography) or EMPTY_BIBTEX
+            bibliography, bibtex = _literature_bundle(params, document, ctx)
             with secure_directory_tree(ctx.workspace, ("manuscript",), create=True) as directory:
                 with TemporaryDirectory(prefix=".render-", dir=directory.path) as temporary:
                     stage = Path(temporary)
@@ -434,6 +521,16 @@ def _file_entry(relative: str, payload: bytes) -> dict[str, str | int]:
     return {"path": relative, "sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": len(payload)}
 
 
+def _empty_bibliography(root: Path) -> bool:
+    with _open_artifact(root, _BIB) as handle:
+        bibtex = handle.read().decode("utf-8")
+    if next(_bib_entries(bibtex), None) is not None:
+        return False
+    with _open_artifact(root, _MARKDOWN) as handle:
+        markdown = handle.read().decode("utf-8")
+    return bool(_LITERATURE_CITATION_PATTERN.search(markdown) or _BACKGROUND.search(markdown))
+
+
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -452,14 +549,20 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                         continue
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
+            missing_bibliography = _empty_bibliography(ctx.workspace)
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
-            status = _analysis_status(document)
-            _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({"analysis_status": status, "files": entries}))
+            status = "not_completed" if missing_bibliography else _analysis_status(document)
+            feedback = {"analysis_status": status}
+            if missing_bibliography:
+                feedback["reason"] = "empty_bibliography"
+            _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({**feedback, "files": entries}))
         except (*_IO_ERRORS, ValueError):
             return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")
     summary = ("Wrote the deliverable manifest and aggregate export." if status == "completed" else
                "Packaged with analysis_status not_completed: no supported estimate was recorded.")
-    return ToolResult(status="ok", summary=summary, data={"analysis_status": status},
+    if missing_bibliography:
+        summary = "Packaged with an empty bibliography. Select supporting sources using pe_literature_search."
+    return ToolResult(status="ok", summary=summary, data=feedback,
                       files=[_EXPORT_RECEIPT, _EXPORT_RESULTS])
 
 
@@ -477,7 +580,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "pe_literature_search", "literature",
-        "Find citation metadata in EasyICU's built-in offline catalog using title, venue, or key terms.",
+        "Search the staged offline literature packet and the built-in catalog for BibTeX keys and abstract snippets.",
         LiteratureSearchParams, _search_literature,
     ),
     ToolSpec(

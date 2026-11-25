@@ -78,7 +78,10 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
     try:
         guarded, status = _guard_result(public, ctx, advisory=advisory)
         if status == "blocked":
-            guarded = _err("pe_output_blocked", "The PI engine guard withheld this tool result.")
+            code = guarded.get("error_code")
+            if code != "sandbox_output_rejected":
+                code = "pe_output_blocked" if code in guard._SANDBOX_BLOCKS else "privacy_blocked"
+                guarded = _err(code, "The PI engine guard withheld this tool result.")
         elif status not in ("passed", "redacted"):
             raise ValueError("Invalid PI engine guard status.")
         elif is_err:
