@@ -46,7 +46,7 @@ def test_manifest_dry_run_verifies_checksum(tmp_path):
 
 
 @pytest.mark.parametrize("rounds, reason", [(1, "max_rounds"), (3, "budget")])
-def test_stub_round_receipts_and_budget(tmp_path, rounds, reason, monkeypatch):
+def test_stub_round_receipts_and_budget(tmp_path, rounds, reason, monkeypatch, capsys):
     if rounds == 1:
         from tools.evo import stub_round
 
@@ -54,16 +54,22 @@ def test_stub_round_receipts_and_budget(tmp_path, rounds, reason, monkeypatch):
             stub_round, "run_rounds", functools.partial(run_rounds, max_rounds=1)
         )
         stub_round._synthetic(tmp_path, "probes")
+        assert capsys.readouterr().out.strip() == f"stop={reason}"
     else:
         result = cli("--stub", "--synthetic", "--work", tmp_path)
         assert result.returncode == 0
+        assert result.stdout.strip() == f"stop={reason}"
     ledger_dir = tmp_path / "ledger"
     log = ledger_dir / "ledger.jsonl"
     verify_ledger(log)
     rows = read_rows(log)
     assert rows[-1]["kind"] == "stop"
     assert rows[-1]["reason"] == reason
-    assert list((tmp_path / "runs").glob("*/events.jsonl"))
+    runs = list((tmp_path / "runs").glob("*/events.jsonl"))
+    assert runs
+    for events in runs:
+        assert (events.parent / "pre.lock").is_file()
+        assert (events.parent / "post.lock").is_file()
 
     for number in range(1, rounds + 1):
         kinds = [row["kind"] for row in rows if row["round"] == number]
@@ -82,12 +88,7 @@ def test_stub_round_receipts_and_budget(tmp_path, rounds, reason, monkeypatch):
     )
 
     queries = read_rows(tmp_path / "oracle_private" / "queries.jsonl")
-    metadata = {"kind", "ts", "seq", "prev_sha256", "round", "incumbent", "commit"}
-    receipts = [
-        {k: v for k, v in row.items() if k not in metadata}
-        for row in rows
-        if row["kind"] == "oracle_query"
-    ]
+    receipts = [row["receipt"] for row in rows if row["kind"] == "oracle_query"]
     assert len(queries) == len(receipts) == rounds
     receipt_keys = {"receipt_id", "accept", "query_index", "budget_left"}
     for index, (query, receipt) in enumerate(zip(queries, receipts, strict=True), 1):
@@ -114,10 +115,11 @@ def catalog_case(tmp_path, catalog, max_catalog_bytes, run, score):
     (skills / "alpha.md").write_text("alpha\n")
     root = tmp_path / "root"
     edits.init_root(skills, None, root)
-    applier = edits.GitApplier(
-        [entry["path"] for entry in edits.inventory(root)],
-        catalog=(catalog, max_catalog_bytes),
-    )
+    # Capture the signature before applying the runner's catalog size policy.
+    allow = [entry["path"] for entry in edits.inventory(root)]
+    signing_applier = edits.GitApplier(allow, catalog=(catalog, catalog.stat().st_size))
+    signed_manifest = signing_applier.manifest(root)
+    applier = edits.GitApplier(allow, catalog=(catalog, max_catalog_bytes))
     private = tmp_path / "oracle_private"
     oracle = BudgetedOracle(lambda *_: pytest.fail("unexpected query"), 3, private)
     log = tmp_path / "ledger.jsonl"
@@ -133,6 +135,8 @@ def catalog_case(tmp_path, catalog, max_catalog_bytes, run, score):
         oracle=oracle,
         work_dir=tmp_path / "rounds",
         ledger=Ledger(log),
+        signed_manifest=signed_manifest,
+        stub=True,
     )
     verify_ledger(log)
     return result, private

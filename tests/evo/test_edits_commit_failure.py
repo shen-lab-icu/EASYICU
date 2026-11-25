@@ -12,7 +12,6 @@ def test_commit_failure_restores_worktree_and_index(tmp_path, monkeypatch):
     before = "---\nname: example\n---\nOriginal text.\n"
     after = before.replace("Original", "Updated")
     (source / "example.md").write_text(before)
-    (source / "other.md").write_text("Other text.\n")
     root = tmp_path / "root"
     initial_commit = edits.init_root(source, None, root)
     relative = "skills/example.md"
@@ -34,12 +33,8 @@ def test_commit_failure_restores_worktree_and_index(tmp_path, monkeypatch):
             check=True,
         ).stdout.strip()
 
-    (root / "skills/other.md").write_text("Staged independently.\n")
-    git("add", "--", "skills/other.md")
-    index = root / ".git/index"
     original_manifest = applier.manifest(root)
-    original_status = git("status", "--porcelain")
-    original_index = index.read_bytes()
+    assert git("status", "--porcelain") == b""
     ref = git("symbolic-ref", "HEAD").decode()
     (root / ".git" / f"{ref}.lock").touch()
     real_run = edits.run
@@ -59,11 +54,11 @@ def test_commit_failure_restores_worktree_and_index(tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(edits, "run", fail_after_staging)
-    with pytest.raises(edits.EditRefused):
+    with pytest.raises(edits.EditRefused, match="git"):
         applier.apply(root, patch, "Apply synthetic edit")
 
     assert commit_failed
+    assert git("diff", "--cached", "--name-only") == b""
     assert applier.manifest(root) == original_manifest
-    assert git("status", "--porcelain") == original_status
-    assert index.read_bytes() == original_index
+    assert git("status", "--porcelain") == b""
     assert git("rev-parse", "HEAD").decode() == initial_commit

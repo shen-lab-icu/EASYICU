@@ -93,14 +93,15 @@ def test_reproposed_tree_is_not_queried(tmp_path, scenario):
     assert sum(row["kind"] == "oracle_query" for row in rows) == 1
 
 
-def test_evolve_regression_is_diagnostic(tmp_path, scenario):
+@pytest.mark.parametrize(("scope", "regressions"), [("probes", 0), ("evolve", 1)])
+def test_evolve_regression_is_diagnostic(tmp_path, scenario, scope, regressions):
     result, rows, charged = execute(
-        tmp_path, scenario, accept=True, regress_scope="evolve"
+        tmp_path, scenario, accept=True, regress_scope=scope
     )
     assert charged == 1 and result.incumbent != scenario[1]
     (probe,) = [row for row in rows if row["kind"] == "probe"]
     assert probe["passed"] is True
-    assert probe["evolve_regressions"] == 1
+    assert probe["evolve_regressions"] == regressions
 
 
 def test_promotion_verifies_before_updating(tmp_path, scenario, monkeypatch):
