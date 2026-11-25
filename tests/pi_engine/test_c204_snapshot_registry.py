@@ -317,8 +317,10 @@ def _observe_io(monkeypatch):
 
         return record
 
-    for name in ("lstat", "stat", "open", "listdir"):
+    for name in ("lstat", "stat", "open", "listdir", "scandir", "access"):
         monkeypatch.setattr(os, name, observe(getattr(os, name)))
+    for module in (__import__("builtins"), __import__("io")):
+        monkeypatch.setattr(module, "open", observe(module.open))
     monkeypatch.setattr(os.path, "realpath", observe(os.path.realpath))
     return paths
 
@@ -332,6 +334,7 @@ def _observe_io(monkeypatch):
         "evolve-nested",
         "held-out-nested",
         "relative",
+        "nul",
         "dotdot",
         "duplicate-id",
         "registry-parent",
@@ -412,9 +415,9 @@ def test_registry_checks_do_not_touch_protected_paths(fixture, monkeypatch, case
             fixture.entry["path"] = str(source.rename(nested))
         elif case == "held-out-nested":
             held = source / "nested"
-        elif case == "relative":
+        elif case in {"relative", "nul"}:
             # A malformed entry invalidates the registry even when it was not selected.
-            held_entry["path"] = "relative"
+            held_entry["path"] = str(held) + "\x00" if case == "nul" else "relative"
         elif case == "dotdot":
             held_entry["path"] = str(source / ".." / held.name)
         elif case == "duplicate-id":
@@ -439,7 +442,7 @@ def test_registry_checks_do_not_touch_protected_paths(fixture, monkeypatch, case
                 }[case]
             )
             expected = "snapshot_sealed_path_refused"
-        if case not in {"relative", "dotdot"}:
+        if case not in {"relative", "dotdot", "nul"}:
             held_entry["path"] = str(held)
         entries = (
             [fixture.entry]
