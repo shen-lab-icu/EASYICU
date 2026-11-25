@@ -96,7 +96,7 @@
         budget.toLocaleString(undefined, {maximumFractionDigits: 1}) + ' MiB (' +
         (budget / 1024).toLocaleString(undefined, {maximumFractionDigits: 2}) + ' GiB)'
       : T('Detecting memory…', '正在检测内存…');
-    return `<details><summary>${T('Advanced extraction settings', '高级提取设置')}</summary>
+    return `<details class="settings-advanced"><summary>${T('Advanced extraction settings', '高级提取设置')}</summary>
       ${row(T('Extraction memory budget', '提取内存预算'),
         h(defaultLabel) + ' · ' + T('Leave blank to use the detected default.', '留空可使用自动检测的默认值。'),
         `<form class="row gap-8" data-settings-extraction-memory>

@@ -313,6 +313,8 @@
 }
 .settings-ext-add>summary{ cursor:pointer;padding:10px 12px;color:var(--ink-2);font-size:12px;font-weight:650; }
 .settings-ext-add[open]>summary{ border-bottom:1px solid var(--hair); }
+/* Advanced extraction settings: a disclosure row with a full-size target. */
+.settings-advanced>summary{ display:flex;align-items:center;min-height:32px;cursor:pointer;color:var(--ink-2);font-size:12px;font-weight:650; }
 .settings-ext-form{ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px; }
 .settings-ext-form label>span,.settings-ext-stages legend{ display:block;margin-bottom:5px;color:var(--ink-3);font-size:11px; }
 .settings-ext-form input[type="text"],
