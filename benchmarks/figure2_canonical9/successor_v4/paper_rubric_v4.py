@@ -48,7 +48,7 @@ SCORER_EVALUATOR_ROOT = "benchmarks/figure2_canonical9/successor_v4"
 # complete Canonical9 implementation/configuration.  The manifest itself is
 # excluded to avoid a self-digest; its canonical bytes are bound by envelopes.
 _MANIFEST_RELATIVE = "benchmarks/figure2_canonical9/figure2_paper_rubric_v4.json"
-_EXCLUDED_DIRECTORIES = {"__pycache__", "node_modules"}
+_EXCLUDED_DIRECTORIES = {"__pycache__", "node_modules", "pi_engine"}  # pi runs bind their engine per run (S2482)
 
 
 def _source_paths(root: Path, *, suffixes: tuple[str, ...]) -> set[Path]:
