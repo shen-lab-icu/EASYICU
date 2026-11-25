@@ -739,7 +739,7 @@ def _hospital_discharge_hours(database, source, id_col, stays, *, hospital_unit)
     if hospital_unit:
         los, _ = _load_column(ConceptColumn(key="los_hosp"), database, source, id_col, stays)
         return los.set_index(id_col)["los_hosp"] * 24
-    config = load_data_sources().get(database)
+    config = registered_source_config(database)
     icu, hospital = (config.id_configs.get(unit) for unit in ("icustay", "hadm"))
     if not hospital or not hospital.end:
         raise _ColumnError("hospital discharge timing unavailable")
