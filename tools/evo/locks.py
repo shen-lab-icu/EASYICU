@@ -39,3 +39,18 @@ def lock_catalog(catalog, signed):
         _gate(len(data) <= max_catalog_bytes, "catalog", IntegrityError)
         signed["__catalog__/sha256"] = sha256(data).hexdigest()
         signed["__catalog__/bytes"] = str(len(data))
+
+
+def snapshot_allowed(task, registry_path):
+    try:
+        task_spec = loads((task / "task.json").read_bytes())
+        snapshot = task_spec["snapshot_id"]
+        registry = loads(Path(registry_path).read_bytes())
+        role = registry.get("snapshots", registry)[snapshot]["role"]
+        engine = task / "engine/task.json"
+        spec = loads(engine.read_bytes()) if engine.exists() else task_spec
+        return role in {"evolve", "dev"} and all(
+            study["snapshot"] == snapshot for study in spec.get("studies", {}).values()
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False

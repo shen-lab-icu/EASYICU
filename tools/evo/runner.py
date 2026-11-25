@@ -1,13 +1,15 @@
 """Evaluate evolve edits on isolated skills trees."""
 
 import json
-import shutil
+import os
 import subprocess
-from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .locks import snapshot_allowed
 
 CAUSES = frozenset(
     "cohort_definition variable_mapping window unit estimator ci_method "
@@ -54,7 +56,8 @@ class RoundResult:
 
 
 def _guard_fields(fields):
-    if any(key in PRIVATE_FIELDS or key.startswith("holdout") for key in fields):
+    keys = {key.lower() for key in fields}
+    if keys & PRIVATE_FIELDS or any(key.startswith("holdout") for key in keys):
         raise ValueError("private ledger field")
     return fields
 
@@ -92,6 +95,8 @@ class Ledger:
         json.loads(line, object_hook=_guard_fields)
         with self.path.open("ab") as stream:
             stream.write(line)
+            stream.flush()
+            os.fsync(stream.fileno())
         tip = sha256(line).hexdigest()
         pending = self.anchor.with_suffix(".pending")
         pending.write_text(tip)
@@ -126,21 +131,31 @@ def run_rounds(
     max_attempts=260,
     repairable=REPAIRABLE_DEFAULT,
     regress_scope="probes",
+    *,
+    signed_manifest: dict[str, str],
+    tasks: dict[str, Path] | None = None,
+    stub: bool = False,
+    registry_path: Path = Path.home() / "easyicu_dev9/eval_registry/snapshots.json",
 ):
     """Resolve probe tasks within the evolve directories under work_dir/tasks."""
-    root, work = Path(skills_root).resolve(), Path(work_dir).resolve()
-    tasks = {item: work / "tasks" / item for item in sorted(evolve_items)}
+    root, work = Path(skills_root).absolute(), Path(work_dir).resolve()
+    tasks = {
+        item: Path(tasks[item]).resolve()
+        if tasks is not None
+        else work / "tasks" / item
+        for item in sorted(evolve_items)
+    }
     work.mkdir(parents=True, exist_ok=True)
     incumbent = _git(root, "rev-parse", "HEAD")
     attempts, number, used = 0, 0, set()
+    asked = set()
 
     def note(kind, **fields):
+        if kind in {"baseline", "promote"}:
+            fields.update(commit=incumbent, tree=_git(root, "rev-parse", "HEAD^{tree}"))
         if kind in {"baseline", "probe"}:
             fields["seed_honoured"] = False
         ledger.append(kind, round=number, **fields)
-
-    def note_incumbent(kind):
-        note(kind, commit=incumbent, tree=_git(root, "rev-parse", "HEAD^{tree}"))
 
     def verify(tree):
         applier.verify(tree, manifests[tree])
@@ -149,9 +164,12 @@ def run_rounds(
         if attempts >= max_attempts:
             raise _Stop("attempts")
 
-    def evaluate(tree, item, task):
+    def evaluate(tree, item, task=None):
+        task = task or tasks[item]
         nonlocal attempts
         limit()
+        if not stub and not snapshot_allowed(task, registry_path):
+            raise _Stop("isolation")
         attempts += 1
         verify(tree)
         try:
@@ -161,17 +179,22 @@ def run_rounds(
         checks = score(out)
         return out, {key for key in checks if checks[key]}, set(checks)
 
-    def stage(folder, diffs):
-        tree = folder / "skills"
-        tree.mkdir(parents=True)
-        staging.callback(shutil.rmtree, tree, ignore_errors=True)
+    def stage(folder, diffs, **fields):
+        tree = Path(scratch) / folder.name
         verify(root)
         _git(root, "clone", "--local", str(root), str(tree))
         applier.verify(tree, manifests[root])
         units = set()
-        for diff in diffs:
-            units.update(applier.changed_units(tree, diff))
-            applier.apply(tree, diff, f"Evolve {number} {folder.name}")
+        try:
+            for diff in diffs:
+                units.update(applier.changed_units(tree, diff))
+                applier.apply(tree, diff, f"Evolve {number} {folder.name}")
+        except RuntimeError as error:
+            if type(error).__name__ != "EditRefused":
+                raise
+            reason = "edit_refused" if fields else str(error)
+            note("reject", reason=reason, **fields)
+            return None, set()
         manifests[tree] = applier.manifest(tree)
         return tree, units
 
@@ -188,102 +211,103 @@ def run_rounds(
             fixed = (after - before) & checks
             gain += len(fixed)
             passed &= before <= after and check in (after if index == 3 else fixed)
+        regressions = 0
         if passed and regress_scope == "evolve":
             for item, task in tasks.items():
                 _, after, _ = evaluate(tree, item, task)
-                passed &= baseline[item][1] <= after
-        return passed, gain
+                regressions += len(baseline[item][1] - after)
+        return passed, gain, regressions
 
     reason = "max_rounds"
     try:
-        manifests = {root: applier.manifest(root)}
+        manifests = {root: dict(signed_manifest)}
+        verify(root)
         for number in range(1, max_rounds + 1):
-            baseline = {
-                item: evaluate(root, item, task) for item, task in tasks.items()
-            }
-            note_incumbent("baseline")
+            baseline = {item: evaluate(root, item) for item in tasks}
+            note("baseline")
             selected = None
             for item, (out, passed, checks) in baseline.items():
                 for check in sorted(checks - passed):
                     cause = classify(item, check, out)
-                    if (
-                        selected is None
-                        and cause in repairable
-                        and (item, check) not in used
-                    ):
+                    eligible = cause in repairable and (item, check) not in used
+                    if selected is None and eligible:
                         selected = Failure(item, check, cause, out)
             if selected is None:
                 raise _Stop("no_eligible")
             if selected.item_id not in tasks:
                 raise _Stop("isolation")
             used.add((selected.item_id, selected.check_id))
-            note(
-                "failure_selected",
-                item_id=selected.item_id,
-                check_id=selected.check_id,
-                cause=selected.cause,
-            )
+            item, check = selected.item_id, selected.check_id
+            note("failure_selected", item_id=item, check_id=check, cause=selected.cause)
             candidates = propose([selected])[: min(max_candidates, 6)]
             cases = probes(selected) if candidates else None
             folder = work / f"r{number}"
-            with ExitStack() as staging:
+            with TemporaryDirectory(dir=work) as scratch:
                 diffs, occupied, singles = [], set(), {}
                 for k, candidate in enumerate(candidates, 1):
+                    if any(item not in tasks for item, _ in candidate.failure_ids):
+                        raise _Stop("isolation")
                     path = folder / f"c{k}"
                     path.mkdir(parents=True)
                     patch = candidate.diff.encode()
                     (path / "patch.diff").write_bytes(patch)
                     cid = {"candidate": path.name}
-                    try:
-                        tree, units = stage(path, [candidate.diff])
-                    except RuntimeError as error:
-                        if type(error).__name__ != "EditRefused":
-                            raise
-                        note("reject", reason="edit_refused", **cid)
+                    tree, units = stage(path, [candidate.diff], **cid)
+                    if tree is None:
                         continue
-                    commit = _git(tree, "rev-parse", "HEAD")
                     note(
                         "candidate",
-                        commit=commit,
+                        commit=_git(tree, "rev-parse", "HEAD"),
+                        failure_ids=candidate.failure_ids,
                         unit_ids=sorted(units),
                         diff_sha256=sha256(patch).hexdigest(),
                         diff_size=len(patch),
                         **cid,
                     )
-                    passed, gain = probe(tree, cases)
-                    note("probe", passed=passed, gain=gain, **cid)
+                    passed, gain, regressions = probe(tree, cases)
+                    result = {"passed": passed, "gain": gain}
+                    note("probe", evolve_regressions=regressions, **result, **cid)
                     if not passed or occupied & units:
-                        note(
-                            "reject",
-                            reason="unit_conflict" if passed else "probe",
-                            **cid,
-                        )
+                        reason = "unit_conflict" if passed else "probe"
+                        note("reject", reason=reason, **cid)
                         continue
                     diffs.append(candidate.diff)
                     occupied.update(units)
                     singles[tree] = (gain, -len(patch))
                 if not diffs:
                     raise _Stop("no_eligible")
+                best = max(singles, key=singles.__getitem__)
                 bundle, units = stage(folder / "bundle", diffs)
-                commit = _git(bundle, "rev-parse", "HEAD")
-                note("bundle", commit=commit, unit_ids=sorted(units), size=len(diffs))
-                for tree in (bundle, max(singles, key=singles.get)):
+                if bundle:
+                    commit = _git(bundle, "rev-parse", "HEAD")
+                    units = sorted(units)
+                    note("bundle", commit=commit, unit_ids=units, size=len(diffs))
+                for tree in (bundle or best, best):
                     limit()
                     verify(root)
                     verify(tree)
+                    tree_id = _git(tree, "rev-parse", "HEAD^{tree}")
+                    if (pair := (incumbent, tree_id)) in asked:
+                        continue
+                    asked.add(pair)
                     commit = _git(tree, "rev-parse", "HEAD")
                     receipt = oracle.query(incumbent, commit)
                     fields = {key: getattr(receipt, key) for key in RECEIPT_FIELDS}
-                    note("oracle_query", incumbent=incumbent, commit=commit, **fields)
+                    query = {"incumbent": incumbent, "commit": commit}
+                    note("oracle_query", **query, receipt=fields)
                     if receipt.accept:
                         verify(root)
                         verify(tree)
                         _git(root, "fetch", str(tree), commit)
                         _git(root, "merge", "--ff-only", commit)
-                        incumbent = commit
-                        applier.verify(root, manifests[tree])
-                        manifests[root] = manifests[tree]
-                        note_incumbent("promote")
+                        try:
+                            applier.verify(root, manifests[tree])
+                        except RuntimeError:
+                            _git(root, "reset", "--hard", incumbent)
+                            _git(root, "clean", "-ffdx")
+                            raise
+                        incumbent, manifests[root] = commit, manifests[tree]
+                        note("promote")
                     else:
                         note("reject", commit=commit, reason="oracle")
                     if receipt.budget_left == 0:
