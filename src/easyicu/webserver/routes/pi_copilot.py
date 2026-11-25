@@ -651,54 +651,35 @@ def get_pi_copilot_resource_status() -> dict:
 class PiEngineConfigInput(EngineConfig):
     available_skills: object = Field(default=None, exclude=True)
 
-
-@router.get("/api/copilot/pi/engine-config")
-def get_pi_engine_config(project_id: ShortText) -> dict:
+def _call_pi_engine(fn):
     try:
-        config = get_pi_copilot_service().get_engine_config(project_id)
-        return {**config.model_dump(mode="json"), "available_skills": available_skills()}
+        return fn()
     except PiCopilotError as exc:
         _raise_http(exc)
 
+@router.get("/api/copilot/pi/engine-config")
+def get_pi_engine_config(project_id: ShortText) -> dict:
+    return _call_pi_engine(lambda: {**get_pi_copilot_service().get_engine_config(project_id).model_dump(mode="json"), "available_skills": available_skills()})
 
 @router.put("/api/copilot/pi/engine-config")
 def put_pi_engine_config(project_id: ShortText, body: PiEngineConfigInput) -> dict:
     try:
-        get_pi_copilot_service().set_engine_config(project_id, body)
-    except PiCopilotError as exc:
-        _raise_http(exc)
+        _call_pi_engine(lambda: get_pi_copilot_service().set_engine_config(project_id, body))
     except ValueError as exc:
         raise HTTPException(422, detail="Invalid PI engine configuration.") from exc
     return {"ok": True, "config": body.model_dump(mode="json")}
 
-
 @router.get("/api/copilot/pi/engine-runs")
 def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
-    try:
-        return get_pi_copilot_service().list_engine_runs(project_id)
-    except PiCopilotError as exc:
-        _raise_http(exc)
-
+    return _call_pi_engine(lambda: get_pi_copilot_service().list_engine_runs(project_id))
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
 def get_pi_engine_receipt(run_id: ShortText) -> dict:
-    try:
-        _, receipt = get_pi_copilot_service().engine_run_resource(run_id)
-        return receipt
-    except PiCopilotError as exc:
-        _raise_http(exc)
-
+    return _call_pi_engine(lambda: get_pi_copilot_service().engine_run_resource(run_id)[1])
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}")
 def get_pi_engine_run_file(run_id: ShortText, relative_path: str) -> FileResponse:
-    try:
-        path = get_pi_copilot_service().engine_run_file(run_id, relative_path)
-        return FileResponse(path, headers={
-            "Content-Security-Policy": "sandbox; default-src 'none'",
-            "X-Content-Type-Options": "nosniff",
-        })
-    except PiCopilotError as exc:
-        _raise_http(exc)
+    return FileResponse(_call_pi_engine(lambda: get_pi_copilot_service().engine_run_file(run_id, relative_path)), headers={"Content-Security-Policy": "sandbox; default-src 'none'", "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/api/copilot/pi/session-maintenance")

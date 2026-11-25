@@ -12,12 +12,14 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 import { InMemoryCredentialStore, lazyStream } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   createExtensionRuntime,
   defineTool,
+  discoverAndLoadExtensions,
   ModelRuntime,
   SessionManager,
   sessionEntryToContextMessages,
@@ -197,6 +199,9 @@ const RESEARCH_TOOL_NAMES = Object.freeze(
 const ALL_TOOL_NAMES = Object.freeze(TOOL_CATALOG.map((entry) => entry.name));
 
 const sessions = new Map();
+const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
+if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
+globalThis.__easyicuRunPidsFile = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runPidsFile) return r.runPidsFile; return ""; };
 const activeRequestBySession = new Map();
 const sessionLifecycle = new HotSessionLifecycle({
   sessions,
@@ -755,17 +760,7 @@ function piResearchPrompt(engine, language) {
 
 function normalizePiEngine(raw, agentMode) {
   if (raw === undefined) return null;
-  assertExactKeys(raw, new Set(["tools", "skills"]), "pi_engine_configuration_invalid");
-  const names = new Set();
-  if (agentMode !== "research" || !Array.isArray(raw.tools) || !Array.isArray(raw.skills)
-    || raw.skills.some(skill => typeof skill !== "string")
-    || raw.tools.some(tool => {
-      if (!/^pe_[a-z0-9_]+$/.test(tool?.name || "") || names.has(tool.name)
-        || typeof tool.description !== "string" || typeof tool.mutating !== "boolean"
-        || tool.parameters?.type !== "object") return true;
-      names.add(tool.name);
-      return false;
-    })) {
+  if (agentMode !== "research" || !Array.isArray(raw?.tools) || !Array.isArray(raw?.skills)) {
     throw Object.assign(new Error("Invalid PI engine configuration"), { code: "pi_engine_configuration_invalid" });
   }
   return raw;
@@ -775,21 +770,17 @@ function piEngineTools(sessionId, catalog) {
   return catalog.map(tool => {
     const parameters = Type.Unsafe(tool.parameters);
     CATALOG_PARAMETERS.set(parameters, tool.name);
-    return hostTool(sessionId, {
-      name: tool.name, label: tool.name, description: tool.description, parameters,
-    }, {
-      model_schema: tool.parameters, execution_mode: "sequential", host_mutating: tool.mutating,
-    });
+    return hostTool(sessionId, { name: tool.name, label: tool.name, description: tool.description, parameters }, { model_schema: tool.parameters, execution_mode: "parallel", host_mutating: tool.mutating });
   });
 }
 
-function resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences, piEngine) {
+function resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences, piEngine, loaded = null) {
   const workspaceMode = agentMode === "workspace";
   return {
     getExtensions: () => ({
-      extensions: [researchContext.extension()],
-      errors: [],
-      runtime: createExtensionRuntime(),
+      extensions: [researchContext.extension(), ...(loaded?.extensions || [])],
+      errors: loaded?.errors || [],
+      runtime: loaded?.runtime || createExtensionRuntime(),
     }),
     getSkills: () => ({ skills: [], diagnostics: [] }),
     getPrompts: () => ({ prompts: [], diagnostics: [] }),
@@ -946,16 +937,7 @@ function hostTool(sessionId, definition, engineEntry = null) {
       }
       if (engineEntry) {
         researchContext?.finishTool(contextToken);
-        return {
-          content: [{ type: "text", text: JSON.stringify(result) }],
-          details: {
-            status: result.status,
-            code: result.error_code || "pe_tool_result",
-            summary: result.summary,
-            owner: "easyicu.pi_engine",
-          },
-          isError: result.status !== "ok",
-        };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: { status: result.status, code: result.error_code || "pe_tool_result", summary: result.summary, owner: "easyicu.pi_engine" }, isError: result.status !== "ok" };
       }
       researchContext?.finishTool(contextToken,
         definition.name === "easyicu_inspect_workflow"
@@ -1474,20 +1456,20 @@ async function createSession(params) {
   const researchContext = new ResearchContextMemory();
   let session;
   try {
+    const loadedExts = piEngine?.extensions?.length ? await discoverAndLoadExtensions(piEngine.extensions, CWD, dirname(SESSION_DIR)) : null;
+    const extToolNames = loadedExts ? loadedExts.extensions.flatMap(e => [...e.tools.keys()]) : [];
     ({ session } = await createAgentSession({
       cwd: CWD,
       agentDir: dirname(SESSION_DIR),
       model: selected,
       thinkingLevel,
       modelRuntime: runtime,
-      resourceLoader: resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences, piEngine),
+      resourceLoader: resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences, piEngine, loadedExts),
       sessionManager: manager,
       settingsManager,
       noTools: "builtin",
-      tools: piEngine ? piEngine.tools.map(tool => tool.name)
-        : (agentMode === "workspace" ? ALL_TOOL_NAMES : RESEARCH_TOOL_NAMES),
-      customTools: piEngine ? piEngineTools(externalId, piEngine.tools)
-        : customTools(externalId, agentMode, extensionSnapshot),
+      tools: piEngine ? [...piEngine.tools.map(tool => tool.name), ...extToolNames] : (agentMode === "workspace" ? ALL_TOOL_NAMES : RESEARCH_TOOL_NAMES),
+      customTools: piEngine ? piEngineTools(externalId, piEngine.tools) : customTools(externalId, agentMode, extensionSnapshot),
     }));
   } catch (error) {
     if (createdSessionFile) rmSync(createdSessionFile, { force: true });
@@ -1582,7 +1564,7 @@ async function createSession(params) {
 }
 
 async function promptSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question"]), "pi_prompt_invalid");
+  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file"]), "pi_prompt_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1620,6 +1602,7 @@ async function promptSession(requestId, params) {
   const activeTools = record.session.getActiveToolNames();
   try {
     if (record.piEngine) {
+      record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
       appendPromptOrigin(record, params.message_origin);
       await record.session.prompt(modelPrompt(message, record.language));
       return sessionState(record);
@@ -1659,6 +1642,7 @@ async function promptSession(requestId, params) {
   } finally {
     record.researchContext.endTurn();
     record.session.setActiveToolsByName(activeTools);
+    record.runPidsFile = "";
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
   }
@@ -1694,7 +1678,7 @@ function regenerateTarget(record, userEntryId) {
 }
 
 async function regenerateSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects"]), "pi_regenerate_invalid");
+  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file"]), "pi_regenerate_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const record = sessions.get(sessionId);
   if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
@@ -1747,6 +1731,7 @@ async function regenerateSession(requestId, params) {
     } else if (!record.piEngine && (turnIntent === "clarify_research_entry" || turnIntent === "idea_discovery_entry")) {
       record.session.setActiveToolsByName([]);
     }
+    if (record.piEngine) record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
     const navigation = await record.session.navigateTree(target.entryId, { summarize: false });
     if (navigation.cancelled) {
       throw Object.assign(new Error("regenerate branch navigation was cancelled"), { code: "pi_regenerate_cancelled" });
@@ -1768,6 +1753,7 @@ async function regenerateSession(requestId, params) {
   } finally {
     record.researchContext.endTurn();
     record.session.setActiveToolsByName(activeTools);
+    record.runPidsFile = "";
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
   }

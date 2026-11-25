@@ -20,7 +20,7 @@ from easyicu.extensions import (
     ExtensionRegistry,
     ExtensionRegistryError,
 )
-from easyicu.pi_engine import config as pi_engine_config, registry as pi_engine_registry
+from easyicu.pi_engine import cancel as pi_engine_cancel, config as pi_engine_config, registry as pi_engine_registry
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, read_receipt, sha256_file
 from easyicu.pi_engine.workspace import EngineWorkspace, public_file, run_directories
@@ -1579,75 +1579,41 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     def _engine_config_for_session(self, record: PiSessionRecord) -> EngineConfig:
         if record.agent_mode != "research" or not record.project_id:
             return EngineConfig()
-        workspace = EngineWorkspace(
-            self.workspace_root, record.project_id, record.binding.study_context_id or "",
-        )
-        return pi_engine_config.session_config(workspace, record.session_id)
-
+        return pi_engine_config.session_config(EngineWorkspace(self.workspace_root, record.project_id, record.binding.study_context_id or ""), record.session_id)
     def _engine_study_workspace(self, project_id: str) -> EngineWorkspace:
         self._assert_project_initialized(project_id)
         return EngineWorkspace(self.workspace_root, project_id, self.project_store.resolve(project_id) or "")
-
     def get_engine_config(self, project_id: str) -> EngineConfig:
         return pi_engine_config.study_config(self._engine_study_workspace(project_id), os.environ)
-
     def set_engine_config(self, project_id: str, config: EngineConfig) -> None:
         pi_engine_config.save_config(self._engine_study_workspace(project_id).settings_file, config)
-
     def list_engine_runs(self, project_id: str) -> list[dict[str, Any]]:
-        project_id = self._assert_project_initialized(project_id)
-        rows = []
-        for run in run_directories(self.workspace_root, project_id=project_id):
-            if receipt := read_receipt(run):
-                rows.append({key: receipt[key] for key in ("run_id", "started", "ended", "status")})
-        return sorted(rows, key=lambda item: item["started"], reverse=True)
-
+        pid = self._assert_project_initialized(project_id)
+        return sorted([{k: r[k] for k in ("run_id", "started", "ended", "status")} for run in run_directories(self.workspace_root, project_id=pid) if (r := read_receipt(run))], key=lambda item: item["started"], reverse=True)
     def engine_run_resource(self, run_id: str) -> tuple[Path, dict[str, Any]]:
         runs = list(run_directories(self.workspace_root, run_id=run_id))
         if len(runs) == 1 and (receipt := read_receipt(runs[0])):
             return runs[0], receipt
         raise PiCopilotError("pi_run_not_found", "This PI engine run is unavailable.", status_code=404)
-
     def engine_run_file(self, run_id: str, name: str) -> Path:
         run, receipt = self.engine_run_resource(run_id)
         path = public_file(run, name)
-        if path and (name == RECEIPT_FILE or any(
-            item["path"] == name and sha256_file(path) == item["sha256"]
-            for item in receipt["deliverables"]
-        )):
+        if path and (name == RECEIPT_FILE or any(item["path"] == name and sha256_file(path) == item["sha256"] for item in receipt["deliverables"])):
             return path
         raise PiCopilotError("pi_run_file_not_found", "This PI engine file is unavailable.", status_code=404)
-
     @staticmethod
     def _engine_session_params(config: EngineConfig) -> Dict[str, Any]:
         if config.engine != "pi":
             return {}
-        return {"pi_engine": {
-            "tools": pi_engine_registry.catalog(config),
-            "skills": pi_engine_config.load_skills(config),
-        }}
-
-    def _start_engine_run(
-        self, record: PiSessionRecord, run_id: str, config: EngineConfig, model: Mapping[str, str],
-    ) -> RunReceipt:
-        workspace = EngineWorkspace(
-            self.workspace_root, str(record.project_id), record.binding.study_context_id or "",
-        )
-        study = self._bound_study_context(record) or {}
-        source = {}
-        if record.data_source_authorization.status in {"confirmed", "legacy_confirmed"}:
-            bound = study.get("data_source")
-            if isinstance(bound, Mapping) and bound.get("path") and bound.get("database"):
-                source = {
-                    "path": bound["path"], "database": bound["database"],
-                    "format": bound.get("format") or "auto",
-                }
-        run = workspace.create_run(record.session_id, run_id, source, config)
-        specs = pi_engine_registry.all_tools(config)
-        return RunReceipt(
-            run, model, {spec.name for spec in specs},
-            {spec.name for spec in specs if spec.group in {"validators", "numeric_audit"}},
-        )
+        ext = Path(pi_engine_config.__file__).with_name("extensions") / "subagent" / "index.ts"
+        exts = [str(ext)] if ext.is_file() and "subagent" not in config.disabled_tools else []
+        return {"pi_engine": {"tools": pi_engine_registry.catalog(config), "skills": pi_engine_config.load_skills(config), "extensions": exts}}
+    def _start_engine_run(self, record: PiSessionRecord, run_id: str, config: EngineConfig, model: Mapping[str, str]) -> RunReceipt:
+        workspace = EngineWorkspace(self.workspace_root, str(record.project_id), record.binding.study_context_id or "")
+        bound = (self._bound_study_context(record) or {}).get("data_source") if record.data_source_authorization.status in {"confirmed", "legacy_confirmed"} else None
+        source = {"path": bound["path"], "database": bound["database"], "format": bound.get("format") or "auto"} if isinstance(bound, Mapping) and bound.get("path") and bound.get("database") else {}
+        run, specs = workspace.create_run(record.session_id, run_id, source, config), pi_engine_registry.all_tools(config)
+        return RunReceipt(run, model, {s.name for s in specs}, {s.name for s in specs if s.group in {"validators", "numeric_audit"}})
 
     def create_session(
         self,
@@ -3244,21 +3210,17 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if engine_pi:
                     active_tool_context.assert_authority_fresh()
                     model = run_state.get("model")
-                    engine_receipt = self._start_engine_run(
-                        active_tool_context.session, job.id, engine_config,
-                        model if isinstance(model, Mapping) else {},
-                    )
+                    engine_receipt = self._start_engine_run(active_tool_context.session, job.id, engine_config, model if isinstance(model, Mapping) else {})
                     active_tool_context.pi_engine_receipt = engine_receipt
-
+                    params["run_pids_file"] = str(pi_engine_cancel.pids_file(engine_receipt.run.workspace))
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
-                        try:
-                            conversation_gateway.request(
-                                "session.abort", {"session_id": record.session_id}, timeout=15,
-                            )
-                        except (OSError, PiCopilotError):
-                            pass
-
+                        def _abort() -> None:
+                            try:
+                                conversation_gateway.request("session.abort", {"session_id": record.session_id}, timeout=15)
+                            except (OSError, PiCopilotError):
+                                pass
+                        pi_engine_cancel.cancel_run(engine_receipt.run.workspace, on_abort=_abort)
                     unregister_engine_cancel = job.register_cancel_callback(cancel_engine_turn)
                 elif host_study_extraction:
                     params["host_receipt"] = submit_host_study_extraction(
@@ -3385,6 +3347,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 else:
                     self._cancel_pending_followups(record.session_id, error="previous_turn_failed")
                 if engine_receipt is not None:
+                    pi_engine_cancel.clear_run(engine_receipt.run.workspace)
                     engine_receipt.finish("cancelled" if job.cancel_requested else engine_turn_status)
 
         try:

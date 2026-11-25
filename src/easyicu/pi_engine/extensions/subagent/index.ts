@@ -320,6 +320,7 @@ type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
 interface DispatchDefaults {
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
+	sessionId?: string;
 }
 
 interface ProcessOutcome {
@@ -507,21 +508,24 @@ async function runSingleAgent(
 				if (signal) signal.removeEventListener("abort", abortProcess);
 				resolve(result);
 			};
+			const killGroup = (sig: NodeJS.Signals) => {
+				if (proc.pid && process.platform !== "win32") {
+					try { process.kill(-proc.pid, sig); return true; } catch (e: any) { if (e?.code === "ESRCH") return false; }
+				}
+				return proc.kill(sig);
+			};
+			const graceMs = Math.min(5000, Math.max(100, Number(process.env.EASYICU_PI_CANCEL_GRACE_MS) || 1500));
 			const abortProcess = () => {
-				if (closed || exited || proc.exitCode !== null || proc.signalCode !== null) return;
-				if (!proc.kill("SIGTERM")) return;
+				if (wasAborted) return;
 				wasAborted = true;
-				killTimer = setTimeout(() => {
-					if (!closed && !exited) proc.kill("SIGKILL");
-				}, 5000);
+				killGroup("SIGTERM");
+				killTimer = setTimeout(() => { killGroup("SIGKILL"); }, graceMs);
 			};
 
 			try {
-				proc = spawn(invocation.command, invocation.args, {
-					cwd: effectiveCwd,
-					shell: false,
-					stdio: ["ignore", "pipe", "pipe"],
-				});
+				proc = spawn(invocation.command, invocation.args, { cwd: effectiveCwd, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+				const pidsFile = proc.pid && ((globalThis as any).__easyicuRunPidsFile?.(dispatchDefaults.sessionId) || process.env.EASYICU_PI_RUN_PIDS_FILE);
+				if (pidsFile) { try { fs.appendFileSync(pidsFile, `${JSON.stringify({ pid: proc.pid, pgid: proc.pid, kind: "subagent" })}\n`, "utf8"); } catch {} }
 			} catch (error) {
 				finish({
 					code: null,
@@ -651,6 +655,7 @@ export default function (pi: ExtensionAPI) {
 			const dispatchDefaults: DispatchDefaults = {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
 				thinkingLevel: ctx.thinkingLevel,
+				sessionId: (ctx as any).sessionManager?.getSessionId?.(),
 			};
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;

@@ -139,7 +139,7 @@ def _send_and_wait(service, session_id, project, message):
 def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     offline_sidecar, monkeypatch, tmp_path,
 ):
-    from easyicu.pi_engine import config, guard, workspace
+    from easyicu.pi_engine import config, guard, registry, workspace
 
     service = offline_sidecar
     project = "synthetic-project"
@@ -175,11 +175,12 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
         ToolSpec("pe_concepts_measure", "concepts", "Measure concepts.", Measure, run),
     )
     monkeypatch.setitem(sys.modules, module_name, module)
+    monkeypatch.setattr(registry, "_TOOL_MODULES", ("tools_data",))
     monkeypatch.setattr(guard, "guard_output", lambda payload, ctx: (payload, "redacted"))
 
     study = workspace.EngineWorkspace(service.workspace_root, project, bound["id"])
     selection = config.EngineConfig(
-        engine="pi", raw_tables_mode=True, disabled_skills=("disabled",),
+        engine="pi", raw_tables_mode=True, disabled_skills=("disabled",), disabled_tools=("subagent",),
     )
     config.save_config(study.settings_file, selection)
     session = service.create_session(project_id=project, external_llm_opt_in=True)["session"]
@@ -203,7 +204,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert receipt["model"]["id"] == "synthetic"
     assert receipt["status"] == "done"
 
-    service.set_engine_config(project, selection.model_copy(update={"disabled_tools": ("pe_data_measure",)}))
+    service.set_engine_config(project, selection.model_copy(update={"disabled_tools": ("pe_data_measure", "subagent")}))
     _send_and_wait(service, session_id, project, "Continue the study without the measure tool.")
     assert service.gateway.request("session.state", {"session_id": session_id})["enabled_tools"] == []
 
