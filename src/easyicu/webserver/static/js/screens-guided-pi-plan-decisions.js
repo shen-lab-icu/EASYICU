@@ -43,9 +43,11 @@
       const body = `<strong>${esc(title)}</strong>${reason ? `<span>${esc(reason)}</span>` : ''}${effect ? `<span>${esc(effect)}</span>` : ''}${requirement ? `<small>${esc(requirement)}</small>` : ''}`;
       if (kind === 'decision') {
         const action = String(option.action || '').trim();
+        const systemAttr = recommended && option.recommended === true && context.confirmation_source === 'system'
+          ? ' data-gpi-system-confirmation' : '';
         const targetTier = String(option.target_execution_tier || '').trim();
         const tierAttr = targetTier ? ` data-gpi-target-execution-tier="${esc(targetTier)}"` : '';
-        return `<button class="gpi-decision-option${recommended ? ' btn primary' : ''}" type="button"${recommended ? ' data-gpi-recommended-choice' : ''} data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${action ? ` data-gpi-plan-decision-action="${esc(action)}"` : ''}${tierAttr}${patternAttr}${disabledAttr}>${body}</button>`;
+        return `<button class="gpi-decision-option${recommended ? ' btn primary' : ''}" type="button"${recommended ? ' data-gpi-recommended-choice' : ''}${systemAttr} data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${action ? ` data-gpi-plan-decision-action="${esc(action)}"` : ''}${tierAttr}${patternAttr}${disabledAttr}>${body}</button>`;
       }
       const draft = tr(String(option.draft_en || ''), String(option.draft_zh || option.draft_en || ''));
       if (!draft) return '';
@@ -125,8 +127,18 @@
       ? exhaustedPlanReviewHtml(review?.exhausted_plan_review, helpers) : '';
     return {
       forwardActions: !skipForward && FORWARD_CARD_CODES.includes(code) ? forwardActionsHtml(review, helpers) : '',
-      bindings: fallback + hostDerivedBindingsHtml(review, helpers),
+      bindings: fallback + hostDerivedBindingsHtml(review, helpers) + pendingChecksHtml(review, helpers),
     };
+  }
+
+  function pendingChecksHtml(review, helpers) {
+    if (!Array.isArray(review?.pending_plan_checks)) return '';
+    const { tr, esc } = helpers;
+    const rows = review.pending_plan_checks.map(item => {
+      const actions = optionsHtml(item, helpers);
+      return actions ? `<li><span>${esc(tr(item.question, item.question_zh || item.question))}</span>${actions}</li>` : '';
+    }).filter(Boolean).join('');
+    return rows ? `<ul class="gpi-decision-options" data-gpi-pending-plan-checks>${rows}</ul>` : '';
   }
 
   function exhaustedPlanReviewHtml(card, { tr, esc }) {

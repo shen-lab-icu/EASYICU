@@ -86,6 +86,8 @@ def population_missing_policy_question(
     question = str(study.get("question") or "")
     card = {
         "plan_sha256": plan_sha256,
+        "study_revision": study.get("revision"),
+        "confirmation_source": "system",
         "default_option": "complete_case",
         **confirm_choice(
             "complete_case",
@@ -95,7 +97,7 @@ def population_missing_policy_question(
         "confirmation_keys": [population_missing_policy_keys(item, question) for item in unresolved],
         "options": [
             {
-                "option_id": option, "kind": "decision",
+                "option_id": option, "kind": "decision", "recommended": option == "complete_case",
                 "label_en": label_en, "label_zh": label_zh, "effect_en": effect_en, "effect_zh": effect_zh,
                 "requirement_en": "Review the revised population and approve the new plan before analysis.",
                 "requirement_zh": "分析前请核对修订后的人群并批准新计划。",

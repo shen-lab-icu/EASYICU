@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from easyicu.research_agent.contracts.product_files import HOST_DELIVERY_CLARIFICATION, HOST_DELIVERY_KINDS
 from easyicu.research_agent.planning.approval_stops import DELIVERY_APPROVAL_STOPS, PLAN_APPROVAL_STOPS
 from easyicu.webserver import agent_pipeline_runs, agent_runs, jobs, sources
 from easyicu.webserver import host_action_starting
@@ -67,6 +68,8 @@ from .question_requirement_notes import (
     REQUIREMENT_REVIEW_DECISION_CODES,
     exposure_arrangement_offer,
     has_requirement_records,
+    pending_plan_checks,
+    phenotyping_open_scope,
     project_question_requirement_notes,
     reviewed_requirement_forward_decision,
 )
@@ -939,6 +942,13 @@ def build_research_workflow_snapshot(
                 **deliverables,
                 "article_required": review_authority.get("deliverables_require_article") is True,
             }
+            fields = [kind for kind in HOST_DELIVERY_KINDS if kind in (deliverables.get("check") or ())]
+            if HOST_DELIVERY_CLARIFICATION in active_plan_review_codes and fields:
+                plan_review_summary["delivery_clarification"] = {
+                    "type": "human_stop", "field": "plan_deliverables",
+                    "pending_fields": fields, "allowed_values": ["yes", "no"],
+                    "location": "plan_review_deliverables",
+                }
     # Sibling choices may continue across host-receipted edits, but the
     # superseded candidate still cannot be approved or executed.
     choices_pending = bool(
@@ -1803,7 +1813,19 @@ def _enrich_plan_review(
                 notes["forward_decision"] = requirement_offer
                 if requirement_offer.get("requirements"):
                     summary["requirements"] = requirement_offer["requirements"]
+            if notes.get("judged_on_plan_under_review") is True and (scope := phenotyping_open_scope(payloads)):
+                notes["items"] = [
+                    {**item, "open_item": scope}
+                    if item.get("kind") == "phenotyping" and item.get("disposition") == "not_covered"
+                    else item for item in notes.get("items") or ()
+                ]
             summary["question_requirements"] = notes
+        if run is not None and snapshot.next_action_code in {
+            "plan_execution_upgrade_required", "operator_plan_approval_required", "plan_scientific_changes_required",
+            HOST_DELIVERY_CLARIFICATION,
+        }:
+            if checks := pending_plan_checks(study, run, payloads):
+                summary["pending_plan_checks"] = checks
         if has_requirement_records(payloads):
             # The bound judgment owns these options when present.
             summary["authorization_questions"] = [

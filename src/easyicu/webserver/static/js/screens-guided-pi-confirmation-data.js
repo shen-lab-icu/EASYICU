@@ -522,12 +522,17 @@
       };
     }
 
-    function timingAlternativesHtml(copy) {
+    function blockedApprovalActionHtml(confirmation) {
+      if (!confirmation.approveDisabled || confirmation.readiness?.connect) return '';
+      return `<button type="button" class="btn sm" data-gpi-preparation-status-refresh>${esc(tr('Refresh plan review', '刷新方案审阅'))}</button>`;
+    }
+
+    function timingAlternativesHtml(copy, hasDecisionActions = false) {
       const rows = copy && Array.isArray(copy.alternatives) ? copy.alternatives : [];
       if (rows.length) {
         return rows.map(row => `<button class="btn sm" type="button" data-gpi-composer-prefill="${esc(row.draft)}" data-gpi-timing-alternative="${esc(row.id)}">${esc(row.label)}</button>`).join('');
       }
-      if (!copy || (Array.isArray(copy.options) && copy.options.length)) return '';
+      if (hasDecisionActions || !copy || (Array.isArray(copy.options) && copy.options.length)) return '';
       const review = (host.workflow() || {}).plan_review_summary || {};
       const questions = Array.isArray(review.authorization_questions) ? review.authorization_questions : [];
       const activeItem = (
@@ -592,7 +597,7 @@
       preparedDataStatus, validDeferredInputScope, deferredInputScopeHtml,
       reviewedPopulationSpecHtml, hostStatedPopulationHtml, populationPreparationHtml, populationAcceptanceHtml,
       localizedAuthorizationQuestion, localizedDecisionEvidence, survivalLandmarkDecisionCopy,
-      staleConfirmationHtml, latestAttemptFailureHtml, planConversationHtml,
+      staleConfirmationHtml, latestAttemptFailureHtml, planConversationHtml, blockedApprovalActionHtml,
     });
   }
   window.EasyICU.guidedPi.declare('confirmationData', { create, stopActionCopy });
