@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+from contextvars import ContextVar
 import selectors
+import signal
 import stat
 import subprocess
 import sys
@@ -17,6 +19,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import ToolContext, ToolResult, ToolSpec
+from .cancel import is_cancelled, record_process
 from .guard import parse_sandbox_streams, safe_file_part
 
 _TIMEOUT = 60
@@ -25,6 +28,7 @@ _MAX_OUTPUT = 65_536
 _MAX_FILE_BYTES = 32 * 1024**2
 _MAX_ARTIFACTS = 128
 _WRITABLE = ("code", "results", "figures")
+_ACTIVE_WORKSPACE: ContextVar[Path | None] = ContextVar("_ACTIVE_WORKSPACE", default=None)
 _FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)[_.-])", re.I)
 
 
@@ -129,8 +133,12 @@ def _capture(argv: list[str]) -> tuple[int, bytes, bytes]:
     with subprocess.Popen(
         argv, env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,
     ) as process:
         expected = _cmdline(process.pid)
+        active_ws = _ACTIVE_WORKSPACE.get()
+        if active_ws is not None and not record_process(active_ws, process.pid, process.pid, kind="sandbox"):
+            raise InterruptedError("sandbox_cancelled")
         deadline = time.monotonic() + _TIMEOUT
         streams = {"stdout": bytearray(), "stderr": bytearray()}
         size = 0
@@ -158,7 +166,11 @@ def _capture(argv: list[str]) -> tuple[int, bytes, bytes]:
             raise TimeoutError("sandbox_timeout") from exc
         finally:
             if process.poll() is None and expected and _cmdline(process.pid) == expected:
-                process.kill()
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=2)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    process.kill()
 
 
 def _artifacts(stage: Path) -> list[tuple[str, Path]]:
@@ -228,13 +240,20 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
             (stage / "code" / ".state").mkdir()
             (stage / "code" / script.name).touch()
             argv = _command(workspace, tables, raw, stage, script)
+            if is_cancelled(workspace):
+                return _failure("sandbox_cancelled", files)
+            ws_token = _ACTIVE_WORKSPACE.set(workspace)
             try:
                 returncode, stdout, stderr = _capture(argv)
                 data = parse_sandbox_streams(stdout, stderr)
+            except InterruptedError:
+                return _failure("sandbox_cancelled", files)
             except TimeoutError:
                 return _failure("sandbox_timeout", files)
             except ValueError:
                 return _failure("sandbox_output_blocked", files)
+            finally:
+                _ACTIVE_WORKSPACE.reset(ws_token)
             if returncode:
                 return _failure("sandbox_failed", files)
             try:
