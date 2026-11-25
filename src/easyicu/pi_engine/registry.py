@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from . import guard
 from .contracts import ENGINE_TOOL_PREFIX, EngineConfig, ToolContext, ToolResult, ToolSpec
 
-_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial")
+_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication")
 _TOOL_EXTENSIONS = {"pe_validators_flow": "validators_w2"}  # W2 extends the validator provider
 
 def all_tools(config: EngineConfig) -> list[ToolSpec]:

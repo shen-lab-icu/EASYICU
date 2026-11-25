@@ -20,6 +20,7 @@ ToolGroup = Literal[
     "literature",    # offline literature/prior-art lookup (M1c, optional)
     "export",        # final deliverable packaging (M1c)
     "sandbox",       # guarded local code execution (M5)
+    "replicate",     # cross-database replication (XR)
 ]
 GuardStatus = Literal["passed", "redacted", "blocked"]
 ENGINE_TOOL_PREFIX = "pe_"

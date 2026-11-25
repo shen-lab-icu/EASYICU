@@ -65,3 +65,66 @@ class RunReceipt:
         with self._lock:
             self._receipt.update(ended=_utc_now(), status="failed" if status == "done" and self._last_tool_failed else status)
             self._write()
+
+
+# This journal contains typed native-call arguments and guarded estimates. Keep it
+# separate from the run lifecycle receipt, which also has a headless writer.
+_ANALYSIS_FILE = "receipts/analysis_calls.json"
+_ANALYSIS_LOCK = Lock()
+
+
+def read_analysis(ctx: ToolContext) -> dict[str, Any]:
+    path = public_file(ctx.workspace, _ANALYSIS_FILE)
+    return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
+
+
+def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> None:
+    if result.get("status") != "ok" or result.get("guard") not in {"passed", "redacted"}:
+        return
+    is_table = name == "pe_data_build_table"
+    is_sandbox = name == "pe_sandbox_run_python"
+    estimates = result.get("data", {}).get("estimates", []) if name.startswith("pe_methods_") else []
+    if not (is_table or is_sandbox or estimates):
+        return
+    from .registry import all_tools
+
+    with _ANALYSIS_LOCK:
+        journal = read_analysis(ctx)
+        if is_sandbox:
+            journal["analyses"].append({"tool": name})
+        else:
+            spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
+            typed = spec.params.model_validate(arguments).model_dump(mode="json", exclude_unset=True)
+            if is_table:
+                path = f"tables/{typed['name']}.parquet"
+                if path not in result["files"]:
+                    raise ValueError("Missing native table artifact")
+                journal["tables"][path] = typed
+            else:
+                table = journal["tables"].get(typed["table_path"])
+                journal["analyses"].append({
+                    "tool": name, "arguments": typed if table else None, "table": table,
+                    "database": ctx.source.get("database"), "estimates": estimates,
+                })
+        atomic_write(ctx.workspace / _ANALYSIS_FILE, json.dumps(journal, allow_nan=False) + "\n")
+
+
+# Bind each method receipt to the build that supplied its table even when a client
+# submits multiple tools in parallel. Target replays dispatch directly.
+_DISPATCH_LOCKS = tuple(Lock() for _ in range(64))
+
+
+def dispatch_recorded(name: str, arguments: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    from .registry import dispatch
+
+    if not (name in {"pe_data_build_table", "pe_sandbox_run_python"} or name.startswith("pe_methods_")):
+        return dispatch(name, arguments, ctx)
+    with _DISPATCH_LOCKS[hash(ctx.workspace) % len(_DISPATCH_LOCKS)]:
+        result = dispatch(name, arguments, ctx)
+        try:
+            record_analysis(ctx, name, arguments, result)
+        except (OSError, ValueError, KeyError, StopIteration):
+            return {"status": "error", "error_code": "pe_analysis_receipt_failed",
+                    "summary": "The guarded analysis receipt could not be recorded.",
+                    "data": {}, "files": [], "guard": "blocked"}
+        return result

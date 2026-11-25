@@ -136,6 +136,10 @@ class _MethodError(ValueError):
     """An error whose fixed summary may be returned to the caller."""
 
 
+class _SmallCellError(_MethodError):
+    """The analytic sample or a required subgroup cannot be disclosed."""
+
+
 def _minimum(ctx):
     return max(10, ctx.config.min_cell)
 
@@ -148,7 +152,7 @@ def _count(n, ctx):
 
 
 def _small_cell():
-    return _MethodError("The analysis has insufficient support for disclosure.")
+    return _SmallCellError("The analysis has insufficient support for disclosure.")
 
 
 def _read(params, ctx, columns, *, private=()):
@@ -701,6 +705,8 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
             raise _MethodError("Count rounding must use a positive multiple of ten.")
         with warnings.catch_warnings(record=True):
             return run(params, ctx)
+    except _SmallCellError as exc:
+        return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _MethodError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_failed")
     except Exception as exc:

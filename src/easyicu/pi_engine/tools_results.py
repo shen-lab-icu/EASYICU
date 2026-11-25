@@ -33,6 +33,7 @@ from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
 
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .replication_artifacts import replication_artifacts
 
 _RESULTS = "results/result_tables.json"
 _MARKDOWN = "manuscript/manuscript.md"
@@ -440,7 +441,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
             figures = [_figure_path(path).as_posix() for path in document.figures]
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
-            for relative in dict.fromkeys((*_MANUSCRIPT, *figures, *_OPTIONAL_DELIVERABLES)):
+            replication = [path.relative_to(ctx.workspace).as_posix() for path in replication_artifacts(ctx.workspace)]
+            for relative in dict.fromkeys((*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)):
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
                         digest = hashlib.file_digest(handle, "sha256").hexdigest()
