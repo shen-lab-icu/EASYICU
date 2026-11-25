@@ -13,19 +13,29 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 
 import pandas as pd
-from pydantic import BeforeValidator, Field, FiniteFloat
+from pydantic import (
+    BeforeValidator,
+    Field,
+    FiniteFloat,
+    StrictBool,
+    TypeAdapter,
+    create_model,
+)
+from pydantic.json_schema import WithJsonSchema
 
 from easyicu.research_agent.audits import manuscript_claims, nominal_groups
 from easyicu.research_agent.audits.figures import FigureSourceDataValidator
-from easyicu.research_agent.audits.publication import PublicationClaimAuditor
+from easyicu.research_agent.audits.publication import PublicationClaimAuditor, ReplicationDesignAuditor
+from easyicu.research_agent.schema import PaperProfile
 from easyicu.research_agent.audits.validators import ConceptUsageAuditor
 from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
 from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
 from easyicu.research_agent.contracts.product_files import DeliveryRequest, HostDeliveryKind, delivery_requests
 from easyicu.research_agent.gates import figure_privacy, interval_method, method_compatibility, preflight, visual_qa
+from easyicu.research_agent.icu_rules import classify_variable
 from easyicu.research_agent.literature import LiteratureBundle
 from easyicu.research_agent.planning.population_compile import compile_population
 from easyicu.research_agent.planning.population_spec import PopulationSpec
@@ -44,12 +54,19 @@ from easyicu.research_agent.research_context.typed import ResearchContextAuthori
 from easyicu.research_agent.review.step_semantics import summarize_step_scientific_semantics
 from easyicu.research_agent.robustness.panel import RobustnessPanel, row_was_estimated
 from easyicu.research_agent.schema import (
-    RESEARCH_CONTEXT_SCHEMA_VERSION, AnalysisPlan, AnalysisStep, EvidenceRecord, ReplicationDeviationReport, ResearchContext,
+    RESEARCH_CONTEXT_SCHEMA_VERSION,
+    AnalysisPlan,
+    AnalysisStep,
+    ConceptDescriptor,
+    EvidenceRecord,
+    ReplicationDeviationReport,
+    ResearchContext,
 )
 from easyicu.research_agent.trajectory.contract import trajectory_script_findings
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from .receipts import read_builder_definitions
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .guard import safe_file_part
 from .validator_rules import read_rule
@@ -65,9 +82,13 @@ _PLAN = "analysis_plan"
 _REVIEW_STEP = AnalysisStep(step_id="analysis", intent="Review an analysis script")
 
 
+_T = TypeVar("_T")
+_Opaque = Annotated[_T, WithJsonSchema({"type": "object"})]
+
+
 class _Script(_NoParams):
     script_path: str = Field(description="Relative path of a Python script under code/.")
-    step: AnalysisStep | None = None
+    step: _Opaque[AnalysisStep] | None = None
 
 
 def _parse_context(value: Any) -> ResearchContextAuthority:
@@ -132,7 +153,7 @@ class _Completeness(_NoParams):
 
 
 class _Literature(_NoParams):
-    literature: LiteratureBundle
+    literature: _Opaque[LiteratureBundle]
 
 
 class _Checklist(_Completeness):
@@ -162,16 +183,16 @@ class _Visual(_NoParams):
 
 
 class _Question(_NoParams):
-    plan: AnalysisPlan
+    plan: _Opaque[AnalysisPlan]
     record: dict[str, Any] = Field(description="Recorded question-requirements artifact.")
 
 
 class _TypedRequirement(_NoParams):
     requirement: typing_contract.RequirementKey | None
-    authority: typing_contract.FactAuthority
-    dictionary: typing_contract.DictionarySnapshot
-    facts: tuple[typing_contract.HostFact, ...] = ()
-    gaps: tuple[typing_contract.VerifiedGap, ...] = ()
+    authority: _Opaque[typing_contract.FactAuthority]
+    dictionary: _Opaque[typing_contract.DictionarySnapshot]
+    facts: tuple[_Opaque[typing_contract.HostFact], ...] = ()
+    gaps: tuple[_Opaque[typing_contract.VerifiedGap], ...] = ()
 
 
 class _Deliverables(_NoParams):
@@ -457,6 +478,15 @@ def _completeness(text: str, params: _Completeness, ctx: ToolContext) -> Iterato
                            "Complete the required reporting section with evidence-backed prose.", f"{_MANUSCRIPT}#{item.section}")
 
 
+def _unknown_citation():
+    return _finding(
+        "unknown_literature_citation",
+        "A manuscript citation has no citable record in the literature bundle.",
+        "Link the citation to a verified record or revise the unsupported statement.",
+        _MANUSCRIPT,
+    )
+
+
 def _literature(text: str, params: _Literature, _ctx: ToolContext) -> Iterator[_Finding]:
     verification = manuscript_literature.verify_literature_reference_completeness(params.literature)
     for _ in verification:
@@ -464,8 +494,7 @@ def _literature(text: str, params: _Literature, _ctx: ToolContext) -> Iterator[_
                        "Verify its bibliographic details and publication status before citing it.", _BIB)
     audit = manuscript_literature.audit_manuscript_literature(text, params.literature)
     for _ in audit.unknown_keys:
-        yield _finding("unknown_literature_citation", "A manuscript citation has no citable record in the literature bundle.",
-                       "Link the citation to a verified record or revise the unsupported statement.", _MANUSCRIPT)
+        yield _unknown_citation()
 
 
 _CHECKLISTS = {
@@ -651,8 +680,16 @@ def _deliverables(params: _Deliverables, ctx: ToolContext) -> ToolResult:
     return _feedback(findings)
 
 
+_REPLICATION_PROFILE = PaperProfile(paper_source="pi_engine", paper_type="descriptive")
+
+
 def _replication(text: str, params: _Replication, _ctx: ToolContext) -> Iterator[_Finding]:
-    for item in PublicationClaimAuditor().audit(manuscript_text=text, deviation_report=params.deviations):
+    # Sealed v4 auditor entry point (S2640): a supported profile yields only the deviation findings.
+    design = ReplicationDesignAuditor().audit(
+        paper_profile=_REPLICATION_PROFILE, deviation_report=params.deviations
+    )
+    claims = PublicationClaimAuditor().audit(manuscript_text=text, deviation_report=params.deviations)
+    for item in design + claims:
         # The owner messages for this check use fixed phrases and do not quote arbitrary manuscript text.
         yield _finding("replication_disclosure_issue", item.message,
                        "Identify the replication and source, attribute prior results and disclose protocol deviations.",
@@ -666,7 +703,205 @@ def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
     return _feedback(())
 
 
-def _tool(name: str, description: str, params: type[_NoParams], run: Callable[..., ToolResult]) -> ToolSpec:
+_MISSING_PRODUCERS = {
+    "event_semantics": "R3 aggregate audit (G4b)",
+    "physiologic_zeros": "R3 aggregate audit (G4b)",
+    "replication_claims": "replay_deviation.json (B3 replay)",
+    "typed_requirement": "typed question/requirement record (G2/G7)",
+    "question_requirements": "typed question/requirement record (G2/G7)",
+    "figure_boundaries": "figure claim-boundary record (BK-val)",
+    "target_trial": "typed population/context record (G4b)",
+    "sensitivity_counts": "sensitivity producer model/call matching (G5)",
+    "robustness_independence": "sensitivity producer model/call matching (G5)",
+    "calibration_direction": "typed estimate-direction record (G5)",
+}
+_RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
+    "aggregations",
+    "nominal_groups",
+    "method_compatibility",
+    "method_definitions",
+    "dictionary_drift",
+    "literature_completeness",
+}
+
+
+class _MissingRecord(Exception):
+    pass
+
+
+class _ReplayDelta(_NoParams):
+    recorded: FiniteFloat | None
+    replayed: FiniteFloat | None
+    abs_diff: FiniteFloat | None
+    rel_diff: FiniteFloat | None
+    tolerance: FiniteFloat
+    passed: StrictBool
+
+
+class _ReplayReport(_NoParams):
+    estimates: dict[str, _ReplayDelta]
+    summary: dict[str, int]
+
+
+def _need(value, producer):
+    if value is None:
+        raise _MissingRecord(producer)
+    return value
+
+
+def _record_context(build, question, protocol):
+    n = next(reversed((build.get("cohort_flow") or {}).values()), {}).get("n")
+    outcome = protocol.outcome.key
+    variables = []
+    for row in build["definitions"]:
+        key = row["key"]
+        if key == "population":
+            continue
+        col = row | build.get("columns", {}).get(key, {})
+        dtype = col.get("dtype", "unknown")
+        hint = classify_variable(key, dtype)
+        fields = ConceptDescriptor.model_fields.keys() & col.keys()
+        variable = {field: col[field] for field in fields}
+        if variable.get("is_ordinal"):
+            variable.setdefault("role", "ordinal_score")
+        for (
+            field
+        ) in "role is_ordinal ordinal_levels valid_range aggregation_default".split():
+            variable.setdefault(field, getattr(hint, field))
+        rules = row.get("rule_elements", {}).values()
+        description = " ".join(r["disclosure"] for r in rules if r["applied"])
+        variable.update(name=key, unit=col.get("unit") or col.get("units") or hint.unit)
+        variable.update(dtype=dtype, description=description)
+        if key == outcome:
+            variable["role"] = "outcome"
+        variables.append(variable)
+    return {
+        "research_question": question,
+        "cohort": {
+            "cohort_name": Path(build["path"]).stem,
+            "database": protocol.discovery_db,
+            "n_stays": n if isinstance(n, int) else 0,
+            "provenance": {
+                "recorded_n_stays": n,
+            },
+        },
+        "target_outcome": outcome,
+        "primary_exposure": protocol.exposure.key if protocol.exposure else None,
+        "variables": variables,
+    }
+
+
+def _missing(producer):
+    return _finding(
+        "validator_input_missing",
+        f"Missing evidence: {producer}",
+        producer,
+        "receipts/",
+        severity="warning",
+    )
+
+
+def _optional_results(ctx):
+    try:
+        return _read_results(ctx)
+    except FileNotFoundError:
+        return None
+
+
+def _record_inputs(name, ctx, notes):
+    from .discovery_safeguards import latest_protocol
+    from .tools_results import WriteManuscriptParams, _literature_bundle
+
+    producer = _MISSING_PRODUCERS.get(name)
+    if name == "replication_claims":
+        try:
+            raw = _read(ctx.workspace, "results/replay_deviation.json")
+        except FileNotFoundError:
+            raise _MissingRecord(producer) from None
+        deltas = _need(
+            TypeAdapter(_ReplayReport).validate_json(raw).estimates or None, producer
+        )
+        items = [
+            {"item": key, "reason": "outside_replay_tolerance"}
+            for key, delta in deltas.items()
+            if not delta.passed
+        ]
+        return {"deviations": {"items": items}}
+    if producer:
+        raise _MissingRecord(producer)
+    if name == "literature_completeness":
+        document = _need(_optional_results(ctx), _RESULTS)
+        unresolved = []
+        bundle, _ = _literature_bundle(
+            WriteManuscriptParams.model_construct(),
+            document,
+            ctx,
+            unresolved=unresolved,
+        )
+        if unresolved:
+            notes.append(_unknown_citation())
+        return {"literature": bundle}
+
+    builds = read_builder_definitions(ctx)
+    latest = builds[-1] if builds else {}
+    if name == "dictionary_drift":
+        key = "concept_dict_fingerprint"
+        return {"manifest": {key: _need(latest.get(key), key)}}
+    try:
+        protocol = latest_protocol(ctx)
+    except FileNotFoundError:
+        protocol = None
+    _need(protocol, producer or "pe_spec_freeze")
+    table = protocol.method.arguments.get("table_path")
+    build = _need(
+        next((r for r in reversed(builds) if r["path"] == table), None),
+        producer or "pe_data_build_table",
+    )
+    question = protocol.question or getattr(_optional_results(ctx), "question", "")
+    context = _record_context(build, question, protocol)
+    return {"context": context}
+
+
+def _run_recorded(name, legacy, run, params, ctx):
+    args = params.model_dump(exclude_unset=True, exclude={"from_records"})
+    notes = []
+    if params.from_records:
+        try:
+            args.update(_record_inputs(name, ctx, notes))
+        except _MissingRecord as exc:
+            return _feedback([_missing(exc.args[0])])
+    typed = legacy.model_validate(args)
+    if isinstance(typed, _Panel):
+        typed._from_records = params.from_records
+    result = run(typed, ctx)
+    if notes and result.status == "ok":
+        combined = _feedback(
+            notes + [item for item in result.data["findings"] if item not in notes]
+        )
+        combined.data["more_findings"] |= result.data["more_findings"]
+        return combined
+    return result
+
+
+def _tool(
+    name: str, description: str, params: type[_NoParams], run: Callable[..., ToolResult]
+) -> ToolSpec:
+    if name in _RECORD_ADAPTERS:
+        run = partial(_run_recorded, name, params, run)
+        fields = {
+            key: (
+                field.rebuild_annotation(),
+                Field(None, description=field.description),
+            )
+            for key, field in params.model_fields.items()
+            if field.is_required() and key != "script_path"
+        }
+        params = create_model(
+            f"{params.__name__}FromRecords",
+            __base__=params,
+            from_records=(bool, False),
+            **fields,
+        )
     return ToolSpec(f"pe_validators_{name}", "validators", description, params, run)
 
 

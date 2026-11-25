@@ -1,0 +1,370 @@
+import hashlib
+import json
+from dataclasses import asdict
+
+import pytest
+
+from easyicu.pi_engine import tools_results
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.receipts import read_builder_definitions, record_analysis
+from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent import icu_rules
+from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
+from easyicu.research_agent.bibliographic_metadata import CitationRecord
+from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
+from easyicu.research_agent.literature import LiteratureBundle
+
+SCRIPT = {"script_path": "code/analysis.py"}
+TABLE = "tables/synthetic.parquet"
+RESULTS = "results/result_tables.json"
+JOURNAL = "receipts/analysis_calls.json"
+SPEC = "results/specs/study.json"
+BINDINGS = "receipts/discovery.jsonl"
+TOOLS = (
+    "aggregations",
+    "nominal_groups",
+    "method_compatibility",
+    "method_definitions",
+    "physiologic_zeros",
+    "event_semantics",
+    "target_trial",
+    "robustness_independence",
+    "calibration_direction",
+    "sensitivity_counts",
+    "literature_completeness",
+    "figure_boundaries",
+    "replication_claims",
+    "question_requirements",
+    "typed_requirement",
+    "dictionary_drift",
+)
+
+
+def write(ctx, path, payload):
+    destination = ctx.workspace / path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+
+
+def call(ctx, adapter, args):
+    result = dispatch(f"pe_validators_{adapter}", args, ctx)
+    assert result["status"] == "ok"
+    assert result["guard"] == "passed"
+    return result["data"]["findings"]
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    return ToolContext(
+        "session",
+        "run",
+        tmp_path,
+        {"database": "miiv"},
+        EngineConfig(engine="pi"),
+        tmp_path / "guard.jsonl",
+    )
+
+
+@pytest.fixture
+def records(ctx):
+    args = {
+        "table_path": TABLE,
+        "model": {"outcome": "endpoint", "covariates": ["marker"]},
+    }
+    definitions = [
+        {"key": "population", "population_rules": {"icu_stays": "all"}},
+        {
+            "key": "marker",
+            "source_concept": "marker",
+            "units": "mmol/L",
+            "rule_elements": {
+                "validity_filter": {
+                    "value": "Concentration above 4 mmol/L.",
+                    "origin": "producer",
+                    "applied": True,
+                    "disclosure": "Concentration above 4 mmol/L.",
+                }
+            },
+        },
+        {"key": "endpoint", "source_concept": "endpoint"},
+        {"key": "alternate", "source_concept": "alternate"},
+        {"key": "group", "unit_normalization": "exposure_group"},
+    ]
+    estimate = {
+        "id": "slope",
+        "label": "Calibration",
+        "measure": "calibration_slope",
+        "estimate": 0.8,
+        "method": "validation",
+    }
+    fingerprint = {
+        **compute_concept_dict_fingerprint().to_dict(),
+        "concept_dict_sha": "0" * 64,
+    }
+    build = {
+        "path": TABLE,
+        "definitions": definitions,
+        "columns": {
+            "marker": {
+                "dtype": "float64",
+                "is_ordinal": True,
+                "allowed_aggregations": ["median_only"],
+            },
+            "endpoint": {"dtype": "int64"},
+        },
+        "cohort_flow": {"eligible": {"n": 100}},
+        "concept_dict_fingerprint": fingerprint,
+    }
+    write(
+        ctx,
+        JOURNAL,
+        {
+            "tables": {TABLE: {"name": "synthetic"}},
+            "builder_definitions": [build],
+            "analyses": [
+                {
+                    "table": {},
+                    "tool": "pe_methods_logistic",
+                    "arguments": args,
+                    "database": "miiv",
+                    "estimates": [estimate],
+                }
+            ],
+        },
+    )
+    write(
+        ctx,
+        RESULTS,
+        {
+            "question": "Does the marker predict the endpoint?",
+            "database": "miiv",
+            "cohort_flow": [{"step": "eligible", "n": 100}],
+            "definitions": [
+                {"role": "covariate", "key": "marker"},
+                {"role": "outcome", "key": "endpoint"},
+            ],
+            "estimates": [estimate],
+        },
+    )
+    protocol = {
+        "idea_id": "study",
+        "discovery_db": "miiv",
+        "population": {},
+        "outcome": {"key": "endpoint"},
+        "exposure": {"key": "marker"},
+        "covariates": [],
+        "method": {
+            "tool": "pe_methods_logistic",
+            "arguments": args,
+        },
+        "question": "Does the marker predict the endpoint?",
+        "sensitivity_variants": [
+            {
+                "id": "alternative",
+                "axis": "outcome_definition",
+                "change": "alternate",
+            }
+        ],
+    }
+    write_protocol(ctx, protocol)
+    write(
+        ctx,
+        SCRIPT["script_path"],
+        "data['marker'].mean()\nmodel = ols('endpoint ~ group', data=data)\nKMeans().fit(data[['marker']])\n",
+    )
+    context = {
+        "research_question": protocol["question"],
+        "cohort": {"cohort_name": "synthetic", "database": "miiv", "n_stays": 100},
+        "target_outcome": "endpoint",
+        "primary_exposure": "marker",
+        "variables": [
+            {
+                "name": "marker",
+                "source_concept": "marker",
+                "dtype": "float64",
+                "is_ordinal": True,
+                "role": "ordinal_score",
+                "allowed_aggregations": ["median_only"],
+                "unit": "mmol/L",
+                "description": "Concentration above 4 mmol/L.",
+            },
+            {
+                "name": "endpoint",
+                "source_concept": "endpoint",
+                "dtype": "int64",
+                "role": "outcome",
+            },
+            {"name": "alternate", "source_concept": "alternate", "dtype": "unknown"},
+            {
+                "name": "group",
+                "dtype": "unknown",
+                "unit_normalization": "exposure_group",
+            },
+        ],
+    }
+    write(
+        ctx,
+        "manuscript/manuscript.md",
+        "## Methods\n\nThe marker was defined as concentration above 8 mmol/L.\n",
+    )
+    return context, fingerprint
+
+
+def write_protocol(ctx, protocol):
+    payload = json.dumps(protocol)
+    write(ctx, SPEC, payload)
+    write(
+        ctx,
+        BINDINGS,
+        json.dumps(
+            {
+                "event": "freeze",
+                "idea_id": "study",
+                "sha256": hashlib.sha256(payload.encode()).hexdigest(),
+            }
+        )
+        + "\n",
+    )
+
+
+@pytest.mark.parametrize("adapter", TOOLS)
+def test_missing_record(ctx, adapter):
+    selectors = (
+        SCRIPT
+        if adapter in {"aggregations", "nominal_groups", "method_compatibility"}
+        else {}
+    )
+    findings = call(ctx, adapter, {"from_records": True, **selectors})
+    assert [(item["code"], item["severity"]) for item in findings] == [
+        ("validator_input_missing", "warning")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("adapter", "selectors"),
+    [
+        ("aggregations", SCRIPT),
+        ("nominal_groups", SCRIPT),
+        ("method_compatibility", SCRIPT),
+        ("method_definitions", {}),
+    ],
+)
+def test_context_inputs(ctx, records, adapter, selectors):
+    context, _ = records
+    expected = call(ctx, adapter, {**selectors, "context": context})
+    assert {item["code"] for item in expected} == {
+        {
+            "aggregations": "variable_aggregation_mismatch",
+            "nominal_groups": "nominal_group_used_as_linear_term",
+            "method_compatibility": "variable_method_mismatch",
+            "method_definitions": "recorded_definition_mismatch",
+        }[adapter]
+    }
+    assert call(ctx, adapter, {**selectors, "from_records": True}) == expected
+
+
+def test_dictionary_drift(ctx, records):
+    _, fingerprint = records
+    expected = call(
+        ctx, "dictionary_drift", {"manifest": {"concept_dict_fingerprint": fingerprint}}
+    )
+    assert [item["code"] for item in expected] == ["concept_dictionary_drift"]
+    assert call(ctx, "dictionary_drift", {"from_records": True}) == expected
+
+    (build,) = read_builder_definitions(ctx)
+    build["concept_dict_fingerprint"] = compute_concept_dict_fingerprint().to_dict()
+    update_record(ctx, JOURNAL, builder_definitions=[build])
+    assert call(ctx, "dictionary_drift", {"from_records": True}) == []
+
+
+def update_record(ctx, path, **updates):
+    record = json.loads((ctx.workspace / path).read_text())
+    write(ctx, path, record | updates)
+
+
+def test_event_semantics(ctx, records):
+    journal = json.loads((ctx.workspace / JOURNAL).read_text())
+    audit = {
+        "marker": {
+            "observation_semantics": "binary_event_presence",
+            "n_total": 100,
+            "event_present_n": 30,
+            "event_absent_n": 60,
+        }
+    }
+    journal["builder_definitions"][0]["observation_semantics_audit"] = audit
+    write(ctx, JOURNAL, journal)
+    expected = call(
+        ctx, "event_semantics", {"summary": {"observation_semantics_audit": audit}}
+    )
+    assert expected
+    result = call(ctx, "event_semantics", {"from_records": True})
+    assert [item["code"] for item in result] == ["validator_input_missing"]
+    assert "R3 aggregate audit (G4b)" in result[0]["message"]
+
+
+def test_physiologic_zeros(ctx, records):
+    context, _ = records
+    journal = json.loads((ctx.workspace / JOURNAL).read_text())
+    provenance = {"registered_exact_zero_counts": {"marker": "suppressed"}}
+    journal["builder_definitions"][0].update(provenance)
+    write(ctx, JOURNAL, journal)
+    context["cohort"]["provenance"] = provenance
+    expected = call(ctx, "physiologic_zeros", {"context": context})
+    assert [item["code"] for item in expected] == ["registered_physiologic_exact_zero"]
+    result = call(ctx, "physiologic_zeros", {"from_records": True})
+    assert [item["code"] for item in result] == ["validator_input_missing"]
+    assert "R3 aggregate audit (G4b)" in result[0]["message"]
+
+
+def test_literature_completeness(ctx, records, monkeypatch):
+    citation = CitationRecord(
+        key="example", title="An audit of marker definitions", year="unknown"
+    )
+    monkeypatch.setattr(
+        tools_results, "_curated_citations", lambda: {"example": citation}
+    )
+    update_record(ctx, RESULTS, citation_keys=["example"])
+    write(ctx, "manuscript/manuscript.md", "## Methods\n\nSee [@example].\n")
+    bundle = LiteratureBundle(
+        research_question=records[0]["research_question"], citations=[citation]
+    )
+    expected = call(
+        ctx, "literature_completeness", {"literature": bundle.model_dump(mode="json")}
+    )
+    assert expected
+    assert call(ctx, "literature_completeness", {"from_records": True}) == expected
+
+
+def test_figure_boundaries(ctx, records):
+    update_record(ctx, RESULTS, figures=["figures/example.svg"])
+    (finding,) = call(ctx, "figure_boundaries", {"from_records": True})
+    assert finding["code"] == "validator_input_missing"
+    assert "BK-val" in finding["message"]
+
+
+def test_builder_journals_projection_sources(ctx):
+    columns = {"marker": {"dtype": "float64", "non_missing": 100}}
+    flow = {"eligible": {"n": 100}}
+    record_analysis(
+        ctx,
+        "pe_data_build_table",
+        {"name": "synthetic", "concepts": [{"key": "marker"}]},
+        {
+            "status": "ok",
+            "guard": "passed",
+            "files": [TABLE],
+            "data": {
+                "columns": columns,
+                "cohort_flow": flow,
+                "definitions": [{"key": "marker"}],
+            },
+        },
+    )
+    (build,) = read_builder_definitions(ctx)
+    assert build["columns"] == columns
+    assert build["cohort_flow"] == flow
+    assert (
+        build["concept_dict_fingerprint"]["concept_dict_sha"]
+        == compute_concept_dict_fingerprint().concept_dict_sha
+    )
