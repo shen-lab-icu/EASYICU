@@ -24,7 +24,7 @@ import hashlib
 _ENGINE_ROOTS = ("src/easyicu/pi_engine", "tools/pi_engine")
 
 
-def engine_identity(repo: Path = REPO_ROOT) -> dict[str, Any]:
+def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None) -> dict[str, Any]:
     """Bind a run to the engine that produced it: git commit, dirty flag and a pi-engine tree digest.
 
     The digest is sha256 over sorted "path<TAB>sha256(bytes)" lines of every regular file under the engine roots
@@ -44,9 +44,18 @@ def engine_identity(repo: Path = REPO_ROOT) -> dict[str, Any]:
     # must also show up in the run record.
     source = subprocess.run([*git, "status", "--porcelain", "--untracked-files=no", "--", "src", "tools"],
                             capture_output=True, text=True, check=False).stdout
-    return {"commit": commit or None, "engine_tree_dirty": bool(status.strip()), "engine_tree_files": len(lines),
+    identity = {"commit": commit or None, "engine_tree_dirty": bool(status.strip()), "engine_tree_files": len(lines),
             "pi_engine_tree_sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest(),
             "source_tree_dirty": bool(source.strip())}
+    turns = gateway.sent_system_turns if gateway else {}
+    digest, size = turns.get(0, (None, None))
+    identity.update(sent_system_sha256=digest, sent_system_bytes=size)
+    if digest is None:
+        identity["sent_system_reason"] = ("stub_provider" if gateway and gateway.stub else "relay_provider" if gateway and gateway.relay else "system_prompt_unavailable")
+    distinct = list(dict.fromkeys(value[0] for _, value in sorted(turns.items()) if value[0] is not None))
+    if len(distinct) > 1:
+        identity["sent_system_distinct"] = distinct
+    return identity
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
 
@@ -225,7 +234,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
-            receipt = {"engine": "pi", "engine_identity": engine_identity(), "arm": arm, "run_id": root.name, "qid": qid, "model": model, "provider": provider, "effort": "medium", "offline_stub": stub, "registry_mode": "easyicu.pi_engine.registry", "config": config.model_dump(), "tools_called": dict(sorted(gateway.tool_call_counts.items())), "guard_summary": dict(sorted(gateway.guard_status_counts.items())), "elapsed_seconds": elapsed, "timing": timing_data}
+            receipt = {"engine": "pi", "engine_identity": engine_identity(gateway=gateway), "arm": arm, "run_id": root.name, "qid": qid, "model": model, "provider": provider, "effort": "medium", "offline_stub": stub, "registry_mode": "easyicu.pi_engine.registry", "config": config.model_dump(), "tools_called": dict(sorted(gateway.tool_call_counts.items())), "guard_summary": dict(sorted(gateway.guard_status_counts.items())), "elapsed_seconds": elapsed, "timing": timing_data}
             if config.subagents and (rt_receipt := root / "runtime/receipts/run_receipt.json").is_file():
                 rt_data = json.loads(rt_receipt.read_text(encoding="utf-8"))
                 for key in ("review_rounds", "review_cap_hits"):
