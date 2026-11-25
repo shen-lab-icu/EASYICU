@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools" / "pi_engine"
 PREDICTOR, RESPONSE = "synthetic_predictor", "synthetic_response"
 METHOD = "pe_methods_linear"
+LOGISTIC = "pe_methods_logistic"
+REPLICATE = "pe_replicate_across_dbs"
 SANDBOX = "pe_sandbox_run_python"
 TOLERANCE = 1e-8
 
@@ -56,31 +58,39 @@ def prepare_workspace(root):
         (root / name).mkdir(parents=True, exist_ok=True)
 
 
+def write_fixture_data(official_raw, predictor, response):
+    paths, spec, manifest = official_raw
+    data = paths.raw / "patient.parquet"
+    pd.DataFrame(
+        {
+            "patientunitstayid": np.arange(predictor.size),
+            "uniquepid": [f"synthetic-{index}" for index in range(predictor.size)],
+            PREDICTOR: predictor,
+            RESPONSE: response,
+        }
+    ).to_parquet(data, index=False)
+    stat = data.stat()
+    manifest["tables"][0]["outputs"][0].update(size_bytes=stat.st_size, mtime_ns=stat.st_mtime_ns)
+    (paths.raw / "conversion_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return spec
+
+
+def configure_extractors(monkeypatch, spec):
+    monkeypatch.setattr(tools_data, "_profile", tools_data._profile)
+    monkeypatch.setattr(tools_data, "_select_stays", tools_data._select_stays)
+    monkeypatch.setattr(tools_data, "_load_column", tools_data._load_column)
+    configure_source(spec.archive_sha256, spec.size_bytes, 1)
+
+
 @pytest.fixture
 def replay(official_raw, tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(TOOLS))
     from deliverables_bridge import bridge_deliverables
     from gateway_pi import PiGateway, bound_source
 
-    paths, spec, manifest = official_raw
-    data = paths.raw / "patient.parquet"
     predictor = np.linspace(-2, 2, 60)
-    pd.DataFrame(
-        {
-            "patientunitstayid": np.arange(predictor.size),
-            "uniquepid": [f"synthetic-{index}" for index in range(predictor.size)],
-            PREDICTOR: predictor,
-            RESPONSE: 2 * predictor + np.cos(predictor),
-        }
-    ).to_parquet(data, index=False)
-    stat = data.stat()
-    manifest["tables"][0]["outputs"][0].update(size_bytes=stat.st_size, mtime_ns=stat.st_mtime_ns)
-    (paths.raw / "conversion_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-
-    monkeypatch.setattr(tools_data, "_profile", tools_data._profile)
-    monkeypatch.setattr(tools_data, "_select_stays", tools_data._select_stays)
-    monkeypatch.setattr(tools_data, "_load_column", tools_data._load_column)
-    configure_source(spec.archive_sha256, spec.size_bytes, 1)
+    spec = write_fixture_data(official_raw, predictor, 2 * predictor + np.cos(predictor))
+    configure_extractors(monkeypatch, spec)
 
     run = tmp_path / "run"
     workspace = run / "work"
@@ -144,7 +154,11 @@ def replay(official_raw, tmp_path, monkeypatch):
     )
     PiGateway.write_replay(gateway, workspace / "code" / "pe_tool_replay.py")
     bridge_deliverables(run, stage, {})
+    ctx = ToolContext("synthetic", "synthetic", workspace, source, config, run / "guard.jsonl")
+    return replay_process(tmp_path, spec, ctx)
 
+
+def replay_process(tmp_path, spec, ctx, *, setup=""):
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "sitecustomize.py").write_text(
@@ -153,12 +167,12 @@ def replay(official_raw, tmp_path, monkeypatch):
         "    runpy.run_path(str(Path(guard) / 'sitecustomize.py'))\n"
         "from tests.pi_engine.test_b3_replay_e2e import configure_source\n"
         "configure_source(os.environ['B3_FIXTURE_DIGEST'], int(os.environ['B3_FIXTURE_SIZE']),\n"
-        "                 float(os.environ['B3_FIXTURE_SCALE']))\n",
+        "                 float(os.environ['B3_FIXTURE_SCALE']))\n" + setup,
         encoding="utf-8",
     )
     return SimpleNamespace(
-        path=workspace / "deliverables" / "analysis.py",
-        work=workspace,
+        path=ctx.workspace / "deliverables" / "analysis.py",
+        work=ctx.workspace,
         env={
             **os.environ,
             "PYTHONPATH": os.pathsep.join(
@@ -168,7 +182,7 @@ def replay(official_raw, tmp_path, monkeypatch):
             "B3_FIXTURE_SIZE": str(spec.size_bytes),
             "B3_FIXTURE_SCALE": "1",
         },
-        ctx=ToolContext("synthetic", "synthetic", workspace, source, config, run / "guard.jsonl"),
+        ctx=ctx,
     )
 
 
@@ -217,6 +231,7 @@ def check_deviations(recorded, replayed, workspace, *, mismatch):
         assert report["summary"] == {
             "n_compared": len(deviations),
             "n_failed": len(deviations) if mismatch else 0,
+            "ref_remaps": len(deviations),
         }
     except (AssertionError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         pytest.fail(type(error).__name__, pytrace=False)
@@ -275,3 +290,99 @@ def test_finalized_receipt_tool_counts_are_not_builder_evidence(tmp_path):
         "synthetic", "synthetic", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl"
     )
     assert receipts.read_builder_definitions(context) == []
+
+
+@pytest.fixture
+def reference_replay(official_raw, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from deliverables_bridge import bridge_deliverables
+    from gateway_pi import PiGateway, bound_source
+
+    predictor = np.repeat([-1.0, 1.0], 30)
+    response = np.concatenate([np.arange(30) < events for events in (12, 18)]).astype(int)
+    spec = write_fixture_data(official_raw, predictor, response)
+    configure_extractors(monkeypatch, spec)
+
+    run = tmp_path / "live"
+    stage = {"db": spec.database, "archive_sha256": spec.archive_sha256}
+    source = bound_source(run, stage)
+    config = EngineConfig(engine="pi")
+    builder_args = {"name": "synthetic", "concepts": [{"key": key} for key in (PREDICTOR, RESPONSE)]}
+    contexts = []
+    for root in (run, tmp_path / "fresh"):
+        workspace = root / "work"
+        prepare_workspace(workspace)
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        ctx = ToolContext("synthetic", "synthetic", workspace, source, config,
+                          workspace / "guard_log.jsonl", private_dir=private)
+        built = receipts.dispatch_recorded("pe_data_build_table", builder_args, ctx)
+        assert built.get("status") == "ok", built.get("error_code")
+        contexts.append(ctx)
+
+    live, fresh = contexts
+    gateway = SimpleNamespace(run=run, source=source, stage=stage, config=config,
+                              allowed_tools={LOGISTIC, REPLICATE}, call_log=[], failed_calls=[])
+    fit = PiGateway.dispatch_tool(gateway, LOGISTIC, {
+        "table_path": "tables/synthetic.parquet",
+        "model": {"outcome": RESPONSE, "covariates": [PREDICTOR]},
+    })
+    assert fit.get("status") == "ok", fit.get("error_code")
+    live_ref = fit["data"]["estimates"][0]["id"]
+    replicated = PiGateway.dispatch_tool(gateway, REPLICATE, {"estimate_ref": live_ref})
+    assert replicated.get("status") == "ok", replicated.get("error_code")
+    process = replay_process(tmp_path, spec, live, setup=(
+        "from easyicu.pi_engine import receipts\n"
+        "dispatch_recorded = receipts.dispatch_recorded\n"
+        "def observe_reference(tool, arguments, ctx):\n"
+        f"    if tool == {REPLICATE!r} and arguments.get('estimate_ref') == os.getenv('B3_UNMAPPED_REF'):\n"
+        "        print('Unmapped estimate reference preserved', flush=True)\n"
+        "    return dispatch_recorded(tool, arguments, ctx)\n"
+        "receipts.dispatch_recorded = observe_reference\n"
+    ))
+
+    def run_recipe(**env):
+        PiGateway.write_replay(gateway, live.workspace / "code" / "pe_tool_replay.py")
+        bridge_deliverables(run, stage, {})
+        return execute(process, tmp_path, fresh.workspace, **env)
+
+    def summary():
+        path = fresh.workspace / "results/replay_deviation.json"
+        return json.loads(path.read_text(encoding="utf-8"))["summary"]
+
+    return SimpleNamespace(calls=gateway.call_log, live_ref=live_ref, run=run_recipe, summary=summary)
+
+
+def test_generated_analysis_remaps_live_estimate_reference(reference_replay):
+    result = reference_replay.run()
+    assert result.returncode == 0
+    assert f"{REPLICATE} ok " in result.stdout
+    assert reference_replay.summary()["ref_remaps"] == 1
+
+
+def assert_rejects_reference(replay, value):
+    replay.calls.append({"tool": REPLICATE, "arguments": {"estimate_ref": value}})
+    result = replay.run(B3_UNMAPPED_REF=value)
+    assert result.returncode == 1
+    assert f"{REPLICATE} ok " in result.stdout
+    assert f"{REPLICATE} error not_replicable\n" in result.stdout
+    assert "Unmapped estimate reference preserved" in result.stdout
+
+
+def test_generated_analysis_rejects_unrecorded_estimate_reference(reference_replay):
+    live_ref = reference_replay.live_ref
+    different_letter = "b" if live_ref[1] == "a" else "a"
+    assert_rejects_reference(reference_replay, f"m{different_letter}{live_ref[2:]}")
+
+
+def test_generated_analysis_rejects_estimate_reference_substring(reference_replay):
+    assert_rejects_reference(reference_replay, f"see {reference_replay.live_ref}")
+
+
+def test_generated_analysis_does_not_map_mismatched_estimate(reference_replay):
+    reference_replay.calls[0]["estimates"][0]["label"] = "changed_synthetic_predictor"
+    result = reference_replay.run()
+    assert result.returncode != 0
+    assert f"{LOGISTIC}: replay estimate mismatch" in result.stderr
+    assert REPLICATE not in result.stdout
+    assert reference_replay.summary().get("ref_remaps") == 0
