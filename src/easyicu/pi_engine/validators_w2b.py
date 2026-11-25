@@ -721,8 +721,17 @@ class _MissingRecord(Exception):
 
 
 class _ReplayDelta(_NoParams):
-    difference: FiniteFloat
-    within_tolerance: StrictBool
+    recorded: FiniteFloat | None
+    replayed: FiniteFloat | None
+    abs_diff: FiniteFloat | None
+    rel_diff: FiniteFloat | None
+    tolerance: FiniteFloat
+    passed: StrictBool
+
+
+class _ReplayReport(_NoParams):
+    estimates: dict[str, _ReplayDelta]
+    summary: dict[str, int]
 
 
 def _need(value, producer):
@@ -810,18 +819,26 @@ def _record_inputs(name, ctx, notes):
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:
-            raw = _read(ctx.workspace, "receipts/replay_deviation.json")
+            raw = _read(ctx.workspace, "results/replay_deviation.json")
         except FileNotFoundError:
             raise _MissingRecord(producer) from None
         deltas = _need(
-            TypeAdapter(dict[str, _ReplayDelta]).validate_json(raw) or None, producer
+            TypeAdapter(_ReplayReport).validate_json(raw).estimates or None, producer
         )
         items = [
             {"item": key, "reason": "outside_replay_tolerance"}
             for key, delta in deltas.items()
-            if not delta.within_tolerance
+            if not delta.passed
         ]
-        return {"deviations": {"items": items}}
+        for item in items:
+            notes.append(_finding(
+                "replication_disclosure_issue",
+                f"Replay estimate {item['item']} failed tolerance.",
+                "Disclose the replay deviation.",
+                _MANUSCRIPT,
+                severity="error",
+            ))
+        return {"deviations": {"items": []}}
     if producer:
         raise _MissingRecord(producer)
     if name == "literature_completeness":

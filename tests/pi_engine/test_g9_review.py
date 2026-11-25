@@ -226,19 +226,41 @@ def test_missing_producer_advisories(ctx):
             assert producer in finding["message"]
 
 
-def test_replay_deviation_receipt_controls_disclosure(ctx):
-    write(ctx, MANUSCRIPT, "## Methods\n\nWe conducted a replication with EasyICU.\n")
-    file = "receipts/replay_deviation.json"
-    write(ctx, file, {})
-    assert codes(ctx, "replication_claims", from_records=True) == [
-        "validator_input_missing"
-    ]
-    write(ctx, file, {"effect": {"difference": 0.01, "within_tolerance": True}})
+def test_replay_deviation_receipt_controls_disclosure(ctx, monkeypatch):
+    import importlib
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
+    gateway = importlib.import_module("gateway_pi")
+    recorded = [{"id": "within", "estimate": 1.0}, {"id": "outside", "estimate": 1.0}]
+    replayed = [{"id": "within", "estimate": 1.0}, {"id": "outside", "estimate": 2.0}]
+    call = {"tool": "synthetic", "arguments": {}, "estimates": recorded}
+    script = ctx.workspace / "replay.py"
+    gateway.PiGateway.write_replay(SimpleNamespace(call_log=[call], source={}), script)
+    spec = importlib.util.spec_from_file_location("synthetic_replay", script)
+    replay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(replay)
+    monkeypatch.setattr(replay, "dispatch_recorded", lambda *_: {
+        "status": "ok", "data": {"estimates": replayed}
+    })
+    write(ctx, "manuscript/manuscript.md", "## Methods\n\nWe conducted a replication with EasyICU.\n")
+
+    assert "validator_input_missing" in codes(ctx, "replication_claims", from_records=True)
+    with pytest.raises(SystemExit):
+        replay.main(ctx.workspace)
+    result = dispatch("pe_validators_replication_claims", {"from_records": True}, ctx)
+    assert result["status"] == "ok"
+    findings = result["data"]["findings"]
+    assert len(findings) == 1
+    assert findings[0]["code"] == "replication_disclosure_issue"
+    assert "outside" in findings[0]["message"]
+    assert "within" not in findings[0]["message"]
+
+    replayed[1]["estimate"] = recorded[1]["estimate"]
+    replay.main(ctx.workspace)
     assert codes(ctx, "replication_claims", from_records=True) == []
-    write(ctx, file, {"effect": {"difference": 0.2, "within_tolerance": False}})
-    assert codes(ctx, "replication_claims", from_records=True) == [
-        "replication_disclosure_issue"
-    ]
 
 
 def test_record_schemas_keep_selectors_and_hide_internal_graphs():
