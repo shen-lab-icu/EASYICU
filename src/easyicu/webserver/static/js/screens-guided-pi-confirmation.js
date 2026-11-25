@@ -41,7 +41,7 @@
       preparedDataStatus, validDeferredInputScope, deferredInputScopeHtml,
       reviewedPopulationSpecHtml, hostStatedPopulationHtml, populationPreparationHtml, populationAcceptanceHtml,
       localizedAuthorizationQuestion, localizedDecisionEvidence, survivalLandmarkDecisionCopy,
-      staleConfirmationHtml, latestAttemptFailureHtml, planConversationHtml,
+      staleConfirmationHtml, latestAttemptFailureHtml, planConversationHtml, blockedApprovalActionHtml,
       runnableTimingCard, timingAlternativesHtml, firstStaySettingHtml, unlistedPopulationHtml, decisionCopyOptionsHtml,
     } = window.EasyICU.guidedPi.require('confirmationData').create(host);
     const cohortEligibilityDecisionHtml = typeof host.cohortEligibilityDecisionHtml === 'function'
@@ -1102,13 +1102,13 @@
         ? adjustmentOwner.render(((host.workflow() || {}).plan_review_summary || {}).source_adjustments) : '';
       const planActions = window.EasyICU.guidedPi.optional('planActions');
       const deliverables = planActions?.deliverablesField?.(review && review.deliverables, {
-        tr, esc, disabled: host.busy(),
+        tr, esc, disabled: host.busy(), clarification: review?.delivery_clarification,
       }) || '';
       const failureNotice = latestAttemptFailureHtml();
       const decisionActions = window.EasyICU.guidedPi.optional('planDecisions')?.preferredOptionsHtml?.(
         firstDecisionItem, firstDecisionCopy, { tr, esc, disabled: host.busy() },
       ) || decisionCopyOptionsHtml(firstDecisionItem, firstDecisionCopy);
-      const timingAlternatives = timingAlternativesHtml(firstDecisionCopy);
+      const timingAlternatives = timingAlternativesHtml(firstDecisionCopy, Boolean(decisionActions));
       // Plan-card extras owned by planDecisions: the review's forward actions and host-derived bindings.
       const { forwardActions: planForward = '', bindings: hostBindings = '' } = window.EasyICU.guidedPi.optional('planDecisions')?.cardExtras?.(review, confirmation.code, { tr, esc, disabled: host.busy(), skipForward: Boolean(timingAlternatives) }) || {};
       const forwardActions = planForward + (window.EasyICU.guidedPi.optional('outcomeScope')?.optionsHtml?.(host.workflow(), { tr, esc, disabled: host.busy() }) || '');
@@ -1131,7 +1131,7 @@
       const conversationOnlyNote = conversationOnly ? `<p class="gpi-confirmation-reason">${esc(confirmation.code === 'agent_plan_revision_nonconvergent'
         ? tr('Automatic revision has stopped and cannot run again from here; describe the change you want in the conversation.', '自动修订已停止，这里无法再次发起；请在对话中说明你要做的修改。')
         : tr('No automatic plan revision can resolve these review findings; describe the change you want in the conversation.', '这些审阅问题无法通过自动修订计划解决，请在对话中说明你要做的修改。'))}</p>` : '';
-      const hasRecovery = showEdit || stopEdits || decisionActions || forwardActions || readiness?.connect || (showPrimaryAction && !primaryDisabled);
+      const hasRecovery = showEdit || stopEdits || decisionActions || forwardActions || review?.delivery_clarification || readiness?.connect || (showPrimaryAction && !primaryDisabled) || blockedApprovalActionHtml?.(confirmation);
       return `${planConversation}<section class="gpi-confirmation${confirmation.code === 'plan_scientific_changes_required' ? ' is-science-review' : ''}${confirmation.compactApproval ? ' is-plan-approval' : ''}"${hasRecovery ? ' data-gpi-review-recovery' : ''}${confirmation.clarification ? ' data-gpi-clarification' : ''} aria-label="${tr('Workflow confirmation required', '需要确认科研流程')}">
         <span class="gpi-confirmation-icon" aria-hidden="true">${iconHtml('shield', 17)}</span>
         <div class="gpi-confirmation-body">${failureNotice}<strong>${esc(displayedTitle)}</strong>${confirmation.reason && !firstDecisionCopy ? `<p class="gpi-confirmation-reason">${esc(confirmation.reason)}</p>` : ''}${displayedNote ? `<small>${esc(displayedNote)}</small>` : ''}${conversationOnlyNote}${desktopProfile}${reviewedPopulation}${deferredInputScope}${populationPreparation}${populationAcceptance}${sourceAdjustments}${deliverables}${hostBindings}${flowSteps}${dataStatus}${pendingPreparation}${repeatedStaysDefault}${icdSourceNotice}${reviewStatus}${studyReadings}${trialBody}${groupNotes}${questionNotes}${reviewMaterials}${compactOtherAction}</div>
@@ -1145,7 +1145,7 @@
           ${confirmation.exposureArrangement ? confirmation.exposureArrangement.alternatives.map(option => `<button class="btn sm" type="button" data-gpi-exposure-arrangement="${esc(option.id)}"${primaryDisabled}>${esc(option.label)}</button>`).join('') : ''}
           ${confirmation.rejectMessage && !confirmation.compactApproval ? `<button class="btn sm" type="button" data-gpi-confirm-reject>${esc(confirmation.reject)}</button>` : ''}
           ${readiness ? `<small role="status" data-gpi-run-readiness>${esc(readiness.reason)}</small>${readiness.connect ? `<button class="btn primary sm" type="button" data-gpi-config>${esc(tr('Check connection', '检查连接'))}</button>` : ''}` : ''}
-          ${showPrimaryAction ? `<button class="btn primary sm" type="button" data-gpi-confirm-action${primaryDisabled}>${esc(primaryLabel)}</button>` : ''}
+          ${showPrimaryAction ? `<button class="btn primary sm" type="button" data-gpi-confirm-action${primaryDisabled}>${esc(primaryLabel)}</button>` : ''}${blockedApprovalActionHtml?.(confirmation) || ''}
         </div>
       </section>`;
     }

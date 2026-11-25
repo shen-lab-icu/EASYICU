@@ -394,6 +394,12 @@ CONTRACTS: dict[str, list[str]] = {
     "guided_plan_resource_authority.test.js": [],
     "guided_pi_outcome_confirmation.test.js": [],
     "guided_pi_inline_decisions.test.js": [],
+    "guided_pi_pending_plan_checks.test.js": [
+        "screens-guided-pi-plan-actions.js",
+        "html-escape.js", "screens-guided-pi-confirmation-data.js",
+        "screens-guided-pi-confirmation.js", "screens-guided-pi-plan-decisions.js",
+        "screens-guided-pi-question-requirements.js",
+    ],
     "guided_pi_next_step_choices.test.js": [],
     # Reads the host-jobs owner itself; takes no arguments.
     "guided_pi_host_jobs.test.js": [],

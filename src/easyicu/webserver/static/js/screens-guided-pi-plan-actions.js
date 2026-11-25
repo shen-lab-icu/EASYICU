@@ -62,7 +62,7 @@
 
   const DELIVERABLE_KINDS = ['manuscript_pdf', 'article_preview', 'references'];
 
-  function deliverablesField(selection, { tr, esc, disabled }) {
+  function deliverablesField(selection, { tr, esc, disabled, clarification }) {
     if (!selection) return '';
     const names = ['PDF', tr('Online preview', '在线预览'), tr('References', '参考文献')];
     const requested = selection.requested || [];
@@ -82,16 +82,23 @@
       </select></label>`;
     }).join('');
     const articleConflict = selection.article_required && requested.length;
-    return `<form data-gpi-plan-deliverables${selection.article_required ? ' data-gpi-analysis-deliverables' : ''}>
+    const stop = clarification?.type === 'human_stop' && clarification.location === 'plan_review_deliverables';
+    const pending = stop ? DELIVERABLE_KINDS.flatMap((kind, index) =>
+      clarification.pending_fields.includes(kind) ? [names[index]] : []).join(tr(', ', '、')) : '';
+    return `<form data-gpi-plan-deliverables${stop ? ' data-gpi-human-stop="plan_deliverables"' : ''}${selection.article_required ? ' data-gpi-analysis-deliverables' : ''}>
       <fieldset class="gpi-plan-deliverables">
         <legend>${esc(tr('Deliverables', '交付物'))}</legend>
+        ${stop ? `<p role="status">${esc(tr(
+          `Choose Yes or No below for ${pending}, then generate the revised plan.`,
+          `请为下方的 ${pending} 选择“是”或“否”，然后重新生成计划。`,
+        ))}</p>` : ''}
         <div class="gpi-plan-deliverable-choices">${fields}</div>
         <div data-gpi-deliverables-article${articleConflict ? '' : ' hidden'}>
           <small>${esc(tr('A paper with its PDF and references needs the container runtime: start Docker and make sure the EasyICU runner image is available, then run again.', '需要论文、PDF 和参考文献时，请先启动 Docker 并确保 EasyICU 运行镜像可用，再重新运行。'))}</small>
           <small>${esc(tr('Generate a fresh plan for analysis only to defer the items marked Yes.', '重新生成仅分析计划，将选“是”的交付物留到论文任务。'))}</small>
           <button type="button" class="btn sm" data-gpi-confirm-edit${disabled ? ' disabled' : ''}>${esc(tr('Revise in the conversation', '在对话里修改'))}</button>
         </div>
-        <button type="submit" class="btn primary sm" data-gpi-deliverables-apply${disabled || !articleConflict || check.length ? ' disabled' : ''}>${esc(tr('Generate fresh plan', '重新生成计划'))}</button>
+        <button type="submit" class="btn primary sm" data-gpi-deliverables-apply${disabled || (!stop && (!articleConflict || check.length)) ? ' disabled' : ''}>${esc(tr('Generate fresh plan', '重新生成计划'))}</button>
       </fieldset>
     </form>`;
   }
@@ -106,14 +113,15 @@
     const complete = fields.length === DELIVERABLE_KINDS.length
       && fields.every(field => ['yes', 'no', 'deferred', 'unanswered'].includes(field.value));
     const forward = form.querySelector('[data-gpi-deliverables-apply]');
-    forward.disabled = !complete || !changed || fields.some(field => field.disabled);
+    const guidedChoice = form.hasAttribute('data-gpi-human-stop');
+    forward.disabled = (!guidedChoice && !complete) || (complete && !changed) || fields.some(field => field.disabled);
     form.querySelector('[data-gpi-deliverables-article]').hidden = !requiresArticle;
     const approve = form.closest('.gpi-confirmation')?.querySelector('[data-gpi-confirm-action]');
     if (approve) {
       approve.dataset.originalDisabled ??= String(approve.disabled);
       approve.disabled = approve.dataset.originalDisabled === 'true' || changed;
     }
-    if (forward.disabled) return null;
+    if (!complete || forward.disabled) return null;
     const excluded = fields.filter(field => field.value === 'unanswered' || (field.value === 'no'
       && (field.dataset.gpiDeliverableOriginal !== 'no' || field.dataset.gpiDeliverableOmission === 'excluded')));
     const unanswered = fields.filter(field => field.value === 'unanswered').map(field => field.name);
@@ -1168,6 +1176,7 @@
           run_id: runId,
           // A host-proposed card is bound to its digest; a changed card is refused.
           ...(selection.card_sha256 ? { card_sha256: selection.card_sha256 } : {}),
+          ...(selection.confirm_recommended_default ? { confirm_recommended_default: true } : {}),
         });
         // An edited fallback question may still be present in the composer
         // when the researcher answers through the structured decision card.

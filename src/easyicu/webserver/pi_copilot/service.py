@@ -4342,10 +4342,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
         from .baseline_plan_decision import DECISION_CODE as BASELINE_DECISION, confirm_baseline_choice
         from .population_spec_review import POPULATION_DECISION, population_missing_policy_question
+        from .question_requirement_notes import PENDING_CHECK_PREFIX, confirm_pending_plan_check
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
 
         clean_code = str(decision_code or "").strip()
-        if confirm_recommended_default and clean_code != plan_decisions.ROSTER_ARRANGEMENT_DECISION:
+        pending_check = clean_code.startswith(PENDING_CHECK_PREFIX)
+        if confirm_recommended_default and not pending_check and clean_code not in {
+            POPULATION_DECISION, plan_decisions.ROSTER_ARRANGEMENT_DECISION,
+        }:
             raise PiCopilotError(
                 "plan_decision_system_default_invalid",
                 "Select the current recommended exposure arrangement.",
@@ -4419,6 +4423,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
         payloads = review.get("artifact_payloads")
         payloads = payloads if isinstance(payloads, Mapping) else {}
+        if pending_check:
+            with self._lock:
+                if study_contexts.get_context(context_id) != context or record.session_id in self._busy_sessions:
+                    raise PiCopilotError(
+                        "plan_decision_revision_conflict", "Reload the current plan check.", status_code=409,
+                    )
+                try:
+                    return confirm_pending_plan_check(
+                        context, row, payloads, clean_code, option_id, card_sha256,
+                        system=confirm_recommended_default,
+                    )
+                except plan_decisions.PlanDecisionError as exc:
+                    raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
         if clean_code == BASELINE_DECISION:
             try:
                 return confirm_baseline_choice(
@@ -4530,9 +4547,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         try:
             plan_review_progress.validate_choice_source(context, row)
             if confirm_recommended_default:
-                plan_decisions.system_roster_confirmation(
-                    clean_code, option_id, selected_decision_card, card_sha256,
-                )
+                if clean_code == POPULATION_DECISION:
+                    if not selected_decision_card or option_id != selected_decision_card["confirm_action"]:
+                        raise plan_decisions.PlanDecisionError(
+                            "plan_decision_system_default_invalid", "Select the current recommended missing-value policy.",
+                        )
+                else:
+                    plan_decisions.system_roster_confirmation(
+                        clean_code, option_id, selected_decision_card, card_sha256,
+                    )
             compiled = plan_decisions.compile_plan_decision(
                 decision_code=clean_code,
                 option_id=option_id,

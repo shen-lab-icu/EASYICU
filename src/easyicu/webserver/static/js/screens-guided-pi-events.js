@@ -613,6 +613,7 @@
             decision_code: planDecision.dataset.gpiPlanDecisionCode,
             option_id: planDecision.dataset.gpiPlanDecisionOption,
             card_sha256: planDecision.dataset.gpiPlanDecisionCard || '',
+            ...(Object.hasOwn(planDecision.dataset, 'gpiSystemConfirmation') ? { confirm_recommended_default: true } : {}),
           });
           return;
         }

@@ -33,6 +33,11 @@
   function itemLineText(item, tr) {
     const quote = clip(item.quote, QUOTE_LIMIT);
     if (item.disposition === 'not_covered') {
+      if (item.open_item?.reason) {
+        const { covered_part: covered, reason } = item.open_item;
+        const part = covered ? tr(covered.en, covered.zh) + ' ' : '';
+        return part + tr(`Open item “${quote}”. ${reason.en}`, `待解决事项「${quote}」。${reason.zh}`);
+      }
       const choice = item.exposure_choice;
       if (choice && Array.isArray(choice.additional_exposures) && choice.additional_exposures.length) {
         const primary = clip(choice.primary_exposure, 128);

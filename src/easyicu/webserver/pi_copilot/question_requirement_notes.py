@@ -16,10 +16,12 @@ but cannot be read is reported as unavailable, never dropped.
 
 from __future__ import annotations
 
+import hmac
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.webserver.typed_choices import confirm_choice
 from easyicu.research_agent.planning.progressive_contract import fit_explanatory_text
 from easyicu.research_agent.planning.question_quote import QuestionQuoteMatcher
 from easyicu.research_agent.planning.question_requirements import (
@@ -275,10 +277,7 @@ def _card_requirements(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]
     return items[:MAX_QUESTION_REQUIREMENTS]
 
 
-def reviewed_requirement_forward_decision(
-    study: Mapping[str, Any], payloads: Mapping[str, Any]
-) -> Optional[Dict[str, Any]]:
-    """Read the typed offer from the requirement judgment bound to this plan."""
+def _bound_review_rows(payloads: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
     manifest = payloads.get("source_run_manifest.json")
     if not isinstance(manifest, Mapping) or manifest.get("status") != "human_review_pending":
         return None
@@ -294,14 +293,173 @@ def reviewed_requirement_forward_decision(
     ):
         return None
     try:
-        matches_plan = record.get("plan_sha256") == canonical_sha256(dict(plan))
+        return rows if record.get("plan_sha256") == canonical_sha256(dict(plan)) else None
     except (TypeError, ValueError):
         return None
+
+
+def reviewed_requirement_forward_decision(
+    study: Mapping[str, Any], payloads: Mapping[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Read the typed offer from the requirement judgment bound to this plan."""
+    rows = _bound_review_rows(payloads)
+    if rows is None:
+        return None
+    plan = payloads["agent_plan.json"]
+    record = payloads[QUESTION_REQUIREMENTS_REVIEW_FILENAME]
     return question_requirement_forward_decision(
-        rows, judged_on_plan_under_review=matches_plan, study=study,
+        rows, judged_on_plan_under_review=True, study=study,
         analysis_type=plan.get("analysis_type") if isinstance(record.get("question"), str) and record["question"] else None,
         question=record.get("question"),
     )
+
+
+PENDING_CHECK_PREFIX = "QUESTION_PLAN_CHECK_"
+
+
+def _estimate_pair(row: Mapping[str, Any], plan: Mapping[str, Any]) -> bool:
+    """Require a complete-case primary and a matching source-aware sensitivity."""
+    concepts = set(row.get("concepts") or ())
+    if not concepts:
+        return False
+    for step in plan.get("steps") or ():
+        if not isinstance(step, Mapping):
+            continue
+        models = [
+            model for model in step.get("model_requirements") or ()
+            if isinstance(model, Mapping) and model.get("required_for_step_success") is True
+            and isinstance(model.get("covariates"), list)
+        ]
+        for model in models:
+            if (
+                (model.get("analysis_role"), model.get("analysis_set")) != ("primary", "complete_case")
+                or not all(model.get(field) for field in ("outcome", "exposure_source", "method_family"))
+                or not concepts.intersection({model["outcome"], model["exposure_source"]})
+                or not concepts <= {model["outcome"], model["exposure_source"], *model["covariates"]}
+            ):
+                continue
+            required = {key: value for key, value in model.items()
+                        if key not in {"analysis_role", "analysis_set", "requirement_id", "baseline_missing_handling"}}
+            if any(
+                (other.get("analysis_role"), other.get("analysis_set")) == ("sensitivity", "source_aware")
+                and required == {key: value for key, value in other.items()
+                                 if key not in {"analysis_role", "analysis_set", "requirement_id", "baseline_missing_handling"}}
+                for other in models
+            ):
+                return True
+    return False
+
+
+def _pending_check_action(row: Mapping[str, Any], plan: Mapping[str, Any]) -> dict[str, Any]:
+    kind = row.get("kind")
+    if row.get("disposition") == "definition_only" and (
+        kind == "definition" and row.get("claimed_coverage") == "definition_only"
+        and _text(row.get("note"), _NOTE_LIMIT)
+    ):
+        option = "acknowledge_definition_only"
+        label = ("Use the component only in the recorded definition", "按记录仅用该分项定义指标")
+        reason = ("The plan assigns this component a definition-only role. This keeps that scope.",
+                  "方案记录了该分项仅用于定义。确认后保留这一用途。")
+    elif kind == "estimand" and row.get("disposition") == "attested" and _estimate_pair(row, plan):
+        option = "acknowledge_estimate_roles"
+        label = ("Report the complete-case primary and source-aware sensitivity estimates separately in Methods",
+                 "在方法中分别说明完整病例主估计与按数据来源处理缺失的敏感性估计")
+        reason = ("The plan registers the same model with distinct primary and sensitivity analysis sets.",
+                  "计划已为同一模型登记了不同的主分析与敏感性分析样本。")
+    else:
+        field, values = {
+            "definition": ("component_role", ["definition_only", "separate_analysis"]),
+            "estimand": ("estimate_roles", ["complete_case_primary", "full_cohort_primary"]),
+        }.get(kind, ("analysis_scope", ["bind_executable_analysis", "revise_study_question"]))
+        return {"advisory": {
+            "field": field, "allowed_values": values, "location": "plan_revision_conversation",
+        }}
+    return {"decision_context": {
+        "options": [{"kind": "decision", "option_id": option, "recommended": True,
+                     "label_en": label[0], "label_zh": label[1]}],
+        "confirmation_source": "system",
+        **confirm_choice(option, *reason),
+    }}
+
+
+def pending_plan_checks(
+    study: Mapping[str, Any], run: Mapping[str, Any], payloads: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Project checks from the current typed record without changing its scientific judgment."""
+    from .plan_review_progress import matching_progress
+
+    revision = study.get("revision")
+    run_id = run.get("run_id")
+    rows = _bound_review_rows(payloads)
+    if not rows or type(revision) is not int or revision < 1 or not run_id:
+        return []
+    progress = matching_progress(study, run)
+    plan = payloads["agent_plan.json"]
+    review_sha = canonical_sha256(payloads[QUESTION_REQUIREMENTS_REVIEW_FILENAME])
+    checks = []
+    for row in rows:
+        item_id = str(row.get("id") or "")
+        if row.get("disposition") not in {"definition_only", "attested"} or not re.fullmatch(r"r[1-9][0-9]*", item_id):
+            continue
+        code = f"{PENDING_CHECK_PREFIX}{item_id.upper()}_{review_sha}"
+        action = _pending_check_action(row, plan)
+        card = action.get("decision_context")
+        if card is not None:
+            if progress and progress.choices.get(code) == card["confirm_action"]:
+                continue
+            card.update(study_revision=revision, run_id=run_id, review_sha256=review_sha, check_code=code)
+            card["card_sha256"] = canonical_sha256(card)
+        quote = _text(row.get("quote"), _QUOTE_LIMIT)
+        checks.append({"code": code, "item_id": item_id, "question": quote, **action})
+    return checks
+
+
+def confirm_pending_plan_check(
+    study: Mapping[str, Any], run: Mapping[str, Any], payloads: Mapping[str, Any],
+    code: str, option: str, digest: str | None, *, system: bool,
+) -> dict[str, Any]:
+    """Record acknowledgment of this plan's existing policy with review-choice provenance."""
+    from .plan_decisions import PlanDecisionError
+    from .plan_review_progress import record_choice
+
+    card = next(
+        (item.get("decision_context") for item in pending_plan_checks(study, run, payloads) if item["code"] == code),
+        None,
+    )
+    if not card or option != card["confirm_action"] or not digest or not hmac.compare_digest(digest, card["card_sha256"]):
+        raise PlanDecisionError("plan_decision_system_default_invalid", "Select the current recommended plan check.")
+    source = "system" if system else "user"
+    record_choice(before=study, after=study, run=run, decision_code=code, option_id=option,
+                  confirmation_source=source)
+    return {"ok": True, "code": "plan_decision_confirmed", "status": "confirmed",
+            "confirmation_source": source, "next_action": "continue_review",
+            "study_context_revision": study["revision"]}
+
+
+def phenotyping_open_scope(payloads: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Describe partial phenotyping coverage without changing the approval judgment."""
+    from easyicu.research_agent.planning.requirement_coverage import phenotyping_owner_steps
+    from easyicu.research_agent.schema import AnalysisPlan
+
+    rows = _bound_review_rows(payloads)
+    if not rows or not any(
+        row.get("kind") == "phenotyping" and row.get("disposition") == "not_covered" for row in rows
+    ):
+        return None
+    try:
+        has_subtypes = bool(phenotyping_owner_steps(AnalysisPlan.model_validate(payloads["agent_plan.json"])))
+    except ValueError:
+        return None
+    return {
+        "reason": {
+            "en": "The review found no typed analysis covering the full scope of this requirement. Keep it open for plan revision.",
+            "zh": "审阅未找到覆盖此要求完整范围的结构化分析。此项保留为待解决事项，留待修订方案。",
+        },
+        **({"covered_part": {
+            "en": "The plan includes a typed subtype-identification step.",
+            "zh": "计划包含结构化的亚型识别步骤。",
+        }} if has_subtypes else {}),
+    }
 
 
 def has_requirement_records(payloads: Mapping[str, Any]) -> bool:
