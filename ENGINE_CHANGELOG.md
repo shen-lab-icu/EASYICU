@@ -6,8 +6,8 @@
   Both rolling windows use creatinine measurements taken strictly before the
   current timestamp. In the full MIMIC-IV serial comparison against
   `91bc23170`, baseline changed in 100 stays and stage changed in
-  30 stays in the first 24 h. Over the whole stay, baseline changed in
-  170 stays and stage changed in 40 stays. Counts are rounded
+  20 stays in the first 24 h. Over the whole stay, baseline changed in
+  170 stays and stage changed in 30 stays. Counts are rounded
   down to the nearest 10 and nonzero counts below 10 are suppressed.
   See the lane D `d2_ld8k/measure.tsv` ledger.
   [KDIGO 2012, Kidney International Supplements 2(1), p. 19](https://doi.org/10.1038/kisup.2011.32).
