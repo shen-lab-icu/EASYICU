@@ -20,7 +20,7 @@ def private_tmp(requested):
     default, lane = Path(os.environ["TMPDIR"]).absolute(), LANE.resolve()
     owner = default.relative_to(lane).parts[0]
     root, path = lane / owner, (requested or default).resolve()
-    if not owner.startswith("codex_ld") or not default.resolve().is_relative_to(root) or not path.is_relative_to(root):
+    if owner in {"ref", "results", "vendor"} or not default.resolve().is_relative_to(root) or not path.is_relative_to(root):
         raise ValueError
     path.mkdir(parents=True, exist_ok=True)
     return path

@@ -50,4 +50,6 @@ one quantity and window. Discovery uses the module filenames.
 
 The 98% threshold uses the observed union. Both-missing is counted separately
 and included in a secondary rate. Numeric rates require at least ten errors and
-ten agreements. Counts floor to tens. Stay values remain in process memory.
+ten agreements. A cohort of at least 450 may report ≥98 when fewer than ten
+errors remain even at the worst suppressed count. The secondary rate also
+requires at least ten both-missing comparisons. Counts floor to tens.

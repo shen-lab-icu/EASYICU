@@ -196,6 +196,8 @@ def tolerance(x, spec):
 def equal(x, y, spec):
     return (x.isna() & y.isna()) | ((x - y).abs() <= tolerance(x, spec))
 def agreement(n, errors):
+    if errors < 10 and n >= 450:
+        return "≥98", True
     if min(errors, n - errors) < 10:
         return "NA", None
     tenths = (n - errors) * 1000 // n
@@ -230,7 +232,7 @@ def metrics(ref, easy, stays, spec, diagnostics=None, assessable=None):
     for name, (owner, mask) in (diagnostics or {}).items():
         if name in reserved or not pd.api.types.is_bool_dtype(mask) or not mask.index.is_unique or not mask.index.isin(stays).all():
             raise ValueError
-        masks[name] = mask.reindex(stays).fillna(False) & ~narrow
+        masks[name] = mask.reindex(stays).fillna(False) & ~agree
         residual = residual & ~masks[name]
         owners[name] = owner
     masks["unexplained"] = residual
@@ -238,10 +240,11 @@ def metrics(ref, easy, stays, spec, diagnostics=None, assessable=None):
     negative = na_zero
     if assessable is not None:
         negative = negative | ((x.eq(0) | y.eq(0)) & ~assessable.reindex(stays, fill_value=False))
+    negative &= ~agree & ~(x.gt(0) | y.gt(0))
     assessment = ((x.gt(0) & ~y.gt(0)).sum(), (y.gt(0) & ~x.gt(0)).sum(), negative.sum())
     return dict(n_union=r10(n), n_observed=r10(n - missing), n_ref=r10(x.count()), n_easy=r10(y.count()),
                 n_both=r10(both.sum()), both_missing=r10(missing), rate=rate, passes=passes,
-                rate_with_missing=agreement(n, errors)[0] if passes is not None else "NA",
+                rate_with_missing=agreement(n, errors)[0] if missing >= 10 and passes is not None else "NA",
                 rate_1min=agreement(n - missing, (n - narrow.sum()))[0] if spec.grid_hour else "NA",
                 assessment=tuple(map(r10, assessment)),
                 ref_dist=distribution(x, spec.categories), easy_dist=distribution(y, spec.categories),

@@ -1,5 +1,4 @@
-"""Cohort descriptors and hospital mortality flag."""
-from .core import ID, ConceptSpec, equal
+from .core import ID, ConceptSpec, equal, r10
 SQL = "mimiciv_derived.icustay_detail"
 def reference(ctx, spec):
     column = {"age": "FLOOR(admission_age)", "los_icu": "los_icu",
@@ -19,8 +18,12 @@ def diagnose(ctx, spec, ref, easy):
             SELECT stay_id, DATE_DIFF('microseconds', icu_intime, icu_outtime) / 86400000000.0 AS value
             FROM {SQL}""")
         category = "stock_los_precision"
-    x = data.set_index(ID)["value"].reindex(ctx.stays)
-    return {category: ("reference-choice", equal(x, easy.reindex(ctx.stays), spec) & x.notna())}
+    x, y = data.set_index(ID)["value"].reindex(ctx.stays), easy.reindex(ctx.stays)
+    matched = x.notna() & equal(x, y, spec)
+    if spec.grid_hour:
+        n = (matched & ~equal(ref.reindex(ctx.stays), y, spec)).sum()
+        ctx.scratch.setdefault("report_notes", []).append(f"{ctx.layer} LOS stock rounding reconciled count {r10(n)}")
+    return {category: ("reference-choice", matched)}
 CONCEPTS = [
     ConceptSpec("age", "age", None, "max", reference,
                 "Stock `demographics/icustay_detail.sql` computes fractional age at hospital admission. "

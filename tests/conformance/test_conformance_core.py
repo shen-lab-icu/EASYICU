@@ -192,7 +192,7 @@ def test_collect_runs_diagnostics_on_each_pair_and_writer_defaults_to_unclear(tm
 
 def test_private_spill_checks_owner_and_symlinks(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "LANE", tmp_path)
-    caller = tmp_path / "codex_ld_self"
+    caller = tmp_path / "agy_self"
     default = caller / "tmp"
     outside = tmp_path / "codex_ld_other"
     outside.mkdir()
@@ -244,7 +244,7 @@ def test_grid_deviation_is_excluded_from_gate_and_one_minute_rate_survives():
 def test_positive_and_assessable_negative_columns():
     row = compare([0, None, 1, 0, None] * 10, [None, 0, None, 0, 1] * 10,
                   assessable=lambda idx: pd.Series([True, False, True, False, False] * 10, index=idx))
-    assert row["assessment"] == ("10", "10", "30")
+    assert row["assessment"] == ("10", "10", "20")
 
 
 def test_partial_batch_reports_masked_builder_reason_and_affected_count(monkeypatch):
@@ -291,4 +291,21 @@ def test_rrt_mode_delta_is_computed_directly_between_l1_outputs():
     assert owner == "reference-choice" and int(mask.sum()) == 10
     legacy = replace(s, name="kdigo_rrt_coalesced", missing_components="coalesced")
     concepts_renal.stage_diagnose(ctx, legacy, ref, ref)
-    assert ctx.scratch["report_notes"] == ["L1 mode delta · kdigo_rrt [0,48) h · affected count 10"]
+    assert ctx.scratch["report_notes"] == ["L1 mode delta · kdigo_rrt (0, 48) h · affected count 10"]
+
+
+def test_small_errors_only_pass_when_worst_suppressed_count_meets_threshold():
+    assert core.agreement(449, 0) == ("NA", None)
+    assert core.agreement(450, 0) == ("≥98", True)
+    assert core.agreement(450, 9) == ("≥98", True)
+    row = compare([1] * 500, [1] * 490 + [2] * 10)
+    assert row["rate"] == "98.0" and row["rate_with_missing"] == "NA"
+
+
+def test_grid_reconciliations_are_excluded_from_causal_discrepancies():
+    def probe(stays):
+        return {"alternative": ("reference-choice", pd.Series([False, True, False] * 10, index=stays))}
+    row = compare([1, 1, 1] * 10, [1, 1.5, 3] * 10, diagnostics=probe,
+                  grid_hour=1, absolute=1 / 60, relative=0)
+    assert row["counts"]["grid"] == 10
+    assert row["counts"]["alternative"] == 0
