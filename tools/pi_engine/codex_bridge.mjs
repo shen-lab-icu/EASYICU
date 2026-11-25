@@ -5,6 +5,12 @@ import { pathToFileURL } from "node:url";
 const [mode, modelId = "gpt-6-luna", effort = "medium"] = process.argv.slice(2);
 const modDir = process.env.PI_ENGINE_NODE_MODULES;
 if (!modDir) { process.stderr.write("missing_node_modules\n"); process.exit(2); }
+if (["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].some((k) => process.env[k])) {
+  // Node fetch ignores *_PROXY env; route pi-ai calls through the host proxy the gateway passes in.
+  const { createRequire } = await import("node:module");
+  const { setGlobalDispatcher, EnvHttpProxyAgent } = createRequire(path.join(modDir, "/"))("undici");
+  setGlobalDispatcher(new EnvHttpProxyAgent());
+}
 const { ModelRuntime } = await import(pathToFileURL(path.join(modDir, "@earendil-works/pi-coding-agent/dist/index.js")).href);
 const rtOpts = { allowModelNetwork: mode !== "--check-offline", ...(process.env.PI_ENGINE_AUTH_PATH ? { authPath: process.env.PI_ENGINE_AUTH_PATH } : {}) };
 const rt = await ModelRuntime.create(rtOpts);
