@@ -1,0 +1,102 @@
+"""Bound the published catalog while exercising full validator dispatch."""
+
+import json
+
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import all_tools, catalog, dispatch
+from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
+from easyicu.research_agent.schema import ResearchContext
+
+
+_VALIDATOR = "pe_validators_robustness_independence"
+_REPAIR_HINT = "Validated by the engine; an invalid value returns invalid_fields with the failing path."
+
+
+def _compact(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+@pytest.fixture
+def tool_context(tmp_path):
+    return ToolContext("synthetic", "synthetic", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
+
+
+@pytest.fixture
+def validator_arguments():
+    # Recreate the clean robustness fixture from test_w2b_validators.py locally.
+    context = ResearchContext.model_validate({
+        "research_question": "How do the observed groups differ?",
+        "cohort": {"cohort_name": "synthetic", "database": "miiv", "n_stays": 100},
+        "variables": [{"name": name, "dtype": "float64"} for name in ("endpoint", "related_endpoint")],
+        "target_outcome": "endpoint",
+    })
+    variant = RobustnessSpec("variant", "outcome", "Change endpoint", outcome_override={"column": "related_endpoint"})
+    return {"context": context.model_dump(mode="json"), "variants": [variant.to_dict()]}
+
+
+def test_catalog_budget():
+    published = catalog(EngineConfig(engine="pi"))
+    assert max(len(_compact(tool)) for tool in published) <= 12_000
+    assert len(_compact(published)) <= 120_000
+
+
+def test_catalog_only_shallows_oversized_schemas():
+    config = EngineConfig(engine="pi")
+    published = {row["name"]: row["parameters"] for row in catalog(config)}
+    specs = all_tools(config)
+    assert published.keys() == {spec.name for spec in specs}
+    small = large = 0
+    for spec in specs:
+        full = spec.params.model_json_schema()
+        if len(_compact(full)) > 6_000:
+            large += 1
+            assert "$defs" not in published[spec.name]
+            assert published[spec.name].get("required") == full.get("required")
+            assert published[spec.name]["properties"].keys() == full["properties"].keys()
+            continue
+        small += 1
+        properties = full.get("properties", {})
+        if spec.group == "methods" and "table_path" in properties:
+            properties.update(
+                idea_id={"type": "string", "description": "Discovery idea name."},
+                spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."},
+            )
+        assert _compact(published[spec.name]) == _compact(full), spec.name
+    assert small and large
+
+
+def test_dispatch_rejects_invalid_nested_arguments(tool_context, validator_arguments):
+    validator_arguments.update(variants=[], plan={
+        "research_question": "How do the observed groups differ?",
+        "steps": [{"step_id": [], "planned_analysis_role": "synthetic_unsupported"}],
+    })
+    result = dispatch(_VALIDATOR, validator_arguments, tool_context)
+    assert result.get("error_code") == "pe_invalid_arguments"
+    assert result["status"] == "error" and result["guard"] == "passed"
+    fields = dict(entry.split(": ", 1) for entry in result["data"]["invalid_fields"])
+    assert "string" in fields["plan.steps[].step_id"]
+    assert "string" in fields["plan.steps[].intent"]
+    assert all(role in fields["plan.steps[].planned_analysis_role"] for role in ("primary", "auxiliary"))
+    assert "synthetic_unsupported" not in str(result)
+    assert len(result["data"]["invalid_fields"]) <= 10
+    assert all(len(entry) <= 300 for entry in result["data"]["invalid_fields"])
+    schema = next(row["parameters"] for row in catalog(tool_context.config) if row["name"] == _VALIDATOR)
+    assert "$defs" not in schema
+
+
+def test_valid_full_document_still_passes(tool_context, validator_arguments):
+    result = dispatch(_VALIDATOR, validator_arguments, tool_context)
+    assert result == {
+        "status": "ok",
+        "summary": "Advisory check found no issues.",
+        "data": {"findings": [], "more_findings": False},
+        "files": [],
+        "guard": "passed",
+    }
+    schema = next(row["parameters"] for row in catalog(tool_context.config) if row["name"] == _VALIDATOR)
+    assert schema["properties"]["context"] == {
+        "type": "object",
+        "description": f"Recorded aggregate research context.\n{_REPAIR_HINT}",
+    }

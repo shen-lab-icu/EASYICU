@@ -1,0 +1,15 @@
+{
+  "rule_id": "replication_claims",
+  "validator": "pe_validators_replication",
+  "kind": "paraphrase_set",
+  "data": {
+    "claim": "\\b(?:replicated|replication (?:confirmed|succeeded)|reproduced|independently confirmed|externally validated|external validation in|consistent (?:across|between) (?:the )?(?:\\w+ )?databases|concordan(?:t|ce) (?:across|between)|agreement across (?:the )?databases)\\b|复现|重现|重复验证|外部验证|(?:各|跨|不同)数据库(?:间|之间|中)?(?:结果)?一致|数据库间(?:结果)?一致",
+    "qualified": "\\b(?:not|never|no|whether|could|will|planned to|failed to|attempted to)\\b(?:\\s+\\w+){0,3}\\s*$|(?:未能?|没有|无法|尝试|拟|计划|是否)[^，。；]{0,12}$",
+    "consistency": "\\b(?:consistent|concordant|agreement)\\b|一致",
+    "same": "\\b(?:same|matching) direction\\b|同向|方向一致",
+    "opposite": "\\b(?:opposite|reverse[d]?) direction\\b|方向相反|反向",
+    "discordance": "\\b(?:discordant|inconsistent)\\b|不一致",
+    "high": "\\b(?:positive association|(?:higher|increased|greater) (?:odds|hazard|risk|effect))\\b|正相关|正向关联|风险升高",
+    "low": "\\b(?:negative association|(?:lower|decreased|reduced) (?:odds|hazard|risk|effect))\\b|负相关|负向关联|风险降低"
+  }
+}

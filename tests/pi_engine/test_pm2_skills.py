@@ -261,7 +261,7 @@ def test_pi_coding_agent_1_6_0_loader_accepts_all_skills() -> None:
 PI_ENGINE_DIR = Path(__file__).resolve().parents[2] / "src/easyicu/pi_engine"
 RUNNER = Path(__file__).resolve().parents[2] / "tools/pi_engine/pi_runner.mjs"
 PROMPT_ONLY_PATTERNS = (
-    re.compile(r"\bho30\b", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9_])ho30(?![A-Za-z0-9_])", re.IGNORECASE),  # word-bounded, no path-like escape
     re.compile(r"\b(?:de|e)\d+(?:_\w+)?\b", re.IGNORECASE),  # question ids
     re.compile(r"sepsis|mimic|eicu|hirid|aumc|sicdb", re.IGNORECASE),  # item wording / expected definitions
 )

@@ -1,0 +1,6 @@
+{
+  "rule_id": "viability_predictor_fraction",
+  "validator": "pe_validators_viability",
+  "kind": "threshold",
+  "data": 0.5
+}

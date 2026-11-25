@@ -345,7 +345,7 @@ def observe(name, args: Mapping, ctx, dispatch):
 
         receipts = _events(ctx, _BINDINGS)
         args = dict(args)
-        explicit = "idea_id" in args or "spec_hash" in args
+        bound = "idea_id" in args or "spec_hash" in args
         idea = args.pop("idea_id", None)
         claimed_hash = args.pop("spec_hash", None)
         try:
@@ -360,7 +360,6 @@ def observe(name, args: Mapping, ctx, dispatch):
                               if _registered_spec(ctx, row["idea_id"], receipts)[0].method.arguments["table_path"]
                               == args.get("table_path")]
             idea = candidates[0] if len(candidates) == 1 else None
-        bound = explicit or idea is not None
         started = _utc_now()
         spec, digest, frozen = _registered_spec(ctx, idea, receipts) if idea else (None, None, None)
         status, changed, order = _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts)

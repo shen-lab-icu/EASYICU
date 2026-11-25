@@ -238,6 +238,25 @@ def test_unlabelled_logistic_keeps_native_result(engine, monkeypatch):
     assert attempt["primary"]["estimate"] == baseline["data"]["estimates"][0]["estimate"]
 
 
+def test_frozen_spec_on_the_same_table_does_not_bind_an_unlabelled_call(engine, monkeypatch):
+    """A frozen protocol must not change an unbound call that merely reuses its table (S2520)."""
+    ctx, _ = engine
+    assert _freeze(engine)["status"] == "ok"
+    assert _build(engine)["status"] == "ok"
+    args = _spec()["method"]["arguments"]
+    method = next(tool for tool in tools_methods.TOOLS if tool.name == "pe_methods_synthetic")
+    fixture = method.run(method.params.model_validate(args), ctx)  # model ids are per call; pin one result
+    monkeypatch.setattr(tools_methods, "TOOLS", tuple(
+        replace(tool, run=lambda *_: fixture) if tool.name == "pe_methods_synthetic" else tool
+        for tool in tools_methods.TOOLS
+    ))
+    enabled = registry.dispatch("pe_methods_synthetic", dict(args), ctx)
+    disabled = replace(ctx, config=EngineConfig(engine="pi", disabled_tool_groups=["safeguards"]))
+    baseline = registry.dispatch("pe_methods_synthetic", dict(args), disabled)
+    assert baseline["status"] == "ok"
+    assert json.dumps(enabled, sort_keys=True) == json.dumps(baseline, sort_keys=True)
+
+
 def _recorded_attempt(engine):
     ctx, _ = engine
     digest = _freeze(engine)["data"]["sha256"]

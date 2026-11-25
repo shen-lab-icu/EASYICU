@@ -4,6 +4,8 @@ from argparse import ArgumentParser
 import importlib
 import json
 import os
+from datetime import datetime, timedelta, timezone
+from itertools import count
 from pathlib import Path
 import re
 import shutil
@@ -87,8 +89,8 @@ def load_engine_config(config_json: str | None) -> EngineConfig:
     return EngineConfig.model_validate({"engine": "pi", **parsed})
 
 
-def load_research_system_prompt(config: EngineConfig) -> str:
-    if (env_file := os.environ.get("PI_ENGINE_SYSTEM_PROMPT_FILE")) and Path(env_file).is_file():
+def load_research_system_prompt(config: EngineConfig, *, allow_env: bool = True) -> str:
+    if allow_env and (env_file := os.environ.get("PI_ENGINE_SYSTEM_PROMPT_FILE")) and Path(env_file).is_file():
         return Path(env_file).read_text(encoding="utf-8")
     registry = importlib.import_module("easyicu.pi_engine.registry")
     if callable(fn := getattr(registry, "research_system_prompt", None)):
@@ -119,14 +121,14 @@ def replay_timing(root: Path, trace: list[dict[str, Any]], timing_mod, write_jso
     return result
 
 
-def prepare_pi_config_bundle(root: Path, config: EngineConfig) -> tuple[Path, Path, Path, list[dict[str, Any]]]:
+def prepare_pi_config_bundle(root: Path, config: EngineConfig, *, locked: bool = False) -> tuple[Path, Path, Path, list[dict[str, Any]]]:
     registry = importlib.import_module("easyicu.pi_engine.registry")
     bundle = root / "pi_config"
     bundle.mkdir(mode=0o700, exist_ok=True)
     catalog_entries = list(registry.catalog(config))
     catalog_path, prompt_path, skills_dst = bundle / "tool_catalog.json", bundle / "system_prompt.md", bundle / "pi_skills"
-    catalog_path.write_text(json.dumps(catalog_entries, indent=2) + "\n", encoding="utf-8")
-    prompt_path.write_text(load_research_system_prompt(config), encoding="utf-8")
+    catalog_path.write_text(json.dumps(catalog_entries, separators=(",", ":")), encoding="utf-8")
+    prompt_path.write_text(load_research_system_prompt(config, allow_env=not locked), encoding="utf-8")
     catalog_path.chmod(0o400)
     prompt_path.chmod(0o400)
     skills_dst.mkdir(mode=0o700, exist_ok=True)
@@ -139,23 +141,24 @@ def prepare_pi_config_bundle(root: Path, config: EngineConfig) -> tuple[Path, Pa
     return prompt_path, catalog_path, skills_dst, catalog_entries
 
 
-def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_spec: str | None = None, model: str = DEFAULT_MODEL, stub: bool = False, synthetic: bool = False, config_json: str | None = None, skip_collect: bool = False) -> int:
+def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_spec: str | None = None, model: str = DEFAULT_MODEL, stub: bool = False, synthetic: bool = False, config_json: str | None = None, skip_collect: bool = False, source_override: dict[str, str] | None = None) -> int:
     launch_mod, meter_mod, stage_mod, timing_mod, collect_mod = (import_s2432(n) for n in ("launch", "meter", "stage", "timing", "collect"))
     LaunchError, root = launch_mod.LaunchError, root.resolve()
+    locked = source_override is not None
     if not private_root(root):
         raise LaunchError("invalid_run_root")
     if normalized := normalize_cpus_spec(cpus_spec or os.environ.get("S2432_CPUS")):
         os.environ["S2432_CPUS"] = normalized
     if not (root / "stage.json").exists():
-        if root.exists():
+        if root.exists() or locked:
             raise LaunchError("run_dir_exists_without_stage")
         (stage_synthetic_run if synthetic else stage_pi_run)(qid, seed, root, arm=arm)
     stage = json.loads((root / "stage.json").read_text(encoding="utf-8"))
-    if stage.get("arm") != arm or stage.get("qid") != qid:
+    if stage.get("arm") != arm or stage.get("qid") != qid or bool(stage.get("evo")) != locked:
         raise LaunchError("invalid_attempt_metadata")
     meter_mod.verify_stage(root, stage)
     relay = None if stub else (os.environ.get("PI_ENGINE_RELAY_BASE_URL") or os.environ.get("C180_RELAY_BASE_URL"))
-    if not stub and not stage.get("literature_staged"):
+    if not stub and not locked and not stage.get("literature_staged"):
         raise LaunchError("literature_packet_missing")
     api_key = os.environ.get("PI_ENGINE_RELAY_API_KEY") or os.environ.get("C180_RELAY_API_KEY")
     node_bin, modules = node_binary(), pi_node_modules()
@@ -168,10 +171,17 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
     cpus = launch_mod.cpu_slot()
     os.sched_setaffinity(0, cpus)
     config = load_engine_config(config_json)
-    prompt_path, catalog_path, skills_dir, catalog_entries = prepare_pi_config_bundle(root, config)
+    prompt_path, catalog_path, skills_dir, catalog_entries = prepare_pi_config_bundle(root, config, locked=locked)
     if not (allowed_tools := {entry["name"] for entry in catalog_entries}):
         raise LaunchError("empty_tool_catalog")
     wall_seconds = int(os.environ.get("PI_ENGINE_WALL_SECONDS", str(meter_mod.WALL_SECONDS)))
+    ticks = count()
+
+    def event_time() -> str:
+        if stub and locked:
+            return (datetime(2000, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=next(ticks))).isoformat()
+        return meter_mod.utc_now()
+
     with (root / "events.jsonl").open("x", encoding="utf-8") as events_sink, (root / "guard.jsonl").open("x", encoding="utf-8") as guard_sink:
         (root / "codex.stderr.log").touch(exist_ok=False)
         for name in ("runtime", "runtime/home", "runtime/tmp", "bridge"):
@@ -184,7 +194,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             raise LaunchError("leak_self_test_failed")
         fd = os.open(bridge, os.O_DIRECTORY)
         try:
-            gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=meter_mod.utc_now)
+            gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=event_time, source_override=source_override, skills_dir=root / "skills/pi_skills" if locked else None)
         finally:
             os.close(fd)
         with gateway:
@@ -192,7 +202,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             service.start()
             started, started_utc, failure, exit_code = time.monotonic(), meter_mod.utc_now(), None, 125
             gateway.stamp("event_msg", "task_started")
-            gateway.audit(events_sink, {"type": "task.started", "timestamp": started_utc, "qid": qid, "arm": arm})
+            gateway.audit(events_sink, {"type": "task.started", "timestamp": event_time() if locked else started_utc, "qid": qid, "arm": arm})
             try:
                 with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
                     expected = pi_sandbox._cmdline(proc.pid)
@@ -205,11 +215,12 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                     exit_code = proc.returncode
             finally:
                 gateway.stamp("event_msg", "task_complete")
-                gateway.audit(events_sink, {"type": "task.complete", "timestamp": meter_mod.utc_now(), "exit_code": exit_code})
+                gateway.audit(events_sink, {"type": "task.complete", "timestamp": event_time(), "exit_code": exit_code})
                 gateway.shutdown()
                 service.join()
             gateway.write_replay(root / "work/code/pe_tool_replay.py")
-            gateway.write_failed_calls(root / "failed_tool_calls.json")
+            if not locked:
+                gateway.write_failed_calls(root / "failed_tool_calls.json")
             failure = failure or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
             exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)

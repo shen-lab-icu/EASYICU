@@ -1,0 +1,6 @@
+{
+  "rule_id": "viability_minimum_levels",
+  "validator": "pe_validators_viability",
+  "kind": "threshold",
+  "data": 2
+}

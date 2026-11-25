@@ -1,0 +1,10 @@
+{
+  "rule_id": "manuscript_completeness",
+  "validator": "pe_validators_manuscript_completeness",
+  "kind": "required_statements",
+  "data": [
+    "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
+    "MANUSCRIPT_REQUIRED_SECTION_INCOMPLETE",
+    "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY"
+  ]
+}
