@@ -1,11 +1,16 @@
 {
   "baseline_change_summary": {
-    "source_digest_changes": [
-      "src/easyicu/research_agent/agents/planner.py",
-      "src/easyicu/research_agent/planning/cohort_contract.py",
-      "src/easyicu/resources.py"
-    ],
-    "summary_changes": {}
+    "source_digest_changes": [],
+    "summary_changes": {
+      "max_planner_with_resources_bytes": {
+        "now": 63520,
+        "was": 63482
+      },
+      "max_planner_without_resources_bytes": {
+        "now": 59112,
+        "was": 59074
+      }
+    }
   },
   "baseline_history": [
     {
@@ -444,9 +449,23 @@
         "src/easyicu/resources.py"
       ],
       "summary_changes": {}
+    },
+    {
+      "reason": "wsfix 1d5d1b675 published sep3 + vancomycin_piperacillin_tazobactam (catalog 373 -> 375): planner typed context +38 B (task 5, ~9 tokens); historical ceilings hold; schema.py untouched",
+      "source_digest_changes": [],
+      "summary_changes": {
+        "max_planner_with_resources_bytes": {
+          "now": 63520,
+          "was": 63482
+        },
+        "max_planner_without_resources_bytes": {
+          "now": 59112,
+          "was": 59074
+        }
+      }
     }
   ],
-  "baseline_reason": "C153b registered concept variants (2026-11-24): source identity only for agents/planner.py (registered variants offered only when bound to a column), planning/cohort_contract.py (shared registry + typed unregistered_definition guard) and resources.py (common variant registry). Every measured size/token summary unchanged; synthetic Planner/Writer request bytes matched across tips (C153b final.md). schema.py untouched.",
+  "baseline_reason": "wsfix 1d5d1b675 published sep3 + vancomycin_piperacillin_tazobactam (catalog 373 -> 375): planner typed context +38 B (task 5, ~9 tokens); historical ceilings hold; schema.py untouched",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -494,8 +513,8 @@
   "summary": {
     "coder_resource_provider_calls": 0,
     "max_coder_resource_prompt_bytes": 2255,
-    "max_planner_with_resources_bytes": 63482,
-    "max_planner_without_resources_bytes": 59074,
+    "max_planner_with_resources_bytes": 63520,
+    "max_planner_without_resources_bytes": 59112,
     "max_resource_added_bytes": 4565,
     "selected_resource_count": 7,
     "task_count": 9
@@ -1086,15 +1105,15 @@
       "know_how_prompt_bytes": 3872,
       "planner_with_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 15871,
+        "approx_input_tokens": 15880,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 50630,
+            "bytes": 50668,
             "included": true,
             "required": true,
-            "sha256": "a84bc7a188b4a505951f4e46d7a57e0765d84f2d5294515830598fe9ddbf880a"
+            "sha256": "379fadc2435cbad7c932ebe4fa6f884b6b04fe31c6a716f57533bb96a81c5316"
           },
           "reviewed_protocol_resources": {
             "authority_bound": true,
@@ -1105,27 +1124,27 @@
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 63482,
+        "total_bytes": 63520,
         "truncated_strings": false,
-        "user_bytes": 55038
+        "user_bytes": 55076
       },
       "planner_without_resources": {
         "analysis_type_catalog_detail": "full",
-        "approx_input_tokens": 14769,
+        "approx_input_tokens": 14778,
         "limit_bytes": 120000,
         "segments": {
           "planner_contract_and_typed_context": {
             "authority_bound": true,
-            "bytes": 50630,
+            "bytes": 50668,
             "included": true,
             "required": true,
-            "sha256": "a84bc7a188b4a505951f4e46d7a57e0765d84f2d5294515830598fe9ddbf880a"
+            "sha256": "379fadc2435cbad7c932ebe4fa6f884b6b04fe31c6a716f57533bb96a81c5316"
           }
         },
         "system_bytes": 8444,
-        "total_bytes": 59074,
+        "total_bytes": 59112,
         "truncated_strings": false,
-        "user_bytes": 50630
+        "user_bytes": 50668
       },
       "planning_contract_bytes": 6797,
       "planning_contract_sha256": "e004ee08cb5fce9b9e1486479caf6db5074f9447cb5585bc479936bd53464d7d",
