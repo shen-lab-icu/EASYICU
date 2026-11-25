@@ -41,19 +41,28 @@ def lock_catalog(catalog, signed):
         signed["__catalog__/bytes"] = str(len(data))
 
 
-def snapshot_allowed(task, registry_path):
+class _Stop(RuntimeError):
+    pass
+
+
+def run_binding(run_dir: Path, out: Path | None) -> dict:
     try:
-        task_spec = loads((task / "task.json").read_bytes())
-        snapshot = task_spec["snapshot_id"]
-        registry = loads(Path(registry_path).read_bytes())
-        role = registry.get("snapshots", registry)[snapshot]["role"]
-        engine = task / "engine/task.json"
-        spec = loads(engine.read_bytes()) if engine.exists() else task_spec
-        return role in {"evolve", "dev"} and all(
-            study["snapshot"] == snapshot for study in spec.get("studies", {}).values()
-        )
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
+        status = (out or run_dir) / "status.json"
+        doc = loads(status.read_bytes()) if status.is_file() else {}
+        if doc.get("status") == "failed":
+            raise _Stop("isolation", doc["reason"])
+        if out is None:
+            return {}
+        keys = ("snapshot_id", "role", "registry_entry_sha256", "manifest_sha256")
+        studies = loads((out / "pre.lock").read_bytes())["studies"]
+        locked = {name: {k: study[k] for k in keys} for name, study in studies.items()}
+        if locked and all(
+            b["role"] == "evolve" and None not in b.values() for b in locked.values()
+        ):
+            return {"studies": locked}
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        pass
+    raise _Stop("isolation")
 
 
 def run_audit(out):

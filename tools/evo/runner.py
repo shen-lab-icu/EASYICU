@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .locks import IntegrityError, snapshot_allowed
+from .locks import IntegrityError, _Stop, run_binding
 
 CAUSES = frozenset(
     "cohort_definition variable_mapping window unit estimator ci_method "
@@ -113,10 +113,6 @@ def _git(root, *args, patch=None):
     return result.stdout.decode().strip()
 
 
-class _Stop(RuntimeError):
-    pass
-
-
 def run_rounds(
     skills_root,
     evolve_items: list[str],
@@ -139,7 +135,6 @@ def run_rounds(
     signed_manifest: dict[str, str],
     tasks: dict[str, Path] | None = None,
     stub: bool = False,
-    registry_path: Path = Path.home() / "easyicu_dev9/eval_registry/snapshots.json",
 ):
     if not stub and audit is None:
         raise IntegrityError("audit is required for non-stub rounds")
@@ -172,16 +167,16 @@ def run_rounds(
         task = task or tasks[item]
         nonlocal attempts
         limit()
-        if not stub and not snapshot_allowed(task, registry_path):
-            raise _Stop("isolation")
         attempts += 1
         verify(tree)
+        run_dir, out = work / "runs" / str(attempts), None
         try:
-            out = run(item, tree, task, work / "runs" / str(attempts))
+            out = run(item, tree, task, run_dir)
         finally:
             verify(tree)
-        if audit:
-            note("run", item_id=item, seed_honoured=False, **audit(out))
+            bindings = {} if stub else run_binding(run_dir, out)
+        fields = audit(out) if audit else {}
+        note("run", item_id=item, seed_honoured=False, stub=stub, **bindings, **fields)
         checks = score(out)
         return out, {key for key in checks if checks[key]}, set(checks)
 
@@ -224,6 +219,7 @@ def run_rounds(
         return passed, gain, regressions
 
     reason = "max_rounds"
+    stop_fields = {}
     try:
         if not repairable <= CAUSES:
             raise _Stop("integrity")
@@ -336,10 +332,11 @@ def run_rounds(
                     if receipt.accept:
                         break
     except _Stop as error:
-        reason = str(error)
+        reason, *detail = error.args
+        stop_fields = {"engine_reason": detail[0]} if detail else {}
     except RuntimeError as error:
         reason = STOP_ERRORS.get(type(error).__name__)
         if reason is None:
             raise
-    note("stop", reason=reason, commit=incumbent)
+    note("stop", reason=reason, commit=incumbent, **stop_fields)
     return RoundResult(incumbent, reason)

@@ -216,30 +216,10 @@ def test_explicit_task_mount_can_probe(tmp_path, scenario):
     assert charged == 1
 
 
-@pytest.mark.parametrize("role", ["evolve", "dev", "held_out", None])
-def test_snapshot_role_checked_before_engine(tmp_path, scenario, role):
-    tasks = {
-        item: tmp_path / "work" / "tasks" / item for item in ["EVX01", "EVX02", "EVX03"]
-    }
-    for task_dir in tasks.values():
-        task_dir.mkdir(parents=True)
-        (task_dir / "task.json").write_text(json.dumps({"snapshot_id": "synthetic"}))
-        for probe in ("original", "second"):
-            (task_dir / probe).mkdir()
-            (task_dir / probe / "task.json").write_text(
-                json.dumps({"snapshot_id": "synthetic"})
-            )
-    registry = tmp_path / "registry.json"
-    snapshots = {} if role is None else {"synthetic": {"role": role}}
-    registry.write_text(json.dumps({"snapshots": snapshots}))
-    result, rows, charged = execute(
-        tmp_path, scenario, tasks=tasks, stub=False, registry_path=registry
-    )
-    if role in {"evolve", "dev"}:
-        assert charged == 1
-    else:
-        assert result.stop_reason == "isolation" and charged == 0
-        assert [row["kind"] for row in rows] == ["stop"]
+def test_single_registry_parser():
+    forbidden = ("snapshots.json", "eval_registry", "snapshot_allowed")
+    for path in Path("tools/evo").rglob("*.py"):
+        assert all(term not in path.read_text() for term in forbidden)
 
 
 def test_empty_proposal_stops_without_query(tmp_path, scenario):
