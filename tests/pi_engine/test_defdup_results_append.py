@@ -76,7 +76,23 @@ def test_record_reports_only_superseded_bare_definitions(ctx):
 
     assert "superseded" not in submit(definition())
     assert submit(definition(variant="adjusted"))["superseded"] == [
-        {"role": "exposure", "key": "lact"}
+        'exposure:lact'
     ]
     assert "superseded" not in submit(definition(variant="adjusted"))
     assert "superseded" not in submit(definition())
+
+
+def test_dispatch_reports_superseded_through_guard(ctx):
+    from easyicu.pi_engine import registry
+
+    args = {"question": "Q", "database": "synthetic"}
+    first = registry.dispatch("pe_results_record", {**args, "definitions": [definition()]}, ctx)
+    second = registry.dispatch(
+        "pe_results_record",
+        {**args, "definitions": [definition(variant="maximum")]},
+        ctx,
+    )
+    assert first["status"] == "ok"
+    assert second["status"] == "ok"
+    assert second.get("guard") != "blocked"
+    assert second["data"]["superseded"] == ["exposure:lact"]
