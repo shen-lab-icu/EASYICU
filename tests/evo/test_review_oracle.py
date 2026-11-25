@@ -65,7 +65,7 @@ def test_truncated_journal_is_not_reused(tmp_path):
     oracle = make_oracle(tmp_path, (0.5, (0.1, 0.9)))
     oracle.query("base", "candidate")
     path = tmp_path / "state" / "queries.jsonl"
-    cut = path.read_bytes()[:-2]
+    cut = path.read_bytes()[:-1]
     path.write_bytes(cut)
     with pytest.raises(RuntimeError, match="journal"):
         oracle.query("base", "candidate")

@@ -183,6 +183,7 @@ def test_ledger_fsync_before_tip_swap(tmp_path, monkeypatch):
 
     def fsync(fd):
         assert os.readlink(f"/proc/self/fd/{fd}") == str(path)
+        assert path.read_bytes().endswith(b"\n")
         events.append("fsync")
         original_fsync(fd)
 

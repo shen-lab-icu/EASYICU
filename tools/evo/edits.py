@@ -85,10 +85,6 @@ def _locked(value, key=None):
         return {k: lock for k, v in value.items() if (lock := _locked(v, k))}
 
 
-def _numbers(text):
-    return set(NUMBER.findall(text.decode().casefold()))
-
-
 def _unique_keys(pairs):
     data = dict(pairs)
     _gate(len(data) == len(pairs), "kind")
@@ -102,7 +98,7 @@ def _check(path, old, new):
         loads(content, object_pairs_hook=_unique_keys) for content in (old, new)
     )
     identity = {"rule_id", "validator", "kind"}
-    _gate(after.keys() <= identity | {"data", "sha256_of_data"}, "kind")
+    _gate(set(after) <= identity | {"data", "sha256_of_data"}, "kind")
     for key in identity:
         _gate(isinstance(after[key], str) and after[key] == before[key], "kind")
     kind, data = after["kind"], canonical(after["data"])
@@ -158,7 +154,9 @@ class GitApplier:
         old = path.read_bytes()
         added = b"\n".join(re.findall(rb"^\+(.*)$", hunks, re.M))
         _gate(not CITATIONS.search(added), "literal")
-        _gate(_numbers(added) <= _numbers(old), "literal")
+        old_tokens = NUMBER.findall(old.decode().casefold())
+        new_tokens = NUMBER.findall(added.decode().casefold())
+        _gate(set(new_tokens) <= set(old_tokens), "literal")
         rel = path.relative_to(root).as_posix()
         committed = False
         try:
@@ -170,6 +168,8 @@ class GitApplier:
             raise EditRefused("kind") from None
         finally:
             if not committed:
+                if _git(root, "diff", "--cached", "--name-only", "--", rel):
+                    _git(root, "restore", "--source=HEAD", "--staged", "--", rel)
                 _git(root, "checkout-index", "--force", "--", rel)
         return _git(root, "rev-parse", "HEAD").decode()
 

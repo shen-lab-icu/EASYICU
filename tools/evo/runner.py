@@ -239,7 +239,7 @@ def run_rounds(
             used.add((selected.item_id, selected.check_id))
             item, check = selected.item_id, selected.check_id
             note("failure_selected", item_id=item, check_id=check, cause=selected.cause)
-            candidates = propose([selected])[: min(max_candidates, 6)]
+            candidates = list(propose([selected]))[: min(max_candidates, 6)]
             cases = probes(selected) if candidates else None
             folder = work / f"r{number}"
             with TemporaryDirectory(dir=work) as scratch:

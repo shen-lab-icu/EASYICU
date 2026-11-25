@@ -43,15 +43,17 @@ def _synthetic(work, regress_scope):
     source.mkdir(parents=True)
     for name in ("alpha", "beta"):
         (source / f"{name}.md").write_text("before\n" * 3)
-    edits.init_root(source, None, root)
+    rules = Path(__file__).parents[2] / "src/easyicu/pi_engine/rules"
+    edits.init_root(source, rules, root)
     applier = edits.GitApplier(row["path"] for row in edits.inventory(root))
+    catalog = work / "tool_catalog.json"
+    applier.catalog = (catalog, catalog.stat().st_size) if catalog.is_file() else None
     items = [f"EVX{i:02}" for i in range(1, 5)]
-    snapshot = "synthetic-snapshot"
     (task / "engine").mkdir(parents=True)
     (task / "engine/prompt.md").write_text("Compute synthetic summaries.")
-    study = dict(snapshot=snapshot, release="synthetic", restriction="synthetic")
-    study.update(database="miiv", data_root="unused", check_ids=["b1.1"])
-    spec = {"seed": 1, "studies": {"synthetic": study}}
+    study = dict.fromkeys(("snapshot", "release", "restriction"), "synthetic")
+    study.update(database="miiv", data_root=None, check_ids=["b1.1"])
+    spec = {"studies": {"synthetic": study}}
     (task / "engine/task.json").write_text(json.dumps(spec))
     cache, scores = {}, {}
 
@@ -60,10 +62,10 @@ def _synthetic(work, regress_scope):
         if tree not in cache:
             out.parent.mkdir(parents=True, exist_ok=True)
             cache[tree] = run_engine(item, skills, task, out, stub=True)
-        fixed = sum(
-            p.read_text().count("fixed") for p in (skills / "skills").glob("*.md")
-        )
-        scores[cache[tree]] = {"target": fixed >= 2 * int(item[-1]) - 1}
+        files = (skills / "skills").glob("*.md")
+        fixed = sum(p.read_text().count("fixed") for p in files)
+        passed = item == items[-1] or fixed >= 2 * int(item[-1]) - 1
+        scores[cache[tree]] = {"target": passed}
         return cache[tree]
 
     def propose(evidence):
@@ -72,22 +74,20 @@ def _synthetic(work, regress_scope):
             path = file.relative_to(root).as_posix()
             count = file.read_text().count("fixed")
             header = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}"
-            diff = f"{header}\n@@ -{count + 1} +{count + 1} @@\n-before\n+fixed\n"
-            yield Candidate(diff, ids, "synthetic")
+            hunk = " fixed\n" * count + "-before\n+fixed\n" + " before\n" * (2 - count)
+            yield Candidate(f"{header}\n@@ -1,3 +1,3 @@\n{hunk}", ids, "synthetic")
 
     def probes(failure):
         first = work / "tasks" / failure.item_id, "target"
-        return ProbeSet(first, first, first, (work / "tasks" / items[0], "target"))
+        return ProbeSet(first, first, first, (work / "tasks" / items[-1], "target"))
 
     (work / "ledger").mkdir()
     ledger = Ledger(work / "ledger/ledger.jsonl")
     hooks = (run, scores.__getitem__, lambda *_: "window", probes, propose)
     oracle = BudgetedOracle(lambda *_: (1.0, (0.0, 2.0)), 3, work / "oracle_private")
-    signed = applier.manifest(root)
     inputs = (root, items, *hooks, applier, oracle, work, ledger)
-    result = run_rounds(
-        *inputs, signed_manifest=signed, stub=True, regress_scope=regress_scope
-    )
+    settings = {"signed_manifest": applier.manifest(root), "stub": True}
+    result = run_rounds(*inputs, regress_scope=regress_scope, **settings)
     print(f"stop={result.stop_reason}")
 
 
@@ -103,7 +103,7 @@ if __name__ == "__main__":
             items, budget = edits.load_evolve_manifest(args.manifest)
         except (OSError, ValueError, KeyError, IndexError, edits.IntegrityError):
             parser.error("manifest integrity")
-        print(f"evolve={len(items)} budget={budget}")
+        print(f"evolve_count={len(items)} budget={budget}")
     elif args.stub and args.synthetic and args.work:
         _synthetic(args.work.resolve(), "probes")
     else:
