@@ -65,8 +65,21 @@ def test_replay_child_announces_hook_and_denies_event(tmp_path):
         "        socket.getaddrinfo('127.0.0.1', 9)\n"
     )
     result = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", _PYTEST_BOOTSTRAP, str(tmp_path),
-         "synthetic", json.dumps(["test_probe.py::test_probe"]), "-q", "test_probe.py"],
-        cwd=tmp_path, text=True, capture_output=True, check=True,
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            _PYTEST_BOOTSTRAP,
+            str(tmp_path),
+            "synthetic",
+            json.dumps(["test_probe.py::test_probe"]),
+            "-q",
+            "test_probe.py",
+        ],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=True,
     )
     assert "offline audit hook active: 14 denied events" in result.stdout

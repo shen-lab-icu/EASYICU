@@ -75,12 +75,12 @@ def offline(event, args):
         raise RuntimeError("Figure 2 sealed replay requires offline execution")
 
 sys.addaudithook(offline)
-print(f"offline audit hook active: {len(denied_events)} denied events", flush=True)
 """
 
 _PYTEST_BOOTSTRAP = (
     ARCHIVE_BOOTSTRAP
     + """
+print(f"offline audit hook active: {len(denied_events)} denied events", flush=True)
 import json
 
 import pytest
@@ -216,8 +216,12 @@ def _replay(archive: Path, work: Path, output: Path, receipt: dict) -> None:
         ]
         with (output / f"{name}.log").open("w", encoding="utf-8") as handle:
             with subprocess.Popen(
-                command, cwd=archive, env=env, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, text=True,
+                command,
+                cwd=archive,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
             ) as child:
                 line = child.stdout.readline()
                 if not results:
@@ -260,7 +264,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     output = args.receipt_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    tmpdir = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve(strict=True)
+    tmpdir = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve(
+        strict=True
+    )
     work = Path(tempfile.mkdtemp(prefix="figure2-sealed-v4-", dir=tmpdir))
     archive = work / "archive"
     archive.mkdir()
