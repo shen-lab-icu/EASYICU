@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
-from .guard import parse_sandbox_streams, safe_file_part
+from .guard import _unsafe_text, parse_sandbox_streams, safe_file_part
 
 _TIMEOUT = 60
 _MEMORY_BYTES = 2 * 1024**3
@@ -30,6 +30,7 @@ _MAX_ARTIFACTS = 128
 _WRITABLE = ("code", "results", "figures")
 _ACTIVE_WORKSPACE: ContextVar[Path | None] = ContextVar("_ACTIVE_WORKSPACE", default=None)
 _FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)[_.-])", re.I)
+_EXCEPTION_CLASS = re.compile(rb"^([A-Z]\w*(?:Error|Exception))(?=:|\r?$)", re.M)
 
 
 class _Params(BaseModel):
@@ -209,8 +210,8 @@ def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path
         yield destination.relative_to(workspace).as_posix()
 
 
-def _failure(code: str, files: list[str]) -> ToolResult:
-    return ToolResult(status="error", summary="Sandbox computation failed.", error_code=code, files=files)
+def _failure(code: str, files: list[str], **data: str) -> ToolResult:
+    return ToolResult(status="error", summary="Sandbox computation failed.", error_code=code, files=files, data=data)
 
 
 def _run(params: _Params, ctx: ToolContext) -> ToolResult:
@@ -245,7 +246,6 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
             ws_token = _ACTIVE_WORKSPACE.set(workspace)
             try:
                 returncode, stdout, stderr = _capture(argv)
-                data = parse_sandbox_streams(stdout, stderr)
             except InterruptedError:
                 return _failure("sandbox_cancelled", files)
             except TimeoutError:
@@ -255,7 +255,13 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
             finally:
                 _ACTIVE_WORKSPACE.reset(ws_token)
             if returncode:
-                return _failure("sandbox_failed", files)
+                classes = _EXCEPTION_CLASS.findall(stderr)
+                name = classes[-1].decode("ascii") if classes else "unknown"
+                return _failure("sandbox_failed", files, error_class=name if not _unsafe_text(name) else "unknown")
+            try:
+                data = parse_sandbox_streams(stdout, stderr)
+            except ValueError as exc:
+                return _failure("sandbox_output_rejected", files, reason=str(exc))
             try:
                 artifacts = _artifacts(stage)
             except (OSError, ValueError):
@@ -272,8 +278,9 @@ TOOLS = (
         group="sandbox",
         description=(
             "Run offline Python from the workspace. Read tables/ and, when enabled, raw_tables. "
-            "Write to results/, figures/, or code/. For a model-visible result, print one JSON object "
-            'like {"aggregates":{"group":{"n":20,"mean":4.2}}}. Keep stderr empty.'
+            "The running script is code/analysis.py and is read-only. Write result files under results/. "
+            'For model-visible output, stdout must be exactly {"aggregates": {...}}. '
+            "Keep stderr empty. Never print rows, head(), or describe-style min/max."
         ),
         params=_Params,
         run=_run,

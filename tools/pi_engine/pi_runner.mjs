@@ -44,6 +44,7 @@ const NUDGE = "The study is not finished: pe_export_package has not succeeded ye
   + "Finish with pe_results_record, pe_results_write_manuscript and pe_export_package.";
 const INCOMPLETE_NUDGE = "The exported package records the analysis as not completed. Time remains, so recover now: "
   + "read the error data of the failed tool results, correct the request, or compute the estimate with pe_sandbox_run_python. "
+  + "If the bibliography is empty, find supporting sources with pe_literature_search and record their citation_keys. "
   + "Then record the result, rewrite the manuscript and export again.";
 const customTools = JSON.parse(fs.readFileSync("/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
   name: e.name, label: e.name, description: e.description || e.name,

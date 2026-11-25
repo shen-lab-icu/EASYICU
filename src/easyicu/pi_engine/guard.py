@@ -55,6 +55,9 @@ _SANDBOX_DIRECTORY = re.compile(r"sandbox-[a-f0-9]{32}\Z")
 _LABEL = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}\Z")
 _ERROR_CODE = re.compile(r"[a-z][a-z_]{0,63}\Z")
 _SANDBOX_BLOCKS = frozenset({"sandbox_output_blocked", "sandbox_artifact_blocked"})
+_SANDBOX_REJECTIONS = frozenset({
+    "unsafe_stream", "invalid_aggregate_shape", "invalid_aggregate_label", "invalid_count", "invalid_statistic",
+})
 _REASONS = frozenset({
     "small_cell", "rounded_count", "identifier_key", "row_like", "unsafe_text",
     "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted",
@@ -278,6 +281,13 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
     code = payload.get("error_code")
     if status == "error" and isinstance(code, str) and code in _SANDBOX_BLOCKS:
         return _blocked(code, files)
+    if status == "error" and code == "sandbox_output_rejected":
+        blocked, decision = _blocked(code)
+        reason = data.get("reason")
+        blocked["data"] = {
+            "reason": reason if isinstance(reason, str) and reason in _SANDBOX_REJECTIONS else "invalid_aggregate_shape",
+        }
+        return blocked, decision
     try:
         if {"definitions", "columns", "cohort_flow", "path"} <= data.keys():
             minimum, step = max(10, minimum), math.lcm(10, step)
@@ -327,7 +337,7 @@ def parse_sandbox_streams(stdout: bytes, stderr: bytes) -> dict[str, Any]:
         body = json.loads(
             stdout.decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_reject_constant,
         )
-    except RecursionError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError("invalid_aggregate_shape") from exc
     if not isinstance(body, dict) or body.keys() != {"aggregates"} or not isinstance(body["aggregates"], dict):
         raise ValueError("invalid_aggregate_shape")

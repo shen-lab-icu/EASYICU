@@ -51,6 +51,7 @@ class ToolContext:
     source: Mapping[str, Any]  # bound data source: {"database": ..., "path": ..., "format": ...}
     config: EngineConfig
     guard_log: Path  # JSONL, one line per model-visible output
+    literature_packet: Path | None = None
 
 
 class ToolResult(BaseModel):
@@ -130,3 +131,4 @@ class ResultsDocument(BaseModel):
     tables: list[ResultTable] = Field(default_factory=list)
     figures: list[str] = Field(default_factory=list)  # workspace-relative
     limitations: list[str] = Field(default_factory=list)
+    citation_keys: list[str] = Field(default_factory=list)

@@ -1,4 +1,5 @@
 import importlib
+import json
 from textwrap import dedent
 
 import pytest
@@ -64,10 +65,17 @@ def test_blocks_unstructured_or_unsafe_output(context, code, monkeypatch):
         assert observed == [(True, False, True)]
     else:
         assert observed == [(True, True, False)]
-    assert status == "blocked"
     assert output["status"] == "error"
-    assert output["error_code"] == "sandbox_output_blocked"
-    assert output["data"] == {}
+    # No synthetic value reaches the model, whatever the failure.
+    assert not any(value in json.dumps(output) for value in ("3.71", "371", "4.49"))
+    if code.startswith("raise"):
+        # A crash names only its exception class, so the agent can fix the script.
+        assert status == "passed" and output["error_code"] == "sandbox_failed"
+        assert output["data"] == {"error_class": "ValueError"}
+    else:
+        assert status == "blocked" and output["error_code"] == "sandbox_output_rejected"
+        reason = "unsafe_stream" if "file=sys.stderr" in code else "invalid_aggregate_shape"
+        assert output["data"] == {"reason": reason}
 
 
 def test_groupby_suppresses_small_group_and_rounds_other_counts(context):

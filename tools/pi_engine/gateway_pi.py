@@ -2,6 +2,7 @@
 from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from functools import cached_property
 import http.client
 from http.server import BaseHTTPRequestHandler
@@ -20,6 +21,7 @@ from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
 
 DEFAULT_MODEL, MAX_REQUEST = "gpt-6-luna", 4 * 1024 * 1024
+_CALL_ORDER: ContextVar[int | None] = ContextVar("pi_call_order", default=None)
 
 
 def strict_json(payload: bytes | str) -> Any:
@@ -38,15 +40,16 @@ from pathlib import Path
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
 
-CALLS = json.loads(r\'\'\'{calls}\'\'\')
-SOURCE = json.loads(r\'\'\'{source}\'\'\')
+CALLS = json.loads({calls!r})
+SOURCE = json.loads({source!r})
 
 
 def main(workspace: str, source_path: str) -> None:
     root = Path(workspace)
     source = {{**SOURCE, "path": source_path}}
     ctx = ToolContext(session_id="replay", run_id="replay", workspace=root, source=source,
-                      config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl")
+                      config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl",
+                      literature_packet=root.parent / "docs/literature")
     for call in CALLS:
         result = dispatch_recorded(call["tool"], call["arguments"], ctx)
         print(call["tool"], result.get("status"), result.get("summary", ""))
@@ -107,13 +110,19 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         if not isinstance(name, str) or name not in self.allowed_tools or not isinstance(arguments, dict):
             return {"status": "error", "error_code": "invalid_tool_request", "summary": "Tool rejected by allowlist.", "data": {}, "files": [], "guard": "blocked"}
         receipts = importlib.import_module("easyicu.pi_engine.receipts")
-        ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work", source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl")
+        packet = self.run / "docs/literature"
+        ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work",
+                          source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl",
+                          literature_packet=packet if packet.is_dir() and not packet.is_symlink() else None)
         try:
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):
                 raise TypeError("non_dict_tool_result")
             if result.get("status") == "ok":
-                self.call_log.append({"tool": name, "arguments": arguments})
+                call = {"tool": name, "arguments": arguments}
+                if (order := _CALL_ORDER.get()) is not None:
+                    call["order"] = order
+                self.call_log.append(call)
             return result
         except Exception as exc:
             err = type(exc).__name__
@@ -128,7 +137,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         return []
 
     def write_replay(self, path: Path) -> None:
-        """Write the run's successful pe_* calls as a runnable script (the analysis entry point)."""
+        """Write the run's successful pe_* calls as a runnable internal replay script."""
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -230,7 +239,11 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             gw.calls += 1
             call_id = gw.calls
             gw.stamp("response_item", "function_call", call_id)
-        decision = gw.dispatch_tool(name, args)
+        order = _CALL_ORDER.set(call_id)
+        try:
+            decision = gw.dispatch_tool(name, args)
+        finally:
+            _CALL_ORDER.reset(order)
         guard_status = str(decision.get("guard") or ("passed" if decision.get("status") == "ok" else "blocked"))
         tool_label = name if isinstance(name, str) else "unknown"
         with gw.lock:
@@ -243,7 +256,7 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             detail = {"summary": decision.get("summary"), "data": decision.get("data")} if rec["status"] == "error" else {}
             if rec["status"] == "error" and (arguments := typed_failure_arguments(tool_label, args)) is not None:
                 detail["arguments"] = arguments
-            gw.audit(gw.guard_sink, rec | detail)
+            gw.audit(gw.guard_sink, rec | detail | {"order": call_id})
             gw.audit(gw.event_sink, {"type": "tool.call", "timestamp": gw.utc_now(), **rec})
         self._send(200, "application/json", json.dumps(decision, ensure_ascii=True).encode("utf-8"))
 

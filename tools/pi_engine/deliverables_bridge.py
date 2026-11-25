@@ -1,12 +1,18 @@
 """Copy engine=pi workspace artifacts into the S2432 deliverables layout."""
 from __future__ import annotations
+import ast
+from collections import defaultdict, deque
 import json
+import math
 from pathlib import Path
 import shutil
 from typing import Any
+from easyicu.pi_engine.guard import safe_file_part
 from sandbox_pi import import_s2432
 
 REQUIRED_S2432_SECTIONS = ("cohort_flow", "definition_keys", "exposure_summaries", "outcomes", "estimates", "intervals", "missing_reasons")
+_REPLAY = "pe_tool_replay.py"
+_LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
 
 
 def project_results_document(doc: dict[str, Any]) -> dict[str, Any]:
@@ -52,18 +58,92 @@ def _copy_if_missing(src: Path, dst: Path) -> bool:
     return True
 
 
+def _replay_calls(path: Path) -> list[dict[str, Any]]:
+    if path.parent.is_symlink() or not _has_file(path):
+        return []
+    for statement in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name)
+                and statement.targets[0].id == "CALLS" and isinstance(statement.value, ast.Call)):
+            return json.loads(ast.literal_eval(statement.value.args[0]))
+    return []
+
+
+def _lineage_label(value: Any) -> bool:
+    return isinstance(value, str) and safe_file_part(value)
+
+
+def _lineage_arguments(args: dict[str, Any]) -> dict[str, Any]:
+    model = args.get("model")
+    model = model if isinstance(model, dict) else args
+    columns = [item for name in ("concepts", "model_terms", "variables")
+               if isinstance(items := model.get(name), list) for item in items if isinstance(item, dict)]
+    concepts, windows, transforms = [], {}, {}
+    for item in [model, *columns]:
+        key = next((item[field] for field in ("key", "concept", "concept_key", "exposure_concept")
+                    if _lineage_label(item.get(field))), None)
+        if key is None and item is not model:
+            key = next((item[field] for field in ("name", "column") if _lineage_label(item.get(field))), None)
+        if key is not None and key not in concepts:
+            concepts.append(key)
+        location = key or "call"
+        if isinstance(window := item.get("window"), dict):
+            bounds = {field: window.get(field) for field in ("start_hours", "end_hours")}
+            if all(type(value) in (int, float) and math.isfinite(value) for value in bounds.values()):
+                windows[location] = bounds
+        operations = {field: item[field] for field in ("aggregation", "transform", "estimator", "summary", "coding")
+                      if _lineage_label(item.get(field))}
+        if operations:
+            transforms[location] = operations
+    for field in ("outcomes", "covariates", "features"):
+        if isinstance(labels := model.get(field), list):
+            concepts.extend(label for label in labels if _lineage_label(label) and label not in concepts)
+    return {"concept": concepts, "window": windows, "transform": transforms}
+
+
+def _write_lineage(run: Path, replay: Path, dest: Path) -> bool:
+    journal = run / "guard.jsonl"
+    if not (_has_file(journal) or _has_file(replay)):
+        return False
+    calls, pending, by_order = _replay_calls(replay), defaultdict(deque), {}
+    for call in calls:
+        if "order" in call:
+            by_order[call["order"], call["tool"]] = call["arguments"]
+        else:
+            pending[call["tool"]].append(call["arguments"])
+    records = []
+    guards = (map(json.loads, journal.read_text(encoding="utf-8").splitlines()) if _has_file(journal) else
+              ({**call, "status": "ok"} for call in calls))
+    for guard in guards:
+        tool, status = guard.get("tool"), guard.get("status")
+        if not _lineage_label(tool) or not tool.startswith(_LINEAGE_PREFIXES) or status not in ("ok", "error"):
+            continue
+        replay_args = by_order.get((guard.get("order"), tool), {})
+        if status == "ok" and pending[tool]:
+            replay_args = pending[tool].popleft()
+        args = guard.get("arguments", replay_args)
+        checks = guard.get("check_ids")
+        records.append({"tool": tool, "api": tool,
+                        **_lineage_arguments(args if isinstance(args, dict) else {}),
+                        "status": status, "check_ids": checks if isinstance(checks, list) and
+                        all(map(_lineage_label, checks)) else None})
+    dest.write_text("".join(json.dumps(record, allow_nan=False) + "\n" for record in records), encoding="utf-8")
+    return True
+
+
 def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, bool]:
     work, deliv = run / "work", run / "work/deliverables"
     deliv.mkdir(parents=True, exist_ok=True)
     bridged = {"manuscript.pdf": _copy_if_missing(work / "manuscript/manuscript.pdf", deliv / "manuscript.pdf"), "references.bib": _copy_if_missing(work / "manuscript/references.bib", deliv / "references.bib"), "analysis.py": False, "result_tables.json": False, "run.log": False}
     code_dir, code_dst = work / "code", deliv / "analysis.py"
     if not _has_file(code_dst) and code_dir.is_dir() and not code_dir.is_symlink():
-        scripts = sorted((p for p in code_dir.rglob("*.py") if p.is_file() and not p.is_symlink() and not any(part.startswith(".") for part in p.relative_to(code_dir).parts)), key=lambda p: (p.stat().st_mtime_ns, p.relative_to(code_dir).as_posix()))
+        scripts = sorted((p for p in code_dir.rglob("*.py") if p.name != _REPLAY and p.is_file() and not p.is_symlink() and not any(part.startswith(".") for part in p.relative_to(code_dir).parts)), key=lambda p: (p.stat().st_mtime_ns, p.relative_to(code_dir).as_posix()))
         if len(scripts) == 1:
             bridged["analysis.py"] = _copy_if_missing(scripts[0], code_dst)
         elif len(scripts) > 1:
             code_dst.write_text("\n".join(f"# --- {p.relative_to(code_dir).as_posix()} ---\n{p.read_text(encoding='utf-8').rstrip()}\n" for p in scripts), encoding="utf-8")
             bridged["analysis.py"] = True
+    if _write_lineage(run, code_dir / _REPLAY, deliv / "lineage.jsonl"):
+        bridged["lineage.jsonl"] = True
     res_dst, res_src = deliv / "result_tables.json", work / "results/result_tables.json"
     if not _has_file(res_dst) and _has_file(res_src):
         try:
