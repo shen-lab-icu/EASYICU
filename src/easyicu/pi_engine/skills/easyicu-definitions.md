@@ -1,9 +1,11 @@
 ---
 name: easyicu-definitions
-description: "Select and document registered EasyICU clinical definitions and variants for populations, exposures, outcomes, and covariates, and disclose any deviation. Use whenever defining cohorts, syndromes, scores, or endpoints (临床定义、标准口径、变体选择与偏离说明)."
+description: "Consult before calling pe_concepts_* or freezing cohort, exposure, and endpoint definitions in pe_data_build_table: choose registered variants, handle KDIGO missing components via aki_ascertainment, screen chronic dialysis/ESRD, and disclose deviations (临床定义、KDIGO缺失组分与慢性透析筛查决策点)."
 ---
 
 # EasyICU Clinical Definitions (临床定义与标准口径)
+
+When to use: Read before selecting `pe_concepts_*` keys or building cohort/endpoint definitions, especially for KDIGO missing-component ascertainment, chronic-dialysis screening, and custom deviations.
 
 ## Registered-First Rule (优先使用已注册定义)
 - **Use registered concepts (禁止重复造轮子):** Always check `pe_concepts_*` first and use EasyICU's registered definitions for syndromes, severity scores, organ support, labs, and outcomes. Never invent an ad-hoc rule when a registered concept exists.
@@ -11,7 +13,8 @@ description: "Select and document registered EasyICU clinical definitions and va
 - **Record in `ResultsDocument.definitions`:** Log every `population` (研究人群), `exposure` (暴露), `outcome` (结局), `covariate` (协变量), and `other` definition with `role`, `key`, `variant`, and `note`.
 
 ## Key EasyICU Definition Pitfalls (常见定义陷阱)
-- **KDIGO AKI ascertainment (AKI 判定完整性):** Extract `aki_stage` together with `aki_stage_creat`, `aki_stage_uo`, `aki_stage_rrt`, and `aki_ascertainment`. Stage 0 means true non-AKI **only** when `aki_ascertainment == "negative_complete"`; partial or indeterminate rows must not be pooled into non-AKI controls.
+- **KDIGO AKI ascertainment & missing components (AKI 判定完整性与缺失组分):** Extract `aki_stage` together with `aki_stage_creat`, `aki_stage_uo`, `aki_stage_rrt`, and `aki_ascertainment`. Stage 0 means true non-AKI **only** when `aki_ascertainment == "negative_complete"`; when urine output, creatinine, or RRT is missing, never pool partial or indeterminate rows into non-AKI controls and disclose any creatinine-only operationalization as a deviation.
+- **Chronic-dialysis / ESRD screening (慢性透析与终末期肾病筛查):** Before defining an AKI cohort or acute renal endpoint, screen for pre-existing chronic dialysis, maintenance RRT, or end-stage renal disease (diagnosis codes and pre-T0 RRT records); exclude or stratify maintenance-dialysis stays and disclose screening coverage and excluded counts (or state if chronic-dialysis status is unavailable in the database).
 - **Sepsis-3 & severity scores (脓毒症与评分):** Use registered `sep3`, `sofa`, or `sofa2` (with component sub-scores when organ breakdown is needed) rather than hand-coding thresholds from raw labs/vitals.
 - **Table absence semantics (表格缺失语义):** For a `positive_only_event` column, code absence among observed stays as negative only if Methods state “stays without a recorded <concept> event in the window were classified as negative”. Never code `missing_is_unknown` columns as negative. Record the analysis choice in `Definition.absence_coded_negative`.
 - **Diagnosis codes are stay-level (诊断编码无发病时间戳):** Treat ICU diagnosis codes as stay-level cohort membership rather than timestamped onset times. <!-- carry: src/easyicu/research_agent/icu_rules.py:788 -->

@@ -1,9 +1,11 @@
 ---
 name: easyicu-deliverables
-description: "Produce ResultsDocument JSON, figures, manuscript sections, and BibTeX references with full numeric traceability, then finish with pe_validators_*, pe_results_write_manuscript, and pe_export_package. Use when assembling results, writing the manuscript, or exporting the study package (结果文档、图表、论文手稿、参考文献与导出打包)."
+description: "Consult before calling pe_results_record, pe_validators_*, pe_results_write_manuscript, or pe_export_package: enforce ResultsDocument JSON schema, numeric traceability, verified BibTeX references, and the finish validation sequence (结果文档、校验、手稿与导出收尾决策点)."
 ---
 
 # EasyICU Deliverables & Finish Pipeline (交付物规范与收尾流程)
+
+When to use: Read before `pe_results_record`, `pe_validators_*`, `pe_numeric_audit_manuscript`, `pe_results_write_manuscript`, or `pe_export_package` when recording outputs, building figures, or running the finish sequence.
 
 ## `ResultsDocument` Contract (`contracts.py`)
 Write `<ws>/results/result_tables.json` conforming strictly to `ResultsDocument` (`schema_version: "easyicu.pi_engine.results/1"`, extra keys forbidden):
