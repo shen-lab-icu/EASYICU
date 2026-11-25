@@ -34,6 +34,7 @@ class EngineConfig(BaseModel):
     disabled_skills: tuple[str, ...] = ()
     # Concept tools off; raw source tables mounted read-only for the sandbox; still guarded.
     raw_tables_mode: bool = False
+    subagents: bool = False
     min_cell: int = 10
     round_to: int = 10
 

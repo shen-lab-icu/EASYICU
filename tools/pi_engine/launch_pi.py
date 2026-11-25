@@ -149,7 +149,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
         for name in ("runtime", "runtime/home", "runtime/tmp", "bridge"):
             (root / name).mkdir(mode=0o700)
         bridge = root / "bridge"
-        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8)
+        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8, subagents=config.subagents)
         agent_hidden, compute_hidden = leak_probe(cmd[: cmd.index("--")], target_paths()), compute_leak_probe(root, stage, config)
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
@@ -185,6 +185,11 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
             receipt = {"engine": "pi", "arm": arm, "run_id": root.name, "qid": qid, "model": model, "provider": provider, "effort": "medium", "offline_stub": stub, "registry_mode": "easyicu.pi_engine.registry", "config": config.model_dump(), "tools_called": dict(sorted(gateway.tool_call_counts.items())), "guard_summary": dict(sorted(gateway.guard_status_counts.items())), "elapsed_seconds": elapsed, "timing": timing_data}
+            if config.subagents and (rt_receipt := root / "runtime/receipts/run_receipt.json").is_file():
+                rt_data = json.loads(rt_receipt.read_text(encoding="utf-8"))
+                for key in ("review_rounds", "review_cap_hits"):
+                    if key in rt_data:
+                        receipt[key] = rt_data[key]
             write_run_receipt(root, receipt)
             bridge_deliverables(root, stage, receipt)
             meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": failure == "wall_clock", "cap_kind": "wall_clock" if failure == "wall_clock" else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
