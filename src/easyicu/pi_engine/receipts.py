@@ -126,6 +126,13 @@ def read_builder_definitions(ctx: ToolContext) -> list[dict]:
             if call.get("tool") == "pe_data_build_table" and "definitions" in call]
 
 
+def endpoint_labels(arguments: Mapping[str, Any]) -> dict[str, str]:
+    from .discovery_safeguards import ProtocolText
+
+    text = TypeAdapter(ProtocolText)
+    return {key: text.validate_python(arguments[key], strict=True) for key in ENDPOINT_LABELS if arguments.get(key) is not None}
+
+
 def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> None:
     if result.get("status") != "ok" or result.get("guard") not in {"passed", "redacted"}:
         return
@@ -136,12 +143,8 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
         return
     from .registry import all_tools
 
-    from .discovery_safeguards import ProtocolText
+    labels = endpoint_labels(arguments) if estimates else {}
 
-    text = TypeAdapter(ProtocolText)
-    labels = {
-        key: text.validate_python(arguments[key]) for key in ENDPOINT_LABELS if key in arguments
-    }
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
         if is_sandbox:

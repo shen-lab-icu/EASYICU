@@ -265,3 +265,73 @@ def test_cp2_freezes_and_covers_an_unexposed_protocol(ctx, monkeypatch):
     for filename in ("prompts/research_workflow.md", "agents/planner.md", "system_prompt.md"):
         contents = (root / filename).read_text()
         assert any(all(field in line for field in fields) for line in contents.splitlines())
+
+
+def test_guard_suppressed_method_covers_endpoint(ctx, monkeypatch):
+    endpoint = "aim 1: response"
+    freeze(ctx, monkeypatch, {"id": endpoint})
+    row = estimate(endpoint_id=endpoint, n=30, events=7)
+    name = "pe_methods_logistic"
+    stub_analysis(monkeypatch, name, row)
+    result = dispatch_recorded(
+        name,
+        {
+            "table_path": "tables/synthetic.parquet",
+            "model": {"outcome": "response", "covariates": ["intervention"]},
+            "endpoint_id": endpoint,
+        },
+        ctx,
+    )
+    assert result["status"] == "ok"
+    guarded = result["data"]["estimates"][0]
+    assert guarded["supported"] is False
+    assert guarded["unsupported_reason"] == "small_cell"
+    recorded = read_analysis(ctx)["analyses"][0]["estimates"][0]
+    assert recorded["endpoint_id"] == endpoint
+    assert record(ctx, row | {"events": None})["status"] == "ok"
+    assert export(ctx)["endpoints"]["substituted"] == [endpoint]
+    suppressed = row | recorded | {"events": None, "estimate": None}
+    assert record(ctx, suppressed)["status"] == "ok"
+    feedback = export(ctx)
+    assert feedback["analysis_status"] == "completed"
+    assert feedback["endpoints"]["suppressed"] == [endpoint]
+
+
+def test_null_method_labels_are_omitted_from_receipt(ctx, monkeypatch):
+    name = "pe_methods_logistic"
+    stub_analysis(monkeypatch, name, estimate())
+    result = dispatch_recorded(
+        name,
+        {
+            "table_path": "tables/synthetic.parquet",
+            "model": {"outcome": "response", "covariates": ["intervention"]},
+            "endpoint_id": None,
+            "variant_id": None,
+        },
+        ctx,
+    )
+    assert result["status"] == "ok"
+    call = read_analysis(ctx)["analyses"][0]
+    assert {"endpoint_id", "variant_id"}.isdisjoint(call)
+    assert {"endpoint_id", "variant_id"}.isdisjoint(call["estimates"][0])
+
+
+@pytest.mark.parametrize(
+    ("label", "value"),
+    [("endpoint_id", []), ("variant_id", []), ("endpoint_id", b"response")],
+    ids=["endpoint", "variant", "bytes"],
+)
+def test_native_methods_reject_invalid_labels(ctx, monkeypatch, label, value):
+    name = "pe_methods_logistic"
+    stub_analysis(monkeypatch, name, estimate())
+    args = {
+        "table_path": "tables/synthetic.parquet",
+        "model": {"outcome": "response", "covariates": ["intervention"]},
+        label: value,
+    }
+    direct = dispatch(name, args, ctx)
+    recorded = dispatch_recorded(name, args, ctx)
+    assert direct == recorded
+    assert direct["status"] == "error"
+    assert direct["error_code"] == "pe_invalid_arguments"
+    assert not read_analysis(ctx)["analyses"]

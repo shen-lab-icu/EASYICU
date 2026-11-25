@@ -1,10 +1,11 @@
+import json
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
-from easyicu.pi_engine import discovery_safeguards, tools_results
+from easyicu.pi_engine import discovery_safeguards, tools_methods, tools_results
 from easyicu.pi_engine.contracts import (
     EngineConfig,
     Estimate,
@@ -48,6 +49,19 @@ def estimate(name="main", **kwargs):
 
 
 def freeze(ctx, *ids):
+    protocol = {}
+    if ids:
+        protocol["endpoints"] = [
+            {
+                "id": name,
+                "priority": "primary",
+                "kind": "effect",
+                "outcome": {"key": "response"},
+                "exposure": "intervention",
+                "measure": "OR",
+            }
+            for name in ids
+        ]
     with patch.object(discovery_safeguards, "_registered", return_value=True):
         result = dispatch(
             "pe_spec_freeze",
@@ -62,21 +76,12 @@ def freeze(ctx, *ids):
                     "tool": METHOD,
                     "arguments": {**ARGS, "table_path": "tables/synthetic.parquet"},
                 },
-                "endpoints": [
-                    {
-                        "id": name,
-                        "priority": "primary",
-                        "kind": "effect",
-                        "outcome": {"key": "response"},
-                        "exposure": "intervention",
-                        "measure": "OR",
-                    }
-                    for name in ids
-                ],
+                **protocol,
             },
             ctx,
         )
     assert result["status"] == "ok"
+    return result
 
 
 def record(ctx, *estimates):
@@ -90,9 +95,9 @@ def record(ctx, *estimates):
 
 
 def export(ctx):
-    result = tools_results._export(tools_results.ExportPackageParams(), ctx)
-    assert result.status == "ok"
-    return result.data
+    result = dispatch("pe_export_package", {}, ctx)
+    assert result["status"] == "ok"
+    return result["data"]
 
 
 def analysis(ctx, row, *, model=MODEL):
@@ -163,7 +168,7 @@ def test_all_not_estimable_is_distinct(ctx):
     assert export(ctx)["analysis_status"] == "completed_not_estimable"
 
 
-def test_missing_protocol_nudges_once_and_is_disclosed(ctx, monkeypatch):
+def test_missing_protocol_nudges_once_and_is_disclosed(ctx):
     record(ctx, estimate())
     first = export(ctx)
     assert first["analysis_status"] == "not_completed"
@@ -240,3 +245,56 @@ def test_system_prompt_has_generic_endpoint_nudge():
         "for each id in endpoints.open or endpoints.substituted, estimate it or record it not_estimable with a reason code"
         in prompt
     )
+
+
+def test_frozen_method_arguments_and_hash_remain_stable(ctx):
+    result = freeze(ctx)
+    frozen = (ctx.workspace / result["files"][0]).read_bytes()
+    spec = discovery_safeguards.Spec.model_validate_json(frozen)
+    # Build the expected payload with the original method model.
+    method = next(tool for tool in tools_methods.TOOLS if tool.name == METHOD)
+    arguments = method.params.model_validate(ARGS).model_dump(mode="json")
+    expected = spec.model_copy(
+        update={"method": spec.method.model_copy(update={"arguments": arguments})}
+    )
+    payload = discovery_safeguards.canonical_json(expected._frozen_payload())
+    digest = discovery_safeguards.sha256_bytes(payload.encode())
+
+    assert spec.method.arguments.keys() == arguments.keys() == {"model", "table_path"}
+    assert result["data"]["sha256"] == digest
+
+    receipts = discovery_safeguards._events(ctx, discovery_safeguards._BINDINGS)
+    receipts.append(
+        {
+            "event": "build",
+            "database": spec.discovery_db,
+            "path": discovery_safeguards._table_key(ARGS["table_path"]),
+            "completed": True,
+            "design": discovery_safeguards._table_design(spec.table()),
+        }
+    )
+    assert discovery_safeguards._classify(
+        ctx, METHOD, ARGS, digest, spec, digest, 0, receipts
+    ) == ("frozen", [], "after_freeze")
+
+
+def test_legacy_protocol_uses_supported_estimate_completion(ctx):
+    freeze(ctx)
+    assert discovery_safeguards.latest_protocol(ctx).endpoints is None
+    record(ctx, estimate())
+    assert export(ctx) == {"analysis_status": "completed"}
+
+
+def test_null_legacy_analysis_arguments_do_not_block_export(ctx):
+    freeze(ctx, "main")
+    journal = read_analysis(ctx)
+    journal["analyses"].append(
+        {"tool": METHOD, "arguments": None, "table": None, "estimates": []}
+    )
+    path = ctx.workspace / "receipts" / "analysis_calls.json"
+    path.write_text(json.dumps(journal))
+    row = estimate(endpoint_id="main")
+    analysis(ctx, row)
+    assert read_analysis(ctx)["analyses"][-1]["table"] is None
+    record(ctx, row)
+    assert export(ctx)["endpoints"]["delivered"] == ["main"]

@@ -8,15 +8,14 @@ import re
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar, copy_context
-from dataclasses import replace
 from fnmatch import fnmatchcase
-from functools import cache, lru_cache
+from functools import lru_cache
 from importlib import import_module
 from threading import Lock
 from typing import Any
 
 import yaml
-from pydantic import ValidationError, create_model
+from pydantic import ValidationError
 
 from . import config, guard
 from .builder_definitions import _rule_family
@@ -37,12 +36,6 @@ _TOOL_EXTENSIONS = {
 _SCHEMA_BUDGET = 6_000
 _SHALLOW_FIELD_HINT = "Validated by the engine; an invalid value returns invalid_fields with the failing path."
 
-@cache
-def _method_parameters(params):
-    labels = {key: (str | None, None) for key in ENDPOINT_LABELS}
-    return create_model(params.__name__, __base__=params, **labels)
-
-
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
     disabled = set(config.disabled_tool_groups) | ({"concepts"} if config.raw_tables_mode else set())
     tools: dict[str, ToolSpec] = {}
@@ -60,8 +53,6 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
         for spec in module.TOOLS:
             if not spec.name.startswith(ENGINE_TOOL_PREFIX) or spec.name in tools:
                 raise ValueError("Invalid or duplicate PI engine tool registration.")
-            if spec.name.startswith("pe_methods_"):
-                spec = replace(spec, params=_method_parameters(spec.params))
             tools[spec.name] = spec
             modules.extend(extension for extension in _TOOL_EXTENSIONS.get(spec.name, ()) if extension not in disabled)
     return [s for s in tools.values() if s.group not in disabled and s.name not in config.disabled_tools]
@@ -112,6 +103,9 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
     for spec in all_tools(config):
         parameters = spec.params.model_json_schema()
         properties = parameters.get("properties", {})
+        if spec.name.startswith("pe_methods_"):
+            label = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            properties.update({key: label for key in ENDPOINT_LABELS})
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Discovery idea name."},
                               spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."})
@@ -267,6 +261,12 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
     if name.startswith("pe_methods_"):
+        from .receipts import endpoint_labels
+
+        try:
+            endpoint_labels(args)
+        except ValidationError:
+            return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
     model = args.get("model")
     tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time"))

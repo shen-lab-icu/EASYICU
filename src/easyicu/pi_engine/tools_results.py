@@ -361,10 +361,10 @@ _NOT_COMPLETED_NOTE = (
 )
 
 
-def _binds(call, estimate, endpoint):
+def _binds(call, estimate, endpoint, status):
     from .discovery_safeguards import _describe_variables, _endpoint
 
-    roles = call.get("arguments", {}).get("model", {})
+    roles = (call.get("arguments") or {}).get("model") or {}
     described = _describe_variables(call["tool"], roles) or ()
     outcomes = {_endpoint(roles), *(item["column"] for item in described)}
     exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment")} - {None}
@@ -380,7 +380,10 @@ def _binds(call, estimate, endpoint):
             row.get("id") == estimate.id
             and (term is None or row.get("label") == estimate.label == term)
             and _measure(row.get("measure", estimate.measure)) == _measure(estimate)
-            and row.get("supported", True)
+            and (
+                row.get("supported", True)
+                or (status == "suppressed" and row.get("unsupported_reason") == "small_cell")
+            )
             for row in call.get("estimates", ())
         )
     )
@@ -389,17 +392,15 @@ def _binds(call, estimate, endpoint):
 def _analysis_status(document, ctx):
     from .discovery_safeguards import latest_protocol
     try:
-        if (protocol := latest_protocol(ctx)) is None:
+        if (protocol := latest_protocol(ctx)) is None or not protocol.endpoints:
             done = any(e.supported and e.estimate is not None for e in document.estimates)
-            return {
-                "analysis_status": "completed" if done else "not_completed",
-                "protocol": "missing",
-            }
+            feedback = {"analysis_status": "completed" if done else "not_completed"}
+            return dict(feedback, protocol="missing") if protocol is None else feedback
         calls = read_analysis(ctx).get("analyses", [])
     except (OSError, KeyError, TypeError, ValueError):
         return {"analysis_status": "not_completed", "reason": "endpoint_records_unreadable"}
     states = {key: [] for key in _ENDPOINT_STATES}
-    for endpoint in protocol.endpoints or ():
+    for endpoint in protocol.endpoints:
         candidates = {"open"}
         for estimate in (item for item in document.estimates if item.endpoint_id == endpoint.id):
             status = estimate.completion_status(ctx.config.min_cell).replace(
@@ -410,7 +411,7 @@ def _analysis_status(document, ctx):
                     continue
             elif status == "delivered" and estimate.estimate is None:
                 continue
-            elif not any(_binds(call, estimate, endpoint) for call in calls):
+            elif not any(_binds(call, estimate, endpoint, status) for call in calls):
                 status = "substituted"
             candidates.add(
                 "substituted" if _measure(estimate) != _measure(endpoint.measure) else status
@@ -419,7 +420,7 @@ def _analysis_status(document, ctx):
     status = (
         "completed" if states["delivered"] or states["suppressed"] else "completed_not_estimable"
     )
-    if states["open"] or states["substituted"] or not any(states.values()):
+    if states["open"] or states["substituted"]:
         status = "not_completed"
     return {"analysis_status": status, "endpoints": states}
 
