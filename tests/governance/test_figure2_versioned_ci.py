@@ -140,6 +140,8 @@ def test_sealed_v4_scorer_manifest_and_delegated_tests_are_byte_identical(tmp_pa
     scope = (
         str(FIGURE2_ROOT / "successor_v4"),
         str(FIGURE2_V4_MANIFEST),
+        str(FIGURE2_ROOT / "figure2_versioned_ci_v4.json"),
+        "tests/benchmarks/figure2_canonical9/successor_v4/__init__.py",
         *SEALED_V4_TESTS,
     )
     sealed = set(

@@ -62,16 +62,20 @@ def check_module_origins():
                 f"{name} imported from outside the Figure 2 seal archive"
             )
 
-def offline(event, args):
-    if event in {
+denied_events = {
         "socket.connect", "socket.getaddrinfo", "socket.gethostbyname",
         "socket.gethostbyaddr", "socket.getnameinfo", "socket.bind",
         "socket.sendto", "socket.sendmsg", "urllib.Request",
-        "os.system", "subprocess.Popen", "os.exec", "os.posix_spawn",
-    }:
+        "os.system", "subprocess.Popen", "os.exec", "os.posix_spawn", "os.fork",
+}
+
+# Defence in depth, not an OS sandbox: ctypes and C extensions can bypass it.
+def offline(event, args):
+    if event in denied_events:
         raise RuntimeError("Figure 2 sealed replay requires offline execution")
 
 sys.addaudithook(offline)
+print(f"offline audit hook active: {len(denied_events)} denied events", flush=True)
 """
 
 _PYTEST_BOOTSTRAP = (
@@ -211,9 +215,16 @@ def _replay(archive: Path, work: Path, output: Path, receipt: dict) -> None:
             relative,
         ]
         with (output / f"{name}.log").open("w", encoding="utf-8") as handle:
-            code = subprocess.run(
-                command, cwd=archive, env=env, stdout=handle, stderr=subprocess.STDOUT
-            ).returncode
+            with subprocess.Popen(
+                command, cwd=archive, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True,
+            ) as child:
+                line = child.stdout.readline()
+                if not results:
+                    print(line, end="", flush=True)
+                handle.write(line)
+                shutil.copyfileobj(child.stdout, handle)
+                code = child.wait()
         suites = ET.parse(xml).getroot().findall("testsuite") if xml.is_file() else []
         junit.extend(suites)
         cases = [case for suite in suites for case in suite.findall("testcase")]
@@ -249,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     output = args.receipt_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    tmpdir = Path(os.environ["TMPDIR"]).resolve(strict=True)
+    tmpdir = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve(strict=True)
     work = Path(tempfile.mkdtemp(prefix="figure2-sealed-v4-", dir=tmpdir))
     archive = work / "archive"
     archive.mkdir()
