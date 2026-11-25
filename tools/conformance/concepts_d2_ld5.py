@@ -8,7 +8,6 @@ import re
 
 from . import concepts_sepsis_sofa_vent_vaso as d1
 from . import core, run
-
 CONCEPTS = []
 SPEC = {s.name: s for s in d1.CONCEPTS}
 D = "mimiciv_derived."
@@ -126,22 +125,25 @@ def sepsis_probes(ctx):
 def pairing_probes(ctx):
     for label, rule in (("same_admission", "admission linkage"), ("inclusive_pairing", "72/24 h pairing")):
         yield "susp_inf_stay", label, d1.sepsis_alt(ctx, SPEC["susp_inf_stay"], rule)
-    q = stock_select("suspicion_of_infection").replace(f"{D}antibiotic AS abx", "d2_abx AS abx")
+    # The final joins restore unmatched prescriptions. Inner candidate joins expose the subject hash key.
+    q = stock_select("suspicion_of_infection").replace(f"{D}antibiotic AS abx", "d2_abx AS abx WHERE abx.stay_id IS NOT NULL")
+    q = q.replace("LEFT JOIN me AS me", "JOIN me AS me")
     abx = stock_select("antibiotic")
     config = json.loads(Path("src/easyicu/data/concept-dict.json").read_text())["abx"]["sources"]["miiv"][0]
-    ctx.db.execute("CREATE OR REPLACE TEMP TABLE d2_names AS SELECT ? AS pattern", [config["regex"]])
+    pattern = config["regex"].replace("'", "''")
     easy = re.sub(r"(?s)CASE.*?END AS antibiotic",
-                  "regexp_matches(drug,(SELECT pattern FROM d2_names),'i')::INT AS antibiotic", abx, count=1)
+                  lambda _: f"regexp_matches(drug,'{pattern}','i')::INT AS antibiotic", abx, count=1)
     no_route = re.sub(r"(?i)\s+AND NOT (?:route IN \([^)]*\)|LOWER\(route\) LIKE '[^']+')", "", abx)
     swapped = q.replace("'72' HOUR", "'24' HOUR", 1)
     swapped = swapped.replace("me24.charttime - INTERVAL '24' HOUR", "me24.charttime - INTERVAL '72' HOUR")
     absent = "me2ab.micro_specimen_id IS NULL AND ab2me.micro_specimen_id IS NULL"
     for label, source, pairs in (
         ("stock_pairing_rebuilt", abx, q), ("stock_pairing_no_route_filter", no_route, q),
-        ("easy_prescription_names", easy, q), ("swapped_pairing_durations", abx, swapped),
-        ("non_null_specimen_not_required", abx, q.replace("last72_specimen IS NULL AND next24_specimen IS NULL", absent)),
-        ("stock_pairing_nonnull_clock_only", abx, q.replace("me72.charttime IS NULL", "FALSE").replace("me24.charttime IS NULL", "FALSE")),
+        ("easy_prescription_names", easy, q), ("swapped_pairing_durations", None, swapped),
+        ("non_null_specimen_not_required", None, q.replace("last72_specimen IS NULL AND next24_specimen IS NULL", absent)),
+        ("stock_pairing_nonnull_clock_only", None, q.replace("me72.charttime IS NULL", "FALSE").replace("me24.charttime IS NULL", "FALSE")),
     ):
+        source = source or f"SELECT subject_id,stay_id,hadm_id,antibiotic,starttime,stoptime FROM {D}antibiotic"
         ctx.db.execute(f"CREATE OR REPLACE TEMP VIEW d2_abx AS {source}")
         ctx.db.execute(f"CREATE OR REPLACE TEMP VIEW d2_susp AS {pairs}")
         yield "susp_inf_stay", label, sql_probe(ctx, "d2_susp", "coalesce(max(t.suspected_infection),0)",
@@ -178,7 +180,6 @@ def tally(ref, baseline, alternate, spec, assessable, stays):
         ~old[1]&new[1],old[1]&~new[1],~old[1]&~new[1],ref.isna()&baseline.notna()&new[1],
         ~old[1]&ref.gt(0)&~baseline.gt(0)&new[1],~old[1]&baseline.gt(0)&~ref.gt(0)&new[1]))
 
-
 GROUPS = {
     "rate": (("norepi_rate_24h",), rate_probes, rate_sql_probes),
     "equiv": (("norepi_equiv_24h",), None, equivalent_probes),
@@ -197,42 +198,42 @@ def main():
     p.add_argument("dataset", choices=("demo", "miiv31"))
     p.add_argument("group", choices=GROUPS)
     args = p.parse_args()
-    phase = "setup"
     try:
         with run.quiet():
             private = run.private_tmp(None)
+            progress = private / f"d2_{args.dataset}_{args.group}.progress"
             dbname = "demo22" if args.dataset == "demo" else "miiv31"
             with duckdb.connect(str(core.LANE/"ref"/f"{dbname}.duckdb"), read_only=True,
                 config={"threads": 6, "memory_limit": "12GB", "temp_directory": str(private)}) as db:
                 stays = pd.Index(db.execute(f"SELECT stay_id FROM {I} ORDER BY stay_id").fetchnumpy()[core.ID], name=core.ID)
                 ctx = core.Context(db, run.source(args.dataset), stays, layer="L2")
-                phase = "cohort"
                 if not core.gate(ctx)[0]:
                     raise ValueError
                 names, probe, global_probe = GROUPS[args.group]
                 refs = {n: SPEC[n].reference(ctx, SPEC[n]) for n in names}
                 checks = {n: SPEC[n].assessable(ctx, SPEC[n]) if SPEC[n].assessable else refs[n].notna() for n in names}
-                phase = "global_probes"
-                alternatives = list(global_probe(ctx)) if global_probe else []
+                progress.write_text("reference alternatives")
+                alternatives = []
+                for name,label,values in global_probe(ctx) if global_probe else ():
+                    alternatives.append((name,label,values))
+                    progress.write_text(label)
+                progress.write_text("native kernel batches")
                 totals = {}
                 for i in range(0, len(stays), 5000):
                     ctx.stays, ctx.scratch = stays[i:i+5000], {}
                     db.register("d2_batch", ctx.stays.to_frame(index=False))
                     db.execute(f"CREATE OR REPLACE TEMP VIEW d2_stays AS SELECT i.stay_id,i.intime,i.outtime FROM {I} i JOIN d2_batch USING(stay_id)")
-                    phase = "baseline"
                     baseline = {n: SPEC[n].kernel(ctx, SPEC[n], ctx.stays.tolist()) for n in names}
-                    phase = "batch_probes"
                     for n, label, result in chain(alternatives, probe(ctx) if probe else ()):
-                        phase = label
                         counts = tally(refs[n], baseline[n], result, SPEC[n], checks[n].reindex(ctx.stays), ctx.stays)
                         totals.setdefault((n,label), Counter()).update(dict(enumerate(counts)))
+                    progress.write_text(core.r10(i+len(ctx.stays)))
         for (name,label), c in sorted(totals.items()):
             print(name, label, summary(c))
     except Exception as e:
-        print("STOP", phase, type(e).__name__)
+        print(type(e).__name__)
         return 1
     return 0
-
 def summary(c):
     def rate(n, k):
         ci = ""
@@ -245,6 +246,5 @@ def summary(c):
             ci = f" [{100*bound(low/n,-1):.1f},{100*bound(high/n,1):.1f}]"
         return f"{core.agreement(n,n-k)[0]}{ci} ({core.r10(n)})"
     return rate(c[0],c[1]),rate(c[3],c[4]),*[core.r10(c[i]) for i in (2,5,6,7,8,9,10,11)]
-
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -108,6 +108,11 @@ def test_mutation_pairing_direction_and_date_fallback(ctx):
     assert ctx.db.execute(f"SELECT sum(suspected_infection) FROM ({query})").fetchone()[0] == 1
     variant = query.replace("me72.charttime IS NULL","FALSE").replace("me24.charttime IS NULL","FALSE")
     assert ctx.db.execute(f"SELECT sum(suspected_infection) FROM ({variant})").fetchone()[0] == 0
+    for sql in (query, variant):
+        optimized = sql.replace("LEFT JOIN me AS me", "JOIN me AS me")
+        assert ctx.db.execute(f"SELECT count(*),sum(suspected_infection) FROM ({sql})").fetchone() == (
+            ctx.db.execute(f"SELECT count(*),sum(suspected_infection) FROM ({optimized})").fetchone()
+        )
     ctx.db.execute("UPDATE mimiciv_hosp.microbiologyevents SET charttime=chartdate::TIMESTAMP")
     variant = query.replace("INTERVAL '72' HOUR","INTERVAL '24' HOUR")
     assert ctx.db.execute(f"SELECT sum(suspected_infection) FROM ({variant})").fetchone()[0] == 0
@@ -134,6 +139,7 @@ def test_mutation_stock_prescription_route_name_and_specimen(ctx, monkeypatch):
         SELECT subject_id,hadm_id,'sample' micro_specimen_id,intime::DATE chartdate,
                intime+INTERVAL 1 HOUR charttime,'culture' spec_type_desc,
                NULL::INT org_itemid,NULL::VARCHAR org_name FROM d2_stays""")
+    ctx.db.execute(f"CREATE VIEW mimiciv_derived.antibiotic AS {d2.stock_select('antibiotic')}")
     result = outputs(d2.pairing_probes(ctx))
     assert result["stock_pairing_rebuilt"] == 0 and result["stock_pairing_no_route_filter"] == 1
     ctx.db.execute("UPDATE mimiciv_hosp.prescriptions SET route='IV',drug='ala-tet'")
