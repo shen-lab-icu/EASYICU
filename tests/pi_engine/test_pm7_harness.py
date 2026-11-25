@@ -420,6 +420,7 @@ def test_headless_run_engine_pi_stub_e2e(qid: str, private_scratch: Path):
     receipt = json.loads((run_dir / "work/receipts/run_receipt.json").read_text(encoding="utf-8"))
     assert receipt["engine"] == "pi"
     assert receipt["qid"] == qid
+    assert len(receipt["engine_identity"]["pi_engine_tree_sha256"]) == 64
     collected = json.loads((run_dir / "collect.json").read_text(encoding="utf-8"))
     assert collected["five_artifacts_valid"] is True
     assert collected["privacy"]["flagged"] is False
@@ -580,3 +581,26 @@ def test_guard_record_of_a_failed_build_names_its_arguments():
     guard = [rec for sink, rec in records if sink == "guard"]
     assert guard[0]["arguments"] == arguments and "arguments" not in guard[1]
     assert all("arguments" not in rec for sink, rec in records if sink == "events")
+
+
+def test_run_record_binds_the_engine_tree(tmp_path):
+    import subprocess
+
+    from launch_pi import engine_identity
+
+    for top in ("src/easyicu/pi_engine", "tools/pi_engine"):
+        (tmp_path / top).mkdir(parents=True)
+        (tmp_path / top / "a.py").write_text("x = 1\n")
+    (tmp_path / "src/easyicu/pi_engine/__pycache__").mkdir()
+    (tmp_path / "src/easyicu/pi_engine/__pycache__/a.pyc").write_bytes(b"cache")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "t"],
+                   check=True)
+    first = engine_identity(tmp_path)
+    assert len(first["commit"]) == 40 and first["engine_tree_dirty"] is False and first["engine_tree_files"] == 2
+    (tmp_path / "src/easyicu/pi_engine/__pycache__/a.pyc").write_bytes(b"other cache")
+    assert engine_identity(tmp_path)["pi_engine_tree_sha256"] == first["pi_engine_tree_sha256"]
+    (tmp_path / "tools/pi_engine/a.py").write_text("x = 2\n")
+    changed = engine_identity(tmp_path)
+    assert changed["pi_engine_tree_sha256"] != first["pi_engine_tree_sha256"] and changed["engine_tree_dirty"] is True

@@ -17,6 +17,29 @@ from easyicu.pi_engine.contracts import EngineConfig
 from gateway_pi import DEFAULT_MODEL, PiGateway
 from sandbox_pi import REPO_ROOT, TOOLS_DIR, agent_command, compute_leak_probe, import_s2432, leak_probe, node_binary, pi_node_modules, private_root, stop_started, target_paths
 from stage_pi import stage_pi_run, stage_synthetic_run
+import hashlib
+
+_ENGINE_ROOTS = ("src/easyicu/pi_engine", "tools/pi_engine")
+
+
+def engine_identity(repo: Path = REPO_ROOT) -> dict[str, Any]:
+    """Bind a run to the engine that produced it: git commit, dirty flag and a pi-engine tree digest.
+
+    The digest is sha256 over sorted "path<TAB>sha256(bytes)" lines of every regular file under the engine roots
+    (caches excluded), read from the working tree the run actually executed.
+    """
+    lines = []
+    for top in _ENGINE_ROOTS:
+        for path in sorted((repo / top).rglob("*")):
+            relative = path.relative_to(repo)
+            if path.is_file() and not path.is_symlink() and not {"__pycache__", "node_modules"} & set(relative.parts):
+                lines.append(f"{relative.as_posix()}\t{hashlib.sha256(path.read_bytes()).hexdigest()}")
+    git = ["git", "-C", str(repo)]
+    commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
+    status = subprocess.run([*git, "status", "--porcelain", "--", *_ENGINE_ROOTS], capture_output=True, text=True,
+                            check=False).stdout
+    return {"commit": commit or None, "engine_tree_dirty": bool(status.strip()), "engine_tree_files": len(lines),
+            "pi_engine_tree_sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest()}
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
 
@@ -185,7 +208,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
-            receipt = {"engine": "pi", "arm": arm, "run_id": root.name, "qid": qid, "model": model, "provider": provider, "effort": "medium", "offline_stub": stub, "registry_mode": "easyicu.pi_engine.registry", "config": config.model_dump(), "tools_called": dict(sorted(gateway.tool_call_counts.items())), "guard_summary": dict(sorted(gateway.guard_status_counts.items())), "elapsed_seconds": elapsed, "timing": timing_data}
+            receipt = {"engine": "pi", "engine_identity": engine_identity(), "arm": arm, "run_id": root.name, "qid": qid, "model": model, "provider": provider, "effort": "medium", "offline_stub": stub, "registry_mode": "easyicu.pi_engine.registry", "config": config.model_dump(), "tools_called": dict(sorted(gateway.tool_call_counts.items())), "guard_summary": dict(sorted(gateway.guard_status_counts.items())), "elapsed_seconds": elapsed, "timing": timing_data}
             if config.subagents and (rt_receipt := root / "runtime/receipts/run_receipt.json").is_file():
                 rt_data = json.loads(rt_receipt.read_text(encoding="utf-8"))
                 for key in ("review_rounds", "review_cap_hits"):
