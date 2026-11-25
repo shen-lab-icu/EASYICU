@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import json
 import logging
 from math import lcm
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
-from threading import get_ident
+import stat
+import sys
+from threading import Lock, get_ident
+import time
 from typing import Annotated, Literal, get_args
 from uuid import uuid4
 
@@ -17,7 +21,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from easyicu import api
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
@@ -34,6 +38,7 @@ from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS, stru
 from easyicu.patient_filter import PatientFilter
 from easyicu.research_agent.acquisition.first_icu_stay import COORDINATE_FLAG_COLUMN, COORDINATE_STAY_COLUMN
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
 from easyicu.resources import load_data_sources, matching_concept_variants, registered_definition, registered_variant_ids
@@ -64,6 +69,184 @@ LandmarkHours = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
 
 class EmptyParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class Refused(ValueError):
+    """A fixed, non-identifying source or EVO failure code."""
+
+
+class SnapshotEntry(EmptyParams):
+    snapshot_id: str
+    database: str
+    release: str
+    restriction: str
+    role: Literal["dev", "evolve", "held_out"]
+    path: str
+    manifest: dict[str, str] = Field(min_length=1)
+
+
+def _input_members(root: Path, *, task: bool = False) -> Iterator[tuple[str, Path, os.stat_result]]:
+    if not root.is_dir() or root.is_symlink():
+        raise Refused("invalid_input_directory")
+    directories = [root]
+    for directory in directories:
+        for member in directory.iterdir():
+            key = member.relative_to(root).as_posix()
+            if task and re.search(r"sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)|baseline_s2432", key, re.I):
+                raise Refused("invalid_task_member")
+            info = member.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                directories.append(member)
+            elif stat.S_ISREG(info.st_mode):
+                yield key, member, info
+            else:
+                raise Refused("invalid_input_member")
+
+
+def input_hashes(root: Path, *, task: bool = False, expected: dict[str, str] | None = None) -> dict[str, str]:
+    result = {}
+    for key, member, _ in _input_members(root, task=task):
+        if expected is not None and key not in expected:
+            raise Refused("invalid_input_member")
+        result[key] = sha256_file(member)
+    return result
+
+
+_StatSignature = tuple[int, int, int, int, int]
+_verified_snapshots: dict[str, dict[str, _StatSignature]] = {}
+_snapshot_cache_lock = Lock()
+
+
+def _reset_snapshot_cache() -> None:
+    global _verified_snapshots, _snapshot_cache_lock
+    _verified_snapshots, _snapshot_cache_lock = {}, Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_snapshot_cache)
+
+
+def _stat_signature(info: os.stat_result) -> _StatSignature:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _snapshot_signatures(root: Path) -> dict[str, _StatSignature] | None:
+    try:
+        directory = _stat_signature(root.lstat())
+        members = {key: _stat_signature(info) for key, _, info in _input_members(root)}
+        return {"": directory, **members}
+    except (OSError, Refused):
+        return None
+
+
+def _unique_registry_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def _snapshot_cache_cutoff() -> int:
+    # Linux exposes CLOCK_REALTIME_COARSE even when Python omits its constant.
+    coarse = getattr(
+        time, "CLOCK_REALTIME_COARSE", 5 if sys.platform == "linux" else None
+    )
+    if coarse is not None:
+        try:
+            return time.clock_gettime_ns(coarse)
+        except OSError:
+            pass
+    return time.time_ns() - 1_000_000_000
+
+
+def bind_snapshot(
+    snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()
+) -> SnapshotEntry:
+    default = Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
+    reg = Path(os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default))
+    try:
+        if not reg.is_absolute() or ".." in reg.parts:
+            raise ValueError
+        with (
+            SecureDirectory(reg.parent) as directory,
+            os.fdopen(
+                directory.open(reg.name, os.O_RDONLY | os.O_NONBLOCK), "rb"
+            ) as stream,
+        ):
+            info = os.fstat(stream.fileno())
+            if info.st_mode != stat.S_IFREG | 0o600 or info.st_uid != os.getuid():
+                raise ValueError
+            payload = json.loads(stream.read(), object_pairs_hook=_unique_registry_keys)
+            entries = TypeAdapter(list[SnapshotEntry]).validate_python(payload)
+        registered = {}
+        for entry in entries:
+            if (
+                entry.snapshot_id in registered
+                or not os.path.isabs(entry.path)
+                or ".." in PurePosixPath(entry.path).parts
+            ):
+                raise ValueError
+            path = PurePosixPath(os.path.normpath("/" + entry.path.lstrip("/")))
+            if any(
+                path == other
+                or path.is_relative_to(other)
+                or other.is_relative_to(path)
+                for _, other in registered.values()
+            ):
+                raise ValueError
+            registered[entry.snapshot_id] = entry, Path(path)
+    except (OSError, ValueError):
+        raise Refused("snapshot_registry_invalid") from None
+    if snapshot_id not in registered:
+        raise Refused("snapshot_unregistered")
+    entry, path = registered[snapshot_id]
+    if entry.role != "evolve":  # S2604: evaluator snapshots bind as evolve only
+        raise Refused("role_not_allowed")
+    if entry.database != database:
+        raise Refused("snapshot_database_mismatch")
+    raw = Path(
+        os.environ.get(
+            "PI_ENGINE_BASELINE_ROOT", Path.home() / "easyicu_dev9/baseline_s2432"
+        )
+    )
+    baseline = Path(os.path.realpath(raw.parent)) / raw.name
+    if baseline.is_relative_to(path) or (
+        path.is_relative_to(baseline)
+        and path.relative_to(baseline).parts[0].startswith(("sealed_ref", "build_ref"))
+    ):
+        raise Refused("snapshot_sealed_path_refused")
+    try:
+        resolved = (Path(d).resolve(strict=False) for d in excluded)
+        if path.is_relative_to(baseline) or any(
+            path.is_relative_to(d) or d.is_relative_to(path) for d in resolved
+        ):
+            raise ValueError
+        SecureDirectory(path).close()
+    except (OSError, ValueError, RuntimeError):
+        raise Refused("snapshot_path_refused") from None
+    key = canonical_sha256(entry.model_dump())
+    before = _snapshot_signatures(path)
+    with _snapshot_cache_lock:
+        if before is not None and before == _verified_snapshots.get(key):
+            return entry
+        _verified_snapshots.pop(key, None)
+    cutoff = _snapshot_cache_cutoff()
+    try:
+        if input_hashes(path, expected=entry.manifest) != entry.manifest:
+            raise ValueError
+    except (OSError, ValueError):
+        raise Refused("snapshot_manifest_mismatch") from None
+    # Cache only signatures that bracket a successful verification of the same members.
+    if before is None or before.keys() != {"", *entry.manifest}:
+        return entry
+    if all(
+        max(sig[3:]) < cutoff for sig in before.values()
+    ) and before == _snapshot_signatures(path):
+        with _snapshot_cache_lock:
+            _verified_snapshots[key] = before
+            if len(_verified_snapshots) > 16:
+                del _verified_snapshots[next(iter(_verified_snapshots))]
+    return entry
 
 
 class SearchParams(EmptyParams):
@@ -508,7 +691,7 @@ def _mute_extraction_logs() -> Iterator[None]:
     thread = get_ident()
 
     def allow(record: logging.LogRecord) -> bool:
-        return record.thread != thread
+        return record.thread != thread and not (record.name + ".").startswith("easyicu.concept.")
 
     loggers = [logging.getLogger(), *tuple(logging.Logger.manager.loggerDict.values())]
     handlers = {handler for logger in loggers for handler in getattr(logger, "handlers", ())}
@@ -646,11 +829,14 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         profile = _profile(ctx)
         database = profile.schema_database
         source = Path(ctx.source["path"])
-        demo = verified_public_demo_raw(source)
+        if ctx.source.get("binding") == "evaluator_snapshot":
+            entry = bind_snapshot(ctx.source["snapshot_id"], database)
+            if source != Path(entry.path) or ctx.source["registry_entry_sha256"] != canonical_sha256(entry.model_dump()):
+                raise ValueError
+        elif (demo := verified_public_demo_raw(source)) is None or demo.database != database:
+            raise ValueError
     except (KeyError, TypeError, ValueError, OSError):
-        return _error("A verified, bound public demo source is required.")
-    if demo is None or demo.database != database:
-        return _error("A verified, bound public demo source is required.")
+        return _error("A verified, bound analysis source is required.")
     if any(
         registered_definition(column.key) is None and not profile.concept(column.key).defined
         for column in columns

@@ -24,7 +24,7 @@ import hashlib
 _ENGINE_ROOTS = ("src/easyicu/pi_engine", "tools/pi_engine")
 
 
-def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None) -> dict[str, Any]:
+def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None, source: dict | None = None) -> dict[str, Any]:
     """Bind a run to the engine that produced it: git commit, dirty flag and a pi-engine tree digest.
 
     The digest is sha256 over sorted "path<TAB>sha256(bytes)" lines of every regular file under the engine roots
@@ -42,11 +42,11 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None)
                             check=False).stdout
     # pi runs execute the source tree (no runner image), so a tracked edit anywhere under src/ (kernel included)
     # must also show up in the run record.
-    source = subprocess.run([*git, "status", "--porcelain", "--untracked-files=no", "--", "src", "tools"],
-                            capture_output=True, text=True, check=False).stdout
+    source_status = subprocess.run([*git, "status", "--porcelain", "--untracked-files=no", "--", "src", "tools"],
+                                   capture_output=True, text=True, check=False).stdout
     identity = {"commit": commit or None, "engine_tree_dirty": bool(status.strip()), "engine_tree_files": len(lines),
             "pi_engine_tree_sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest(),
-            "source_tree_dirty": bool(source.strip())}
+            "source_tree_dirty": bool(source_status.strip())}
     turns = gateway.sent_system_turns if gateway else {}
     digest, size = turns.get(0, (None, None))
     identity.update(sent_system_sha256=digest, sent_system_bytes=size)
@@ -55,6 +55,8 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None)
     distinct = list(dict.fromkeys(value[0] for _, value in sorted(turns.items()) if value[0] is not None))
     if len(distinct) > 1:
         identity["sent_system_distinct"] = distinct
+    if source is not None:
+        identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id")}
     return identity
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
@@ -130,13 +132,18 @@ def replay_timing(root: Path, trace: list[dict[str, Any]], timing_mod, write_jso
     return result
 
 
-def prepare_pi_config_bundle(root: Path, config: EngineConfig, *, locked: bool = False) -> tuple[Path, Path, Path, list[dict[str, Any]]]:
+def prepare_pi_config_bundle(
+    root: Path, config: EngineConfig, *, locked: bool = False, stub: bool = False
+) -> tuple[Path, Path, Path, list[dict[str, Any]]]:
     registry = importlib.import_module("easyicu.pi_engine.registry")
     bundle = root / "pi_config"
     bundle.mkdir(mode=0o700, exist_ok=True)
     catalog_entries = list(registry.catalog(config))
     catalog_path, prompt_path, skills_dst = bundle / "tool_catalog.json", bundle / "system_prompt.md", bundle / "pi_skills"
-    catalog_path.write_text(json.dumps(catalog_entries, separators=(",", ":")), encoding="utf-8")
+    catalog_bytes = json.dumps(catalog_entries, separators=(",", ":")).encode("utf-8")
+    if not stub and len(catalog_bytes) > 120_000:
+        raise import_s2432("launch").LaunchError("tool_catalog_too_large")
+    catalog_path.write_bytes(catalog_bytes)
     prompt_path.write_text(load_research_system_prompt(config, allow_env=not locked), encoding="utf-8")
     catalog_path.chmod(0o400)
     prompt_path.chmod(0o400)
@@ -180,7 +187,9 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
     cpus = launch_mod.cpu_slot()
     os.sched_setaffinity(0, cpus)
     config = load_engine_config(config_json)
-    prompt_path, catalog_path, skills_dir, catalog_entries = prepare_pi_config_bundle(root, config, locked=locked)
+    prompt_path, catalog_path, skills_dir, catalog_entries = prepare_pi_config_bundle(
+        root, config, locked=locked, stub=stub
+    )
     if not (allowed_tools := {entry["name"] for entry in catalog_entries}):
         raise LaunchError("empty_tool_catalog")
     wall_seconds = int(os.environ.get("PI_ENGINE_WALL_SECONDS", str(meter_mod.WALL_SECONDS)))
@@ -234,7 +243,25 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
-            receipt = {"engine": "pi", "engine_identity": engine_identity(gateway=gateway), "arm": arm, "run_id": root.name, "qid": qid, "model": model, "provider": provider, "effort": "medium", "offline_stub": stub, "registry_mode": "easyicu.pi_engine.registry", "config": config.model_dump(), "tools_called": dict(sorted(gateway.tool_call_counts.items())), "guard_summary": dict(sorted(gateway.guard_status_counts.items())), "elapsed_seconds": elapsed, "timing": timing_data}
+            kind = "synthetic" if stage.get("source_version") == "synthetic" else "public_demo"
+            source = source_override or {"binding": kind}
+            receipt = {
+                "engine": "pi",
+                "engine_identity": engine_identity(gateway=gateway, source=source),
+                "arm": arm,
+                "run_id": root.name,
+                "qid": qid,
+                "model": model,
+                "provider": provider,
+                "effort": "medium",
+                "offline_stub": stub,
+                "registry_mode": "easyicu.pi_engine.registry",
+                "config": config.model_dump(),
+                "tools_called": dict(sorted(gateway.tool_call_counts.items())),
+                "guard_summary": dict(sorted(gateway.guard_status_counts.items())),
+                "elapsed_seconds": elapsed,
+                "timing": timing_data,
+            }
             if config.subagents and (rt_receipt := root / "runtime/receipts/run_receipt.json").is_file():
                 rt_data = json.loads(rt_receipt.read_text(encoding="utf-8"))
                 for key in ("review_rounds", "review_cap_hits"):
