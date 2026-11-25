@@ -1,0 +1,471 @@
+"""Persist pi's aggregate results and render or package the run's deliverables."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+from subprocess import SubprocessError
+from tempfile import TemporaryDirectory
+from typing import Any, BinaryIO, Literal
+from urllib.parse import quote
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
+from easyicu.research_agent.bibliographic_metadata import CitationRecord, complete_missing_authors
+from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
+from easyicu.research_agent.literature import _CURATED, LiteratureBundle
+from easyicu.research_agent.planning.method_literature import method_literature_citations
+from easyicu.research_agent.reporting.bibtex import render_bibtex
+from easyicu.research_agent.reporting.latex import scaffold_to_latex
+from easyicu.research_agent.reporting.manuscript_sections import (
+    _assemble_scientific_sections,
+    _ensure_section_heading,
+    manuscript_section_specs,
+)
+from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
+from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
+from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
+
+from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+
+_RESULTS = "results/result_tables.json"
+_MARKDOWN = "manuscript/manuscript.md"
+_PDF = "manuscript/manuscript.pdf"
+_BIB = "manuscript/references.bib"
+_MANUSCRIPT = (_MARKDOWN, _PDF, _BIB)
+_EXPORT_RESULTS = "deliverables/result_tables.json"
+_EXPORT_RECEIPT = "receipts/deliverables.json"
+_OPTIONAL_DELIVERABLES = ("code/analysis.py", "receipts/run.log", "receipts/run_receipt.json")
+_PDF_FIGURES = {".png", ".jpg", ".jpeg", ".pdf"}
+_SECTION_KEYS = {
+    "cohort_flow": ("step",),
+    "definitions": ("role", "key", "variant"),
+    "estimates": ("id",),
+    "tables": ("id",),
+    "figures": (),
+    "limitations": (),
+}
+_IO_ERRORS = (OSError, AuthorityFilesystemError)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
+
+class RecordResultsParams(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["append", "replace"] = "append"
+    schema_version: Literal["easyicu.pi_engine.results/1"] = "easyicu.pi_engine.results/1"
+    question: str | None = None
+    database: str | None = None
+    cohort_flow: list[FlowStep] = Field(default_factory=list)
+    definitions: list[Definition] = Field(default_factory=list)
+    estimates: list[Estimate] = Field(default_factory=list)
+    tables: list[ResultTable] = Field(default_factory=list)
+    figures: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class ManuscriptSections(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+    abstract: str
+    introduction: str
+    methods: str
+    results: str
+    discussion: str
+    limitations: str
+    conclusion: str = ""
+
+
+class WriteManuscriptParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sections: ManuscriptSections
+    citation_keys: list[str] = Field(default_factory=list, description="Keys from the offline literature tool.")
+    literature: LiteratureBundle | None = Field(default=None, description="An existing reviewed literature bundle.")
+    authors: list[str] = Field(default_factory=list)
+    language: Literal["en", "zh"] = "en"
+
+
+class LiteratureSearchParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(max_length=500)
+    limit: int = Field(default=8, ge=1, le=20)
+
+
+class AggregateSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    denominator: int | None = Field(ge=0)
+    numerator: int | None = Field(default=None, ge=0)
+    statistics: dict[str, float | None] = Field(default_factory=dict)
+    units: str | None = None
+    reason: str | None = None
+
+
+class IntervalMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: float = Field(gt=0, lt=1, description="Confidence level as a fraction.")
+    method: str
+
+
+class ExportPackageParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    exposure_summaries: dict[str, AggregateSummary] = Field(default_factory=dict)
+    outcomes: dict[str, AggregateSummary] = Field(default_factory=dict)
+    interval_metadata: dict[str, IntervalMetadata] = Field(default_factory=dict)
+
+
+def _error(code: str, message: str) -> ToolResult:
+    return ToolResult(status="error", summary=message, error_code=code)
+
+
+@contextmanager
+def _workspace_lock(root: Path) -> Iterator[None]:
+    with SecureDirectory(root) as directory:
+        fd = directory.open(".pi-results.lock", os.O_CREAT | os.O_RDWR | _NONBLOCK)
+        try:
+            lock_exclusive(fd)
+            directory.assert_still_selected()
+            yield
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def _open_artifact(root: Path, relative: str) -> Iterator[BinaryIO]:
+    path = PurePosixPath(relative)
+    with secure_directory_tree(root, path.parts[:-1], create=False) as directory:
+        fd = directory.open(path.name, os.O_RDONLY | _NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Deliverable input must be a private regular file.")
+            yield handle
+
+
+def _write_artifact(root: Path, relative: str, payload: bytes) -> None:
+    path = PurePosixPath(relative)
+    with secure_directory_tree(root, path.parts[:-1], create=True) as selected:
+        with AnchoredDirectory.open(selected.path) as directory:
+            selected.assert_still_selected()
+            directory.replace_bytes(path.name, payload)
+
+
+def _json_bytes(value: Any) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
+
+
+def _read_results(root: Path) -> ResultsDocument:
+    with _open_artifact(root, _RESULTS) as handle:
+        return ResultsDocument.model_validate(json.load(handle))
+
+
+def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
+    with _workspace_lock(ctx.workspace):
+        try:
+            prior = _read_results(ctx.workspace).model_dump()
+        except FileNotFoundError:
+            prior = {"cohort_flow": [], "definitions": [], "estimates": []}
+        except (*_IO_ERRORS, ValueError):
+            return _error("invalid_results_document", "The saved results document could not be read or validated.")
+
+        updates = params.model_dump(exclude_unset=True, exclude={"mode"}, exclude_none=True)
+        if params.mode == "append":
+            for section, fields in _SECTION_KEYS.items():
+                if section not in updates:
+                    continue
+                indexed = {}
+                for item in (*prior.get(section, ()), *updates[section]):
+                    identity = tuple(item.get(field) for field in fields) if fields else item
+                    indexed[identity] = item
+                updates[section] = list(indexed.values())
+        try:
+            document = ResultsDocument.model_validate(prior | updates)
+            payload = _json_bytes(document.model_dump())
+        except ValueError:
+            return _error("invalid_results_document", "Results must match the aggregate document schema.")
+        _write_artifact(ctx.workspace, _RESULTS, payload)
+    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS])
+
+
+def _curated_citations() -> dict[str, CitationRecord]:
+    records = (
+        *(complete_missing_authors(record.model_dump(mode="json"))[0] for record in _CURATED),
+        *method_literature_citations(),
+    )
+    return {record["key"]: CitationRecord.model_validate(record) for record in records}
+
+
+def _search_literature(params: LiteratureSearchParams, _ctx: ToolContext) -> ToolResult:
+    words = params.query.casefold().split()
+    matches = [
+        record for record in _curated_citations().values()
+        if all(word in f"{record.key} {record.title} {record.venue or ''}".casefold() for word in words)
+    ]
+    metadata = {"title", "year", "authors", "venue", "doi", "pmid", "url"}
+    return ToolResult(
+        status="ok", summary="Searched the built-in offline citation catalog.",
+        data={"citations": {
+            record.key: record.model_dump(include=metadata, exclude_none=True)
+            for record in matches[:params.limit]
+        }},
+    )
+
+
+def _literature_bundle(params: WriteManuscriptParams, question: str) -> LiteratureBundle:
+    bundle = params.literature or LiteratureBundle(research_question=question, citations=[])
+    citations = _curated_citations() if params.citation_keys else {}
+    selected = {record.key for record in bundle.citations}
+    extra = [citations[key] for key in dict.fromkeys(params.citation_keys) if key not in selected]
+    return bundle.model_copy(update={"citations": [*bundle.citations, *extra]})
+
+
+def _figure_path(value: str) -> PurePosixPath:
+    path = PurePosixPath(value)
+    if (
+        not path.parts or path.parts[0] != "figures" or ".." in path.parts
+        or "\\" in value or path.suffix.lower() not in _PDF_FIGURES | {".svg"}
+    ):
+        raise ValueError("Figure paths must be workspace-relative image files under figures/.")
+    return path
+
+
+def _table_exhibits(document: ResultsDocument) -> tuple[ManuscriptTable, ...]:
+    return tuple(
+        ManuscriptTable(
+            caption=table.title, columns=tuple(table.columns),
+            rows=tuple(tuple("" if cell is None else str(cell) for cell in row) for row in table.rows),
+        )
+        for table in document.tables
+    )
+
+
+def _markdown_exhibits(tables: tuple[ManuscriptTable, ...], figures: list[PurePosixPath]) -> str:
+    def row(cells) -> str:
+        escaped = [cell.replace("|", r"\|").replace("\n", " ") for cell in cells]
+        return "| " + " | ".join(escaped) + " |"
+
+    exhibits = []
+    if tables:
+        exhibits.append("## Tables")
+        for table in tables:
+            exhibits.append("\n".join([
+                f"### {table.caption}", "", row(table.columns),
+                row(["---"] * len(table.columns)), *(row(cells) for cells in table.rows),
+            ]))
+    if figures:
+        exhibits.append("## Main figures")
+        exhibits.extend(f"![{figure.stem}](../{quote(figure.as_posix())})" for figure in figures)
+    return "\n\n".join(exhibits)
+
+
+def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
+    with _workspace_lock(ctx.workspace):
+        try:
+            document = _read_results(ctx.workspace)
+        except (*_IO_ERRORS, ValueError):
+            return _error("invalid_results_document", "Record a valid aggregate results document before rendering.")
+        try:
+            prose = params.sections.model_dump()
+            sections = {
+                spec.key: _ensure_section_heading(spec, prose[spec.key])
+                for spec in manuscript_section_specs()
+            }
+            markdown = _assemble_scientific_sections(sections)
+            tables = _table_exhibits(document)
+            figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
+            exhibits = _markdown_exhibits(tables, figure_paths)
+            bibliography = _literature_bundle(params, document.question)
+            bibtex = render_bibtex(bibliography) or EMPTY_BIBTEX
+            with secure_directory_tree(ctx.workspace, ("manuscript",), create=True) as directory:
+                with TemporaryDirectory(prefix=".render-", dir=directory.path) as temporary:
+                    stage = Path(temporary)
+                    pdf_figures = []
+                    for index, figure in enumerate(figure_paths, start=1):
+                        with _open_artifact(ctx.workspace, figure.as_posix()) as source:
+                            if figure.suffix.lower() in _PDF_FIGURES:
+                                name = f"figure-{index}{figure.suffix.lower()}"
+                                (stage / name).write_bytes(source.read())
+                                pdf_figures.append((figure.stem.replace("_", " "), name))
+                    tex_path = stage / "manuscript.tex"
+                    tex_path.write_text(scaffold_to_latex(
+                        markdown=markdown, title=prose["title"], authors=params.authors,
+                        bibliography=bibliography, inline_bibliography=True, tables=tables,
+                        figure_paths=pdf_figures, language=params.language, source_database=document.database,
+                    ), encoding="utf-8")
+                    rendered = render_pdf_for_run(tex_path=tex_path)
+                    if not rendered.success:
+                        message = (
+                            "The local PDF renderer could not compile the manuscript."
+                            if rendered.engine else "No compatible local PDF renderer was available."
+                        )
+                        return _error("pdf_render_failed", message)
+                    if rendered.pdf_path is None:
+                        return _error("pdf_render_failed", "The PDF renderer did not produce an artifact.")
+                    markdown_payload = "\n\n".join(part for part in (markdown, exhibits) if part) + "\n"
+                    payloads = (markdown_payload.encode("utf-8"), rendered.pdf_path.read_bytes(), bibtex.encode("utf-8"))
+                    for relative, payload in zip(_MANUSCRIPT, payloads, strict=True):
+                        _write_artifact(ctx.workspace, relative, payload)
+        except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
+            return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
+    return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.", files=list(_MANUSCRIPT))
+
+
+def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ctx: ToolContext) -> dict:
+    missing = {}
+
+    def unavailable(path: str, code: str, explanation: str) -> None:
+        missing[path] = {"code": code, "explanation": explanation}
+
+    def suppressed(value: int | None) -> bool:
+        return value is not None and value < ctx.config.min_cell
+
+    def count(value: int | None, path: str, reason: str = "The count was not reported.") -> int | None:
+        if suppressed(value):
+            unavailable(path, "privacy_suppressed", "The count is below the disclosure threshold.")
+            return None
+        if value is None:
+            unavailable(path, "not_reported", reason)
+            return None
+        step = ctx.config.round_to
+        return (value + step // 2) // step * step
+
+    flow = []
+    prior_n = None
+    for stage in document.cohort_flow:
+        path = f"cohort_flow.{stage.step}"
+        denominator = stage.n if prior_n is None else prior_n
+        row = {
+            "step": stage.step, "n": count(stage.n, f"{path}.n"),
+            "denominator": count(denominator, f"{path}.denominator"),
+            "excluded": count(stage.excluded, f"{path}.excluded", "No excluded count was reported for this stage."),
+        }
+        if stage.reason:
+            row["reason"] = stage.reason
+        flow.append(row)
+        prior_n = stage.n
+
+    def summaries(name: str, entries: dict[str, AggregateSummary]) -> dict:
+        output = {}
+        for key, entry in entries.items():
+            path = f"{name}.{key}"
+            hide = suppressed(entry.denominator) or suppressed(entry.numerator)
+            values = {
+                "denominator": count(entry.denominator, f"{path}.denominator", entry.reason or "No denominator was reported."),
+                "statistics": {label: None if hide else value for label, value in entry.statistics.items()},
+            }
+            if "numerator" in entry.model_fields_set:
+                values["numerator"] = count(entry.numerator, f"{path}.numerator", entry.reason or "No numerator was reported.")
+            if entry.units is not None:
+                values["units"] = entry.units
+            if hide:
+                unavailable(path, "privacy_suppressed", "Statistics depend on a suppressed count.")
+            elif entry.denominator is None or any(value is None for value in entry.statistics.values()):
+                unavailable(path, "not_reported", entry.reason or "One or more quantities were unavailable.")
+            output[key] = values
+        return output
+
+    estimates, intervals = [], []
+    for estimate in document.estimates:
+        path = f"estimates.{estimate.id}"
+        row = estimate.model_dump(exclude={"ci_low", "ci_high"}, exclude_none=True)
+        hide = suppressed(estimate.n) or suppressed(estimate.events)
+        has_value = estimate.supported and not hide
+        row["n"] = count(estimate.n, f"{path}.n")
+        if estimate.events is not None:
+            row["events"] = count(estimate.events, f"{path}.events")
+        row["estimate"] = estimate.estimate if has_value else None
+        if row.get("p_value") is not None and not has_value:
+            row["p_value"] = None
+        if hide:
+            unavailable(path, "privacy_suppressed", "The estimate depends on a suppressed count.")
+        elif row["estimate"] is None:
+            code = "not_reported" if estimate.supported else "not_estimable"
+            unavailable(path, code, estimate.unsupported_reason or "The estimate was unavailable.")
+        estimates.append(row)
+
+        metadata = params.interval_metadata.get(estimate.id)
+        if metadata is not None or estimate.ci_low is not None or estimate.ci_high is not None:
+            ci_path = f"intervals.{estimate.id}"
+            interval = {
+                "id": estimate.id,
+                "ci_low": estimate.ci_low if has_value else None,
+                "ci_high": estimate.ci_high if has_value else None,
+                "level": metadata.level if metadata else None,
+                "method": metadata.method if metadata else None,
+            }
+            if hide:
+                unavailable(ci_path, "privacy_suppressed", "The interval depends on a suppressed count.")
+            elif None in interval.values():
+                unavailable(ci_path, "not_reported", "Interval bounds or confidence metadata were unavailable.")
+            intervals.append(interval)
+
+    return {
+        "cohort_flow": flow,
+        "definition_keys": [definition.model_dump(exclude_none=True) for definition in document.definitions],
+        "exposure_summaries": summaries("exposure_summaries", params.exposure_summaries),
+        "outcomes": summaries("outcomes", params.outcomes),
+        "estimates": estimates,
+        "intervals": intervals,
+        "missing_reasons": missing,
+    }
+
+
+def _file_entry(relative: str, payload: bytes) -> dict[str, str | int]:
+    return {"path": relative, "sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": len(payload)}
+
+
+def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    with _workspace_lock(ctx.workspace):
+        try:
+            document = _read_results(ctx.workspace)
+            aggregate = _json_bytes(_delivery_results(document, params, ctx))
+            figures = [_figure_path(path).as_posix() for path in document.figures]
+            entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
+            for relative in dict.fromkeys((*_MANUSCRIPT, *figures, *_OPTIONAL_DELIVERABLES)):
+                try:
+                    with _open_artifact(ctx.workspace, relative) as handle:
+                        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                        size = os.fstat(handle.fileno()).st_size
+                except FileNotFoundError:
+                    if relative in _OPTIONAL_DELIVERABLES:
+                        continue
+                    raise
+                entries.append({"path": relative, "sha256": digest, "size_bytes": size})
+            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
+            _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({"files": entries}))
+        except (*_IO_ERRORS, ValueError):
+            return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")
+    return ToolResult(
+        status="ok", summary="Wrote the deliverable manifest and aggregate export.",
+        files=[_EXPORT_RECEIPT, _EXPORT_RESULTS],
+    )
+
+
+TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec(
+        "pe_results_record", "results",
+        "Record pre-guarded aggregate results. Append updates named items in place. "
+        "Replace sets the supplied sections, including empty sections. Supply question and database on the first call.",
+        RecordResultsParams, _record, mutating=True,
+    ),
+    ToolSpec(
+        "pe_results_write_manuscript", "results",
+        "Render manuscript Markdown, PDF, and BibTeX from supplied section prose and the saved aggregate results.",
+        WriteManuscriptParams, _write_manuscript, mutating=True,
+    ),
+    ToolSpec(
+        "pe_literature_search", "literature",
+        "Find citation metadata in EasyICU's built-in offline catalog using title, venue, or key terms.",
+        LiteratureSearchParams, _search_literature,
+    ),
+    ToolSpec(
+        "pe_export_package", "export",
+        "Write a SHA-256 and size inventory of final deliverables. Supply any aggregate exposure or outcome "
+        "summaries and interval metadata absent from the results document.",
+        ExportPackageParams, _export, mutating=True,
+    ),
+)
