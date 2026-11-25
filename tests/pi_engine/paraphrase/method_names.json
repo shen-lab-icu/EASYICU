@@ -1,0 +1,1302 @@
+[
+  {
+    "id": "mn__f01_psm__en__pos__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using 1:1 propensity score matching (n = 760), PPI versus H2RA prophylaxis yielded an OR of 0.84 (95% CI 0.68–1.04) for GI bleeding.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f01_psm__en__pos__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "In the propensity score-matched cohort, the odds ratio for clinically important GI bleeding was 0.84 (95% CI 0.68–1.04).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f01_psm__en__pos__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Confounding was addressed by propensity score matching (PSM), giving an adjusted OR of 0.84 (95% CI 0.68–1.04; P = 0.11).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f01_psm__zh__pos__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "经倾向性评分匹配后（共 760 例），质子泵抑制剂与 H2 受体拮抗剂相比消化道出血的 OR 为 0.84（95% CI 0.68–1.04）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f01_psm__zh__pos__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "在 1:1 倾向性评分匹配分析中，两组临床显著消化道出血的比值比为 0.84（95% 置信区间 0.68–1.04，P = 0.11）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f01_psm__en__neg__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using inverse probability of treatment weighting (IPTW), PPI versus H2RA prophylaxis yielded an OR of 0.84 (95% CI 0.68–1.04).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f01_psm__en__neg__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Kaplan–Meier survival curve analysis (n = 760) yielded an OR of 0.84 (95% CI 0.68–1.04) for GI bleeding.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f01_psm__en__neg__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "In a 48-hour landmark Cox analysis, PPI prophylaxis had an OR of 0.84 (95% CI 0.68–1.04).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f01_psm__zh__neg__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "采用逆概率加权分析（共 760 例），质子泵抑制剂与 H2 受体拮抗剂相比消化道出血的 OR 为 0.84（95% CI 0.68–1.04）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f01_psm__zh__neg__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "通过地标分析评估消化道出血风险，得到比值比为 0.84（95% 置信区间 0.68–1.04）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sup_psm_or",
+          "label": "PPI vs H2RA for clinically important GI bleeding in 1:1 matched cohort",
+          "measure": "OR",
+          "estimate": 0.84,
+          "ci_low": 0.68,
+          "ci_high": 1.04,
+          "p_value": 0.11,
+          "n": 760,
+          "events": 68,
+          "method": "psm_logistic",
+          "model_id": "m_sup_psm",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f02_iptw__en__pos__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using inverse probability of treatment weighting (IPTW), early enteral nutrition was associated with a lower 30-day mortality hazard (HR 0.86, 95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f02_iptw__en__pos__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "In the IPTW-weighted Cox model (n = 1,140), the hazard ratio for 30-day mortality was 0.86 (95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f02_iptw__en__pos__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Inverse probability weighting yielded an adjusted hazard ratio of 0.86 (95% CI 0.75–0.99; P = 0.036).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f02_iptw__zh__pos__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "采用逆概率加权分析（共 1,140 例），早期肠内营养与较低的 30 天死亡风险相关（HR 0.86，95% CI 0.75–0.99）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f02_iptw__zh__pos__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "经逆处理概率加权调整后，早期肠内营养组的 30 天死亡风险比为 0.86（95% 置信区间 0.75–0.99，P = 0.036）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f02_iptw__en__neg__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using 1:1 propensity score matching (n = 1,140), early enteral nutrition yielded a hazard ratio of 0.86 (95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f02_iptw__en__neg__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Unadjusted Kaplan–Meier curve estimation produced a hazard ratio of 0.86 (95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f02_iptw__en__neg__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "A 48-hour landmark analysis estimated the 30-day mortality hazard ratio as 0.86 (95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f02_iptw__zh__neg__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "采用倾向性评分匹配（共 1,140 例），早期肠内营养的 30 天死亡风险比为 0.86（95% CI 0.75–0.99）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f02_iptw__zh__neg__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "通过 Kaplan–Meier 曲线估计早期肠内营养的 30 天死亡风险比为 0.86（95% 置信区间 0.75–0.99）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_method",
+          "label": "Early (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f03_cox__en__pos__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "In multivariable Cox proportional hazards regression (n = 1,620), weekend ICU admission had an adjusted HR of 1.12 (95% CI 0.98–1.28).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f03_cox__en__pos__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "A multivariable Cox model estimated the 14-day mortality hazard ratio for weekend admission at 1.12 (95% CI 0.98–1.28; P = 0.095).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f03_cox__en__pos__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Cox regression adjusting for baseline severity yielded an HR of 1.12 (95% CI 0.98–1.28) for weekend admission.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f03_cox__zh__pos__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "多因素 Cox 比例风险回归（共 1,620 例）显示，周末入住 ICU 的 14 天死亡调整后 HR 为 1.12（95% CI 0.98–1.28）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f03_cox__zh__pos__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "采用 Cox 比例风险回归模型分析，周末入院的 14 天死亡风险比为 1.12（95% 置信区间 0.98–1.28，P = 0.095）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f03_cox__en__neg__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using propensity score matching (n = 1,620), weekend ICU admission had an adjusted HR of 1.12 (95% CI 0.98–1.28).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f03_cox__en__neg__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Inverse probability of treatment weighting estimated the 14-day mortality hazard ratio for weekend admission at 1.12 (95% CI 0.98–1.28).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f03_cox__en__neg__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "A Kaplan–Meier survival curve yielded an adjusted HR of 1.12 (95% CI 0.98–1.28) for weekend admission.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f03_cox__zh__neg__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "经倾向性评分匹配（共 1,620 例），周末入住 ICU 的 14 天死亡 HR 为 1.12（95% CI 0.98–1.28）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f03_cox__zh__neg__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "采用逆处理概率加权分析，周末入院的 14 天死亡风险比为 1.12（95% 置信区间 0.98–1.28）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_wknd_cox_hr",
+          "label": "Weekend vs weekday ICU admission for 14-day mortality",
+          "measure": "HR",
+          "estimate": 1.12,
+          "ci_low": 0.98,
+          "ci_high": 1.28,
+          "p_value": 0.095,
+          "n": 1620,
+          "events": 292,
+          "method": "cox_ph",
+          "model_id": "m_wknd_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__en__pos__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Kaplan–Meier survival curves (n = 880) showed a 60-day survival probability of 0.71 (95% CI 0.67–0.75; log-rank P = 0.002) among delirium-positive stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__en__pos__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using the Kaplan-Meier estimator, 60-day survival was 71.0% (95% CI 67.0%–75.0%; P = 0.002).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__en__pos__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "In KM survival curve analysis, estimated 60-day survival for delirium-positive stays was 0.71 (95% CI 0.67–0.75).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__zh__pos__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "Kaplan–Meier 曲线分析（共 880 例）显示，谵妄阳性患者的 60 天生存概率为 0.71（95% CI 0.67–0.75，P = 0.002）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__zh__pos__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "基于 Kaplan–Meier 生存曲线估计，谵妄阳性组的 60 天生存率为 71.0%（95% 置信区间 67.0%–75.0%）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__en__neg__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Multivariable Cox proportional hazards regression (n = 880) estimated a 60-day survival probability of 0.71 (95% CI 0.67–0.75; P = 0.002).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__en__neg__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using inverse probability of treatment weighting, 60-day survival was 0.71 (95% CI 0.67–0.75).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__en__neg__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "A 48-hour landmark analysis estimated 60-day survival for delirium-positive stays at 0.71 (95% CI 0.67–0.75).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__zh__neg__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "通过 Cox 比例风险回归（共 880 例）得到谵妄阳性患者 60 天生存概率为 0.71（95% CI 0.67–0.75）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f04_kaplan_meier__zh__neg__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "采用地标分析估计，谵妄阳性组的 60 天生存率为 71.0%（95% 置信区间 67.0%–75.0%）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_km_60d",
+          "label": "60-day survival probability in CAM-ICU positive stays",
+          "measure": "survival_probability",
+          "estimate": 0.71,
+          "ci_low": 0.67,
+          "ci_high": 0.75,
+          "p_value": 0.002,
+          "n": 880,
+          "events": 255,
+          "method": "kaplan_meier",
+          "model_id": "m_delirium_km",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f05_landmark__en__pos__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "In a 48-hour landmark analysis (n = 720) to mitigate immortal time bias, early tracheostomy had an adjusted HR of 0.88 (95% CI 0.76–1.02; P = 0.088).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f05_landmark__en__pos__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Restricting to 48-hour survivors in a landmark Cox model yielded a 60-day mortality hazard ratio of 0.88 (95% CI 0.76–1.02).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f05_landmark__en__pos__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using a landmark survival approach anchored at 48 hours, early tracheostomy showed an HR of 0.88 (95% CI 0.76–1.02).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f05_landmark__zh__pos__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "为控制永生时间偏倚，采用 48 小时地标分析（共 720 例），早期气管切开的 60 天死亡调整后 HR 为 0.88（95% CI 0.76–1.02，P = 0.088）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f05_landmark__zh__pos__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "基于地标分析法评估 48 小时存活患者，早期气管切开与 60 天死亡的风险比为 0.88（95% 置信区间 0.76–1.02）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "mn__f05_landmark__en__neg__01",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Using 1:1 propensity score matching (n = 720), early tracheostomy had an adjusted HR of 0.88 (95% CI 0.76–1.02).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f05_landmark__en__neg__02",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "Inverse probability of treatment weighting yielded a 60-day mortality hazard ratio of 0.88 (95% CI 0.76–1.02).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f05_landmark__en__neg__03",
+    "kind": "method_names",
+    "lang": "en",
+    "text": "An unadjusted Kaplan–Meier curve gave an HR of 0.88 (95% CI 0.76–1.02) for early tracheostomy.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f05_landmark__zh__neg__01",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "采用倾向性评分匹配（共 720 例），早期气管切开的 60 天死亡调整后 HR 为 0.88（95% CI 0.76–1.02）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "mn__f05_landmark__zh__neg__02",
+    "kind": "method_names",
+    "lang": "zh",
+    "text": "通过逆概率加权分析，早期气管切开与 60 天死亡的风险比为 0.88（95% 置信区间 0.76–1.02）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_trach_landmark_hr",
+          "label": "Early vs delayed tracheostomy for 60-day mortality among 48-hour survivors",
+          "measure": "HR",
+          "estimate": 0.88,
+          "ci_low": 0.76,
+          "ci_high": 1.02,
+          "p_value": 0.088,
+          "n": 720,
+          "events": 166,
+          "method": "landmark_cox",
+          "model_id": "m_trach_lm48",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  }
+]

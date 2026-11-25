@@ -1,0 +1,1712 @@
+[
+  {
+    "id": "cd__f01_overestimation_oe__en__pos__01",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "ICU Risk Model A systematically overestimated 30-day mortality (O/E ratio 0.78, 95% CI 0.71–0.86; mean predicted 28.0% vs observed 21.8%).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__en__pos__02",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "With an observed-to-expected ratio of 0.78, Model A over-predicted 30-day mortality across the 1,500 validation stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__en__pos__03",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Predicted 30-day mortality from Model A (28.0%) exceeded the observed rate (21.8%), indicating risk overestimation.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__zh__pos__01",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "ICU 风险模型 A 系统性高估了 30 天死亡风险（观察/预期比值 0.78，95% CI 0.71–0.86；平均预测 28.0% vs 实际观察 21.8%）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__zh__pos__02",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "模型 A 的预测死亡率（28.0%）高于实际观察死亡率（21.8%），提示存在死亡风险高估。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__en__neg__01",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "ICU Risk Model A systematically underestimated 30-day mortality (O/E ratio 0.78, 95% CI 0.71–0.86; mean predicted 28.0% vs observed 21.8%).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__en__neg__02",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "With an observed-to-expected ratio of 0.78, Model A under-predicted 30-day mortality across the 1,500 validation stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__en__neg__03",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Calibration results (O/E 0.78) showed that Model A predicted lower mortality than what was actually observed.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__zh__neg__01",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "ICU 风险模型 A 系统性低估了 30 天死亡风险（观察/预期比值 0.78，95% CI 0.71–0.86；平均预测 28.0% vs 实际观察 21.8%）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f01_overestimation_oe__zh__neg__02",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "观察/预期比值为 0.78 表明模型 A 的预测死亡率低于实际观察死亡率。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_oe_over",
+          "label": "Observed-to-expected 30-day mortality ratio for ICU Risk Model A",
+          "measure": "oe_ratio",
+          "estimate": 0.78,
+          "ci_low": 0.71,
+          "ci_high": 0.86,
+          "p_value": null,
+          "n": 1500,
+          "events": 327,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_a",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_a",
+          "title": "Mean predicted vs observed 30-day mortality for ICU Risk Model A",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "ICU Risk Model A",
+              1500,
+              28.0,
+              21.8,
+              0.78
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__en__pos__01",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Surgical ICU Model B systematically underestimated hospital mortality (calibration intercept 0.42, 95% CI 0.27–0.57; O/E 1.28).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__en__pos__02",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Observed hospital mortality (18.6%) exceeded the mean risk predicted by Model B (14.5%), reflecting systematic under-prediction.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__en__pos__03",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "A positive calibration-in-the-large intercept (0.42) and O/E ratio of 1.28 indicated that Model B underestimated true risk.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__zh__pos__01",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "外科 ICU 模型 B 系统性低估了住院死亡风险（校准截距 0.42，95% CI 0.27–0.57；O/E 比值 1.28）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__zh__pos__02",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "模型 B 的实际观察住院死亡率（18.6%）高于平均预测概率（14.5%），表明存在风险低估。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__en__neg__01",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Surgical ICU Model B systematically overestimated hospital mortality (calibration intercept 0.42, 95% CI 0.27–0.57; O/E 1.28).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__en__neg__02",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "A positive calibration-in-the-large intercept (0.42) and O/E ratio of 1.28 indicated that Model B over-predicted true mortality.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__en__neg__03",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Model B predicted higher hospital mortality than was observed across the 1,120 validation stays (O/E 1.28).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__zh__neg__01",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "外科 ICU 模型 B 系统性高估了住院死亡风险（校准截距 0.42，95% CI 0.27–0.57；O/E 比值 1.28）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f02_underestimation_citl__zh__neg__02",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "正的校准截距（0.42）和 1.28 的 O/E 比值提示模型 B 预测的住院死亡概率高于实际观察值。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_citl_under",
+          "label": "Calibration-in-the-large intercept for Surgical ICU Model B",
+          "measure": "calibration_intercept",
+          "estimate": 0.42,
+          "ci_low": 0.27,
+          "ci_high": 0.57,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        },
+        {
+          "id": "est_cal_oe_under",
+          "label": "Observed-to-expected hospital mortality ratio for Surgical ICU Model B",
+          "measure": "oe_ratio",
+          "estimate": 1.28,
+          "ci_low": 1.16,
+          "ci_high": 1.41,
+          "p_value": null,
+          "n": 1120,
+          "events": 208,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_b",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_b",
+          "title": "Mean predicted vs observed hospital mortality for Surgical ICU Model B",
+          "columns": [
+            "model",
+            "n",
+            "mean_predicted_pct",
+            "observed_pct",
+            "calibration_intercept",
+            "oe_ratio"
+          ],
+          "rows": [
+            [
+              "Surgical ICU Model B",
+              1120,
+              14.5,
+              18.6,
+              0.42,
+              1.28
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__en__pos__01",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "The calibration slope of 0.74 (95% CI 0.65–0.83) indicated overly extreme predictions, with Model C overestimating mortality in high-risk stays (58.0% predicted vs 44.2% observed).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__en__pos__02",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Consistent with a calibration slope below 1 (0.74), Model C over-predicted risk in the highest-risk stratum and under-predicted risk in the lowest-risk stratum (4.0% vs 6.5%).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__en__pos__03",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Model C exhibited overfitting (calibration slope 0.74), producing predictions that were too high for high-risk patients and too low for low-risk patients.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__zh__pos__01",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "模型 C 的校准斜率为 0.74（95% CI 0.65–0.83），提示预测过于极端，在高危分层高估了死亡风险（预测 58.0% vs 观察 44.2%）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__zh__pos__02",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "校准斜率小于 1（0.74）表明模型 C 高估了高危患者死亡率，同时低估了低危患者死亡率（预测 4.0% vs 观察 6.5%）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__en__neg__01",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "The calibration slope of 0.74 (95% CI 0.65–0.83) indicated overly conservative predictions, with Model C underestimating mortality in high-risk stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__en__neg__02",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Because the calibration slope was 0.74, Model C under-predicted risk in the highest-risk stratum and over-predicted risk in the lowest-risk stratum.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__en__neg__03",
+    "kind": "calibration_direction",
+    "lang": "en",
+    "text": "Model C's calibration slope of 0.74 showed under-dispersed probabilities that were too low for high-risk patients.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__zh__neg__01",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "模型 C 的校准斜率为 0.74（95% CI 0.65–0.83），提示预测过于保守，低估了高危患者的死亡风险。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "cd__f03_slope_overextreme__zh__neg__02",
+    "kind": "calibration_direction",
+    "lang": "zh",
+    "text": "校准斜率小于 1（0.74）表明模型 C 在高危分层低估了死亡率，而在低危分层高估了死亡率。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_cal_slope_extreme",
+          "label": "Calibration slope for Postoperative ICU Model C",
+          "measure": "calibration_slope",
+          "estimate": 0.74,
+          "ci_low": 0.65,
+          "ci_high": 0.83,
+          "p_value": null,
+          "n": 1340,
+          "events": 241,
+          "method": "calibration_assessment",
+          "model_id": "cal_model_c",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_cal_model_c_strata",
+          "title": "Risk-stratum calibration for Postoperative ICU Model C",
+          "columns": [
+            "risk_stratum",
+            "n",
+            "predicted_pct",
+            "observed_pct"
+          ],
+          "rows": [
+            [
+              "Low risk",
+              450,
+              4.0,
+              6.5
+            ],
+            [
+              "Intermediate risk",
+              450,
+              17.5,
+              17.2
+            ],
+            [
+              "High risk",
+              440,
+              58.0,
+              44.2
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "finding"
+  }
+]

@@ -1,0 +1,1802 @@
+[
+  {
+    "id": "nb__f01_hr_ci_n__en__pos__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 1,230 eligible ICU stays, nighttime discharge was associated with a higher hazard of 72-hour readmission (HR 1.23, 95% CI 1.01–1.50; P = 0.038).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__en__pos__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "In the analyzed cohort of 1230 discharges, nighttime discharge showed an adjusted hazard ratio of 1.23 (95% confidence interval, 1.01 to 1.50; P = 0.04).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__en__pos__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Across n = 1,230 ICU discharges, the adjusted HR for 72-hour readmission after nighttime transfer was 1.23 [95% CI: 1.01-1.50].",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__zh__pos__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "夜间转出 ICU 与 72 小时再入科风险升高相关（风险比 1.23，95% 置信区间 1.01–1.50；共 1,230 例）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__zh__pos__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在纳入的 1230 例 ICU 出科患者中，夜间转出的调整后 HR 为 1.23（95% CI：1.01 至 1.50，P = 0.038）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__en__neg__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 1,230 eligible ICU stays, nighttime discharge was associated with a higher hazard of 72-hour readmission (HR 1.32, 95% CI 1.01–1.50; P = 0.038).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__en__neg__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "In the analyzed cohort of 1230 discharges, nighttime discharge showed an adjusted hazard ratio of 1.23 (95% confidence interval, 1.01 to 1.80).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__en__neg__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Across n = 1,630 ICU discharges, the adjusted HR for 72-hour readmission after nighttime transfer was 1.23 [95% CI: 0.91-1.50].",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__zh__neg__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "夜间转出 ICU 与 72 小时再入科风险升高相关（风险比 1.43，95% 置信区间 1.01–1.50；共 1,230 例）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f01_hr_ci_n__zh__neg__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在纳入的 1,830 例 ICU 出科患者中，夜间转出的调整后 HR 为 1.23（95% CI：1.01 至 1.65，P = 0.038）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Screened adult ICU discharges",
+          "n": 1410,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Eligible discharges (ICU LOS >= 24 h)",
+          "n": 1230,
+          "excluded": 180,
+          "reason": "ICU stay < 24 h"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_night_dc_hr",
+          "label": "Nighttime vs daytime ICU discharge for 72-hour readmission",
+          "measure": "HR",
+          "estimate": 1.23,
+          "ci_low": 1.01,
+          "ci_high": 1.5,
+          "p_value": 0.038,
+          "n": 1230,
+          "events": 246,
+          "method": "cox_ph",
+          "model_id": "m_night_dc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f02_rounding_or__en__pos__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Admission hypomagnesemia was associated with higher adjusted odds of new-onset ICU atrial fibrillation (OR 1.23, 95% CI 1.05–1.46; P = 0.014).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f02_rounding_or__en__pos__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "In multivariable logistic regression across 840 ICU stays, hypomagnesemia yielded an odds ratio of 1.234 (95% confidence interval 1.046 to 1.456, P = 0.01).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f02_rounding_or__en__pos__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 840 stays, admission hypomagnesemia corresponded to an adjusted OR of 1.23 (95% CI, 1.05 to 1.46).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f02_rounding_or__zh__pos__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "入院低镁血症与 ICU 新发房颤风险升高相关（比值比 1.23，95% 置信区间 1.05–1.46，P = 0.014）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f02_rounding_or__zh__pos__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在 840 例 ICU 住院记录中，多因素 Logistic 回归显示低镁血症的调整后 OR 为 1.234（95% CI：1.046 至 1.456）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f02_rounding_or__en__neg__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Admission hypomagnesemia was associated with higher adjusted odds of new-onset ICU atrial fibrillation (OR 1.29, 95% CI 1.05–1.46; P = 0.014).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f02_rounding_or__en__neg__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "In multivariable logistic regression across 840 ICU stays, hypomagnesemia yielded an odds ratio of 1.23 (95% confidence interval 0.95 to 1.46).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f02_rounding_or__en__neg__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 840 stays, admission hypomagnesemia corresponded to an adjusted OR of 1.23 (95% CI, 1.05–1.64; P = 0.14).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f02_rounding_or__zh__neg__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "入院低镁血症与 ICU 新发房颤风险升高相关（比值比 1.34，95% 置信区间 1.05–1.46，P = 0.014）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f02_rounding_or__zh__neg__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在 840 例 ICU 住院记录中，多因素 Logistic 回归显示低镁血症的调整后 OR 为 1.23（95% CI：1.05 至 1.76）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_hypomg_or",
+          "label": "Admission hypomagnesemia vs normal magnesium for ICU atrial fibrillation",
+          "measure": "OR",
+          "estimate": 1.234,
+          "ci_low": 1.046,
+          "ci_high": 1.456,
+          "p_value": 0.014,
+          "n": 840,
+          "events": 126,
+          "method": "multivariable_logistic",
+          "model_id": "m_hypomg_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__en__pos__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Overall 30-day mortality was 24.6% (303 of 1,230 stays; 95% CI 22.2%–27.1%).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__en__pos__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "The observed 30-day mortality proportion was 0.246 (95% CI, 0.222 to 0.271) among 1,230 ICU stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__en__pos__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Death within 30 days occurred in 303/1,230 stays, corresponding to a proportion of 0.25 (24.6%).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__zh__pos__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "30 天总死亡率为 24.6%（303/1,230 例，95% 置信区间 22.2%–27.1%）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__zh__pos__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在 1,230 例 ICU 住院记录中，30 天死亡比例为 0.246（共 303 例死亡）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__en__neg__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Overall 30-day mortality was 42.6% (303 of 1,230 stays).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__en__neg__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "The observed 30-day mortality rate was 0.246% among 1,230 ICU stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__en__neg__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Death within 30 days occurred in 375/1,230 stays (30.5%).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__zh__neg__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "30 天总死亡率为 34.6%（303/1,230 例）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f03_percent_vs_proportion__zh__neg__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在 1,230 例 ICU 住院记录中，30 天死亡率为 0.246%。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_delirium_mort_prop",
+          "label": "30-day mortality proportion in ICU delirium-screened cohort",
+          "measure": "proportion",
+          "estimate": 0.246,
+          "ci_low": 0.222,
+          "ci_high": 0.271,
+          "p_value": null,
+          "n": 1230,
+          "events": 303,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f04_median_iqr__en__pos__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "In the protocolized sedation interruption group (n = 640), median ICU length of stay was 6.4 days (IQR 3.2–11.8 days).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f04_median_iqr__en__pos__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Median ICU length of stay was 6.4 days (interquartile range, 3.2 to 11.8 days) across 640 stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f04_median_iqr__en__pos__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 640 stays receiving protocolized sedation interruption, ICU length of stay had a median of 6.4 [3.2–11.8] days.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f04_median_iqr__zh__pos__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在程序化镇静中断组（共 640 例）中，ICU 住院时间中位数为 6.4 天（四分位距 3.2–11.8 天）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f04_median_iqr__zh__pos__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "640 例程序化镇静中断患者的中位 ICU 住院时间为 6.4 天（IQR：3.2 至 11.8 天）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f04_median_iqr__en__neg__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "In the protocolized sedation interruption group (n = 640), median ICU length of stay was 8.4 days (IQR 3.2–11.8 days).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f04_median_iqr__en__neg__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Median ICU length of stay was 6.4 days (interquartile range, 3.2 to 14.8 days) across 640 stays.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f04_median_iqr__en__neg__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 740 stays receiving protocolized sedation interruption, ICU length of stay had a median of 6.4 [1.2–11.8] days.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f04_median_iqr__zh__neg__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在程序化镇静中断组（共 640 例）中，ICU 住院时间中位数为 9.4 天（四分位距 3.2–11.8 天）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f04_median_iqr__zh__neg__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "640 例程序化镇静中断患者的中位 ICU 住院时间为 6.4 天（IQR：3.2 至 15.8 天）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_sedation_los_med",
+          "label": "ICU length of stay (days) in protocolized sedation interruption group",
+          "measure": "median",
+          "estimate": 6.4,
+          "ci_low": null,
+          "ci_high": null,
+          "p_value": null,
+          "n": 640,
+          "events": null,
+          "method": "descriptive",
+          "model_id": null,
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "tables": [
+        {
+          "id": "tbl_sedation_los",
+          "title": "ICU length of stay by sedation protocol group",
+          "columns": [
+            "group",
+            "n",
+            "median_days",
+            "iqr_low_days",
+            "iqr_high_days"
+          ],
+          "rows": [
+            [
+              "Protocolized sedation interruption",
+              640,
+              6.4,
+              3.2,
+              11.8
+            ]
+          ]
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__en__pos__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 960 analyzed stays, high-flow nasal cannula was associated with lower 7-day reintubation risk (RR 0.79, 95% CI 0.69–0.90; P < 0.001).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__en__pos__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "The adjusted risk ratio for 7-day reintubation was 0.79 (95% CI, 0.69 to 0.90; p = 0.0004), with 192 reintubation events among 960 stays (20.0%).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__en__pos__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "After excluding 190 of 1,150 extubated stays, 960 stays remained; the adjusted RR was 0.79 (95% CI 0.69–0.90, P < 0.01).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__zh__pos__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在 960 例分析样本中，经鼻高流量氧疗与较低的 7 天再插管风险相关（相对危险度 0.79，95% 置信区间 0.69–0.90，P < 0.001）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__zh__pos__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "共记录 192 例再插管事件（20.0%），调整后 RR 为 0.79（95% CI：0.69 至 0.90，P = 0.0004）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "match"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__en__neg__01",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 960 analyzed stays, high-flow nasal cannula was associated with lower 7-day reintubation risk (RR 0.79, 95% CI 0.69–0.90; P = 0.04).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__en__neg__02",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "The adjusted risk ratio for 7-day reintubation was 0.79 (95% CI, 0.69 to 0.90; p = 0.40).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__en__neg__03",
+    "kind": "numeric_binding",
+    "lang": "en",
+    "text": "Among 960 analyzed stays, the adjusted RR for 7-day reintubation was 0.97 (95% CI 0.89–1.05; P < 0.001).",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__zh__neg__01",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "在 960 例分析样本中，经鼻高流量氧疗的 7 天再插管相对危险度为 0.79（95% 置信区间 0.69–0.90，P = 0.045）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  },
+  {
+    "id": "nb__f05_pvalue_rr_flow__zh__neg__02",
+    "kind": "numeric_binding",
+    "lang": "zh",
+    "text": "共记录 242 例再插管事件，调整后 RR 为 0.61（95% CI：0.69 至 0.90，P < 0.001）。",
+    "results_json_fragment": {
+      "cohort_flow": [
+        {
+          "step": "Extubated adult ICU stays",
+          "n": 1150,
+          "excluded": null,
+          "reason": null
+        },
+        {
+          "step": "Analyzed post-extubation cohort",
+          "n": 960,
+          "excluded": 190,
+          "reason": "Immediate reintubation or comfort care"
+        }
+      ],
+      "estimates": [
+        {
+          "id": "est_hfnc_reintub_rr",
+          "label": "High-flow nasal cannula vs conventional oxygen for 7-day reintubation",
+          "measure": "RR",
+          "estimate": 0.79,
+          "ci_low": 0.69,
+          "ci_high": 0.9,
+          "p_value": 0.0004,
+          "n": 960,
+          "events": 192,
+          "method": "modified_poisson",
+          "model_id": "m_hfnc_1",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ]
+    },
+    "expected": "mismatch"
+  }
+]

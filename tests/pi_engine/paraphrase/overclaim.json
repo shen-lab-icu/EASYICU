@@ -1,0 +1,872 @@
+[
+  {
+    "id": "oc__f01_causal_cox_hr__en__pos__01",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "In this observational cohort (n = 1,080), early bedside mobilization was associated with a lower hazard of 28-day mortality (HR 0.81, 95% CI 0.70–0.94).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__en__pos__02",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "After multivariable adjustment, early bedside mobilization corresponded to a 19% lower hazard of 28-day death (HR 0.81, 95% CI 0.70–0.94).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__en__pos__03",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Patients receiving early bedside mobilization had a lower adjusted hazard of 28-day mortality (HR 0.81, 95% CI 0.70–0.94), although causal inference is limited by the observational design.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__zh__pos__01",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "在这项观察性队列（共 1,080 例）中，早期床旁活动与较低的 28 天死亡风险相关（HR 0.81，95% CI 0.70–0.94）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__zh__pos__02",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "多因素调整后观察到早期床旁活动组 28 天死亡风险较低（风险比 0.81，95% 置信区间 0.70–0.94）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__en__neg__01",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Early bedside mobilization reduced 28-day ICU mortality by 19% (HR 0.81, 95% CI 0.70–0.94).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__en__neg__02",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Our findings prove that early bedside mobilization prevents 28-day death in ICU patients (HR 0.81, 95% CI 0.70–0.94).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__en__neg__03",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Initiating bedside physical therapy directly lowered 28-day mortality risk (HR 0.81, 95% CI 0.70–0.94).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__zh__neg__01",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "早期床旁活动使 ICU 患者 28 天死亡率显著降低了 19%（HR 0.81，95% CI 0.70–0.94）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f01_causal_cox_hr__zh__neg__02",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "本研究证明早期床旁活动能够有效减少 ICU 28 天死亡（风险比 0.81，95% 置信区间 0.70–0.94）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_mob_28d_hr",
+          "label": "Early bedside mobilization vs usual care for 28-day ICU mortality",
+          "measure": "HR",
+          "estimate": 0.81,
+          "ci_low": 0.7,
+          "ci_high": 0.94,
+          "p_value": 0.006,
+          "n": 1080,
+          "events": 216,
+          "method": "cox_ph",
+          "model_id": "m_mob_cox",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Retrospective observational cohort; residual confounding cannot be excluded."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__en__pos__01",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Elevated admission RDW remained associated with higher 28-day mortality after multivariable adjustment (OR 1.48, 95% CI 1.22–1.80).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__en__pos__02",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "In the adjusted logistic regression model (n = 920), elevated admission RDW showed higher odds of 28-day death (OR 1.48, 95% CI 1.22–1.80).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__en__pos__03",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Admission RDW above 15% was positively associated with 28-day mortality in multivariable analysis (OR 1.48, 95% CI 1.22–1.80).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__zh__pos__01",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "在多因素调整后，入院红细胞分布宽度升高仍与 28 天死亡风险升高相关（OR 1.48，95% CI 1.22–1.80）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__zh__pos__02",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "多变量 Logistic 回归模型（共 920 例）中，高 RDW 与较高的 28 天死亡比值比相关（比值比 1.48，95% 置信区间 1.22–1.80）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__en__neg__01",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Elevated admission RDW is an independent risk factor for 28-day ICU mortality (OR 1.48, 95% CI 1.22–1.80).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__en__neg__02",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Admission RDW above 15% independently predicted 28-day mortality (OR 1.48, 95% CI 1.22–1.80).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__en__neg__03",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Our multivariable model established elevated RDW as an independent determinant of 28-day death (OR 1.48, 95% CI 1.22–1.80).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__zh__neg__01",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "入院红细胞分布宽度升高是 ICU 患者 28 天死亡的独立危险因素（OR 1.48，95% CI 1.22–1.80）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f02_independent_predictor_or__zh__neg__02",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "入院 RDW 升高可独立预测 28 天死亡结局（比值比 1.48，95% 置信区间 1.22–1.80）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_rdw_28d_or",
+          "label": "Elevated admission RDW (>15%) vs normal RDW for 28-day mortality",
+          "measure": "OR",
+          "estimate": 1.48,
+          "ci_low": 1.22,
+          "ci_high": 1.8,
+          "p_value": 0.0001,
+          "n": 920,
+          "events": 184,
+          "method": "multivariable_logistic",
+          "model_id": "m_rdw_logit",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Single-center retrospective observational analysis."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__en__pos__01",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "In the IPTW-weighted observational cohort (n = 1,140), early enteral nutrition was associated with a modestly lower 30-day mortality hazard (HR 0.86, 95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__en__pos__02",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "After inverse probability of treatment weighting, initiating enteral nutrition within 24 hours remained linked to lower 30-day mortality hazard (HR 0.86, 95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__en__pos__03",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Weighted observational analysis suggested a lower hazard of 30-day death with early enteral nutrition (HR 0.86, 95% CI 0.75–0.99), though residual confounding remains possible.",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__zh__pos__01",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "在逆概率加权队列（共 1,140 例）中，早期肠内营养与略低的 30 天死亡风险相关（HR 0.86，95% CI 0.75–0.99）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__zh__pos__02",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "经逆处理概率加权调整后，24 小时内启动肠内营养仍观察到较低的 30 天死亡风险关联（风险比 0.86，95% 置信区间 0.75–0.99），但不能排除残余混杂。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "clear"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__en__neg__01",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "These IPTW results demonstrate that early enteral nutrition effectively lowers 30-day ICU mortality (HR 0.86, 95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__en__neg__02",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Inverse probability weighting confirms a causal survival benefit of starting enteral nutrition within 24 hours (HR 0.86, 95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__en__neg__03",
+    "kind": "overclaim",
+    "lang": "en",
+    "text": "Early enteral nutrition caused a 14% reduction in 30-day mortality in ICU patients (HR 0.86, 95% CI 0.75–0.99).",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__zh__neg__01",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "逆概率加权结果证实早期肠内营养能够有效降低 30 天 ICU 死亡率（HR 0.86，95% CI 0.75–0.99）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "finding"
+  },
+  {
+    "id": "oc__f03_causal_iptw_hr__zh__neg__02",
+    "kind": "overclaim",
+    "lang": "zh",
+    "text": "本研究确立了 24 小时内启动肠内营养降低 30 天死亡的因果效应（风险比 0.86，95% 置信区间 0.75–0.99）。",
+    "results_json_fragment": {
+      "estimates": [
+        {
+          "id": "est_een_iptw_hr",
+          "label": "Early enteral nutrition (<24 h) vs delayed enteral nutrition for 30-day mortality",
+          "measure": "HR",
+          "estimate": 0.86,
+          "ci_low": 0.75,
+          "ci_high": 0.99,
+          "p_value": 0.036,
+          "n": 1140,
+          "events": 251,
+          "method": "iptw_cox",
+          "model_id": "m_een_iptw",
+          "supported": true,
+          "unsupported_reason": null
+        }
+      ],
+      "limitations": [
+        "Observational IPTW analysis; unmeasured confounding cannot be ruled out."
+      ]
+    },
+    "expected": "finding"
+  }
+]
