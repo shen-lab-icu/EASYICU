@@ -322,3 +322,11 @@ The draft is `WORKFLOW_SPINE.md.draft` (289 lines, base 6d9a00f5d), copied local
 - Wave 3: G4b, G5, G7.
 - B2 (`assessable_negative`) is folded into G4b. B1 and B3 continue.
 - The LOC budgets in §6 are hard caps. Over budget means stop and report.
+
+## Appendix C. Freezing protocols without an exposure
+
+A protocol can omit exposure when its kind is descriptive or it has only prevalence,
+incidence or descriptive endpoints. In `pe_methods_describe`, include the protocol outcome
+in `variables` and declare the grouping and summary columns in the protocol table.
+The selected method's schema determines whether adjustment covariates may be omitted.
+Linear, logistic and Cox models require at least one predictor.

@@ -9,7 +9,19 @@ import os
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError, AfterValidator, StrictBool, StrictFloat, StrictInt, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from easyicu.databases.profiles import get_database_profile
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
@@ -55,13 +67,18 @@ class NegativeControl(_Params):
 
 
 def _protocol_text(value: str) -> str:
-    if _unsafe_text(value):
+    if not value or _unsafe_text(value):
         raise ValueError("Unsafe protocol text")
     return value
 
 
-ProtocolText = Annotated[str, StringConstraints(max_length=2000), AfterValidator(_protocol_text)]
-ProtocolLevel = ProtocolText | StrictBool | StrictInt | StrictFloat
+ProtocolText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=2000),
+    AfterValidator(_protocol_text),
+]
+StrictFiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
+ProtocolLevel = ProtocolText | StrictBool | StrictInt | StrictFiniteFloat
 
 
 class Estimand(_Params):
@@ -91,7 +108,9 @@ class Endpoint(_Params):
     levels: tuple[ProtocolLevel, ProtocolLevel] | None = None
     measure: Literal["OR", "RR", "HR", "RD", "mean_difference", "median_difference", "proportion", "rate", "RMST", "AUROC"]
     subgroup: ProtocolText | None = None
-    method_tool: Annotated[str, StringConstraints(pattern=r"^pe_methods_[a-z0-9_]+$")] | None = None
+    method_tool: ProtocolText | None = Field(
+        default=None, pattern=r"^pe_methods_[a-z0-9_]+$"
+    )
 
 
 class SensitivityVariant(_Params):
@@ -120,8 +139,9 @@ class Spec(Idea):
     @model_validator(mode="after")
     def endpoint_bindings(self) -> Spec:
         endpoints = self.endpoints or []
-        if len({endpoint.id for endpoint in endpoints}) != len(endpoints):
-            raise ValueError("Endpoint IDs must be unique")
+        for entries in (endpoints, self.sensitivity_variants or []):
+            if len({entry.id for entry in entries}) != len(entries):
+                raise ValueError("Protocol identifiers must be unique within each list.")
         unexposed = endpoints and all(ep.kind in {"prevalence", "incidence", "descriptive"} for ep in endpoints)
         if self.exposure is None and self.kind != "descriptive" and not unexposed:
             raise ValueError("Exposure is required for this spec")
@@ -129,11 +149,13 @@ class Spec(Idea):
 
     def _frozen_payload(self) -> dict[str, JsonValue]:
         # Keep existing canonical bytes and hashes for specs without protocol fields.
-        payload = self.model_dump(mode="json")
-        for field in ("kind", "question", "estimand", "index_time", "endpoints", "sensitivity_variants", "amends"):
-            if payload[field] is None:
-                del payload[field]
-        return payload
+        # Preserve the null fields serialized by the legacy schema.
+        return {
+            field: value
+            for field, value in self.model_dump(mode="json").items()
+            if value is not None
+            or field in {"exposure", "target_trial", "negative_control"}
+        }
 
     def table(self) -> BuildTableParams:
         relative = self.method.arguments["table_path"]
@@ -229,7 +251,13 @@ def _registered(spec: Spec, design: BuildTableParams) -> bool:
         keys.add(key)
     if protocol := spec.target_trial:
         keys.update((*protocol.treatment.concepts, protocol.outcome.endpoint))
-    return keys <= registered_variant_ids() | registered_derived_outcome_ids()
+    endpoints = spec.endpoints or ()
+    keys.update(endpoint.outcome.key for endpoint in endpoints)
+    keys.update(
+        endpoint.exposure for endpoint in endpoints if endpoint.exposure is not None
+    )
+    registered = registered_variant_ids() | registered_derived_outcome_ids()
+    return keys <= registered and not any(map(_unsafe_text, keys))
 
 
 def _endpoint(model):
@@ -242,15 +270,33 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
     try:
         relative = _spec_path(spec.idea_id)
         spec.discovery_db = _db(spec.discovery_db)
-        spec.method.arguments = _methods(ctx)[spec.method.tool].model_validate(spec.method.arguments).model_dump(mode="json")
+        methods = _methods(ctx)
+        if any(
+            ep.method_tool not in methods
+            for ep in spec.endpoints or ()
+            if ep.method_tool
+        ):
+            raise ValueError
+        params = methods[spec.method.tool].model_validate(spec.method.arguments)
+        spec.method.arguments = params.model_dump(mode="json")
         table = spec.table()
         model = spec.method.arguments["model"]
-        endpoint = _endpoint(model)
+        columns = {column.key for column in table.concepts}
+        valid_endpoint = _endpoint(model) == spec.outcome.key
+        if spec.method.tool == "pe_methods_describe":
+            described = {variable["column"] for variable in model["variables"]}
+            valid_endpoint = spec.outcome.key in described <= columns
         exposure = model.get("treatment", model.get("group_by"))
         exposure_key = spec.exposure.key if spec.exposure else None
-        if exposure is None and exposure_key in model.get("covariates", []):
+        if spec.exposure is None and "treatment" not in model and exposure in columns:
+            exposure = None
+        if exposure is None and exposure_key in (model.get("covariates") or ()):
             exposure = exposure_key
-        if not _registered(spec, table) or endpoint != spec.outcome.key or exposure != exposure_key:
+        if (
+            not _registered(spec, table)
+            or not valid_endpoint
+            or exposure != exposure_key
+        ):
             raise ValueError("Bind the registered exposure and outcome to the method roles.")
         canonical = canonical_json(spec._frozen_payload())
     except (KeyError, TypeError, ValueError):
@@ -509,7 +555,10 @@ def _negative_control(ctx, spec, dispatch):
     if control is None:
         return {"status": "not_declared"}
     table = spec.table()
-    table.concepts[1] = control.outcome
+    table.concepts = [
+        control.outcome if column.key == spec.outcome.key else column
+        for column in table.concepts
+    ]
     table.name = f"nc_{spec.idea_id[:24]}_{sha256_bytes(spec.idea_id.encode())[:12]}"
     build = _observe_build(table.model_dump(mode="json"), ctx, dispatch)
     if build["status"] != "ok":
@@ -517,6 +566,13 @@ def _negative_control(ctx, spec, dispatch):
     args = spec.method.arguments
     model = {key: control.outcome.key if value == spec.outcome.key else value
              for key, value in args["model"].items()}
+    if spec.method.tool == "pe_methods_describe":
+        model["variables"] = [
+            {**variable, "column": control.outcome.key}
+            if variable["column"] == spec.outcome.key
+            else variable
+            for variable in model["variables"]
+        ]
     result = dispatch(spec.method.tool, args | {"table_path": f"tables/{table.name}.parquet", "model": model},
                       ctx, project=_projection(ctx, spec.exposure.key if spec.exposure else None))
     primary = result.get("data", {}).get("primary", {})
@@ -595,7 +651,16 @@ def _validate(params: Disclosure, ctx: ToolContext) -> ToolResult:
 
 TOOLS = (
     ToolSpec("pe_idea_register", "safeguards", "Register a discovery idea name before trying it.", Idea, _register, True),
-    ToolSpec("pe_spec_freeze", "safeguards", "Freeze a discovery spec before building its outcome table. Pass the returned SHA-256 as spec_hash and the idea_id to the methods call. Copy the requested endpoints from the user's question.", Spec, _freeze, True),
+    ToolSpec(
+        "pe_spec_freeze",
+        "safeguards",
+        "Freeze a discovery spec before building its outcome table. Pass the returned "
+        "SHA-256 as spec_hash and the idea_id to the methods call. Copy the requested "
+        "endpoints from the user's question.",
+        Spec,
+        _freeze,
+        True,
+    ),
     ToolSpec("pe_spec_confirm", "safeguards", "Run the declared negative control and confirm the frozen spec "
              "on independent databases.", Idea, _confirm, True),
     ToolSpec("pe_ledger_summary", "safeguards", "Count discovery attempts and report Benjamini–Hochberg "
