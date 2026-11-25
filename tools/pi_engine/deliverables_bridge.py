@@ -16,7 +16,7 @@ _REPLAY = "pe_tool_replay.py"
 ENGINE_SECTION = "# === SECTION 1: ENGINE-GENERATED — replay of governed pe_* calls ==="
 AGENT_SECTION = "# === SECTION 2: AGENT-WRITTEN sandbox scripts (parsed, exit 0, run order) ==="
 _SANDBOX = "pe_sandbox_run_python"
-_SCRIPT_RUNNER = """
+_SCRIPT_RUNNER = '''
 def _run_sandbox_script(order, filename, source):
     if __name__ != "__main__":
         return
@@ -26,9 +26,6 @@ def _run_sandbox_script(order, filename, source):
     from pathlib import Path
     from tempfile import TemporaryDirectory
 
-    for call in globals().get("CALLS", ()):
-        if call.get("order") == order and call["tool"] == "pe_sandbox_run_python":
-            return
     workspace = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parents[1]
     workspace = workspace.resolve()
     with TemporaryDirectory(dir=workspace) as directory:
@@ -39,7 +36,7 @@ def _run_sandbox_script(order, filename, source):
         if result.returncode:
             print(f"Section 2 script failed with exit code {result.returncode}", file=sys.stderr)
             raise SystemExit(result.returncode)
-"""
+'''
 _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
 
 
@@ -214,6 +211,7 @@ def _write_analysis(run, replay, dest):
     if not replay.parent.is_symlink() and _has_file(replay):
         section_one = replay.read_text(encoding="utf-8").rstrip()
     failures, scripts = [], []
+    sandbox_paths = {}
     for order, name, reason, source in _sandbox_scripts(run):
         script_path = Path(name)
         if _SANDBOX_DIRECTORY.fullmatch(script_path.parent.name):
@@ -222,14 +220,19 @@ def _write_analysis(run, replay, dest):
             failures.append(f"# {name}: {reason}")
         else:
             # Keep each script a separate Python module, including its future imports.
+            sandbox_paths[order] = "code/" + name
             lines = "\n".join(f"        {line!r}" for line in source.splitlines(keepends=True))
             scripts.append(
                 f"# --- {name} ---\nif __name__ == '__main__':\n"
                 f"    _run_sandbox_script({order}, {name!r}, (\n{lines}\n    ))"
             )
+    if "def _finish_replay(" in section_one:
+        section_one = section_one.replace('if __name__ == "__main__":', 'if __name__ == "__main__":\n    _REPLAY_COMBINED = True\n    _SANDBOX_SCRIPTS = ' + repr(sandbox_paths))
     parts = [ENGINE_SECTION, section_one, AGENT_SECTION, *failures]
     if scripts:
         parts.extend(("", _SCRIPT_RUNNER.rstrip(), *scripts))
+    if "def _finish_replay(" in section_one:
+        parts.append("_finish_replay(Path(args[0]))")
     atomic_write(dest, "\n".join(parts) + "\n")
 
 

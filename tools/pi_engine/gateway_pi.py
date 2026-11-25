@@ -31,6 +31,9 @@ def strict_json(payload: bytes | str) -> Any:
 REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and source path."""
 
 import json
+from typing import Any
+
+{projection}
 import math
 import sys
 from itertools import zip_longest
@@ -94,6 +97,13 @@ def main(workspace, source_path=None):
     rows = []
     for call in CALLS:
         tool = call["tool"]
+        if tool.startswith("pe_sandbox_"):
+            script = globals().get("_SANDBOX_SCRIPTS", {{}}).get(call.get("order"))
+            row = {{"tool": tool, "replayed_in": "section2", "script": script, "passed": bool(script)}}
+            if not script:
+                row["error"] = "sandbox_script_missing"
+            rows.append(row)
+            continue
         try:
             result = dispatch_recorded(tool, remap_arguments(call["arguments"], refs), ctx)
         except Exception as error:
@@ -139,9 +149,22 @@ def main(workspace, source_path=None):
         "schema_version": 1, "estimates": deviations, "summary": summary, "calls": rows
     }}
     atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
-    if any(not row["passed"] for row in rows):
-        failed_tool = next(row["tool"] for row in rows if not row["passed"])
-        sys.exit(f"{{failed_tool}}: replay estimate mismatch")
+    if not globals().get("_REPLAY_COMBINED"):
+        _finish_replay(root)
+
+
+def _finish_replay(root):
+    report_path = root / "results/replay_deviation.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads((root / "results/result_tables.json").read_text(encoding="utf-8"))
+        projected = project_results_document(raw)
+        atomic_write(root / "deliverables/result_tables.json", json.dumps(projected, indent=2) + "\\n")
+    except Exception as error:
+        report["calls"].append({{"tool": "project_results_document", "passed": False, "error": type(error).__name__}})
+        atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
+    if any(not row["passed"] for row in report["calls"]):
+        sys.exit("Replay failed")
 
 
 if __name__ == "__main__":
@@ -254,13 +277,16 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             path.chmod(0o600)
 
     def write_replay(self, path: Path) -> None:
+        from inspect import getsource
+        from deliverables_bridge import REQUIRED_S2432_SECTIONS, project_results_document
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         stage = getattr(self, "stage", {})
         path.write_text(
             REPLAY_TEMPLATE.format(
-                calls=json.dumps(self.call_log, indent=1, ensure_ascii=True),
+                projection=f"REQUIRED_S2432_SECTIONS = {REQUIRED_S2432_SECTIONS!r}\n" + getsource(project_results_document),
+            calls=json.dumps(self.call_log, indent=1, ensure_ascii=True),
                 source=json.dumps(
                     {k: v for k, v in self.source.items() if k != "path"}
                 ),

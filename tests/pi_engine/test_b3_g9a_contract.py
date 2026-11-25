@@ -116,6 +116,8 @@ def test_writer_continues_and_preserves_only_passed_refs(ctx, monkeypatch, mode)
         }
 
     main.__globals__["dispatch_recorded"] = dispatch_call
+    (ctx.workspace / "results").mkdir(exist_ok=True)
+    (ctx.workspace / "results/result_tables.json").write_text("{}", encoding="utf-8")
     if mode in {"error", "exception", "drift"}:
         with pytest.raises(SystemExit):
             main(ctx.workspace)
