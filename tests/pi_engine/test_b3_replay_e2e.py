@@ -18,7 +18,8 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.webserver import demo_source_storage as storage
 from tests.support.official_demo_raw import official_raw as official_raw
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools" / "pi_engine"
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools" / "pi_engine"
 PREDICTOR, RESPONSE = "synthetic_predictor", "synthetic_response"
 METHOD = "pe_methods_linear"
 SANDBOX = "pe_sandbox_run_python"
@@ -159,7 +160,9 @@ def replay(official_raw, tmp_path, monkeypatch):
         work=workspace,
         env={
             **os.environ,
-            "PYTHONPATH": str(stub) + os.pathsep + os.environ["PYTHONPATH"],
+            "PYTHONPATH": os.pathsep.join(
+                filter(None, (str(stub), str(ROOT / "src"), str(ROOT), os.environ.get("PYTHONPATH")))
+            ),
             "B3_FIXTURE_DIGEST": spec.archive_sha256,
             "B3_FIXTURE_SIZE": str(spec.size_bytes),
             "B3_FIXTURE_SCALE": "1",

@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import shutil
 from typing import Any
-from easyicu.pi_engine.guard import _safe_files, safe_file_part
+from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
 from easyicu.pi_engine.workspace import atomic_write
 from sandbox_pi import import_s2432
 
@@ -215,6 +215,9 @@ def _write_analysis(run, replay, dest):
         section_one = replay.read_text(encoding="utf-8").rstrip()
     failures, scripts = [], []
     for order, name, reason, source in _sandbox_scripts(run):
+        script_path = Path(name)
+        if _SANDBOX_DIRECTORY.fullmatch(script_path.parent.name):
+            name = f"sandbox-{order}/{script_path.name}"
         if reason:
             failures.append(f"# {name}: {reason}")
         else:

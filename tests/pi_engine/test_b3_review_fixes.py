@@ -132,7 +132,7 @@ def test_guarded_sandbox_failures_are_explained(export, tmp_path, monkeypatch):
         script = record.get("sandbox_script")
         assert script is not None, code
         expected = "nonzero_exit (sandbox_failed)" if code == "sandbox_failed" else code
-        assert f"# {script.removeprefix('code/')}: {expected}" in source
+        assert f"# sandbox-{record['order']}/{Path(script).name}: {expected}" in source
     assert f"# {SANDBOX}: sandbox_unavailable" in source
     assert "unrecorded" not in source
     assert "excluded-script" not in source
