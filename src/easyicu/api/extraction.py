@@ -2829,6 +2829,14 @@ def _extract_worker_env_setup(
         from ..runtime.parallel_config import reset_global_config
 
         reset_global_config()
+    if resource_budget_mb is not None or max_workers is not None:
+        # Arrow has process-wide CPU and I/O pools, also used outside the
+        # datasource scanner.  Apply the worker lever before batch processing.
+        import pyarrow as pa
+
+        arrow_threads = int(os.environ["EASYICU_ARROW_THREADS"])
+        pa.set_cpu_count(arrow_threads)
+        pa.set_io_thread_count(arrow_threads)
     _src_dir = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
