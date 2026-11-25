@@ -1214,12 +1214,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),
     ToolSpec(
         "pe_data_build_table", "data",
-        "Write a private demo ICU-stay Parquet table from a population, concept windows and outcomes. "
-        "Optional landmark_hours restricts entry to stays still in the ICU and alive, with follow-up from entry. "
-        "Use windowed outcome objects for timed AKI outcomes. Composite callbacks retain the hourly ICU grid. "
-        "AKI missing_components modes are available_criteria (default), all_required and coalesced (legacy). "
-        "Set population.exclude_chronic_dialysis to override the default screen for AKI builds. "
-        "Returns its relative path, aggregate schema, cohort flow and builder definitions.",
+        'Write a private demo ICU-stay Parquet table from a population, concept windows and outcomes.',
         BuildTableParams, _build_table, mutating=True,
     ),
 )
