@@ -293,6 +293,8 @@ def test_generated_analysis_rebuilds_table_in_fresh_workspace(replay, tmp_path):
     shutil.copy2(replay.path, exported)
     assert not (workspace / "tables").exists()
 
+    (workspace / "results").mkdir(exist_ok=True)
+    (workspace / "results/result_tables.json").write_text("{}", encoding="utf-8")
     result = execute(SimpleNamespace(**{**vars(replay), "path": exported}), tmp_path, workspace)
 
     assert result.returncode == 0

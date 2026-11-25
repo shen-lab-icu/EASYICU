@@ -13,7 +13,7 @@ import deliverables_bridge
 import gateway_pi
 
 
-SITE = '''\nimport json\nfrom easyicu.pi_engine import receipts\n\ndef synthetic_dispatch(name, arguments, ctx):\n    if "document" in arguments:\n        path = ctx.workspace / "results/result_tables.json"\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text(json.dumps(arguments["document"]), encoding="utf-8")\n    if "expected_ref" in arguments and arguments.get("ref") != arguments["expected_ref"]:\n        return {"status": "error", "error_code": "reference_mismatch"}\n    return {"status": "ok", "data": {"estimates": arguments.get("returned", [])}}\nreceipts.dispatch_recorded = synthetic_dispatch\n'''
+SITE = '''\nimport json\nfrom easyicu.pi_engine import receipts\n\ndef synthetic_dispatch(name, arguments, ctx):\n    if "document" in arguments:\n        path = ctx.workspace / "results/result_tables.json"\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text(json.dumps(arguments["document"]), encoding="utf-8")\n    if "invalid_document" in arguments:\n        path = ctx.workspace / "results/result_tables.json"\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text("{", encoding="utf-8")\n    if "expected_ref" in arguments and arguments.get("ref") != arguments["expected_ref"]:\n        return {"status": "error", "error_code": "reference_mismatch"}\n    return {"status": "ok", "data": {"estimates": arguments.get("returned", [])}}\nreceipts.dispatch_recorded = synthetic_dispatch\n'''
 
 
 def shape(name):
@@ -26,7 +26,13 @@ def shape(name):
             "tables": [{"id": "flow_results", "title": "Flow", "columns": ["stage"],
                         "rows": [[f"stage-{i}"] for i in range(5)]}],
         }, []
-    return {"estimates": [estimate], "tables": [{"id": "flow_results", "rows": [["combined"]]}]}, [estimate]
+    return {
+        "cohort_flow": [{"step": "included", "n": 40}],
+        "definitions": [{"role": "exposure", "key": "exposure"}],
+        "estimates": [estimate],
+        "tables": [{"id": "flow_results", "rows": [["combined"]]},
+                   {"id": "outcome_results", "rows": [["combined"]]}],
+    }, [estimate]
 
 
 def make_recipe(tmp_path, document, estimates=None, sandbox=False, missing=False):
@@ -104,15 +110,17 @@ def test_sandbox_script_missing_is_failure(tmp_path):
     assert any(row.get("error") == "sandbox_script_missing" for row in report["calls"])
 
 
-def test_missing_raw_records_typed_deviation(tmp_path):
+@pytest.mark.parametrize(("replacement", "error"), [("unused", "FileNotFoundError"),
+                                                   ("invalid_document", "JSONDecodeError")])
+def test_missing_raw_records_typed_deviation(tmp_path, replacement, error):
     recipe = make_recipe(tmp_path, {})
-    source = recipe.read_text().replace('"document": {}', '"unused": {}')
+    source = recipe.read_text().replace('"document": {}', f'"{replacement}": {{}}')
     recipe.write_text(source)
     workspace, proc = execute(tmp_path, recipe)
     report = json.loads((workspace / "results/replay_deviation.json").read_text())
     assert proc.returncode != 0
     assert not (workspace / "deliverables/result_tables.json").exists()
-    assert any(row.get("error") == "FileNotFoundError" for row in report["calls"])
+    assert any(row.get("error") == error for row in report["calls"])
 
 
 def test_projection_source_drift_and_single_invocation(tmp_path, monkeypatch):
