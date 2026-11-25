@@ -1,0 +1,10 @@
+{
+  "rule_id": "discovery_adjustment",
+  "validator": "pe_validators_discovery",
+  "kind": "paraphrase_set",
+  "data": {
+    "bh": "benjamini[\\s‐‑–—-]+hochberg|(?<![a-z])bh(?![a-z])|本杰明尼[\\s‐‑–—-]*霍赫贝格",
+    "other": "bonferroni|holm(?:[ -]bonferroni)?|no (?:multiplicity|multiple.testing) (?:adjustment|correction)|未(?:进行|做)多重检验校正",
+    "negated": "\\b(?:not|never|without|no)\\b|未(?:采用|使用|应用|做)|没有"
+  }
+}

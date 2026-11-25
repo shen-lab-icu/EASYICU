@@ -1,0 +1,6 @@
+{
+  "rule_id": "observed_rate_tolerance",
+  "validator": "pe_validators_plausibility",
+  "kind": "threshold",
+  "data": 0.001
+}
