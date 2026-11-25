@@ -184,8 +184,43 @@ def estimates(ctx):
     return [row["estimates"][0]["estimate"] for row in analyses if row["tool"] == METHOD]
 
 
+def estimate_values(ctx):
+    return next(
+        call["estimates"]
+        for call in reversed(receipts.read_analysis(ctx)["analyses"])
+        if call["tool"] == METHOD
+    )
+
+
+def check_deviations(recorded, replayed, workspace, *, mismatch):
+    try:
+        report = json.loads((workspace / "results/replay_deviation.json").read_text(encoding="utf-8"))
+        deviations = report["estimates"]
+        assert set(report) == {"estimates", "summary"}
+        assert set(deviations) == {row["id"] for row in recorded} and deviations
+        for before_row, after_row in zip(recorded, replayed, strict=True):
+            estimate_id = before_row["id"]
+            before, after = before_row["estimate"], after_row["estimate"]
+            difference = abs(before - after)
+            assert deviations[estimate_id] == {
+                "recorded": before,
+                "replayed": after,
+                "abs_diff": difference,
+                "rel_diff": difference / abs(before),
+                "tolerance": TOLERANCE,
+                "passed": not mismatch,
+            }
+        assert report["summary"] == {
+            "n_compared": len(deviations),
+            "n_failed": len(deviations) if mismatch else 0,
+        }
+    except (AssertionError, OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
+        pytest.fail(type(error).__name__, pytrace=False)
+
+
 @pytest.mark.parametrize("mode", ["default", "workspace", "section-two-failure"])
 def test_generated_analysis_reproduces_estimates(replay, tmp_path, mode):
+    recorded_values = estimate_values(replay.ctx)
     recorded = estimates(replay.ctx)
     assert len(recorded) == 1
     target = replay.work if mode == "default" else tmp_path / "explicit-workspace"
@@ -206,8 +241,14 @@ def test_generated_analysis_reproduces_estimates(replay, tmp_path, mode):
     assert (target / "section-two-ran").exists() == (mode != "section-two-failure")
     assert not (tmp_path / "section-two-ran").exists()
 
+    check_deviations(
+        recorded_values, estimate_values(replace(replay.ctx, workspace=target)),
+        target, mismatch=False,
+    )
+
 
 def test_generated_analysis_rejects_bad_binding_and_estimate_drift(replay, tmp_path):
+    recorded = estimate_values(replay.ctx)
     unbound = execute(replay, tmp_path, B3_FIXTURE_DIGEST="different-source")
     assert unbound.returncode != 0
     assert "Verified parquet source unavailable" in unbound.stderr
@@ -215,6 +256,10 @@ def test_generated_analysis_rejects_bad_binding_and_estimate_drift(replay, tmp_p
     changed = execute(replay, tmp_path, B3_FIXTURE_SCALE="2")
     assert changed.returncode != 0
     assert f"{METHOD}: replay estimate mismatch" in changed.stderr
+
+    check_deviations(
+        recorded, estimate_values(replay.ctx), replay.work, mismatch=True,
+    )
 
 
 def test_finalized_receipt_tool_counts_are_not_builder_evidence(tmp_path):

@@ -33,29 +33,38 @@ REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and 
 import json
 import math
 import sys
+from itertools import zip_longest
 from pathlib import Path
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.tools_replication import bind_demo_source
+from easyicu.pi_engine.workspace import atomic_write
 
 CALLS = json.loads({calls!r})
 SOURCE = json.loads({source!r})
+TOLERANCE = 1e-8
 
 
-def reproduced(expected, actual):
-    return len(expected) == len(actual) and all(
-        before["label"] == after["label"]
-        and before["measure"] == after["measure"]
-        and before.get("supported", True) == after.get("supported", True)
-        and all(
-            left == right if left is None or right is None
-            else math.isclose(left, right, rel_tol=1e-8, abs_tol=1e-8)
-            for left, right in ((before.get(key), after.get(key))
-                                for key in ("estimate", "ci_low", "ci_high", "p_value"))
-        )
-        for before, after in zip(expected, actual)
+def estimate_deviation(before, after):
+    recorded, replayed = before.get("estimate"), after.get("estimate")
+    difference = abs(recorded - replayed) if None not in (recorded, replayed) else None
+    fields = (("label", None), ("measure", None), ("supported", True))
+    same_metadata = all(before.get(key, default) == after.get(key, default) for key, default in fields)
+    passed = bool(before and after) and same_metadata and all(
+        left == right if left is None or right is None
+        else math.isclose(left, right, rel_tol=TOLERANCE, abs_tol=TOLERANCE)
+        for key in ("estimate", "ci_low", "ci_high", "p_value")
+        for left, right in [(before.get(key), after.get(key))]
     )
+    return {{
+        "recorded": recorded,
+        "replayed": replayed,
+        "abs_diff": difference,
+        "rel_diff": difference / abs(recorded) if difference is not None and recorded else None,
+        "tolerance": TOLERANCE,
+        "passed": passed,
+    }}
 
 
 def main(workspace, source_path=None):
@@ -72,6 +81,7 @@ def main(workspace, source_path=None):
         config=EngineConfig(engine="pi"), guard_log=root / "guard_log.jsonl",
         literature_packet=root.parent / "docs/literature",
     )
+    deviations = {{}}
     for call in CALLS:
         tool = call["tool"]
         result = dispatch_recorded(tool, call["arguments"], ctx)
@@ -81,10 +91,19 @@ def main(workspace, source_path=None):
         )
         if result.get("status") != "ok":
             sys.exit(1)
-        if "estimates" in call and not reproduced(
-            call["estimates"], result.get("data", {{}}).get("estimates", [])
-        ):
-            sys.exit(f"{{tool}}: replay estimate mismatch")
+        if "estimates" in call:
+            actual = (result.get("data") or {{}}).get("estimates", [])
+            for before, after in zip_longest(call["estimates"], actual, fillvalue={{}}):
+                estimate_id = (before or after)["id"]
+                key = estimate_id if estimate_id not in deviations else f"{{estimate_id}}#{{len(deviations) + 1}}"
+                deviations[key] = estimate_deviation(before, after)
+            if any(not row["passed"] for row in deviations.values()):
+                break
+    summary = {{"n_compared": len(deviations), "n_failed": sum(not row["passed"] for row in deviations.values())}}
+    report = {{"estimates": deviations, "summary": summary}}
+    atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
+    if summary["n_failed"]:
+        sys.exit(f"{{tool}}: replay estimate mismatch")
 
 
 if __name__ == "__main__":
