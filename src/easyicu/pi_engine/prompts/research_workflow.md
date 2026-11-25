@@ -26,6 +26,8 @@ Use `subagent` in `chain` mode:
 
 ## Confirm Point 2 — Study Design (`study_design`)
 Summarize the plan and applicable advisory adjustments, then call `questionnaire` with `confirm_point: "study_design"` (auto-accepted in headless/eval mode).
+- Offer concise confirm options for cohort eligibility scope (for example adult first ICU stay, all adult ICU stays, or custom criteria) instead of guessing silently, through this plan-review confirmation handoff. <!-- carry: src/easyicu/webserver/pi_copilot/cohort_eligibility.py:136 -->
+- When multiple exposures or competing endpoints are named, ask once at design confirmation whether to analyze one primary exposure/endpoint, separate primary and secondary models, or both. <!-- carry: src/easyicu/webserver/pi_copilot/plan_decisions.py:5729 -->
 
 ## Stage 2 — Analyst, Validators & Fix
 1. Call `subagent` with `agent: "analyst"` to execute the plan, writing `<ws>/tables/`, `<ws>/results/result_tables.json`, and `<ws>/figures/`.

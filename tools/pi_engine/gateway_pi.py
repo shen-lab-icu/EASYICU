@@ -69,11 +69,12 @@ def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     return {"database": database, "path": str(run / "data" / stage["raw_directory"]), "format": "csv.gz"}
 
 
-def project_tools(request: dict[str, Any], allowed_names: set[str]) -> set[str] | None:
+def project_tools(request: dict[str, Any], allowed_names: set[str], *, allow_subset: bool = False) -> set[str] | None:
     kept = [t for t in request.get("tools", []) if isinstance(t, dict) and t.get("type") == "function" and t.get("name") in allowed_names]
     if request.get("tools"):
         request["tools"] = kept
-    return sel if (sel := {t["name"] for t in kept}) == allowed_names else None
+    sel = {t["name"] for t in kept}
+    return sel if ((bool(sel) and sel <= allowed_names) if allow_subset else sel == allowed_names) else None
 
 
 def approved_item(item: Any, selected: set[str]) -> bool:
@@ -221,7 +222,8 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(request, dict) or request.get("model") != gw.model or request.get("stream") is not True:
             self._send(400, "application/json", b'{"error":"invalid_model_request"}')
             return
-        if (selected := project_tools(request, gw.allowed_tools)) is None:
+        model_tools = (gw.allowed_tools | {"subagent"}) if gw.config.subagents else gw.allowed_tools
+        if (selected := project_tools(request, model_tools, allow_subset=gw.config.subagents)) is None:
             gw.failure = "unexpected_tool_surface"
             gw.audit(gw.event_sink, {"type": "unexpected_tool_surface", "timestamp": gw.utc_now()})
             self._send(400, "application/json", b'{"error":"unexpected_tool_surface"}')
