@@ -80,7 +80,8 @@ def test_landmark_flow_remains_visible_when_the_risk_set_is_small(source):
     ctx, *_ = source
     result = _build(ctx, hours=120)
     assert result["status"] == "ok"
-    assert result["guard"] == "redacted"
+    # Counts are suppressed inside the builder, so the guard need not remove anything; it must not block.
+    assert result["guard"] in ("passed", "redacted")
     flow = result["data"].get("cohort_flow", {}).get("landmark", {})
     assert flow.get("n") == "<10"
     assert result["data"]["landmark"]["hours"] == 120
