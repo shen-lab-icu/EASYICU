@@ -371,9 +371,15 @@ _STOP_BOUND_PILOT_MAX_STAYS = 12_550
 # retry ceiling, since the samples do not separate the stopped attempt
 # from the completed retry. Keep a separate allowance for the fixed
 # working set, including engine buffers and publication.
-_STOP_BOUND_BATCH_RSS_PROFILES = {"eicu": {"sofa2_score": (12_500, 10_738.0)}}
+_STOP_BOUND_BATCH_RSS_OBSERVATIONS = {
+    # (database, module): (cohort floor, retry ceiling, peak MiB)
+    ("eicu", "sofa2_score"): (_EICU_RSS_STOP_COHORT_MIN, 12_500, 10_738.0),
+}
 _STOP_BOUND_BATCH_RSS_RESERVE_MB = 2_048.0
 _STOP_BOUND_BATCH_RSS_TARGET_FRACTION = 0.80
+# Round up the largest measured peak / generic per-stay estimate (9.6728,
+# from AUMC respiratory's batch profile). Stopped one-shots are only bounds.
+_STOP_BOUND_UNPROFILED_PEAK_FACTOR = 10.0
 _MEASURED_ONESHOT_PROFILES: Mapping[str, Mapping[str, Mapping[str, float]]] = {
     "hirid": {},
     "aumc": {
@@ -1011,18 +1017,64 @@ def _dominant_oneshot_stop_bound_mb(
     return largest_bound
 
 
-def _stop_bound_batch_profile(
-    database: str, modules: Sequence[str], total: int,
-) -> Optional[tuple[str, int, float]]:
-    """Return the limiting module, batch ceiling and per-stay RSS charge."""
-    if total < _EICU_RSS_STOP_COHORT_MIN:
-        return None
-    profiles = _STOP_BOUND_BATCH_RSS_PROFILES.get(_normalise_stream_database(database), {})
-    selected = [(module, *profiles[module]) for module in modules if module in profiles]
-    if not selected:
-        return None
-    module, size, peak = max(selected, key=lambda profile: profile[2] / profile[1])
-    return module, min(size for _, size, _ in selected), peak / size
+def _stop_bound_batch_observation(
+    normalized_database: str, module: str, total: int,
+) -> Optional[tuple[int, float]]:
+    observation = _STOP_BOUND_BATCH_RSS_OBSERVATIONS.get((normalized_database, module))
+    if observation is not None:
+        cohort_floor, size, peak = observation
+        if total >= cohort_floor:
+            return size, peak
+    return None
+
+
+def _stop_bound_batch_projection(
+    normalized_database: str, module: str, total: int,
+) -> tuple[int, float]:
+    """Return the stay ceiling and RSS per stay for the stop-bound plan."""
+    observation = _stop_bound_batch_observation(normalized_database, module, total)
+    if observation is not None:
+        size, peak = observation
+        return size, peak / size
+    batch = _MEASURED_BATCH_PROFILES.get(normalized_database, {}).get(module)
+    one_shot = _MEASURED_ONESHOT_PROFILES.get(normalized_database, {}).get(module)
+    for profile in (batch, one_shot):
+        if profile is not None and total <= profile["cohort_stays"]:
+            size = int(profile.get("batch_size", profile["cohort_stays"]))
+            return size, profile["peak_rss_mb"] / size
+    return (
+        _STOP_BOUND_PILOT_MAX_STAYS,
+        _STOP_BOUND_UNPROFILED_PEAK_FACTOR * _STREAM_BATCH_MB_PER_STAY,
+    )
+
+
+def _apply_stop_bound_batch_headroom(
+    database: str,
+    modules: Sequence[str],
+    total: int,
+    batch_size: int,
+    available: float,
+) -> tuple[int, float]:
+    """Cap a common batch using the tightest ceiling and largest RSS charge."""
+    normalized = _normalise_stream_database(database)
+    projections = {
+        module: _stop_bound_batch_projection(normalized, module, total) for module in modules
+    }
+    module = max(projections, key=lambda name: projections[name][1])
+    rss_per_stay = projections[module][1]
+    reserve = _STOP_BOUND_BATCH_RSS_RESERVE_MB
+    target_mb = available * _STOP_BOUND_BATCH_RSS_TARGET_FRACTION
+    if target_mb < reserve + rss_per_stay:
+        reason = "resource_budget_rss_plan_below_floor"
+        raise ExtractionResourceBudgetExceeded(module, reason, 1, {
+            "guard_code": reason,
+            "planned_peak_rss_mb": reserve + rss_per_stay,
+            "target_mb": target_mb,
+        })
+    ceiling = min(size for size, _ in projections.values())
+    capacity = int(min(ceiling, (target_mb - reserve) / rss_per_stay))
+    size = min(batch_size, max(1, capacity))
+    return size, reserve + rss_per_stay * size
 
 
 def _measured_oneshot_requirement(
@@ -1397,9 +1449,10 @@ class ExtractionWorkerExitError(RuntimeError):
 
 
 def _stop_bound_execution(database, modules, num_patients, budget_mb) -> bool:
-    return budget_mb is not None and bool(
-        _dominant_oneshot_stop_bound_mb(database, modules, num_patients)
-        or _stop_bound_batch_profile(database, modules, num_patients)
+    normalized = _normalise_stream_database(database)
+    return budget_mb is not None and (
+        bool(_dominant_oneshot_stop_bound_mb(normalized, modules, num_patients))
+        or any(_stop_bound_batch_observation(normalized, module, num_patients) for module in modules)
     )
 
 
@@ -1574,7 +1627,7 @@ def _guarded_publication_worker(operation, size, directory, budget_mb, stop_boun
 
 def run_guarded_extraction(
     operation, *, database, module, cohort_size, batch_size, budget, data_path,
-    publish, cancelled=None,
+    publish, cancelled=None, stop_bound=False,
 ):
     """Run one publication attempt in an isolated worker and commit only on success.
 
@@ -1585,13 +1638,18 @@ def run_guarded_extraction(
     import pickle
     from tempfile import TemporaryDirectory
 
-    stop_bound = _stop_bound_execution(database, (module,), cohort_size, budget.budget_mb)
+    stop_bound = stop_bound or _stop_bound_execution(database, (module,), cohort_size, budget.budget_mb)
+    size = batch_size
+    if stop_bound:
+        size = plan_extraction_resources(
+            database, (module,), cohort_size, requested_batch_size=batch_size,
+            available_memory_mb=budget.planning_available_mb, stop_bound=True,
+        ).batch_size
     threshold = _rss_threshold(budget.budget_mb, stop_bound=stop_bound)
     limits = _resource_budget_execution_limits(budget.budget_mb, stop_bound=stop_bound)
     context = _get_extraction_mp_context(mp)
     downgrades = []
     peak = {}
-    size = batch_size
     spill_parent = os.environ.get("EASYICU_DUCKDB_TEMP_DIR")
     if spill_parent:
         spill_parent = Path(spill_parent).expanduser().resolve()
@@ -1802,28 +1860,12 @@ def _resolve_stream_batch_size(
     available = max(0.0, float(available_memory_mb))
 
     stop_bound_mb = _dominant_oneshot_stop_bound_mb(database, modules or (), total)
-    batch_profile = _stop_bound_batch_profile(database, modules or (), total)
-    pilot = total - 1
     if stop_bound_mb:
         usable_mb = available * _RSS_GUARD_STOP_BOUND_BUDGET_FRACTION
         pilot = int(_STOP_BOUND_PILOT_MAX_STAYS * min(1.0, usable_mb / stop_bound_mb))
         measured_batch = _measured_batch_recommendation(database, modules, total)
         if measured_batch is not None:
             pilot = min(pilot, measured_batch[0])
-    if batch_profile:
-        module, reference_size, rss_per_stay = batch_profile
-        target_mb = available * _STOP_BOUND_BATCH_RSS_TARGET_FRACTION
-        minimum_peak_mb = _STOP_BOUND_BATCH_RSS_RESERVE_MB + rss_per_stay
-        if target_mb < minimum_peak_mb:
-            reason = "resource_budget_rss_plan_below_floor"
-            raise ExtractionResourceBudgetExceeded(module, reason, 1, {
-                "guard_code": reason,
-                "planned_peak_rss_mb": minimum_peak_mb,
-                "target_mb": target_mb,
-            })
-        headroom_mb = target_mb - _STOP_BOUND_BATCH_RSS_RESERVE_MB
-        pilot = min(pilot, int(min(reference_size, headroom_mb / rss_per_stay)))
-    if stop_bound_mb or batch_profile:
         return max(1, min(pilot, total - 1))
 
     measured_requirement = _measured_oneshot_requirement(
@@ -1935,13 +1977,15 @@ def plan_extraction_resources(
     requested_batch_size: Optional[int] = None,
     *,
     available_memory_mb: Optional[float] = None,
+    stop_bound: bool = False,
 ) -> ExtractionResourcePlan:
     """Choose a measured strategy, preferring one-shot when it fits.
 
     Automatic patient batching is a fallback only.  A fully measured module
     request runs one-shot whenever its measured process-tree peak plus 10%
     headroom fits currently available memory.  Adequate-memory decisions carry
-    no advisory; only a degraded plan asks the user to free memory.
+    no advisory; only a degraded plan asks the user to free memory. Stop-bound
+    planning caps both automatic and requested batch sizes before launch.
     """
 
     total = int(num_patients)
@@ -1973,6 +2017,11 @@ def plan_extraction_resources(
         available_memory_mb=available,
         modules=selected_modules,
     )
+    planned_peak = None
+    if stop_bound or _stop_bound_execution(database, selected_modules, total, available):
+        batch_size, planned_peak = _apply_stop_bound_batch_headroom(
+            database, selected_modules, total, batch_size, available,
+        )
     mode = "one_shot" if batch_size >= total else "patient_batches"
 
     if requested_batch_size is not None:
@@ -1984,6 +2033,7 @@ def plan_extraction_resources(
             required_available_memory_mb=None,
             measured_peak_rss_mb=None,
             modules=selected_modules,
+            planned_peak_rss_mb=planned_peak,
         )
 
     stop_bound_mb = _dominant_oneshot_stop_bound_mb(database, selected_modules, total)
@@ -2018,6 +2068,7 @@ def plan_extraction_resources(
                 "时停止。EasyICU 将从患者分批开始。"
             ),
             one_shot_stop_lower_bound_mb=stop_bound_mb,
+            planned_peak_rss_mb=planned_peak,
         )
 
     measured_requirement = _measured_oneshot_requirement(
@@ -2027,15 +2078,19 @@ def plan_extraction_resources(
     )
     if measured_requirement is not None:
         required_mb, measured_peak_mb = measured_requirement
-        if mode == "one_shot":
+        if mode == "one_shot" or (planned_peak is not None and available >= required_mb):
             return ExtractionResourcePlan(
                 mode=mode,
-                reason_code="measured_profile_fast_path",
+                reason_code=(
+                    "measured_profile_fast_path" if mode == "one_shot"
+                    else "stop_bound_batch_headroom"
+                ),
                 batch_size=batch_size,
                 available_memory_mb=available,
                 required_available_memory_mb=required_mb,
                 measured_peak_rss_mb=measured_peak_mb,
                 modules=selected_modules,
+                planned_peak_rss_mb=planned_peak,
             )
         available_gib = available / 1024.0
         required_gib = required_mb / 1024.0
@@ -2058,6 +2113,7 @@ def plan_extraction_resources(
                 f"one-shot 门槛 {required_gib:.2f} GiB。EasyICU 将按患者分批，"
                 "速度会变慢；关闭占内存程序或清理内存后可恢复最快模式。"
             ),
+            planned_peak_rss_mb=planned_peak,
         )
 
     measured_batch = _measured_batch_recommendation(
@@ -2065,21 +2121,18 @@ def plan_extraction_resources(
         selected_modules,
         total,
     )
-    batch_profile = _stop_bound_batch_profile(database, selected_modules, total)
-    if batch_profile and len(selected_modules) == 1:
-        _, _, rss_per_stay = batch_profile
-        planned_peak = _STOP_BOUND_BATCH_RSS_RESERVE_MB + rss_per_stay * batch_size
+    if planned_peak is not None and measured_batch is not None:
         return ExtractionResourcePlan(
             mode=mode,
             reason_code=(
                 "measured_profile_insufficient_memory"
-                if measured_batch and available < measured_batch[1]
+                if available < measured_batch[1]
                 else "measured_profile_fastest_safe_batch"
             ),
             batch_size=batch_size,
             available_memory_mb=available,
-            required_available_memory_mb=measured_batch[1] if measured_batch is not None else None,
-            measured_peak_rss_mb=measured_batch[2] if measured_batch is not None else None,
+            required_available_memory_mb=measured_batch[1],
+            measured_peak_rss_mb=measured_batch[2],
             modules=selected_modules,
             planned_peak_rss_mb=planned_peak,
         )
@@ -2142,6 +2195,7 @@ def plan_extraction_resources(
             required_available_memory_mb=required_mb,
             measured_peak_rss_mb=None,
             modules=selected_modules,
+            planned_peak_rss_mb=planned_peak,
         )
 
     available_gib = available / 1024.0
@@ -2192,6 +2246,7 @@ def plan_extraction_resources(
             f"{invalidation_text_zh}"
             "关闭占内存程序或清理内存后可再尝试最快模式。"
         ),
+        planned_peak_rss_mb=planned_peak,
     )
 
 
@@ -2203,6 +2258,7 @@ def plan_module_extraction_resources(
     *,
     available_memory_mb: Optional[float] = None,
     module_batch_sizes: Optional[Mapping[str, int]] = None,
+    stop_bound: bool = False,
 ) -> Dict[str, ExtractionResourcePlan]:
     """Return the authoritative resource decision for every module.
 
@@ -2239,6 +2295,7 @@ def plan_module_extraction_resources(
             num_patients,
             overrides.get(module, requested_batch_size),
             available_memory_mb=available,
+            stop_bound=stop_bound,
         )
         for module in selected_modules
     }
@@ -6152,6 +6209,8 @@ def _extract_module_group_worker(
     max_workers: Optional[int] = None,
     resolver_pool_config: Optional[Dict] = None,
     stay_binding: Optional[Dict] = None,
+    *,
+    stop_bound: bool = False,
 ):
     """在一个子进程中顺序提取一组共享源表的模块。
 
@@ -6182,7 +6241,7 @@ def _extract_module_group_worker(
         adopt_resolver_pool_config(resolver_pool_config)
     group_modules = [module for module, _ in module_specs] + special_modules
     cohort_size = len(next(iter((patient_ids_filter or {}).values()), ()))
-    if _stop_bound_execution(database, group_modules, cohort_size, resource_budget_mb):
+    if stop_bound or _stop_bound_execution(database, group_modules, cohort_size, resource_budget_mb):
         _extract_worker_env_setup(data_path, resource_budget_mb, max_workers=max_workers, stop_bound=True)
     elif max_workers is None:
         _extract_worker_env_setup(data_path, resource_budget_mb)
@@ -9880,6 +9939,7 @@ def extract_database(
     pinned_inputs: Mapping[str, Sequence[PinnedModuleInput]] | None = None,
     frozen_release_parameter: FrozenReleaseParameter | None = None,
     resource_budget_provenance: ExtractionMemoryBudget | None = None,
+    stop_bound: bool = False,
 ) -> Dict:
     """按 20 个模块分组、子进程隔离地提取整个数据库的全部特征。
 
@@ -9940,11 +10000,13 @@ def extract_database(
         adaptive_stream_batches: None/False 固定执行资源计划。True 仅供没有显式
             resource_budget_mb 的自适应试验；固定预算禁止运行中增批。
         resource_budget_mb: Memory budget in MiB. By default, extraction uses 75%
-            of effective total memory (cgroup limit or host RAM), with stop-bound
-            execution limits and a process-tree RSS guard. Override it with this
+            of effective total memory (cgroup limit or host RAM), with a
+            process-tree RSS guard. Override it with this
             argument, the CLI's --memory-budget-mb, or the app's advanced
             extraction memory setting. Explicit adaptive streaming uses the
             experimental available-memory planner and cannot take a fixed budget.
+        stop_bound: Apply stop-bound batch sizing and execution limits to every
+            selected module. Qualifying prior RSS stops also activate this policy.
 
     Note:
         提取 worker 在所有平台均使用 ``spawn`` 以隔离 Arrow/DuckDB 原生状态。
@@ -10108,7 +10170,7 @@ def extract_database(
     # measured module that fits currently available memory.
     if adaptive_stream_batches and stream_output_batches is False:
         raise ValueError("adaptive_stream_batches requires stream_output_batches=True")
-    if adaptive_stream_batches and resource_budget_mb is not None:
+    if adaptive_stream_batches and (resource_budget_mb is not None or stop_bound):
         raise ValueError(
             "adaptive_stream_batches cannot override a fixed resource_budget_mb; "
             "use adaptive_stream_batches=False to execute the reviewed batch plan"
@@ -10122,6 +10184,7 @@ def extract_database(
     elif budget_provenance is not None and budget_provenance.budget_mb != resource_budget_mb:
         raise ValueError("resource_budget_provenance must describe resource_budget_mb")
     automatic_batch = batch_size is None
+    requested_batch_size = batch_size
     if resource_budget_mb is not None and float(resource_budget_mb) <= 0:
         raise ValueError("resource_budget_mb must be positive")
     if budget_provenance is not None:
@@ -10142,15 +10205,17 @@ def extract_database(
         num_patients,
         batch_size,
         available_memory_mb=planning_available_mb,
+        stop_bound=stop_bound,
     )
     batch_size = resource_plan.batch_size
     module_resource_plans = plan_module_extraction_resources(
         database,
         modules,
         num_patients,
-        None if automatic_batch else batch_size,
+        requested_batch_size,
         available_memory_mb=planning_available_mb,
         module_batch_sizes=normalized_module_batch_sizes,
+        stop_bound=stop_bound,
     )
     has_patient_batches = any(
         plan.mode != "one_shot" for plan in module_resource_plans.values()
@@ -10164,7 +10229,7 @@ def extract_database(
         stream_output_batches = output_dir is not None and has_patient_batches
     if adaptive_stream_batches and not stream_output_batches:
         raise ValueError("adaptive_stream_batches requires stream_output_batches=True")
-    if explicit_budget and has_patient_batches and (
+    if (explicit_budget or stop_bound) and has_patient_batches and (
         output_dir is None or not stream_output_batches
     ):
         raise ValueError(
@@ -10310,7 +10375,7 @@ def extract_database(
         groups = isolated_groups
     for group in groups:
         group_modules_for_plan = [*group["modules"], *group["special"]]
-        group_requested_batch_size = None if automatic_batch else batch_size
+        group_requested_batch_size = requested_batch_size
         if len(group_modules_for_plan) == 1:
             group_requested_batch_size = normalized_module_batch_sizes.get(
                 group_modules_for_plan[0], group_requested_batch_size
@@ -10321,6 +10386,7 @@ def extract_database(
             num_patients,
             group_requested_batch_size,
             available_memory_mb=planning_available_mb,
+            stop_bound=stop_bound,
         )
         group["_batch_size"] = group_plan.batch_size
         group["_resource_plan"] = group_plan.to_dict()
@@ -10346,7 +10412,7 @@ def extract_database(
     rss_observations = {module: [] for module in modules}
     stop_bound_modules = {
         module for module in modules
-        if _stop_bound_execution(database, (module,), num_patients, resource_budget_mb)
+        if stop_bound or _stop_bound_execution(database, (module,), num_patients, resource_budget_mb)
     }
     stop_bound_limits = (
         _resource_budget_execution_limits(resource_budget_mb, max_workers=max_workers, stop_bound=True)
@@ -10794,6 +10860,7 @@ def extract_database(
             # A memory-heavy streamed module may create one fresh process per
             # patient batch so the OS, not allocator heuristics, owns teardown.
             daemon=not requires_batch_process_isolation,
+            **({"kwargs": {"stop_bound": True}} if stop_bound else {}),
         )
         oom_kills_before = _cgroup_oom_kills()
         # Budgeted groups own one module and already sample the caller tree.
@@ -10812,7 +10879,7 @@ def extract_database(
             planned = _partition_count(group_batch_size)
             history = rss_downgrades[module]
             shutil.rmtree(tmp_root)
-            if module_resource_plans[module].reason_code == "explicit_batch_size":
+            if module_resource_plans[module].reason_code == "explicit_batch_size" and module not in stop_bound_modules:
                 reason = "resource_budget_rss_explicit_batch"
             elif not oom_stream_fallback_allowed:
                 reason = "resource_budget_rss_streaming_unavailable"
