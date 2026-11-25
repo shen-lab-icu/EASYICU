@@ -1,0 +1,706 @@
+"""Read-only PI adapters for the legacy scientific and reporting validators.
+
+Owner diagnostics can contain raw labels, clinical values or paths. Project
+them to findings with fixed text and artifact coordinates before dispatch.
+"""
+
+from __future__ import annotations
+
+import ast
+import stat
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from functools import partial
+from io import BytesIO
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from typing import Annotated, Any
+
+import pandas as pd
+from pydantic import BeforeValidator, Field, FiniteFloat
+
+from easyicu.research_agent.audits import manuscript_claims, nominal_groups
+from easyicu.research_agent.audits.figures import FigureSourceDataValidator
+from easyicu.research_agent.audits.publication import PublicationClaimAuditor
+from easyicu.research_agent.audits.validators import ConceptUsageAuditor
+from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
+from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
+from easyicu.research_agent.contracts.product_files import DeliveryRequest, HostDeliveryKind, delivery_requests
+from easyicu.research_agent.gates import figure_privacy, interval_method, method_compatibility, preflight, visual_qa
+from easyicu.research_agent.literature import LiteratureBundle
+from easyicu.research_agent.planning.population_compile import compile_population
+from easyicu.research_agent.planning.population_spec import PopulationSpec
+from easyicu.research_agent.planning.question_requirements import QuestionRequirementsError, judge_recorded_requirements
+from easyicu.research_agent.planning.requirement_typing import contract as typing_contract, matcher
+from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
+from easyicu.research_agent.planning.robustness_independence import robustness_spec_is_independent
+from easyicu.research_agent.planning.target_trial_compile import compile_target_trial
+from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
+from easyicu.research_agent.reporting import (
+    manuscript_labels, manuscript_literature, manuscript_quality, reporting_checklist, robustness_consistency,
+)
+from easyicu.research_agent.reporting.figure_claim_boundaries import FigureClaimBoundaryAudit
+from easyicu.research_agent.reporting.manuscript_sentence_context import sentence_spans
+from easyicu.research_agent.research_context.typed import ResearchContextAuthority, parse_research_context
+from easyicu.research_agent.review.step_semantics import summarize_step_scientific_semantics
+from easyicu.research_agent.robustness.panel import RobustnessPanel, row_was_estimated
+from easyicu.research_agent.schema import (
+    RESEARCH_CONTEXT_SCHEMA_VERSION, AnalysisPlan, AnalysisStep, EvidenceRecord, ReplicationDeviationReport, ResearchContext,
+)
+from easyicu.research_agent.trajectory.contract import trajectory_script_findings
+
+from easyicu.runtime.platform_compat import SecureDirectory
+
+from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
+from .guard import safe_file_part
+from .validators import (
+    _BIB, _MANUSCRIPT, _PDF, _RESULTS, _Finding, _NoParams, _feedback, _finding, _manuscript_unavailable,
+    _read, _read_results, _results_unreadable,
+)
+
+_CODE = "code/"
+_CONTEXT = "research_context"
+_SUMMARY = "step_summary"
+_PLAN = "analysis_plan"
+_REVIEW_STEP = AnalysisStep(step_id="analysis", intent="Review an analysis script")
+
+
+class _Script(_NoParams):
+    script_path: str = Field(description="Relative path of a Python script under code/.")
+    step: AnalysisStep | None = None
+
+
+def _parse_context(value: Any) -> ResearchContextAuthority:
+    if isinstance(value, ResearchContext):
+        value = value.model_dump(mode="json")
+    if isinstance(value, Mapping) and "schema_version" not in value:
+        value = {"schema_version": RESEARCH_CONTEXT_SCHEMA_VERSION, **value}
+    try:
+        return parse_research_context(value)
+    except ValueError:
+        # A tool argument error may be reported to the model. Keep owner
+        # diagnostics that mention raw coordinates on the host.
+        raise ValueError("Invalid recorded research context.") from None
+
+
+_RecordedContext = Annotated[ResearchContextAuthority, BeforeValidator(_parse_context)]
+
+
+class _Context(_NoParams):
+    context: _RecordedContext = Field(description="Recorded aggregate research context.")
+
+
+class _ContextScript(_Script, _Context):
+    pass
+
+
+class _Summary(_NoParams):
+    summary: dict[str, Any] = Field(description="Aggregate step summary including observation-semantics and timing receipts.")
+
+
+class _Trial(_Context):
+    trial: TargetTrialSpec
+    population: PopulationSpec
+
+
+class _Variants(_Context):
+    plan: AnalysisPlan | None = None
+    variants: list[dict[str, Any]] = Field(description="Serialized RobustnessSpec variants.")
+    model_variables: list[str] = Field(default_factory=list)
+
+
+class _Panel(_NoParams):
+    panel: dict[str, Any] = Field(description="Recorded aggregate robustness panel, including its fitted and unestimated variants.")
+
+
+class _Labels(_NoParams):
+    labels: dict[str, str] = Field(default_factory=dict)
+    context: _RecordedContext | None = None
+    language: str | None = None
+    group_scopes: list[str] = Field(default_factory=list)
+    figure_captions: list[str] = Field(default_factory=list)
+    figure_labels: list[str | manuscript_labels.ReaderFigureText] = Field(default_factory=list)
+
+
+class _Calibration(_NoParams):
+    claims: list[NumericClaim] = Field(default_factory=list, description="Verified numeric claim coordinates for a bound manuscript.")
+    evidence_by_path: dict[str, str] = Field(default_factory=dict)
+
+
+class _Completeness(_NoParams):
+    plan: AnalysisPlan | None = None
+
+
+class _Literature(_NoParams):
+    literature: LiteratureBundle
+
+
+class _Checklist(_Completeness):
+    evidence_records: list[EvidenceRecord] = Field(default_factory=list)
+    task_kind: str | None = None
+    database: str | None = None
+    items: list[str] = Field(default_factory=list, description="Optional checklist item coordinates, for example strobe/1a.")
+
+
+class _FigurePrivacy(_NoParams):
+    source: ResultTable
+    rendered_text: list[str] = Field(default_factory=list, description="Rendered figure titles, labels and annotations.")
+
+
+class _FigureSource(_NoParams):
+    source: ResultTable
+    upstream_table: str = Field(description="ID of the bound aggregate table in the results document.")
+
+
+class _Boundaries(_NoParams):
+    audit: FigureClaimBoundaryAudit = Field(description="Recorded figure and panel claim-boundary audit.")
+
+
+class _Visual(_NoParams):
+    figure_path: str = Field(description="Relative path of an editable SVG under figures/.")
+    expected_numeric: dict[str, FiniteFloat] = Field(default_factory=dict)
+
+
+class _Question(_NoParams):
+    plan: AnalysisPlan
+    record: dict[str, Any] = Field(description="Recorded question-requirements artifact.")
+
+
+class _TypedRequirement(_NoParams):
+    requirement: typing_contract.RequirementKey | None
+    authority: typing_contract.FactAuthority
+    dictionary: typing_contract.DictionarySnapshot
+    facts: tuple[typing_contract.HostFact, ...] = ()
+    gaps: tuple[typing_contract.VerifiedGap, ...] = ()
+
+
+class _Deliverables(_NoParams):
+    question: str | None = None
+    present: list[HostDeliveryKind] | None = Field(default=None, description="Recorded packaged products, if outside the standard workspace layout.")
+
+
+class _Replication(_NoParams):
+    deviations: ReplicationDeviationReport
+
+
+class _Dictionary(_NoParams):
+    manifest: dict[str, Any] = Field(description="Extraction manifest with its recorded concept dictionary fingerprint.")
+
+
+def _workspace_file(path: str, directory: str, suffix: str) -> str:
+    parts = path.split("/")
+    if (
+        len(parts) < 2 or parts[0] != directory or PurePosixPath(path).suffix != suffix
+        or not all(safe_file_part(part) for part in (parts[0], parts[-1]))
+        or any(part in {"", ".", ".."} or "\\" in part or ":" in part for part in parts)
+    ):
+        raise ValueError("Unexpected workspace artifact path")
+    return path
+
+
+def _script(
+    audit: Callable[..., Iterable[_Finding]], params: _Script, ctx: ToolContext,
+) -> ToolResult:
+    try:
+        path = _workspace_file(params.script_path, "code", ".py")
+        text = _read(ctx.workspace, path).decode("utf-8")
+        tree = ast.parse(text)
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return _feedback([_finding("analysis_script_unreadable", "The analysis script could not be parsed.",
+                                   "Provide a readable Python script under the workspace code directory.", _CODE)])
+    return _feedback(audit(text, tree, params))
+
+
+def _location(detail: dict[str, Any]) -> str:
+    line = detail.get("line") or next(iter(detail.get("lines") or ()), None)
+    return f"{_CODE}#L{line}" if type(line) is int and line > 0 else _CODE
+
+
+def _coercion(_text: str, tree: ast.Module, _params: _Script) -> Iterator[_Finding]:
+    for finding in preflight._lossy_numeric_coercion_findings(tree):
+        for issue in (finding.detail or {}).get("issues", ()):
+            yield _finding("lossy_numeric_coercion", "Numeric coercion can silently drop observed values.",
+                           "Fail closed on newly invalid values before filtering or validating the parsed data.",
+                           _location(issue))
+    for finding in preflight._scalar_cast_before_reduction_findings(tree):
+        yield _finding("scalar_cast_before_reduction", "A boolean mask is reduced or cast in the wrong order.",
+                       "Combine the masks before reducing and casting the resulting count.", _location(finding.detail or {}))
+
+
+def _imputation(_text: str, tree: ast.Module, params: _Script) -> Iterator[_Finding]:
+    for finding in preflight._single_imputation_findings(tree, params.step or _REVIEW_STEP):
+        detail = finding.detail or {}
+        yield _finding(detail["reason"], "The script uses an ad hoc single-value imputation.",
+                       "Use the declared missing-data method or a fitted preprocessing pipeline.", _location(detail))
+
+
+def _aggregations(text: str, _tree: ast.Module, params: _ContextScript) -> Iterator[_Finding]:
+    for finding in ConceptUsageAuditor().audit(context=params.context, script_text=text, step=params.step):
+        yield _finding("variable_aggregation_mismatch", "A clinical aggregation or fill needs review.",
+                       "Use a summary appropriate to the recorded variable kind and document any missing-value handling.",
+                       _CODE, severity="error" if finding.severity == "error" else "warning")
+
+
+def _nominal(_text: str, tree: ast.Module, params: _ContextScript) -> Iterator[_Finding]:
+    for finding in nominal_groups.nominal_group_findings(
+        context=params.context, step=params.step, tree=tree, alias_map={}, validator="nominal_groups",
+    ):
+        yield _finding((finding.detail or {})["kind"], "Nominal group codes are treated as numeric or ordered values.",
+                       "Use categorical contrasts with a reference group, or a justified ordinal grouping.", _CODE)
+
+
+def _method(text: str, _tree: ast.Module, params: _ContextScript) -> Iterator[_Finding]:
+    if method_compatibility.detect_forbidden_pattern_usage(text, params.context, params.step):
+        yield _finding("variable_method_mismatch", "The script uses an estimator or procedure incompatible with the analysis metadata.",
+                       "Review variable kinds and use a compatible estimator and a bounded computation.", _CODE)
+
+
+def _interval(_text: str, tree: ast.Module, _params: _Script) -> Iterator[_Finding]:
+    # Give the owner its canonical metadata token for plain-language aliases.
+    # Its statsmodels provenance checks still decide if the label is inconsistent.
+    aliases = {"profile likelihood", "profile likelihood interval", "profile likelihood ci"}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and node.value.casefold().strip().replace("-", " ").replace("_", " ") in aliases
+        ):
+            node.value = "profile_normal"
+    for finding in interval_method.confidence_interval_method_findings(tree):
+        for occurrence in (finding.detail or {}).get("occurrences", ()):
+            yield _finding("confidence_interval_method_mislabeled", "The interval calculation does not support the profile likelihood label.",
+                           "Verify the interval construction, confidence level and reference distribution.", _location(occurrence))
+
+
+_EVENT_ISSUES = {
+    "observation_semantics_receipt_missing": "The missingness audit has no observation-semantics receipt.",
+    "event_partition_incomplete": "The receipt lacks a complete event-presence partition.",
+    "event_partition_not_closed": "The present and absent event counts do not reconcile.",
+    "event_receipt_contradictory": "The event-presence receipt contains contradictory records.",
+    "conditional_time_partition_incomplete": "The conditional event-time partition is incomplete.",
+    "conditional_time_denominator_not_closed": "The event-time eligibility counts do not reconcile.",
+    "conditional_time_eligible_count_not_closed": "The event-time missingness counts do not reconcile within the eligible denominator.",
+    "event_absent_with_time": "Event times were recorded for observations marked event-absent.",
+    "event_time_before_origin": "Some reported event times precede the declared origin.",
+    "temporal_validity_blocked": "The source temporal validity receipt records unresolved timing problems.",
+}
+
+
+def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
+    summary = summarize_step_scientific_semantics(params.summary)
+    fix = "Reconcile event presence and conditional timing with the recorded source semantics."
+    observations = params.summary.get("observation_semantics_audit")
+    receipts = observations.values() if isinstance(observations, dict) else ()
+    if params.summary.get("absence_semantics") == "absent_row_is_unmeasured" or any(
+        isinstance(record, dict) and record.get("absence_semantics") == "absent_row_is_unmeasured"
+        for record in receipts
+    ):
+        fix = "Keep unmeasured observations separate from confirmed event absence when reconciling the receipt."
+    findings = [
+        _finding(issue.code, _EVENT_ISSUES[issue.code], fix, _SUMMARY)
+        for issue in summary.issues if issue.code in _EVENT_ISSUES
+    ]
+    if any(metric.before_origin_n for metric in summary.metrics) and not any(
+        issue.code == "event_time_before_origin" for issue in summary.issues
+    ):
+        findings.append(_finding("event_time_before_origin_reported", "Some reported event times precede the declared origin.",
+                                 "Resolve their eligibility against the recorded origin and protocol.", _SUMMARY, severity="warning"))
+    return _feedback(findings)
+
+
+def _zeros(params: _Context, _ctx: ToolContext) -> ToolResult:
+    return _feedback(
+        _finding("registered_physiologic_exact_zero", "A registered measurement has potentially impossible recorded zeros.",
+                 "Check source coding and disclose the unresolved measurement issue.", _CONTEXT, severity="warning")
+        for _ in manuscript_quality._physiologic_zero_open_items(params.context)
+    )
+
+
+def _trajectory(text: str, _tree: ast.Module, params: _ContextScript) -> Iterator[_Finding]:
+    for finding in trajectory_script_findings(context=params.context, step=params.step, script_text=text):
+        if (finding.detail or {}).get("kind") == "trajectory_future_imputation":
+            yield _finding("trajectory_future_imputation", "An earlier window can consume a future observation.",
+                           "Use a declared past-only strategy or preserve missing windows.", _CODE)
+        else:
+            yield _finding("trajectory_zero_imputation", "An unobserved trajectory window is imputed as zero.",
+                           "Preserve observed-window membership and use a justified missingness representation.", _CODE)
+
+
+def _trial(params: _Trial, _ctx: ToolContext) -> ToolResult:
+    population = compile_population(params.population, params.context,
+                                    time_zero_hours=params.trial.time_zero.hours_after_icu_admission)
+    trial = compile_target_trial(params.trial, params.context, population=population)
+    return _feedback(
+        _finding("target_trial_binding_incomplete", "A target trial element cannot be supported by the recorded protocol and inputs.",
+                 "Check treatment capture, timing, the population, and baseline confounder availability.",
+                 f"{_PLAN}/target_trial/{blocker.source}/{blocker.reason}")
+        for blocker in trial.approval_blockers
+    )
+
+
+def _independence(params: _Variants, _ctx: ToolContext) -> ToolResult:
+    return _feedback(
+        _finding("robustness_variant_repeats_primary", "The sensitivity specification does not establish an independent variant.",
+                 "Use a meaningful change to the primary specification and document the affected inputs.", f"{_PLAN}/robustness/{index}")
+        for index, raw in enumerate(params.variants)
+        if not robustness_spec_is_independent(RobustnessSpec.from_dict(raw), context=params.context,
+                                              plan=params.plan, model_variables=params.model_variables)
+    )
+
+
+def _manuscript(
+    audit: Callable[..., Iterable[_Finding]], params: _NoParams, ctx: ToolContext,
+) -> ToolResult:
+    try:
+        text = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
+        if not text.strip():
+            raise ValueError("Empty manuscript")
+    except FileNotFoundError:
+        return _feedback([_manuscript_unavailable("manuscript/")])
+    except (OSError, ValueError):
+        return _feedback([_manuscript_unavailable(_MANUSCRIPT)])
+    return _feedback(audit(text, params, ctx))
+
+
+def _definitions(text: str, params: _Context, _ctx: ToolContext) -> Iterator[_Finding]:
+    for _ in manuscript_labels.audit_recorded_definitions(text, params.context):
+        yield _finding("recorded_definition_mismatch", "A manuscript definition is inconsistent with or lacks a recorded definition.",
+                       "Use the documented threshold, time window and observation semantics.", _MANUSCRIPT)
+
+
+def _calibration_finding() -> _Finding:
+    return _finding("calibration_direction_mismatch", "The prose disagrees with the recorded calibration metric.",
+                    "Compare the recorded slope or intercept with its ideal and the registered tolerance.", _MANUSCRIPT)
+
+
+def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[_Finding]:
+    if params.claims:
+        for _ in manuscript_claims.audit_calibration_directions(
+            text, params.claims, evidence_by_path=params.evidence_by_path,
+        ):
+            yield _calibration_finding()
+        return
+    try:
+        document = _read_results(ctx)
+    except (OSError, ValueError, RecursionError):
+        yield _results_unreadable()
+        return
+    values: dict[manuscript_claims.PredictionMetricId, list[float]] = {}
+    for estimate in document.estimates:
+        metric = manuscript_claims.registered_prediction_metric_id(estimate.measure)
+        if metric in manuscript_claims.CALIBRATION_IDEALS and estimate.supported and estimate.estimate is not None:
+            values.setdefault(metric, []).append(estimate.estimate)
+    for match, _sentence in manuscript_claims._calibration_direction_claims(text):
+        metric = manuscript_claims.PredictionMetricId(f"calibration_{match['metric'].casefold()}")
+        accepted = {"1", "one"} if metric.value == "calibration_slope" else {"0", "zero"}
+        reference = match["reference"]
+        if reference and reference.casefold().split(".")[0] not in accepted:
+            continue
+        # PI has no evidence-footnote coordinate for an individual estimate.
+        # Use a result only when the typed document supplies one candidate.
+        candidates = values.get(metric, ())
+        if len(candidates) != 1 or match["footnote"]:
+            continue
+        direction = manuscript_claims._CALIBRATION_DIRECTIONS[match["direction"].casefold()]
+        if direction != manuscript_claims.calibration_direction(metric, candidates[0]):
+            yield _calibration_finding()
+
+
+def _sensitivity(text: str, params: _Panel, _ctx: ToolContext) -> Iterator[_Finding]:
+    panel = RobustnessPanel.from_dict(params.panel)
+    rows = robustness_consistency.independent_panel_rows(panel)
+    expected = sum(row_was_estimated(row) for row in rows) if rows is not None else None
+    for span in sentence_spans(text):
+        if span.section not in {"abstract", "methods", "results"}:
+            continue
+        for count in robustness_consistency.sensitivity_sentence_counts(
+            text[span.start:span.end], registered_totals=() if expected is None else (expected,),
+        ):
+            if (expected is None and count.is_grid_total) or (
+                expected is not None and (count.value > expected or (count.is_grid_total and count.value != expected))
+            ):
+                yield _finding("sensitivity_count_mismatch", "A claimed sensitivity count is unsupported by the recorded fits.",
+                               "Count independent, estimated variants and label subsets explicitly.", _MANUSCRIPT)
+
+
+def _reader_labels(text: str, params: _Labels, ctx: ToolContext) -> Iterator[_Finding]:
+    try:
+        document = _read_results(ctx)
+    except FileNotFoundError:
+        document = None
+    except (OSError, ValueError, RecursionError):
+        yield _results_unreadable()
+        document = None
+    tables = (
+        [SimpleNamespace(caption=table.title, columns=table.columns, rows=table.rows, notes=()) for table in document.tables]
+        if document else []
+    )
+    for item in manuscript_labels.audit_reader_display_labels(
+        text, params.labels, context=params.context, language=params.language,
+        group_scopes=params.group_scopes, tables=tables,
+        figure_captions=params.figure_captions, figure_labels=params.figure_labels,
+    ):
+        location = _RESULTS if item.surface.startswith("table") else "figures/" if item.surface.startswith("figure") else _MANUSCRIPT
+        yield _finding("reader_display_label_issue", "A reader-facing term or category needs a registered display label.",
+                       "Replace internal codes with reader-facing terms and define the category levels.",
+                       location, severity="error" if item.blocking else "warning")
+
+
+_COMPLETENESS = {
+    manuscript_quality.REQUIRED_SECTION_INCOMPLETE,
+    "MANUSCRIPT_ABSTRACT_LABEL_MISSING_OR_EMPTY",
+    "MANUSCRIPT_RESULT_SUBSECTION_CALLOUT_ONLY",
+}
+
+
+def _completeness(text: str, params: _Completeness, _ctx: ToolContext) -> Iterator[_Finding]:
+    report = manuscript_quality.audit_manuscript_quality(
+        text, analysis_plan=params.plan, require_administrative_sections=False, require_section_completeness=True,
+    )
+    for item in report.findings:
+        if item.code in _COMPLETENESS:
+            # Section names from these owner codes are fixed reporting labels.
+            yield _finding("manuscript_section_incomplete", "A required section or structured abstract label lacks substantive prose.",
+                           "Complete the required reporting section with evidence-backed prose.", f"{_MANUSCRIPT}#{item.section}")
+
+
+def _literature(text: str, params: _Literature, _ctx: ToolContext) -> Iterator[_Finding]:
+    verification = manuscript_literature.verify_literature_reference_completeness(params.literature)
+    for _ in verification:
+        yield _finding("incomplete_literature_reference", "A literature record is incomplete or unverified.",
+                       "Verify its bibliographic details and publication status before citing it.", _BIB)
+    audit = manuscript_literature.audit_manuscript_literature(text, params.literature)
+    for _ in audit.unknown_keys:
+        yield _finding("unknown_literature_citation", "A manuscript citation has no citable record in the literature bundle.",
+                       "Link the citation to a verified record or revise the unsupported statement.", _MANUSCRIPT)
+
+
+_CHECKLISTS = {
+    "strobe": reporting_checklist.build_strobe_checklist,
+    "tripod_ai": reporting_checklist.build_tripod_ai_checklist,
+    "record": reporting_checklist.build_record_checklist,
+    "target": reporting_checklist.build_target_checklist,
+    "internal_phenotype": reporting_checklist.build_internal_phenotype_checklist,
+}
+
+
+def _checklist(text: str, params: _Checklist, _ctx: ToolContext) -> Iterator[_Finding]:
+    selected = reporting_checklist.choose_checklist(
+        getattr(params.plan, "analysis_type", None) or params.task_kind,
+        database=params.database,
+        target_trial=reporting_checklist.plan_has_target_trial(params.plan),
+    )
+    pending = set(params.items)
+    for name in selected:
+        options = {"task_kind": params.task_kind} if name in {"strobe", "internal_phenotype"} else {}
+        report = _CHECKLISTS[name](evidence_records=params.evidence_records, bound_manuscript=text, **options)
+        for item in report.items:
+            coordinate = f"{name}/{item.item_id}"
+            pending.discard(coordinate)
+            if (not params.items or coordinate in params.items) and item.status in {
+                "open", "partial", "researcher_to_complete",
+            }:
+                yield _finding("reporting_checklist_item_open", item.statement,
+                               "Complete the applicable reporting item using the recorded evidence and disclosures.",
+                               f"{_MANUSCRIPT}#{coordinate}", severity="warning")
+    if pending:
+        yield _finding("reporting_checklist_item_unavailable", "A requested item is outside the applicable reporting checklists.",
+                       "Select a coordinate from a checklist applicable to this design and data source.", _MANUSCRIPT)
+
+
+def _unsafe_figure_table(table: ResultTable) -> bool:
+    if figure_privacy._column_findings(table.columns) or any(len(row) != len(table.columns) for row in table.rows):
+        return True
+    scanner = figure_privacy._ValueScanner()
+    for row in table.rows:
+        scanner.add_rows(table.columns, row)
+    return bool(scanner.reasons())
+
+
+def _figure_privacy(params: _FigurePrivacy, _ctx: ToolContext) -> ToolResult:
+    if _unsafe_figure_table(params.source) or any(
+        figure_privacy._IDENTIFIER_TOKEN_RE.search(item) or figure_privacy._is_event_timestamp(item)
+        for item in params.rendered_text
+    ):
+        return _feedback([_finding("figure_privacy_issue", "Figure data or rendered text may reveal protected information.",
+                                   "Remove identifiers and timestamps and suppress small cells before figure use.", "figures/")])
+    return _feedback(())
+
+
+def _figure_source(params: _FigureSource, ctx: ToolContext) -> ToolResult:
+    try:
+        document = _read_results(ctx)
+    except (OSError, ValueError, RecursionError):
+        return _feedback([_results_unreadable()])
+    matches = [table for table in document.tables if table.id == params.upstream_table]
+    if len(matches) != 1 or any(_unsafe_figure_table(table) for table in (params.source, *matches)):
+        return _feedback([_finding("figure_upstream_unavailable", "The figure lacks a unique, privacy-screened aggregate table binding.",
+                                   "Select the bound results table and review both aggregate sources for disclosure.", _RESULTS)])
+    parent = matches[0]
+
+    class InMemoryComparison(FigureSourceDataValidator):
+        # Use the owner's joins and tolerances. Typed PI tables already reside in
+        # memory, so neither the file reader nor its digest shortcut applies.
+        @classmethod
+        def _read_tabular(cls, _path: Path) -> pd.DataFrame:
+            return pd.DataFrame(parent.rows, columns=parent.columns)
+
+        @classmethod
+        def _digest_traceable_match(cls, **_kwargs: Any) -> None:
+            return None
+
+    verdict = InMemoryComparison._compare_source_to_upstream(
+        source_df=pd.DataFrame(params.source.rows, columns=params.source.columns),
+        source_path=Path("figure_source.csv"), upstream_path=Path("result_table.csv"),
+    )
+    if not verdict["ok"]:
+        return _feedback([_finding("figure_source_mismatch", "Figure values could not be reconciled with the bound results table.",
+                                   "Bind plotted quantities to the aggregate upstream values using stable join keys.", "figures/")])
+    return _feedback(())
+
+
+def _boundaries(params: _Boundaries, _ctx: ToolContext) -> ToolResult:
+    report = params.audit
+    expected_source = {"complete": "selected_research_design", "legacy_analysis_only": "legacy_analysis_only"}.get(report.status)
+    if (
+        expected_source is not None and report.boundary_ready == (report.status == "complete")
+        and not report.errors and report.figures
+        and all(
+            figure.boundary_source == expected_source and figure.supports.strip()
+            and figure.cannot_prove.strip() and figure.panels
+            and all(panel.supports.strip() and panel.cannot_prove == figure.cannot_prove for panel in figure.panels)
+            for figure in report.figures
+        )
+    ):
+        return _feedback(())
+    return _feedback([_finding("figure_claim_boundary_incomplete", "The recorded figure audit has unresolved claim boundaries.",
+                               "Specify what each figure and panel supports and its interpretation limit.", "figures/")])
+
+
+def _visual(params: _Visual, ctx: ToolContext) -> ToolResult:
+    try:
+        relative = _workspace_file(params.figure_path, "figures", ".svg")
+        content = _read(ctx.workspace, relative)
+    except (OSError, ValueError):
+        return _feedback([_finding("figure_svg_unreadable", "The editable figure could not be read.",
+                                   "Provide a regular SVG file in the workspace figure directory.", "figures/")])
+    svg = BytesIO(content)
+    svg.name = "figure.svg"
+    findings = [
+        _finding("figure_svg_layout_issue", "The SVG text layout needs review.",
+                 "Check the editable SVG for clipping, overlap and valid markup.", "figures/",
+                 severity="error" if item.severity == "error" else "warning")
+        for item in visual_qa._audit_svg_text_layout(svg, validator="visual_qa")
+    ]
+    if params.expected_numeric:
+        svg.seek(0)
+        if visual_qa._audit_svg_numeric_consistency(svg, validator="visual_qa", expected_numeric=params.expected_numeric):
+            findings.append(_finding("figure_svg_value_missing", "An expected quantitative annotation is missing from the SVG text.",
+                                     "Reconcile visible numeric annotations with the recorded aggregate results.",
+                                     "figures/", severity="warning"))
+    return _feedback(findings)
+
+
+def _question(params: _Question, _ctx: ToolContext) -> ToolResult:
+    try:
+        judgment = judge_recorded_requirements(params.record, plan=params.plan)
+    except QuestionRequirementsError:
+        return _feedback([_finding("question_requirements_unreadable", "The recorded question requirements could not be read.",
+                                   "Provide the recorded requirements for the plan under review.", _PLAN)])
+    return _feedback(
+        _finding("question_requirement_unanswered", "The analysis plan has an unresolved question requirement.",
+                 "Resolve the recorded requirement in the plan or document the verified limitation.", _PLAN,
+                 severity="error" if item.severity == "error" else "warning")
+        for item in judgment.findings()
+    )
+
+
+def _typed_requirement(params: _TypedRequirement, _ctx: ToolContext) -> ToolResult:
+    decision = matcher.match(params.requirement, authority=params.authority, dictionary=params.dictionary,
+                             facts=params.facts, gaps=params.gaps)
+    if decision.state == "covered":
+        return _feedback(())
+    return _feedback([_finding(f"typed_requirement_{decision.state}", "The typed question part has unresolved coverage.",
+                               "Bind the exact concept, time and method to applicable recorded facts, or record the verified gap.",
+                               _PLAN, severity="error" if decision.state == "not_covered" else "warning")])
+
+
+def _is_delivered(ctx: ToolContext, relative: str) -> bool:
+    path = ctx.workspace / relative
+    try:
+        with SecureDirectory(path.parent) as directory:
+            return stat.S_ISREG(directory.stat(path.name).st_mode)
+    except FileNotFoundError:
+        return False
+
+
+_DELIVERABLE_PATHS = {"article_preview": _MANUSCRIPT, "manuscript_pdf": _PDF, "references": _BIB}
+
+
+def _deliverables(params: _Deliverables, ctx: ToolContext) -> ToolResult:
+    question = params.question
+    if question is None:
+        try:
+            question = _read_results(ctx).question
+        except (OSError, ValueError, RecursionError):
+            return _feedback([_results_unreadable()])
+    present = params.present if params.present is not None else {
+        kind for kind, path in _DELIVERABLE_PATHS.items() if _is_delivered(ctx, path)
+    }
+    findings = []
+    for kind, verdict in delivery_requests(question).items():
+        if verdict is DeliveryRequest.REQUESTED and kind not in present:
+            findings.append(_finding("requested_deliverable_missing", "An explicitly requested document is missing.",
+                                     "Include it in the deliverables.", _DELIVERABLE_PATHS[kind]))
+        elif verdict is DeliveryRequest.NOT_REQUESTED and kind in present:
+            findings.append(_finding("excluded_deliverable_present", "An explicitly excluded document is present.",
+                                     "Honor the requested delivery scope.", _DELIVERABLE_PATHS[kind]))
+    return _feedback(findings)
+
+
+def _replication(text: str, params: _Replication, _ctx: ToolContext) -> Iterator[_Finding]:
+    for item in PublicationClaimAuditor().audit(manuscript_text=text, deviation_report=params.deviations):
+        # The owner messages for this check use fixed phrases and do not quote arbitrary manuscript text.
+        yield _finding("replication_disclosure_issue", item.message,
+                       "Identify the replication and source, attribute prior results and disclose protocol deviations.",
+                       _MANUSCRIPT, severity="error" if item.severity == "error" else "warning")
+
+
+def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
+    if verify_recorded_dict_match(params.manifest, mode="soft", require_recorded=True):
+        return _feedback([_finding("concept_dictionary_drift", "The extraction dictionary fingerprint is absent or differs from the analysis resources.",
+                                   "Verify the original fingerprint and use the matching dictionary resources.", "receipts/")])
+    return _feedback(())
+
+
+def _tool(name: str, description: str, params: type[_NoParams], run: Callable[..., ToolResult]) -> ToolSpec:
+    return ToolSpec(f"pe_validators_{name}", "validators", description, params, run)
+
+
+TOOLS = (
+    _tool("coercion", "Review numeric coercion loss and boolean reductions in a script.", _Script, partial(_script, _coercion)),
+    _tool("single_imputation", "Review silent single-value imputation in a script.", _Script, partial(_script, _imputation)),
+    _tool("aggregations", "Review clinical variable aggregation and zero fills.", _ContextScript, partial(_script, _aggregations)),
+    _tool("nominal_groups", "Review categorical coding of nominal groups in models.", _ContextScript, partial(_script, _nominal)),
+    _tool("method_compatibility", "Compare a script's estimators with the recorded variable metadata.", _ContextScript, partial(_script, _method)),
+    _tool("interval_method", "Review interval labeling against the calculation in a script.", _Script, partial(_script, _interval)),
+    _tool("event_semantics", "Review aggregate event presence and timing receipts.", _Summary, _events),
+    _tool("physiologic_zeros", "Review the recorded physiological zero disclosure.", _Context, _zeros),
+    _tool("trajectory", "Review fixed-window trajectory imputation and future leakage in a script.", _ContextScript, partial(_script, _trajectory)),
+    _tool("target_trial", "Review a trial protocol against population and source bindings.", _Trial, _trial),
+    _tool("robustness_independence", "Review whether sensitivity variants can differ from the primary specification.", _Variants, _independence),
+    _tool("method_definitions", "Compare manuscript definitions with recorded thresholds and windows.", _Context, partial(_manuscript, _definitions)),
+    _tool("calibration_direction", "Compare manuscript calibration direction with recorded estimates.", _Calibration, partial(_manuscript, _calibration)),
+    _tool("sensitivity_counts", "Compare manuscript sensitivity counts with independent estimated variants.", _Panel, partial(_manuscript, _sensitivity)),
+    _tool("reader_labels", "Review reader-facing labels and category definitions.", _Labels, partial(_manuscript, _reader_labels)),
+    _tool("manuscript_completeness", "Review manuscript sections and structured abstract completeness.", _Completeness, partial(_manuscript, _completeness)),
+    _tool("literature_completeness", "Review citation keys and bibliographic integrity.", _Literature, partial(_manuscript, _literature)),
+    _tool("reporting_checklist", "Review open items in the applicable reporting checklists.", _Checklist, partial(_manuscript, _checklist)),
+    _tool("figure_privacy", "Review aggregate plot data and visible annotations for disclosure issues.", _FigurePrivacy, _figure_privacy),
+    _tool("figure_reconciliation", "Reconcile plotted aggregate values with a bound results table.", _FigureSource, _figure_source),
+    _tool("figure_boundaries", "Review the recorded figure and panel claim boundaries.", _Boundaries, _boundaries),
+    _tool("visual_qa", "Review editable SVG text layout and expected annotations.", _Visual, _visual),
+    _tool("question_requirements", "Review recorded question requirements against the candidate plan.", _Question, _question),
+    _tool("typed_requirement", "Match a typed question part against recorded facts and verified gaps.", _TypedRequirement, _typed_requirement),
+    _tool("requested_deliverables", "Compare packaged products with explicitly requested and excluded documents.", _Deliverables, _deliverables),
+    _tool("replication_claims", "Review replication identification, source and deviation disclosures.", _Replication, partial(_manuscript, _replication)),
+    _tool("dictionary_drift", "Compare the extraction dictionary fingerprint with analysis resources.", _Dictionary, _dictionary),
+)
