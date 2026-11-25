@@ -33,3 +33,24 @@ def test_node_can_execute_a_script_file_with_cli_arguments(tmp_path) -> None:
     script.write_text("process.stdout.write(JSON.stringify(process.argv.slice(2)));", encoding="utf-8")
     result = run_node(_node(), str(script), "-p", "-e", script_file=True, check=True)
     assert result.stdout == '["-p","-e"]'
+
+
+@pytest.mark.parametrize("options", [
+    {"script_file": True, "stdin_data": "x"},
+    {"script_file": True, "module": True},
+    {"script_file": True, "background": True, "check": True},
+    {"background": True},
+])
+def test_node_invalid_modes_and_stdin_compatibility(options, monkeypatch) -> None:
+    with pytest.raises(ValueError):
+        run_node("node", "", **options)
+    result = run_node(
+        _node(), "process.stdout.write(JSON.stringify([typeof require, process.argv.slice(1)]));",
+        "first", "-second", stdin_data="x", module=False, check=True,
+    )
+    assert result.stdout == '["function",["first","-second"]]'
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(
+        args[0], 1, "", "bad option: --import"
+    ))
+    with pytest.raises(RuntimeError, match="has no --import"):
+        run_node("node", "", stdin_data="x")

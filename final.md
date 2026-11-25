@@ -1,46 +1,31 @@
-STATUS: STOP — cross-test import remains; complete validation is constrained
+STATUS: STOP — required broad replay, parity and evidence remain incomplete
 
-Changes (tests and test tooling only):
-- `tests/governance/test_test_organization.py`: register the evo and pi-engine owners.
-- `tests/support/pi_skills.py`: share skill constants and parsing helpers.
-- `tests/pi_engine/test_pm2_skills.py`: use shared helpers and the Node runner.
-- `tests/pi_engine/test_u4_skill_triggers.py`: import shared helpers.
-- `tests/pi_engine/test_xr2_replication_skills.py`: import most shared helpers; one cross-test import remains.
-- `tests/support/node.py`: support stdin data, existing script files, and background script-file processes.
-- `tests/webserver/copilot/test_pi_copilot_node_extended.py`: cover each new runner mode.
-- `tests/pi_engine/test_c197_sandbox_literature.py`: route the flagged Node program.
-- `tests/pi_engine/test_pm7_harness.py`: route the flagged module programs with stdin.
-- `tests/pi_engine/test_pmr_roles_and_workflow.py`: route the flagged module program.
-- `tests/pi_engine/test_pmr_subagent_guard.py`: route the flagged CLI invocation.
-- `tests/pi_engine/test_t1_catalog_contract.py`: route the flagged Node program.
-- `tests/pi_engine/test_w3_subagents.py`: route the flagged CLI and background invocations.
+Changes: `tests/support/node.py` closes the temporary script before launch, shares compatibility/check processing, and widens the process annotation. `tests/webserver/copilot/test_pi_copilot_node_extended.py` adds mode guards, CommonJS argv and compatibility coverage.
 
-The remaining shared pattern is frozen in `tests/governance/benchmark_vocabulary_only.tsv` and `tests/governance/test_held_out_sources_stay_closed.py`. Moving it requires updating both the manifest and its frozen expected owner, but that existing governance test is outside the authorized edit scope. `KNOWN_FAILURES.md` is unchanged.
+Evidence logs are in `/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/codex_211c/`. Each starts with this commit's hash. Privacy filtering suppresses test counts and failure details other than the exception line; consequently the requested verbatim pytest count summaries and exact count parity cannot be supplied.
 
-Counts are rounded to ten; nonzero counts below ten are suppressed. Each pytest command used `~/easyicu_dev9/venv311/bin/python -m pytest <file or selected test> -q -p no:cacheprovider --basetemp=$TMPDIR/<unique name>` with the requested `PYTHONPATH`; module-graph also used `-m ""`. Before → after results:
-- organization: pytest exit 1, passed suppressed, failed suppressed → exit 1, 10 passed, failed suppressed.
-- replication skills: pytest exit 0, passed suppressed, 0 failed → exit 0, passed suppressed, 0 failed.
-- skill triggers: pytest exit 0, 20 passed, 0 failed → exit 0, 20 passed, 0 failed.
-- skills: pytest exit 0, 30 passed, 0 failed → exit 0, 30 passed, 0 failed.
-- catalog contract: pytest exit 0, passed suppressed, 0 failed → exit 0, passed suppressed, 0 failed.
-- roles and workflow: pytest exit 0, passed suppressed, 0 failed → exit 0, passed suppressed, 0 failed.
-- harness bridge-input test only: pytest exit 0, passed suppressed, 0 failed → same.
-- literature nudge test only: pytest exit 0, passed suppressed, 0 failed → same.
-- subagents static test only: pytest exit 0, passed suppressed, 0 failed → same.
-- subagent guard: not run; whole-file before/after comparisons for the selected-test files were not made.
-- New Node-mode tests: individual base-helper runs exit 1; after, pytest exit 0, passed suppressed, 0 failed.
-- Existing Node-helper owner file: pytest exit 0, passed suppressed, 0 failed.
-- No skips appeared in the recorded baseline or after summaries; counts suppressed above do not establish exact equality.
-- Static architecture and repository hygiene: each pytest exit 0, passed suppressed, 0 failed.
-- Module graph: pytest exit 0, 20 passed, 0 failed; architecture measure: pytest exit 0, 40 passed, 0 failed.
-- `lint-imports`: exit 0. `ruff check .`: exit 1 with diagnostics outside the changed files; scoped ruff check: exit 0.
+| Test file or check | Log | Observed last line |
+| --- | --- | --- |
+| `test_pi_copilot_node_extended.py` | `extended.log` | `pytest exit 0` |
+| `test_pi_copilot_node_program_stdin.py` | `stdin.log` | `pytest exit 0` |
+| scoped ruff on both changed Python files | `ruff.log` | `All checks passed!` |
+| Failing first, base helper with new tests in scratch | `base.log` | `pytest exit 1` |
 
-Scratch mutation proofs (clean test exit 0; each mutant exit 1):
-- Remove evo owner: owner-directory assertion fails.
-- Add a cross-test import: cross-import assertion fails.
-- Restore a direct Node argv program: Node-routing assertion fails.
-- Remove stdin-data handling: module-input stdout assertion fails.
-- Remove background script-file handling: process wait assertion fails.
-- Remove script-file handling: CLI argument stdout assertion fails.
+The base log records `E   Failed: DID NOT RAISE RuntimeError` for each new parametrized case.
 
-Full pi-engine/evo runs were not made: some tests read patient-shaped records or signal process groups without the required command-line check. No manuscript gate was changed, so manuscript replay was not run. No production files, ratchets, or sealed files were changed.
+| Scratch mutation: removed guard | Log | Failure line and last line |
+| --- | --- | --- |
+| stdin compatibility check | `retry.log` | `E   Failed: DID NOT RAISE RuntimeError`; `pytest exit 1` |
+| script-file plus stdin guard | `guard_stdin.log` | `E   Failed: DID NOT RAISE ValueError`; `pytest exit 1` |
+| script-file plus module guard | `guard_module.log` | `E   Failed: DID NOT RAISE ValueError`; `pytest exit 1` |
+| background plus check guard | `guard_check.log` | `E   Failed: DID NOT RAISE ValueError`; `pytest exit 1` |
+| background without script-file guard | `guard_background.log` | `E   Failed: DID NOT RAISE ValueError`; `pytest exit 1` |
+
+| NOTES | Result |
+| --- | --- |
+| (i) Plan first | `PLAN_LOC.md` in private directory was written before code; `loc.log` reports rounded formatted added test LOC and product LOC. |
+| (ii) Stop threshold | Test additions remain below the stop threshold; see `loc.log`. |
+| (iii) Off-limits surfaces | Only the named helper, named test file and this report changed. |
+| (iv) Broad suite last | Incomplete: the required list includes `tests/pi_engine/test_w3_subagents.py`, whose cleanup signals process groups without the required `/proc` command-line check. Only the files above were run after the change. |
+
+The older C211 mutation suite was not replayed. The archive replay tool exists, but corpus replay and comparison were not run; the changed check is the Node `--import` compatibility check. No claim about manuscript blocks or delivery parity can be made. Other required per-file tests, exact before/after counts and verbatim pytest summaries remain unverified; privacy constraints prohibit recording unsuppressed small counts. No patient-level data or external network was intentionally accessed.

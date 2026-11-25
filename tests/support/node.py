@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+from pathlib import Path
+from typing import Any
 
 # ``node -`` lists "-" as process.argv[1]. Dropping it before the program runs
 # keeps the ``--eval`` layout harnesses read: process.argv[1] is the first
@@ -22,7 +24,7 @@ def run_node(
     node: str, program: str, *args: str, module: bool = False,
     stdin_data: str | None = None, background: bool = False,
     script_file: bool = False, **kwargs
-) -> subprocess.CompletedProcess[str] | subprocess.Popen[str]:
+) -> subprocess.CompletedProcess[str] | subprocess.Popen[Any]:
     """``subprocess.run([node, "--eval", program, *args])`` without the argv limit.
 
     ``module`` runs the program as an ES module (``--input-type=module``).
@@ -53,24 +55,25 @@ def run_node(
     if background:
         raise ValueError("background requires script_file")
     if stdin_data is not None:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".mjs" if module else ".cjs") as script:
-            script.write(program)
-            script.flush()
-            return subprocess.run(
-                [node, "--import", _EVAL_ARGV, script.name, *args],
-                input=stdin_data, capture_output=True, encoding="utf-8", check=check, **kwargs,
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / ("script.mjs" if module else "script.cjs")
+            script.write_text(program, encoding="utf-8")
+            result = subprocess.run(
+                [node, "--import", _EVAL_ARGV, str(script), *args],
+                input=stdin_data, capture_output=True, encoding="utf-8", **kwargs,
             )
-    argv = [
-        node,
-        "--import",
-        _EVAL_ARGV,
-        *(["--input-type=module"] if module else []),
-        "-",
-        *args,
-    ]
-    result = subprocess.run(
-        argv, input=program, capture_output=True, encoding="utf-8", **kwargs
-    )
+    else:
+        argv = [
+            node,
+            "--import",
+            _EVAL_ARGV,
+            *(["--input-type=module"] if module else []),
+            "-",
+            *args,
+        ]
+        result = subprocess.run(
+            argv, input=program, capture_output=True, encoding="utf-8", **kwargs
+        )
     if result.returncode and "bad option: --import" in result.stderr:
         raise RuntimeError(
             f"{node} has no --import (Node 18.19 or 20.6 and later); run_node needs it"
