@@ -83,7 +83,7 @@ _EXPECTED_VOCABULARY = {
     "src/easyicu/research_agent/validity_signals.py": "ORDINARY_IO_NO_HO",
     "tests/evo/test_review_edits.py": "VOCAB_ONLY",
     "tests/evo/test_runner.py": "VOCAB_ONLY",
-    "tests/pi_engine/test_pm2_skills.py": "VOCAB_ONLY",
+    "tests/support/pi_skills.py": "VOCAB_ONLY",
     "tools/arch_baselines/execution_phase.json": "VOCAB_ONLY",
     "tools/verify_figure_presentation.py": "ORDINARY_IO_NO_HO",
 }

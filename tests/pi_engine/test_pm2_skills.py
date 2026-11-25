@@ -16,7 +16,7 @@ from tests.support.node import run_node
 from tests.support.pi_skills import (
     EXPECTED_SKILLS, FORBIDDEN_BENCHMARK_PATTERNS, ID_VALUE_PATTERN,
     LONG_INTEGER_PATTERN, MAX_BYTES, MAX_DESCRIPTION_LENGTH, MAX_LINES, MIN_LINES,
-    PI_ENGINE_DIR, SKILLS_DIR, TOTAL_MAX_LINES, _skill_paths, parse_pi_frontmatter,
+    PI_ENGINE_DIR, PROMPT_ONLY_PATTERNS, SKILLS_DIR, TOTAL_MAX_LINES, _skill_paths, parse_pi_frontmatter,
 )
 
 import json
@@ -201,11 +201,6 @@ def test_pi_coding_agent_1_6_0_loader_accepts_all_skills() -> None:
 
 
 RUNNER = Path(__file__).resolve().parents[2] / "tools/pi_engine/pi_runner.mjs"
-PROMPT_ONLY_PATTERNS = (
-    re.compile(r"(?<![A-Za-z0-9_])ho30(?![A-Za-z0-9_])", re.IGNORECASE),  # word-bounded, no path-like escape
-    re.compile(r"\b(?:de|e)\d+(?:_\w+)?\b", re.IGNORECASE),  # question ids
-    re.compile(r"sepsis|mimic|eicu|hirid|aumc|sicdb", re.IGNORECASE),  # item wording / expected definitions
-)
 
 
 def _nudge_text(const: str = "NUDGE") -> str:

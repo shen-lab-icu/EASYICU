@@ -12,13 +12,11 @@ from tests.support.pi_skills import (
     MAX_BYTES,
     MAX_LINES,
     MIN_LINES,
-    PI_ENGINE_DIR,
+    PI_ENGINE_DIR, PROMPT_ONLY_PATTERNS,
     SKILLS_DIR,
     TOTAL_MAX_LINES,
     _skill_paths,
 )
-
-from tests.pi_engine.test_pm2_skills import PROMPT_ONLY_PATTERNS
 
 STUDY_DESIGN_SKILL = SKILLS_DIR / "easyicu-study-design.md"
 DELIVERABLES_SKILL = SKILLS_DIR / "easyicu-deliverables.md"

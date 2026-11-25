@@ -55,6 +55,13 @@ FORBIDDEN_BENCHMARK_PATTERNS = (
 )
 
 
+PROMPT_ONLY_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9_])ho30(?![A-Za-z0-9_])", re.IGNORECASE),  # word-bounded, no path-like escape
+    re.compile(r"\b(?:de|e)\d+(?:_\w+)?\b", re.IGNORECASE),  # question ids
+    re.compile(r"sepsis|mimic|eicu|hirid|aumc|sicdb", re.IGNORECASE),  # item wording / expected definitions
+)
+
+
 def parse_pi_frontmatter(raw_content: str) -> tuple[dict, str]:
     """Mirror @earendil-works/pi-coding-agent dist/utils/frontmatter.js:4-25."""
     content = raw_content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
