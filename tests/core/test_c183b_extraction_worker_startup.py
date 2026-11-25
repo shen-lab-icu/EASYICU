@@ -77,6 +77,10 @@ def _thread_counts_by_name():
     return {name: round(count / 10) * 10 for name, count in counts.items() if count >= 10}
 
 
+def _batch_work_at(sample_dir, threads, _planned_size, directory):
+    return _batch_work(sample_dir, threads, directory)
+
+
 def _batch_work(sample_dir, threads, directory):
     import duckdb
     import numpy as np
@@ -179,7 +183,8 @@ def _run(directory, threads):
     def publish(worker_dir, _):
         shutil.copyfile(worker_dir / "synthetic.csv", directory / "synthetic.csv")
 
-    operation = partial(_batch_work, directory)
+    # The guarded run may plan a different batch size; the thread count under test is fixed here.
+    operation = partial(_batch_work_at, directory, threads)
     with patch.object(extraction, "_join_extraction_worker", measured_join), patch.object(
         extraction, "_stop_bound_execution", return_value=True
     ):
@@ -187,7 +192,7 @@ def _run(directory, threads):
         start = time.perf_counter()
         receipt, _ = extraction.run_guarded_extraction(
             operation, database="synthetic", module="synthetic_worker",
-            cohort_size=1, batch_size=threads, budget=SimpleNamespace(budget_mb=12_288),
+            cohort_size=1, batch_size=threads, budget=SimpleNamespace(budget_mb=12_288, planning_available_mb=12_288),
             data_path=str(directory), publish=publish,
         )
         elapsed = time.perf_counter() - start
