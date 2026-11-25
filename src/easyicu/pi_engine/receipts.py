@@ -1,6 +1,7 @@
 """Per-run receipt writer and reader for pi_engine."""
 from __future__ import annotations
 import json
+import os
 from collections.abc import Collection, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,9 +9,11 @@ from threading import Lock
 from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.research_agent.canonical_json import sha256_file
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory
+from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_definitions import is_definition_record
 from .contracts import ToolContext
-from .workspace import atomic_write, public_file
+from .workspace import atomic_write, public_file, run_record_root
 
 RECEIPT_FILE = "receipts/run_receipt.json"
 _FINDING_FIELDS = ("severity", "code", "message", "fix_hint", "location")
@@ -22,6 +25,35 @@ def _utc_now() -> str:
 def read_receipt(run: Path) -> dict[str, Any] | None:
     path = public_file(run, RECEIPT_FILE)
     return json.loads(path.read_bytes()) if path else None
+
+
+def private_flow(run_root: Path, name: str) -> dict[str, Any]:
+    """Read exact aggregate counts from the reviewer-only side of a run."""
+    with AnchoredDirectory.open(run_root / "private") as directory:
+        with directory.open_regular(f"cohort_flow_{name}.json") as handle:
+            return json.load(handle)
+
+
+def write_cohort_flow(
+    workspace: Path, name: str, public: list[dict], exact: dict
+) -> str:
+    filename = f"cohort_flow_{name}.json"
+    public_json = (json.dumps(public, indent=2) + "\n").encode()
+    exact_json = (json.dumps(exact, indent=2) + "\n").encode()
+    with (
+        secure_directory_tree(workspace, ("results",), create=True) as results,
+        secure_directory_tree(workspace.parent, ("private",), create=True) as private,
+        AnchoredDirectory.open(results.path) as public_dir,
+        AnchoredDirectory.open(private.path) as private_dir,
+    ):
+        if private.fd is not None:
+            os.fchmod(private.fd, 0o700)
+        results.assert_still_selected()
+        private.assert_still_selected()
+        public_dir.replace_bytes(filename, public_json)
+        private_dir.replace_bytes(filename, exact_json)
+    return f"results/{filename}"
+
 
 class RunReceipt:
     def __init__(self, run: ToolContext, model: Mapping[str, str], allowed_tools: Collection[str], validator_tools: Collection[str] = ()) -> None:
@@ -39,7 +71,12 @@ class RunReceipt:
     def _write(self) -> None:
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [item for rows in self._findings.values() for item in rows]
-        atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
+        content = json.dumps(self._receipt, indent=2) + "\n"
+        atomic_write(self._path, content)
+        root = run_record_root(self.run.workspace)
+        if root != self.run.workspace:
+            atomic_write(root / RECEIPT_FILE, content)
+
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
         with self._lock:
             guard = result.get("guard") if result.get("guard") in ("passed", "redacted", "blocked") else "blocked"

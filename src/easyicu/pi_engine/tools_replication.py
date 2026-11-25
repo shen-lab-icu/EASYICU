@@ -118,8 +118,12 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
 
     # The exact same build and method arguments are valid inside this isolated
     # run. Private tables and subsidiary figures disappear with the workspace.
-    with TemporaryDirectory(prefix=".replication-", dir=ctx.workspace) as directory:
-        target = replace(target, workspace=Path(directory))
+    with TemporaryDirectory(
+        prefix=".replication-", dir=ctx.workspace.parent
+    ) as directory:
+        work = Path(directory) / "work"
+        work.mkdir(mode=0o700)
+        target = replace(target, workspace=work)
         built = dispatch("pe_data_build_table", table, target)
         if built["status"] != "ok":
             if built.get("error_code") == "pe_column_unavailable":

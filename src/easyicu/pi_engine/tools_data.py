@@ -49,6 +49,7 @@ from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition
 from .builder_definitions import definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
+from .receipts import write_cohort_flow
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -550,7 +551,10 @@ def _landmark_followup(table, keys, outcomes, hours):
     return time_columns
 
 
-def _write_table(table: pd.DataFrame, destination: Path, *, landmark_hours: float | None = None) -> None:
+@contextmanager
+def _stage_table(
+    table: pd.DataFrame, destination: Path, *, landmark_hours: float | None = None
+) -> Iterator[None]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
     with SecureDirectory(destination.parent) as directory:
@@ -564,10 +568,42 @@ def _write_table(table: pd.DataFrame, destination: Path, *, landmark_hours: floa
                     parquet = pa.Table.from_pandas(table, preserve_index=False)
                     metadata = {**(parquet.schema.metadata or {}), LANDMARK_HOURS_METADATA: str(landmark_hours).encode()}
                     pq.write_table(parquet.replace_schema_metadata(metadata), stream)
+            yield
             directory.replace(staged, destination.name)
         except BaseException:
             directory.unlink(staged)
             raise
+
+
+def _reporting_flow(flow, rules, ctx):
+    rule_keys = {
+        "source_icu_stays": "All ICU stays in the bound source.",
+        "age": ", ".join(
+            key for key in ("age_min_years", "age_max_years") if rules[key] is not None
+        ),
+        "los": ", ".join(
+            key for key in ("los_min_hours", "los_max_hours") if rules[key] is not None
+        ),
+        "first_icu_stay": "icu_stays",
+    }
+    exact, public = [], []
+    before = flow["source_icu_stays"]["n"]
+    for order, (step, counts) in enumerate(flow.items(), start=1):
+        labels = {"step": step, "order": order, "rule": rule_keys.get(step) or step}
+        cells = {
+            "n_before": before,
+            "n_excluded": counts.get("excluded", 0),
+            "n_remaining": counts["n"],
+        }
+        exact.append({**labels, **cells})
+        public.append(
+            {
+                **labels,
+                **{key: _public_count(value, ctx) for key, value in cells.items()},
+            }
+        )
+        before = counts["n"]
+    return exact, public
 
 
 def _landmark_error(exc: "_ColumnError") -> ToolResult:
@@ -624,6 +660,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
             stays, flow = _select_stays(params.population, database, source)
+            initial_selection_size = len(stays)
             population = params.population
             enabled = population.exclude_chronic_dialysis
             if enabled is None:
@@ -701,7 +738,20 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 landmark = {"hours": hours, "time_origin": "icu_landmark", "time_columns": time_columns,
                             "icu_death_time_kind": timing}
                 rules["landmark"].update(time_columns=time_columns, icu_death_time_kind=timing)
-            _write_table(table, ctx.workspace / relative, landmark_hours=hours)
+            non_missing = {key: int(table[key].count()) for key in keys}
+            report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
+            exact, public = _reporting_flow(report_flow, rules, ctx)
+            with _stage_table(table, ctx.workspace / relative, landmark_hours=hours):
+                flow_path = write_cohort_flow(
+                    ctx.workspace,
+                    params.name,
+                    public,
+                    {
+                        "cohort_flow": exact,
+                        "n_rows": len(table),
+                        "non_missing": non_missing,
+                    },
+                )
     except _ColumnError as exc:
         return ToolResult(status="error", error_code="pe_population_unavailable", summary=str(exc), data=exc.detail)
     except Exception as exc:
@@ -713,17 +763,20 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     return ToolResult(
         status="ok",
         summary="Private ICU-stay analysis table written. Counts are rounded or suppressed.",
-        files=[relative.as_posix()],
+        files=[relative.as_posix(), flow_path],
         data={
             "path": relative.as_posix(),
             "absence_semantics": absence_semantics,
             "definitions": definitions,
             **({"landmark": landmark} if landmark else {}),
             "n_rows": _public_count(len(table), ctx),
-            "columns": {key: {
-                "dtype": str(table[key].dtype),
-                "non_missing": _public_count(int(table[key].count()), ctx),
-            } for key in keys},
+            "columns": {
+                key: {
+                    "dtype": str(table[key].dtype),
+                    "non_missing": _public_count(non_missing[key], ctx),
+                }
+                for key in keys
+            },
             "cohort_flow": {
                 step: {field: _public_count(count, ctx) for field, count in counts.items() if field != "definition"}
                 for step, counts in flow.items()
