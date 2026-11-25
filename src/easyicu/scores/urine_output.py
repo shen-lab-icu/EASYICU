@@ -224,6 +224,37 @@ def collection_intervals(
     return starts, lengths, rates, valid, segment
 
 
+def _collection_window_max(
+    values: np.ndarray,
+    left: np.ndarray,
+    right: np.ndarray,
+    latest: np.ndarray | None,
+) -> np.ndarray:
+    # Pandas defines the behavior for bounds that move backwards.
+    if np.any(left[1:] < left[:-1]):
+        return pd.Series(values).rolling(_CollectionIndexer(index_array=left), min_periods=1).max().to_numpy()
+    if latest is not None:
+        return np.where(latest >= left, values[latest], np.nan)
+
+    # Cover each range with two overlapping power-of-two blocks. On ties,
+    # select the later value, including when the sign of zero differs.
+    levels = np.frexp(right - left + 1)[1] - 1
+    last_level = int(levels.max())
+    blocks = np.where(np.isfinite(values), values, -np.inf)
+    maxima = np.empty_like(values)
+    span = 1
+    for level in range(last_level + 1):
+        selected = levels == level
+        earlier = blocks[left[selected]]
+        later = blocks[right[selected] - span + 1]
+        maxima[selected] = np.where(earlier > later, earlier, later)
+        if level < last_level:
+            earlier, later = blocks[:-span], blocks[span:]
+            blocks = np.where(earlier > later, earlier, later)
+            span *= 2
+    return np.where(maxima == -np.inf, np.nan, maxima)
+
+
 def collection_windows(
     ends: np.ndarray,
     amounts: np.ndarray,
@@ -254,6 +285,7 @@ def collection_windows(
     cumulative_v = np.r_[0., np.cumsum(rates * covered_lengths)]
     right = np.arange(len(ends))
     result = {}
+    availability = latest = None
     for window in windows:
         left_edge = ends - window
         left = np.searchsorted(ends, left_edge, side="right")
@@ -262,7 +294,13 @@ def collection_windows(
         trimmed = np.where(valid[left], trimmed, 0.)
         covered = np.maximum(cumulative_h[right + 1] - cumulative_h[left] - trimmed, 0.)
         volume = np.maximum(cumulative_v[right + 1] - cumulative_v[left] - rates[left] * trimmed, 0.)
-        available = np.where(gt(covered, 0.0), window_availability(available_times, left, valid), np.nan)
+        if availability is None:
+            availability = np.where(valid, interval_availability(available_times), np.nan)
+            finite = np.isfinite(availability)
+            ordered = availability[finite]
+            if np.all(ordered[1:] >= ordered[:-1]):
+                latest = np.maximum.accumulate(np.where(finite, right, -1))
+        available = np.where(gt(covered, 0.0), _collection_window_max(availability, left, right, latest), np.nan)
         result[window] = (volume, covered, available)
     return result
 
