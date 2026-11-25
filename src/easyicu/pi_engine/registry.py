@@ -10,7 +10,9 @@ from . import guard
 from .contracts import ENGINE_TOOL_PREFIX, EngineConfig, ToolContext, ToolResult, ToolSpec
 
 _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards")
-_TOOL_EXTENSIONS = {"pe_validators_flow": "validators_w2"}  # W2 extends the validator provider
+_TOOL_EXTENSIONS = {
+    "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
+}
 
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
     disabled = set(config.disabled_tool_groups) | ({"concepts"} if config.raw_tables_mode else set())
@@ -30,8 +32,7 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
             if not spec.name.startswith(ENGINE_TOOL_PREFIX) or spec.name in tools:
                 raise ValueError("Invalid or duplicate PI engine tool registration.")
             tools[spec.name] = spec
-            if (extension := _TOOL_EXTENSIONS.get(spec.name)) and extension not in disabled:
-                modules.append(extension)
+            modules.extend(extension for extension in _TOOL_EXTENSIONS.get(spec.name, ()) if extension not in disabled)
     return [s for s in tools.values() if s.group not in disabled and s.name not in config.disabled_tools]
 
 def catalog(config: EngineConfig) -> list[dict[str, Any]]:
