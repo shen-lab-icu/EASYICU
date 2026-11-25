@@ -24,7 +24,11 @@ from pydantic import (
     model_validator,
 )
 
-from ..methods.time_varying_cox import LandmarkIntervalUnavailableReason, TimeVaryingNotEstimableReason
+from ..methods.time_varying_cox import (
+    LandmarkIntervalUnavailableReason,
+    TimeVaryingNotEstimableReason,
+    TimeVaryingVarianceEstimator,
+)
 from .model_terms import DataPreparationPlan
 
 EXECUTED_METHOD_DESIGN_KEY = "executed_method_design"
@@ -196,6 +200,7 @@ class LandmarkSurvivalDesign(_ExecutedDesign):
     #: interval model was estimated, or that has none, omits it, as one
     #: written before it does.
     interval_model_not_estimable_reason: LandmarkIntervalUnavailableReason | None = None
+    time_varying_variance_estimator: TimeVaryingVarianceEstimator | None = None
 
     @model_serializer(mode="wrap")
     def _preserve_unstated_fields(self, handler):
@@ -204,6 +209,7 @@ class LandmarkSurvivalDesign(_ExecutedDesign):
             "exposure_onset_representation",
             "prevalence_sensitivity_cutoffs_hours",
             "interval_model_not_estimable_reason",
+            "time_varying_variance_estimator",
         ):
             if getattr(self, name) is None:
                 payload.pop(name, None)
@@ -280,6 +286,7 @@ class LandmarkContinuousSurvivalDesign(_ExecutedDesign):
     #: Why the prespecified interval model had no estimate; a design whose
     #: interval model was estimated omits it, as one written before it does.
     interval_model_not_estimable_reason: TimeVaryingNotEstimableReason | None = None
+    time_varying_variance_estimator: TimeVaryingVarianceEstimator | None = None
 
     @model_serializer(mode="wrap")
     def _preserve_unstated_fields(self, handler):
@@ -287,6 +294,7 @@ class LandmarkContinuousSurvivalDesign(_ExecutedDesign):
         for name in (
             "descriptive_grouping_reason",
             "interval_model_not_estimable_reason",
+            "time_varying_variance_estimator",
         ):
             if getattr(self, name) is None:
                 payload.pop(name, None)

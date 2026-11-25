@@ -49,6 +49,7 @@ from ..contracts.exposure_group_rules import (
     read_level_labels,
     reads_as_markup,
 )
+from ..methods.time_varying_cox import DEFAULT_TIME_VARYING_VARIANCE
 from ..research_context.typed import (
     RESEARCH_CONTEXT_V2_SCHEMA_VERSION,
     RESEARCH_CONTEXT_V3_SCHEMA_VERSION,
@@ -437,6 +438,7 @@ def _survival_design_text(design: LandmarkSurvivalDesign) -> str:
         else:
             text += (
                 f"; interval-specific contrasts came from a piecewise Cox model {split}"
+                f"{_INTERVAL_VARIANCE_WORDS[design.time_varying_variance_estimator]}"
                 if reason is None
                 else (
                     f"; a piecewise Cox model {split} was prespecified for "
@@ -497,6 +499,13 @@ _INTERVAL_NOT_ESTIMABLE_WORDS = {
 }
 
 
+_INTERVAL_VARIANCE_WORDS = {
+    None: "",
+    "cluster_robust_sandwich": ", using robust (sandwich) standard errors clustered by patient",
+    "delete_patient_jackknife": ", using delete-patient jackknife standard errors",
+}
+
+
 def _continuous_survival_design_text(design: LandmarkContinuousSurvivalDesign) -> str:
     """The landmark risk set of a continuous exposure, its model and its checks."""
 
@@ -536,6 +545,7 @@ def _continuous_survival_design_text(design: LandmarkContinuousSurvivalDesign) -
     reason = design.interval_model_not_estimable_reason
     intervals = (
         f"interval-specific associations came from a piecewise Cox model {split}"
+        f"{_INTERVAL_VARIANCE_WORDS[design.time_varying_variance_estimator]}"
         if reason is None
         else (
             f"a piecewise Cox model {split} was prespecified for interval-specific "
@@ -758,6 +768,16 @@ def _executed_design_facts(
             if raw is None:
                 continue
             design = validate_executed_method_design(raw)
+            if isinstance(design, LandmarkContinuousSurvivalDesign):
+                # This suite records its interval covariance in the receipt.
+                receipt = summary.get("scientific_runtime_receipt")
+                if (
+                    isinstance(receipt, dict)
+                    and receipt.get("time_varying_variance_estimator") == DEFAULT_TIME_VARYING_VARIANCE
+                ):
+                    design = design.model_copy(update={
+                        "time_varying_variance_estimator": DEFAULT_TIME_VARYING_VARIANCE,
+                    })
         except (OSError, UnicodeError, ValueError) as exc:
             raise MethodFactAuthorityError("an executed design cannot be reproduced") from exc
         source_field = f"{record.produced_by_step}.{EXECUTED_METHOD_DESIGN_KEY}"

@@ -57,6 +57,7 @@ from ..contracts.sealed_suite_robustness import (
     PREVALENCE_SENSITIVITY_RULE,
     prevalence_sensitivity_cutoffs_hours,
 )
+from ..methods.time_varying_cox import DEFAULT_TIME_VARYING_VARIANCE, TimeVaryingVarianceEstimator
 from ..schema import (
     AnalysisPlan,
     AnalysisStep,
@@ -2478,6 +2479,10 @@ class LandmarkSurvivalRuntimeAuthority(_AuthorityBase):
     non_ph_alternative: Literal["unadjusted_rmst_difference"] | None = None
     time_varying_effect_method: Literal["piecewise_time_varying_cox"] | None = None
     time_varying_interval_cutpoints_days: tuple[float, ...] = ()
+    #: Omit the default from existing signed bodies to preserve their digest.
+    time_varying_variance_estimator: TimeVaryingVarianceEstimator | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     interpretation: Literal["descriptive_prognostic_association_not_causal"]
     table_one_product: str = Field(pattern=r"^table:[a-z][a-z0-9_]{0,79}$")
     risk_set_product: str = Field(pattern=r"^table:[a-z][a-z0-9_]{0,79}$")
@@ -2524,6 +2529,10 @@ class LandmarkSurvivalRuntimeAuthority(_AuthorityBase):
     )
     receipt_product: str = Field(pattern=r"^log:[a-z][a-z0-9_]{0,79}$")
     figure_product: str = Field(pattern=r"^figure:[a-z][a-z0-9_]{0,79}$")
+
+    @property
+    def interval_variance_estimator(self) -> TimeVaryingVarianceEstimator:
+        return self.time_varying_variance_estimator or DEFAULT_TIME_VARYING_VARIANCE
 
     @model_validator(mode="after")
     def _closed_contract(self) -> "LandmarkSurvivalRuntimeAuthority":

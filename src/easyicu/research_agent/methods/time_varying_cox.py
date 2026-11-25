@@ -15,6 +15,9 @@ import time
 import warnings
 from typing import Any, Callable, Literal, Sequence, get_args
 
+TimeVaryingVarianceEstimator = Literal["cluster_robust_sandwich", "delete_patient_jackknife"]
+DEFAULT_TIME_VARYING_VARIANCE: TimeVaryingVarianceEstimator = "cluster_robust_sandwich"
+
 #: Data conditions under which the sealed design has no estimate.
 TimeVaryingNotEstimableReason = Literal[
     "follow_up_ends_by_final_cutpoint",
@@ -53,23 +56,55 @@ def fit_piecewise_time_varying_cox(
     covariates: Sequence[str],
     interval_cutpoints: Sequence[float],
     exposure_col: str,
+    variance_estimator: TimeVaryingVarianceEstimator = DEFAULT_TIME_VARYING_VARIANCE,
     before_patient_refits: Callable[[int, float], None] | None = None,
 ) -> Any:
-    """Fit an extended Cox model with one coefficient per time interval.
+    """Fit an extended Efron Cox model with patient-clustered inference.
 
-    The first interval uses each covariate's base coefficient.  Later
-    intervals add one covariate-by-interval interaction.  The returned table
-    contains the corresponding linear contrast and Wald 95% confidence
-    interval for every covariate and interval.
+    Use the bound patient groups, or one patient per input episode when
+    grouping is absent. Each contrast uses a sandwich covariance unless
+    the caller explicitly selects whole-patient deletion.
     """
+    import numpy as np
+    import pandas as pd
 
+    from .patient_cluster_survival import clustered_interval_table, groups_for
+
+    if variance_estimator not in get_args(TimeVaryingVarianceEstimator):
+        raise TimeVaryingCoxError("unsupported time-varying Cox variance estimator")
+    started = time.monotonic()
+    groups = groups_for(frame)
+    if groups is None:
+        groups = np.arange(len(frame))
+    arguments = dict(
+        duration_col=duration_col, event_col=event_col, covariates=covariates,
+        interval_cutpoints=interval_cutpoints, exposure_col=exposure_col,
+    )
+    if variance_estimator == DEFAULT_TIME_VARYING_VARIANCE:
+        result = _fit_piecewise_contrasts(frame, sandwich_groups=groups, **arguments)
+        return result.assign(variance_method=variance_estimator)
+
+    result = _fit_piecewise_contrasts(frame, **arguments)
+    if before_patient_refits is not None:
+        before_patient_refits(len(pd.unique(groups)), time.monotonic() - started)
+
+    def coefficients(subset):
+        return _fit_piecewise_contrasts(subset, **arguments)["coefficient"].to_numpy()
+
+    return clustered_interval_table(frame, result, coefficients, groups=groups)
+
+
+def _fit_piecewise_contrasts(
+    frame, *, duration_col, event_col, covariates, interval_cutpoints, exposure_col,
+    sandwich_groups=None,
+):
+    """Fit the unchanged episode-split model and form its Wald contrasts."""
     import numpy as np
     import pandas as pd
     from lifelines import CoxTimeVaryingFitter
     from lifelines.exceptions import ConvergenceWarning
     from scipy.stats import norm
 
-    started = time.monotonic()
     columns = [str(value) for value in covariates]
     if not columns or len(columns) != len(set(columns)):
         raise TimeVaryingCoxError("time-varying Cox covariates must be unique")
@@ -192,6 +227,24 @@ def fit_piecewise_time_varying_cox(
     term_index = {term: index for index, term in enumerate(terms)}
     covariance = fitter.variance_matrix_.to_numpy(dtype=float)
     coefficients = fitter.params_.to_numpy(dtype=float)
+    if sandwich_groups is not None:
+        from .patient_cluster_survival import counting_process_covariance
+
+        try:
+            covariance = counting_process_covariance(
+                long_frame[terms].to_numpy(dtype=float),
+                long_frame["__start"].to_numpy(dtype=float),
+                long_frame["__stop"].to_numpy(dtype=float),
+                long_frame["__event"].to_numpy(dtype=bool),
+                sandwich_groups[long_frame["__subject_id"].to_numpy()],
+                coefficients,
+                covariance,
+                cutpoints,
+            )
+        except ValueError as error:
+            raise TimeVaryingCoxError(
+                str(error), reason="invalid_contrast_variance",
+            ) from error
     rows: list[dict[str, Any]] = []
     for column in columns:
         if column not in term_index:
@@ -254,25 +307,14 @@ def fit_piecewise_time_varying_cox(
             "time-varying Cox produced non-finite estimates",
             reason="non_finite_estimate",
         )
-    from .patient_cluster_survival import clustered_interval_table, groups_for, has_repeated_patients
-    if has_repeated_patients(frame):
-        if before_patient_refits is not None:
-            before_patient_refits(len(pd.unique(groups_for(frame))), time.monotonic() - started)
-
-        def coefficients(subset):
-            subset = subset.copy()
-            subset.attrs.clear()
-            return fit_piecewise_time_varying_cox(
-                subset, duration_col=duration_col, event_col=event_col,
-                covariates=covariates, interval_cutpoints=interval_cutpoints, exposure_col=exposure_col,
-            )["coefficient"].to_numpy()
-        result = clustered_interval_table(frame, result, coefficients)
     return result
 
 
 __all__ = [
     "TIME_VARYING_NOT_ESTIMABLE_REASONS",
+    "DEFAULT_TIME_VARYING_VARIANCE",
     "TimeVaryingCoxError",
     "TimeVaryingNotEstimableReason",
+    "TimeVaryingVarianceEstimator",
     "fit_piecewise_time_varying_cox",
 ]
