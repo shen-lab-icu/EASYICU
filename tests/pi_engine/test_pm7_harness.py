@@ -545,3 +545,38 @@ def test_guard_record_keeps_feedback_of_failed_calls_only(status: str):
     assert len(guard) == 1 and len(events) == 1
     assert ("summary" in guard[0] and guard[0]["data"] == {"error_class": "ValueError"}) is (status == "error")
     assert "summary" not in events[0] and "data" not in events[0]
+
+
+def test_failed_typed_calls_record_structural_arguments_only():
+    project = gateway_pi.typed_failure_arguments
+    build = {"name": "t", "population": {"adult": True, "icu_stays": "first", "age_min": 18},
+             "concepts": [{"key": "sep3_sofa1", "window": {"start_hours": 0, "end_hours": 24}, "aggregation": "max"}],
+             "outcomes": ["death"], "note": "stay 30001234 of patient Smith"}
+    logged = project("pe_data_build_table", build)
+    assert logged["concepts"] == build["concepts"] and logged["population"] == build["population"]
+    assert logged["outcomes"] == ["death"] and logged["note"] == "<text>"
+    assert project("pe_sandbox_run_python", {"code": "print(df.head())"}) is None
+    assert project("pe_results_write_manuscript", {"sections": {"title": "x"}}) is None
+    assert project("pe_methods_logistic", {"model": {"outcome": "death", "covariates": ["lact"]}}) == \
+        {"model": {"outcome": "death", "covariates": ["lact"]}}
+
+
+def test_guard_record_of_a_failed_build_names_its_arguments():
+    import threading
+    from collections import Counter
+
+    records = []
+    decision = {"status": "error", "error_code": "pe_table_failed", "guard": "passed",
+                "summary": "The cohort or a requested column could not be materialized.", "data": {}}
+    handler = object.__new__(gateway_pi._PiGatewayHandler)
+    handler.server = types.SimpleNamespace(
+        lock=threading.Lock(), calls=0, stamp=lambda *a: None, dispatch_tool=lambda name, args: decision,
+        tool_call_counts=Counter(), guard_status_counts=Counter(), guard_sink="guard", event_sink="events",
+        audit=lambda sink, rec: records.append((sink, rec)), utc_now=lambda: "t")
+    handler._send = lambda *a: None
+    arguments = {"name": "t", "concepts": [{"key": "sep3_sofa1"}], "outcomes": ["death"]}
+    handler._handle_tool({"name": "pe_data_build_table", "arguments": arguments})
+    handler._handle_tool({"name": "pe_sandbox_run_python", "arguments": {"code": "print(1)"}})
+    guard = [rec for sink, rec in records if sink == "guard"]
+    assert guard[0]["arguments"] == arguments and "arguments" not in guard[1]
+    assert all("arguments" not in rec for sink, rec in records if sink == "events")

@@ -208,18 +208,29 @@ def test_build_names_the_column_and_owner_reason_for_a_timed_concept_without_win
     }, context)
     assert result["status"] == "error" and result["guard"] == "passed"
     assert result["error_code"] == "pe_column_unavailable"
-    assert result["data"] == {"column": "synthetic_exposure", "reason": "A timed concept requires a window and aggregation."}
+    data = result["data"]
+    assert data["column"] == "synthetic_exposure" and data["reason"] == "A timed concept requires a window and aggregation."
+    assert data["accepted_aggregations"] == ["mean", "median", "min", "max"]
+    example = data["example"]
+    assert example["key"] == "synthetic_exposure" and example["aggregation"] == "mean"
     assert not (context.workspace / "tables/synthetic_table.parquet").exists()
+    # The example is itself a valid argument: the next call can use it as given.
+    retry = dispatch("pe_data_build_table", {
+        "name": "synthetic_table", "population": {"adult": True, "icu_stays": "first"},
+        "concepts": [example], "outcomes": ["death"],
+    }, context)
+    assert retry["status"] == "ok", retry
 
 
-def test_build_reports_only_the_class_of_a_library_failure(tools_data, context, demo_stub, monkeypatch):
+def test_build_reports_the_column_and_a_masked_cause_of_a_library_failure(tools_data, context, demo_stub, monkeypatch):
     def extract(key, **kwargs):
         raise RuntimeError("synthetic private detail 4242")
 
     monkeypatch.setattr(tools_data.api, "load_concepts", extract)
     result = build(tools_data, context)
-    assert result.status == "error" and result.error_code == "pe_table_failed"
-    assert result.data == {"error_class": "RuntimeError"}
+    assert result.status == "error" and result.error_code == "pe_column_unavailable"
+    assert result.data["column"] == "synthetic_exposure"
+    assert result.data["cause"] == "RuntimeError: synthetic private detail #"
     assert "4242" not in result.model_dump_json()
 
 
@@ -255,3 +266,51 @@ def test_build_takes_the_declared_value_column_of_a_multi_column_producer(tools_
     table = pd.read_parquet(context.workspace / result.files[0])
     assert "stage_audit" not in table and "stage" not in table
     assert table["synthetic_exposure"].dropna().tolist() == [1.5]
+
+
+@pytest.mark.parametrize(("raised", "expected"), [
+    (KeyError("Concept 'sep3_sofa1' not present in dictionary"), "KeyError: Concept 'sep3_sofa1' not present in dictionary"),
+    (RuntimeError("stay 30001234 failed at /home/user/private/run/x.parquet"), "RuntimeError: stay # failed at <path>"),
+    (ValueError("token 3f2a9c1e5b7d4a6f8e0c rejected; n=17"), "ValueError: token <id> rejected n=#"),
+])
+def test_producer_errors_name_a_masked_cause(tools_data, raised, expected):
+    try:
+        try:
+            raise raised
+        except Exception as inner:
+            raise RuntimeError("Failed to load concepts") from inner
+    except RuntimeError as outer:
+        assert tools_data._masked_cause(outer) == expected
+
+
+def test_executable_output_alias_loads_through_its_producer(tools_data, context, demo_stub, monkeypatch):
+    baseline_extract = tools_data.api.load_concepts
+    requested = []
+
+    def extract(key, **kwargs):
+        requested.append(key)
+        if key == "sep3_sofa1":
+            raise KeyError("Concept 'sep3_sofa1' not present in dictionary")
+        if key == "sep3":
+            ids = kwargs["patient_ids"]["stay_id"]
+            return {key: pd.DataFrame({"stay_id": ids, key: [1] * len(ids)})}
+        return baseline_extract(key, **kwargs)
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", extract)
+    result = invoke(tools_data, "pe_data_build_table", context, name="alias_table",
+                    population={"adult": True, "icu_stays": "first"}, concepts=[{"key": "sep3_sofa1"}],
+                    outcomes=["death"])
+    assert result.status == "ok", result.data
+    assert "sep3_sofa1" not in requested and "sep3" in requested
+    table = pd.read_parquet(context.workspace / result.files[0])
+    assert "sep3_sofa1" in table and "sep3" not in table
+
+
+def test_cohort_failure_carries_a_masked_cause(tools_data, context, demo_stub, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("cohort 12345 unreadable at /home/user/private/raw/icustays.csv.gz")
+
+    monkeypatch.setattr(tools_data, "_select_stays", fail)
+    result = build(tools_data, context)
+    assert result.status == "error" and result.error_code == "pe_table_failed"
+    assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError: cohort # unreadable at <path>"}

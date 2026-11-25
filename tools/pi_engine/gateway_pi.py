@@ -151,6 +151,37 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         self.audit(self.event_sink, {"type": "model.turn", "timestamp": self.utc_now(), "provider": "stub" if self.stub else ("relay" if self.relay else "openai-codex"), "model": self.model, "usage": usage})
 
 
+_LOGGED_ARGUMENT_TOOLS = ("pe_data_build_table", "pe_concepts_get", "pe_methods_")
+_SAFE_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_.:/-]{0,63}\Z")
+
+
+def typed_failure_arguments(name: str, args: Any) -> Any:
+    """Structural projection of a failed data/method call: identifier-like keys, numbers and flags only.
+
+    Sandbox code, free text and anything that is not a short letter-led token is dropped, never logged.
+    """
+    if not isinstance(name, str) or not name.startswith(_LOGGED_ARGUMENT_TOOLS):
+        return None
+
+    def project(value: Any, depth: int = 0) -> Any:
+        if depth > 6:
+            return None
+        if isinstance(value, bool) or value is None:
+            return value
+        if isinstance(value, (int, float)):
+            return value
+        if isinstance(value, str):
+            return value if _SAFE_TOKEN.fullmatch(value) else "<text>"
+        if isinstance(value, list):
+            return [project(item, depth + 1) for item in value[:32]]
+        if isinstance(value, dict):
+            return {key: project(item, depth + 1) for key, item in list(value.items())[:32]
+                    if isinstance(key, str) and _SAFE_TOKEN.fullmatch(key)}
+        return None
+
+    return project(args)
+
+
 class _PiGatewayHandler(BaseHTTPRequestHandler):
     server: PiGateway
 
@@ -210,6 +241,8 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             # The decision is already guarded model-visible output: keep its feedback for failed calls so a
             # run can be diagnosed from the run directory.
             detail = {"summary": decision.get("summary"), "data": decision.get("data")} if rec["status"] == "error" else {}
+            if rec["status"] == "error" and (arguments := typed_failure_arguments(tool_label, args)) is not None:
+                detail["arguments"] = arguments
             gw.audit(gw.guard_sink, rec | detail)
             gw.audit(gw.event_sink, {"type": "tool.call", "timestamp": gw.utc_now(), **rec})
         self._send(200, "application/json", json.dumps(decision, ensure_ascii=True).encode("utf-8"))

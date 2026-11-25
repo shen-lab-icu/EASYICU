@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 from threading import get_ident
-from typing import Literal
+from typing import Literal, get_args
 from uuid import uuid4
 
 import numpy as np
@@ -22,7 +22,9 @@ from easyicu.concept.availability_signal import ConceptAvailabilityRecord
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
 from easyicu.concept.merge_time_index import RELATIVE_HOURS
-from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES, COMPOSITE_LOADER_SUPPORT
+from easyicu.concept_output_sources import (
+    COMPOSITE_CONCEPT_OUTPUT_SOURCES, COMPOSITE_LOADER_SUPPORT, CONCEPT_OUTPUT_LOAD_SOURCES,
+)
 from easyicu.databases.profiles import get_packaged_registry
 from easyicu.databases.research_capabilities import ResearchCapabilityProfile, research_capability_profile
 from easyicu.datasource import ICUDataSource
@@ -292,6 +294,40 @@ def _select_stays(population: Population, database: str, source: Path):
 class _ColumnError(ValueError):
     """An owner-authored, value-free reason why one requested column cannot be built."""
 
+    def __init__(self, reason: str, **detail: object) -> None:
+        super().__init__(reason)
+        self.detail = detail
+
+
+_PATH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*")
+_HEX_TOKEN = re.compile(r"\b[0-9a-fA-F]{12,}\b")
+_NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:[.,]\d+)*(?![A-Za-z_])")
+
+
+def _masked_cause(exc: BaseException) -> str:
+    """First line of the innermost cause, with paths, long hex tokens and standalone numbers masked."""
+    seen, inner = set(), exc
+    while (nxt := inner.__cause__ or inner.__context__) is not None and id(nxt) not in seen and len(seen) < 8:
+        seen.add(id(inner))
+        inner = nxt
+    text = (str(inner).splitlines() or [""])[0]
+    text = _NUMBER.sub("#", _HEX_TOKEN.sub("<id>", _PATH.sub("<path>", text)))
+    text = re.sub(r"[^A-Za-z0-9_ <>#'.:,()=-]", "", text).strip()[:160]
+    return f"{type(inner).__name__}: {text}" if text else type(inner).__name__
+
+
+def _window_example(column_key: str, values: pd.Series) -> dict:
+    """Accepted window/aggregation arguments for a timed concept, derived from its own output dtype."""
+    accepted = list(get_args(ConceptColumn.model_fields["aggregation"].annotation)[0].__args__)
+    binary = pd.api.types.is_bool_dtype(values) or set(values.dropna().unique()) <= {0, 1}
+    return {
+        "accepted_aggregations": accepted,
+        "window_fields": ["start_hours", "end_hours"],
+        "window_basis": "half-open hours relative to ICU admission",
+        "example": {"key": column_key, "window": {"start_hours": 0, "end_hours": 24},
+                    "aggregation": "max" if binary else "mean"},
+    }
+
 
 def _column_absence(
     key: str, database: str, source: Path, record: ConceptAvailabilityRecord | None,
@@ -317,23 +353,28 @@ def _load_column(
     column: ConceptColumn, database: str, source: Path, id_col: str, stays: list,
 ) -> tuple[pd.DataFrame, ConceptAvailabilityRecord | None]:
     key = column.key
-    definition = registered_definition(key)
+    # An executable output alias (sep3_sofa1 -> sep3) loads through its producer key and keeps the requested name.
+    load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(key, key)
+    definition = registered_definition(load_key)
     # Composite callbacks, including scores, retain the product's regular grid.
     interval = "1h" if definition and (definition.sub_concepts or definition.depends_on) else None
     availability = {}
-    tables = api.load_concepts(
-        key, database=database, data_path=source, patient_ids={id_col: stays},
-        interval=interval, aggregate=False, merge=False, r_compatible=False,
-        parallel_workers=1, concept_workers=1, verbose=False, progress=False,
-        align_to_admission=True, availability_sink=availability,
-    )
-    item = tables[key]
+    try:
+        tables = api.load_concepts(
+            load_key, database=database, data_path=source, patient_ids={id_col: stays},
+            interval=interval, aggregate=False, merge=False, r_compatible=False,
+            parallel_workers=1, concept_workers=1, verbose=False, progress=False,
+            align_to_admission=True, availability_sink=availability,
+        )
+        item = tables[load_key]
+    except Exception as exc:  # noqa: BLE001 - library failures become a masked, column-scoped reason
+        raise _ColumnError("The producer raised an error for this concept; see cause.", cause=_masked_cause(exc)) from exc
     frame = item if isinstance(item, pd.DataFrame) else item.data
-    record = availability.get(key)
+    record = availability.get(load_key)
     if record and (record.status == "blocked" or record.evaluation_status == "not_evaluable"):
         raise _ColumnError("The producer could not evaluate the concept.")
     # Multi-column producers (kdigo_aki, kdigo_creat) declare which column carries the concept's value.
-    value_col = getattr(item, "value_column", None) or key
+    value_col = getattr(item, "value_column", None) or load_key
     if id_col not in frame or value_col not in frame:
         raise _ColumnError("The producer did not return the requested stay-grain column.")
     if value_col != key:
@@ -342,7 +383,8 @@ def _load_column(
     time_col = getattr(item, "index_column", None)
     if column.window is None:
         if time_col is not None:
-            raise _ColumnError("A timed concept requires a window and aggregation.")
+            raise _ColumnError("A timed concept requires a window and aggregation.",
+                               **_window_example(key, frame[key]))
         return frame[[id_col, key]], record
 
     if time_col is None or time_col not in frame or getattr(item, "dur_var", None) is not None:
@@ -433,7 +475,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     except _ColumnError as exc:
                         return ToolResult(status="error", error_code="pe_column_unavailable",
                                           summary="A requested column could not be built; see data.",
-                                          data={"column": column.key, "reason": str(exc)})
+                                          data={"column": column.key, "reason": str(exc), **exc.detail})
                     table = table.merge(values, on=id_col, how="left", validate="one_to_one")
                 else:
                     table[column.key] = pd.Series(dtype="float64")
@@ -444,7 +486,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
         return ToolResult(status="error", error_code="pe_table_failed",
                           summary="The cohort or a requested column could not be materialized.",
-                          data={"error_class": type(exc).__name__})
+                          data={"error_class": type(exc).__name__, "cause": _masked_cause(exc)})
 
     return ToolResult(
         status="ok",
