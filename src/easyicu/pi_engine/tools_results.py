@@ -188,13 +188,24 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
             return _error("invalid_results_document", "The saved results document could not be read or validated.")
 
         updates = params.model_dump(exclude_unset=True, exclude={"mode"}, exclude_none=True)
+        superseded = []
         if params.mode == "append":
             for section, fields in _SECTION_KEYS.items():
                 if section not in updates:
                     continue
+                if section == "definitions":
+                    u = updates[section]
+                    for x in [*prior.get(section, []), *u]:
+                        x['variant'] = (x.get('variant') or '').strip() or None
+                    refined = {(x["role"], x["key"]) for x in u if x.get("variant")}
+                    # Bare definitions with a refined twin are dropped.
                 indexed = {}
                 for item in (*prior.get(section, ()), *updates[section]):
                     identity = tuple(item.get(field) for field in fields) if fields else item
+                    if section == "definitions" and identity[:2] in refined and not identity[2]:
+                        if item in prior[section]:
+                            superseded.append(f"{item['role']}:{item['key']}")
+                        continue
                     indexed[identity] = item
                 updates[section] = list(indexed.values())
         try:
@@ -203,7 +214,7 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
         _write_artifact(ctx.workspace, _RESULTS, payload)
-    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS])
+    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
 
 
 def _curated_citations() -> dict[str, CitationRecord]:
