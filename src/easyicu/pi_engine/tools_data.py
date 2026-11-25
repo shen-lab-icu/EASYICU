@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import json
 import logging
+from functools import cache
 from math import lcm
 import os
 from pathlib import Path, PurePosixPath
@@ -705,6 +706,38 @@ def _mute_extraction_logs() -> Iterator[None]:
         for handler in handlers:
             handler.removeFilter(allow)
 
+def _hospital_discharge_hours(database, source, id_col, stays, *, hospital_unit):
+    if hospital_unit:
+        los, _ = _load_column(ConceptColumn(key="los_hosp"), database, source, id_col, stays)
+        return los.set_index(id_col)["los_hosp"] * 24
+    config = load_data_sources().get(database)
+    icu, hospital = (config.id_configs.get(unit) for unit in ("icustay", "hadm"))
+    if not hospital or not hospital.end:
+        raise _ColumnError("hospital discharge timing unavailable")
+    ds = ICUDataSource(config, base_path=source)
+    if database.startswith("eicu"):
+        frame = ds.load_table(hospital.table, columns=[id_col, hospital.end]).data.set_index(id_col)
+        return pd.to_numeric(frame[hospital.end].reindex(stays), errors="coerce") / 60
+    admissions = ds.load_table(hospital.table, columns=[hospital.id, hospital.end]).data
+    selected = ds.load_table(icu.table, columns=[id_col, hospital.id, icu.start]).data
+    frame = selected.set_index(id_col).reindex(stays)
+    end = frame[hospital.id].map(admissions.set_index(hospital.id)[hospital.end])
+    return (pd.to_datetime(end) - pd.to_datetime(frame[icu.start])).dt.total_seconds() / 3600
+
+
+def _terminal_series(key, table, database, source, id_col, stays, *, hospital_unit):
+    if not stays:
+        return pd.Series(dtype="float64")
+    if key in table:
+        return table.set_index(id_col)[key]
+    if key == "hospital_discharge":
+        return _hospital_discharge_hours(database, source, id_col, stays, hospital_unit=hospital_unit)
+    if key in {"icu_death", _ICU_DEATH_TIME}:
+        return icu_mortality.load_icu_death(database, source, patient_ids={id_col: stays}).set_index(id_col)[key]
+    values, _ = _load_column(ConceptColumn(key=key), database, source, id_col, stays)
+    return values.set_index(id_col, verify_integrity=True)[key]
+
+
 
 def _landmark_cohort(table, flow, database, source, id_col, stays, hours):
     timing = None
@@ -887,6 +920,13 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 except _ColumnError as exc:
                     return _landmark_error(exc)
                 stays = table[id_col].tolist()
+            units = {unit.unit for unit in getattr(profile, "units", ()) if unit.column == id_col}
+            hospital_unit = "hospitalization" in units and "icu_stay" not in units
+
+            @cache
+            def terminal(key):
+                return _terminal_series(key, table, database, source, id_col, stays, hospital_unit=hospital_unit)
+
             explicit_missing = "missing_components" in params.model_fields_set
             for column in columns:
                 record = None
