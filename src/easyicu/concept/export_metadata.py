@@ -10,7 +10,64 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Literal, Optional, Sequence
+
+from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS
+
+
+AbsenceSemantics = Literal["positive_only_event", "missing_is_unknown", "explicit_negative"]
+
+# KEEP exemptions from the positive-only interpretation of the event-status type.
+# This is about interpreting missing values, independent of the export column role.
+ABSENCE_SEMANTICS_EXEMPTIONS: dict[str, tuple[AbsenceSemantics, str]] = {
+    "cam_icu": ("missing_is_unknown", "An unassessable stay has no explicit assessment result."),
+    "delirium_positive": ("missing_is_unknown", "An absent charted assessment cannot establish no delirium."),
+    "death_during_case": ("missing_is_unknown", "Case disposition may be unknown."),
+    "death_time_during_case_hours": ("missing_is_unknown", "A death timestamp may be unknown or inapplicable."),
+    "acute_rrt_input": ("missing_is_unknown", "The input aliases RRT, whose modality coverage can be incomplete."),
+    "rrt_modality": ("missing_is_unknown", "A missing charted modality cannot establish non-treatment."),
+    "aki_reference": ("missing_is_unknown", "Incomplete KDIGO ascertainment cannot establish no AKI."),
+    "aki_source_native": ("missing_is_unknown", "Source-native assessment may be incomplete."),
+    "aki_severe": ("missing_is_unknown", "Incomplete KDIGO ascertainment cannot establish non-severe AKI."),
+    "aki_severe_creat": ("missing_is_unknown", "Creatinine evidence may be incomplete."),
+    "aki_severe_uo": ("missing_is_unknown", "Urine-output evidence may be incomplete."),
+    "aki_severe_rrt": ("missing_is_unknown", "RRT evidence may be incomplete."),
+    "aki_severe_assessable": ("missing_is_unknown", "A missing assessability flag supplies no evidence."),
+    "aki_severe_ascertainment": ("missing_is_unknown", "A missing ascertainment state supplies no evidence."),
+    "aki_severe_reference": ("missing_is_unknown", "The reference definition can be indeterminate."),
+    "aki_severe_source_native": ("missing_is_unknown", "The source-native definition can be indeterminate."),
+    "aki_reference_status": ("missing_is_unknown", "A missing evaluation status supplies no evidence."),
+    "aki_source_native_status": ("missing_is_unknown", "A missing evaluation status supplies no evidence."),
+    "aki_source_native_ascertainment": ("missing_is_unknown", "A missing ascertainment state supplies no evidence."),
+    "aki_source_native_reason": ("missing_is_unknown", "A missing availability reason supplies no evidence."),
+    "kidney_observation_window_coverage": ("missing_is_unknown", "Observation coverage must be established."),
+    "creatinine_evidence_status": ("missing_is_unknown", "Missing creatinine evidence does not establish a negative."),
+    "creatinine_evidence_reason": ("missing_is_unknown", "A missing evidence reason supplies no evidence."),
+    "urine_evidence_status": ("missing_is_unknown", "Missing urine-output evidence does not establish a negative."),
+    "rrt_evidence_status": ("missing_is_unknown", "Missing RRT evidence does not establish a negative."),
+    "rrt_evidence_reason": ("missing_is_unknown", "A missing evidence reason supplies no evidence."),
+    "delirium_tx_evidence": ("missing_is_unknown", "Treatment evidence explicitly distinguishes unavailable from negative."),
+    "sofa2_cns_ascertainment": ("missing_is_unknown", "CNS ascertainment distinguishes unavailable from negative."),
+    "sofa2_cns_delirium_tx_ascertainment": ("missing_is_unknown", "Clause ascertainment requires recorded evidence."),
+    **dict.fromkeys(FIXED_HORIZON_MORTALITY_ENDPOINTS,
+                    ("missing_is_unknown", "A negative requires documented support at the horizon.")),
+    **dict.fromkeys((f"{key}_assumption_based" for key in FIXED_HORIZON_MORTALITY_ENDPOINTS),
+                    ("missing_is_unknown", "Missing follow-up provenance cannot establish documented follow-up.")),
+    **dict.fromkeys(
+        ("esrd_dialysis", "kidney_tx", "ph_dialysis", "ph_kidney_tx", "renal_excl"),
+        ("explicit_negative", "The stay-level history mapping emits explicit negatives."),
+    ),
+    **dict.fromkeys(
+        ("furosemide_active", "levosimendan", "methadone", "nsaid", "oxycodone", "piperacillin_tazobactam",
+         "remifentanil", "sufentanil", "terlipressin", "torasemide", "tramadol", "vancomycin_iv"),
+        ("explicit_negative", "Source mappings can emit explicit medication negatives."),
+    ),
+    **dict.fromkeys(
+        ("death", "icu_death", "icu_stay_is_readmission", "icu_readmission", "persistent_critical_illness"),
+        ("explicit_negative", "The stay-level outcome producer emits explicit negatives."),
+    ),
+    "rrt_criteria": ("explicit_negative", "The timed criteria callback emits true and false evaluations."),
+}
 
 
 @dataclass(frozen=True, slots=True)

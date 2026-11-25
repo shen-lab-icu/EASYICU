@@ -162,7 +162,9 @@ EXPECTED = {'furosemide_active': {'class_name': 'lgl_cncpt',
 @pytest.mark.parametrize("name", list(EXPECTED))
 def test_dictionary_contract(name):
     assert DICTIONARY[name] == EXPECTED[name]
-    assert name in HIDDEN_DICTIONARY_CONCEPTS and name in DIURETIC_NEPHROTOXIN_METADATA
+    # C187 publishes the co-exposure in the catalog; every other member stays hidden.
+    assert (name in HIDDEN_DICTIONARY_CONCEPTS) is (name != "vancomycin_piperacillin_tazobactam")
+    assert name in DIURETIC_NEPHROTOXIN_METADATA
     assert (name in EXTRACT_MODULES["diuretic_nephrotoxin"]) == (name != "vancomycin_iv")
     assert "diuretic_nephrotoxin" not in EXTRACT_MODULE_ORDER
     assert all(name not in EXTRACT_MODULES[module] for module in EXTRACT_MODULE_ORDER)

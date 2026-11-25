@@ -29,10 +29,11 @@ def test_module_is_opt_in_and_its_concepts_are_hidden():
     assert EXTRACT_MODULES["diuretic_nephrotoxin"] == list(DIURETIC_NEPHROTOXIN_CONCEPTS)
     assert "diuretic_nephrotoxin" not in EXTRACT_MODULE_ORDER
     grouped = {c for members in CONCEPT_GROUPS_INTERNAL.values() for c in members}
+    published = {"vancomycin_piperacillin_tazobactam"}  # C187: the co-exposure is a published catalog entry
     for concept in (*DIURETIC_NEPHROTOXIN_CONCEPTS, "vancomycin_iv"):
-        assert concept in HIDDEN_DICTIONARY_CONCEPTS
         assert concept not in grouped
-        assert concept not in CONCEPT_DICTIONARY
+        assert (concept in HIDDEN_DICTIONARY_CONCEPTS) is (concept not in published)
+        assert (concept in CONCEPT_DICTIONARY) is (concept in published)
 
 
 @pytest.mark.parametrize("concept, databases", [

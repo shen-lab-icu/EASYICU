@@ -88,6 +88,9 @@ class Definition(BaseModel):
     key: str  # registered concept/score key, or "custom:<name>"
     variant: str | None = None
     note: str | None = None
+    absence_coded_negative: bool | None = Field(
+        default=None, strict=True, description="Whether the analysis coded absent table values as negative.",
+    )
 
 
 class Estimate(BaseModel):
