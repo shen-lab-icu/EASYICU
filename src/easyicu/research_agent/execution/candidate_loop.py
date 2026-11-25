@@ -98,6 +98,7 @@ from ..authority.step_runtime import (
     seal_execution_capsule,
 )
 from ..authority.step_attempt import StepAttemptState
+from .step_candidate_recovery import UnchangedRepairCandidateError
 from .step_execution import CodeOrigin, LockedStepExecutionRequest, StepExecutor
 from .executor_stop_record import read_executor_stop_record
 from ..repairs.summary import salvage_step_summary
@@ -2664,7 +2665,9 @@ def _candidate_failure_transition(
                     repaired_code,
                     reason="runtime_repair_semantic_noop",
                 )
-                raise RuntimeError("Runtime repair returned no material Python change.")
+                raise UnchangedRepairCandidateError(
+                    "Runtime repair returned no material Python change."
+                )
             state.code = repaired_code
             attempt.worker_progress.llm_repair_used = True
             runtime_repair_applied = True
@@ -2679,11 +2682,10 @@ def _candidate_failure_transition(
             raise
         except Exception as exc:
             attempt._sync_provider_budget()
-            # Transport/parse failure did not change the candidate. Retry
-            # the repair request itself with the same code and traceback;
-            # never pay to execute a digest whose failure is already known.
+            # Transport/parse failures and no-op repairs leave the failed
+            # candidate in place. Retry the repair with the same code and log.
             message = str(exc).lower()
-            is_noop_repair = "no material python change" in message
+            is_noop_repair = isinstance(exc, UnchangedRepairCandidateError)
             is_transient = (
                 isinstance(exc, json.JSONDecodeError)
                 or "expecting value" in message
