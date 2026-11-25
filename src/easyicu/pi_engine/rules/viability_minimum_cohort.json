@@ -1,0 +1,6 @@
+{
+  "rule_id": "viability_minimum_cohort",
+  "validator": "pe_validators_viability",
+  "kind": "threshold",
+  "data": 100
+}

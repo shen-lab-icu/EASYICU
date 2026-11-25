@@ -1,0 +1,8 @@
+{
+  "rule_id": "causal_claims",
+  "validator": "pe_validators_causal_language",
+  "kind": "paraphrase_set",
+  "data": [
+    "\\b(?:causal|causes?|caused|prevents?|prevented|reduces?|reduced|lowers|lowered|raises?|raised|increases?|increased|decreases?|decreased|improves?|improved|leads? to|led to|attributable to|independent (?:risk factor|determinant|predictor)|independently predict(?:s|ed)?)\\b|因果(?:关系|效应|作用|推断|结论)|独立(?:危险因素|风险因素|决定因素|预测(?:因子)?)|导致|(?:能够|可以|有效|显著|直接)(?:降低|升高|减少|增加|预防|改善)|(?:降低|减少|增加|改善)了"
+  ]
+}

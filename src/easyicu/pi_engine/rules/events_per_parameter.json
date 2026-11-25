@@ -1,0 +1,6 @@
+{
+  "rule_id": "events_per_parameter",
+  "validator": "pe_validators_plausibility",
+  "kind": "threshold",
+  "data": 10
+}

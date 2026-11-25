@@ -143,6 +143,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 easyicu = ["data/*.json", "data/*.md", "data/research_know_how/*.json"]
 "easyicu.hosted_gateway" = ["templates/*.html"]
+"easyicu.pi_engine" = ["rules/*.json", "skills/*.md"]
 "easyicu.webserver" = [
   "static/index.html",
   "static/THIRD_PARTY_NOTICES.md",

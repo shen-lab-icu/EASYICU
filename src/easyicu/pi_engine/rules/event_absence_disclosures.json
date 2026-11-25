@@ -1,0 +1,12 @@
+{
+  "rule_id": "event_absence_disclosures",
+  "validator": "pe_validators_definitions",
+  "kind": "paraphrase_set",
+  "data": [
+    "\\bstays without (?:a |any )?recorded {concept} events? in {window} were classified as negative\\b",
+    "\\bwe (?:coded|classified) stays with no (?:documented|recorded) {concept} events? (?:during|within) {window} as negative\\b",
+    "\\babsence of (?:a |any )?(?:documented|recorded) {concept} events? (?:during|within) {window} was treated as (?:a )?negative\\b",
+    "(?:在)?[^。！？]{{0,30}}窗内未记录到\\s*{concept}\\s*事件的住院(?:均)?判定为阴性",
+    "对[^。！？]{{0,30}}窗内没有记载\\s*{concept}\\s*事件的住院\\s*[，,]?\\s*归为阴性"
+  ]
+}
