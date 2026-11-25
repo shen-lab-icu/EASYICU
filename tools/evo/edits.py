@@ -20,7 +20,7 @@ NUMBER = re.compile(
 )
 CITATIONS = re.compile(
     rb"https?://|10\.\d+/|\bPMC(?:ID)?\s*:?\s*\d+|\bPMID\s*:?\s*\d+"
-    rb"|(?<![a-z0-9])(?:RX|HO)\d+|\bet\s+al\b",
+    rb"|(?<![a-z0-9])(?:RX|HO)\d+|\b(?:EVX|R1)[-_]?[a-z0-9]+\b|\bet\s+al\b",
     re.I,
 )
 canonical = partial(dumps, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -153,6 +153,9 @@ class GitApplier:
         _gate(not _git(root, "status", "--porcelain"), "git")
         old = path.read_bytes()
         added = b"\n".join(re.findall(rb"^\+(.*)$", hunks, re.M))
+        rule_id = rb'"rule_id"\s*:\s*"%s"' % re.escape(path.stem.encode())
+        if path.suffix == ".json" and re.search(rb"(?m)^-\s*" + rule_id, hunks):
+            added = re.sub(rule_id, b"", added, count=1)
         _gate(not CITATIONS.search(added), "literal")
         old_tokens = NUMBER.findall(old.decode().casefold())
         new_tokens = NUMBER.findall(added.decode().casefold())

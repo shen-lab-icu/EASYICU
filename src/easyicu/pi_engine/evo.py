@@ -371,7 +371,8 @@ def _run(args) -> int:
                     with (out / name).open("ab") as sink:
                         sink.write(path.read_bytes() if path.is_file() else b"")
             _write(out / "result.json", results)
-        _write(out / "post.lock", {"sha256": _files(out)})
+            _write(out / "post.lock", {"sha256": _files(out)})
+            shutil.copytree(scratch, out / "runs", symlinks=True, ignore=shutil.ignore_patterns("skills", "gateway.sock"))
     except Refused as exc:
         _write(out / "status.json", {"status": "failed", "reason": str(exc)})
         return 1
