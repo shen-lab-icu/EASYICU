@@ -85,3 +85,11 @@ Subagents are pi subprocesses (the vendored subagent extension). The guard appli
 | PM2 skills | ≤ 600 lines of md |
 | PM6 UI | ≤ 800 |
 | PM7 harness glue | ≤ 400 |
+
+## UI endpoints (PM4 implements; PM6 consumes; frozen)
+- `GET /api/copilot/pi/engine-config?project_id=<id>` → the EngineConfig JSON (contracts.py).
+- `PUT /api/copilot/pi/engine-config?project_id=<id>`, body EngineConfig → `{ok, config}`. It takes effect for the next run.
+- `GET /api/copilot/pi/engine-runs?project_id=<id>` → `[{run_id, started, ended, status: running|done|failed|cancelled, engine}]`
+- `GET /api/copilot/pi/engine-runs/<run_id>/receipt` → `receipts/run_receipt.json`, which holds `{run_id, engine_config, model, started, ended, status, tools_called: [{tool, ts, guard_status}], deliverables: [{path, sha256, bytes}], validator_findings: [{severity, code, message, fix_hint, location}]}`.
+- `GET /api/copilot/pi/engine-runs/<run_id>/files/<relpath>` → a workspace file under `results/`, `figures/`, `manuscript/` or `receipts/` only; never `tables/` or `code/`. Correct media type.
+- Cancel uses the existing `POST /api/jobs/<job_id>/cancel` (the receipt carries `job_id`).
