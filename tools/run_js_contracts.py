@@ -285,6 +285,7 @@ CONTRACTS: dict[str, list[str]] = {
         "screens-agent-render.js",
         "screens-guided-pi-run-files.js",
         "screens-guided-pi-study-workspace.js",
+        "screens-guided-pi-plan-decisions.js",
         "screens-guided-pi-confirmation-data.js", "screens-guided-pi-confirmation.js",
         "screens-guided-pi-activity.js",
         "screens-guided-pi-transcript.js",

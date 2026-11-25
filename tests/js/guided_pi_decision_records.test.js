@@ -13,7 +13,7 @@ const { test } = require('node:test');
 
 require(path.resolve('tests/js/guided_pi_module_harness.cjs'));
 const files = process.argv.slice(2);
-assert.equal(files.length, 13, 'Run through tools/run_js_contracts.py with all thirteen owners');
+assert.equal(files.length, 14, 'Run through tools/run_js_contracts.py with all fourteen owners');
 let language = 'zh';
 // `t` and `icon` are the page's shared copy and icon helpers, which the
 // run-file reader uses.
