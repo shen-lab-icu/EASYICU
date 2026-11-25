@@ -42,6 +42,7 @@ from pathlib import Path
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.tools_replication import bind_demo_source
+from easyicu.pi_engine.validators import _finite_float
 from easyicu.pi_engine.workspace import atomic_write
 
 CALLS = json.loads({calls!r})
@@ -152,23 +153,27 @@ def main(workspace, source_path=None):
         "schema_version": 1, "estimates": deviations, "summary": summary, "calls": rows
     }}
     atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
-    if not globals().get("_REPLAY_COMBINED"):
+    if not globals().get("_REPLAY_COMBINED") or any(not row["passed"] for row in rows):
         _finish_replay(root)
 
 
 def _finish_replay(root):
     report_path = root / "results/replay_deviation.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    try:
-        raw = json.loads((root / "results/result_tables.json").read_text(encoding="utf-8"))
-        projected = project_results_document(raw)
-        atomic_write(root / "deliverables/result_tables.json", json.dumps(projected, indent=2) + "\\n")
-    except Exception as error:
-        report["calls"].append({{"tool": "project_results_document", "passed": False, "error": type(error).__name__}})
-        atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
-    if (row := next((row for row in report["calls"] if not row["passed"]), None)) is not None:
-        reason = row["error"]
-        sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}')
+    row = next((row for row in report["calls"] if not row["passed"]), None)
+    if row is None:
+        try:
+            raw = (root / "results/result_tables.json").read_text(encoding="utf-8")
+            document = json.loads(raw, parse_float=_finite_float, parse_constant=_finite_float)
+            payload = json.dumps(project_results_document(document), indent=2, allow_nan=False)
+            atomic_write(root / "deliverables/result_tables.json", payload + "\\n")
+            return
+        except Exception as error:
+            row = {{"tool": "project_results_document", "passed": False, "error": type(error).__name__}}
+            report["calls"].append(row)
+            atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
+    reason = row["error"]
+    sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}')
 
 
 if __name__ == "__main__":

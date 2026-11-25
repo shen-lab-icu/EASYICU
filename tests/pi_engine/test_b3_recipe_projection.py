@@ -13,7 +13,7 @@ import deliverables_bridge
 import gateway_pi
 
 
-SITE = '''\nimport json\nfrom easyicu.pi_engine import receipts\n\ndef synthetic_dispatch(name, arguments, ctx):\n    if "document" in arguments:\n        path = ctx.workspace / "results/result_tables.json"\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text(json.dumps(arguments["document"]), encoding="utf-8")\n    if "invalid_document" in arguments:\n        path = ctx.workspace / "results/result_tables.json"\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text("{", encoding="utf-8")\n    if "expected_ref" in arguments and arguments.get("ref") != arguments["expected_ref"]:\n        return {"status": "error", "error_code": "reference_mismatch"}\n    return {"status": "ok", "data": {"estimates": arguments.get("returned", [])}}\nreceipts.dispatch_recorded = synthetic_dispatch\n'''
+SITE = '\nimport json\nfrom easyicu.pi_engine import receipts\n\ndef synthetic_dispatch(name, arguments, ctx):\n    if "document" in arguments:\n        path = ctx.workspace / "results/result_tables.json"\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text(json.dumps(arguments["document"]), encoding="utf-8")\n    if "nonfinite" in arguments:\n        arguments = dict(arguments, invalid_document=\'{"ignored": \' + arguments["nonfinite"] + "}")\n    if "invalid_document" in arguments:\n        path = ctx.workspace / "results/result_tables.json"\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_text(arguments["invalid_document"] if "nonfinite" in arguments else "{", encoding="utf-8")\n    if "expected_ref" in arguments and arguments.get("ref") != arguments["expected_ref"]:\n        return {"status": "error", "error_code": "reference_mismatch"}\n    return {"status": "ok", "data": {"estimates": arguments.get("returned", [])}}\nreceipts.dispatch_recorded = synthetic_dispatch\n'
 
 
 def shape(name):
@@ -35,12 +35,16 @@ def shape(name):
     }, [estimate]
 
 
-def make_recipe(tmp_path, document, estimates=None, sandbox=False, missing=False):
+def make_recipe(tmp_path, document, estimates=None, sandbox=False, missing=False, fail=False, nonfinite=None):
     run = tmp_path / "run"
     code = run / "work" / "code"
     code.mkdir(parents=True)
     calls = [{"tool": "pe_synthetic", "arguments": {"document": document, "returned": estimates or []},
               "estimates": estimates or [], "order": 1}]
+    if fail:
+        calls[0]["arguments"]["expected_ref"] = "fixture_ref"
+    if nonfinite is not None:
+        calls[0]["arguments"] = {"nonfinite": nonfinite}
     if estimates:
         calls[0]["estimates"] = [dict(estimates[0], id="old")]
         calls.append({"tool": "pe_replicate", "arguments": {"ref": "old", "expected_ref": "new"}, "order": 2})
@@ -148,3 +152,23 @@ def test_projection_source_drift_and_single_invocation(tmp_path, monkeypatch):
     assert proc.returncode == 0
     actual = json.loads((workspace / "deliverables/result_tables.json").read_text())
     assert actual == {"drift_marker": True, "calls": 1}
+
+
+def test_tool_failure_skips_projection_and_section_two(tmp_path):
+    doc, _ = shape("S")
+    workspace, proc = execute(tmp_path, make_recipe(tmp_path, doc, sandbox=True, fail=True))
+    assert proc.returncode == 1
+    assert (workspace / "results/result_tables.json").is_file()
+    assert not (workspace / "deliverables/result_tables.json").exists()
+    assert not (workspace / "section-two-ran").exists()
+    assert proc.stderr.strip().endswith("pe_synthetic: reference_mismatch")
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e500"])
+def test_nonfinite_raw_replay_is_typed_failure(tmp_path, token):
+    recipe = make_recipe(tmp_path, {}, nonfinite=token)
+    workspace, proc = execute(tmp_path, recipe)
+    assert proc.returncode == 1
+    assert not (workspace / "deliverables/result_tables.json").exists()
+    report = json.loads((workspace / "results/replay_deviation.json").read_text())
+    assert report["calls"][-1] == {"tool": "project_results_document", "passed": False, "error": "ValueError"}

@@ -227,12 +227,12 @@ def _write_analysis(run, replay, dest):
                 f"    _run_sandbox_script({order}, {name!r}, (\n{lines}\n    ))"
             )
     if "def _finish_replay(" in section_one:
-        section_one = section_one.replace('if __name__ == "__main__":', 'if __name__ == "__main__":\n    _REPLAY_COMBINED = True\n    _SANDBOX_SCRIPTS = ' + repr(sandbox_paths))
+        section_one = section_one.replace('if __name__ == "__main__":', 'if __name__ == "__main__":\n    _REPLAY_COMBINED = True\n    _SANDBOX_SCRIPTS = ' + repr(sandbox_paths), 1)
     parts = [ENGINE_SECTION, section_one, AGENT_SECTION, *failures]
     if scripts:
         parts.extend(("", _SCRIPT_RUNNER.rstrip(), *scripts))
     if "def _finish_replay(" in section_one:
-        parts.append("_finish_replay(Path(args[0]))")
+        parts.append('if __name__ == "__main__":\n    _finish_replay(Path(args[0]))')
     atomic_write(dest, "\n".join(parts) + "\n")
 
 
