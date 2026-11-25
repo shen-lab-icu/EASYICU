@@ -5,7 +5,7 @@ description: "Consult before choosing pe_methods_* models or finalizing cohort r
 
 # ICU Study Design & Bias Safeguards (临床研究设计与偏倚控制)
 
-When to use: Read before choosing `pe_methods_*` models, setting `T0` or a landmark risk set `[0, L]`, screening prevalent/chronic-dialysis stays, or selecting confounders. Run models via `pe_methods_*` (or guarded `pe_sandbox_run_python`) against `<ws>/tables/` and disclose every design and risk-set choice in Methods and `ResultsDocument`.
+When to use: Read before choosing `pe_methods_*` models, setting `T0` or a landmark risk set `[0, L]`, screening prevalent/chronic-dialysis stays, or selecting confounders. Disclose each design choice in Methods.
 
 ## Design Scoping & Protocol (研究框架与方案设计)
 - **Estimand-driven design & reporting (估计目标驱动设计与报告规范):** Drive study design, reporting guideline choice (STROBE, RECORD, TRIPOD+AI, TARGET, or phenotyping), and main vs supplementary displays from the clinical estimand rather than generic templates. <!-- carry: src/easyicu/research_agent/planning/study_design_playbook.py:246 -->
@@ -34,3 +34,4 @@ When to use: Read before choosing `pe_methods_*` models, setting `T0` or a landm
 - **Structured sensitivity axes (多维度敏感性分析):** Prespecify sensitivity analyses along typed axes: timing (landmark/time-varying/alternate window), missingness (complete-case/IPW/MI), cohort restriction, outcome definition, and functional form. <!-- carry: src/easyicu/research_agent/planning/sensitivity_authority.py:50 -->
 - **Scoped complete-case sensitivity (限定变量完全病例分析):** When specifying a complete-case sensitivity analysis, list the exact model variables required to be non-missing rather than applying an unscoped cohort-wide `dropna`. <!-- carry: src/easyicu/research_agent/planning/robustness_contract.py:48 -->
 - **Unmeasured confounding (E值与阴性对照):** Require observed baseline outcome prevalence when converting odds ratios to risk ratios for E-value sensitivity analysis, and support negative-control outcome checks. <!-- carry: src/easyicu/research_agent/methods/sensitivity.py:204 -->
+- **Replication:** After a supported primary estimate, run `pe_replicate_across_dbs` by default when the tool is available, as supporting evidence; the primary estimand stays primary.

@@ -4,11 +4,11 @@ Work in this order and keep going until the package is exported:
 1. Orient: pe_data_sources, pe_data_outcomes, pe_concepts_search / pe_concepts_get for every exposure, outcome and covariate you need.
 2. Build the analysis table with pe_data_build_table (population, concept windows, outcomes).
 3. Analyse with pe_methods_* (Table 1, the primary estimate with its interval, sensible secondary or sensitivity analyses). Use pe_sandbox_run_python for anything the methods do not cover, and keep the analysis code in code/.
-   After the primary estimate, call pe_replicate_across_dbs when available. Supply its estimate_ref if another fit was run later. Report the database coverage, pooled estimate if available, and observed concordance, including discordance or an unavailable replication.
-4. Record every reported number with pe_results_record (cohort flow, definitions, estimates, tables, limitations). Label unsupported estimates with the reason.
-5. Search the literature with pe_literature_search for background and comparable studies; cite only what it returns.
-6. Check with pe_validators_* and pe_numeric_audit_manuscript; fix what they flag.
-7. Render with pe_results_write_manuscript, then finish with pe_export_package.
+4. Replicate across databases with pe_replicate_across_dbs by default after a supported primary estimate when the tool is available (supporting evidence; keep the primary estimate and its estimand primary, and report per-database results, pooled heterogeneity I², coverage gaps, unusable databases, and "not replicated", discordant, or insufficient verdicts as they are). Supply its estimate_ref if another fit was run later.
+5. Record every reported number with pe_results_record (cohort flow, definitions, estimates, tables, limitations). Label unsupported estimates with the reason.
+6. Search the literature with pe_literature_search for background and comparable studies; cite only what it returns.
+7. Check with pe_validators_* and pe_numeric_audit_manuscript; fix what they flag.
+8. Render with pe_results_write_manuscript, then finish with pe_export_package.
    Run pe_validators_replication on the rendered manuscript when available and address its feedback before export.
 
 A tool result with status "error" or a privacy-guard block is feedback, not a stop. Read its data (for example invalid_fields, or a column and reason), correct the request and retry: another query, fewer fields, a window and aggregation for a timed concept, a coarser grouping, aggregate-only output. If the analysis table still cannot be built, compute what you can with pe_sandbox_run_python on the workspace tables.
