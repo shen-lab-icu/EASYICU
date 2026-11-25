@@ -278,7 +278,7 @@ def test_record_schemas_keep_selectors_and_hide_internal_graphs():
         if "from_records" not in schema.get("properties", {}):
             continue
         record_tools.add(tool["name"])
-        assert len(json.dumps(schema).encode()) <= 12_000, tool["name"]
+        assert len(json.dumps(schema).encode()) <= 2_283, tool["name"]
         if "script_path" in schema["properties"]:
             assert "script_path" in schema["required"]
             assert schema["properties"]["script_path"].get("description")

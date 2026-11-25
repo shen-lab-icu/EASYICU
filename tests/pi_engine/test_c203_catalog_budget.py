@@ -36,10 +36,27 @@ def validator_arguments():
     return {"context": context.model_dump(mode="json"), "variants": [variant.to_dict()]}
 
 
+
+def _strip_schema_titles(schema):
+    """Test-local reference for the published form: drop schema `title` metadata, keep names."""
+    if isinstance(schema, list):
+        return [_strip_schema_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: (
+            {name: _strip_schema_titles(child) for name, child in value.items()}
+            if key in {"properties", "$defs"}
+            else _strip_schema_titles(value)
+        )
+        for key, value in schema.items()
+        if key != "title"
+    }
+
 def test_catalog_budget():
     published = catalog(EngineConfig(engine="pi"))
-    assert max(len(_compact(tool)) for tool in published) <= 12_000
-    assert len(_compact(published)) <= 120_000
+    assert max(len(_compact(tool)) for tool in published) <= 3_887
+    assert len(_compact(published)) <= 89_774
 
 
 def test_catalog_only_shallows_oversized_schemas():
@@ -49,7 +66,8 @@ def test_catalog_only_shallows_oversized_schemas():
     assert published.keys() == {spec.name for spec in specs}
     small = large = 0
     for spec in specs:
-        full = spec.params.model_json_schema()
+        full = _strip_schema_titles(spec.params.model_json_schema())
+        assert ("$defs" in published[spec.name]) == ("$defs" in full and len(_compact(full)) <= 6_000), spec.name
         if len(_compact(full)) > 6_000:
             large += 1
             assert "$defs" not in published[spec.name]
