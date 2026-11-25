@@ -179,6 +179,31 @@ def _read_results(ctx: ToolContext) -> ResultsDocument:
         return ResultsDocument.model_validate(json.load(handle))
 
 
+def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    if protocol:
+        path = protocol.method.arguments.get("table_path")
+    else:
+        analyses = reversed(read_analysis(ctx).get("analyses", []))
+        paths = ((call.get("arguments") or {}).get("table_path") for call in analyses)
+        path = next(filter(None, paths), None)
+    build = next((row for row in reversed(read_builder_definitions(ctx)) if path is None or row["path"] == path), {})
+    rules = next((row["population_rules"] for row in build.get("definitions", []) if row["key"] == "population"), {})
+    flow = []
+    for step, cells in build.get("cohort_flow", {}).items():
+        counts = {key: cells.get(key) for key in ("n", "excluded")}
+        counts = {key: value if isinstance(value, int) else None for key, value in counts.items()}
+        reason = None
+        if step in {"source_icu_stays", "first_icu_stay"} and "index_stay" in rules:
+            reason = f"index_stay={rules['index_stay']}"
+        elif rule := rules.get("criteria", {}).get(step):
+            reason = f"{rule['action']} {rule['key']} (missing_policy={rule['missing_policy']})"
+        flow.append(FlowStep(step=step, reason=reason, **counts))
+    return flow
+
+
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -210,7 +235,10 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
                     indexed[identity] = item
                 updates[section] = list(indexed.values())
         try:
-            document = ResultsDocument.model_validate({**prior, **updates})
+            merged = prior | updates
+            if not merged.get("cohort_flow"):
+                merged["cohort_flow"] = _builder_flow(ctx)
+            document = ResultsDocument.model_validate(merged)
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
