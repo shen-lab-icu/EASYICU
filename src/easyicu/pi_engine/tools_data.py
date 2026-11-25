@@ -61,6 +61,7 @@ from .receipts import write_cohort_flow
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
 _DIALYSIS_FLAGS = ("esrd_dialysis", "ph_dialysis", "renal_excl")
+_LOS_DEATH = {"los_icu": "icu_death", "los_hosp": "death"}
 _DIALYSIS_UNAVAILABLE = "history source not captured in this DB/extract"
 _FIXED_FOLLOWUP = {endpoint.followup_concept for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()}
 _ICU_FOLLOWUP = "icu_followup_hours"
@@ -313,6 +314,7 @@ DeclaredText = Annotated[str, Field(max_length=300, strict=True), AfterValidator
 class ConceptColumn(GetParams):
     window: Window | None = Field(default=None, description="Half-open ICU admission-relative window in hours.")
     aggregation: Literal["mean", "median", "min", "max", "first", "last", "sum", "count", "any"] | None = None
+    los_death: Literal["include", "survivors_only", "competing_declared"] = "include"
     missing_components: MissingComponents | None = None
     declare: dict[RuleSlot, DeclaredText] = Field(default_factory=dict)
 
@@ -322,6 +324,8 @@ class ConceptColumn(GetParams):
             raise ValueError("Supply a window and aggregation together for a timed concept.")
         if self.missing_components is not None and self.key not in AKI_REFERENCE_VALUES:
             raise ValueError("Missing-component modes apply to AKI reference values.")
+        if self.los_death != "include" and self.key not in _LOS_DEATH:
+            raise ValueError("los_death applies to LOS concepts")
         return self
 
 
@@ -1032,6 +1036,12 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     table = table.merge(values, on=id_col, how="left", validate="one_to_one")
                 else:
                     table[column.key] = pd.Series(dtype="float64")
+                if column.key in _LOS_DEATH:
+                    if "los_death" in column.model_fields_set:
+                        owner["los_death"] = column.los_death
+                    if stays and column.los_death == "survivors_only":
+                        survivors = ~terminal(_LOS_DEATH[column.key]).astype("boolean")
+                        table[column.key] = table[column.key].where(table[id_col].map(survivors).fillna(False))
                 semantics = _column_absence(column.key, database, source, record)
                 if semantics:
                     absence_semantics[column.key] = semantics

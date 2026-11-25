@@ -194,7 +194,7 @@ def test_urine_censoring_records_terminal_default(synthetic_builder, key):
         ("mech_vent", "window", "duration_table_unsupported"),
         ("other_vaso", "source_precedence", "equivalence_factors_undisclosed"),
         ("urine", "tie_break", "sum"),
-        ("los_icu", "censoring", "horizon_censor_exclude_unsupported_los_includes_deaths"),
+        ("los_icu", "censoring", "include"),
         ("total_input_ml", "censoring", "unspecified"),
         ("fluid_balance", "censoring", "unspecified"),
         ("fluid_balance_cumulative", "censoring", "unspecified"),

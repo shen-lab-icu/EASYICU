@@ -55,7 +55,7 @@ _FAMILY_DEFAULTS = {
     "outcome": {
         "source_precedence": "mortality_meaning_from_profile",
         "window": "followup_restarts_at_landmark",
-        "censoring": "horizon_censor_exclude_unsupported_los_includes_deaths",
+        "censoring": "horizon_censor_exclude_unsupported",
     },
 }
 
@@ -97,6 +97,7 @@ def _public_version(version, registered_version):
 
 def _rule_elements(record, producer, registered, declare, executed) -> dict[RuleSlot, RuleElement]:
     window = record["window"]
+    los_death = producer.get("los_death") or ("include" if record["key"] in {"los_icu", "los_hosp"} else None)
     windowed = isinstance(window, dict)
     clip = window.get("clip") if windowed else None
     defaults = _WINDOWED.copy() if windowed else {}
@@ -111,7 +112,7 @@ def _rule_elements(record, producer, registered, declare, executed) -> dict[Rule
         "source_precedence": record["linkage"] or producer.get("profile"),
         "window": {**window, **context} if windowed else None,
         "tie_break": record["aggregation"] if windowed else None,
-        "censoring": clip,
+        "censoring": los_death or clip,
         "missingness": producer.get("missing_components") or record["absence_semantics"],
         "code_list": _public_version(version, registered_version),
     }
@@ -122,13 +123,17 @@ def _rule_elements(record, producer, registered, declare, executed) -> dict[Rule
         origin = "engine_default" if value is None else "producer"
         value = default if value is None else value
         disclosure = ""
-        if slot == "censoring" and clip:
+        if slot == "censoring" and los_death:
+            origin = "declared" if "los_death" in producer else "engine_default"
+        elif slot == "censoring" and clip:
             origin = clip["origin"]
             if clip["end"] == "icu_discharge_or_death" and not window["builder_terminal_clipping"]:
                 disclosure = "Window not clipped at ICU discharge."
         elif slot in defaults:
             disclosure = f"Engine default: {_display(default).replace('_', ' ')}."
         applied = slot not in declare or slot in executed
+        if slot == "censoring":
+            applied = applied and los_death != "competing_declared"
         if slot in declare:
             if applied:
                 disclosure = f"{disclosure} Applied via typed setting ({_display(value)}).".strip()[:300]
