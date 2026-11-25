@@ -29,14 +29,14 @@ from easyicu.concept_output_sources import (
 )
 from easyicu.databases.profiles import get_packaged_registry
 from easyicu.databases.research_capabilities import ResearchCapabilityProfile, research_capability_profile
-from easyicu.datasource import ICUDataSource, LAB_AUDIT_ATTR, LAB_PRE_ICU_LOOKBACK_HOURS, LAB_WINDOW_HOURS
+from easyicu.datasource import ICUDataSource, LAB_AUDIT_ATTR, LAB_PRE_ICU_LOOKBACK_HOURS, LAB_WINDOW_HOURS, registered_source_config
 from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS, structural_outcome_unavailability
 from easyicu.patient_filter import PatientFilter
 from easyicu.research_agent.acquisition.first_icu_stay import COORDINATE_FLAG_COLUMN, COORDINATE_STAY_COLUMN
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
-from easyicu.resources import load_data_sources, matching_concept_variants, registered_definition, registered_variant_ids
+from easyicu.resources import matching_concept_variants, registered_definition, registered_variant_ids
 from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores import icu_mortality
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
@@ -372,7 +372,7 @@ def _column_absence(
         return "missing_is_unknown"
     if key == "rrt" and (
         record is None or not rrt_modalities_complete(database)
-        or not rrt_sources_resolved(ICUDataSource(load_data_sources().get(database), base_path=source))
+        or not rrt_sources_resolved(ICUDataSource(registered_source_config(database), base_path=source))
     ):
         return "missing_is_unknown"
     return "positive_only_event"
