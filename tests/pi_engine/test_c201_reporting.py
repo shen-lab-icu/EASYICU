@@ -101,6 +101,8 @@ def source(tmp_path, monkeypatch):
     monkeypatch.setattr(tools_data.icu_mortality, "load_icu_death", load_death)
     work = tmp_path / "work"
     work.mkdir()
+    private_dir = tmp_path / "private"
+    private_dir.mkdir(mode=0o700)
     return ToolContext(
         "synthetic",
         "synthetic",
@@ -108,6 +110,7 @@ def source(tmp_path, monkeypatch):
         {"database": "miiv", "path": str(tmp_path)},
         EngineConfig(engine="pi"),
         work / "guard.jsonl",
+        private_dir=private_dir,
     )
 
 
@@ -122,7 +125,7 @@ def test_flow_steps_follow_selection_order(source):
     result = _build(source)
     assert PUBLIC in result["files"], "ordered flow is a returned workspace artifact"
     exported = json.loads((source.workspace / PUBLIC).read_text(encoding="utf-8"))
-    exact = receipts.private_flow(source.workspace.parent, NAME)["cohort_flow"]
+    exact = receipts.private_flow(source.private_dir, NAME)["cohort_flow"]
     steps = [
         "source_icu_stays",
         "age",
@@ -178,18 +181,18 @@ def test_private_file_is_owner_only_and_run_scoped(source, tmp_path):
     second = study.create_run("synthetic", "second", source.source, source.config)
     for ctx in (first, second):
         result = _build(ctx)
-        private = ctx.workspace.parent / "private" / FILENAME
-        assert private.is_file(), "private receipt is a sibling of the workspace"
+        private = ctx.private_dir / FILENAME
+        assert private.is_file(), "receipt is written to the run's private directory"
         assert S_IMODE(private.parent.stat().st_mode) == 0o700
         assert S_IMODE(private.stat().st_mode) == 0o600
         assert not (ctx.workspace / "private").exists()
         different = (
-            receipts.private_flow(ctx.workspace.parent, NAME)["n_rows"]
+            receipts.private_flow(ctx.private_dir, NAME)["n_rows"]
             != result["data"]["n_rows"]
         )
         assert different
-    assert first.workspace.parent != second.workspace.parent
-    legacy = first.workspace.parent.parent / "legacy"
+    assert first.private_dir != second.private_dir
+    legacy = first.workspace.parent / "legacy"
     legacy.mkdir()
     assert set(run_directories(tmp_path)) == {first.workspace, second.workspace, legacy}
 
@@ -211,7 +214,7 @@ def test_private_aggregates_stay_out_of_outputs(source, monkeypatch):
     assert [item["path"] for item in reported] == [PUBLIC]
     assert all("private" not in Path(path).parts for path in result["files"])
 
-    private = source.workspace.parent / "private" / FILENAME
+    private = source.private_dir / FILENAME
     assert private.is_file()
 
     def capture(argv):
@@ -243,9 +246,9 @@ def test_private_aggregates_stay_out_of_outputs(source, monkeypatch):
 
 def test_private_aggregates_keep_exact_counts(source):
     result = _build(source)
-    private = source.workspace.parent / "private" / FILENAME
+    private = source.private_dir / FILENAME
     assert private.is_file(), "build persisted exact aggregate receipt"
-    exact = receipts.private_flow(source.workspace.parent, NAME)
+    exact = receipts.private_flow(source.private_dir, NAME)
     assert exact.keys() == {"cohort_flow", "n_rows", "non_missing"}
     correct_rows = exact["n_rows"] == 23 and exact["n_rows"] != result["data"]["n_rows"]
     assert correct_rows, "private table row count remains exact"

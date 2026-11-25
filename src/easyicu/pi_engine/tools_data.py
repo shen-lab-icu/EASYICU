@@ -751,6 +751,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         "n_rows": len(table),
                         "non_missing": non_missing,
                     },
+                    private_dir=ctx.private_dir,
                 )
     except _ColumnError as exc:
         return ToolResult(status="error", error_code="pe_population_unavailable", summary=str(exc), data=exc.detail)

@@ -122,8 +122,10 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         prefix=".replication-", dir=ctx.workspace.parent
     ) as directory:
         work = Path(directory) / "work"
+        private_dir = Path(directory) / "private"
         work.mkdir(mode=0o700)
-        target = replace(target, workspace=work)
+        private_dir.mkdir(mode=0o700)
+        target = replace(target, workspace=work, private_dir=private_dir)
         built = dispatch("pe_data_build_table", table, target)
         if built["status"] != "ok":
             if built.get("error_code") == "pe_column_unavailable":

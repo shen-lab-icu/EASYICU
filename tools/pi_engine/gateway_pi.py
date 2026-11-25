@@ -112,9 +112,18 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             return {"status": "error", "error_code": "invalid_tool_request", "summary": "Tool rejected by allowlist.", "data": {}, "files": [], "guard": "blocked"}
         receipts = importlib.import_module("easyicu.pi_engine.receipts")
         packet = self.run / "docs/literature"
-        ctx = ToolContext(session_id=f"pi-{self.run.name}", run_id=self.run.name, workspace=self.run / "work",
-                          source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl",
-                          literature_packet=packet if packet.is_dir() and not packet.is_symlink() else None)
+        ctx = ToolContext(
+            session_id=f"pi-{self.run.name}",
+            run_id=self.run.name,
+            workspace=self.run / "work",
+            source=self.source,
+            config=self.config,
+            guard_log=self.run / "work/guard_log.jsonl",
+            literature_packet=packet
+            if packet.is_dir() and not packet.is_symlink()
+            else None,
+            private_dir=self.run / "private",
+        )
         try:
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):

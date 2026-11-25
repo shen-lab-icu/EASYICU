@@ -35,21 +35,7 @@ def run_directories(copilot_root: Path, project_id: str | None = None, run_id: s
     project = _coordinate(project_id) if project_id is not None else "*"
     for path in namespace.glob(f"{project}/studies/*/runs/{run_id or '*'}"):
         if _RUN_ID.fullmatch(path.name) and _workspace_path(base, *path.relative_to(base).parts).is_dir():
-            work = _workspace_path(path, "work")
-            yield work if work.is_dir() else path
-
-
-def run_record_root(workspace: Path) -> Path:
-    """Resolve the lifecycle record location for a hosted run."""
-    run = workspace.parent
-    if (
-        workspace.name == "work"
-        and run.parent.name == "runs"
-        and (run / "receipts").is_dir()
-    ):
-        return run
-    return workspace
-
+            yield path
 
 def public_file(run: Path, name: str) -> Path | None:
     rel = PurePosixPath(name)
@@ -85,16 +71,17 @@ class EngineWorkspace:
         runs.mkdir(mode=0o700, parents=True, exist_ok=True)
         run = runs / run_id
         run.mkdir(mode=0o700)
-        (run / "receipts").mkdir(mode=0o700)
-        work = run / "work"
-        work.mkdir(mode=0o700)
         for d in _RUN_DIRECTORIES:
-            (work / d).mkdir(mode=0o700)
+            (run / d).mkdir(mode=0o700)
+        private_dir = _workspace_path(runs, ".private", run_id)
+        private_dir.parent.mkdir(mode=0o700, exist_ok=True)
+        private_dir.mkdir(mode=0o700)
         return ToolContext(
             session_id=session_id,
             run_id=run_id,
-            workspace=work,
+            workspace=run,
             source=MappingProxyType(dict(source)),
             config=config,
-            guard_log=work / "guard_log.jsonl",
+            guard_log=run / "guard_log.jsonl",
+            private_dir=private_dir,
         )

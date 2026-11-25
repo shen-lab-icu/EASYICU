@@ -54,6 +54,7 @@ class ToolContext:
     config: EngineConfig
     guard_log: Path  # JSONL, one line per model-visible output
     literature_packet: Path | None = None
+    private_dir: Path | None = None
 
 
 class ToolResult(BaseModel):

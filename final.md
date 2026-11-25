@@ -1,58 +1,59 @@
-STATUS: STOP existing singleton-files assertion requires an authorized update
+STATUS: DONE
 
-C201 writes ordered, rounded cohort flow to `results/cohort_flow_<name>.json`. The per-run `private/` receipt stores exact step counts, row totals, and column coverage for `receipts.private_flow`.
-Hosted and replication workspaces get isolated parents. Hosted lifecycle receipt and cancellation paths remain available.
-Product diff after Ruff range formatting (158 additions, 22 deletions, 180 changed lines). `cancel.py` +17/−7, `guard.py` +8/−0, `receipts.py` +39/−2, `tools_data.py` +60/−7, `tools_replication.py` +6/−2, `workspace.py` +27/−3, `launch_pi.py` +1/−1. Tests added in `tests/pi_engine/test_c201_reporting.py`.
-Failing first at `802efd5c5` — C201 pytest exit 1, 0 passed, 4 failed. Failures covered the missing ordered artifact, private sibling receipt, deliverables receipt entry, and exact receipt. C201 after the fix — pytest exit 0, 4 passed, 0 failed.
-Blocker at `tests/pi_engine/test_pm1a_data.py:122`. Its exact singleton `files` assertion conflicts with the required flow path. The base file had pytest exit 0, 18 passed, 0 failed. The existing assertion was left intact pending authorization.
-Ruff check passed. `lint-imports --no-cache` kept 7 contracts and broke 0. The filename guard admits the new artifact at the existing table-name limit. Archived replay applies to changes to manuscript gates.
-Offline `tools/pi_engine/run_engine_pi.sh DE1 "$TMPDIR/c201-de1-final" --stub --synthetic` exited 0. Run-root `private/` mode was 0700, the agent and compute mount probes passed, and deliverables contained no private paths. C201 pytest verifies the 0600 exact file on successful synthetic builds.
+Hosted runs stay at `runs/<run_id>` with their original receipt and cancel PID locations. Their explicit private directory is `runs/.private/<run_id>`. Bench sets `run/private`. Replication sets and cleans up its own temporary private directory. Contexts with no private directory publish only the rounded flow.
+Combined C201+C201b product diff against `802efd5c5` after Ruff range formatting totals 151 changed lines (+137/−14, cap 180). `cancel.py` +0/−0, `contracts.py` +1/−0, `guard.py` +8/−0, `receipts.py` +34/−0, `tools_data.py` +61/−7, `tools_replication.py` +8/−2, `workspace.py` +12/−1, `gateway_pi.py` +12/−3, `launch_pi.py` +1/−1.
+`git diff 802efd5c5 -- src/easyicu/pi_engine/cancel.py src/easyicu/pi_engine/workspace.py` shows only the `.private` creation and its context assignment in `EngineWorkspace.create_run`.
+Manuscript gate and replay code match the base. The existing cohort-flow filename allowance is retained. Archived manuscript replay was outside this layout change.
+Failing first at `b0701d559` for `test_c201b_private_workspace.py` (pytest exit 1, 0 passed, 3 failed) and the original singleton assertion in `test_pm1a_data.py` (pytest exit 1, 17 passed, 1 failed).
+Ruff check passed and `lint-imports --no-cache` kept 7 contracts with 0 broken. The full segmented suite remains a merge-batch check.
+Both `tools/pi_engine/run_engine_pi.sh DE1 <scratch> --stub --synthetic` runs exited 0. The second added a scratch-only synthetic build round and extraction fixture to exercise real dispatch and writing. Run-root private/ mode 0700, private/cohort_flow_*.json mode 0600. Exact flow absent from workspace and deliverables. Rounded flow present under workspace results. Agent and compute mount probes passed.
 
-| Mutation in scratch | Expected assertion that failed | Result |
-| --- | --- | --- |
-| Sort steps instead of using application order | `test_c201_reporting.py:144` reports every step in application order | pytest exit 1 |
-| Place the exact file under the workspace | `test_c201_reporting.py:182` finds the sibling receipt | pytest exit 1 |
-| Remove suppression of public column coverage before dispatch | `test_c201_reporting.py:203` requires suppression | pytest exit 1 |
-| Apply public rounding to the private receipt | `test_c201_reporting.py:251` requires the exact row count | pytest exit 1 |
-| Remove the filename-length compatibility path | `test_c201_reporting.py:171` requires the guard to pass | pytest exit 1 |
+| Scratch mutation | Failing assertion | Result |
+|---|---|---|
+| Sort flow steps alphabetically | `test_c201_reporting.py:147` step order | pytest exit 1 |
+| Place exact flow inside the workspace | `test_c201_reporting.py:185` explicit private receipt exists | pytest exit 1 |
+| Remove public column coverage suppression | `test_c201_reporting.py:206` small coverage suppressed before dispatch | pytest exit 1 |
+| Round the exact private row count | `test_c201_reporting.py:254` private row count stays exact | pytest exit 1 |
+| Drop the long cohort-flow filename allowance | `test_c201_reporting.py:174` longest valid name passes the guard | pytest exit 1 |
+| Fall back to the workspace parent when the owner is unset | `test_c201b_private_workspace.py:56` only public flow exists | pytest exit 1 |
+| Remove the run-coordinate filter from wildcard listing | `test_c201b_private_workspace.py:43` Copilot excludes the hidden receipt | pytest exit 1 |
+| Pass the primary private directory to the replication build | `test_c201b_private_workspace.py:125` primary receipt bytes are unchanged | pytest exit 1 |
+| Append an unexpected result path | `test_pm1a_data.py:122` exact table-and-flow list | pytest exit 1 |
+| Omit the public flow path | `test_pm1a_data.py:122` exact table-and-flow list | pytest exit 1 |
 
-Run one file per command with `~/easyicu_dev9/venv311/bin/python -m pytest -q <file> --basetemp=$TMPDIR/bt_<n> -p no:cacheprovider --tb=no --show-capture=no` and `PYTHONPATH=$PWD/src:$PWD:$RUN_WW3_GUARD`. Mutation runs selected the named test.
+Each table entry ran with `PYTHONPATH=$PWD/src:$PWD:$RUN_WW3_GUARD ~/easyicu_dev9/venv311/bin/python -m pytest -q <file> --basetemp=$TMPDIR/bt_<n> -p no:cacheprovider --tb=no --show-capture=no`. The module graph also used `-m ""`. Offline sandbox tests ran directly after a nested bwrap capability error. The Copilot contract file passed on retry.
+The table covers `tests/pi_engine/`, `tests/webserver/copilot/`, and the named governance, core, and authority files.
 
-- tests/pi_engine/test_c187_absence_semantics.py — pytest exit 0, 19 passed, 0 failed
-- tests/pi_engine/test_c195_definitions.py — pytest exit 0, 17 passed, 0 failed
-- tests/pi_engine/test_c196_landmark.py — pytest exit 0, 11 passed, 0 failed
-- tests/pi_engine/test_c197_sandbox_literature.py — pytest exit 0, 14 passed, 0 failed
-- tests/pi_engine/test_c201_reporting.py — pytest exit 0, 4 passed, 0 failed
-- tests/pi_engine/test_im1_signals.py — pytest exit 0, 8 passed, 0 failed
-- tests/pi_engine/test_im2_safeguards.py — pytest exit 0, 32 passed, 0 failed
-- tests/pi_engine/test_m1c_results.py — pytest exit 0, 9 passed, 0 failed
-- tests/pi_engine/test_m4_cancel_tree.py — pytest exit 0, 3 passed, 0 failed
-- tests/pi_engine/test_m4_copilot.py — pytest exit 0, 1 passed, 0 failed
-- tests/pi_engine/test_m4_endpoints.py — pytest exit 0, 1 passed, 0 failed
-- tests/pi_engine/test_m4_registry.py — pytest exit 0, 4 passed, 0 failed
-- tests/pi_engine/test_m4_workspace.py — pytest exit 0, 4 passed, 0 failed
-- tests/pi_engine/test_m5_guard.py — pytest exit 0, 31 passed, 0 failed
-- tests/pi_engine/test_m5_sandbox.py — pytest exit 0, 22 passed, 0 failed
-- tests/pi_engine/test_pe8_carryover.py — pytest exit 0, 4 passed, 0 failed
-- tests/pi_engine/test_pm1a_data.py — pytest exit 1, 17 passed, 1 failed
-- tests/pi_engine/test_pm1b_methods.py — pytest exit 0, 52 passed, 0 failed
-- tests/pi_engine/test_pm2_skills.py — pytest exit 0, 29 passed, 0 failed
-- tests/pi_engine/test_pm3_validators.py — pytest exit 0, 24 passed, 0 failed
-- tests/pi_engine/test_pm7_harness.py — pytest exit 0, 22 passed, 0 failed
-- tests/pi_engine/test_pm8_ideas.py — pytest exit 0, 7 passed, 0 failed
-- tests/pi_engine/test_pmp_paraphrase_set.py — pytest exit 0, 8 passed, 0 failed
-- tests/pi_engine/test_pmr_roles_and_workflow.py — pytest exit 0, 5 passed, 0 failed
-- tests/pi_engine/test_pmr_subagent_guard.py — pytest exit 0, 7 passed, 0 failed
-- tests/pi_engine/test_u4_skill_triggers.py — pytest exit 0, 15 passed, 0 failed
-- tests/pi_engine/test_w2_validators.py — pytest exit 0, 91 passed, 0 failed
-- tests/pi_engine/test_w2b_validators.py — pytest exit 0, 39 passed, 0 failed
-- tests/pi_engine/test_w3_subagents.py — pytest exit 0, 7 passed, 0 failed
-- tests/pi_engine/test_w6_tools.py — pytest exit 0, 33 passed, 0 failed
-- tests/pi_engine/test_xr2_replication_skills.py — pytest exit 0, 4 passed, 0 failed
-- tests/pi_engine/test_xr_replicate.py — pytest exit 0, 24 passed, 0 failed
-- tests/governance/test_static_architecture_policy.py — pytest exit 0, 2 passed, 0 failed
-- tests/governance/test_research_agent_module_graph.py -m "" — pytest exit 0, 16 passed, 0 failed
-- tests/governance/test_repository_hygiene.py — pytest exit 0, 5 passed, 0 failed
-- tests/governance/test_arch_measure.py — pytest exit 0, 35 passed, 0 failed
-- tests/research_agent/core/test_package_dependency_directions.py — pytest exit 0, 7 passed, 0 failed
-- tests/research_agent/authority/test_execution_kernel_identity.py — pytest exit 0, 9 passed, 0 failed
+| Test | Test | Test | Test |
+|---|---|---|---|
+| `test_c187_absence_semantics.py` — pytest exit 0, 19 passed, 0 failed | `test_c195_definitions.py` — pytest exit 0, 17 passed, 0 failed | `test_c196_landmark.py` — pytest exit 0, 11 passed, 0 failed | `test_c197_sandbox_literature.py` — pytest exit 0, 14 passed, 0 failed |
+| `test_c201_reporting.py` — pytest exit 0, 4 passed, 0 failed | `test_c201b_private_workspace.py` — pytest exit 0, 3 passed, 0 failed | `test_im1_signals.py` — pytest exit 0, 8 passed, 0 failed | `test_im2_safeguards.py` — pytest exit 0, 32 passed, 0 failed |
+| `test_m1c_results.py` — pytest exit 0, 9 passed, 0 failed | `test_m4_cancel_tree.py` — pytest exit 0, 3 passed, 0 failed | `test_m4_copilot.py` — pytest exit 0, 1 passed, 0 failed | `test_m4_endpoints.py` — pytest exit 0, 1 passed, 0 failed |
+| `test_m4_registry.py` — pytest exit 0, 4 passed, 0 failed | `test_m4_workspace.py` — pytest exit 0, 4 passed, 0 failed | `test_m5_guard.py` — pytest exit 0, 31 passed, 0 failed | `test_m5_sandbox.py` — pytest exit 0, 22 passed, 0 failed |
+| `test_pe8_carryover.py` — pytest exit 0, 4 passed, 0 failed | `test_pm1a_data.py` — pytest exit 0, 18 passed, 0 failed | `test_pm1b_methods.py` — pytest exit 0, 52 passed, 0 failed | `test_pm2_skills.py` — pytest exit 0, 29 passed, 0 failed |
+| `test_pm3_validators.py` — pytest exit 0, 24 passed, 0 failed | `test_pm7_harness.py` — pytest exit 0, 22 passed, 0 failed | `test_pm8_ideas.py` — pytest exit 0, 7 passed, 0 failed | `test_pmp_paraphrase_set.py` — pytest exit 0, 8 passed, 0 failed |
+| `test_pmr_roles_and_workflow.py` — pytest exit 0, 5 passed, 0 failed | `test_pmr_subagent_guard.py` — pytest exit 0, 7 passed, 0 failed | `test_u4_skill_triggers.py` — pytest exit 0, 15 passed, 0 failed | `test_w2_validators.py` — pytest exit 0, 91 passed, 0 failed |
+| `test_w2b_validators.py` — pytest exit 0, 39 passed, 0 failed | `test_w3_subagents.py` — pytest exit 0, 7 passed, 0 failed | `test_w6_tools.py` — pytest exit 0, 33 passed, 0 failed | `test_xr2_replication_skills.py` — pytest exit 0, 4 passed, 0 failed |
+| `test_xr_replicate.py` — pytest exit 0, 24 passed, 0 failed | `test_static_architecture_policy.py` — pytest exit 0, 2 passed, 0 failed | `test_research_agent_module_graph.py` — pytest exit 0, 16 passed, 0 failed | `test_repository_hygiene.py` — pytest exit 0, 5 passed, 0 failed |
+| `test_arch_measure.py` — pytest exit 0, 35 passed, 0 failed | `test_package_dependency_directions.py` — pytest exit 0, 7 passed, 0 failed | `test_execution_kernel_identity.py` — pytest exit 0, 9 passed, 0 failed | `test_pi_copilot_agent_plan_planned_window.py` — pytest exit 0, 7 passed, 0 failed |
+| `test_pi_copilot_analysis_projection.py` — pytest exit 0, 2 passed, 0 failed | `test_pi_copilot_api_model_step.py` — pytest exit 0, 3 passed, 0 failed | `test_pi_copilot_bare_continuation.py` — pytest exit 0, 4 passed, 0 failed | `test_pi_copilot_codex_gateway.py` — pytest exit 0, 2 passed, 0 failed |
+| `test_pi_copilot_codex_registry.py` — pytest exit 0, 1 passed, 0 failed | `test_pi_copilot_cohort_eligibility.py` — pytest exit 0, 56 passed, 0 failed | `test_pi_copilot_cohort_selection_route.py` — pytest exit 0, 1 passed, 0 failed | `test_pi_copilot_cohort_selection_ui.py` — pytest exit 0, 5 passed, 0 failed |
+| `test_pi_copilot_connect_later.py` — pytest exit 0, 4 passed, 0 failed | `test_pi_copilot_context_memory.py` — pytest exit 0, 11 passed, 0 failed, 1 skipped | `test_pi_copilot_contract.py` — pytest exit 0, 155 passed, 0 failed | `test_pi_copilot_conversation_model.py` — pytest exit 0, 101 passed, 0 failed |
+| `test_pi_copilot_coordinate_readings.py` — pytest exit 0, 34 passed, 0 failed | `test_pi_copilot_data_workbench.py` — pytest exit 0, 17 passed, 0 failed | `test_pi_copilot_demo_assets.py` — pytest exit 0, 3 passed, 0 failed | `test_pi_copilot_design_recovery.py` — pytest exit 0, 7 passed, 0 failed |
+| `test_pi_copilot_execution_retry_futility.py` — pytest exit 0, 11 passed, 0 failed | `test_pi_copilot_exposure_arrangement.py` — pytest exit 0, 8 passed, 0 failed | `test_pi_copilot_extensions.py` — pytest exit 0, 3 passed, 0 failed | `test_pi_copilot_extraction_handoff.py` — pytest exit 0, 4 passed, 0 failed |
+| `test_pi_copilot_extraction_workspace.py` — pytest exit 0, 12 passed, 0 failed | `test_pi_copilot_first_turn_source.py` — pytest exit 0, 1 passed, 0 failed, 5 skipped | `test_pi_copilot_gateway.py` — pytest exit 0, 38 passed, 0 failed, 7 skipped | `test_pi_copilot_icd_cohort_preview.py` — pytest exit 0, 5 passed, 0 failed |
+| `test_pi_copilot_install.py` — pytest exit 0, 3 passed, 0 failed | `test_pi_copilot_literature_dedup.py` — pytest exit 0, 2 passed, 0 failed | `test_pi_copilot_literature_projection.py` — pytest exit 0, 17 passed, 0 failed | `test_pi_copilot_literature_reader.py` — pytest exit 0, 32 passed, 0 failed |
+| `test_pi_copilot_message_actions.py` — pytest exit 0, 27 passed, 0 failed | `test_pi_copilot_multi_database.py` — pytest exit 0, 38 passed, 0 failed | `test_pi_copilot_multiprocess_locking.py` — pytest exit 0, 2 passed, 0 failed | `test_pi_copilot_node_program_stdin.py` — pytest exit 0, 2 passed, 0 failed |
+| `test_pi_copilot_offers_no_plan_the_launch_refuses.py` — pytest exit 0, 9 passed, 0 failed | `test_pi_copilot_outbound_effort.py` — pytest exit 0, 0 passed, 0 failed, 1 skipped | `test_pi_copilot_outcome_scope.py` — pytest exit 0, 7 passed, 0 failed | `test_pi_copilot_package_revalidation.py` — pytest exit 0, 3 passed, 0 failed |
+| `test_pi_copilot_pending_plan_visibility.py` — pytest exit 0, 5 passed, 0 failed | `test_pi_copilot_pipeline_route_authority.py` — pytest exit 0, 30 passed, 0 failed | `test_pi_copilot_plan_decision_route.py` — pytest exit 0, 2 passed, 0 failed | `test_pi_copilot_plan_decisions.py` — pytest exit 0, 58 passed, 0 failed |
+| `test_pi_copilot_plan_first_entry.py` — pytest exit 0, 9 passed, 0 failed, 10 skipped | `test_pi_copilot_plan_first_handoff.py` — pytest exit 0, 9 passed, 0 failed | `test_pi_copilot_plan_projection.py` — pytest exit 0, 9 passed, 0 failed | `test_pi_copilot_plan_reentry.py` — pytest exit 0, 10 passed, 0 failed |
+| `test_pi_copilot_plan_review_progress.py` — pytest exit 0, 21 passed, 0 failed | `test_pi_copilot_plan_supersession.py` — pytest exit 0, 1 passed, 0 failed | `test_pi_copilot_preparation_replay.py` — pytest exit 0, 19 passed, 0 failed | `test_pi_copilot_preview_security.py` — pytest exit 0, 13 passed, 0 failed |
+| `test_pi_copilot_primary_endpoint_confirmation.py` — pytest exit 0, 40 passed, 0 failed | `test_pi_copilot_project_previews.py` — pytest exit 0, 11 passed, 0 failed | `test_pi_copilot_projection_safety.py` — pytest exit 0, 5 passed, 0 failed | `test_pi_copilot_provider_config.py` — pytest exit 0, 34 passed, 0 failed |
+| `test_pi_copilot_provider_model_discovery.py` — pytest exit 0, 42 passed, 0 failed | `test_pi_copilot_proxy_cache.py` — pytest exit 0, 0 passed, 0 failed, 1 skipped | `test_pi_copilot_question_wording.py` — pytest exit 0, 127 passed, 0 failed | `test_pi_copilot_reference_ui.py` — pytest exit 0, 25 passed, 0 failed |
+| `test_pi_copilot_regeneration_origin.py` — pytest exit 0, 12 passed, 0 failed | `test_pi_copilot_repeated_stay_default.py` — pytest exit 0, 22 passed, 0 failed | `test_pi_copilot_replay_persistence.py` — pytest exit 0, 21 passed, 0 failed | `test_pi_copilot_report_repair.py` — pytest exit 0, 19 passed, 0 failed |
+| `test_pi_copilot_research_context.py` — pytest exit 0, 40 passed, 0 failed | `test_pi_copilot_research_workflow.py` — pytest exit 0, 235 passed, 0 failed | `test_pi_copilot_resource_lifecycle.py` — pytest exit 0, 7 passed, 0 failed | `test_pi_copilot_resume_history_policy.py` — pytest exit 0, 16 passed, 0 failed |
+| `test_pi_copilot_retry_run_coordinate.py` — pytest exit 0, 9 passed, 0 failed | `test_pi_copilot_review_question_visibility.py` — pytest exit 0, 10 passed, 0 failed | `test_pi_copilot_routes.py` — pytest exit 0, 21 passed, 0 failed | `test_pi_copilot_security_workflow.py` — pytest exit 0, 1 passed, 0 failed |
+| `test_pi_copilot_seed_lineage.py` — pytest exit 0, 7 passed, 0 failed | `test_pi_copilot_session_effort.py` — pytest exit 0, 2 passed, 0 failed | `test_pi_copilot_sidecar_turns.py` — pytest exit 0, 1 passed, 0 failed, 2 skipped | `test_pi_copilot_static.py` — pytest exit 0, 156 passed, 0 failed |
+| `test_pi_copilot_study_readings_ui.py` — pytest exit 0, 5 passed, 0 failed | `test_pi_copilot_survival_configuration.py` — pytest exit 0, 21 passed, 0 failed | `test_pi_copilot_tool_catalog.py` — pytest exit 0, 22 passed, 0 failed, 1 skipped | `test_pi_copilot_tool_errors.py` — pytest exit 0, 1 passed, 0 failed |
+| `test_pi_copilot_trajectory_configuration.py` — pytest exit 0, 13 passed, 0 failed | `test_pi_copilot_trial_proposal.py` — pytest exit 0, 207 passed, 0 failed | `test_pi_copilot_turn_authority.py` — pytest exit 0, 166 passed, 0 failed | `test_pi_copilot_user_visible_text.py` — pytest exit 0, 11 passed, 0 failed |
+| `test_pi_copilot_workspace.py` — pytest exit 0, 90 passed, 0 failed |  |  |  |

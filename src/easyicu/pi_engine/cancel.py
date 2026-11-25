@@ -9,8 +9,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .workspace import run_record_root
-
 PIDS_FILE = "run_pids.jsonl"
 DEFAULT_GRACE_SECONDS = 1.5
 MAX_GRACE_SECONDS = 5.0
@@ -19,11 +17,11 @@ _CANCELLED: set[Path] = set()
 _GROUPS: dict[Path, dict[int, dict[str, Any]]] = {}
 
 def pids_file(workspace: Path) -> Path:
-    return run_record_root(workspace.resolve()) / PIDS_FILE
+    return workspace.resolve() / PIDS_FILE
 
 def is_cancelled(workspace: Path) -> bool:
     with _LOCK:
-        return run_record_root(workspace.resolve()) in _CANCELLED
+        return workspace.resolve() in _CANCELLED
 
 def _read_entries(ws: Path) -> dict[int, dict[str, Any]]:
     with _LOCK:
@@ -40,7 +38,7 @@ def _read_entries(ws: Path) -> dict[int, dict[str, Any]]:
     return merged
 
 def recorded_processes(workspace: Path) -> list[dict[str, Any]]:
-    return list(_read_entries(run_record_root(workspace.resolve())).values())
+    return list(_read_entries(workspace.resolve()).values())
 
 def _signal_group(pgid: int, sig: int) -> bool:
     if pgid <= 0 or pgid == os.getpgrp():
@@ -54,7 +52,7 @@ def _signal_group(pgid: int, sig: int) -> bool:
         return True
 
 def record_process(workspace: Path, pid: int, pgid: int | None = None, *, kind: str = "child") -> bool:
-    ws = run_record_root(workspace.resolve())
+    ws = workspace.resolve()
     try:
         group = int(pgid) if pgid is not None else os.getpgid(pid)
     except OSError:
@@ -77,18 +75,10 @@ def record_process(workspace: Path, pid: int, pgid: int | None = None, *, kind: 
     _signal_group(group, signal.SIGKILL)
     return False
 
-def cancel_run(
-    workspace: Path,
-    *,
-    grace_seconds: float = DEFAULT_GRACE_SECONDS,
-    on_abort: Callable[[], None] | None = None,
-) -> list[int]:
-    ws = run_record_root(workspace.resolve())
-    grace = max(0.05, min(float(grace_seconds), MAX_GRACE_SECONDS))
-    termed = set()
+def cancel_run(workspace: Path, *, grace_seconds: float = DEFAULT_GRACE_SECONDS, on_abort: Callable[[], None] | None = None) -> list[int]:
+    ws, grace, termed = workspace.resolve(), max(0.05, min(float(grace_seconds), MAX_GRACE_SECONDS)), set()
     with _LOCK:
         _CANCELLED.add(ws)
-
     def _term_new() -> set[int]:
         pgids = {int(e["pgid"]) for e in _read_entries(ws).values()}
         for g in pgids - termed:
@@ -111,7 +101,7 @@ def cancel_run(
     return sorted(_read_entries(ws))
 
 def clear_run(workspace: Path) -> None:
-    ws = run_record_root(workspace.resolve())
+    ws = workspace.resolve()
     with _LOCK:
         _CANCELLED.discard(ws)
         _GROUPS.pop(ws, None)

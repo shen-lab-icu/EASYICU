@@ -1,7 +1,6 @@
 """Per-run receipt writer and reader for pi_engine."""
 from __future__ import annotations
 import json
-import os
 from collections.abc import Collection, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +12,7 @@ from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_definitions import is_definition_record
 from .contracts import ToolContext
-from .workspace import atomic_write, public_file, run_record_root
+from .workspace import atomic_write, public_file
 
 RECEIPT_FILE = "receipts/run_receipt.json"
 _FINDING_FIELDS = ("severity", "code", "message", "fix_hint", "location")
@@ -27,31 +26,33 @@ def read_receipt(run: Path) -> dict[str, Any] | None:
     return json.loads(path.read_bytes()) if path else None
 
 
-def private_flow(run_root: Path, name: str) -> dict[str, Any]:
+def private_flow(private_dir: Path, name: str) -> dict[str, Any]:
     """Read exact aggregate counts from the reviewer-only side of a run."""
-    with AnchoredDirectory.open(run_root / "private") as directory:
+    with AnchoredDirectory.open(private_dir) as directory:
         with directory.open_regular(f"cohort_flow_{name}.json") as handle:
             return json.load(handle)
 
 
 def write_cohort_flow(
-    workspace: Path, name: str, public: list[dict], exact: dict
+    workspace: Path,
+    name: str,
+    public: list[dict],
+    exact: dict,
+    *,
+    private_dir: Path | None = None,
 ) -> str:
     filename = f"cohort_flow_{name}.json"
     public_json = (json.dumps(public, indent=2) + "\n").encode()
-    exact_json = (json.dumps(exact, indent=2) + "\n").encode()
     with (
         secure_directory_tree(workspace, ("results",), create=True) as results,
-        secure_directory_tree(workspace.parent, ("private",), create=True) as private,
         AnchoredDirectory.open(results.path) as public_dir,
-        AnchoredDirectory.open(private.path) as private_dir,
     ):
-        if private.fd is not None:
-            os.fchmod(private.fd, 0o700)
         results.assert_still_selected()
-        private.assert_still_selected()
+        if private_dir is not None:
+            exact_json = (json.dumps(exact, indent=2) + "\n").encode()
+            with AnchoredDirectory.open(private_dir) as directory:
+                directory.replace_bytes(filename, exact_json)
         public_dir.replace_bytes(filename, public_json)
-        private_dir.replace_bytes(filename, exact_json)
     return f"results/{filename}"
 
 
@@ -71,11 +72,7 @@ class RunReceipt:
     def _write(self) -> None:
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [item for rows in self._findings.values() for item in rows]
-        content = json.dumps(self._receipt, indent=2) + "\n"
-        atomic_write(self._path, content)
-        root = run_record_root(self.run.workspace)
-        if root != self.run.workspace:
-            atomic_write(root / RECEIPT_FILE, content)
+        atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
         with self._lock:
