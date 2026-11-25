@@ -371,3 +371,27 @@ def test_first_use_cache_keeps_at_most_64_runs(workspace):
     assert len(registry._SKILL_USES) == 64
     evicted = registry.dispatch(SOURCES, {}, replace(ctx, run_id="run-0"))
     assert evicted["skills"][0].get("excerpt")
+
+
+
+def test_gateway_reads_front_matter_and_excerpt_from_locked_skills(workspace, monkeypatch):
+    packaged, ctx = workspace
+    _skill(packaged, "guidance", tools=("pe_unrelated",), sections={SOURCES: "Packaged guidance."})
+    locked = ctx.workspace / "locked_skills"
+    nested = locked / "pi_skills"
+    nested.mkdir(parents=True)
+    _skill(nested, "guidance", tools=(SOURCES,), sections={SOURCES: "Locked snapshot guidance."})
+    monkeypatch.chdir(ctx.workspace)
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
+    gateway_module = import_module("gateway_pi")
+    monkeypatch.setattr(gateway_module, "bound_source", lambda *_: {})
+    with gateway_module.PiGateway(
+        Path("gateway.sock"), run=ctx.workspace, stage={}, config=ctx.config, allowed_tools={SOURCES},
+        model="stub", stub=True, relay=None, api_key=None, proxy_env=None, node_bin=None,
+        pi_modules=None, event_sink=io.StringIO(), guard_sink=io.StringIO(), events_cls=list,
+        utc_now_fn=lambda: "", skills_dir=locked,
+    ) as gateway:
+        first = gateway.dispatch_tool(SOURCES, {})["skills"]
+        second = gateway.dispatch_tool(SOURCES, {})["skills"]
+    assert first == [{"skill": "guidance", "section": SOURCES, "excerpt": "Locked snapshot guidance."}]
+    assert second == [{"skill": "guidance", "section": SOURCES}]

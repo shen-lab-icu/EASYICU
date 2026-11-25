@@ -9,7 +9,7 @@ from collections import OrderedDict
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar, copy_context
 from fnmatch import fnmatchcase
-from functools import cache
+from functools import lru_cache
 from importlib import import_module
 from threading import Lock
 from typing import Any
@@ -160,10 +160,10 @@ def _section_text(body):
     }
 
 
-@cache
-def _skill_metadata(directory):
+@lru_cache
+def _skill_metadata(paths):
     skills = []
-    for path in sorted(directory.glob("*.md")):
+    for path in paths:
         try:
             text = path.read_text(encoding="utf-8-sig")
             match = re.match(r"(?ms)\A---[ \t]*\n(.*?)^---[ \t]*\n(.*)", text)
@@ -198,11 +198,11 @@ def _skill_pointers(name: str, params: Any, ctx: ToolContext):
         columns = params.concepts + params.outcome_columns()
     families = {_rule_family(column.key, for_skill=True) for column in columns}
     default = "windowed_default" if any(c.window is not None for c in columns) else None
-    ranked = []
-    window = None
+    ranked, window = [], None
     disabled = ctx.config.disabled_skills
     method_name = name.removeprefix("pe_methods_")
-    for path, triggers, sections in _skill_metadata(config._SKILLS_DIR):
+    paths = config.skill_files(ctx.skills_dir, recursive=ctx.skills_dir is not None)
+    for path, triggers, sections in _skill_metadata(tuple(paths)):
         if path.stem in disabled or path.name in disabled:
             continue
         globs = [pattern for pattern in triggers["tools"] if fnmatchcase(name, pattern)]
