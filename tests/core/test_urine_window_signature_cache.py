@@ -88,3 +88,44 @@ def test_rolling_uses_the_validated_indexer():
     indexer = _CollectionIndexer(index_array=left)
     expected = pd.Series(values).rolling(indexer, min_periods=1).max().to_numpy()
     assert np.array_equal(window_availability(times, left, valid), expected, equal_nan=True)
+
+
+def test_window_availability_reuses_signature_cache(monkeypatch):
+    import inspect
+
+    import numpy as np
+
+    from easyicu.scores import urine_output
+
+    urine_output._function_signature.cache_clear()
+    signature = inspect.signature
+    calls = []
+
+    def count_signature(obj, *args, **kwargs):
+        calls.append(obj)
+        return signature(obj, *args, **kwargs)
+
+    monkeypatch.setattr(inspect, "signature", count_signature)
+    source_times = np.array([1.0, 2.0, 3.0])
+    left = np.array([0, 0, 1])
+    valid = np.array([True, True, True])
+    for _ in range(10):
+        urine_output.window_availability(source_times, left, valid)
+
+    assert 0 < len(calls) <= 2
+
+
+def test_window_availability_rejects_mismatched_indexer_signature(monkeypatch):
+    import numpy as np
+    import pytest
+
+    from easyicu.scores import urine_output
+
+    def wrong_bounds(self, num_values, min_periods, center, closed, step, extra=None):
+        return np.zeros(num_values, dtype=int), np.arange(1, num_values + 1)
+
+    monkeypatch.setattr(urine_output._CollectionIndexer, "get_window_bounds", wrong_bounds)
+    with pytest.raises(ValueError):
+        urine_output.window_availability(
+            np.array([1.0, 2.0]), np.array([0, 0]), np.array([True, True])
+        )
