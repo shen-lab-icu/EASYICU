@@ -198,12 +198,14 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
                     for x in [*prior.get(section, []), *u]:
                         x['variant'] = (x.get('variant') or '').strip() or None
                     refined = {(x["role"], x["key"]) for x in u if x.get("variant")}
-                    # A later bare entry is kept on purpose; no variant is guessed.
-                    prior[section] = [x for x in prior[section] if x.get("variant") or (x["role"], x["key"]) not in refined or superseded.append(f"{x['role']}:{x['key']}")]
-                    updates[section] = [x for x in u if x.get("variant") or (x.get("role"), x.get("key")) not in refined]
+                    # Bare definitions with a refined twin are dropped.
                 indexed = {}
                 for item in (*prior.get(section, ()), *updates[section]):
                     identity = tuple(item.get(field) for field in fields) if fields else item
+                    if section == "definitions" and identity[:2] in refined and not identity[2]:
+                        if item in prior[section]:
+                            superseded.append(f"{item['role']}:{item['key']}")
+                        continue
                     indexed[identity] = item
                 updates[section] = list(indexed.values())
         try:
