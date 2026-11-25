@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -128,6 +129,14 @@ def replay(official_raw, tmp_path, monkeypatch):
         "Path('section-two-ran').touch()\n",
         encoding="utf-8",
     )
+    script.write_text(
+        script.read_text(encoding="utf-8")
+        + "\nimport pandas as pd\n"
+        + 'count = len(pd.read_parquet("tables/synthetic.parquet"))\n'
+        + 'if count == 0: raise SystemExit("Empty synthetic table")\n'
+        + 'Path("results/sandbox_row_count.txt").write_text(str(count))\n',
+        encoding="utf-8",
+    )
     original = subprocess.run(
         [sys.executable, str(script)],
         cwd=workspace,
@@ -136,6 +145,7 @@ def replay(official_raw, tmp_path, monkeypatch):
         timeout=60,
     )
     assert original.returncode == 0
+    assert int((workspace / "results/sandbox_row_count.txt").read_text()) > 0
     (workspace / "section-two-ran").unlink()
     (run / "guard.jsonl").write_text(
         json.dumps({"order": 1, "tool": SANDBOX, "status": "ok", "sandbox_script": relative})
@@ -249,6 +259,24 @@ def test_generated_analysis_reproduces_estimates(replay, tmp_path, mode):
         recorded_values, estimate_values(replace(replay.ctx, workspace=target)),
         target, mismatch=False,
     )
+
+
+def test_generated_analysis_rebuilds_table_in_fresh_workspace(replay, tmp_path):
+    recorded = estimate_values(replay.ctx)
+    workspace = tmp_path / "fresh-workspace"
+    deliverables = workspace / "deliverables"
+    deliverables.mkdir(parents=True)
+    exported = deliverables / "analysis.py"
+    shutil.copy2(replay.path, exported)
+    assert not (workspace / "tables").exists()
+
+    result = execute(SimpleNamespace(**{**vars(replay), "path": exported}), tmp_path, workspace)
+
+    assert result.returncode == 0
+    assert (workspace / "tables/synthetic.parquet").is_file()
+    assert int((workspace / "results/sandbox_row_count.txt").read_text()) > 0
+    replayed = estimate_values(replace(replay.ctx, workspace=workspace))
+    check_deviations(recorded, replayed, workspace, mismatch=False)
 
 
 def test_generated_analysis_rejects_bad_binding_and_estimate_drift(replay, tmp_path):
