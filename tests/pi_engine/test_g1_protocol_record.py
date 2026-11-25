@@ -1,11 +1,15 @@
 import json
 from copy import deepcopy
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from easyicu.pi_engine import discovery_safeguards as safeguards
 from easyicu.pi_engine import registry
+from easyicu.pi_engine import tools_methods
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.research_agent.canonical_json import canonical_json
 
 
 @pytest.fixture
@@ -264,3 +268,42 @@ def test_question_length_is_bounded(ctx):
         _freeze(ctx, _legacy() | {"question": "a " * 1001}).get("error_code")
         == "pe_invalid_arguments"
     )
+
+
+def test_unbound_analysis_is_identical_after_freeze_and_amendment(ctx, monkeypatch):
+    spec = _protocol()
+    method = spec["method"]
+    args = method["arguments"]
+    rng = np.random.default_rng(27)
+    feature = rng.normal(size=80)
+    adjustment = rng.normal(size=80)
+    response = 2 * feature + adjustment + rng.normal(size=80)
+    table = ctx.workspace / args["table_path"]
+    table.parent.mkdir()
+    pd.DataFrame(
+        {
+            "feature_value": feature,
+            "adjustment_value": adjustment,
+            "response_flag": response,
+        }
+    ).to_parquet(table, index=False)
+
+    # Hold generated artifact names and model IDs constant across identical analyses.
+    monkeypatch.setattr(tools_methods, "_token", lambda size: "a" * size)
+
+    def analyse():
+        result = registry.dispatch(method["tool"], args, ctx)
+        for figure in (ctx.workspace / "figures").glob("*.png"):
+            figure.unlink()
+        return result
+
+    before = analyse()
+    assert before["status"] == "ok"
+    assert before["data"]["estimates"]
+    assert _freeze(ctx, spec)["status"] == "ok"
+    frozen = analyse()
+    amendment = dict(spec, idea_id="revision", amends=spec["idea_id"])
+    assert _freeze(ctx, amendment)["status"] == "ok"
+    amended = analyse()
+
+    assert canonical_json(before) == canonical_json(frozen) == canonical_json(amended)
