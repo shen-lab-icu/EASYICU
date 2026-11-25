@@ -2,13 +2,24 @@ from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
+from pandas.api.indexers import BaseIndexer
 
-from easyicu.scores.urine_output import (
-    collection_intervals,
-    collection_windows,
-    window_availability,
-)
+from easyicu.scores.urine_output import collection_intervals, collection_windows, _collection_window_max
 from easyicu.utils.thresholds import gt
+
+
+class _FrozenCollectionIndexer(BaseIndexer):
+
+    def get_window_bounds(self, num_values=0, min_periods=None, center=None, closed=None, step=None):
+        return (self.index_array, np.arange(1, num_values + 1, dtype=np.int64))
+
+def _frozen_interval_availability(source_times):
+    times = np.asarray(source_times, dtype=float)
+    return np.fmax(times, np.r_[times[:1], times[:-1]])
+
+def _frozen_window_availability(source_times, left, valid):
+    values = np.where(valid, _frozen_interval_availability(source_times), np.nan)
+    return pd.Series(values).rolling(_FrozenCollectionIndexer(index_array=left.astype(np.int64)), min_periods=1).max().to_numpy()
 
 
 def _original_collection_windows(
@@ -43,7 +54,7 @@ def _original_collection_windows(
         trimmed = np.where(valid[left], trimmed, 0.)
         covered = np.maximum(cumulative_h[right + 1] - cumulative_h[left] - trimmed, 0.)
         volume = np.maximum(cumulative_v[right + 1] - cumulative_v[left] - rates[left] * trimmed, 0.)
-        available = np.where(gt(covered, 0.0), window_availability(available_times, left, valid), np.nan)
+        available = np.where(gt(covered, 0.0), _frozen_window_availability(available_times, left, valid), np.nan)
         result[window] = (volume, covered, available)
     return result
 
@@ -104,3 +115,35 @@ def test_collection_windows_matches_original_oracle():
         expected = _original_collection_windows(ends, amounts, windows, **kwargs)
         actual = collection_windows(ends, amounts, windows, **kwargs)
         pd.testing.assert_frame_equal(_window_frame(actual), _window_frame(expected), check_exact=True)
+
+
+def test_collection_windows_additional_oracle_edges():
+    examples = [
+        (np.array([1.0, 2.0]), (), {}),
+        (np.array([1.0, 2.0]), (0.0,), {}),
+        (np.array([-np.inf, 1.0, np.inf]), (1.0,), {}),
+        (np.array([1.0, 2.0]), (1.0,), {"source_times": None}),
+        (np.array([1.0, 2.0]), (1.0,), {"source_times": [None, 2.0]}),
+        (np.array([1.0, 3.0, 2.0]), (10.0,), {}),
+    ]
+    for ends, windows, options in examples:
+        amounts = np.ones(len(ends))
+        expected = _original_collection_windows(ends, amounts, windows, **options)
+        actual = collection_windows(ends, amounts, windows, **options)
+        pd.testing.assert_frame_equal(_window_frame(actual), _window_frame(expected), check_exact=True)
+
+
+def test_collection_window_max_empty_and_int32_backward_bounds():
+    empty = np.array([], dtype=float)
+    bounds = np.array([], dtype=np.int32)
+    result = _collection_window_max(empty, bounds, bounds, bounds)
+    assert result.size == 0
+    assert result is not empty
+
+    values = np.array([1.0, 3.0, 2.0])
+    left = np.array([0, 1, 0], dtype=np.int32)
+    right = np.array([1, 2, 3], dtype=np.int32)
+    latest = np.array([0, 1, 2], dtype=np.int32)
+    np.testing.assert_array_equal(
+        _collection_window_max(values, left, right, latest), [1.0, 3.0, 3.0]
+    )

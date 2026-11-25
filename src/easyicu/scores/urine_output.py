@@ -231,8 +231,10 @@ def _collection_window_max(
     latest: np.ndarray | None,
 ) -> np.ndarray:
     # Pandas defines the behavior for bounds that move backwards.
+    if not len(values):
+        return values.copy()
     if np.any(left[1:] < left[:-1]):
-        return pd.Series(values).rolling(_CollectionIndexer(index_array=left), min_periods=1).max().to_numpy()
+        return pd.Series(values).rolling(_CollectionIndexer(index_array=left.astype(np.int64, copy=False)), min_periods=1).max().to_numpy()
     if latest is not None:
         return np.where(latest >= left, values[latest], np.nan)
 
