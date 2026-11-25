@@ -697,9 +697,10 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
             return run(params, ctx)
     except _MethodError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_failed")
-    except Exception:
-        return ToolResult(status="error", error_code="method_failed",
-                          summary="The declared method could not run on the workspace table.")
+    except Exception as exc:
+        # Library exceptions may embed private values: report the class only, so the agent can adapt the request.
+        return ToolResult(status="error", error_code="method_failed", data={"error_class": type(exc).__name__},
+                          summary="The declared method could not run on the workspace table; see error_class.")
 
 
 def _tool(verb, description, params, run):

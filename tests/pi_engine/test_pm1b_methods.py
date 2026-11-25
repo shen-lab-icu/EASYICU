@@ -233,3 +233,14 @@ def test_small_trajectory_cluster_withholds_profile(methods, ctx, frame):
     hidden = next(row[0] for row in groups.rows if row[1] == "<10")
     assert all(not row["supported"] and row["estimate"] is None
                for row in result.data["estimates"] if row["label"].startswith(hidden + " "))
+
+
+def test_library_failure_reports_only_its_class(methods, ctx, frame, monkeypatch):
+    def fail(**args):
+        raise RuntimeError("synthetic private detail 4242")
+
+    monkeypatch.setattr(methods, "fit_estimator", fail)
+    result = _run(methods, ctx, frame, "logistic", LOGISTIC)
+    assert result.status == "error" and result.error_code == "method_failed"
+    assert result.data == {"error_class": "RuntimeError"}
+    assert "4242" not in result.model_dump_json()

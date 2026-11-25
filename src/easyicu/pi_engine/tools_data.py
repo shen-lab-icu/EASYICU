@@ -400,13 +400,15 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 try:
                     values = _load_column(column, database, source, id_col, stays)
                 except _ColumnError as exc:
-                    return ToolResult(status="error", summary="A requested column could not be built; see data.",
+                    return ToolResult(status="error", error_code="pe_column_unavailable",
+                                      summary="A requested column could not be built; see data.",
                                       data={"column": column.key, "reason": str(exc)})
                 table = table.merge(values, on=id_col, how="left", validate="one_to_one")
             _write_table(table, ctx.workspace / relative)
     except Exception as exc:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
-        return ToolResult(status="error", summary="The cohort or a requested column could not be materialized.",
+        return ToolResult(status="error", error_code="pe_table_failed",
+                          summary="The cohort or a requested column could not be materialized.",
                           data={"error_class": type(exc).__name__})
 
     return ToolResult(

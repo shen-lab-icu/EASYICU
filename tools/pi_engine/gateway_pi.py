@@ -207,7 +207,10 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             gw.tool_call_counts[tool_label] += 1
             gw.guard_status_counts[guard_status] += 1
             rec = {"tool": tool_label, "status": decision.get("status", "error"), "guard": guard_status, "error_code": decision.get("error_code")}
-            gw.audit(gw.guard_sink, rec)
+            # The decision is already guarded model-visible output: keep its feedback for failed calls so a
+            # run can be diagnosed from the run directory.
+            detail = {"summary": decision.get("summary"), "data": decision.get("data")} if rec["status"] == "error" else {}
+            gw.audit(gw.guard_sink, rec | detail)
             gw.audit(gw.event_sink, {"type": "tool.call", "timestamp": gw.utc_now(), **rec})
         self._send(200, "application/json", json.dumps(decision, ensure_ascii=True).encode("utf-8"))
 

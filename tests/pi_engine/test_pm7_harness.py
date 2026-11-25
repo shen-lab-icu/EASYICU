@@ -520,3 +520,25 @@ def test_gateway_writes_runnable_replay_of_successful_calls(monkeypatch, tmp_pat
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert proc.stdout.splitlines()[0].startswith("pe_data_sources ok")
     assert "pe_concepts_search" not in script.read_text()
+
+
+@pytest.mark.parametrize("status", ["error", "ok"])
+def test_guard_record_keeps_feedback_of_failed_calls_only(status: str):
+    import threading
+    from collections import Counter
+
+    records = []
+    decision = {"status": status, "error_code": "method_failed" if status == "error" else None, "guard": "passed",
+                "summary": "The declared method could not run; see error_class.", "data": {"error_class": "ValueError"}}
+    handler = object.__new__(gateway_pi._PiGatewayHandler)
+    handler.server = types.SimpleNamespace(
+        lock=threading.Lock(), calls=0, stamp=lambda *a: None, dispatch_tool=lambda name, args: decision,
+        tool_call_counts=Counter(), guard_status_counts=Counter(), guard_sink="guard", event_sink="events",
+        audit=lambda sink, rec: records.append((sink, rec)), utc_now=lambda: "t")
+    handler._send = lambda *a: None
+    handler._handle_tool({"name": "pe_methods_logistic", "arguments": {}})
+    guard = [rec for sink, rec in records if sink == "guard"]
+    events = [rec for sink, rec in records if sink == "events"]
+    assert len(guard) == 1 and len(events) == 1
+    assert ("summary" in guard[0] and guard[0]["data"] == {"error_class": "ValueError"}) is (status == "error")
+    assert "summary" not in events[0] and "data" not in events[0]

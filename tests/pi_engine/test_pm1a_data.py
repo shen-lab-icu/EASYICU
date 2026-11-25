@@ -207,6 +207,7 @@ def test_build_names_the_column_and_owner_reason_for_a_timed_concept_without_win
         "concepts": [{"key": "synthetic_exposure"}], "outcomes": ["death"],
     }, context)
     assert result["status"] == "error" and result["guard"] == "passed"
+    assert result["error_code"] == "pe_column_unavailable"
     assert result["data"] == {"column": "synthetic_exposure", "reason": "A timed concept requires a window and aggregation."}
     assert not (context.workspace / "tables/synthetic_table.parquet").exists()
 
@@ -217,7 +218,7 @@ def test_build_reports_only_the_class_of_a_library_failure(tools_data, context, 
 
     monkeypatch.setattr(tools_data.api, "load_concepts", extract)
     result = build(tools_data, context)
-    assert result.status == "error"
+    assert result.status == "error" and result.error_code == "pe_table_failed"
     assert result.data == {"error_class": "RuntimeError"}
     assert "4242" not in result.model_dump_json()
 

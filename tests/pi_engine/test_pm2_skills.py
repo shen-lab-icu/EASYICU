@@ -267,16 +267,17 @@ PROMPT_ONLY_PATTERNS = (
 )
 
 
-def _nudge_text() -> str:
+def _nudge_text(const: str = "NUDGE") -> str:
     source = RUNNER.read_text(encoding="utf-8")
-    match = re.search(r"const NUDGE = (.*?);\n", source, re.S)
-    assert match, "pi_runner.mjs must define a NUDGE continuation message"
+    match = re.search(rf"const {const} = (.*?);\n", source, re.S)
+    assert match, f"pi_runner.mjs must define a {const} continuation message"
     return match.group(1)
 
 
-@pytest.mark.parametrize("name", ["system_prompt", "nudge"])
+@pytest.mark.parametrize("name", ["system_prompt", "nudge", "incomplete_nudge"])
 def test_research_prompt_and_nudge_stay_generic(name: str) -> None:
-    text = (PI_ENGINE_DIR / "system_prompt.md").read_text(encoding="utf-8") if name == "system_prompt" else _nudge_text()
+    text = (PI_ENGINE_DIR / "system_prompt.md").read_text(encoding="utf-8") if name == "system_prompt" else (
+        _nudge_text("INCOMPLETE_NUDGE" if name == "incomplete_nudge" else "NUDGE"))
     if name == "system_prompt":
         assert len(text.splitlines()) <= 80
         assert "pe_export_package" in text and "feedback, not a stop" in text
@@ -371,3 +372,20 @@ def test_disabling_all_skills_stages_none(tmp_path: Path, monkeypatch: pytest.Mo
         EngineConfig(engine="pi", disabled_skills=EXPECTED_SKILLS),
     )
     assert none_staged == [], f"Expected no staged skills when all are disabled, got: {none_staged}"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
+@pytest.mark.parametrize(("text", "exported", "incomplete"), [
+    ('{"status":"ok","data":{"analysis_status":"completed"}}', True, False),
+    ('{"status":"ok","data":{"analysis_status":"not_completed"}}', False, True),
+    ('{"status":"error","data":{}}', False, False),
+])
+def test_an_incomplete_export_does_not_end_the_run(text: str, exported: bool, incomplete: bool) -> None:
+    source = RUNNER.read_text(encoding="utf-8")
+    block = re.search(r'(    if \(e\.name === "pe_export_package".*?\n    \})\n', source, re.S)
+    assert block, "pi_runner.mjs must classify the export result"
+    assert "input = incomplete ? INCOMPLETE_NUDGE : NUDGE;" in source
+    script = ("let exported = false; let incomplete = false; const e = {name: 'pe_export_package'};"
+              f"const text = {json.dumps(text)};" + block.group(1) + "\nconsole.log(JSON.stringify({exported, incomplete}));")
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    assert json.loads(out.stdout) == {"exported": exported, "incomplete": incomplete}

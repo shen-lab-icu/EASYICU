@@ -33,19 +33,27 @@ function collectSkillPrompts(rootDir) {
   walk(rootDir);
   return sections;
 }
-// A text-only turn ends pi's prompt(); the study is finished only once pe_export_package succeeds.
+// A text-only turn ends pi's prompt(); the study is finished only once pe_export_package succeeds
+// with a completed analysis. An export marked not completed is honest, but while budget remains it is not an end.
 let exported = false;
+let incomplete = false;
 const MAX_NUDGES = Number(process.env.PI_ENGINE_MAX_NUDGES || 8);
 const deadline = Date.now() + Number(process.env.PI_ENGINE_WALL_S || 1800) * 1000;
 const NUDGE = "The study is not finished: pe_export_package has not succeeded yet. Continue with the pe_* tools now. "
   + "A failed or privacy-blocked tool result is feedback: change the request and carry on. "
   + "Finish with pe_results_record, pe_results_write_manuscript and pe_export_package.";
+const INCOMPLETE_NUDGE = "The exported package records the analysis as not completed. Time remains, so recover now: "
+  + "read the error data of the failed tool results, correct the request, or compute the estimate with pe_sandbox_run_python. "
+  + "Then record the result, rewrite the manuscript and export again.";
 const customTools = JSON.parse(fs.readFileSync("/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
   name: e.name, label: e.name, description: e.description || e.name,
   parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
   async execute(_callId, args) {
     const text = await callToolBridge(e.name, args);
-    if (e.name === "pe_export_package" && /"status"\s*:\s*"ok"/.test(text)) exported = true;
+    if (e.name === "pe_export_package" && /"status"\s*:\s*"ok"/.test(text)) {
+      incomplete = /"analysis_status"\s*:\s*"not_completed"/.test(text);
+      exported = !incomplete;
+    }
     return { content: [{ type: "text", text }], details: {} };
   },
 }));
@@ -65,6 +73,6 @@ try {
     const last = session.messages.at(-1);
     if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
     if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) break;
-    input = NUDGE;
+    input = incomplete ? INCOMPLETE_NUDGE : NUDGE;
   }
 } finally { session.dispose(); }
