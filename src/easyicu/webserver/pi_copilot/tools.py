@@ -5589,6 +5589,34 @@ def execute_tool(
 
     context.assert_authority_fresh()
     tool_name = str(name or "").strip()
+    engine_receipt = getattr(context, "pi_engine_receipt", None)
+    if engine_receipt is not None:
+        from easyicu.pi_engine import guard, registry
+        from easyicu.pi_engine.contracts import ENGINE_TOOL_PREFIX
+
+        if not tool_name.startswith(ENGINE_TOOL_PREFIX):
+            raise PiCopilotError(
+                "pi_engine_tool_required", "This research session uses PI engine tools.",
+            )
+        require_copilot_data_clearance(context)
+        if not engine_receipt.run.source:
+            guard.log_guard(
+                engine_receipt.run,
+                tool_name if tool_name in engine_receipt.allowed_tools else "unknown_tool",
+                "blocked", ["source_confirmation_required"],
+            )
+            result = {
+                "status": "error",
+                "error_code": "pi_session_data_source_confirmation_required",
+                "summary": "Confirm a data source before using PI research tools.",
+                "data": {},
+                "files": [],
+                "guard": "blocked",
+            }
+        else:
+            result = registry.dispatch(tool_name, arguments, engine_receipt.run)
+        engine_receipt.record_tool(tool_name, result)
+        return result
     handler = _DISPATCH.get(tool_name)
     if handler is None:
         raise PiCopilotError(

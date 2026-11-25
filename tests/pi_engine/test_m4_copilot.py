@@ -1,0 +1,227 @@
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from pydantic import BaseModel, ConfigDict
+
+from easyicu.pi_engine.contracts import ToolResult, ToolSpec
+from easyicu.webserver import jobs, study_contexts
+from easyicu.webserver.pi_copilot.gateway import PiGatewayClient
+from easyicu.webserver.pi_copilot.service import PiCopilotService
+
+_APP = Path(__file__).resolve().parents[2] / "src/easyicu/webserver/pi_copilot/node_app"
+_PINNED_DEPS = (
+    Path.home() / "easyicu_dev9/m1/code_b1a43dbee/src/easyicu/webserver/pi_copilot/node_app/node_modules"
+)
+
+
+class Measure(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@pytest.fixture
+def offline_sidecar(tmp_path, monkeypatch):
+    dependencies = Path(os.environ.get("PM4_PI_NODE_MODULES", str(_PINNED_DEPS)))
+    if not dependencies.is_dir() or not shutil.which("node"):
+        pytest.skip("The locally installed pinned Pi runtime is required.")
+    app = tmp_path / "node_app"
+    shutil.copytree(_APP, app, ignore=shutil.ignore_patterns("node_modules"))
+    (app / "node_modules").symlink_to(dependencies, target_is_directory=True)
+    shutil.copyfile(_APP.parent / "tool_catalog.json", tmp_path / "tool_catalog.json")
+    (app / "shared").mkdir()
+    shutil.copyfile(
+        _APP.parents[1] / "static/js/screens-guided-pi-research-draft.js",
+        app / "shared/screens-guided-pi-research-draft.cjs",
+    )
+    fixture = app / "src/model-fixture.mjs"
+    fixture.write_text(
+        """
+        import { writeFileSync } from "node:fs";
+        import { setTimeout as wait } from "node:timers/promises";
+        globalThis.fetch = async (input, init) => {
+          const url = typeof input === "string" || input instanceof URL ? String(input) : input.url;
+          if (url !== "http://127.0.0.1:1/v1/chat/completions") throw new Error("Unexpected model endpoint");
+          const body = JSON.parse(init?.body ?? await input.text());
+          const system = body.messages.find(message => message.role === "system")?.content;
+          if (typeof system !== "string" || !system.includes("Follow fixture skill.")
+              || system.includes("Disabled fixture skill.") || system.includes("easyicu_run")
+              || !system.includes("pe_results_write_manuscript")
+              || !system.includes("pe_export_package")) throw new Error("Unexpected PI system prompt");
+          const prompt = JSON.stringify(body.messages.findLast(message => message.role === "user")?.content);
+          const cancelling = prompt.includes("cancellation fixture");
+          const newRun = cancelling || prompt.includes("without the measure tool");
+          const unconfirmed = prompt.includes("before selecting a source");
+          const names = body.tools?.map(tool => tool.function.name).join() ?? "";
+          if (names !== (newRun ? "" : "pe_data_measure")) {
+            throw new Error("Unexpected PI tool catalog");
+          }
+          if (cancelling) {
+            const signal = init?.signal ?? input.signal;
+            const marker = new URL("./cancellable", import.meta.url);
+            writeFileSync(marker, "waiting");
+            try {
+              await wait(5000, null, { signal });
+            } catch (error) {
+              writeFileSync(marker, "aborted");
+              throw error;
+            }
+          }
+          const last = body.messages.at(-1);
+          const result = last.role === "tool" && JSON.parse(last.content);
+          if (result && (unconfirmed
+            ? result.error_code !== "pi_session_data_source_confirmation_required"
+            : result.data.n !== 20)) throw new Error("Unexpected guarded result");
+          const delta = result || newRun ? { content: "Synthetic research turn finished." } : {
+            role: "assistant", tool_calls: [{
+              index: 0, id: "call_synthetic", type: "function",
+              function: { name: "pe_data_measure", arguments: '{"enabled":true}' },
+            }],
+          };
+          const finish_reason = result || newRun ? "stop" : "tool_calls";
+          const chunk = {
+            id: "synthetic", object: "chat.completion.chunk", created: 1, model: body.model,
+            choices: [{ index: 0, delta, finish_reason }],
+          };
+          const events = `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`;
+          return new Response(events, {headers: {"Content-Type": "text/event-stream"}});
+        };
+        """,
+        encoding="utf-8",
+    )
+    entry = app / "src/main.mjs"
+    entry.write_text('import "./model-fixture.mjs";\n' + entry.read_text(encoding="utf-8"), encoding="utf-8")
+
+    gateway = PiGatewayClient(
+        app_dir=app, session_dir=tmp_path / "sessions", cwd=tmp_path / "workspace",
+        environ={
+            "PATH": str(Path(shutil.which("node")).parent),
+            "TMPDIR": str(tmp_path),
+            "EASYICU_PI_API_KEY": "offline-fixture-key",
+            "EASYICU_PI_PROVIDER": "easyicu-local",
+            "EASYICU_PI_BASE_URL": "http://127.0.0.1:1/v1",
+            "EASYICU_PI_MODEL": "synthetic",
+            "EASYICU_PI_API": "openai-completions",
+        },
+    )
+    monkeypatch.setattr(gateway, "_runtime_integrity_status", lambda **_: True)
+    installation_status = gateway.installation_status
+    monkeypatch.setattr(gateway, "installation_status", lambda: {
+        **installation_status(), "provider_connection_verified": True,
+    })
+    service = PiCopilotService(gateway=gateway, store_path=tmp_path / "copilot.json")
+    monkeypatch.setattr(service, "_provider_gate", lambda **_: {})
+    try:
+        yield service
+    finally:
+        process = gateway._process
+        if process and process.poll() is None and process.stdin is not None:
+            process.stdin.close()
+            process.wait(timeout=5)
+        service.close()
+
+
+def _send_and_wait(service, session_id, project, message):
+    turn = service.send_message(session_id, project_id=project, message=message, message_origin="typed")
+    job = jobs.MANAGER.get(turn["job_id"])
+    deadline = time.monotonic() + 30
+    while job.status == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert job.status == "done"
+    return turn["job_id"]
+
+
+def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
+    offline_sidecar, monkeypatch, tmp_path,
+):
+    from easyicu.pi_engine import config, guard, workspace
+
+    service = offline_sidecar
+    project = "synthetic-project"
+    demo = tmp_path / "demo"
+    demo.mkdir()
+    bound = study_contexts.upsert_context({
+        "title": "Synthetic routing smoke", "question": "How common is the measured event?",
+        "data_source": {"path": str(demo), "database": "miiv_demo", "label": "MIMIC-IV Demo"},
+    })
+    monkeypatch.setattr(service, "_resolve_project_context", lambda **_: bound)
+    service.project_store.bind(project, bound["id"])
+    monkeypatch.setattr(service, "_latest_run_id", lambda *_, **__: None)
+    monkeypatch.setattr("easyicu.webserver.pi_copilot.tools.require_copilot_data_clearance", lambda _: None)
+
+    skill_dir = tmp_path / "skills"
+    skill_dir.mkdir()
+    (skill_dir / "included.md").write_text("Follow fixture skill.", encoding="utf-8")
+    (skill_dir / "removed.md").write_text(
+        "---\nname: disabled\n---\nDisabled fixture skill.", encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "_SKILLS_DIR", skill_dir, raising=False)
+
+    calls = []
+
+    def run(params, ctx):
+        calls.append((params.enabled, ctx.source["database"], ctx.source["path"]))
+        return ToolResult(status="ok", summary="Measured synthetic totals.", data={"n": 20})
+
+    module_name = "easyicu.pi_engine.tools_data"
+    module = ModuleType(module_name)
+    module.TOOLS = (
+        ToolSpec("pe_data_measure", "data", "Measure.", Measure, run),
+        ToolSpec("pe_concepts_measure", "concepts", "Measure concepts.", Measure, run),
+    )
+    monkeypatch.setitem(sys.modules, module_name, module)
+    monkeypatch.setattr(guard, "guard_output", lambda payload, ctx: (payload, "redacted"))
+
+    study = workspace.EngineWorkspace(service.workspace_root, project, bound["id"])
+    selection = config.EngineConfig(
+        engine="pi", raw_tables_mode=True, disabled_skills=("disabled",),
+    )
+    config.save_config(study.settings_file, selection)
+    session = service.create_session(project_id=project, external_llm_opt_in=True)["session"]
+    session_id = session["session_id"]
+    assert service.gateway.request("session.state", {"session_id": session_id})["enabled_tools"] == ["pe_data_measure"]
+    unconfirmed_id = _send_and_wait(service, session_id, project, "Probe the tool before selecting a source.")
+    assert not calls
+    receipts_dir = study.settings_file.parent / "runs"
+    blocked = json.loads((receipts_dir / unconfirmed_id / "receipts/run_receipt.json").read_bytes())
+    assert blocked["tools_called"][0]["guard_status"] == "blocked"
+    assert blocked["status"] == "failed"
+    service.authorize_data_source(session_id, project_id=project, action="reuse_project_source")
+
+    run_id = _send_and_wait(service, session_id, project, "Run the synthetic study using the confirmed demo.")
+    assert calls == [(True, "miiv_demo", str(demo))]
+    receipt_path = receipts_dir / run_id / "receipts/run_receipt.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert [(row["tool"], row["guard_status"]) for row in receipt["tools_called"]] == [
+        ("pe_data_measure", "redacted"),
+    ]
+    assert receipt["model"]["id"] == "synthetic"
+    assert receipt["status"] == "done"
+
+    service.set_engine_config(project, selection.model_copy(update={"disabled_tools": ("pe_data_measure",)}))
+    _send_and_wait(service, session_id, project, "Continue the study without the measure tool.")
+    assert service.gateway.request("session.state", {"session_id": session_id})["enabled_tools"] == []
+
+    turn = service.send_message(
+        session_id, project_id=project, message="Wait for the cancellation fixture.",
+        message_origin="typed",
+    )
+    job = jobs.MANAGER.get(turn["job_id"])
+    marker = tmp_path / "node_app/src/cancellable"
+    deadline = time.monotonic() + 15
+    while not marker.is_file() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert marker.is_file()
+    assert job.request_cancel()
+    deadline = time.monotonic() + 15
+    while job.status == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert job.status == "cancelled"
+    assert marker.read_text(encoding="utf-8") == "aborted"
+    cancelled = json.loads((receipts_dir / job.id / "receipts/run_receipt.json").read_bytes())
+    assert cancelled["status"] == "cancelled"

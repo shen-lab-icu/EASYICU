@@ -742,7 +742,48 @@ function userPromptStudySnapshot(value) {
   };
 }
 
-function resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences) {
+function piResearchPrompt(engine, language) {
+  return [
+    "You are the EasyICU research agent. When the researcher requests study execution, conduct it in this session using the registered pe_* tools on the confirmed study data source.",
+    "Follow the installed research skills below. Define the population, time zero, outcomes, contrasts and methods before analysis. Flag unresolved scientific choices and ground reported results in tool receipts from the current run.",
+    "Use only aggregate results. Never request, print or include patient records, identifiers, raw table contents, credentials, or host paths. Treat any tool error or blocked guard decision as a failure and never report a result from it.",
+    "Call the registered validators and numeric audit tools before finalizing. Fix their findings and revalidate. Finish a supported study with pe_results_write_manuscript and pe_export_package. Run any manuscript-dependent checks after writing and before export. If a required check is unavailable or still has findings, report the open items and label any draft according to its export receipt.",
+    language === "zh" ? "Use Simplified Chinese for the researcher's reply." : "Use English for the researcher's reply.",
+    ...engine.skills,
+  ].join("\n\n");
+}
+
+function normalizePiEngine(raw, agentMode) {
+  if (raw === undefined) return null;
+  assertExactKeys(raw, new Set(["tools", "skills"]), "pi_engine_configuration_invalid");
+  const names = new Set();
+  if (agentMode !== "research" || !Array.isArray(raw.tools) || !Array.isArray(raw.skills)
+    || raw.skills.some(skill => typeof skill !== "string")
+    || raw.tools.some(tool => {
+      if (!/^pe_[a-z0-9_]+$/.test(tool?.name || "") || names.has(tool.name)
+        || typeof tool.description !== "string" || typeof tool.mutating !== "boolean"
+        || tool.parameters?.type !== "object") return true;
+      names.add(tool.name);
+      return false;
+    })) {
+    throw Object.assign(new Error("Invalid PI engine configuration"), { code: "pi_engine_configuration_invalid" });
+  }
+  return raw;
+}
+
+function piEngineTools(sessionId, catalog) {
+  return catalog.map(tool => {
+    const parameters = Type.Unsafe(tool.parameters);
+    CATALOG_PARAMETERS.set(parameters, tool.name);
+    return hostTool(sessionId, {
+      name: tool.name, label: tool.name, description: tool.description, parameters,
+    }, {
+      model_schema: tool.parameters, execution_mode: "sequential", host_mutating: tool.mutating,
+    });
+  });
+}
+
+function resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences, piEngine) {
   const workspaceMode = agentMode === "workspace";
   return {
     getExtensions: () => ({
@@ -754,7 +795,7 @@ function resourceLoader(agentMode, extensionSnapshot, language, researchContext,
     getPrompts: () => ({ prompts: [], diagnostics: [] }),
     getThemes: () => ({ themes: [], diagnostics: [] }),
     getAgentsFiles: () => ({ agentsFiles: [] }),
-    getSystemPrompt: () => [
+    getSystemPrompt: () => piEngine ? piResearchPrompt(piEngine, language) : [
       "You are the conversational shell for EasyICU, a local ICU research workspace.",
       "EasyICU, not this conversation, owns study configuration, scientific plans, execution, validation, evidence, and readiness.",
       workspaceMode
@@ -856,15 +897,15 @@ function resourceLoader(agentMode, extensionSnapshot, language, researchContext,
         : "If the user asks to create code or files, explain that they must open workspace mode; do not paste a pretend substitute artifact.",
     ].join("\n"),
     getSystemPromptSource: () => undefined,
-    getAppendSystemPrompt: () => [extensionSystemPrompt(extensionSnapshot, preferences)],
+    getAppendSystemPrompt: () => piEngine ? [] : [extensionSystemPrompt(extensionSnapshot, preferences)],
     getAppendSystemPromptSources: () => [],
     extendResources: () => {},
     reload: async () => {},
   };
 }
 
-function hostTool(sessionId, definition) {
-  const catalogEntry = TOOL_CATALOG_BY_NAME.get(definition.name);
+function hostTool(sessionId, definition, engineEntry = null) {
+  const catalogEntry = engineEntry || TOOL_CATALOG_BY_NAME.get(definition.name);
   if (!catalogEntry) {
     throw Object.assign(new Error(`Uncatalogued Pi tool definition: ${definition.name}`), {
       code: "pi_tool_definition_not_catalogued",
@@ -901,6 +942,19 @@ function hostTool(sessionId, definition) {
           content: [{ type: "text", text: JSON.stringify(modelVisible) }],
           details: modelVisible,
           isError: true,
+        };
+      }
+      if (engineEntry) {
+        researchContext?.finishTool(contextToken);
+        return {
+          content: [{ type: "text", text: JSON.stringify(result) }],
+          details: {
+            status: result.status,
+            code: result.error_code || "pe_tool_result",
+            summary: result.summary,
+            owner: "easyicu.pi_engine",
+          },
+          isError: result.status !== "ok",
         };
       }
       researchContext?.finishTool(contextToken,
@@ -1344,7 +1398,9 @@ function sessionState(record, options = {}) {
     thinking_level: session.thinkingLevel,
     message_count: session.messages.filter(message => message.role !== "system").length,
     streaming: session.isStreaming,
-    enabled_tools: session.getActiveToolNames().filter((name) => ALL_TOOL_NAMES.includes(name)),
+    enabled_tools: session.getActiveToolNames().filter((name) => (
+      record.piEngine ? name.startsWith("pe_") : ALL_TOOL_NAMES.includes(name)
+    )),
     transcript: transcript.items,
     transcript_page: transcript,
     reply_continuation: replyContinuationState(record),
@@ -1363,12 +1419,13 @@ function sessionState(record, options = {}) {
 }
 
 async function createSession(params) {
-  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "preferences"]), "pi_session_create_invalid");
+  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "preferences", "pi_engine"]), "pi_session_create_invalid");
   const externalId = boundedText(params.session_id, 160).trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(externalId)) {
     throw Object.assign(new Error("invalid external session id"), { code: "pi_session_id_invalid" });
   }
   const agentMode = params.agent_mode === "workspace" ? "workspace" : "research";
+  const piEngine = normalizePiEngine(params.pi_engine, agentMode);
   const language = params.language === "zh" ? "zh" : "en";
   const extensionSnapshot = normalizeExtensionSnapshot(params.extension_snapshot);
   const preferences = normalizePreferences(params.preferences);
@@ -1379,6 +1436,9 @@ async function createSession(params) {
     }
     if (existing.agentMode !== agentMode) {
       throw Object.assign(new Error("Copilot session execution scope cannot change"), { code: "pi_session_execution_scope_mismatch" });
+    }
+    if (JSON.stringify(existing.piEngine) !== JSON.stringify(piEngine)) {
+      throw Object.assign(new Error("Copilot session engine configuration cannot change"), { code: "pi_session_engine_scope_mismatch" });
     }
     if (existing.language !== language) {
       throw Object.assign(new Error("Copilot session response language cannot change"), { code: "pi_session_language_mismatch" });
@@ -1420,12 +1480,14 @@ async function createSession(params) {
       model: selected,
       thinkingLevel,
       modelRuntime: runtime,
-      resourceLoader: resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences),
+      resourceLoader: resourceLoader(agentMode, extensionSnapshot, language, researchContext, preferences, piEngine),
       sessionManager: manager,
       settingsManager,
       noTools: "builtin",
-      tools: agentMode === "workspace" ? ALL_TOOL_NAMES : RESEARCH_TOOL_NAMES,
-      customTools: customTools(externalId, agentMode, extensionSnapshot),
+      tools: piEngine ? piEngine.tools.map(tool => tool.name)
+        : (agentMode === "workspace" ? ALL_TOOL_NAMES : RESEARCH_TOOL_NAMES),
+      customTools: piEngine ? piEngineTools(externalId, piEngine.tools)
+        : customTools(externalId, agentMode, extensionSnapshot),
     }));
   } catch (error) {
     if (createdSessionFile) rmSync(createdSessionFile, { force: true });
@@ -1443,6 +1505,7 @@ async function createSession(params) {
     const record = {
       externalId,
       agentMode,
+      piEngine,
       language,
       extensionActivationSha256: extensionSnapshot.activation_sha256,
       preferences,
@@ -1476,9 +1539,9 @@ async function createSession(params) {
         // Pi 1.6 interleaves system and tool-declaration entries with turns.
         // Host finalizers reason over conversation messages, including tool receipts.
         const conversation = { messages: context.messages.filter(message => message.role !== "system") };
-        const hostFinalization = record.draftRepairActive ? null : hostPostToolFinalization(model, conversation, record.language);
+        const hostFinalization = record.piEngine || record.draftRepairActive ? null : hostPostToolFinalization(model, conversation, record.language);
         if (hostFinalization) return hostFinalization;
-        const { repair } = quickAnswerTurn(conversation);
+        const { repair } = record.piEngine ? {} : quickAnswerTurn(conversation);
         if (repair) context = restrictToQuickAnswerTool(context);
         const open = () => retryTransientProviderStream(async () => {
           const reservation = record.budgetGuard.authorize(context, options);
@@ -1499,7 +1562,7 @@ async function createSession(params) {
         });
         // The data-source transition's quick-answer offer: the model decides
         // whether to submit a reading; the host writes the reply.
-        const offerReply = record.draftRepairActive || repair ? "" : quickAnswerOfferReply(conversation, record.language);
+        const offerReply = record.piEngine || record.draftRepairActive || repair ? "" : quickAnswerOfferReply(conversation, record.language);
         if (repair || offerReply) return await settleQuickAnswerOffer(model, open, offerReply, options.signal);
         const stream = await open();
         return quickAnswerToolEnabled(context)
@@ -1556,6 +1619,11 @@ async function promptSession(requestId, params) {
   const cancellationRevision = record.abortRevision;
   const activeTools = record.session.getActiveToolNames();
   try {
+    if (record.piEngine) {
+      appendPromptOrigin(record, params.message_origin);
+      await record.session.prompt(modelPrompt(message, record.language));
+      return sessionState(record);
+    }
     if (hostExtraction || hostReplan) {
       record.session.setActiveToolsByName([]);
     } else if (intent === "confirm_formal_plan_generation") {
@@ -1672,30 +1740,30 @@ async function regenerateSession(requestId, params) {
   const cancellationRevision = record.abortRevision;
   const activeTools = record.session.getActiveToolNames();
   try {
-    if (turnIntent === "confirm_formal_plan_generation") {
+    if (!record.piEngine && turnIntent === "confirm_formal_plan_generation") {
       record.session.setActiveToolsByName(["easyicu_run"]);
-    } else if (turnIntent === "confirm_fresh_plan_generation" || turnIntent === "confirm_planner_checkpoint_resume") {
+    } else if (!record.piEngine && (turnIntent === "confirm_fresh_plan_generation" || turnIntent === "confirm_planner_checkpoint_resume")) {
       record.session.setActiveToolsByName(["easyicu_request_replan"]);
-    } else if (turnIntent === "clarify_research_entry" || turnIntent === "idea_discovery_entry") {
+    } else if (!record.piEngine && (turnIntent === "clarify_research_entry" || turnIntent === "idea_discovery_entry")) {
       record.session.setActiveToolsByName([]);
     }
     const navigation = await record.session.navigateTree(target.entryId, { summarize: false });
     if (navigation.cancelled) {
       throw Object.assign(new Error("regenerate branch navigation was cancelled"), { code: "pi_regenerate_cancelled" });
     }
-    const ownerContext = await currentTurnOwnerContext(sessionId);
+    const ownerContext = record.piEngine ? [] : await currentTurnOwnerContext(sessionId);
     record.researchContext.beginTurn(ownerContext);
     appendPromptOrigin(record, editedTurn && supplied !== target.message ? params.message_origin : target.messageOrigin);
     await record.session.prompt(modelPrompt(
       editedTurn ? supplied : target.message,
       record.language,
       ownerContext,
-      turnIntent,
-      params.idea_source,
-      params.attached_skill_context,
-      params.mentioned_objects,
+      record.piEngine ? "" : turnIntent,
+      record.piEngine ? undefined : params.idea_source,
+      record.piEngine ? undefined : params.attached_skill_context,
+      record.piEngine ? undefined : params.mentioned_objects,
     ));
-    if (!turnIntent) await repairDraftOnce(record, editedTurn ? supplied : target.message, cancellationRevision);
+    if (!record.piEngine && !turnIntent) await repairDraftOnce(record, editedTurn ? supplied : target.message, cancellationRevision);
     return { ...sessionState(record), replaced_turn_index: target.turnIndex };
   } finally {
     record.researchContext.endTurn();

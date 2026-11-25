@@ -9,12 +9,14 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
 
 from easyicu.databases.profiles import iter_database_profiles
 from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
+from easyicu.pi_engine.config import available_skills
+from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.webserver.pi_copilot import get_pi_copilot_service
 from easyicu.webserver.ideas import mining as idea_mining
 from easyicu.webserver.pi_copilot.contracts import (
@@ -642,6 +644,59 @@ def get_pi_copilot_literature_source(pmid: ShortText) -> dict:
 def get_pi_copilot_resource_status() -> dict:
     try:
         return get_pi_copilot_service().resource_status()
+    except PiCopilotError as exc:
+        _raise_http(exc)
+
+
+class PiEngineConfigInput(EngineConfig):
+    available_skills: object = Field(default=None, exclude=True)
+
+
+@router.get("/api/copilot/pi/engine-config")
+def get_pi_engine_config(project_id: ShortText) -> dict:
+    try:
+        config = get_pi_copilot_service().get_engine_config(project_id)
+        return {**config.model_dump(mode="json"), "available_skills": available_skills()}
+    except PiCopilotError as exc:
+        _raise_http(exc)
+
+
+@router.put("/api/copilot/pi/engine-config")
+def put_pi_engine_config(project_id: ShortText, body: PiEngineConfigInput) -> dict:
+    try:
+        get_pi_copilot_service().set_engine_config(project_id, body)
+    except PiCopilotError as exc:
+        _raise_http(exc)
+    except ValueError as exc:
+        raise HTTPException(422, detail="Invalid PI engine configuration.") from exc
+    return {"ok": True, "config": body.model_dump(mode="json")}
+
+
+@router.get("/api/copilot/pi/engine-runs")
+def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
+    try:
+        return get_pi_copilot_service().list_engine_runs(project_id)
+    except PiCopilotError as exc:
+        _raise_http(exc)
+
+
+@router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
+def get_pi_engine_receipt(run_id: ShortText) -> dict:
+    try:
+        _, receipt = get_pi_copilot_service().engine_run_resource(run_id)
+        return receipt
+    except PiCopilotError as exc:
+        _raise_http(exc)
+
+
+@router.get("/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}")
+def get_pi_engine_run_file(run_id: ShortText, relative_path: str) -> FileResponse:
+    try:
+        path = get_pi_copilot_service().engine_run_file(run_id, relative_path)
+        return FileResponse(path, headers={
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+            "X-Content-Type-Options": "nosniff",
+        })
     except PiCopilotError as exc:
         _raise_http(exc)
 
