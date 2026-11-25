@@ -85,6 +85,7 @@ def replay(official_raw, tmp_path, monkeypatch):
     run = tmp_path / "run"
     workspace = run / "work"
     prepare_workspace(workspace)
+    (run / "private").mkdir(mode=0o700)
     stage = {"db": spec.database, "archive_sha256": spec.archive_sha256}
     source = bound_source(run, stage)
     assert source["format"] == "parquet"
