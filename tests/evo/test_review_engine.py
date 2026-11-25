@@ -9,7 +9,7 @@ from tools.evo import edits, stub_round
 
 def test_task_writer_records_snapshot(tmp_path):
     stub_round.write_task(tmp_path, "EVX01", snapshot_id="synthetic-evolve")
-    task = json.loads((tmp_path / "task.json").read_text())
+    task = json.loads((tmp_path / "engine/task.json").read_text())
     assert task["snapshot_id"] == "synthetic-evolve"
     assert "data_root" not in task
 
@@ -19,14 +19,14 @@ def test_task_writer_refuses_data_root_without_stub(tmp_path):
         stub_round.write_task(
             tmp_path, "EVX01", snapshot_id="synthetic-evolve", data_root=tmp_path
         )
-    assert not (tmp_path / "task.json").exists()
+    assert not (tmp_path / "engine/task.json").exists()
 
 
 def test_task_writer_accepts_stub_data_root(tmp_path):
     stub_round.write_task(
         tmp_path, "EVX01", snapshot_id="synthetic-evolve", stub=True, data_root=tmp_path
     )
-    assert json.loads((tmp_path / "task.json").read_text())["data_root"] == str(
+    assert json.loads((tmp_path / "engine/task.json").read_text())["data_root"] == str(
         tmp_path
     )
 
@@ -42,11 +42,11 @@ def test_c198_hook_uses_cli_and_checks_locks(tmp_path, monkeypatch, pre_ok, post
         ["git", "-C", str(skills), "rev-parse", "HEAD^{tree}"], text=True
     ).strip()
     stub_round.write_task(task, "EVX01", snapshot_id="synthetic-evolve", stub=True)
-    real_run = subprocess.run
+    launch = subprocess.Popen
 
-    def fake_run(command, **kwargs):
+    def fake_engine(command, **kwargs):
         if command[0] == "git":
-            return real_run(command, **kwargs)
+            return launch(command, **kwargs)
         assert command[1:6] == ["-m", "easyicu.pi_engine.evo", "run", "--item", "EVX01"]
         options = dict(zip(command[6:-1:2], command[7:-1:2], strict=True))
         assert command[-1] == "--stub"
@@ -63,9 +63,9 @@ def test_c198_hook_uses_cli_and_checks_locks(tmp_path, monkeypatch, pre_ok, post
             (out / "post.lock").write_text(
                 json.dumps({"sha256": {"result.json": "synthetic"}})
             )
-        return subprocess.CompletedProcess(command, 0)
+        return launch([command[0], "-c", "pass"], **kwargs)
 
-    monkeypatch.setattr(stub_round.subprocess, "run", fake_run)
+    monkeypatch.setattr(stub_round.subprocess, "Popen", fake_engine)
     if pre_ok and post_ok:
         assert stub_round.run_engine("EVX01", skills, task, out, stub=True) == out
     else:
