@@ -93,3 +93,25 @@ def test_logs_only_allowlisted_reason_codes(context):
     assert records[1]["reasons"] == []
     assert records[0]["run_id"] == context.run_id
     assert all(row.keys() == {"ts", "run_id", "tool", "status", "reasons"} for row in records)
+
+
+@pytest.mark.parametrize("text", [
+    "Anticoagulant: enoxaparin/nadroparin/dalteparin/tinzaparin",
+    "Support device: IABP/LVAD/RVAD/Impella/Tandem",
+    "Breath type: controlled/assisted/simv/spontaneous/standby",
+])
+def test_passes_slash_separated_word_lists(context, text):
+    output, status = _output(context, {"definition": text})
+    assert status == "passed"
+    assert output["data"] == {"definition": text}
+
+
+@pytest.mark.parametrize("text", [
+    "token aGVsbG8gd29ybGQgdGhpcyBpcyBzZWNyZXQ=",
+    "key abcd/EFGH/ijkl/mnoP/qrst/uvwx/yzAB",
+    "blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo",
+], ids=["padded", "mixed-case-segments", "upper-run"])
+def test_still_blocks_encoded_blobs_near_word_lists(context, text):
+    output, status = _output(context, {"definition": text})
+    assert status == "blocked"
+    assert output["data"] == {}

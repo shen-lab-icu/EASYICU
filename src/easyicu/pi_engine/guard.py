@@ -31,6 +31,8 @@ _IDENTIFIER = re.compile(
 )
 _HEX = re.compile(r"[\da-fA-F]{20,}")
 _BASE64 = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
+_WORD = r"(?:[A-Z]{2,6}|[A-Za-z][a-z]{1,30})"
+_WORD_LIST = re.compile(rf"{_WORD}(?:/{_WORD})+")  # e.g. "IABP/LVAD/Impella", "warfarin/phenprocoumon"
 _INLINE_COUNT = re.compile(
     r"\b(?:n|count|events|excluded)\s*[:=]\s*\d|"
     r"\b\d[\d,.]*\s+(?:patients?|subjects?|stays?|observations?|rows?|records?|events?)\b",
@@ -65,7 +67,7 @@ def _blob(value: str) -> bool:
     return any(
         len(token) >= 64 or any(char.isdigit() or char in "+/=" for char in token)
         or (any(char.islower() for char in token) and sum(char.isupper() for char in token) >= 4)
-        for token in _BASE64.findall(value)
+        for token in _BASE64.findall(value) if not _WORD_LIST.fullmatch(token)
     )
 
 

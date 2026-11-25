@@ -182,3 +182,18 @@ def test_build_refuses_symlinked_table_directory(tools_data, context, demo_stub)
 def test_build_name_cannot_escape_workspace(tools_data, context):
     with pytest.raises(ValueError):
         build(tools_data, context, name="../escape")
+
+
+@pytest.mark.parametrize("database", ["miiv", "eicu"])
+def test_every_registered_definition_passes_the_output_guard(tools_data, context, database):
+    from easyicu.pi_engine.guard import guard_output
+
+    profile = tools_data.research_capability_profile(database)
+    blocked = []
+    for key in sorted(tools_data.CONCEPT_DICTIONARY):
+        row = tools_data._definition_row(profile, key)
+        _, status = guard_output({"status": "ok", "summary": "", "data": {"concepts": {key: row}}}, context)
+        if status == "blocked":
+            blocked.append(key)
+    assert blocked == []
+    assert tools_data._definition_row(profile, "sofa2")["definition_version"] == 2025

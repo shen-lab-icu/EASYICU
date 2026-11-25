@@ -149,7 +149,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
         for name in ("runtime", "runtime/home", "runtime/tmp", "bridge"):
             (root / name).mkdir(mode=0o700)
         bridge = root / "bridge"
-        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium")
+        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8)
         agent_hidden, compute_hidden = leak_probe(cmd[: cmd.index("--")], target_paths()), compute_leak_probe(root, stage, config)
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:

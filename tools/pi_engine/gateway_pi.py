@@ -6,6 +6,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler
 import importlib
 import json
+import re
 import os
 from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
@@ -202,6 +203,9 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             res = None
         if res is None or res.returncode != 0 or not res.stdout:
             gw.failure = "codex_bridge_failed"
+            if res is not None and res.stderr:  # redacted tail only: long opaque strings and URL credentials removed
+                tail = re.sub(rb"//[^@/\s]+@", b"//<cred>@", re.sub(rb"[A-Za-z0-9_\-\.=]{40,}", b"<redacted>", res.stderr[-2000:]))
+                (gw.run / "bridge" / "codex_bridge.stderr.tail").write_bytes(tail)
             gw.audit(gw.event_sink, {"type": "provider.error", "timestamp": gw.utc_now(), "provider": "openai-codex", "code": None if res is None else res.returncode})
             self._send(502, "application/json", b'{"error":"codex_bridge_failed"}')
             return

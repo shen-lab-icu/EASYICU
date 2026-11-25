@@ -33,10 +33,21 @@ function collectSkillPrompts(rootDir) {
   walk(rootDir);
   return sections;
 }
+// A text-only turn ends pi's prompt(); the study is finished only once pe_export_package succeeds.
+let exported = false;
+const MAX_NUDGES = Number(process.env.PI_ENGINE_MAX_NUDGES || 8);
+const deadline = Date.now() + Number(process.env.PI_ENGINE_WALL_S || 1800) * 1000;
+const NUDGE = "The study is not finished: pe_export_package has not succeeded yet. Continue with the pe_* tools now. "
+  + "A failed or privacy-blocked tool result is feedback: change the request and carry on. "
+  + "Finish with pe_results_record, pe_results_write_manuscript and pe_export_package.";
 const customTools = JSON.parse(fs.readFileSync("/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
   name: e.name, label: e.name, description: e.description || e.name,
   parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
-  async execute(_callId, args) { return { content: [{ type: "text", text: await callToolBridge(e.name, args) }], details: {} }; },
+  async execute(_callId, args) {
+    const text = await callToolBridge(e.name, args);
+    if (e.name === "pe_export_package" && /"status"\s*:\s*"ok"/.test(text)) exported = true;
+    return { content: [{ type: "text", text }], details: {} };
+  },
 }));
 const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: true } });
 const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: collectSkillPrompts("/pi_engine/pi_skills") });
@@ -47,7 +58,12 @@ const model = modelRuntime.getModel("s2432", modelId);
 if (!model) process.exit(78);
 const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools, tools: customTools.map((t) => t.name) });
 try {
-  await session.prompt(fs.readFileSync(0, "utf8"));
-  const last = session.messages.at(-1);
-  if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) process.exitCode = 1;
+  let input = fs.readFileSync(0, "utf8");
+  for (let nudges = 0; ; nudges++) {
+    await session.prompt(input);
+    const last = session.messages.at(-1);
+    if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
+    if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) break;
+    input = NUDGE;
+  }
 } finally { session.dispose(); }

@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -25,7 +24,9 @@ if (mode === "--smoke") {
 }
 if (mode !== "--respond") process.exit(2);
 
-const req = JSON.parse(fs.readFileSync(0, "utf8"));
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);  // readFileSync(0) hits EAGAIN on large piped input
+const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 const callNames = new Map(), messages = [], now = Date.now();
 const textOf = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text ?? "").join("") : "";
 for (const item of req.input || []) {

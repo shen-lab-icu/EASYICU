@@ -252,3 +252,30 @@ def test_pi_coding_agent_1_6_0_loader_accepts_all_skills() -> None:
         assert skill["description"].strip()
         assert skill["disableModelInvocation"] is False
         assert f"<name>{skill['name']}</name>" in payload["xml"]
+
+
+PI_ENGINE_DIR = Path(__file__).resolve().parents[2] / "src/easyicu/pi_engine"
+RUNNER = Path(__file__).resolve().parents[2] / "tools/pi_engine/pi_runner.mjs"
+PROMPT_ONLY_PATTERNS = (
+    re.compile(r"\bho30\b", re.IGNORECASE),
+    re.compile(r"\b(?:de|e)\d+(?:_\w+)?\b", re.IGNORECASE),  # question ids
+    re.compile(r"sepsis|mimic|eicu|hirid|aumc|sicdb", re.IGNORECASE),  # item wording / expected definitions
+)
+
+
+def _nudge_text() -> str:
+    source = RUNNER.read_text(encoding="utf-8")
+    match = re.search(r"const NUDGE = (.*?);\n", source, re.S)
+    assert match, "pi_runner.mjs must define a NUDGE continuation message"
+    return match.group(1)
+
+
+@pytest.mark.parametrize("name", ["system_prompt", "nudge"])
+def test_research_prompt_and_nudge_stay_generic(name: str) -> None:
+    text = (PI_ENGINE_DIR / "system_prompt.md").read_text(encoding="utf-8") if name == "system_prompt" else _nudge_text()
+    if name == "system_prompt":
+        assert len(text.splitlines()) <= 80
+        assert "pe_export_package" in text and "feedback, not a stop" in text
+    assert LONG_INTEGER_PATTERN.search(text) is None
+    for pattern in (*FORBIDDEN_BENCHMARK_PATTERNS, *PROMPT_ONLY_PATTERNS):
+        assert pattern.search(text) is None, f"{name} contains benchmark wording matching {pattern.pattern!r}"

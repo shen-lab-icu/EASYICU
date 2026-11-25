@@ -152,6 +152,11 @@ def _source_tables(profile: ResearchCapabilityProfile, key: str) -> list[str]:
     return sorted(tables)
 
 
+def _version(value: str | None) -> int | str | None:
+    # A bare year such as "2025" is a version label, not a count smuggled as text.
+    return int(value) if isinstance(value, str) and value.isdigit() else value
+
+
 def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
     cell = profile.concept(key)
     definition = registered_definition(key)
@@ -164,7 +169,7 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
         "available": bool(cell.mapped) or cell.derivation_status == "degraded",
         "availability": cell.derivation_status or ("full" if cell.mapped else "blocked"),
         "reason": cell.derivation_reason_code,
-        "definition_version": definition.definition_version if definition else None,
+        "definition_version": _version(definition.definition_version if definition else None),
     }
 
 
