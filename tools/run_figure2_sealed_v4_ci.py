@@ -63,7 +63,10 @@ def check_module_origins():
             )
 
 def offline(event, args):
-    if event.startswith("socket.") or event in {
+    if event in {
+        "socket.connect", "socket.getaddrinfo", "socket.gethostbyname",
+        "socket.gethostbyaddr", "socket.getnameinfo", "socket.bind",
+        "socket.sendto", "socket.sendmsg", "urllib.Request",
         "os.system", "subprocess.Popen", "os.exec", "os.posix_spawn",
     }:
         raise RuntimeError("Figure 2 sealed replay requires offline execution")
