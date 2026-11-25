@@ -13,19 +13,23 @@ from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, DecimalException
 from functools import partial
 from itertools import islice
 from pathlib import Path
-from typing import Literal, NamedTuple, TypedDict
+from typing import Literal, NamedTuple, TypedDict, get_args
 from unicodedata import normalize
 
 from pydantic import BaseModel, ConfigDict
 
 from easyicu import resources
+from easyicu.concept.catalog import CONCEPT_DICTIONARY
+from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES
 from easyicu.research_agent.gates.publication_disclosure import count_name_key, is_subject_count_name
 from easyicu.research_agent.mcp_policy import is_identifier_column
+from easyicu.research_agent.reporting.manuscript_sections import _existing_scientific_sections
 from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores.aki_profiles import list_aki_profiles
 
 from .contracts import ResultsDocument, ToolContext, ToolResult, ToolSpec
+from .receipts import RECEIPT_FILE
 
 _RESULTS = "results/result_tables.json"
 _MANUSCRIPT = "manuscript/manuscript.md"
@@ -35,6 +39,13 @@ _MAX_TEXT_BYTES = 2_000_000
 _MAX_PDF_BYTES = 16_000_000
 _MAX_FINDINGS = 75
 _MIN_CELL = 10
+_ABSENCE_DISCLOSURES = (
+    r"\bstays without (?:a |any )?recorded {concept} events? in {window} were classified as negative\b",
+    r"\bwe (?:coded|classified) stays with no (?:documented|recorded) {concept} events? (?:during|within) {window} as negative\b",
+    r"\babsence of (?:a |any )?(?:documented|recorded) {concept} events? (?:during|within) {window} was treated as (?:a )?negative\b",
+    r"(?:在)?[^。！？]{{0,30}}窗内未记录到\s*{concept}\s*事件的住院(?:均)?判定为阴性",
+    r"对[^。！？]{{0,30}}窗内没有记载\s*{concept}\s*事件的住院\s*[，,]?\s*归为阴性",
+)
 _NUMBER = re.compile(
     r"(?<![A-Za-z0-9_.])(?P<cn_percent>百分之[ \t]*)?"
     r"(?P<number>[+\-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+|(?=\.[0-9]))"
@@ -161,7 +172,65 @@ def _results_unreadable() -> _Finding:
                     "Write a readable ResultsDocument to the expected location and rerun this check.", _RESULTS)
 
 
-def _definition_issues(document: ResultsDocument, _ctx: ToolContext) -> Iterator[_Finding]:
+def _recorded_absence(ctx: ToolContext) -> dict[str, AbsenceSemantics]:
+    receipt = json.loads(_read(ctx.workspace, RECEIPT_FILE), object_pairs_hook=_unique_fields)
+    semantics: dict[str, AbsenceSemantics] = {}
+    for call in receipt.get("tools_called", ()):
+        if call.get("tool") != "pe_data_build_table" or call.get("guard_status") not in ("passed", "redacted"):
+            continue
+        for key, kind in call.get("absence_semantics", {}).items():
+            if kind in get_args(AbsenceSemantics):
+                # Several builds can cover the same column. Preserve the stricter reading on disagreement.
+                semantics[key] = kind if semantics.get(key, kind) == kind else "missing_is_unknown"
+    return semantics
+
+
+def _discloses_absence(methods: str, key: str) -> bool:
+    aliases = "|".join(re.escape(alias) for alias in (key, *CONCEPT_DICTIONARY.get(key, ())[:2]))
+    return any(re.search(pattern.format(concept=rf"(?:{aliases})", window=r"[^.!?。！？]+?\bwindow"),
+                         methods, re.IGNORECASE) for pattern in _ABSENCE_DISCLOSURES)
+
+
+def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+    try:
+        semantics = _recorded_absence(ctx)
+    except FileNotFoundError:
+        return
+    except (AttributeError, OSError, TypeError, ValueError, RecursionError):
+        yield _finding("absence_receipt_unreadable", "The table absence receipt could not be read.",
+                       "Review the table-build receipt and rerun this check.", RECEIPT_FILE, severity="warning")
+        return
+    if not semantics:
+        return
+
+    coding: dict[str, bool] = {}
+    for definition in document.definitions:
+        key = definition.variant if definition.variant in semantics else definition.key
+        if definition.absence_coded_negative is not None:
+            coding[key] = definition.absence_coded_negative or coding.get(key, False)
+    try:
+        manuscript = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
+    except (OSError, ValueError):
+        manuscript = ""
+    manuscript = _MARKDOWN_SYNTAX.sub(_space_markup, _text(manuscript))
+    methods = _existing_scientific_sections(manuscript, accept_aliases=True).get("methods", "")
+    methods = " ".join(methods.replace("`", "").replace("**", "").split())
+
+    for key, kind in semantics.items():
+        coded = coding.get(key)
+        if coded is False or kind == "explicit_negative":
+            continue
+        if kind == "missing_is_unknown" and (coded is True or _discloses_absence(methods, key)):
+            yield _finding("unknown_absence_coded_negative", "An unknown absence was coded as negative.",
+                           f"Keep missing {key} values unknown in the analysis.", _MANUSCRIPT, severity="warning")
+        elif kind == "positive_only_event" and coded is True and not _discloses_absence(methods, key):
+            yield _finding("event_absence_disclosure_missing", "Negative coding of a positive-only event needs disclosure.",
+                           f"State in Methods that stays without a recorded {key} event in the window were classified as negative.",
+                           _MANUSCRIPT, severity="warning")
+
+
+def _definition_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+    yield from _absence_issues(document, ctx)
     if not document.definitions:
         yield _finding("definition_disclosure_missing", "No study definitions were disclosed.",
                        "Record the definitions used by the analysis.", f"{_RESULTS}#/definitions")

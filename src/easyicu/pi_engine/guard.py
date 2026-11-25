@@ -6,7 +6,9 @@ import json
 import math
 import re
 import time
-from typing import Any
+from typing import Any, get_args
+
+from easyicu.concept.export_metadata import AbsenceSemantics
 
 from .contracts import GuardStatus, ToolContext
 
@@ -143,6 +145,10 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
         for key, item in value.items():
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
+            if depth == 0 and key == "absence_semantics" and (
+                not isinstance(item, dict) or any(kind not in get_args(AbsenceSemantics) for kind in item.values())
+            ):
+                raise ValueError("unsafe_text")
             normalized = _normalize(key)
             if _is_count(normalized):
                 counts[key] = _count(item, minimum, step)
@@ -151,7 +157,8 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
         if f"<{minimum}" in counts.values():
             result = {
                 key: item for key, item in result.items()
-                if _normalize(key) in _LABELS and isinstance(item, str)
+                if (_normalize(key) in _LABELS and isinstance(item, str))
+                or (depth == 0 and key == "absence_semantics")
             }
         return {**result, **counts}
     if isinstance(value, list):

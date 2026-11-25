@@ -185,10 +185,12 @@ def test_web_catalog_groups_are_unique_and_complete() -> None:
     # Round 12: norepi_order_dur, the order-derived companion of norepi_dur,
     # and three mort_<h>_assumption_based outcome flags.
     # S907: fena and feurea, derived in renal_urine_chem. 371 -> 373.
-    assert len(CONCEPT_DICTIONARY) == 373
+    # C187: two explicit-load event declarations outside the default modules.
+    assert len(CONCEPT_DICTIONARY) == 375
     assert set(CONCEPT_GROUP_NAMES) >= set(CONCEPT_GROUPS_INTERNAL)
     assert len(grouped) == len(set(grouped))
-    assert set(grouped) == set(CONCEPT_DICTIONARY)
+    assert set(CONCEPT_DICTIONARY) - set(grouped) == {"sep3", "vancomycin_piperacillin_tazobactam"}
+    assert set(grouped) <= set(CONCEPT_DICTIONARY)
 
 
 def _parse_js_object_block(source: str, var: str) -> dict[str, str]:
@@ -228,7 +230,8 @@ def test_static_data_catalog_js_matches_python_catalog() -> None:
         module: _js_list_items(raw)
         for module, raw in _parse_js_object_block(js, "groupConcepts").items()
     }
-    web_dict = set(_parse_js_object_block(js, "dict"))
+    web_labels = _parse_js_object_block(js, "dict")
+    web_dict = set(web_labels)
     web_cov = set(_parse_js_object_block(js, "cov"))
     web_desc = set(_parse_js_object_block(js, "desc"))
 
@@ -242,12 +245,15 @@ def test_static_data_catalog_js_matches_python_catalog() -> None:
 
     # dict / cov / desc: same key sets as their Python sources.
     assert web_dict == set(CONCEPT_DICTIONARY), hint
+    for key in ("sep3", "vancomycin_piperacillin_tazobactam"):
+        assert tuple(json.loads(web_labels[key])) == CONCEPT_DICTIONARY.get(key), hint
+        assert CONCEPT_DICTIONARY[key][2] == "boolean"
     assert web_cov == set(CONCEPT_DB_COVERAGE), hint
     assert web_desc == set(CONCEPT_DESCRIPTIONS), hint
 
-    # web internal consistency: every grouped concept has a label; no orphan label.
+    # Every grouped concept has a label. The explicit-load declarations have no default module.
     grouped = [c for members in web_group_concepts.values() for c in members]
-    assert set(grouped) == web_dict, hint
+    assert set(grouped) <= web_dict, hint
     assert len(grouped) == len(set(grouped)), "duplicate concept in web groupConcepts"
 
 
@@ -356,6 +362,7 @@ def test_concept_dictionary_keys_match_packaged_json() -> None:
         f"overlap: {sorted((merged - hidden) & composite)}"
     )
     assert hidden.isdisjoint(catalog), f"hidden concepts leaked into catalog: {sorted(hidden & catalog)}"
+    assert {"sep3", "vancomycin_piperacillin_tazobactam"}.isdisjoint(hidden)
     assert catalog == (merged - hidden) | composite, (
         f"catalog-only unexpected: {sorted(catalog - (merged - hidden) - composite)}; "
         f"dictionary-only missing from catalog: {sorted((merged - hidden) - catalog)}"

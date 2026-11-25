@@ -18,17 +18,22 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from easyicu import api
+from easyicu.concept.availability_signal import ConceptAvailabilityRecord
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
+from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
 from easyicu.concept.merge_time_index import RELATIVE_HOURS
 from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES, COMPOSITE_LOADER_SUPPORT
 from easyicu.databases.profiles import get_packaged_registry
 from easyicu.databases.research_capabilities import ResearchCapabilityProfile, research_capability_profile
+from easyicu.datasource import ICUDataSource
 from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS, structural_outcome_unavailability
 from easyicu.patient_filter import PatientFilter
 from easyicu.research_agent.acquisition.first_icu_stay import COORDINATE_FLAG_COLUMN, COORDINATE_STAY_COLUMN
 from easyicu.research_agent.concept_availability import availability_source_snapshot
-from easyicu.resources import matching_concept_variants, registered_definition, registered_variant_ids
+from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
+from easyicu.resources import load_data_sources, matching_concept_variants, registered_definition, registered_variant_ids
 from easyicu.runtime.platform_compat import SecureDirectory
+from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
 from easyicu.table.utils import aggregate_by
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay
@@ -288,7 +293,29 @@ class _ColumnError(ValueError):
     """An owner-authored, value-free reason why one requested column cannot be built."""
 
 
-def _load_column(column: ConceptColumn, database: str, source: Path, id_col: str, stays: list) -> pd.DataFrame:
+def _column_absence(
+    key: str, database: str, source: Path, record: ConceptAvailabilityRecord | None,
+) -> AbsenceSemantics | None:
+    if key in ABSENCE_SEMANTICS_EXEMPTIONS:
+        return ABSENCE_SEMANTICS_EXEMPTIONS[key][0]
+    if not concept_declares_event_status(key, registered_definition(key)):
+        return None
+    if record is not None and record.missing_tables:
+        return "missing_is_unknown"
+    capture = packaged_treatment_capture_registry().registry.entry(database.removesuffix("_demo"), key)
+    if capture is not None and capture.absent_in_capture != "absent_row_is_no_event":
+        return "missing_is_unknown"
+    if key == "rrt" and (
+        record is None or not rrt_modalities_complete(database)
+        or not rrt_sources_resolved(ICUDataSource(load_data_sources().get(database), base_path=source))
+    ):
+        return "missing_is_unknown"
+    return "positive_only_event"
+
+
+def _load_column(
+    column: ConceptColumn, database: str, source: Path, id_col: str, stays: list,
+) -> tuple[pd.DataFrame, ConceptAvailabilityRecord | None]:
     key = column.key
     definition = registered_definition(key)
     # Composite callbacks, including scores, retain the product's regular grid.
@@ -312,7 +339,7 @@ def _load_column(column: ConceptColumn, database: str, source: Path, id_col: str
     if column.window is None:
         if time_col is not None:
             raise _ColumnError("A timed concept requires a window and aggregation.")
-        return frame[[id_col, key]]
+        return frame[[id_col, key]], record
 
     if time_col is None or time_col not in frame or getattr(item, "dur_var", None) is not None:
         raise _ColumnError("Window aggregation requires an admission-relative point coordinate.")
@@ -327,7 +354,7 @@ def _load_column(column: ConceptColumn, database: str, source: Path, id_col: str
         raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
     window = column.window
     in_window = hours.ge(window.start_hours) & hours.lt(window.end_hours)
-    return aggregate_by(frame.loc[in_window, [id_col, key]], id_col, {key: column.aggregation})
+    return aggregate_by(frame.loc[in_window, [id_col, key]], id_col, {key: column.aggregation}), record
 
 
 @contextmanager
@@ -388,21 +415,25 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         return _error("A requested outcome is structurally unavailable in the bound database.")
 
     relative = Path("tables") / f"{params.name}.parquet"
+    absence_semantics = {}
     try:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
             stays, flow = _select_stays(params.population, database, source)
             table = pd.DataFrame({id_col: stays})
             for column in columns:
-                if not stays:
+                record = None
+                if stays:
+                    try:
+                        values, record = _load_column(column, database, source, id_col, stays)
+                    except _ColumnError as exc:
+                        return ToolResult(status="error", summary="A requested column could not be built; see data.",
+                                          data={"column": column.key, "reason": str(exc)})
+                    table = table.merge(values, on=id_col, how="left", validate="one_to_one")
+                else:
                     table[column.key] = pd.Series(dtype="float64")
-                    continue
-                try:
-                    values = _load_column(column, database, source, id_col, stays)
-                except _ColumnError as exc:
-                    return ToolResult(status="error", summary="A requested column could not be built; see data.",
-                                      data={"column": column.key, "reason": str(exc)})
-                table = table.merge(values, on=id_col, how="left", validate="one_to_one")
+                if semantics := _column_absence(column.key, database, source, record):
+                    absence_semantics[column.key] = semantics
             _write_table(table, ctx.workspace / relative)
     except Exception as exc:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
@@ -415,6 +446,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         files=[relative.as_posix()],
         data={
             "path": relative.as_posix(),
+            "absence_semantics": absence_semantics,
             "n_rows": _public_count(len(table), ctx),
             "columns": {column.key: {
                 "dtype": str(table[column.key].dtype),

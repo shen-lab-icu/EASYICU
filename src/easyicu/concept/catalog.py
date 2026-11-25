@@ -130,6 +130,7 @@ CONCEPT_DICTIONARY = {
     'nitroglycerin': ('Nitroglycerin', '硝酸甘油', 'boolean'),
     'pantoprazole': ('Pantoprazole (Protonix)', '泮托拉唑', 'boolean'),
     'vancomycin': ('Vancomycin', '万古霉素', 'boolean'),
+    'vancomycin_piperacillin_tazobactam': ('Vancomycin and Piperacillin-Tazobactam Co-exposure', '万古霉素与哌拉西林他唑巴坦联合暴露', 'boolean'),
     'meropenem': ('Meropenem', '美罗培南', 'boolean'),
     'calcium_iv': ('Calcium IV', '静脉钙剂', 'boolean'),
     'potassium_iv': ('Potassium IV', '静脉钾剂', 'boolean'),
@@ -236,6 +237,7 @@ CONCEPT_DICTIONARY = {
     'sofa2_renal': ('SOFA-2 Renal', 'SOFA-2肾脏评分', '0-4'),
 
     # Sepsis 诊断
+    'sep3': ('Sepsis-3 Onset', '脓毒症 Sepsis-3 发病', 'boolean'),
     'sep3_sofa1': ('Sepsis-3 (SOFA-1 based)', 'Sepsis-3诊断 (基于传统SOFA)', 'boolean'),
     'sep3_sofa2': ('Experimental Sepsis sensitivity (SOFA-2 based)', '实验性脓毒症敏感性定义（基于SOFA-2）', 'boolean'),
     'susp_inf': ('Suspected Infection (diagnosis-text keywords or Abx+Culture timing)', '疑似感染 (诊断文本关键词或抗生素+培养时间窗)', 'boolean'),
@@ -954,7 +956,7 @@ HIDDEN_DICTIONARY_CONCEPTS = {
     *GAS_SPECIMEN_CONCEPTS,
     *VIS_INPUT_CONCEPTS,
     'vancomycin_iv',
-    *DIURETIC_NEPHROTOXIN_CONCEPTS,
+    *(key for key in DIURETIC_NEPHROTOXIN_CONCEPTS if key != 'vancomycin_piperacillin_tazobactam'),
     *SEDATION_ANALGESIA_CONCEPTS,
     *VENT_MECHANICS_CONCEPTS,
     *HAEMO_ADVANCED_CONCEPTS,
@@ -974,7 +976,6 @@ HIDDEN_DICTIONARY_CONCEPTS = {
     'kdigo_uo',
     'crrt_mode_input',
     'potassium',
-    'sep3',
     # Charted plateau before the PIP/PEEP consistency check; plateau_pres is
     # the published concept (2026-11-04 audit round 3, R3-18).
     'plateau_pres_raw',
