@@ -127,10 +127,12 @@ def read_builder_definitions(ctx: ToolContext) -> list[dict]:
 
 
 def endpoint_labels(arguments: Mapping[str, Any]) -> dict[str, str]:
-    from .discovery_safeguards import ProtocolText
+    labels = {key: arguments[key] for key in ENDPOINT_LABELS if arguments.get(key) is not None}
+    if labels:  # unlabelled calls must not import discovery_safeguards (tools_data) at dispatch
+        from .discovery_safeguards import ProtocolText
 
-    text = TypeAdapter(ProtocolText)
-    return {key: text.validate_python(arguments[key], strict=True) for key in ENDPOINT_LABELS if arguments.get(key) is not None}
+        labels = {key: TypeAdapter(ProtocolText).validate_python(value, strict=True) for key, value in labels.items()}
+    return labels
 
 
 def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> None:
