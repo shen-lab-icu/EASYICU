@@ -56,9 +56,13 @@ def main(workspace: str, source_path: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) == 1 and Path(__file__).parent.name == "deliverables":
+        workspace = Path(__file__).resolve().parents[1]
+        main(workspace, str(workspace.parent / "data" / {raw_directory}))
+    elif len(sys.argv) == 3:
+        main(sys.argv[1], sys.argv[2])
+    else:
         sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
 '''
 def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     """Bind the product's verified demo cache when the staged archive is that release, else the staged raw files."""
@@ -159,7 +163,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_text(REPLAY_TEMPLATE.format(calls=json.dumps(self.call_log, indent=1, ensure_ascii=True), source=json.dumps({k: v for k, v in self.source.items() if k != "path"})), encoding="utf-8")
+        path.write_text(REPLAY_TEMPLATE.format(calls=json.dumps(self.call_log, indent=1, ensure_ascii=True), source=json.dumps({k: v for k, v in self.source.items() if k != "path"}), raw_directory=repr(getattr(self, "stage", {}).get("raw_directory", ""))), encoding="utf-8")
 
     def consume(self, event: dict[str, Any]) -> None:
         if event.get("type") not in {"response.completed", "response.incomplete"}:
@@ -274,6 +278,8 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             detail = {"summary": decision.get("summary"), "data": decision.get("data")} if rec["status"] == "error" else {}
             if rec["status"] == "error" and (arguments := typed_failure_arguments(tool_label, args)) is not None:
                 detail["arguments"] = arguments
+            if tool_label == "pe_sandbox_run_python" and decision.get("files"):
+                detail["sandbox_script"] = decision["files"][0]
             gw.audit(gw.guard_sink, rec | detail | {"order": call_id})
             gw.audit(gw.event_sink, {"type": "tool.call", "timestamp": gw.utc_now(), **rec})
         self._send(200, "application/json", json.dumps(decision, ensure_ascii=True).encode("utf-8"))
