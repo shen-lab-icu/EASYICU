@@ -2654,6 +2654,8 @@ def _judge_run_delivery(item: QuestionRequirement, *, plan: AnalysisPlan) -> Jud
         item.kind in {"analysis", "delivery"} and not item.gap and not item.concepts and not item.clauses
         and has_source_alternatives(item.quote)
         and set(neutral_delivery_kinds(item.quote)) == {"figures", "result_tables"}
+        and not (selection and selection.source == "system_default" and selection.recommended_default
+                 and {"figures", "result_tables"}.issubset(selection.recommended_default.outputs))
     )
     if needs_document_choice or needs_result_choice:
         return JudgedRequirement(

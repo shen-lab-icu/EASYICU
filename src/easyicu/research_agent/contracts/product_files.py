@@ -188,14 +188,18 @@ _DELIVERY_VERB = (
 # Asking for the paper itself names no product kind; the card and the named
 # products decide which documents a run delivers.
 _MANUSCRIPT_NOUN = r"(?:(?:a|an|the)\s+)?(?:full\s+|research\s+)?(?:paper|manuscript|article)\b"
-_MANUSCRIPT_COMMAND = (
+_NAMED_MANUSCRIPT_COMMAND = (
     r"(?:写成|撰写|生成|整理成|写)(?:一篇|为)?(?:完整的?)?(?:论文稿?|稿件|文章)"
     r"|\b(?:write|turn)\s+(?:(?:it|this|them|these\s+results|the\s+results)\s+)?(?:up\s+)?(?:as|into)\s+"
     + _MANUSCRIPT_NOUN
-    + r"|\bwrite\s+(?:(?:it|this|them)\s+)?up\b"
-    r"|\b(?:write|produce|draft)\s+" + _MANUSCRIPT_NOUN
+    + r"|\b(?:write|produce|draft)\s+" + _MANUSCRIPT_NOUN
 )
+_MANUSCRIPT_COMMAND = _NAMED_MANUSCRIPT_COMMAND + r"|\bwrite\s+(?:(?:it|this|them)\s+)?up\b"
 _MANUSCRIPT_ONLY = re.compile(rf"^\W*(?:\bplease\s+|请\s*)?(?:{_MANUSCRIPT_COMMAND})\W*$", re.IGNORECASE)
+_MANUSCRIPT_INTENT = re.compile(
+    rf"{_NAMED_MANUSCRIPT_COMMAND}|\b(?:prepare|compose|deliver|generate|provide|for)\s+{_MANUSCRIPT_NOUN}"
+    r"|(?:用于|为了|供)(?:撰写)?(?:论文|稿件)", re.IGNORECASE,
+)
 #: A request for the paper itself is delivered as these documents.
 MANUSCRIPT_DOCUMENT_KINDS: tuple[HostDeliveryKind, ...] = ("article_preview", "manuscript_pdf")
 _DELIVERY_GRAMMAR = re.compile(
@@ -260,6 +264,14 @@ class DeliveryRequest(Enum):
     CHECK = "check"
 
 
+class RecommendedDeliverables(BaseModel):
+    """The typed request fact behind the single host recommendation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    basis: Literal["stated_manuscript_requirement", "request_manuscript_intent", "no_manuscript_intent"]
+    outputs: tuple[DeliverableKind | Literal["methods_results_summary"], ...]
+
+
 class PlanDeliverables(BaseModel):
     """The editable selection sealed with a reviewed plan."""
 
@@ -271,12 +283,20 @@ class PlanDeliverables(BaseModel):
     # An unanswered legacy choice omits the item without recording a user's No.
     unanswered: tuple[HostDeliveryKind, ...] = Field(default=(), exclude_if=lambda value: not value)
     confirmed: bool
-    source: Literal["detector_prefill", "user_edit"]
+    source: Literal["detector_prefill", "user_edit", "system_default"]
+    recommended_default: RecommendedDeliverables | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> PlanDeliverables:
-        if self.confirmed == bool(self.check) or (self.check and self.source == "user_edit"):
+        pending = bool(self.check) or (self.recommended_default is not None and self.source == "detector_prefill")
+        if self.confirmed == pending or (pending and self.source != "detector_prefill"):
             raise ValueError("A confirmed deliverable set cannot have unresolved choices.")
+        if (self.source == "system_default" and self.recommended_default is None) or (
+            self.source == "user_edit" and self.recommended_default is not None
+        ):
+            raise ValueError("A system default must carry its host recommendation.")
         kinds = (*self.requested, *self.check, *self.excluded, *self.deferred)
         if len(kinds) != len(set(kinds)):
             raise ValueError("Each deliverable must have one state.")
@@ -315,6 +335,16 @@ def manuscript_request_only(quote: str) -> bool:
         if _SEPARATORS.sub("", fragment.strip())
     ]
     return bool(clauses) and all(_MANUSCRIPT_ONLY.match(clause) for clause in clauses)
+
+
+def manuscript_delivery_intent(question: str) -> bool:
+    """Read the intent to deliver a paper using the delivery clause grammar."""
+    return any(
+        _MANUSCRIPT_INTENT.search(clause) and not _DELIVERY_EXCLUSION.match(clause)
+        for sentence in _DELIVERY_SENTENCE_BOUNDARY.split(question)
+        for fragment in _DELIVERY_CLAUSE_BOUNDARY.split(sentence)
+        if (clause := fragment.strip())
+    )
 
 
 _DELIVERY_LIST_SEPARATOR = re.compile(r"\s*(?:[、,，]|\band\b|和|及|与|以及)\s*", re.IGNORECASE)

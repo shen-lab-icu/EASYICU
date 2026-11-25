@@ -1504,8 +1504,8 @@ def _sanitize_patch(
         value = raw["plan_deliverables"]
         try:
             selection = PlanDeliverables.model_validate(value) if value is not None else None
-            if selection is not None and selection.source != "user_edit":
-                raise ValueError("Only user edits may be saved.")
+            if selection is not None and (not selection.confirmed or selection.source == "detector_prefill"):
+                raise ValueError("Only confirmed deliverables may be saved.")
             patch["plan_deliverables"] = selection.model_dump(mode="json") if selection else None
         except ValueError as exc:
             raise StudyContextError({"error": "plan_deliverables_invalid"}) from exc

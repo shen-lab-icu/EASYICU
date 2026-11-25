@@ -107,7 +107,9 @@ def post_study_context(body: Dict[str, Any]) -> dict:
     content_fields = set(patch) - {"id"}
     try:
         if delivery_run_id is not None:
-            if set(patch) != {"id", "plan_deliverables"} or patch["plan_deliverables"] is None:
+            selection = patch.get("plan_deliverables")
+            if (set(patch) != {"id", "plan_deliverables"} or not isinstance(selection, dict)
+                    or selection.get("source") != "user_edit"):
                 raise context_store.StudyContextError({"error": "plan_deliverables_invalid"})
             _verify_deliverable_edit(patch["id"], delivery_run_id)
         context = context_store.upsert_context(

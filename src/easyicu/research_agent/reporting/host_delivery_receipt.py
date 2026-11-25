@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..authority.evidence_store import _atomic_write_text
-from ..contracts.product_files import HOST_DELIVERY_RECEIPT, HOST_DELIVERY_RECEIPT_SCHEMA, HostDeliveryKind
+from ..contracts.product_files import HOST_DELIVERY_RECEIPT, HOST_DELIVERY_RECEIPT_SCHEMA, HostDeliveryKind, PlanDeliverables
 
 
 def write_pipeline_failure_receipt(
@@ -37,6 +37,7 @@ def write_host_delivery_receipt(
     run_dir: Path, *, plan_sha256: str, owners: Mapping[HostDeliveryKind, str],
     deliveries: Mapping[HostDeliveryKind, dict],
     failures: Mapping[HostDeliveryKind, dict] | None = None,
+    selection: PlanDeliverables | None = None,
 ) -> None:
     payload = {
         "schema_version": HOST_DELIVERY_RECEIPT_SCHEMA,
@@ -46,4 +47,6 @@ def write_host_delivery_receipt(
     }
     if failures:
         payload["failures"] = dict(failures)
+    if selection is not None and selection.source == "system_default":
+        payload["deliverables_selection"] = selection.model_dump(mode="json")
     _atomic_write_text(run_dir / HOST_DELIVERY_RECEIPT, json.dumps(payload, sort_keys=True), expected_root=run_dir)

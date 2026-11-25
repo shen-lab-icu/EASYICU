@@ -15,6 +15,8 @@
     const rawOptions = context && Array.isArray(context.options) ? context.options : [];
     if (!code || !rawOptions.length) return '';
     const cardSha = String(context.card_sha256 || '').trim();
+    const revisionAttr = Number.isInteger(context.study_revision)
+      ? ` data-gpi-plan-decision-revision="${context.study_revision}"` : '';
     const pattern = String(context.action_pattern || item.forward_action_pattern || '').trim();
     const patternAttr = pattern ? ` data-gpi-forward-pattern="${esc(pattern)}"` : '';
     const disabledAttr = disabled ? ' disabled' : '';
@@ -47,7 +49,7 @@
           ? ' data-gpi-system-confirmation' : '';
         const targetTier = String(option.target_execution_tier || '').trim();
         const tierAttr = targetTier ? ` data-gpi-target-execution-tier="${esc(targetTier)}"` : '';
-        return `<button class="gpi-decision-option${recommended ? ' btn primary' : ''}" type="button"${recommended ? ' data-gpi-recommended-choice' : ''}${systemAttr} data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${action ? ` data-gpi-plan-decision-action="${esc(action)}"` : ''}${tierAttr}${patternAttr}${disabledAttr}>${body}</button>`;
+        return `<button class="gpi-decision-option${recommended ? ' btn primary' : ''}" type="button"${recommended ? ' data-gpi-recommended-choice' : ''}${systemAttr} data-gpi-plan-decision-code="${esc(code)}" data-gpi-plan-decision-option="${esc(optionId)}"${cardSha ? ` data-gpi-plan-decision-card="${esc(cardSha)}"` : ''}${revisionAttr}${action ? ` data-gpi-plan-decision-action="${esc(action)}"` : ''}${tierAttr}${patternAttr}${disabledAttr}>${body}</button>`;
       }
       const draft = tr(String(option.draft_en || ''), String(option.draft_zh || option.draft_en || ''));
       if (!draft) return '';
@@ -127,7 +129,8 @@
       ? exhaustedPlanReviewHtml(review?.exhausted_plan_review, helpers) : '';
     return {
       forwardActions: !skipForward && FORWARD_CARD_CODES.includes(code) ? forwardActionsHtml(review, helpers) : '',
-      bindings: fallback + hostDerivedBindingsHtml(review, helpers) + pendingChecksHtml(review, helpers),
+      bindings: fallback + hostDerivedBindingsHtml(review, helpers)
+        + (review?.deliverables_recommendation ? '' : pendingChecksHtml(review, helpers)),
     };
   }
 

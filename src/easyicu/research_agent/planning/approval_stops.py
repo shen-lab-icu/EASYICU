@@ -62,9 +62,17 @@ def delivery_approval_stop(plan: AnalysisPlan, *, article_allowed: bool = True) 
         kind for kind in HOST_DELIVERY_KINDS if kind in existing
     )
     if selection is not None and not selection.confirmed:
-        kinds = selection.check
+        kinds = selection.check or (
+            tuple(kind for kind in HOST_DELIVERY_KINDS if kind in selection.recommended_default.outputs)
+            if selection.recommended_default else ()
+        )
         reason = HOST_DELIVERY_CLARIFICATION
-        message = HOST_DELIVERY_CLARIFICATION_MESSAGE
+        if selection.recommended_default is not None and not kinds:
+            kinds = selection.recommended_default.outputs
+        message = (
+            "Confirm the recommended deliverables or edit the selection."
+            if selection.recommended_default is not None else HOST_DELIVERY_CLARIFICATION_MESSAGE
+        )
     elif not article_allowed or first_result(plan):
         kinds = requested
         reason = FIRST_RESULT_DELIVERY_STOP

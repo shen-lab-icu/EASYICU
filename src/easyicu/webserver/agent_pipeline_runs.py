@@ -4631,6 +4631,7 @@ def _readiness_axes(run_dir: Path) -> Dict[str, Any]:
             "manuscript_integrity_stop",
             "manuscript_requested",
             "host_delivery_steps",
+            "deliverables_selection",
             "host_delivery_failure",
         )
         if key in merged
@@ -5426,6 +5427,8 @@ def _write_projection(
     )
     axes = _readiness_axes(run_dir) if run_dir is not None else {}
     gate = _gate_from_axes(axes, pending=pending is not None)
+    if "deliverables_selection" in axes:
+        gate["deliverables_selection"] = axes["deliverables_selection"]
     if blocked_reason:
         gate["status"] = "blocked"
         gate["reason"] = blocked_reason
@@ -6225,6 +6228,7 @@ def pending_review(run_id: Any) -> Optional[Dict[str, Any]]:
         **({"deferred_input_scope": deferred_scope} if deferred_scope is not None else {}),
         **(_exhausted_plan_review_projection(pending) if current_review_approval_allowed else {}),
         "run_id": pending.run_id,
+        "plan_sha256": canonical_sha256(reviewed_plan) if reviewed_plan else None,
         "deliverables": reviewed_plan.get("deliverables"),
         "deliverables_require_article": (
             (reviewed_plan.get("design_selection") or {}).get("execution_tier") == "first_result"
@@ -9440,6 +9444,10 @@ def make_research_pipeline_run_runner(
                 bound_preplan_literature=bound_preplan_literature,
                 bound_plan_revision_contract=(bound_plan_revision_contract or None),
                 bound_plan_deliverables=study.get("plan_deliverables"),
+                infer_plan_deliverables=(
+                    True if not analysis_only_execution and selected_budget_mode in {"planner_canary", "full_reviewed"}
+                    else None
+                ),
                 default_plan_deliverables=(
                     None if analysis_only_execution else reviewed_article_deliverable_defaults(
                         submission_profile, budget_mode=selected_budget_mode,

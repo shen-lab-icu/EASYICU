@@ -342,6 +342,9 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
     )
     from .host_delivery_receipt import write_host_delivery_receipt
 
+    selection = plan.deliverables if plan is not None else None
+    if selection is not None and selection.source == "system_default":
+        gates["deliverables_selection"] = selection.model_dump(mode="json")
     if integrity_stop := recorded_manuscript_integrity_stop(run_dir, gates):
         gates.update(
             manuscript_integrity_stop=integrity_stop,
@@ -395,7 +398,10 @@ def apply_host_delivery_completion(gates: dict[str, Any], *, plan: AnalysisPlan 
         verified.pop("manuscript_pdf", None)
         failures["manuscript_pdf"] = critique_stop
     if (preview_stop or critique_stop) and not (run_dir / HOST_DELIVERY_RECEIPT).exists():
-        write_host_delivery_receipt(run_dir, plan_sha256=plan_sha256, owners=owners, deliveries={}, failures=failures)
+        write_host_delivery_receipt(
+            run_dir, plan_sha256=plan_sha256, owners=owners, deliveries={}, failures=failures,
+            selection=selection,
+        )
     gates["host_delivery_steps"] = [
         {"step_id": step_id, "kind": kind, "status": "verified" if kind in verified else "unverified",
          **failures.get(kind, {"reason_code": None})}
