@@ -2980,8 +2980,8 @@ def _web_stay_bounds(load, *, mod, database, data_path, patient_ids, batch_size)
         }) from exc
 
 
-def _write_web_partition(size, directory, *, operation, id_col, ids, binding, cohort_size):
-    from easyicu.api import load_concepts
+def _write_web_partition(size, directory, *, operation, id_col, ids, binding, cohort_size, keep_cache):
+    from easyicu.api import keep_cache as retain_cache, load_concepts
     from easyicu.storage_binding import binding_unit
 
     kwargs = operation.keywords
@@ -2989,7 +2989,9 @@ def _write_web_partition(size, directory, *, operation, id_col, ids, binding, co
     load = {**kwargs["load_kwargs"], "patient_ids": {id_col: ids}, "concept_workers": 1}
     staged = len(ids) < cohort_size
     bounds = {}
-    with binding_unit(binding):
+    cache = retain_cache(database=load["database"], data_path=load["data_path"],
+                         use_sofa2=load["use_sofa2"]) if keep_cache else nullcontext()
+    with binding_unit(binding), cache:
         if kwargs["mod"] not in {"demographics", "outcome"}:
             bounds = _web_stay_bounds(load_concepts, mod=kwargs["mod"], database=load["database"],
                                       data_path=load["data_path"], patient_ids=load["patient_ids"], batch_size=len(ids))
@@ -3068,7 +3070,7 @@ def _write_web_partition_format(parquet, dest, export_format):
                 batch.to_pandas().to_csv(handle, index=False, header=False)
 
 
-def _run_guarded_web_module(operation, out, *, patient_ids, size, budget, binding, job, progress):
+def _run_guarded_web_module(operation, out, *, patient_ids, size, budget, binding, job, progress, keep_cache):
     from shutil import move
     from tempfile import TemporaryDirectory
     from easyicu.api import extraction
@@ -3093,7 +3095,7 @@ def _run_guarded_web_module(operation, out, *, patient_ids, size, budget, bindin
             partition_operation = partial(operation, unmapped_schemas=cache.unmapped_schemas())
             result, receipt = extraction.run_guarded_extraction(
                 partial(_write_web_partition, operation=partition_operation, id_col=id_col,
-                        ids=ordered[offset:offset + size], binding=binding, cohort_size=len(ordered)),
+                        ids=ordered[offset:offset + size], binding=binding, cohort_size=len(ordered), keep_cache=keep_cache),
                 database=database, module=kwargs["mod"], cohort_size=len(ordered), batch_size=size,
                 budget=budget, data_path=path, publish=publish,
                 cancelled=lambda: getattr(job, "cancel_requested", False),
@@ -3347,7 +3349,9 @@ def make_export_runner(
         # values with their private per-stay ledger), for the shared
         # pre-commit gate before the root manifest (B-IMPLICIT-GATE).
         source_value_counts: Dict[str, Dict[str, Any]] = {}
-        cache = nullcontext() if guarded else api.keep_cache(database=database, data_path=str(data_path))
+        keep_cache = extraction._extraction_keep_cache_enabled()
+        cache = nullcontext() if guarded else api.keep_cache(
+            database=database, data_path=str(data_path), _retain_source_cache=keep_cache)
         with cache:
             for i, mod in enumerate(sel, start=1):
                 if getattr(job, "cancel_requested", False):
@@ -3445,7 +3449,7 @@ def make_export_runner(
                     if guarded:
                         module_result, bounded, rss_guard[mod] = _run_guarded_web_module(
                             operation, out, patient_ids=patient_ids, size=size, budget=execution_budget,
-                            binding=stay_binding, job=job,
+                            binding=stay_binding, job=job, keep_cache=keep_cache,
                             progress={"module": mod, "current": i - 1, "total": total},
                         )
                         bounded_stays = max(bounded_stays, bounded)
@@ -3670,6 +3674,7 @@ def make_export_runner(
             # The root manifest participates in downstream content identity.
             # Runtime measurements belong to the job result only.
             "module_execution": module_execution,
+            "keep_cache": keep_cache,
             "column_metadata": metadata_ref.file,
             "column_metadata_sha256": metadata_ref.sha256,
         }
