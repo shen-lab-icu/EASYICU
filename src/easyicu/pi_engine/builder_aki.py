@@ -17,11 +17,8 @@ AKI_REFERENCE_VALUES = frozenset({
     "aki_stage_reference_smoothed_6h", *_STAGES,
 })
 _MODES = {
-    "available_criteria": (
-        "Maximum of observed component stages at evaluation. Zero requires observed negative evidence. "
-        "Combination counts show which criteria were observed at least once per stay within the requested window."
-    ),
-    "all_required": "Maximum of observed component stages only when all components were observed at evaluation.",
+    "available_criteria": "Maximum of available criterion stages. Stage zero requires assessed-negative creatinine.",
+    "all_required": "Maximum stage with both creatinine and urine assessed; RRT is positive-only.",
     "coalesced": "Legacy kernel reference output with unobserved components coalesced to zero in the point stage.",
 }
 
@@ -61,11 +58,15 @@ def apply_aki_mode(frame, key, id_col, time_col, mode):
     if (statuses.eq("positive") & ~stages.isin((1, 2, 3))).any().any():
         raise ValueError("KDIGO positive component evidence has no valid stage.")
     stage = stages.max(axis=1).astype("Int64")
+    stage = stage.where(stage.ne(0) | statuses.iloc[:, 0].eq("negative"))
+    required = observed.iloc[:, :2].all(axis=1)
     if mode == "all_required":
-        stage = stage.where(observed.all(axis=1))
+        stage = stage.where(required)
     if key in _STAGES:
         component = stages[_STATUS[_STAGES.index(key)]].astype("Int64")
-        return component.where(observed.all(axis=1)) if mode == "all_required" else component, observed
+        return component.where(
+            required
+        ) if mode == "all_required" else component, observed
     if key == "aki_stage_reference_smoothed_6h" and not frame.empty:
         smoothed = _rolling_stage_max(frame.assign(pi_stage=stage + 1), id_col, time_col,
                                       stage_col="pi_stage", hours=6.0, time_unit="hours")

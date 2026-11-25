@@ -2,6 +2,8 @@
 
 ## 0.1.5 — unreleased
 
+- Default change — positive-only concepts in windowed builds now assessable-negative.
+
 - Known issue: in an export of selected modules, longitudinal modules need `outcome`
   in the same export, and eICU `ventilator` also needs `demographics`. Without them,
   publication fails after extraction has finished: a missing `outcome` stops with

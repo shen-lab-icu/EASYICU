@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+import json
 import math
 import os
 from pathlib import Path
@@ -42,7 +43,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
-from .tools_data import LANDMARK_HOURS_METADATA, LandmarkHours
+from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours
 
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
@@ -159,6 +160,10 @@ class _MethodError(ValueError):
         self.detail = detail
 
 
+class _AbsenceError(_MethodError):
+    pass
+
+
 class _SmallCellError(_MethodError):
     """The analytic sample or a required subgroup cannot be disclosed."""
 
@@ -217,9 +222,24 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
                     raise OSError("regular file required")
                 if risk_set is not None:
                     _check_risk_set(risk_set, handle)
-                return pd.read_parquet(handle, columns=[*columns, *private]).reset_index(drop=True)
+                metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
+                semantics = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
+                handle.seek(0)
+                frame = pd.read_parquet(
+                    handle, columns=[*columns, *private]
+                ).reset_index(drop=True)
     except OSError:
         raise _MethodError("The workspace Parquet table could not be opened.") from None
+
+    if not isinstance(getattr(params, "model", None), DescribeSpec):
+        for column in columns:
+            kind = semantics.get(column)
+            if kind == "positive_only_event" and frame[column].isna().any():
+                message = "Unknowns remain; restrict to assessable stays or window."
+                if semantics.get(column + "\0") == "as_recorded":
+                    message = 'Unknowns. Rebuild with absence: "assessable_negative".'
+                raise _AbsenceError(message, column=column, kind=kind)
+    return frame
 
 
 def _complete(frame, columns):
@@ -853,6 +873,13 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_risk_set_mismatch")
+    except _AbsenceError as exc:
+        return ToolResult(
+            status="error",
+            summary=str(exc),
+            error_code="method_absence_undeclared",
+            data=exc.detail,
+        )
     except _MethodError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_failed", data=exc.detail)
     except Exception as exc:
