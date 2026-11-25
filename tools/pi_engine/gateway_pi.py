@@ -33,6 +33,8 @@ REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and 
 import json
 from typing import Any
 
+from easyicu.pi_engine.flow_projection import flow_with_denominators
+
 {projection}
 import math
 import sys
@@ -154,10 +156,11 @@ def main(workspace, source_path=None):
     }}
     atomic_write(root / "results/replay_deviation.json", json.dumps(report, indent=2, allow_nan=False) + "\\n")
     if not globals().get("_REPLAY_COMBINED") or any(not row["passed"] for row in rows):
-        _finish_replay(root)
+        _finish_replay(root, refs)
+    return refs
 
 
-def _finish_replay(root):
+def _finish_replay(root, refs):
     report_path = root / "results/replay_deviation.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
     row = next((row for row in report["calls"] if not row["passed"]), None)
@@ -166,6 +169,10 @@ def _finish_replay(root):
             if not (root / "results/result_tables.json").exists() and not (root / "results/result_tables.json").is_symlink(): return
             raw = (root / "results/result_tables.json").read_text(encoding="utf-8")
             document = json.loads(raw, parse_float=_finite_float, parse_constant=_finite_float)
+            recorded_ids = {{live: recorded for recorded, live in refs.items()}}
+            for estimate in document.get("estimates", []):
+                if isinstance(estimate, dict) and isinstance(estimate_id := estimate.get("id"), str):
+                    estimate["id"] = recorded_ids.get(estimate_id, estimate_id)
             payload = json.dumps(project_results_document(document), indent=2, allow_nan=False)
             atomic_write(root / "deliverables/result_tables.json", payload + "\\n")
             return
@@ -184,7 +191,7 @@ if __name__ == "__main__":
     if len(args) not in (1, 2):
         sys.exit("Usage: analysis.py [workspace [source_path]]")
     try:
-        main(*args)
+        replay_refs = main(*args)
     except Exception as error:
         sys.exit(f"Replay failed: {{type(error).__name__}}")
 '''

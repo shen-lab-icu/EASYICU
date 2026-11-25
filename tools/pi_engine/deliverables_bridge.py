@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import shutil
 from typing import Any
+from easyicu.pi_engine.flow_projection import flow_with_denominators
 from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
 from easyicu.pi_engine.workspace import atomic_write
 from sandbox_pi import import_s2432
@@ -43,12 +44,10 @@ _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
 def project_results_document(doc: dict[str, Any]) -> dict[str, Any]:
     if all(sec in doc for sec in REQUIRED_S2432_SECTIONS):
         return {sec: doc[sec] for sec in REQUIRED_S2432_SECTIONS}
-    cohort_flow, initial_n = [], None
-    for step in doc.get("cohort_flow", []):
-        if isinstance(step, dict):
-            if initial_n is None and isinstance(step.get("n"), int):
-                initial_n = step["n"]
-            cohort_flow.append({"name": step.get("step") or step.get("name") or "stage", "n": step.get("n"), "excluded": step.get("excluded"), "denominator": initial_n, **({"reason": step["reason"]} if step.get("reason") else {})})
+    cohort_flow = []
+    steps = (step for step in doc.get("cohort_flow", []) if isinstance(step, dict))
+    for step, denominator in flow_with_denominators(steps, lambda step: step.get("n")):
+        cohort_flow.append({"name": step.get("step") or step.get("name") or "stage", "n": step.get("n"), "excluded": step.get("excluded"), "denominator": denominator, **({"reason": step["reason"]} if step.get("reason") else {})})
     definition_keys: dict[str, Any] = {}
     for item in doc.get("definitions", []):
         if isinstance(item, dict):
@@ -232,7 +231,8 @@ def _write_analysis(run, replay, dest):
     if scripts:
         parts.extend(("", _SCRIPT_RUNNER.rstrip(), *scripts))
     if "def _finish_replay(" in section_one:
-        parts.append('if __name__ == "__main__":\n    _finish_replay(Path(args[0]))')
+        refs_arg = ", replay_refs" if "replay_refs = main(*args)" in section_one else ""
+        parts.append(f'if __name__ == "__main__":\n    _finish_replay(Path(args[0]){refs_arg})')
     atomic_write(dest, "\n".join(parts) + "\n")
 
 

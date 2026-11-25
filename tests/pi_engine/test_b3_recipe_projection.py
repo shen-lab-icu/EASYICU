@@ -89,7 +89,8 @@ def test_projection_matches_harness_contract(tmp_path, name):
     assert proc.returncode == 0
     raw = json.loads((workspace / "results/result_tables.json").read_text())
     actual = json.loads((workspace / "deliverables/result_tables.json").read_text())
-    assert canonical(actual) == canonical(deliverables_bridge.project_results_document(raw))
+    expected_doc = {**raw, "estimates": [dict(estimates[0], id="old")]} if estimates else raw
+    assert canonical(actual) == canonical(deliverables_bridge.project_results_document(expected_doc))
     if name == "T":
         assert len([row for row in actual["cohort_flow"] if "denominator" in row]) == 4
         assert len(actual["exposure_summaries"]["flow_results"]["rows"]) == 5
