@@ -185,6 +185,37 @@ class DataSourceConfig(BaseModel):
         except KeyError as error:
             raise KeyError(f"{self.name} has no table named '{name}'") from error
 
+    def csv_text_columns(self, table: str | None) -> set[str]:
+        """Return case-folded CSV fields whose spelling the parser must preserve."""
+        config = self.tables.get(table) if table is not None else None
+        if config is None:
+            return set()
+
+        text_types = {
+            "col_character", "col_string", "col_text", "character", "string", "text",
+            "col_code", "col_identifier", "code", "identifier",
+        }
+        specs = {
+            str(column.get("name", key)).casefold(): column.get("spec", column.get("type"))
+            for key, column in (config.columns or {}).items()
+            if isinstance(column, Mapping)
+        }
+        text = {name for name, spec in specs.items() if str(spec).casefold() in text_types}
+        identifiers = [
+            config.defaults.id_var,
+            *(item.id for item in self.id_configs.values() if item.table == table),
+        ]
+        # Some schemas declare a code as their value or selector without a type.
+        codes = [
+            name for name in (config.defaults.val_var, config.defaults.sub_var)
+            if name and name.casefold().endswith("code")
+        ]
+        text.update(
+            name.casefold() for name in (*identifiers, *codes)
+            if name and specs.get(name.casefold()) is None
+        )
+        return text
+
     def get_default_id(self) -> Optional[str]:
         if not self.id_configs:
             return None

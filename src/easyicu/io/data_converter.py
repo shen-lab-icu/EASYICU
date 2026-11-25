@@ -43,6 +43,7 @@ from easyicu.databases.detection import (
     DatabaseDetectionError,
     detect_database_identity,
 )
+from easyicu.datasource import registered_source_config
 from easyicu.io.community_databases import (
     COMMUNITY_DATABASES,
     ensure_community_stays,
@@ -336,6 +337,10 @@ class DataConverter:
         # as ``mimic-iv`` unnormalised and silently disabled canonical
         # partitioning rules keyed by ``miiv``.
         self.database = self._detect_database(database)
+        try:
+            self._source_config = registered_source_config(self.database)
+        except KeyError:
+            self._source_config = None
         self.chunk_size = chunk_size
         # 2026-05-20: honor env var so users on slow external storage can
         # set EASYICU_CONV_WORKERS=1 without touching code or call sites.
@@ -1450,6 +1455,11 @@ class DataConverter:
         # Fallback to utf-8 with errors='replace'
         return 'utf-8-replace'
     
+    def _configured_csv_text_columns(self, table_name: str) -> set[str]:
+        if self._source_config is None:
+            return set()
+        return self._source_config.csv_text_columns(table_name)
+
     def _read_csv_with_encoding(self, csv_path: Path, **kwargs) -> pd.DataFrame:
         """Read CSV file with automatic encoding detection.
 
@@ -1520,6 +1530,13 @@ class DataConverter:
         if is_gzipped:
             read_args['compression'] = 'gzip'
 
+        text_columns = self._configured_csv_text_columns(self._get_table_name(csv_path))
+        if text_columns:
+            read_args['dtype'] = {
+                name: str for name in self._read_csv_header(csv_path, read_args['encoding'])
+                if name.casefold() in text_columns
+            }
+
         if bad_row_counter is None:
             return pd.read_csv(csv_path, **read_args)
 
@@ -1581,7 +1598,12 @@ class DataConverter:
             return "skip"
 
         parse_opts = pa_csv.ParseOptions(invalid_row_handler=_handle_invalid_row)
-        convert_opts = pa_csv.ConvertOptions(strings_can_be_null=True)
+        text_columns = self._configured_csv_text_columns(self._get_table_name(csv_path))
+        column_types = {
+            name: pa.string() for name in self._read_csv_header(csv_path)
+            if name.casefold() in text_columns
+        } if text_columns else None
+        convert_opts = pa_csv.ConvertOptions(strings_can_be_null=True, column_types=column_types)
 
         def _iterator():
             with pa_csv.open_csv(
@@ -1747,6 +1769,8 @@ class DataConverter:
             if actual is None:
                 continue
             resolved_known.append(actual)
+            if isinstance(df[actual].dtype, pd.StringDtype):
+                continue
             try:
                 # Convert to string, handling bytes and other types
                 df[actual] = df[actual].apply(
@@ -2739,14 +2763,23 @@ class DataConverter:
     def _open_arrow_csv(self, csv_path: Path, table_name: str, *, bad_row_counter=None):
         """Open a pyarrow streaming CSV reader (.gz handled transparently).
 
-        Known mixed-type columns are pinned to string up front via
+        Declared text and known mixed-type columns are pinned up front via
         ConvertOptions.column_types, which replaces the pandas-era
         ``_fix_mixed_type_columns`` post-processing.
         """
         import pyarrow as pa
         import pyarrow.csv as pa_csv
 
-        pinned = self.MIXED_TYPE_COLUMNS.get(table_name, [])
+        source_encoding = self._detect_encoding(csv_path).lower()
+        arrow_encoding = (
+            "latin1"
+            if source_encoding in ("latin1", "iso-8859-1")
+            else "utf8"
+        )
+        pinned = [
+            *self.MIXED_TYPE_COLUMNS.get(table_name, ()),
+            *self._configured_csv_text_columns(table_name),
+        ]
         temporal = self.TEMPORAL_TYPE_COLUMNS.get(table_name, [])
         # Match column names case-insensitively. MIMIC-III ships uppercase
         # headers (VALUE, STOPPED, ORIGINALSITE, ...) while MIXED_TYPE_COLUMNS
@@ -2754,13 +2787,7 @@ class DataConverter:
         # mapping the pinning silently misses every MIMIC-III table and Arrow
         # then crashes on the first non-numeric value it encounters.
         col_types: Dict[str, "pa.DataType"] = {}
-        if pinned or temporal:
-            try:
-                header_cols = self._read_csv_header(csv_path)
-            except Exception:
-                header_cols = []
-        else:
-            header_cols = []
+        header_cols = self._read_csv_header(csv_path, arrow_encoding) if pinned or temporal else []
         if pinned:
             pinned_lower = {c.lower(): None for c in pinned}
             if header_cols:
@@ -2784,12 +2811,6 @@ class DataConverter:
                     col_types[column] = pa.timestamp("s")
                     col_types[column.upper()] = pa.timestamp("s")
 
-        source_encoding = self._detect_encoding(csv_path).lower()
-        arrow_encoding = (
-            "latin1"
-            if source_encoding in ("latin1", "iso-8859-1")
-            else "utf8"
-        )
         read_opts = pa_csv.ReadOptions(
             block_size=16 * 1024 * 1024,
             encoding=arrow_encoding,
@@ -2825,23 +2846,16 @@ class DataConverter:
             convert_options=convert_opts,
         )
 
-    def _read_csv_header(self, csv_path: Path) -> List[str]:
-        """Return the first row of *csv_path* as a list of column names.
-
-        Used to map case-insensitive MIXED_TYPE_COLUMNS entries onto whatever
-        casing the source database happens to use.
-        """
+    def _read_csv_header(self, csv_path: Path, encoding: str = "utf-8") -> List[str]:
+        """Return the source header so parser overrides use the original spelling."""
         import gzip
         import csv as _csv
 
-        opener = gzip.open if str(csv_path).endswith('.gz') else open
-        with opener(str(csv_path), 'rt', encoding='utf-8', errors='replace') as f:
-            reader = _csv.reader(f)
-            try:
-                row = next(reader)
-            except StopIteration:
-                return []
-        return [c.strip().strip('"') for c in row]
+        opener = gzip.open if csv_path.suffix.lower() == '.gz' else open
+        if encoding in ("utf-8", "utf8"):
+            encoding = "utf-8-sig"
+        with opener(csv_path, 'rt', encoding=encoding, errors='replace', newline='') as f:
+            return next((row for row in _csv.reader(f) if row), [])
 
     def _threaded_batch_iter(self, reader, queue_size: int = 4):
         """Yield record batches from *reader* via a background producer thread.

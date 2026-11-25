@@ -335,12 +335,12 @@ def _build_fast_scan_expr(loader: "BaseICULoader", table_name: str) -> Optional[
         return f"read_parquet({files_sql}, union_by_name=true)"
 
     suffixes = [s.lower() for s in source.suffixes]
-    source_str = _escape(str(source))
     if ".csv" in suffixes or source.suffix.lower() == ".csv":
+        from ..datasource import duckdb_csv_relation
         from ..storage_layout import csv_table_scan
 
         csv_table_scan(data_source, table_name, source)
-        return f"read_csv_auto('{source_str}')"
+        return duckdb_csv_relation(data_source, table_name, source)
     return None
 
 

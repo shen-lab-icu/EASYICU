@@ -119,6 +119,27 @@ def _duckdb_sql_literal(value: Any) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def duckdb_csv_relation(data_source: ICUDataSource, table: str, path: Path) -> str:
+    """Build a CSV scan with text overrides for the configured fields present."""
+    text_columns = data_source.config.csv_text_columns(table)
+    overrides = ""
+    if text_columns:
+        header = pd.read_csv(path, nrows=0).columns
+        fields = [
+            f"{_duckdb_sql_literal(name)}: 'VARCHAR'"
+            for name in header if name.casefold() in text_columns
+        ]
+        if fields:
+            overrides = ", types={" + ", ".join(fields) + "}"
+    return f"read_csv_auto({_duckdb_sql_literal(_duckdb_path(path))}, header=true{overrides})"
+
+
+def _duckdb_clock_relation(data_source: ICUDataSource, table: str, path: Path) -> str:
+    if path.name.lower().endswith((".csv", ".csv.gz")):
+        return duckdb_csv_relation(data_source, table, path)
+    return f"read_parquet({_duckdb_sql_literal(_duckdb_path(path))})"
+
+
 def _aumc_admissions_relation_sql(data_source: Any) -> str:
     """Return a DuckDB relation for AUMC's ICU admission clock origin.
 
@@ -158,7 +179,7 @@ def _aumc_admissions_relation_sql(data_source: Any) -> str:
             return f"read_parquet('{sql_path}')"
         if candidate.name.lower().endswith((".csv", ".csv.gz")):
             _consumed_clock_table(data_source, "admissions", candidate)
-            return f"read_csv_auto('{sql_path}', header=true)"
+            return duckdb_csv_relation(data_source, "admissions", candidate)
 
     raise FileNotFoundError(
         "AUMC relative-time aggregation requires admissions.parquet, "
@@ -204,7 +225,7 @@ def _sic_cases_relation_sql(data_source: Any) -> str:
             return f"read_parquet('{sql_path}')"
         if candidate.name.lower().endswith((".csv", ".csv.gz")):
             _consumed_clock_table(data_source, "cases", candidate)
-            return f"read_csv_auto('{sql_path}', header=true)"
+            return duckdb_csv_relation(data_source, "cases", candidate)
 
     raise FileNotFoundError(
         "SICdb ICU-relative aggregation requires cases.parquet, cases.csv, "
@@ -2013,9 +2034,11 @@ class ICUDataSource:
                 )
             read_columns = list(columns) if columns else None
             filter_column = patient_ids_filter.column if patient_ids_filter else None
+            text_columns = self.config.csv_text_columns(table_name)
+            header = pd.read_csv(path, nrows=0).columns.tolist()
+            dtype = {name: str for name in header if name.casefold() in text_columns}
 
             try:
-                header = pd.read_csv(path, nrows=0).columns.tolist()
                 name_by_lower = {
                     str(name).lower(): name
                     for name in header
@@ -2035,7 +2058,7 @@ class ICUDataSource:
             except Exception:
                 pass
 
-            df = pd.read_csv(path, usecols=read_columns, low_memory=False)
+            df = pd.read_csv(path, usecols=read_columns, dtype=dtype, low_memory=False)
             if patient_ids_filter and patient_ids_filter.op == FilterOp.IN and filter_column in df.columns:
                 if filter_column != patient_ids_filter.column:
                     df = df.rename(columns={filter_column: patient_ids_filter.column})
@@ -2512,7 +2535,6 @@ class ICUDataSource:
     _CSV_SPEC_TYPES = {
         "col_integer": "BIGINT",
         "col_double": "DOUBLE",
-        "col_character": "VARCHAR",
         "col_datetime": "TIMESTAMP",
     }
 
@@ -2532,9 +2554,13 @@ class ICUDataSource:
                 f"header has {len(header)} columns; the configuration declares {len(names)} "
                 "in a fixed order",
             )
+        text_columns = self.config.csv_text_columns(table)
         types, formats = [], set()
         for column in configured:
-            duck = self._CSV_SPEC_TYPES.get(column.get("spec"))
+            duck = (
+                "VARCHAR" if column["name"].casefold() in text_columns
+                else self._CSV_SPEC_TYPES.get(column.get("spec"))
+            )
             if duck is None:
                 raise storage_layout.TableScanError(
                     "csv_schema_unsupported", table, f"{column['name']}: spec {column.get('spec')!r}",
@@ -3769,7 +3795,6 @@ def load_bucketed_table_aggregated(
         # 这样避免了 Python 中的 merge + 时间计算开销（从 20s 优化到 0.6s）
         # 🔧 FIX: HiRID 的 general_table 可能有多种文件名和格式
         general_path = data_source.base_path / "general_table.parquet"
-        general_read_func = "read_parquet"
         if not general_path.exists():
             # R ricu 惯例使用 general.parquet
             general_alt = data_source.base_path / "general.parquet"
@@ -3780,8 +3805,8 @@ def load_bucketed_table_aggregated(
                 general_csv = data_source.base_path / "general_table.csv"
                 if general_csv.exists():
                     general_path = general_csv
-                    general_read_func = "read_csv"
         _consumed_clock_table(data_source, "general", general_path)
+        general_relation = _duckdb_clock_relation(data_source, "general", general_path)
 
         # HiRID: 使用 general 表的 admissiontime 计算相对小时数
         time_round_expr = _epoch_hours_floor_sql(f"EPOCH(o.{time_col} - CAST(a.admissiontime AS TIMESTAMP))", interval_minutes / 60)
@@ -3839,7 +3864,7 @@ def load_bucketed_table_aggregated(
         query = f"""
         WITH adm AS (
             SELECT patientid, CAST(admissiontime AS TIMESTAMP) as admissiontime 
-            FROM {general_read_func}('{_duckdb_path(general_path)}')
+            FROM {general_relation}
         )
         SELECT 
             o.{id_col},
@@ -3922,14 +3947,12 @@ def load_bucketed_table_aggregated(
         )
         _mimic_where += mimic_chart_quality_sql(db_name, table_name, raw_columns_by_lower.values())
 
-        _read_func = (
-            "read_csv" if str(icustays_path).endswith(".csv.gz") else "read_parquet"
-        )
+        icustays_relation = _duckdb_clock_relation(data_source, "icustays", icustays_path)
 
         if db_name == 'miiv' and table_name == 'labevents':
             query = miiv_lab_aggregation_sql(
                 glob_pattern,
-                f"SELECT * FROM {_read_func}('{_duckdb_path(icustays_path)}')",
+                f"SELECT * FROM {icustays_relation}",
                 ', '.join(str(int(i)) for i in itemids), patient_ids, _interval_hours,
                 _mimic_agg_expr, time_col, value_column,
                 source_columns=raw_columns_lower,
@@ -4008,12 +4031,12 @@ def load_bucketed_table_aggregated(
                 query = f"""
                 WITH target_hadms AS (
                     SELECT DISTINCT hadm_id
-                    FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                    FROM {icustays_relation}
                     {_hadm_filter}
                 ),
                 all_stays AS (
                     SELECT {stay_col}, hadm_id, CAST(intime AS TIMESTAMP) as intime, CAST(outtime AS TIMESTAMP) as outtime
-                    FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                    FROM {icustays_relation}
                     WHERE hadm_id IN (SELECT hadm_id FROM target_hadms)
                 ),
                 events_joined AS (
@@ -4044,7 +4067,7 @@ def load_bucketed_table_aggregated(
                 query = f"""
                 WITH all_stays AS (
                     SELECT {stay_col}, hadm_id, CAST(intime AS TIMESTAMP) as intime, CAST(outtime AS TIMESTAMP) as outtime
-                    FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                    FROM {icustays_relation}
                 ),
                 events_joined AS (
                     SELECT o.{value_column}, TRY_CAST(o.{time_col} AS TIMESTAMP) AS {time_col}, o.hadm_id{_cte_extra_cols},
@@ -4079,7 +4102,7 @@ def load_bucketed_table_aggregated(
             query = f"""
             WITH adm AS (
                 SELECT {stay_col}, hadm_id, CAST(intime AS TIMESTAMP) as intime, CAST(outtime AS TIMESTAMP) as outtime
-                FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                FROM {icustays_relation}
             )
             SELECT
                 a.{output_id_col} as {output_id_col},
@@ -4561,7 +4584,7 @@ def load_bucketed_table_multi_aggregated(
         if not icustays_path.exists() and (base_path / 'icustays.csv.gz').exists():
             icustays_path = base_path / 'icustays.csv.gz'
         _consumed_clock_table(data_source, 'icustays', icustays_path)
-        _read_func = 'read_csv' if str(icustays_path).endswith('.csv.gz') else 'read_parquet'
+        icustays_relation = _duckdb_clock_relation(data_source, "icustays", icustays_path)
 
         # hadm_id mapping for hospital tables (labevents etc.)
         raw_columns = data_source._get_parquet_columns_for_files(target_files)
@@ -4617,7 +4640,7 @@ def load_bucketed_table_multi_aggregated(
         if _base_db == 'miiv' and table_name == 'labevents':
             query = miiv_lab_aggregation_sql(
                 glob_pattern,
-                f"SELECT * FROM {_read_func}('{_duckdb_path(icustays_path)}')",
+                f"SELECT * FROM {icustays_relation}",
                 all_ids_sql, patient_ids, _interval_hours, select_sql, time_col, value_column,
                 source_columns=raw_columns_lower,
                 window_sql=_window_sql.condition(
@@ -4642,12 +4665,12 @@ def load_bucketed_table_multi_aggregated(
                 query = f"""
                 WITH target_hadms AS (
                     SELECT DISTINCT hadm_id
-                    FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                    FROM {icustays_relation}
                     WHERE {stay_col} IN ({_target_stay_ids_str})
                 ),
                 all_stays AS (
                     SELECT {stay_col}, hadm_id, CAST(intime AS TIMESTAMP) as intime, CAST(outtime AS TIMESTAMP) as outtime
-                    FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                    FROM {icustays_relation}
                     WHERE hadm_id IN (SELECT hadm_id FROM target_hadms)
                 ),
                 events_joined AS (
@@ -4678,7 +4701,7 @@ def load_bucketed_table_multi_aggregated(
                 query = f"""
                 WITH all_stays AS (
                     SELECT {stay_col}, hadm_id, CAST(intime AS TIMESTAMP) as intime, CAST(outtime AS TIMESTAMP) as outtime
-                    FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                    FROM {icustays_relation}
                 ),
                 events_joined AS (
                     SELECT o.{value_column}, TRY_CAST(o.{time_col} AS TIMESTAMP) AS {time_col}, o.hadm_id, o.{itemid_col},
@@ -4726,7 +4749,7 @@ def load_bucketed_table_multi_aggregated(
             query = f"""
             WITH adm AS (
                 SELECT {stay_col}, hadm_id, CAST(intime AS TIMESTAMP) as intime, CAST(outtime AS TIMESTAMP) as outtime
-                FROM {_read_func}('{_duckdb_path(icustays_path)}')
+                FROM {icustays_relation}
             )
             SELECT a.{output_id_col} AS {output_id_col}, {time_round_expr} AS charttime,
                 {select_sql}
@@ -4739,7 +4762,6 @@ def load_bucketed_table_multi_aggregated(
 
     elif _base_db == 'hirid':
         general_path = base_path / 'general_table.parquet'
-        gen_read = 'read_parquet'
         if not general_path.exists():
             general_alt = base_path / 'general.parquet'
             if general_alt.exists():
@@ -4748,8 +4770,8 @@ def load_bucketed_table_multi_aggregated(
                 general_csv = base_path / 'general_table.csv'
                 if general_csv.exists():
                     general_path = general_csv
-                    gen_read = 'read_csv'
         _consumed_clock_table(data_source, 'general', general_path)
+        general_relation = _duckdb_clock_relation(data_source, "general", general_path)
         p_clause = _patient_clause(id_col, patient_ids) + _window_sql.condition(
             f"EPOCH(o.{time_col} - CAST(a.admissiontime AS TIMESTAMP)) / 3600.0", f"o.{id_col}",
         )
@@ -4757,7 +4779,7 @@ def load_bucketed_table_multi_aggregated(
         query = f"""
         WITH adm AS (
             SELECT patientid, CAST(admissiontime AS TIMESTAMP) as admissiontime
-            FROM {gen_read}('{_duckdb_path(general_path)}')
+            FROM {general_relation}
         )
         SELECT o.{id_col} AS {id_col}, {time_round_expr} AS charttime,
             {select_sql}
