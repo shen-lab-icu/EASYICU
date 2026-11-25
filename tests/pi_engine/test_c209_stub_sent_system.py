@@ -53,10 +53,10 @@ def _launch_with_capture():
     runpy.run_path(sys.argv[0], run_name="__main__")
 
 
-def _stub_turn(node_bin, **system_parts):
+def _stub_turn(node_bin, *, lock=None, turns=None, **system_parts):
     gateway = SimpleNamespace(
         stub=True, model="synthetic", node_bin=node_bin, config=SimpleNamespace(subagents=False),
-        allowed_tools=set(), stub_rounds=[], model_requests=0, lock=Lock(), sent_system_turns={},
+        allowed_tools=set(), stub_rounds=[], model_requests=0, lock=lock or Lock(), sent_system_turns=turns if turns is not None else {},
     )
     handler = object.__new__(gateway_pi._PiGatewayHandler)
     handler.server = gateway
@@ -114,6 +114,44 @@ def test_stub_keeps_reason_for_null_metadata(tmp_path, node_available):
     identity = launch_pi.engine_identity(gateway=gateway)
     assert (identity["sent_system_sha256"], identity["sent_system_bytes"]) == (None, None)
     assert identity["sent_system_reason"] == "stub_provider"
+
+
+def test_import_with_metadata_argument_and_cli(tmp_path):
+    try:
+        node = sandbox_pi.node_binary()
+    except (OSError, RuntimeError):
+        pytest.skip("node unavailable")
+    script = tmp_path / "probe.mjs"
+    script.write_text(f"import {{ translate }} from {json.dumps((TOOLS / 'codex_bridge_request.mjs').as_uri())}; console.log('probe');")
+    request = json.dumps({"instructions": "synthetic"}).encode()
+    probe = subprocess.run([str(node), str(script), "--system-metadata"], input=request, capture_output=True, timeout=30)
+    assert probe.returncode == 0 and probe.stdout == b"probe\n" and not probe.stderr
+    cli = subprocess.run([str(node), str(TOOLS / "codex_bridge_request.mjs"), "--system-metadata"], input=request, capture_output=True, check=True, timeout=30)
+    assert json.loads(cli.stdout) == [hashlib.sha256(b"synthetic").hexdigest(), len(b"synthetic")]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_stub_metadata_assignment_holds_lock(monkeypatch, fails):
+    class RecordingLock:
+        held = False
+        def __enter__(self):
+            assert not self.held
+            self.held = True
+        def __exit__(self, *_):
+            self.held = False
+    class RecordingTurns(dict):
+        def __setitem__(self, key, value):
+            assert lock.held
+            super().__setitem__(key, value)
+    lock, turns = RecordingLock(), RecordingTurns()
+    def metadata(*args, **kwargs):
+        assert not lock.held
+        if fails:
+            raise OSError("synthetic")
+        return b'["digest", 17]'
+    monkeypatch.setattr(gateway_pi.subprocess, "check_output", metadata)
+    _stub_turn(None, lock=lock, turns=turns)
+    assert list(turns.values()) == ([(None, None)] if fails else [("digest", 17)])
 
 
 if __name__ == "__main__":

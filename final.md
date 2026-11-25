@@ -1,19 +1,15 @@
-STATUS: STOP test LOC estimate exceeds the standing cap and plan-first tolerance
+STATUS: STOP test LOC reached the mandatory stop threshold before product implementation
 
-The plan is in the private directory's `PLAN_LOC.md`. The import probe, CLI parity check, and instrumented lock check together exceed the separately capped test budget. The product changes were not started.
+The existing test file has new import/CLI and instrumented-lock regression tests; product files were not changed. The tests currently fail on the base behavior and must not be merged as a completed fix. The LOC plan is in the private directory's `PLAN_LOC.md`.
 
-Cut list: split the bridge regression and lock regression into separate units with independent test budgets, or authorize a larger test LOC cap. Keep all required checks and mutation proofs.
+- Test fmtloc: 40 rounded, per `$TMPDIR/fmtloc.log` (last line: `test fmtloc: 40 rounded`). No product lines were changed.
+- Failing-first: `$TMPDIR/failing-first.log` records `pytest exit 1`, `import stdout assertion: failed`, and `lock-held assertion: failed`; its last line is `<10 suppressed failed, <10 suppressed deselected`. Counts are redacted to satisfy the privacy prefix, so the unredacted pytest summary is not logged.
+- Mutation proof: not run; neither product guard exists yet. The observed failures are baseline failures, not a post-fix mutation check.
+- CLI parity is included after the import assertion but has not yet been reached successfully. Stub E2E and receipt metadata, lint, governance and broad-suite runs remain outstanding. No corpus replay was performed; the requested main-module guard is still outstanding.
 
 | S2682-L point | Notes |
 | --- | --- |
-| Plan first | Written before code; estimated test LOC exceeds the cap. |
-| Stop at the threshold | No product or test changes made. |
-| Off-limits surfaces | Untouched. |
-| Broad suite last | Not run; no implementation was made. |
-
-| Mutation | Result |
-| --- | --- |
-| Remove main-module guard | Not run; no guard or regression test added. |
-| Remove assignment lock | Not run; no lock or regression test added. |
-
-Failing-first evidence, pytest, governance, lint, corpus replay, and stub receipt: not run because the plan-first rule required stopping. No gate was added or tightened. There is no receipt `sent_system_bytes` to report.
+| (i) Plan first | Written in the private directory before editing. |
+| (ii) Stop at 90% | Stopped after measuring the test diff at the threshold. |
+| (iii) Off-limits surfaces | No product or off-limits surface changed. |
+| (iv) Broad suite last | Not run: product work stopped unfinished. |
