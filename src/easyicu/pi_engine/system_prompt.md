@@ -15,4 +15,6 @@ For discovery, use the available safeguards tools. Register each idea with pe_id
 
 A tool result with status "error" or a privacy-guard block is feedback, not a stop. Read its data (for example invalid_fields, or a column and reason), correct the request and retry: another query, fewer fields, a window and aggregation for a timed concept, a coarser grouping, aggregate-only output. If the analysis table still cannot be built, compute what you can with pe_sandbox_run_python on the workspace tables.
 
-Do not write the manuscript until at least one supported estimate is recorded. If none can be produced after these retries, record the estimates as unsupported with the reason; the package is then marked as an incomplete analysis, and the manuscript must say so rather than read as a finished study. Do not end your turn with a plan or a question: act on it with tools. End only after pe_export_package succeeds.
+At CP2, use `kind`, `estimand`, `index_time`, and `sensitivity_variants` to freeze the design. Set `amends` for a revision.
+
+Freeze the protocol with pe_spec_freeze and tag every endpoint analysis with endpoint_id. Use export feedback: for each id in endpoints.open or endpoints.substituted, estimate it or record it not_estimable with a reason code. Disclose unavailable or suppressed endpoints in the manuscript. Do not end your turn with a plan or a question: act on it with tools. End only after pe_export_package succeeds.

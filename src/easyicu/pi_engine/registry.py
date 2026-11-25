@@ -19,7 +19,14 @@ from pydantic import ValidationError
 
 from . import config, guard
 from .builder_definitions import _rule_family
-from .contracts import ENGINE_TOOL_PREFIX, EngineConfig, ToolContext, ToolResult, ToolSpec
+from .contracts import (
+    ENDPOINT_LABELS,
+    ENGINE_TOOL_PREFIX,
+    EngineConfig,
+    ToolContext,
+    ToolResult,
+    ToolSpec,
+)
 
 _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards")
 _TOOL_EXTENSIONS = {
@@ -96,6 +103,9 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
     for spec in all_tools(config):
         parameters = spec.params.model_json_schema()
         properties = parameters.get("properties", {})
+        if spec.name.startswith("pe_methods_"):
+            label = {"type": "string"}  # optional; omitted means None (S2651)
+            properties.update({key: label for key in ENDPOINT_LABELS})
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Discovery idea name."},
                               spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."})
@@ -250,6 +260,14 @@ def _skill_pointers(name: str, params: Any, ctx: ToolContext):
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
+    if name.startswith("pe_methods_"):
+        from .receipts import endpoint_labels
+
+        try:
+            endpoint_labels(args)
+        except ValidationError:
+            return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
+        args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
     model = args.get("model")
     tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time"))
     tracks_method = (name.startswith("pe_methods_") and "methods" not in ctx.config.disabled_tool_groups
