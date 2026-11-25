@@ -282,7 +282,7 @@ def run_rounds(
                         _git(root, "merge", "--ff-only", commit)
                         incumbent = commit
                         applier.verify(root, manifests[tree])
-                        manifests[root] = applier.manifest(root)
+                        manifests[root] = manifests[tree]
                         note_incumbent("promote")
                     else:
                         note("reject", commit=commit, reason="oracle")
