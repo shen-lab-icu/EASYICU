@@ -339,6 +339,8 @@ def _source_from_path(
                    if desc.get("member_integrity") else {}),
                 **({"source_kind": "synthetic", "provenance": desc["provenance"]}
                    if desc.get("source_kind") == "synthetic" else {}),
+                **{key: desc[key] for key in ("concepts", "manifest_sha256", "content_digest", "complete")
+                   if planning_metadata_only and key in desc},
             }
         )
     else:
@@ -449,6 +451,13 @@ def load_registry(
         )
         source.update(_registration_fields(item))
         source.update(_kept_nonce(item))
+        if planning_metadata_only and source.get("ok"):
+            if not source.get("generated") and item.get("generated"):
+                source["generated"] = item["generated"]
+            summary = item.get("summary")
+            recorded_stays = summary.get("stays") if isinstance(summary, Mapping) else None
+            if (source.get("summary") or {}).get("stays") is None and type(recorded_stays) is int:
+                source["summary"] = {**(source.get("summary") or {}), "stays": recorded_stays}
         by_path[source["path"]] = source
     if not registered_only:
         for path in _autodiscovered_paths(**({"planning_metadata_only": True} if planning_metadata_only else {})):

@@ -115,8 +115,14 @@ class ConversationWalk:
     def _bind_source(self, key):
         if not self._state(key).get("source_bound"):
             source = self.source()
-            self._session_request(key, "POST", "data-source-authorization", {
-                "action": "use_registered_source", "database": source["database"], "source_id": source["id"]})
+            session = self._wait_idle(key)
+            authorization = session.get("data_source_authorization") or {}
+            if authorization.get("status") == "pending" and authorization.get("question_source_choices"):
+                if not self._confirm_source_forward_default(key, session):
+                    raise WalkStop(Status.REFUSED, "registered_source_confirmation_required")
+            else:
+                self._session_request(key, "POST", "data-source-authorization", {
+                    "action": "use_registered_source", "database": source["database"], "source_id": source["id"]})
             self._save_item(key, {"source_bound": True})
         resolved = self._session_request(key, "POST", "mentions/resolve", {
             "kind": "database", "source": "registered_source", "id": self.source()["id"]})
@@ -169,8 +175,8 @@ class ConversationWalk:
                 self.pause(delay=1)
                 started = False
 
-    def _send(self, key, message, *, mentions=None, intent=None, attachments=None):
-        body = {"message": message, "allowed_actions": ["configure", "literature"], "message_origin": "typed"}
+    def _send(self, key, message, *, mentions=None, intent=None, attachments=None, message_origin="typed"):
+        body = {"message": message, "allowed_actions": ["configure", "literature"], "message_origin": message_origin}
         if mentions is not None:
             body["mentions"] = mentions
         if attachments is not None:
@@ -222,6 +228,28 @@ class ConversationWalk:
             "host_action": self._host_action(key, snapshot, "generate_plan", "plan_transition"),
         })
         self._save_item(key, {"plan_job_id": _job_identity(result.get("job_id"))})
+
+    def _confirm_source_forward_default(self, key, session):
+        authorization = session.get("data_source_authorization") or {}
+        if not self.options.approve_test_runs or authorization.get("status") != "pending":
+            return False
+        default = authorization.get("question_source_default") or {}
+        revision = (session.get("binding") or {}).get("study_revision")
+        source = self.source()
+        if (
+            default.get("recommended_option_id") != source["id"]
+            or default.get("confirm_action") != source["id"] or default.get("database") != source["database"]
+            or default.get("recommendation_reason") == "coverage_unverified"
+            or not default.get("card_sha256") or type(revision) is not int or revision < 1
+        ):
+            return False
+        result = self._session_request(key, "POST", "data-source-authorization", {
+            "action": "use_registered_source", "source_id": source["id"], "database": source["database"],
+            "expected_revision": revision, "offer_sha256": default["card_sha256"],
+            "confirm_recommended_default": True,
+        })
+        confirmed = (result.get("session") or {}).get("data_source_authorization") or {}
+        return confirmed.get("status") == "confirmed" and confirmed.get("confirmation_source") == "system"
 
     def _confirm_plan_forward_default(self, key, snapshot):
         if not self.options.approve_test_runs:
@@ -278,7 +306,15 @@ class ConversationWalk:
                        mentions=[mention], intent="implement_scientific_question")
             self._save_item(key, {"question_sent": True})
 
-        self._run_turn(key, send_question, started=self._state(key).get("question_sent", False))
+        session = self._run_turn(key, send_question, started=self._state(key).get("question_sent", False))
+        authorization = session.get("data_source_authorization") or {}
+        if authorization.get("status") == "pending" and authorization.get("question_source_choices"):
+            if not self._confirm_source_forward_default(key, session):
+                raise WalkStop(Status.REFUSED, "registered_source_confirmation_required")
+            self._run_turn(key, lambda: self._send(
+                key, "Continue this conversation after EasyICU confirmed the selected data source.",
+                intent="advance_after_data_source_confirmation", message_origin="host_prompt",
+            ))
         while True:
             snapshot = self._snapshot(key)
             workflow = snapshot.get("workflow") or {}

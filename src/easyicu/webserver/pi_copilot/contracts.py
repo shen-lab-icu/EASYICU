@@ -234,16 +234,34 @@ class PiSessionDataSourceReference(BaseModel):
 
 
 class PiQuestionSourceChoice(BaseModel):
-    """A path-free choice from the question's registered-source matches."""
+    """A registered-source choice with a directory name and no full path."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     database: str
     source_id: str
     label: str
+    reference_release: Optional[str] = None
     generated_date: Optional[str] = None
+    generated_time: Optional[str] = None
     stays: Optional[int] = None
     module_count: int
+    export_path_tail: Optional[str] = None
+    short_id: Optional[str] = None
+
+
+class PiQuestionSourceDefault(BaseModel):
+    """The current source card's recommended option and exact confirm action."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    database: str
+    recommended_option_id: str
+    confirm_action: str
+    recommendation_reason: Literal[
+        "most_recent_complete_export", "complete_export_date_unavailable", "coverage_unverified",
+    ]
+    card_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class PiSessionDataSourceAuthorization(BaseModel):
@@ -282,7 +300,13 @@ class PiSessionDataSourceAuthorization(BaseModel):
     ] = "reuse_prepared_full"
     source: Optional[PiSessionDataSourceReference] = None
     confirmed_at: Optional[str] = None
+    confirmation_source: Optional[Literal["system"]] = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     question_source_choices: Optional[list[PiQuestionSourceChoice]] = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    question_source_default: Optional[PiQuestionSourceDefault] = Field(
         default=None, exclude_if=lambda value: value is None,
     )
 

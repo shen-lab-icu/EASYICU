@@ -4016,7 +4016,8 @@ def describe_source_tables(raw_path: str, *, planning_metadata_only: bool = Fals
                      for item in native["files"]]
             return {"ok": True, "path": str(path), "label": native["database"].upper(),
                     "database": native["database"], "modules": sorted({item["module"] for item in files}),
-                    "files": files}
+                    "files": files,
+                    **(native.get("export_facts", {}) if planning_metadata_only else {})}
         except ExportCohortError as exc:
             return {"ok": False, **exc.detail, "files": []}
         except (OSError, ValueError, RuntimeError) as exc:
@@ -4039,6 +4040,40 @@ def describe_source_tables(raw_path: str, *, planning_metadata_only: bool = Fals
         "database": manifest.get("database"),
         "modules": sorted({f.get("module") for f in files if f.get("module")}),
         "files": files,
+        **(_planning_export_facts(manifest) if planning_metadata_only else {}),
+    }
+
+
+def _planning_export_facts(
+    manifest: Dict[str, Any], *, concepts: Optional[list[str]] = None,
+    manifest_sha256: Optional[str] = None,
+) -> dict:
+    """Project the recorded export facts without scanning any table data."""
+    if not manifest:
+        return {}
+    members = _manifest_file_entries(manifest)
+    if concepts is None:
+        concepts = sorted({
+            concept for entry in members
+            for concept in (entry["concept_ids"] if isinstance(entry.get("concept_ids"), list) else [])
+            if isinstance(concept, str) and concept
+        })
+    if manifest_sha256 is None:
+        manifest_sha256 = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+    content_digest = manifest.get("content_digest") or manifest.get("content_sha256")
+    if not content_digest and members and all(
+        re.fullmatch(r"[a-f0-9]{64}", str(entry.get("sha256") or "")) for entry in members
+    ):
+        # A manifest that pins every member can also identify identical copies.
+        content_digest = manifest_sha256
+    return {
+        "generated": manifest.get("generated") or manifest.get("exported_at"),
+        "version": manifest.get("version") or manifest.get("reference_release"),
+        "summary": {"stays": _manifest_stay_count(manifest)},
+        "concepts": concepts,
+        "manifest_sha256": manifest_sha256,
+        "content_digest": content_digest,
+        **({"complete": manifest["complete"]} if type(manifest.get("complete")) is bool else {}),
     }
 
 

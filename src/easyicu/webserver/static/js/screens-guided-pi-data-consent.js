@@ -58,7 +58,9 @@
     // leaves no message in the transcript, so the strip says what was chosen.
     const how = {
       select_local_source: ctx.tr('This source was selected in the data picker and confirmed for this conversation.', '这份数据已在数据选择器中选定，并确认用于本次会话。'),
-      select_registered_source: ctx.tr('You chose this validated export EasyICU already held for this conversation.', '这是 EasyICU 中已验证的数据，已按你的选择用于本次会话。'),
+      select_registered_source: current.confirmation_source === 'system'
+        ? ctx.tr('EasyICU confirmed the recommended registered export for this conversation.', 'EasyICU 已确认本次会话使用推荐的已登记数据。')
+        : ctx.tr('You chose this validated export EasyICU already held for this conversation.', '这是 EasyICU 中已验证的数据，已按你的选择用于本次会话。'),
       resolved_from_question: ctx.tr('EasyICU matched your question to this registered data source.', 'EasyICU 已将你的问题匹配到这份已登记的数据。'),
     }[current.confirmation_mode];
     if (current.status !== 'confirmed' || !how) return '';
@@ -109,18 +111,70 @@
     const stays = Number(row.stays);
     const estimate = typeof row.stays === 'string' && /^>\s*\d+$/.test(row.stays.trim())
       ? `>${Number(row.stays.replace(/[>\s]/g, '')).toLocaleString('en-US')}` : '';
-    const count = Number.isFinite(stays) && stays > 0 ? stays.toLocaleString('en-US') : estimate;
+    const count = row.stays != null && row.stays !== '' && Number.isFinite(stays) && stays >= 0
+      ? stays.toLocaleString('en-US') : estimate;
     const modules = Number(row.module_count);
     return [
       String(row.label || '').trim(),
       row.generated_date ? ctx.tr(`generated ${row.generated_date}`, `${row.generated_date} 生成`) : '',
       count ? ctx.tr(`${count} ICU stays`, `${count} 例 ICU 住院`) : '',
-      Number.isFinite(modules) && modules > 0 ? ctx.tr(`${modules} modules`, `${modules} 个模块`) : '',
+      row.module_count != null && Number.isFinite(modules) && modules >= 0
+        ? ctx.tr(`${modules} modules`, `${modules} 个模块`) : '',
     ].filter(Boolean).join(' · ');
   }
 
-  function useExportButton(database, row, ctx, label, className) {
-    return `<button class="${className}" type="button" data-gpi-data-source-action="use_registered_source" data-gpi-data-source-database="${ctx.esc(database.key)}" data-gpi-data-source-id="${ctx.esc(row.source_id)}">${label}</button>`;
+  function useExportButton(database, row, ctx, label, className, accessibleName) {
+    return `<button class="${className}" type="button" data-gpi-data-source-action="use_registered_source" data-gpi-data-source-database="${ctx.esc(database.key)}" data-gpi-data-source-id="${ctx.esc(row.source_id)}"${accessibleName ? ` aria-label="${ctx.esc(accessibleName)}"` : ''}>${label}</button>`;
+  }
+
+  function appendDistinctFact(choices, fact) {
+    const frequencies = new Map();
+    choices.forEach(choice => frequencies.set(choice.facts, (frequencies.get(choice.facts) || 0) + 1));
+    choices.forEach(choice => {
+      if (frequencies.get(choice.facts) > 1) choice.facts = [choice.facts, fact(choice.row)].filter(Boolean).join(' · ');
+    });
+  }
+
+  function renderQuestionChoices(matches, defaultChoice, ctx) {
+    const dates = new Map();
+    matches.forEach(row => dates.set(row.generated_date, (dates.get(row.generated_date) || 0) + 1));
+    const shortId = row => row.short_id || String(row.source_id).replace(/^src_/, '');
+    const choices = matches.map(row => {
+      const release = row.reference_release && `v${String(row.reference_release).replace(/^v/i, '')}`;
+      const labelWords = row.label.toLowerCase().split(/[\s()（）/·]+/);
+      const name = release && !labelWords.includes(release.toLowerCase())
+        ? `${row.label} ${release}` : row.label;
+      const date = [row.generated_date, dates.get(row.generated_date) > 1 && row.generated_time].filter(Boolean).join(' ');
+      return { row, name, date, facts: exportFacts({ ...row, label: name, generated_date: date }, ctx) };
+    });
+    appendDistinctFact(choices, row => row.export_path_tail);
+    choices.forEach(choice => {
+      if (!choice.row.generated_date || choice.row.stays == null) choice.facts += ` · ${shortId(choice.row)}`;
+    });
+    appendDistinctFact(choices, shortId);
+    appendDistinctFact(choices, row => row.source_id);
+
+    const recommended = defaultChoice?.confirm_action === defaultChoice?.recommended_option_id
+      ? choices.findIndex(choice => choice.row.source_id === defaultChoice?.recommended_option_id
+        && (!defaultChoice.database || choice.row.database === defaultChoice.database)) : -1;
+    if (recommended >= 0) choices.unshift(...choices.splice(recommended, 1));
+    const reason = {
+      most_recent_complete_export: ctx.tr('Most recent complete export covering the study’s specified data requirements.', '在覆盖研究已指定数据要求的完整导出中，这份最新。'),
+      complete_export_date_unavailable: ctx.tr('Complete export covering the study’s specified data requirements. Export date unavailable.', '这份完整导出覆盖研究已指定的数据要求。导出日期未记录。'),
+      coverage_unverified: ctx.tr('Validated export. Coverage of the study’s data requirements still needs review.', '这份导出已验证，仍需核对是否覆盖研究的数据要求。'),
+    }[defaultChoice?.recommendation_reason];
+    return choices.map(({ row, name, date, facts }, index) => {
+      const primary = recommended >= 0 && index === 0;
+      const title = date ? ctx.tr(`${name} (${date} export)`, `${name}（${date} 导出）`) : name;
+      const label = primary ? ctx.tr(`Use recommended: ${title}`, `使用推荐的数据：${title}`)
+        : ctx.tr('Use this one', '使用这份');
+      const accessible = primary ? label : ctx.tr(`Use this one: ${facts}`, `使用这份：${facts}`);
+      return `<li>
+        <span>${primary ? `<strong>${ctx.tr('Recommended', '推荐')}</strong> · ` : ''}${ctx.esc(facts)}
+          ${primary && reason ? `<br><small>${ctx.esc(reason)}</small>` : ''}</span>
+        ${useExportButton({ key: row.database }, row, ctx, ctx.esc(label), primary ? 'btn sm primary' : 'btn sm', accessible)}
+      </li>`;
+    }).join('');
   }
 
   function folderButton(database, ctx, primary) {
@@ -142,10 +196,7 @@
     if (current.status === 'pending' && matches?.length) {
       return `<section class="gpi-data-consent" aria-label="${ctx.tr('Bind data source', '绑定数据源')}"><div class="gpi-data-consent-body">
         <strong>${ctx.tr('Which registered data should this study use?', '这项研究使用哪份已登记的数据？')}</strong>
-        <ul class="gpi-data-consent-choices">${matches.map(row => `<li>
-          <span>${ctx.esc(exportFacts(row, ctx))}</span>
-          ${useExportButton({ key: row.database }, row, ctx, ctx.tr('Use this one', '使用这份'), 'btn sm')}
-        </li>`).join('')}</ul>
+        <ul class="gpi-data-consent-choices">${renderQuestionChoices(matches, current.question_source_default, ctx)}</ul>
       </div></section>`;
     }
     // A source the question names stays the visible next step even after a

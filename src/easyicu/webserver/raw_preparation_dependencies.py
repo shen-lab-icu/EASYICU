@@ -283,7 +283,7 @@ def native_planning_metadata(*, export_path: Path, database: str | None = None):
     from easyicu.research_agent.concept_availability import normalize_database_name
     from easyicu.research_agent.intake.export_package import _WITHOUT_VALUES
     from easyicu.webserver.research_pipeline_run_errors import ResearchPipelineRunError
-    from easyicu.webserver.dataio import ExportCohortError
+    from easyicu.webserver.dataio import ExportCohortError, _planning_export_facts
 
     from easyicu.export_publication import (
         UNPUBLISHED_CODE,
@@ -385,6 +385,10 @@ def native_planning_metadata(*, export_path: Path, database: str | None = None):
                 selection_note=policy.rationale if policy else "",
                 canonical_alternative=(policy.canonical_alternative or "") if policy else ""))
         return {"database": name, "inventory": inventory, "files": files,
+                "export_facts": _planning_export_facts(
+                    manifest, concepts=[item.concept_id for item in concepts],
+                    manifest_sha256=inventory["manifest_sha256"],
+                ),
                 "catalog": AvailableCatalog(source="verified_native_column_metadata", concepts=concepts)}
     except ExportCohortError:
         raise
