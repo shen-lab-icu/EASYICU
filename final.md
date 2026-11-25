@@ -1,4 +1,4 @@
-STATUS: DONE
+STATUS: STOP required report diff is rejected by the held-out vocabulary guard
 
 Moved `PROMPT_ONLY_PATTERNS` unchanged to `tests/support/pi_skills.py`; both consumers import it there. Swapped only the governance owner paths and removed the resolved `KNOWN_FAILURES.md` row. No product modules changed.
 
@@ -7,7 +7,7 @@ Evidence logs are in `/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/c
 - Failing-first: `baseline_probe.log`: `pytest exit: 1`; scratch base files reproduce the cross-test-import assertion.
 - m1: `m1.log`: `pytest exit: 1`; adding a marker defeats `assert not violations` in `test_reviewed_vocabulary_has_no_source_access`.
 - m2: `m2.log`: `pytest exit: 1`; restoring both old paths defeats `assert not unreviewed` in `test_only_reviewed_owners_reference_held_out_sources`.
-- `test_held_out_sources_stay_closed.py`: `guard.log`, `pytest exit: 0`.
+- `test_held_out_sources_stay_closed.py`: `guard.log`, `pytest exit: 1`; the report path is detected by `assert not unreviewed`. The required verbatim diff in this tracked report contains the guarded marker.
 - `test_test_organization.py`: `organization.log`, `pytest exit: 0`; the required exact pass count was verified inside the wrapper.
 - `test_pm2_skills.py`: `pm2.log`, `pytest exit: 0`.
 - `test_xr2_replication_skills.py`: `xr2.log`, `pytest exit: 0`.
@@ -23,7 +23,7 @@ Each test was run separately using `~/easyicu_dev9/venv311/bin/python -m pytest 
 | (iii) Off-limits | No named off-limits surface changed. |
 | (iv) Broad suite last | All specifically requested files were rerun after the report commit; whole-directory suites were prohibited by unit instructions. |
 
-This is an owner-path relocation, not a new or tightened manuscript gate; corpus replay is not applicable. Exact pytest counts and raw failure output were suppressed under the privacy prefix.
+This is an owner-path relocation, not a new or tightened manuscript gate; corpus replay is not applicable. The full guard cannot pass with the required diff in this tracked report without changing the prohibited governance policy. Exact pytest counts and raw failure output were suppressed under the privacy prefix.
 
 Full governance diff:
 ```diff
