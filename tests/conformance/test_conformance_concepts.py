@@ -126,3 +126,45 @@ def test_stock_trimmed_urine_recomputes_fraction_of_boundary_segment(tmp_path):
         result = renal.sql_asset(ctx, "urine_trimmed_reference")
     assert len(result) == 1
     assert result["rate"].iloc[0] == pytest.approx(100 / 60)
+
+
+def test_weight_reference_prioritizes_admission_and_exposes_alternatives(tmp_path):
+    with duckdb.connect(":memory:", config={"temp_directory": str(tmp_path)}) as db:
+        db.execute("""
+            CREATE SCHEMA mimiciv_derived;
+            CREATE SCHEMA mimiciv_icu;
+            CREATE TABLE mimiciv_derived.weight_durations AS
+              SELECT 'synthetic' AS stay_id, kind AS weight_type,
+                     TIMESTAMP '2020-01-01' + (h * INTERVAL '1 hour') AS starttime, kg AS weight
+              FROM (VALUES ('daily', 1, 75), ('admit', 2, 70)) AS sample(kind,h,kg);
+            CREATE TABLE mimiciv_icu.chartevents AS
+              SELECT 'synthetic' AS stay_id, 226531 AS itemid, 150 AS valuenum,
+                     TIMESTAMP '2020-01-01' AS charttime;
+        """)
+        ctx = core.Context(db, Path("."), pd.Index([], name=ID))
+        result = renal.sql_asset(ctx, "weight_reference")
+    assert result["value"].iloc[0] == 70
+    assert result["daily_weight"].iloc[0] == 75
+    assert result["converted_pounds"].iloc[0] == pytest.approx(68.04, abs=0.01)
+
+
+def test_creatinine_source_and_cap_probes_change_only_selected_dimension(tmp_path):
+    with duckdb.connect(":memory:", config={"temp_directory": str(tmp_path)}) as db:
+        db.execute("""
+            CREATE SCHEMA mimiciv_hosp;
+            CREATE SCHEMA mimiciv_icu;
+            CREATE TABLE mimiciv_icu.icustays AS
+              SELECT 'synthetic' AS stay_id, 'synthetic-subject' AS subject_id,
+                     TIMESTAMP '2020-01-01' AS intime, TIMESTAMP '2020-01-03' AS outtime;
+            CREATE TABLE mimiciv_hosp.labevents AS
+              SELECT subject_id, intime+(h*INTERVAL '1 hour') AS charttime, code AS itemid, measure AS valuenum
+              FROM mimiciv_icu.icustays CROSS JOIN (VALUES (0,50912,30), (1,52546,2), (2,50912,1)) AS sample(h,code,measure);
+            CREATE TABLE mimiciv_icu.chartevents AS
+              SELECT stay_id, intime AS charttime, 220615 AS itemid, CAST(NULL AS DOUBLE) AS valuenum
+              FROM mimiciv_icu.icustays WHERE FALSE;
+        """)
+        ctx = core.Context(db, Path("."), pd.Index([], name=ID))
+        data = renal.sql_asset(ctx, "creatinine_probes").query("hour == 2").set_index("probe")
+    assert data.loc["itemids", "creat_low_past_48hr"] == 2
+    assert pd.isna(data.loc["cap", "creat_low_past_48hr"])
+    assert data.loc["itemids_and_cap", "creat_low_past_7day"] == 2
