@@ -10,12 +10,12 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import multiprocessing as mp
 
 import pandas as pd
 import pyarrow.dataset as ds
 
 from easyicu.storage_layout import unreadable_file, unreadable_file_errors
+from .parallel_config import get_cpu_count
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +190,7 @@ class BatchProcessor:
         
         if num_workers is None:
             # 默认使用CPU核心数-1，至少为1
-            self.num_workers = max(1, mp.cpu_count() - 1)
+            self.num_workers = max(1, get_cpu_count() - 1)
         else:
             self.num_workers = num_workers
     

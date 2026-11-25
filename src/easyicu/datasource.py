@@ -2922,7 +2922,7 @@ class ICUDataSource:
             # EASYICU_ARROW_THREADS 在 Windows/macOS/Linux 上真正生效。
             import os as _os
             import pyarrow as _pa
-            from easyicu.runtime.parallel_config import get_global_config
+            from easyicu.runtime.parallel_config import get_cpu_count, get_global_config
 
             _env_at = _os.environ.get('EASYICU_ARROW_THREADS')
             if _env_at:
@@ -2934,13 +2934,13 @@ class ICUDataSource:
                         _env_at,
                     )
                     thread_count = min(
-                        (_os.cpu_count() or 4),
+                        get_cpu_count(),
                         8,
                         get_global_config().max_workers,
                     )
             else:
                 thread_count = min(
-                    (_os.cpu_count() or 4),
+                    get_cpu_count(),
                     8,
                     get_global_config().max_workers,
                 )

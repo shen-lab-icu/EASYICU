@@ -16,6 +16,7 @@ import os
 import logging
 from dataclasses import dataclass
 from math import ceil
+from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 logger = logging.getLogger(__name__)
@@ -91,13 +92,64 @@ def get_system_memory(*, cgroup_root=None) -> tuple:
         return 16.0, 8.0
 
 
-def get_cpu_count() -> int:
-    """获取CPU核心数"""
+_CPU_CGROUP_ROOT = Path("/sys/fs/cgroup")
+_CPU_CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
+
+
+def _read_cpu_quota(directory: Path, *, unified: bool) -> Optional[int]:
     try:
-        import psutil
-        return psutil.cpu_count(logical=True) or os.cpu_count() or 4
-    except ImportError:
-        return os.cpu_count() or 4
+        if unified:
+            quota, period = (directory / "cpu.max").read_text(encoding="ascii").split()
+            if quota == "max":
+                return None
+        else:
+            quota = (directory / "cpu.cfs_quota_us").read_text(encoding="ascii")
+            period = (directory / "cpu.cfs_period_us").read_text(encoding="ascii")
+        numerator, denominator = int(quota), int(period)
+        if numerator >= 0 and denominator > 0:
+            return max(1, (numerator + denominator - 1) // denominator)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _cgroup_cpu_budget(count: int) -> int:
+    try:
+        membership = _CPU_CGROUP_MEMBERSHIP.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return count
+    for line in membership.splitlines():
+        fields = line.split(":", 2)
+        if len(fields) != 3:
+            continue
+        hierarchy, controllers, name = fields
+        group = Path(name.lstrip("/"))
+        if not name.startswith("/") or ".." in group.parts:
+            continue
+        unified = hierarchy == "0" and not controllers
+        if unified:
+            roots = (_CPU_CGROUP_ROOT,)
+        elif "cpu" in controllers.split(","):
+            roots = tuple(_CPU_CGROUP_ROOT / mount for mount in (
+                controllers, "cpu", "cpu,cpuacct", "cpuacct,cpu",
+            ))
+        else:
+            continue
+        for root in dict.fromkeys(roots):
+            for ancestor in (group, *group.parents):
+                limit = _read_cpu_quota(root / ancestor, unified=unified)
+                if limit is not None:
+                    count = min(count, limit)
+    return count
+
+
+def get_cpu_count() -> int:
+    """Return the logical CPUs usable by this process, including quota limits."""
+    try:
+        count = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, NotImplementedError):
+        count = 0
+    return _cgroup_cpu_budget(count or os.cpu_count() or 4)
 
 
 def get_parallel_config(

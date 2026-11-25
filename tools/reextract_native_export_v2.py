@@ -585,8 +585,10 @@ def _stream_planning_memory_mb(
 
 
 def _runtime_limits(available_memory_mb: float, cpu_count: int | None = None) -> dict[str, str]:
+    from easyicu.runtime.parallel_config import get_cpu_count
+
     available = max(0.0, float(available_memory_mb))
-    cpus = max(1, int(cpu_count or os.cpu_count() or 1))
+    cpus = max(1, int(cpu_count or get_cpu_count()))
     if available >= 64 * 1024:
         workers, memory_gb, cache_mb = min(8, cpus), 8, 8 * 1024
     elif available >= 32 * 1024:

@@ -12,7 +12,7 @@ import logging
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from threading import RLock, get_native_id
@@ -1473,6 +1473,17 @@ def _rss_threshold(budget_mb, *, stop_bound=False) -> Optional[float]:
     return float(budget_mb) * fraction
 
 
+def _process_tree_cpu_seconds() -> Optional[float]:
+    """CPU charged to this process and its reaped children, including descendants."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    own = resource.getrusage(resource.RUSAGE_SELF)
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return own.ru_utime + own.ru_stime + children.ru_utime + children.ru_stime
+
+
 def _rss_retry_batch_size(size, threshold_mb, peak_mb, *, first_retry):
     next_size = size // 2
     if first_retry:
@@ -1648,10 +1659,11 @@ def run_guarded_extraction(
 
     stop_bound = stop_bound or _stop_bound_execution(database, (module,), cohort_size, budget.budget_mb)
     size = batch_size
-    if stop_bound:
+    planning_available_mb = getattr(budget, "planning_available_mb", None)
+    if stop_bound and planning_available_mb is not None:
         size = plan_extraction_resources(
             database, (module,), cohort_size, requested_batch_size=batch_size,
-            available_memory_mb=budget.planning_available_mb, stop_bound=True,
+            available_memory_mb=planning_available_mb, stop_bound=True,
         ).batch_size
     threshold = _rss_threshold(budget.budget_mb, stop_bound=stop_bound)
     limits = _resource_budget_execution_limits(budget.budget_mb, stop_bound=stop_bound)
@@ -2309,6 +2321,58 @@ def plan_module_extraction_resources(
     }
 
 
+def _partition_count(total: int, size: int) -> int:
+    return (total + size - 1) // size if size else 0
+
+
+def _plan_server_stream_batches(
+    database: str, module: str, total: int, legacy: ExtractionResourcePlan,
+    *, tier: str, usable_cores: int, worker_limit: int, threshold_mb: float,
+) -> tuple[ExtractionResourcePlan, Optional[Dict]]:
+    """Split the existing safe batch only if the caller tree can fund overlap."""
+    if tier not in {"server", "high-performance"}:
+        return legacy, None
+
+    _, rss_per_stay = _stop_bound_batch_projection(
+        _normalise_stream_database(database), module, total,
+    )
+    reserve = _STOP_BOUND_BATCH_RSS_RESERVE_MB
+    target = min(threshold_mb, legacy.available_memory_mb * _STOP_BOUND_BATCH_RSS_TARGET_FRACTION)
+    # Reserve room for the coordinator and the caller before allotting batch
+    # working sets. Charge each fresh process its own fixed reserve.
+    pool_budget = max(0.0, target - reserve)
+    cpu_workers = min(usable_cores, worker_limit)
+    possible_workers = min(cpu_workers, max(1, total // 2))
+    # A half-sized pilot still does enough work to amortize starting a fresh
+    # interpreter. Smaller cohorts can use two waves without this lower bound.
+    useful_size = min(legacy.batch_size, max(1, total // (2 * possible_workers)), _STREAM_BATCH_MIN // 2)
+    memory_workers = max(1, int(pool_budget // (reserve + useful_size * rss_per_stay)))
+    workers = min(possible_workers, memory_workers)
+    batch_size = legacy.batch_size
+    if workers > 1:
+        per_batch = pool_budget / workers
+        batch_size = min(batch_size, max(1, total // (2 * workers)),
+                         int((per_batch - reserve) / rss_per_stay))
+        legacy = replace(
+            legacy, mode="patient_batches", batch_size=batch_size,
+            reason_code="server_stream_concurrency",
+            planned_peak_rss_mb=reserve + workers * (reserve + batch_size * rss_per_stay),
+        )
+    batches = _partition_count(total, batch_size)
+    factor = "cores"
+    if memory_workers < possible_workers:
+        factor = "memory"
+    elif batches < 2 * workers or possible_workers < cpu_workers:
+        factor = "batches"
+    return legacy, {
+        "expected_concurrency": min(workers, batches),
+        "planned_batches": batches,
+        "workers": workers,
+        "usable_cores": usable_cores,
+        "limiting_factor": factor,
+    }
+
+
 def _next_stream_retry_batch_size(current_batch_size: int) -> int:
     """Return the next bounded batch after one adaptive worker crash."""
 
@@ -2790,7 +2854,9 @@ _NATIVE_THREAD_ENV = (
 )
 
 
-def _start_extraction_worker(process, limits, *, stream_attempt=None):
+def _start_extraction_worker(
+    process, limits, *, stream_attempt=None, cpu_slot=None, coordinator=False,
+):
     """Pass native pool limits to spawn before it imports the caller's main."""
     env = {}
     threads = None
@@ -2808,6 +2874,14 @@ def _start_extraction_worker(process, limits, *, stream_attempt=None):
         threads = max(arrow, duckdb)
         env.update(dict.fromkeys(_NATIVE_THREAD_ENV, str(threads)))
         env.update(ARROW_IO_THREADS=str(arrow), EASYICU_EXTRACTION_WORKER_THREADS=str(threads))
+    if cpu_slot is not None:
+        env.update(
+            EASYICU_PARALLEL_MAX_WORKERS="1",
+            EASYICU_ARROW_THREADS=str(limits["arrow_threads"]),
+            EASYICU_DUCKDB_THREADS=str(limits["duckdb_threads"]),
+            EASYICU_DUCKDB_MEMORY_LIMIT=f'{limits["duckdb_memory_limit_mb"]}MB',
+            EASYICU_CACHE_BUDGET_MB=str(limits["resolver_cache_budget_mb"]),
+        )
     if stream_attempt is not None:
         env["FORMAL_STREAM_ATTEMPT"] = stream_attempt
     if not env:
@@ -2819,8 +2893,8 @@ def _start_extraction_worker(process, limits, *, stream_attempt=None):
         os.environ.update(env)
         affinity = None
         try:
-            if threads is not None:
-                affinity = _limit_spawn_cpu_affinity(threads)
+            if threads is not None and not coordinator:
+                affinity = _limit_spawn_cpu_affinity(threads, cpu_slot=cpu_slot)
             process.start()
         finally:
             for name, value in previous.items():
@@ -2832,7 +2906,7 @@ def _start_extraction_worker(process, limits, *, stream_attempt=None):
                 os.sched_setaffinity(0, affinity)
 
 
-def _limit_spawn_cpu_affinity(threads: int) -> Optional[set[int]]:
+def _limit_spawn_cpu_affinity(threads: int, *, cpu_slot=None) -> Optional[set[int]]:
     # Pools can do work concurrently. On Linux the spawn inherits the
     # launching thread's mask, which bounds the combined CPU of its tree.
     if not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
@@ -2841,7 +2915,7 @@ def _limit_spawn_cpu_affinity(threads: int) -> Optional[set[int]]:
     if len(allowed) <= threads:
         return None
     cpus = sorted(allowed)
-    start = get_native_id() % len(cpus)
+    start = get_native_id() % len(cpus) if cpu_slot is None else cpu_slot * threads
     os.sched_setaffinity(0, {cpus[(start + i) % len(cpus)] for i in range(threads)})
     return allowed
 
@@ -4237,6 +4311,8 @@ def _stream_module_batches_to_parquet(
     adaptive_batch_growth: bool = False,
     replay_boundaries: Optional[Sequence[int]] = None,
     typed_absence_reasons: Optional[Dict[str, str]] = None,
+    batch_workers: int = 1,
+    batch_worker_limits: Optional[Dict] = None,
 ) -> Optional[Dict]:
     """Write bounded patient batches as committed parts, then one module file.
 
@@ -4378,6 +4454,9 @@ def _stream_module_batches_to_parquet(
         _normalise_stream_database(str(load_kwargs.get("database") or "")),
         module_name,
     ) in _DEFERRED_STREAM_MERGE_TARGETS
+    if batch_workers > 1:
+        # Assembly uses its own working set after the batch pool has drained.
+        defer_merge = True
     batch_process_context = _get_extraction_mp_context(mp) if isolate_batch_process else None
     stay_binding = None
     if isolate_batch_process and load_kwargs.get("data_path"):
@@ -4395,6 +4474,60 @@ def _stream_module_batches_to_parquet(
     schema = pq.read_schema(destination.with_name(first_part)) if first_part else None
     produced_concepts: set = set()
     appended_parts = 0
+    pending = {}
+
+    def launch_batch(index, offset, ids, slot=None):
+        part = destination.with_name(f".{module_name}.batch-{index:05d}.parquet")
+        marker = part.with_name(f".{part.name}.failure.json")
+        for target in (part, marker):
+            target.unlink(missing_ok=True)
+        kills_before = _cgroup_oom_kills()
+        process = batch_process_context.Process(
+            target=_write_isolated_stream_batch,
+            args=(
+                module_name, concepts, {**batch_load_kwargs, "batch_size": len(ids)},
+                {id_col: ids}, _frozen_resolver_pool_config(), stay_binding, str(part),
+            ),
+            daemon=False,
+        )
+        attempt = {"module": module_name, "batch_index": index,
+                   "start_offset": offset, "attempt_id": uuid.uuid4().hex}
+        # The spawn main writes its origin before the target runs.
+        startup = {"cpu_slot": slot} if slot is not None else {}
+        _start_extraction_worker(process, batch_worker_limits, stream_attempt=json.dumps(attempt), **startup)
+        return process, slot, attempt, kills_before
+
+    def cancel_pending():
+        for process, _, attempt, _ in pending.values():
+            if process.exitcode is None:
+                process.kill()
+            process.join()
+            process.close()
+            index = attempt["batch_index"]
+            part = destination.with_name(f".{module_name}.batch-{index:05d}.parquet")
+            for target in (
+                part, part.with_name(f".{part.name}.partial"),
+                part.with_name(f".{part.name}.failure.json"),
+                _stream_batch_bounds_sidecar(part), _stream_batch_fill_sidecar(part),
+            ):
+                target.unlink(missing_ok=True)
+        pending.clear()
+
+    def fill_batch_slots(index, offset):
+        # A completed later batch releases its CPU slot immediately. Bound
+        # the lookahead even when the first partition takes unusually long.
+        active_slots = {job[1] for job in pending.values() if job[0].exitcode is None}
+        free_slots = sorted(set(range(batch_workers)) - active_slots)
+        lookahead = 2 * batch_workers - len(pending)
+        next_offset = offset + len(pending) * current_batch_size
+        next_index = index + len(pending)
+        for slot in free_slots[:lookahead]:
+            ids = all_ids[next_offset : next_offset + current_batch_size]
+            if not ids:
+                break
+            pending[next_offset] = launch_batch(next_index, next_offset, ids, slot)
+            next_offset += len(ids)
+            next_index += 1
 
     def append_committed_parts(current_table=None) -> None:
         """Append committed parts not yet in the output, in batch order.
@@ -4466,39 +4599,37 @@ def _stream_module_batches_to_parquet(
             batch_bounds: Dict = {}
             worker_attempt = {}
             batch_part = destination.with_name(f".{module_name}.batch-{index:05d}.parquet")
-            if batch_part.exists() or batch_part.is_symlink():
+            if not isolate_batch_process and (batch_part.exists() or batch_part.is_symlink()):
                 # An uncommitted part of a killed attempt (the ledger did not
                 # record it): it is redone.
                 batch_part.unlink()
             try:
                 if isolate_batch_process:
-                    assert batch_process_context is not None
                     marker = batch_part.with_name(f".{batch_part.name}.failure.json")
-                    marker.unlink(missing_ok=True)
-                    kills_before = _cgroup_oom_kills()
-                    process = batch_process_context.Process(
-                        target=_write_isolated_stream_batch,
-                        args=(
-                            module_name,
-                            concepts,
-                            batch_load_kwargs,
-                            {id_col: batch_ids},
-                            _frozen_resolver_pool_config(),
-                            stay_binding,  # the binding and destination stay last
-                            str(batch_part),
-                        ),
-                        daemon=False,
-                    )
-                    # The spawn main writes its origin before the target runs.
-                    # Carry the existing ledger's batch identity across that boundary.
-                    attempt = {"module": module_name, "batch_index": index,
-                               "start_offset": start, "attempt_id": uuid.uuid4().hex}
-                    _start_extraction_worker(process, None, stream_attempt=json.dumps(attempt))
+                    if batch_workers > 1:
+                        from multiprocessing.connection import wait
+
+                        fill_batch_slots(index, start)
+                        process, _, attempt, kills_before = pending[start]
+                        while process.exitcode is None:
+                            sentinels = [job[0].sentinel for job in pending.values() if job[0].exitcode is None]
+                            if sentinels:
+                                wait(sentinels)
+                                fill_batch_slots(index, start)
+                    else:
+                        process, _, attempt, kills_before = launch_batch(index, start, batch_ids)
                     process.join()
                     worker_attempt = {"stream_attempt": attempt,
                                       "worker_pid": getattr(process, "pid", None),
                                       "worker_exit_code": process.exitcode}
-                    if process.exitcode != 0:
+                    exitcode = process.exitcode
+                    if batch_workers > 1:
+                        process.close()
+                        del pending[start]
+                    if exitcode != 0:
+                        cancel_pending()
+                        batch_workers = 1
+                        batch_worker_limits = None
                         record = (
                             json.loads(marker.read_text(encoding="utf-8"))
                             if marker.exists() else None
@@ -4508,7 +4639,7 @@ def _stream_module_batches_to_parquet(
                         batch_part.with_name(f".{batch_part.name}.partial").unlink(missing_ok=True)
                         delta = _oom_kill_delta(kills_before, _cgroup_oom_kills())
                         evidence = _worker_memory_evidence(
-                            process.exitcode, [record] if record else [], delta
+                            exitcode, [record] if record else [], delta
                         )
                         if evidence and current_batch_size > 1:
                             retry = _next_oom_retry_batch_size(current_batch_size)
@@ -4540,7 +4671,7 @@ def _stream_module_batches_to_parquet(
                                 for event in resume_events
                             )
                             and _unverified_kill_retry_eligible(
-                                process.exitcode, [record] if record else [], delta
+                                exitcode, [record] if record else [], delta
                             )
                         ):
                             retry = _next_oom_retry_batch_size(current_batch_size)
@@ -4566,15 +4697,15 @@ def _stream_module_batches_to_parquet(
                             commit_ledger(current_batch_size)
                             continue
                         failure_class = _worker_failure_class(
-                            process.exitcode, [record] if record else [], delta
+                            exitcode, [record] if record else [], delta
                         )
                         message = (
                             f"{module_name}: isolated batch worker exited "
-                            f"with code {process.exitcode} ({failure_class})"
+                            f"with code {exitcode} ({failure_class})"
                         )
                         failure = dict(
                             memory_evidence=evidence,
-                            worker_exit_code=process.exitcode,
+                            worker_exit_code=exitcode,
                             batch_index=index,
                             start_offset=start,
                             batch_size=current_batch_size,
@@ -4739,6 +4870,7 @@ def _stream_module_batches_to_parquet(
         if not parts:
             return None
     except BaseException as exc:
+        cancel_pending()
         if writer is not None:
             writer.close()
         partial.unlink(missing_ok=True)
@@ -4829,6 +4961,8 @@ def _run_module_extraction(
     loader=None,
     stream_output_batches: bool = False,
     adaptive_stream_batches: bool = False,
+    batch_workers: int = 1,
+    batch_worker_limits: Optional[Dict] = None,
 ) -> None:
     """加载一个模块的所有概念并写入 parquet + _manifest.json。
 
@@ -4922,6 +5056,8 @@ def _run_module_extraction(
                     loader=loader,
                     adaptive_batch_growth=adaptive_stream_batches,
                     typed_absence_reasons=typed_absence_reasons,
+                    **({"batch_workers": batch_workers, "batch_worker_limits": batch_worker_limits}
+                       if batch_workers > 1 else {}),
                 )
             if stream_info is not None:
                 saved[module_name] = stream_info
@@ -6299,6 +6435,8 @@ def _extract_module_group_worker(
     stay_binding: Optional[Dict] = None,
     *,
     stop_bound: bool = False,
+    batch_workers: int = 1,
+    batch_worker_limits: Optional[Dict] = None,
 ):
     """在一个子进程中顺序提取一组共享源表的模块。
 
@@ -6361,6 +6499,8 @@ def _extract_module_group_worker(
                     loader=_loader,
                     stream_output_batches=stream_output_batches,
                     adaptive_stream_batches=adaptive_stream_batches,
+                    **({"batch_workers": batch_workers, "batch_worker_limits": batch_worker_limits}
+                       if batch_workers > 1 else {}),
                 )
             except Exception:
                 # _run_module_extraction 已内部捕获常规异常并写 manifest；
@@ -10144,6 +10284,8 @@ def extract_database(
     )
 
     t_start = time.time()
+    run_wall_start = time.monotonic()
+    run_cpu_start = _process_tree_cpu_seconds()
     if (database.removesuffix("_demo") == "miiv" and patient_ids is None
             and (THESIS_SUPPORT_MODULES.keys() - {FIRST_IN_HOSP_FROZEN}) & set(modules or ())):
         raise ValueError("MIIV thesis support requires an explicit allowed stay cohort")
@@ -10302,6 +10444,39 @@ def extract_database(
         module_batch_sizes=normalized_module_batch_sizes,
         stop_bound=stop_bound,
     )
+    if native_export_v2 is None:
+        native_export_v2 = output_dir is not None
+    server_plans = {}
+    if (
+        native_export_v2 and output_dir is not None and rss_guard_threshold_mb is not None
+        and stream_output_batches is not False and not adaptive_stream_batches
+        and automatic_batch and num_patients
+        and os.environ.get("EASYICU_MP_START_METHOD", "spawn").strip().lower() == "spawn"
+    ):
+        from ..runtime.parallel_config import get_parallel_config
+
+        config = get_parallel_config()
+        worker_limit = (
+            _execution_env_cap("EASYICU_PARALLEL_MAX_WORKERS", config.cpu_count)
+            if max_workers is None else max(1, int(max_workers))
+        )
+        for module, plan in module_resource_plans.items():
+            if module in normalized_module_batch_sizes or not _requires_isolated_stream_batch(database, module):
+                continue
+            module_stop_bound = stop_bound or _stop_bound_execution(
+                database, (module,), num_patients, resource_budget_mb,
+            )
+            plan, concurrency = _plan_server_stream_batches(
+                database, module, num_patients, plan,
+                tier=config.performance_tier, usable_cores=config.cpu_count, worker_limit=worker_limit,
+                threshold_mb=_rss_threshold(resource_budget_mb, stop_bound=module_stop_bound),
+            )
+            if concurrency is not None:
+                module_resource_plans[module] = plan
+                server_plans[module] = concurrency
+        if len(modules) == 1 and modules[0] in server_plans:
+            resource_plan = module_resource_plans[modules[0]]
+            batch_size = resource_plan.batch_size
     has_patient_batches = any(
         plan.mode != "one_shot" for plan in module_resource_plans.values()
     )
@@ -10341,8 +10516,6 @@ def extract_database(
     )
 
     # 创建输出目录
-    if native_export_v2 is None:
-        native_export_v2 = output_dir is not None
     if output_dir is not None:
         output_dir = str(output_dir)
         os.makedirs(output_dir, exist_ok=True)
@@ -10466,14 +10639,18 @@ def extract_database(
             group_requested_batch_size = normalized_module_batch_sizes.get(
                 group_modules_for_plan[0], group_requested_batch_size
             )
-        group_plan = plan_extraction_resources(
-            database,
-            group_modules_for_plan,
-            num_patients,
-            group_requested_batch_size,
-            available_memory_mb=planning_available_mb,
-            stop_bound=stop_bound,
-        )
+        if len(group_modules_for_plan) == 1 and group_modules_for_plan[0] in server_plans:
+            group_plan = module_resource_plans[group_modules_for_plan[0]]
+            group["_batch_workers"] = server_plans[group_modules_for_plan[0]]["workers"]
+        else:
+            group_plan = plan_extraction_resources(
+                database,
+                group_modules_for_plan,
+                num_patients,
+                group_requested_batch_size,
+                available_memory_mb=planning_available_mb,
+                stop_bound=stop_bound,
+            )
         group["_batch_size"] = group_plan.batch_size
         group["_resource_plan"] = group_plan.to_dict()
         group["_stream_output_batches"] = bool(stream_output_batches) and (
@@ -10496,6 +10673,7 @@ def extract_database(
     dependency_failures = {}
     rss_downgrades = {module: [] for module in modules}
     rss_observations = {module: [] for module in modules}
+    server_cpu_usage = {module: [] for module in server_plans}
     stop_bound_modules = {
         module for module in modules
         if stop_bound or _stop_bound_execution(database, (module,), num_patients, resource_budget_mb)
@@ -10510,9 +10688,6 @@ def extract_database(
             return _rss_threshold(resource_budget_mb, stop_bound=True)
         return rss_guard_threshold_mb
 
-    def _partition_count(size: int) -> int:
-        return (num_patients + size - 1) // size if size else 0
-
     def _rss_guard_receipt(module: str, size: int, executed: int, planned: int) -> Dict:
         observations = rss_observations[module]
         peak_sample = max(
@@ -10523,8 +10698,16 @@ def extract_database(
             maximum = max((sample.get(field, 0.0) for sample in observations), default=0.0)
             if maximum:
                 receipt[field] = maximum
+        concurrency = dict(server_plans.get(module, {}))
+        if concurrency:
+            samples = server_cpu_usage[module]
+            concurrency["observed_concurrency"] = (
+                round(sum(cpu for cpu, _ in samples) / sum(wall for _, wall in samples), 1)
+                if samples else None
+            )
         return {
             **receipt,
+            **concurrency,
             "measured_tree": _RSS_MEASURED_TREE,
             "threshold_mb": _guard_threshold(module),
             "guard_code": _RSS_DOWNGRADE_REASON if rss_downgrades[module] else "resource_budget_rss_monitored",
@@ -10652,7 +10835,7 @@ def extract_database(
         _record_rss_guard(
             mod_name, mod_result, output_manifest, size,
             len(mod_result["stream_batches"]) if streamed else int(not mod_result["errors"]),
-            manifest.get("initial_planned_partition_count") or _partition_count(size),
+            manifest.get("initial_planned_partition_count") or _partition_count(num_patients, size),
         )
         if manifest.get("typed_absence_reasons"):
             mod_result["typed_absence_reasons"] = dict(manifest["typed_absence_reasons"])
@@ -10818,7 +11001,7 @@ def extract_database(
                 _record_rss_guard(
                     mod_name, mod_result, output_manifest, manifest.get("batch_size") or size,
                     manifest.get("batch_count", 0),
-                    manifest.get("initial_planned_partition_count") or _partition_count(size),
+                    manifest.get("initial_planned_partition_count") or _partition_count(num_patients, size),
                 )
                 if manifest.get("dependency_staging"):
                     mod_result["dependency_staging"] = manifest["dependency_staging"]
@@ -10924,6 +11107,23 @@ def extract_database(
             for module in _special_dependency_modules(group_special)
         )
         module = (group_mods + group_special)[0]
+        batch_workers = group.get("_batch_workers", 1)
+        worker_options = {"stop_bound": True} if stop_bound else {}
+        if batch_workers > 1:
+            # Keep DuckDB, Arrow and native pools inside the batch's CPU slice
+            # and give each isolated process only its share of the memory plan.
+            cores = server_plans[module]["usable_cores"]
+            if max_workers is not None:
+                cores = min(cores, max(1, int(max_workers)))
+            threads = max(1, min(4, cores // batch_workers))
+            worker_options["batch_workers"] = batch_workers
+            worker_options["batch_worker_limits"] = {
+                **_resource_budget_execution_limits(
+                    planning_available_mb / batch_workers, max_workers=threads, stop_bound=True,
+                ),
+                "arrow_threads": _execution_env_cap("EASYICU_ARROW_THREADS", threads),
+                "duckdb_threads": _execution_env_cap("EASYICU_DUCKDB_THREADS", threads),
+            }
         proc = mp_ctx.Process(
             target=_extract_module_group_worker,
             args=(
@@ -10946,28 +11146,34 @@ def extract_database(
             # A memory-heavy streamed module may create one fresh process per
             # patient batch so the OS, not allocator heuristics, owns teardown.
             daemon=not requires_batch_process_isolation,
-            **({"kwargs": {"stop_bound": True}} if stop_bound else {}),
+            **({"kwargs": worker_options} if worker_options else {}),
         )
         oom_kills_before = _cgroup_oom_kills()
         # Budgeted groups own one module and already sample the caller tree.
         group_threshold = _guard_threshold(module)
         group_rss_sampler = None if group_threshold is not None else _RSSPeakSampler(interval_seconds=0.5).start()
+        cpu_start = _process_tree_cpu_seconds() if module in server_cpu_usage else None
+        wall_start = time.monotonic()
         try:
             group_limits = (
                 stop_bound_limits
                 if _stop_bound_execution(database, group_mods + group_special, num_patients, resource_budget_mb)
                 else resource_execution_limits
             )
-            _start_extraction_worker(proc, group_limits)
+            _start_extraction_worker(proc, group_limits, **({"coordinator": True} if batch_workers > 1 else {}))
             tripped, observation = _join_extraction_worker(proc, group_threshold)
         finally:
             if group_rss_sampler is not None:
                 group_rss = group_rss_sampler.stop()
+        if cpu_start is not None:
+            server_cpu_usage[module].append(
+                (_process_tree_cpu_seconds() - cpu_start, time.monotonic() - wall_start)
+            )
         if group_threshold is not None:
             rss_observations[module].append(observation)
             group_rss = {"peak_rss_mb": observation.get("process_tree_peak_rss_mb", 0.0)}
         if tripped:
-            planned = _partition_count(group_batch_size)
+            planned = _partition_count(num_patients, group_batch_size)
             history = rss_downgrades[module]
             shutil.rmtree(tmp_root)
             if module_resource_plans[module].reason_code == "explicit_batch_size" and module not in stop_bound_modules:
@@ -10994,7 +11200,7 @@ def extract_database(
                 "modules": [module],
                 "level": "module_worker",
                 "previous_planned_batch_count": planned,
-                "retry_planned_batch_count": _partition_count(next_size),
+                "retry_planned_batch_count": _partition_count(num_patients, next_size),
                 "from_one_shot": not group_stream_output_batches,
             }
             history.append(event)
@@ -11381,6 +11587,10 @@ def extract_database(
 
     total_elapsed = time.time() - t_start
     result["total_elapsed"] = round(total_elapsed, 1)
+    if server_plans and run_cpu_start is not None:
+        result["observed_concurrency"] = round(
+            (_process_tree_cpu_seconds() - run_cpu_start) / (time.monotonic() - run_wall_start), 1,
+        )
 
     if verbose:
         rss = get_rss_mb()
