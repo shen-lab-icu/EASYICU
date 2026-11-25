@@ -60,6 +60,10 @@ def test_additive_delta_fields(ctx):
             '{"schema_version":2,"estimates":{},"summary":{}}',
             "replay_schema_unsupported",
         ),
+        (
+            '{"estimates": {}, "summary": {}, "extra": NaN}',
+            "replay_artifact_unreadable",
+        ),
     ],
 )
 def test_unreadable_or_future_version(ctx, content, reason):
