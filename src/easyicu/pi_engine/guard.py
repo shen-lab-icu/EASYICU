@@ -192,10 +192,13 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
             else:
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1)
         if f"<{minimum}" in counts.values():
+            # Landmark definitions and already projected flow counts are safe at any cohort size.
+            landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
             result = {
                 key: item for key, item in result.items()
                 if (_normalize(key) in _LABELS and isinstance(item, str))
                 or (depth == 0 and key == "absence_semantics")
+                or key in landmark_fields
             }
         return {**result, **counts}
     if isinstance(value, list):
@@ -210,6 +213,22 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
     if value is None or type(value) is bool or _number(value):
         return value
     raise ValueError("unsafe_text")
+
+
+def _landmark_build_fields(data: dict) -> tuple[str, ...]:
+    landmark, flow = data.get("landmark"), data.get("cohort_flow")
+    if not (
+        isinstance(landmark, dict) and landmark.keys() == {"hours", "time_origin", "time_columns", "icu_death_time_kind"}
+        and _number(landmark["hours"]) and landmark["hours"] > 0 and landmark["time_origin"] == "icu_landmark"
+        and landmark["icu_death_time_kind"] in (None, "recorded", "icu_discharge_proxy", "last_observation_proxy")
+        and isinstance(landmark["time_columns"], dict)
+        and all(unit in ("hours", "days") for unit in landmark["time_columns"].values())
+        and isinstance(flow, dict) and "landmark" in flow
+        and all(isinstance(counts, dict) and {"n"} <= counts.keys() <= {"n", "excluded", "n_unidentifiable"}
+                for counts in flow.values())
+    ):
+        return ()
+    return "landmark", "cohort_flow"
 
 
 def _blocked(code: str = "privacy_blocked", files: list[str] | None = None) -> tuple[dict, GuardStatus]:

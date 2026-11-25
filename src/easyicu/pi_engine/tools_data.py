@@ -10,11 +10,13 @@ import os
 from pathlib import Path
 import re
 from threading import get_ident
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 from uuid import uuid4
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from easyicu import api
@@ -31,10 +33,12 @@ from easyicu.datasource import ICUDataSource
 from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS, structural_outcome_unavailability
 from easyicu.patient_filter import PatientFilter
 from easyicu.research_agent.acquisition.first_icu_stay import COORDINATE_FLAG_COLUMN, COORDINATE_STAY_COLUMN
+from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
 from easyicu.resources import load_data_sources, matching_concept_variants, registered_definition, registered_variant_ids
 from easyicu.runtime.platform_compat import SecureDirectory
+from easyicu.scores import icu_mortality
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
 from easyicu.table.utils import aggregate_by
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
@@ -43,6 +47,11 @@ from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_s
 from .contracts import ToolContext, ToolResult, ToolSpec
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
+_FIXED_FOLLOWUP = {endpoint.followup_concept for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()}
+_ICU_FOLLOWUP = "icu_followup_hours"
+_ICU_DEATH_TIME = "icu_death_time_hours"
+LANDMARK_HOURS_METADATA = b"easyicu.pi_engine.landmark_hours"
+LandmarkHours = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
 
 
 class EmptyParams(BaseModel):
@@ -105,6 +114,9 @@ class BuildTableParams(EmptyParams):
     population: Population = Field(default_factory=Population)
     concepts: list[ConceptColumn] = Field(default_factory=list)
     outcomes: list[str] = Field(default_factory=list)
+    landmark_hours: LandmarkHours | None = Field(
+        default=None, description="Enter the risk set this many hours after ICU admission. All windows must end by entry."
+    )
 
     @model_validator(mode="after")
     def distinct_columns(self) -> BuildTableParams:
@@ -424,7 +436,46 @@ def _mute_extraction_logs() -> Iterator[None]:
             handler.removeFilter(allow)
 
 
-def _write_table(table: pd.DataFrame, destination: Path) -> None:
+def _landmark_cohort(table, flow, database, source, id_col, stays, hours):
+    timing = None
+    if stays:
+        los, _ = _load_column(ConceptColumn(key="los_icu"), database, source, id_col, stays)
+        deaths = icu_mortality.load_icu_death(database, source, patient_ids={id_col: stays})
+        timing = deaths.attrs.get("event_time_kind")
+        table = table.merge(los, on=id_col, how="left", validate="one_to_one").merge(
+            deaths[[id_col, "icu_death", _ICU_DEATH_TIME]], on=id_col, how="left", validate="one_to_one",
+        )
+    else:
+        table = table.assign(los_icu=pd.Series(dtype=float), icu_death=pd.Series(dtype="boolean"),
+                             icu_death_time_hours=pd.Series(dtype=float))
+    risk = case_duration_landmark_risk_set(
+        duration_hours=pd.to_numeric(table["los_icu"]) * 24, death_status=table["icu_death"],
+        death_time_hours=table[_ICU_DEATH_TIME], landmark_hours=hours,
+    )
+    eligible = table.loc[risk.eligible].reset_index(drop=True)
+    flow["landmark"] = {"n": len(eligible), "excluded": len(table) - len(eligible),
+                        "n_unidentifiable": int(risk.unidentifiable.sum())}
+    return eligible, timing
+
+
+def _landmark_followup(table, keys, outcomes, hours):
+    time_columns = {}
+    if "icu_death" in keys:
+        table[_ICU_FOLLOWUP] = table[_ICU_DEATH_TIME].where(table["icu_death"], table["los_icu"] * 24) - hours
+        time_columns[_ICU_FOLLOWUP] = "hours"
+    for key in keys:
+        if key in _FIXED_FOLLOWUP or (key == "los_icu" and key in outcomes):
+            followup = pd.to_numeric(table[key]) - hours / 24
+            observed = followup.dropna()
+            if (~np.isfinite(observed) | observed.le(0)).any():
+                raise _ColumnError("Outcome follow-up must extend past the landmark. Check the outcome time definition.",
+                                   column=key)
+            table[key] = followup
+            time_columns[key] = "days"
+    return time_columns
+
+
+def _write_table(table: pd.DataFrame, destination: Path, *, landmark_hours: float | None = None) -> None:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
     with SecureDirectory(destination.parent) as directory:
@@ -432,7 +483,12 @@ def _write_table(table: pd.DataFrame, destination: Path) -> None:
         try:
             with os.fdopen(fd, "wb") as stream:
                 table.attrs.clear()
-                table.to_parquet(stream, index=False)
+                if landmark_hours is None:
+                    table.to_parquet(stream, index=False)
+                else:
+                    parquet = pa.Table.from_pandas(table, preserve_index=False)
+                    metadata = {**(parquet.schema.metadata or {}), LANDMARK_HOURS_METADATA: str(landmark_hours).encode()}
+                    pq.write_table(parquet.replace_schema_metadata(metadata), stream)
             directory.replace(staged, destination.name)
         except BaseException:
             directory.unlink(staged)
@@ -443,6 +499,20 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     if any(key not in _OUTCOMES for key in params.outcomes):
         return _error("All outcome keys must be registered.")
     columns = [*params.concepts, *(ConceptColumn(key=key) for key in params.outcomes)]
+    keys = [column.key for column in columns]
+    hours = params.landmark_hours
+    if hours is not None:
+        if any(column.window is not None and column.window.end_hours > hours for column in columns):
+            return ToolResult(status="error", error_code="pe_landmark_window", summary=(
+                "Set window.end_hours at or before landmark_hours, or choose a later prespecified landmark."
+            ))
+        if any(
+            hours >= endpoint.horizon_days * 24 and {endpoint.event_concept, endpoint.followup_concept}.intersection(keys)
+            for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()
+        ):
+            return ToolResult(status="error", error_code="pe_landmark_horizon", summary=(
+                "Choose a later endpoint or set landmark_hours before the outcome horizon."
+            ))
     try:
         profile = _profile(ctx)
         database = profile.schema_database
@@ -459,29 +529,50 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         return _error("All columns must use exact registered concept or outcome keys.")
     if any(structural_outcome_unavailability(column.key, database) for column in columns):
         return _error("A requested outcome is structurally unavailable in the bound database.")
+    if hours is not None and (not profile.icu_los or structural_outcome_unavailability("icu_death", database)):
+        return ToolResult(status="error", error_code="pe_landmark_source", summary=(
+            "Choose a source with registered ICU length of stay and ICU death timing for landmark eligibility."
+        ))
 
     relative = Path("tables") / f"{params.name}.parquet"
     absence_semantics = {}
+    landmark = {}
     try:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
             stays, flow = _select_stays(params.population, database, source)
             table = pd.DataFrame({id_col: stays})
+            if hours is not None:
+                table, timing = _landmark_cohort(table, flow, database, source, id_col, stays, hours)
+                stays = table[id_col].tolist()
             for column in columns:
                 record = None
-                if stays:
-                    try:
-                        values, record = _load_column(column, database, source, id_col, stays)
-                    except _ColumnError as exc:
-                        return ToolResult(status="error", error_code="pe_column_unavailable",
-                                          summary="A requested column could not be built; see data.",
-                                          data={"column": column.key, "reason": str(exc), **exc.detail})
-                    table = table.merge(values, on=id_col, how="left", validate="one_to_one")
-                else:
-                    table[column.key] = pd.Series(dtype="float64")
+                if column.key not in table:
+                    if stays:
+                        try:
+                            values, record = _load_column(column, database, source, id_col, stays)
+                        except _ColumnError as exc:
+                            return ToolResult(status="error", error_code="pe_column_unavailable",
+                                              summary="A requested column could not be built; see data.",
+                                              data={"column": column.key, "reason": str(exc), **exc.detail})
+                        table = table.merge(values, on=id_col, how="left", validate="one_to_one")
+                    else:
+                        table[column.key] = pd.Series(dtype="float64")
                 if semantics := _column_absence(column.key, database, source, record):
                     absence_semantics[column.key] = semantics
-            _write_table(table, ctx.workspace / relative)
+            if hours is not None:
+                time_columns = _landmark_followup(table, keys, params.outcomes, hours)
+                if _ICU_FOLLOWUP in time_columns:
+                    keys.append(_ICU_FOLLOWUP)
+                table = table[[id_col, *keys]]
+                # TODO(C195): write the landmark to the build's definitions record.
+                landmark = {"hours": hours, "time_origin": "icu_landmark", "time_columns": time_columns,
+                            "icu_death_time_kind": timing}
+            _write_table(table, ctx.workspace / relative, landmark_hours=hours)
+    except _ColumnError as exc:
+        return ToolResult(status="error", error_code="pe_column_unavailable",
+                          summary="A landmark input or outcome could not be built; see data.",
+                          data={"reason": str(exc), **exc.detail})
     except Exception as exc:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
         return ToolResult(status="error", error_code="pe_table_failed",
@@ -495,11 +586,12 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         data={
             "path": relative.as_posix(),
             "absence_semantics": absence_semantics,
+            **({"landmark": landmark} if landmark else {}),
             "n_rows": _public_count(len(table), ctx),
-            "columns": {column.key: {
-                "dtype": str(table[column.key].dtype),
-                "non_missing": _public_count(int(table[column.key].count()), ctx),
-            } for column in columns},
+            "columns": {key: {
+                "dtype": str(table[key].dtype),
+                "non_missing": _public_count(int(table[key].count()), ctx),
+            } for key in keys},
             "cohort_flow": {
                 step: {field: _public_count(count, ctx) for field, count in counts.items()}
                 for step, counts in flow.items()
@@ -516,6 +608,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "pe_data_build_table", "data",
         "Write a private demo ICU-stay Parquet table from a population, concept windows and outcomes. "
+        "Optional landmark_hours restricts entry to stays still in the ICU and alive, with follow-up from entry. "
         "Composite callbacks retain the hourly ICU grid. Returns its relative path, aggregate schema and cohort flow.",
         BuildTableParams, _build_table, mutating=True,
     ),
