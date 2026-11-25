@@ -263,7 +263,7 @@ def test_question_length_is_bounded(ctx):
         if tool["name"] == "pe_spec_freeze"
     )
     question_schema = tool["parameters"]["properties"]["question"]["anyOf"]
-    assert {"type": "string", "maxLength": 2000} in question_schema
+    assert {"type": "string", "minLength": 1, "maxLength": 2000} in question_schema
     assert (
         _freeze(ctx, _legacy() | {"question": "a " * 1001}).get("error_code")
         == "pe_invalid_arguments"

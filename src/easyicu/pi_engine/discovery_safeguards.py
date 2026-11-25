@@ -63,7 +63,7 @@ def _protocol_text(value: str) -> str:
 
 ProtocolText = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, max_length=2000),
+    StringConstraints(min_length=1, strip_whitespace=True, max_length=2000),
     AfterValidator(_protocol_text),
 ]
 StrictFiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
@@ -298,6 +298,9 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         exposure = model.get("treatment", group)
         if exposure is None and exposure_key in (model.get("covariates") or ()):
             exposure = exposure_key
+        model_covariates = model.get("covariates") or ()
+        if not set(model_covariates) <= columns or any(map(_unsafe_text, model_covariates)):
+            raise ValueError("Invalid model covariates")
         if not (_registered(spec, table) and bound and exposure == exposure_key):
             raise ValueError("Bind the registered exposure and outcome to the method roles.")
         canonical = canonical_json(spec._frozen_payload())

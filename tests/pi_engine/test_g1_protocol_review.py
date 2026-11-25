@@ -233,9 +233,18 @@ def test_endpoint_concept_keys_are_checked(ctx, endpoint, error):
 )
 def test_protocol_text_is_nonempty_after_stripping(ctx, patch):
     spec = _linear() | patch
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as validation:
         safeguards.Spec.model_validate(spec)
-    assert _freeze(spec, ctx)["status"] == "error"
+    result = _freeze(spec, ctx)
+    assert result["status"] == "error"
+    assert result["error_code"] == "pe_invalid_arguments"
+    if isinstance(patch.get("question"), str) and not patch["question"].strip():
+        assert validation.value.errors()[0]["type"] == "string_too_short"
+    location = validation.value.errors()[0]["loc"]
+    if location:
+        path = ".".join("[]" if isinstance(part, int) else str(part) for part in location)
+        path = path.replace(".[]", "[]")
+        assert any(field.startswith(path) for field in result["data"]["invalid_fields"])
     assert safeguards.latest_protocol(ctx) is None
 
 
@@ -293,3 +302,33 @@ def test_protocol_levels_must_be_finite(value):
         include_input=False, include_context=False, include_url=False
     )
     assert any(error["type"] == "finite_number" for error in errors)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "location"),
+    [
+        ("endpoints", {}, "endpoints[].id"),
+        ("endpoints", {"id": "   "}, "endpoints[].id"),
+        ("sensitivity_variants", {"id": ""}, "sensitivity_variants[].id"),
+    ],
+)
+def test_invalid_protocol_id_reports_location(ctx, field, value, location):
+    item = _endpoint() if field == "endpoints" else {"id": "variant", "description": "Check"}
+    item.pop("id")
+    item.update(value)
+    result = _freeze(_linear() | {field: [item]}, ctx)
+    assert result["status"] == "error"
+    assert result["error_code"] == "pe_invalid_arguments"
+    assert any(entry.startswith(location + " (") for entry in result["data"]["invalid_fields"])
+
+
+@pytest.mark.parametrize("failure", ["unknown", "unsafe"])
+def test_unexposed_model_rejects_unregistered_covariates(ctx, monkeypatch, failure):
+    spec = _linear() | {"kind": "descriptive", "exposure": None, "covariates": []}
+    covariate = spec["outcome"]["key"] if failure == "unsafe" else "not_in_table"
+    spec["method"]["arguments"]["model"]["covariates"] = [covariate]
+    monkeypatch.setattr(safeguards, "_registered", lambda *_args: True)
+    if failure == "unsafe":
+        monkeypatch.setattr(safeguards, "_unsafe_text", lambda value: value == covariate)
+    assert _freeze(spec, ctx)["status"] == "error"
+    assert safeguards.latest_protocol(ctx) is None
