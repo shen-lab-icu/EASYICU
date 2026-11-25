@@ -84,6 +84,9 @@ class DescribeVariable(_Spec):
 
 class DescribeSpec(_Grouped):
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
+    missing_group: Literal["fail", "exclude_and_report"] = Field(
+        default="fail", description="Rows whose grouping value is missing: fail, or exclude them and report the count",
+    )
 
 
 class _SurvivalGrid(_Grouped):
@@ -229,7 +232,7 @@ def _complete(frame, columns):
 
 def _binary(series):
     if not series.isin([0, 1]).all():
-        raise _MethodError("The declared binary column must use 0 and 1.")
+        raise _MethodError("The declared binary column must use zero and one.")
     return int(series.eq(1).sum())
 
 
@@ -364,6 +367,10 @@ def _counts_plot(ctx, method, rows):
 def _describe(params, ctx):
     spec = params.model
     frame = _read(params, ctx, [spec.group_by, *(item.column for item in spec.variables)])
+    missing_group = int(frame[spec.group_by].isna().sum())
+    if missing_group and spec.missing_group == "fail":
+        raise _MethodError("The grouping column has missing values; set missing_group to exclude_and_report to "
+                           "describe rows with a known group, or restrict the table first.", column=spec.group_by)
     group_levels = _declared_levels(frame[spec.group_by], spec.group_levels, column=spec.group_by)
     _closed(frame[spec.group_by], group_levels, column=spec.group_by)
     levels = {}
@@ -378,8 +385,8 @@ def _describe(params, ctx):
     try:
         table = _table_one(frame, spec, group_levels, levels)
     except TableOneContractError as exc:
-        raise _MethodError("Table 1 rejected the declaration; see cause.", cause=masked_cause(exc)) from None
-    return _describe_result(spec, table, ctx)
+        raise _MethodError("Table one rejected the declaration; see cause.", cause=masked_cause(exc)) from None
+    return _describe_result(spec, table, ctx, missing_group)
 
 
 def _table_one(frame, spec, group_levels, levels):
@@ -387,6 +394,7 @@ def _table_one(frame, spec, group_levels, levels):
         "schema_version": "easyicu.table_one/3",
         "group_by": spec.group_by,
         "group_levels": group_levels,
+        "missing_group_policy": "exclude_and_report" if spec.missing_group == "exclude_and_report" else "fail_closed",
         "p_values_required": False,
         "p_value_adjustment": "not_applicable_data_derived_groups",
         "variables": [{
@@ -399,7 +407,7 @@ def _table_one(frame, spec, group_levels, levels):
     })
 
 
-def _describe_result(spec, table, ctx):
+def _describe_result(spec, table, ctx, missing_group=0):
     grouped = table.loc[table.group_order.ne(0)]
     counts = grouped.drop_duplicates("group_order")[["group_order", "denominator_n"]]
     group_rows = [[f"group_{order}", _count(n, ctx)] for order, n in counts.itertuples(index=False)]
@@ -423,11 +431,14 @@ def _describe_result(spec, table, ctx):
             if variable.summary != "mean_sd":
                 values[2:] = [row["median"], row["q25"], row["q75"]]
             if any(value is not None and not math.isfinite(value) for value in values):
-                raise _MethodError("Table 1 returned a nonfinite summary.")
+                raise _MethodError("Table one returned a nonfinite summary.")
         rows.append([*prefix, None, None, None, *values])
     return _result(
-        "Grouped Table 1 computed. Group and category labels follow the declared order.",
-        tables=[_group_table(group_rows, events=False), ResultTable(
+        "Grouped Table one computed. Group and category labels follow the declared order.",
+        tables=[_group_table(group_rows, events=False), *([ResultTable(
+            id="excluded_rows", title="Rows excluded before description", columns=["reason", "n"],
+            rows=[["missing_group", _count(missing_group, ctx)]],
+        )] if missing_group else []), ResultTable(
             id="table_one", title="Grouped Table 1",
             columns=["variable", "group", "n", "category", "count", "percentage",
                      "mean", "sd", "median", "q25", "q75"], rows=rows,

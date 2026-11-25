@@ -340,5 +340,26 @@ def test_table_one_contract_failures_carry_a_masked_cause(methods, ctx, frame, m
 
     monkeypatch.setattr(methods, "build_grouped_table_one", fail)
     result = _run(methods, ctx, frame, "describe", DESCRIBE)
-    assert result.summary == "Table 1 rejected the declaration; see cause."
+    assert result.summary == "Table one rejected the declaration; see cause."
     assert result.data == {"cause": "TableOneContractError: Table # input columns are missing: stay #"}
+
+
+def test_missing_group_is_declared_not_silent(methods, ctx, frame):
+    frame["arm"] = frame["arm"].astype("float").mask(frame.index % 7 == 0)
+    refused = _run(methods, ctx, frame, "describe", DESCRIBE)
+    assert refused.error_code == "method_failed" and refused.data == {"column": "arm"}
+    assert "exclude_and_report" in refused.summary
+    described = _run(methods, ctx, frame, "describe", {**DESCRIBE, "missing_group": "exclude_and_report"})
+    assert described.status == "ok", (described.summary, described.data)
+    excluded = _tables(described)["excluded_rows"]
+    assert excluded.rows == [["missing_group", 50]]
+    known = sum(row[1] for row in _tables(described)["analysis_groups"].rows)
+    assert known in (310, 320)
+
+
+def test_method_summaries_survive_the_guard(methods):
+    # The guard replaces any summary with a digit by a generic failure; method summaries must stay digit-free.
+    import re
+    source = Path(methods.__file__).read_text()
+    summaries = re.findall(r'_MethodError\(\s*"([^"]*)"', source)
+    assert summaries and not [text for text in summaries if re.search(r"\d", text)]
