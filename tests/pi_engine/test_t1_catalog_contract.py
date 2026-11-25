@@ -20,7 +20,7 @@ def _schema_contract(schema):
         return schema
     contract = {}
     for key, value in schema.items():
-        if key in {"title", "description", "examples", "default"}:
+        if key in {"title", "description", "examples"}:
             continue
         if key in {"$defs", "properties", "patternProperties", "dependentSchemas"}:
             value = {name: _schema_contract(child) for name, child in value.items()}
@@ -38,7 +38,7 @@ def _schema_contract(schema):
 
 
 def _catalog_contract(published):
-    return {tool["name"]: _schema_contract(tool["parameters"]) for tool in published}
+    return {tool["name"]: {"mutating": tool.get("mutating"), **_schema_contract(tool["parameters"])} for tool in published}
 
 
 def test_published_catalog_contract():

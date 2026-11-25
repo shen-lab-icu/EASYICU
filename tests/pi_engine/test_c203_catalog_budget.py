@@ -5,7 +5,7 @@ import json
 import pytest
 
 from easyicu.pi_engine.contracts import ENDPOINT_LABELS, EngineConfig, ToolContext
-from easyicu.pi_engine.registry import _CatalogSchema, _published_parameters, all_tools, catalog, dispatch
+from easyicu.pi_engine.registry import all_tools, catalog, dispatch
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
 from easyicu.research_agent.schema import ResearchContext
 
@@ -36,6 +36,23 @@ def validator_arguments():
     return {"context": context.model_dump(mode="json"), "variants": [variant.to_dict()]}
 
 
+
+def _strip_schema_titles(schema):
+    """Test-local reference for the published form: drop schema `title` metadata, keep names."""
+    if isinstance(schema, list):
+        return [_strip_schema_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: (
+            {name: _strip_schema_titles(child) for name, child in value.items()}
+            if key in {"properties", "$defs"}
+            else _strip_schema_titles(value)
+        )
+        for key, value in schema.items()
+        if key != "title"
+    }
+
 def test_catalog_budget():
     published = catalog(EngineConfig(engine="pi"))
     assert max(len(_compact(tool)) for tool in published) <= 3_887
@@ -49,7 +66,8 @@ def test_catalog_only_shallows_oversized_schemas():
     assert published.keys() == {spec.name for spec in specs}
     small = large = 0
     for spec in specs:
-        full = spec.params.model_json_schema()
+        full = _strip_schema_titles(spec.params.model_json_schema())
+        assert ("$defs" in published[spec.name]) == ("$defs" in full and len(_compact(full)) <= 6_000), spec.name
         if len(_compact(full)) > 6_000:
             large += 1
             assert "$defs" not in published[spec.name]
@@ -57,7 +75,6 @@ def test_catalog_only_shallows_oversized_schemas():
             assert published[spec.name]["properties"].keys() == full["properties"].keys()
             continue
         small += 1
-        full = spec.params.model_json_schema(schema_generator=_CatalogSchema)
         properties = full.get("properties", {})
         if spec.name.startswith("pe_methods_"):
             # G2 endpoint labels are catalog-only; dispatch strips them before the method model.
@@ -68,7 +85,7 @@ def test_catalog_only_shallows_oversized_schemas():
                 idea_id={"type": "string", "description": "Discovery idea name."},
                 spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."},
             )
-        assert _compact(published[spec.name]) == _compact(_published_parameters(full)), spec.name
+        assert _compact(published[spec.name]) == _compact(full), spec.name
     assert small and large
 
 
