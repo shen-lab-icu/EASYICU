@@ -81,6 +81,11 @@ READER_CONTRACTS: dict[str, tuple[str, str]] = {
     "scripts/r4_misimputation_analysis.py": (
         "not-export", "per-stay analysis outputs of r4_crossdb_sofa2_extract"),
     "scripts/r5_fig5_nature.py": ("not-export", "an analysis result CSV"),
+    # C167 (524cb546d): the CLI's guarded CSV export moves the files its own
+    # guarded attempt just wrote (directory.glob("*.csv")); it reads raw tables.
+    "src/easyicu/scripts/extract_features.py": (
+        "raw-source", "raw source tables under --data-path; its CSV glob only moves the "
+        "files its own guarded extraction attempt wrote into staging"),
 }
 
 
