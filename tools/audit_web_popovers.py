@@ -33,7 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools.web_ui_audit_routes import DEFAULT_VIEWPORTS, ROUTES_WITHOUT_SESSION, new_audit_page, settle  # noqa: E402
+from tools.web_ui_audit_routes import DEFAULT_VIEWPORTS, ROUTES_WITHOUT_SESSION, new_audit_page, open_new_conversation, settle  # noqa: E402
 
 
 JS = r"""
@@ -123,7 +123,7 @@ def audit_route(page, base: str, url: str, *, new_conversation: bool) -> list[di
     page.goto(base + url, wait_until="load")
     settle(page)
     if new_conversation:
-        page.click("[data-gpi-rail-new]:visible, .gpi-head-new:visible")
+        open_new_conversation(page)
         settle(page)
     initial_open = _ev(page, "() => window.__audit.openDetailsKeys()")
     rows: list[dict] = []

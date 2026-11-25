@@ -70,3 +70,22 @@ def settle(page) -> None:
     except Exception:
         pass
     page.wait_for_timeout(2000)
+
+
+NEW_CONVERSATION = "[data-gpi-rail-new]:visible, .gpi-head-new:visible"
+RAIL_RESTORE = "[data-project-rail-toggle]:visible"
+
+
+def open_new_conversation(page) -> None:
+    """Start a conversation the way a reader would at this width.
+
+    Narrow layouts collapse the project rail behind its restore toggle, so
+    open the rail first when no new-conversation control is on screen. If
+    neither is reachable the click still fails: that is a real finding.
+    """
+    if not page.locator(NEW_CONVERSATION).count():
+        restore = page.locator(RAIL_RESTORE)
+        if restore.count():
+            restore.first.click()
+            page.wait_for_timeout(500)
+    page.click(NEW_CONVERSATION)

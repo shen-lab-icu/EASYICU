@@ -50,6 +50,7 @@ def test_audits_cover_every_registered_product_route() -> None:
     for tool in (audit_web_popovers, audit_web_fit):
         assert tool.ROUTES_WITHOUT_SESSION is web_ui_audit_routes.ROUTES_WITHOUT_SESSION
         assert tool.settle is web_ui_audit_routes.settle
+        assert tool.open_new_conversation is web_ui_audit_routes.open_new_conversation
 
 
 @pytest.mark.requires_web_server
