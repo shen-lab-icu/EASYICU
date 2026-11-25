@@ -12,9 +12,15 @@ from .locks import load_evolve_manifest as load_evolve_manifest
 
 UNITS = {"skills": ".md", "rules": ".json"}
 PROTECTED_KEYS = {"threshold", "value", "concept", "unit"}
-NUMBER = re.compile(rb"(?<![\w.])[+-]?\d*\.?\d+(?:[eE][+-]?\d+)?(?!\w|\.\d)")
+UNITS_RX = r"(?:mmHg|cmH2O|mmol|µmol|μmol|mcg|µg|μg|mg|kg|ng|g|mL|dL|L|mEq|IU|bpm|sec|min|h|hr|s|d)"
+NUMBER = re.compile(
+    rf"(?<!\w)(?:[≥≤<>][ \t]*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    rf"(?:[ \t]*({UNITS_RX}(?:/{UNITS_RX})*|[%×]))?(?!\w|\.\d)",
+    re.I,
+)
 CITATIONS = re.compile(
-    rb"\b(10\.\d{4,9}/|[a-z][a-z0-9+.-]*://|www\.|PM(?:ID|CID)\b|PMC\d+\b|et\s+al\.|RX\d+|HO\d+)",
+    rb"https?://|10\.\d+/|\bPMC(?:ID)?\s*:?\s*\d+|\bPMID\s*:?\s*\d+"
+    rb"|(?<![a-z0-9])(?:RX|HO)\d+|\bet\s+al\b",
     re.I,
 )
 canonical = partial(dumps, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -23,7 +29,11 @@ canonical = partial(dumps, sort_keys=True, separators=(",", ":"), allow_nan=Fals
 def _git(root, *args, patch=None):
     repo = root / ".git"
     _gate(args[0] == "init" or (repo.is_dir() and not repo.is_symlink()), "git")
-    env = dict(PATH=os.defpath, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    env = dict(
+        PATH=os.environ.get("PATH", os.defpath),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+    )
     for role in ("GIT_AUTHOR", "GIT_COMMITTER"):
         env[f"{role}_NAME"] = "EVO Harness"
         env[f"{role}_EMAIL"] = "evo@example.invalid"
@@ -75,10 +85,22 @@ def _locked(value, key=None):
         return {k: lock for k, v in value.items() if (lock := _locked(v, k))}
 
 
+def _numbers(text):
+    return set(NUMBER.findall(text.decode().casefold()))
+
+
+def _unique_keys(pairs):
+    data = dict(pairs)
+    _gate(len(data) == len(pairs), "kind")
+    return data
+
+
 def _check(path, old, new):
     if path.suffix == ".md":
         return _gate(_names(old) == _names(new), "kind")
-    before, after = loads(old), loads(new)
+    before, after = (
+        loads(content, object_pairs_hook=_unique_keys) for content in (old, new)
+    )
     identity = {"rule_id", "validator", "kind"}
     _gate(after.keys() <= identity | {"data", "sha256_of_data"}, "kind")
     for key in identity:
@@ -86,6 +108,7 @@ def _check(path, old, new):
     kind, data = after["kind"], canonical(after["data"])
     _gate(kind in {"required_statements", "paraphrase_set", "threshold"}, "kind")
     digest = sha256(data.encode()).hexdigest()
+    _gate("sha256_of_data" not in before or "sha256_of_data" in after, "kind")
     _gate(after.get("sha256_of_data", digest) == digest, "kind")
     _gate(kind != "threshold" or data == canonical(before["data"]), "kind")
     _gate(_locked(before) == _locked(after), "literal")
@@ -111,9 +134,9 @@ class GitApplier:
         stats = _git(root, "apply", "--numstat", "--summary", "-z", patch=patch)
         match = re.fullmatch(rb"\d+\t\d+\t([^\0]+)\0", stats)
         _gate(match and b"\0" not in patch, "patch")
-        header, _, hunks = patch.partition(b"\n@@ ")
+        header, hunks = re.split(rb"\r?\n@@ ", patch, maxsplit=1)
         paths = [b"a/" + match[1], b"b/" + match[1]]
-        tags = re.findall(rb"^(?:diff --git|---|\+\+\+) ([^\t\n]+)", header, re.M)
+        tags = re.findall(rb"^(?:diff --git|---|\+\+\+) ([^\t\r\n]+)", header, re.M)
         _gate(tags in (paths, [b" ".join(paths), *paths]), "path")
         rel = Path(os.fsdecode(match[1]))
         _gate(UNITS.get(rel.parent.as_posix()) == rel.suffix, "path")
@@ -131,23 +154,23 @@ class GitApplier:
     def apply(self, root: Path, diff: str, message: str) -> str:
         patch = diff.encode()
         path, hunks = self._patch(root, patch)
+        _gate(not _git(root, "status", "--porcelain"), "git")
         old = path.read_bytes()
-        added = b"\n".join(re.findall(rb"^\+(.*)", hunks, re.M))
+        added = b"\n".join(re.findall(rb"^\+(.*)$", hunks, re.M))
         _gate(not CITATIONS.search(added), "literal")
-        _gate(set(NUMBER.findall(added)) <= set(NUMBER.findall(old)), "literal")
-        index = root / ".git/index"
-        staged = index.read_bytes()
+        _gate(_numbers(added) <= _numbers(old), "literal")
+        rel = path.relative_to(root).as_posix()
+        committed = False
         try:
             _git(root, "apply", patch=patch)
             _check(path, old, path.read_bytes())
-            rel = path.relative_to(root).as_posix()
             _git(root, "commit", "--allow-empty-message", "-m", message, "--", rel)
-        except Exception as error:
-            path.write_bytes(old)
-            if index.read_bytes() != staged:
-                index.write_bytes(staged)
-            _gate(isinstance(error, EditRefused), "kind")
-            raise
+            committed = True
+        except (ValueError, KeyError, TypeError):
+            raise EditRefused("kind") from None
+        finally:
+            if not committed:
+                _git(root, "checkout-index", "--force", "--", rel)
         return _git(root, "rev-parse", "HEAD").decode()
 
     def revert(self, root: Path, commit: str) -> str:
