@@ -1018,6 +1018,9 @@ def _sofa_request_key(patient_ids, interval, aggregator, align_to_admission, opt
             raise TypeError
         return type(values), tuple(scalar(value) for value in values)
 
+    if type(patient_ids) is dict and len(patient_ids) != 1:
+        return None
+
     try:
         # Retain types and order wherever caller inputs can affect the result.
         cohort = (
