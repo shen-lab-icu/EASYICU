@@ -25,12 +25,15 @@ def document(database):
 
 
 @pytest.mark.parametrize("binding,db,scope", [("public_demo", "miiv_demo", "demo"), ("synthetic", "miiv_demo", "synthetic"), ("evaluator_snapshot", "miiv", "full")])
-def test_model_source_and_validator(tmp_path, binding, db, scope):
+def test_model_source_and_validator(tmp_path, monkeypatch, binding, db, scope):
     ctx = context(tmp_path, binding)
+    monkeypatch.setattr(data, "registered_definition", lambda _: SimpleNamespace())
+    monkeypatch.setattr(data, "_definition_row", lambda *_: {})
+    monkeypatch.setattr(data, "_variants", lambda _: [])
     source = data._sources(data.EmptyParams(), ctx).data["bound_source"]
     assert source == dict(database=db, format="csv.gz", label=source["label"], binding=binding, release="test-release", source_id="synthetic-source")
     assert scope in source["label"].lower()
-    for call in (data._outcomes(data.EmptyParams(), ctx), data._search(data.SearchParams(query="sofa"), ctx), data._get(data.GetParams(key="sofa"), ctx)):
+    for call in (data._outcomes(data.EmptyParams(), ctx), data._search(data.SearchParams(query="synthetic_concept"), ctx), data._get(data.GetParams(key="synthetic_concept"), ctx)):
         assert call.data["database"] == db
     for name in ("miiv_demo", "MIMIC-IV Demo"):
         findings = validators._source(document(name), validators._SourceParams(), ctx)
