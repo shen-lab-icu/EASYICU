@@ -14,6 +14,7 @@ from pydantic import TypeAdapter
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.runtime.platform_compat import secure_directory_tree
+from .builder_context import PopulationContextRecord, builder_context_fields, population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
@@ -192,6 +193,13 @@ def read_builder_definitions(ctx: ToolContext) -> list[dict]:
     ]
 
 
+def read_population_context(ctx: ToolContext, table_path: str) -> PopulationContextRecord | None:
+    for build in reversed(read_builder_definitions(ctx)):
+        if isinstance(build, dict) and build.get("path") == table_path:
+            return population_context_from_build(build)
+    return None
+
+
 def endpoint_labels(arguments: Mapping[str, Any]) -> dict[str, str]:
     from .discovery_safeguards import ProtocolText
 
@@ -268,12 +276,15 @@ def record_analysis(
                         }
                     except (OSError, ValueError):
                         fingerprint = {}
+                    context = builder_context_fields(ctx.source["database"], typed, data)
+                    data.update(context)
                     journal.setdefault("builder_definitions", []).append(
                         {
                             "path": path,
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
+                            **context,
                             **{
                                 key: data[key]
                                 for key in (

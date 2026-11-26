@@ -9,6 +9,7 @@ from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES, CON
 from easyicu.resources import registered_definition
 
 from .builder_aki import is_aki
+from .builder_context import REFERENCE, population_context_from_build
 
 RuleSlot = Literal["validity_filter", "source_precedence", "window", "tie_break",
                    "weighting", "censoring", "missingness", "code_list"]
@@ -225,8 +226,24 @@ def _display(value):
 def render_cohort(builds: list[dict]) -> str:
     lines = []
     for build in builds:
+        context = population_context_from_build(build)
+        criteria = context["population"]["criteria"] if context else ()
+        if context is not None:
+            t0 = context["time_zero"]
+            lines.append(
+                f"- Time zero ({t0['anchor']}, {t0['time_zero_hours']:g} h) is the first eligible protocol time "
+                "with strategy assignment. Criterion windows end by time zero."
+            )
+            lines.append("- " + ", ".join(context["definitions"]) + f" ({REFERENCE})")
+            for rule in criteria:
+                lines.append(
+                    ("- {criterion_id} {action} {key} ({missing_policy}). "
+                     "n_before={n_before}, n_excluded={n_excluded}, n_remaining={n_remaining}").format(**rule)
+                )
         population = next((record for record in build.get("definitions", ()) if record.get("key") == "population"), {})
         for field in ("population_rules", "index_stay", "criteria", "cohort_flow"):
+            if field == "criteria" and criteria:
+                continue
             value = build.get(field, population.get(field))
             if value:
                 label = f"**{build['path']}** {field.replace('_', ' ')}"

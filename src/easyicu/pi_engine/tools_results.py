@@ -37,6 +37,7 @@ from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
 
+from .builder_context import population_context_from_build
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
@@ -193,8 +194,13 @@ def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
         path = next(filter(None, paths), None)
     build = next((row for row in reversed(read_builder_definitions(ctx)) if path is None or row["path"] == path), {})
     rules = next((row["population_rules"] for row in build.get("definitions", []) if row["key"] == "population"), {})
+    context = population_context_from_build(build)
+    criteria = context["population"]["criteria"] if context else ()
+    criteria_by_step = {item["criterion_id"]: item for item in criteria}
     flow = []
     for step, cells in build.get("cohort_flow", {}).items():
+        if criterion := criteria_by_step.get(step):
+            cells = {"n": criterion["n_remaining"], "excluded": criterion["n_excluded"]}
         counts = {key: cells.get(key) for key in ("n", "excluded")}
         counts = {key: value if isinstance(value, int) else None for key, value in counts.items()}
         reason = None
