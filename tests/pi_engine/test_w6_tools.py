@@ -159,6 +159,7 @@ def test_rmst(case):
 
 def test_multiple_testing(case):
     got = _dispatch(case, "multiple_testing")
+    assert "advisories" not in got
     ctx, _ = case
     folder = ctx.workspace / "evidence"
     folder.mkdir()
@@ -322,6 +323,11 @@ def test_time_varying_panel(case):
     expected = build_early_running_max_exposure_panel(trajectory, followup, exposure_concept="marker")
     assert got["panel_rows_n"] == (len(expected.panel) + 5) // 10 * 10
     assert got["zero_time_epsilon_hours"] == expected.receipt["zero_time_event_convention"]["computational_stop_epsilon_hours"]
+    ctx, _ = case
+    alternate = trajectory.index[trajectory["concept"].eq("alternate")]
+    trajectory.loc[alternate[: len(trajectory) // 4], "value_num"] = np.nan
+    trajectory.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    assert "high_missingness" not in _dispatch(case, "time_varying_panel").get("advisories", {})
 
 
 def test_time_varying_cox(case):
@@ -403,6 +409,7 @@ def test_external_validation(case, monkeypatch):
     result = dispatch("pe_methods_external_validation", args, ctx)
     assert result["status"] == "ok", result.get("error_code")
     assert result["guard"] == "passed"
+    assert "advisories" not in result["data"]
     (path,) = result["files"]
     persisted = {key: value for key, value in result["data"].items() if key != "advisories"}
     assert json.loads((ctx.workspace / path).read_text()) == persisted
