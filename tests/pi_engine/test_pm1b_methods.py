@@ -7,10 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pandas as pd
 import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, Estimate, ResultTable, ToolContext
+from support_g7_fixtures import frame as frame
 
 
 @pytest.fixture
@@ -24,23 +24,6 @@ def ctx(tmp_path):
     return ToolContext("session", "run", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
 
 
-@pytest.fixture
-def frame():
-    rng = np.random.default_rng(61)
-    size = 373
-    arm = np.arange(size) % 2
-    score = rng.normal(0.15 * arm)
-    adjustment = rng.normal(size=size)
-    follow = rng.uniform(1, 35, size=size)
-    flag = rng.binomial(1, 1 / (1 + np.exp(-0.3 * score - 0.3 * arm)))
-    return pd.DataFrame({
-        "arm": arm, "score": score, "adjustment": adjustment, "flag": flag,
-        "follow": follow, "observed": np.where(flag, 40.0, follow),
-        "response": score + adjustment + arm + rng.normal(size=size),
-        "person_key": np.arange(size) // 2,
-        "marker_early": rng.normal(5 * arm, 0.4),
-        "marker_late": rng.normal(-5 * arm, 0.4),
-    })
 
 
 DESCRIBE = {"group_by": "arm", "group_levels": [0, 1], "variables": [{"column": "score"}]}
