@@ -8,18 +8,18 @@ AGE_BANDS = (50, 60, 70, 80)
 ICD9_DIFF = {"renal": ("5833", "5835"), "malignancy": ("1959",)}
 WEIGHTS = {"renal": 2, "malignancy": 2}
 ROWS = {
-    "charlson_index": "charlson_comorbidity_index|charlson_index|DEFINITION_DIFFERENCE: charlson.sql:134,145,185-206,228 (+age,LEFT,5833/35,1740..1958) vs comorbidity.py:301-369,1167,1330 (no-age,INNER,174..195)",
+    "charlson_index": "charlson_comorbidity_index|charlson_index|DEFINITION_DIFFERENCE: charlson.sql:134,145,185-206,228 (+age,LEFT,5833/35,1740..1958) vs comorbidity.py:301-369,1167,1330 (no-age,INNER,174/1959)",
     "charlson_mi": "myocardial_infarct|mi|DEFINITION_DIFFERENCE: ICD-9/10 match (charlson.sql:12-20 vs comorbidity.py:60-63); INNER vs LEFT no-dx (:1330 vs :185-189)",
     "charlson_renal": "renal_disease|renal|DEFINITION_DIFFERENCE: charlson.sql:134 5833/5835 vs comorbidity.py:301-350; INNER vs LEFT no-dx (:1330 vs :185-189)",
     "charlson_diab": "diabetes_without_cc|diab|DEFINITION_DIFFERENCE: comorbidity.py:1164-1173 zeroes diab if diabwc vs charlson.sql:104-111,220; INNER vs LEFT no-dx",
 }
 _REF = "SELECT i.stay_id, c.{c} AS value FROM mimiciv_icu.icustays i JOIN ldchar_ids USING (stay_id) LEFT JOIN mimiciv_derived.charlson c USING (hadm_id)"
-_DIAG = "SELECT i.stay_id, MAX(a.age) AS age, COUNT(d.icd_code) AS n_dx, COALESCE(MAX(c.renal_disease)=1 AND BOOL_OR(d.icd_version=9 AND SUBSTR(d.icd_code,1,4) IN ({r})),FALSE) AS rd, COALESCE(MAX(c.malignant_cancer)=0 AND MAX(c.metastatic_solid_tumor)=0 AND BOOL_OR(d.icd_version=9 AND (SUBSTR(d.icd_code,1,4) IN ({m}) OR (LENGTH(TRIM(d.icd_code))=3 AND TRIM(d.icd_code) BETWEEN '174' AND '195'))),FALSE) AS md, COALESCE(MAX(c.diabetes_without_cc)=1 AND MAX(c.diabetes_with_cc)=1,FALSE) AS dh FROM mimiciv_icu.icustays i JOIN ldchar_ids USING (stay_id) LEFT JOIN mimiciv_derived.age a USING (hadm_id) LEFT JOIN mimiciv_derived.charlson c USING (hadm_id) LEFT JOIN mimiciv_hosp.diagnoses_icd d USING (hadm_id) GROUP BY i.stay_id"
+_DIAG = "SELECT i.stay_id, MAX(a.age) AS age, BOOL_OR(a.hadm_id IS NOT NULL) AS ha, COUNT(d.icd_code) AS n_dx, COALESCE(MAX(c.renal_disease)=1 AND BOOL_OR(d.icd_version=9 AND SUBSTR(d.icd_code,1,4) IN ({r})),FALSE) AS rd, COALESCE(MAX(c.malignant_cancer)=0 AND MAX(c.metastatic_solid_tumor)=0 AND BOOL_OR(d.icd_version=9 AND (SUBSTR(d.icd_code,1,4) IN ({m}) OR TRIM(d.icd_code)='174')),FALSE) AS md, COALESCE(MAX(c.diabetes_without_cc)=1 AND MAX(c.diabetes_with_cc)=1,FALSE) AS dh FROM mimiciv_icu.icustays i JOIN ldchar_ids USING (stay_id) LEFT JOIN mimiciv_derived.age a USING (hadm_id) LEFT JOIN mimiciv_derived.charlson c USING (hadm_id) LEFT JOIN mimiciv_hosp.diagnoses_icd d USING (hadm_id) GROUP BY i.stay_id"
 
 
-def age_points(age):
-    pts = sum(age.gt(c).fillna(False).astype(int) for c in AGE_BANDS)
-    return pts.where(age.notna())
+def age_points(age, present=None):
+    pts = sum((age.gt(c) | age.isna()).astype(int) for c in AGE_BANDS)
+    return pts if present is None else pts.where(present)
 
 
 def _ref(ctx, spec):
@@ -36,7 +36,7 @@ def _comp_kernel(ctx, spec, batch):
         df = load_comorbidity("miiv", str(ctx.source), **kw)
         c["k"], c["df"] = b, df.set_index("stay_id") if not df.empty else df
     col = ROWS[spec.name].split("|")[1]
-    return c["df"][col].astype(int) if col in c["df"] else pd.Series(dtype=float)
+    return pd.Series(dtype=float) if c["df"].empty else c["df"][col].astype(int)
 
 
 def _diagnose(ctx, spec, ref, easy):
@@ -51,7 +51,7 @@ def _diagnose(ctx, spec, ref, easy):
     bad = ~equal(ref, easy, spec)
     raw = {"no_diagnosis_inner_join": bad & easy.isna() & d["n_dx"].eq(0)}
     if spec.name == "charlson_index":
-        na = ref - age_points(d["age"])
+        na = ref - age_points(d["age"], d["ha"].fillna(False))
         adj = na - WEIGHTS["renal"] * d["rd"] + WEIGHTS["malignancy"] * d["md"]
         raw["age_points_omitted"] = bad & equal(na, easy, spec)
         raw["icd9_codeset_diff"] = bad & ~equal(na, easy, spec) & equal(adj, easy, spec)
