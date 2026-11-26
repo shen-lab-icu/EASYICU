@@ -2,18 +2,23 @@ import json
 import subprocess
 import sys
 
-from tools.run_figure2_sealed_v4_ci import ARCHIVE_BOOTSTRAP, _PYTEST_BOOTSTRAP
+from tools import run_figure2_sealed_v4_ci as runner
+from tools.run_figure2_sealed_v4_ci import ARCHIVE_BOOTSTRAP
 
 
 def test_archive_bootstrap_allows_hostname_and_blocks_network(tmp_path):
     probe = (
         ARCHIVE_BOOTSTRAP
         + """
+import os
 import socket
-from unittest.mock import patch
-
-def no_network_fallback(event, args):
-    if event in {"socket.connect", "socket.getaddrinfo"}:
+import subprocess
+import urllib.request
+def no_fallback(event, args):
+    if event in {"socket.getaddrinfo", "socket.getnameinfo", "socket.gethostbyname",
+                 "socket.gethostbyaddr", "socket.bind", "socket.connect", "socket.sendto",
+                 "socket.sendmsg", "urllib.Request", "os.system", "subprocess.Popen",
+                 "os.exec", "os.posix_spawn", "os.fork", "os.forkpty"}:
         raise AssertionError(f"Archive hook allowed {event}")
 
 def assert_blocked(operation, *args):
@@ -22,23 +27,28 @@ def assert_blocked(operation, *args):
     except RuntimeError as error:
         assert str(error) == "Figure 2 sealed replay requires offline execution"
     else:
-        raise AssertionError(f"Archive hook allowed {operation.__name__}")
+        raise AssertionError(f"Archive hook allowed {operation}")
 
-sys.addaudithook(no_network_fallback)
-for event in (
-    "socket.getnameinfo", "socket.gethostbyname", "socket.gethostbyaddr",
-    "socket.bind", "socket.sendto", "socket.sendmsg", "urllib.Request",
-    "os.system", "subprocess.Popen", "os.exec", "os.posix_spawn", "os.fork",
-):
-    assert_blocked(sys.audit, event)
-assert_blocked(socket.getaddrinfo, "example.invalid", 80)
-
-# Bypass name resolution so this probe must reach the connect audit event.
+sys.addaudithook(no_fallback)
 address = ("127.0.0.1", 9)
-resolved = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", address)]
-with patch.object(socket, "getaddrinfo", return_value=resolved):
-    assert_blocked(socket.create_connection, address)
-
+sock = socket.socket()
+datagram = socket.socket(type=socket.SOCK_DGRAM)
+for operation, args in (
+    (socket.getaddrinfo, ("127.0.0.1", 9)),
+    (socket.getnameinfo, (address, 0)),
+    (socket.gethostbyname, ("localhost",)),
+    (socket.gethostbyaddr, ("127.0.0.1",)),
+    (sock.bind, (address,)), (sock.connect, (address,)),
+    (sock.connect_ex, (address,)), (datagram.sendto, (b"x", address)),
+    (datagram.sendmsg, ([b"x"], [], 0, address)),
+    (urllib.request.urlopen, ("http://127.0.0.1:9/",)),
+    (os.system, ("true",)), (subprocess.Popen, ([sys.executable],)),
+    (os.execv, (sys.executable, [sys.executable])),
+    (os.posix_spawn, (sys.executable, [sys.executable], {})),
+    (os.posix_spawnp, (sys.executable, [sys.executable], {})),
+    (os.fork, ()), (os.forkpty, ()),
+):
+    assert_blocked(operation, *args)
 assert socket.gethostname()
 """
     )
@@ -49,7 +59,7 @@ assert socket.gethostname()
     )
 
 
-def test_replay_child_announces_hook_and_denies_event(tmp_path):
+def test_replay_child_announces_hook_and_denies_event(tmp_path, capsys, monkeypatch):
     package = tmp_path / "benchmarks/figure2_canonical9/successor_v4"
     package.mkdir(parents=True)
     for path in (package, *package.parents[:2]):
@@ -64,14 +74,13 @@ def test_replay_child_announces_hook_and_denies_event(tmp_path):
         "    with pytest.raises(RuntimeError, match='requires offline execution'):\n"
         "        socket.getaddrinfo('127.0.0.1', 9)\n"
     )
-    args = [sys.executable, "-I", "-B", "-c", _PYTEST_BOOTSTRAP, str(tmp_path)]
-    args += [
-        "synthetic",
-        json.dumps(["test_probe.py::test_probe"]),
-        "-q",
-        "test_probe.py",
-    ]
-    result = subprocess.run(
-        args, cwd=tmp_path, text=True, capture_output=True, check=True
+    policy = package.parent / "figure2_versioned_ci_v4.json"
+    policy.write_text(
+        json.dumps({"expected_successor_nodes": ["test_probe.py::test_probe"]})
     )
-    assert "offline audit hook active: 14 denied events" in result.stdout
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(runner, "FIGURE2_V4_SEAL_DIGEST", "synthetic")
+    runner._replay(tmp_path, work, tmp_path, {"files": {}})
+    assert capsys.readouterr().out == "offline audit hook active: 15 denied events\n"
+    assert "1 passed" in (tmp_path / "test_probe.log").read_text()
