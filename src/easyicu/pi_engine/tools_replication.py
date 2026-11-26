@@ -187,12 +187,16 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             )
         if spec:
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
+            primary_records = {r["key"]: r for r in (pinned or {}).get("definitions", ())}
             table_cols = spec.table().concepts
+            secondary_keys = (primary_records.keys() | records.keys()) - {c.key for c in table_cols}
             cols = (*table_cols, *(e.outcome for e in (spec.endpoints or ())))
             for c in cols:
                 reasons = diffs.get(c.key, ())
-                if c in table_cols:
-                    record = records.get(c.key, {})
+                definition_records = ()
+                if c in table_cols or c.key in secondary_keys:
+                    definition_records = (primary_records.get(c.key, {}), records.get(c.key, {}))
+                for record in definition_records:
                     if c.aggregation is not None and c.aggregation != record.get("aggregation"):
                         reasons = ("aggregation_mismatch", *reasons)
                     if c.key in {"los_icu", "los_hosp"}:
