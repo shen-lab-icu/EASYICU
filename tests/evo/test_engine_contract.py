@@ -25,3 +25,15 @@ def test_engine_contract(tmp_path, monkeypatch, fake_engine):
     assert (stop["kind"], stop["reason"]) == ("stop", "engine_timeout")
     with pytest.raises(ProcessLookupError):
         os.killpg(int((tmp_path / "engine.pid").read_text()), 0)
+    engine = tmp_path / "engine"
+    engine.write_text(
+        '#!/bin/sh\nsleep 30 &\necho "$$ $!" > "$0.pids"\necho crash-marker >&2\nexit 3\n'
+    )
+    stub_round._synthetic(tmp_path / "crash", "probes")
+    pgid, child = map(int, (tmp_path / "engine.pids").read_text().split())
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pgid, 0)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+    assert next((tmp_path / "crash").rglob("*.stderr")).stat().st_size > 0
+    assert "crash-marker" not in (tmp_path / "crash/ledger/ledger.jsonl").read_text()
