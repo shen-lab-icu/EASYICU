@@ -9,6 +9,7 @@ from easyicu.research_agent.mcp_policy import is_identifier_column
 
 _BARE_IDS = frozenset("id subject stay patient admission hadm".split())
 _SPLITS = frozenset(("train_test_split", "cross_val_score", "cross_validate"))
+_FCALLS = frozenset("ols logit glm mixedlm rlm wls from_formula dmatrices".split())
 _FEAT = re.compile(r"\A(?:x(?:_\w+)?|features?|predictors?|covariates?)\Z", re.I)
 _IDENT = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,47}\Z")
 _SKIP = frozenset("C I Q bs cr np log exp sqrt".split())
@@ -30,25 +31,22 @@ def scan_analysis_code(
     spec: Mapping[str, object] | None = None,
 ) -> tuple[LeakageFinding, ...]:
     """Return advisory leakage findings (code, line, short AST identifier)."""
+    al, binds, unsplit = {}, {}, set()
+    splits, fits, preds = [], [], []
+
     def _seq(v: object) -> Iterable[object]:
         if isinstance(v, (bytes, bytearray, Mapping)) or not isinstance(v, Iterable):
             return ()
         return (v,) if isinstance(v, str) else v
-    sp = spec if isinstance(spec, Mapping) else {}
-    vals = [*_seq(outcome_columns), *_seq(post_outcome_columns)]
-    vals.extend(x for k in _KEYS for x in _seq(sp.get(k)))
-    for d in _seq(sp.get("definitions")):
-        if isinstance(d, Mapping) and d.get("role") in ("outcome", "post_outcome"):
-            vals.extend((d.get("key"), d.get("column")))
-    outcomes = {s.strip().casefold() for s in vals if isinstance(s, str)} - {""}
-    al, binds, unsplit = {}, {}, set()
-    splits, fits, preds = [], [], []
+
     def _name(n: ast.AST | None) -> str:
         return al.get(n.id, n.id) if isinstance(n, ast.Name) else getattr(n, "attr", "")
+
     def _post(n: ast.AST) -> Iterable[ast.AST]:
         for c in ast.iter_child_nodes(n):
             yield from _post(c)
         yield n
+
     def _cols(n: ast.AST | None) -> list[str]:
         if isinstance(n, ast.Constant):
             return [n.value] if isinstance(n.value, str) else []
@@ -62,13 +60,20 @@ def scan_analysis_code(
             s = n.slice.elts[-1] if isinstance(n.slice, ast.Tuple) else n.slice
             return _cols(s) or _cols(n.value)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
-            base = _cols(n.func.value)
-            if n.func.attr != "drop":
-                return base
-            col = next((k.value for k in n.keywords if k.arg == "columns"), None)
-            drop = {c.strip().casefold() for c in _cols(col)}
-            return [c for c in base if c.strip().casefold() not in drop]
+            drop: set[str] = set()
+            if n.func.attr == "drop":
+                col = next((k.value for k in n.keywords if k.arg == "columns"), None)
+                drop = {c.strip().casefold() for c in _cols(col)}
+            return [c for c in _cols(n.func.value) if c.strip().casefold() not in drop]
         return []
+
+    sp = spec if isinstance(spec, Mapping) else {}
+    vals = [*_seq(outcome_columns), *_seq(post_outcome_columns)]
+    vals.extend(x for k in _KEYS for x in _seq(sp.get(k)))
+    for d in _seq(sp.get("definitions")):
+        if isinstance(d, Mapping) and d.get("role") in ("outcome", "post_outcome"):
+            vals.extend((d.get("key"), d.get("column")))
+    outcomes = {s.strip().casefold() for s in vals if isinstance(s, str)} - {""}
     try:
         for seq, n in enumerate(_post(ast.parse(code))):
             if isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -78,7 +83,7 @@ def scan_analysis_code(
                 binds[tid] = cols = _cols(val)
                 if _name(getattr(val, "func", None)).endswith(("KFold", "Split")):
                     al[tid] = "KFold"
-                if _FEAT.fullmatch(tid):
+                if _FEAT.fullmatch(tid) and isinstance(val, (ast.Subscript, ast.Call)):
                     preds.extend((c, n.lineno) for c in cols)
             elif isinstance(n, ast.Call):
                 nm, rv = _name(n.func), getattr(n.func, "value", None)
@@ -92,11 +97,10 @@ def scan_analysis_code(
                 elif nm in ("fit", "fit_transform") and rv is not None:
                     fits.append((seq, n.lineno, rc, getattr(a0, "id", "")))
                     preds.extend((c, n.lineno) for c in _cols(a0))
-            elif isinstance(n, ast.Constant) and isinstance(n.value, str):
-                if "~" in n.value and "\n" not in n.value:
-                    lhs, rhs = n.value.split("~", 1)
-                    if re.search(r"[A-Za-z_]", lhs):
-                        toks = re.findall(r"\b[A-Za-z_]\w*\b", rhs)
+                f = kw.get("formula") or (a0 if "data" in kw or nm in _FCALLS else None)
+                for s in _cols(f):
+                    if m := re.fullmatch(r"[^\n~]*[A-Za-z_][^\n~]*~([^\n]+)", s):
+                        toks = re.findall(r"\b[A-Za-z_]\w*\b", m[1])
                         preds.extend((t, n.lineno) for t in toks if t not in _SKIP)
     except (SyntaxError, TypeError, ValueError, RecursionError, MemoryError):
         return ()
