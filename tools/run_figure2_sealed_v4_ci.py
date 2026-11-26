@@ -16,6 +16,11 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+FIGURE2_V3_SEAL_COMMIT = "19838db1fdd262e11b9bf7fe0b52a1b2afc0e5fc"
+FIGURE2_V3_SEAL_TREE = "a8d9052f95176810bd853eb8546fcc8dbbab4ca2"
+FIGURE2_V3_SEAL_DIGEST = (
+    "8d146e10dfa02f43af1540dd4a018df5e6b6bf05838e1f55db30806884593911"
+)
 FIGURE2_V4_SEAL_COMMIT = "bf717c8e88670e8fd60755891084317eadf4ee83"
 FIGURE2_V4_SEAL_TREE = "c9c6882d6ce1744ff496b38e4af9acb86bd40e62"
 FIGURE2_V4_SEAL_DIGEST = (
@@ -113,25 +118,28 @@ def git_env(tmpdir: Path) -> dict[str, str]:
     )
 
 
-def extract_seal(repo: Path, archive: Path) -> None:
+def extract_seal(repo: Path, archive: Path, *, commit=None, tree=None) -> None:
+    commit = FIGURE2_V4_SEAL_COMMIT if commit is None else commit
+    tree = FIGURE2_V4_SEAL_TREE if tree is None else tree
     env = git_env(archive.parent)
     coordinates = subprocess.check_output(
         [
             "git",
             "rev-parse",
-            f"{FIGURE2_V4_SEAL_COMMIT}^{{commit}}",
-            f"{FIGURE2_V4_SEAL_COMMIT}^{{tree}}",
+            f"{commit}^{{commit}}",
+            f"{commit}^{{tree}}",
         ],
         cwd=repo,
         env=env,
         text=True,
     ).splitlines()
-    if coordinates != [FIGURE2_V4_SEAL_COMMIT, FIGURE2_V4_SEAL_TREE]:
+    if coordinates != [commit, tree]:
         raise RuntimeError("Figure 2 v4 seal commit or tree pin changed")
 
+    paths = _ARCHIVE_PATHS[:3] if commit == FIGURE2_V3_SEAL_COMMIT else _ARCHIVE_PATHS
     with tempfile.TemporaryFile(dir=archive.parent) as payload:
         subprocess.run(
-            ["git", "archive", FIGURE2_V4_SEAL_COMMIT, *_ARCHIVE_PATHS],
+            ["git", "archive", commit, *paths],
             cwd=repo,
             env=env,
             stdout=payload,
@@ -151,6 +159,47 @@ def extract_seal(repo: Path, archive: Path) -> None:
                         "Unexpected path or file type in Figure 2 v4 seal archive"
                     )
             stream.extractall(archive, members=members, filter="data")
+
+
+def verify_v3_seal(repo: Path, archive: Path) -> str:
+    manifest_path = FIGURE2_ROOT / "figure2_paper_rubric_v3.json"
+    manifest = (archive / manifest_path).read_bytes()
+    assert manifest == (repo / manifest_path).read_bytes(), "v3 manifest bytes changed"
+    script = (
+        ARCHIVE_BOOTSTRAP
+        + """
+import json
+from benchmarks.figure2_canonical9.evaluator.paper_rubric_v3 import load_figure2_paper_rubric, scorer_tree_sha256
+from benchmarks.figure2_canonical9.evaluator.rubric_v1 import figure2_suite_projection_sha256
+from benchmarks.figure2_canonical9.evaluator.safety_protocol_v1 import safety_protocol_sha256
+manifest = json.loads((archive / 'benchmarks/figure2_canonical9/figure2_paper_rubric_v3.json').read_bytes())
+assert manifest['suite_projection_sha256'] == figure2_suite_projection_sha256()
+assert manifest['safety_protocol_sha256'] == safety_protocol_sha256()
+check_module_origins()
+digest = scorer_tree_sha256()
+if digest == sys.argv[2]:
+    load_figure2_paper_rubric()
+print(digest)
+check_module_origins()
+"""
+    )
+    digest = subprocess.check_output(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            script,
+            str(archive.resolve()),
+            FIGURE2_V3_SEAL_DIGEST,
+        ],
+        cwd=archive,
+        text=True,
+    ).strip()
+    assert (
+        digest == FIGURE2_V3_SEAL_DIGEST == json.loads(manifest)["scorer_tree_sha256"]
+    ), "Figure 2 v3 scorer digest mismatch"
+    return digest
 
 
 def _file_hashes(archive: Path) -> dict[str, str]:
