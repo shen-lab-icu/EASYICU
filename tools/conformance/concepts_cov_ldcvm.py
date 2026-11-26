@@ -206,9 +206,16 @@ def _abx_prescriptions(ctx):
     rx = ctx.sql(
         """
         SELECT i.stay_id, p.drug, p.route, p.dose_val_rx,
-               floor(epoch(p.starttime-i.intime)/3600) AS hour
+               floor(epoch(p.starttime-i.intime)/3600) AS hour,
+               p.starttime < i.outtime AS before_discharge,
+               p.starttime < i.intime AND EXISTS (
+                   SELECT 1 FROM mimiciv_icu.icustays prior
+                   WHERE prior.hadm_id = i.hadm_id AND prior.intime < i.intime
+                     AND p.starttime >= prior.intime AND p.starttime < prior.outtime
+               ) AS prior_icu_onset
         FROM mimiciv_icu.icustays i JOIN mimiciv_hosp.prescriptions p USING (hadm_id)
-        WHERE p.stoptime > greatest(p.starttime, i.intime) AND p.starttime < i.outtime
+        WHERE p.stoptime > greatest(p.starttime, i.intime) AND i.outtime IS NOT NULL
+          AND p.starttime < greatest(i.outtime + INTERVAL '1 hour', i.intime + INTERVAL '24 hours')
         """
     )
     valid = (
@@ -221,7 +228,9 @@ def _abx_prescriptions(ctx):
             pattern, regex=True, na=False
         )
     valid &= _positive_dose(rx["dose_val_rx"]).fillna(False)
-    return rx.loc[valid, [ID, "hour"]].assign(hour=lambda x: x["hour"].clip(lower=0))
+    return rx.loc[valid, [ID, "hour", "before_discharge", "prior_icu_onset"]].assign(
+        hour=lambda x: x["hour"].clip(lower=0)
+    )
 
 
 def _abx_inputs(ctx):
@@ -244,18 +253,35 @@ def _abx_inputs(ctx):
     return frame.loc[selected, [ID, "hour"]]
 
 
-def _abx_alt(ctx, spec):
+def _abx_alternates(ctx, spec):
     if "ldcvm_abx_first" not in ctx.scratch:
-        events = pd.concat(
-            [_abx_prescriptions(ctx), _abx_inputs(ctx)], ignore_index=True
-        )
-        ctx.scratch["ldcvm_abx_first"] = (
-            events.loc[events["hour"].ge(0)].groupby(ID)["hour"].min()
-        )
+        rx, inputs = _abx_prescriptions(ctx), _abx_inputs(ctx)
+        during = rx.loc[rx["before_discharge"]]
+        ctx.scratch["ldcvm_abx_first"] = pd.DataFrame(
+            {
+                "rx_overlap": during.groupby(ID)["hour"].min(),
+                "rx_onset": during.loc[~during["prior_icu_onset"]]
+                .groupby(ID)["hour"]
+                .min(),
+                "rx_hourly": rx.groupby(ID)["hour"].min(),
+                "icu_input": inputs.loc[inputs["hour"].ge(0)].groupby(ID)["hour"].min(),
+            }
+        ).reindex(ctx.stays)
     if "ldcvm_los" not in ctx.scratch:
         ctx.scratch["ldcvm_los"] = _series(ctx, _LOS_SQL)
     hi = ctx.scratch["ldcvm_los"].clip(upper=24 if spec.window else None)
-    return ctx.scratch["ldcvm_abx_first"].reindex(ctx.stays).lt(hi).astype(float)
+    first = ctx.scratch["ldcvm_abx_first"]
+    overlap, inputs = first["rx_overlap"].lt(hi), first["icu_input"].lt(hi)
+    yield overlap | inputs
+    # Attribute prescriptions that started in an earlier ICU stay to that stay.
+    yield first["rx_onset"].lt(hi) | inputs
+    if ctx.layer == "L1" and spec.window:
+        # L1 applies the requested first-day endpoint to both sources.
+        end = spec.window[1]
+        yield first["rx_hourly"].lt(end) | first["icu_input"].lt(end)
+    if ctx.layer == "L2":
+        # L2 applies discharge to the projected prescription hour.
+        yield first["rx_hourly"].lt(hi) | inputs
 
 
 def _diagnose(ctx, spec, ref, easy):
@@ -266,19 +292,18 @@ def _diagnose(ctx, spec, ref, easy):
     if not mismatch.any():
         return {}
     if spec.key == "abx":
-        alt = _abx_alt(ctx, spec)
         l1 = ctx.layer == "L1"
-        observed = alt.mask(alt.eq(0)) if l1 else alt
+        source = pd.Series(False, index=ctx.stays)
+        unavailable = source.copy()
+        for signal in _abx_alternates(ctx, spec):
+            alt = signal.astype(float)
+            observed = alt.mask(~signal) if l1 else alt
+            source |= mismatch & ~equal(ref, alt, spec) & equal(observed, easy, spec)
+            unavailable |= mismatch & l1 & ref.eq(0) & ~signal & easy.isna()
         owner = "definition:lane-d-antimicrobial-exposure"
         return {
-            "abx_source_evidence": (
-                owner,
-                mismatch & ~equal(ref, alt, spec) & equal(observed, easy, spec),
-            ),
-            "abx_unavailable_negative": (
-                owner,
-                mismatch & l1 & ref.eq(0) & alt.eq(0) & easy.isna(),
-            ),
+            "abx_source_evidence": (owner, source),
+            "abx_unavailable_negative": (owner, unavailable),
         }
     duration = spec.key in DURS
     project = _duration_alt if duration else _rate_alt

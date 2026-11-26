@@ -74,6 +74,9 @@ def test_abx(ctx):
     assert mask(ctx, "abx_24h", 0, None, "abx_unavailable_negative")
     ctx.layer = "L2"
     assert not mask(ctx, "abx_24h", 0, None, "abx_unavailable_negative")
+    ctx.db.execute("UPDATE mimiciv_icu.icustays SET intime=intime+INTERVAL '1m'")
+    ctx.scratch.clear()
+    assert mask(ctx, "abx_24h", 0, 1, "abx_source_evidence")
     ctx.db.execute(
         "UPDATE mimiciv_hosp.prescriptions SET dose_val_rx='1' WHERE dose_val_rx='0'"
     )
@@ -92,3 +95,27 @@ def test_scope():
     assert SPECS["nsaid_24h"].diagnose is None
     assert SPECS["cisatracurium_24h"].diagnose is None
     assert sum(1 + spec.l1 for spec in SPECS.values() if spec.diagnose) == 32
+
+
+def test_abx_prior_icu_onset(ctx):
+    ctx.db.execute("""
+        INSERT INTO mimiciv_icu.icustays VALUES ('prior','admission','1999-12-31 22:00','2000-01-01',0.0833);
+        INSERT INTO mimiciv_hosp.prescriptions VALUES ('admission','ampicillin','IV','1','1999-12-31 23:00','2000-01-01 02:00');
+    """)
+    assert mask(ctx, "abx_24h", 1, 0, "abx_source_evidence")
+    ctx.layer = "L1"
+    assert mask(ctx, "abx_24h", 0, None, "abx_unavailable_negative")
+    ctx.db.execute("UPDATE mimiciv_icu.icustays SET hadm_id='x' WHERE stay_id='prior'")
+    ctx.scratch.clear()
+    assert not mask(ctx, "abx_24h", 0, None, "abx_unavailable_negative")
+
+
+@pytest.mark.parametrize(("start", "positive"), [("03:15", True), ("24:00", False)])
+def test_abx_l1_input_after_discharge(ctx, start, positive):
+    event(ctx, "abx", start, start, 1, "units/min")
+    ctx.db.execute(
+        "INSERT INTO mimiciv_icu.d_items SELECT itemid, 'Ampicillin' FROM mimiciv_icu.inputevents"
+    )
+    assert not mask(ctx, "abx_24h", 0, 1, "abx_source_evidence")
+    ctx.layer = "L1"
+    assert mask(ctx, "abx_24h", 0, 1, "abx_source_evidence") is positive
