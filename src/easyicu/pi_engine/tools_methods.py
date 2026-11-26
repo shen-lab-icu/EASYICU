@@ -89,9 +89,7 @@ class DescribeVariable(_Spec):
 class DescribeSpec(_Grouped):
     p_values_required: StrictBool = False
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
-    missing_group: Literal["fail", "exclude_and_report"] = Field(
-        default="fail", description="Rows whose grouping value is missing: fail, or exclude them and report the count",
-    )
+    missing_group: Literal["fail", "exclude_and_report"] = "fail"
 
 
 class _SurvivalGrid(_Grouped):
@@ -427,7 +425,7 @@ def _table_one(frame, spec, group_levels, levels):
             "summary": item.summary,
             "levels": levels.get(item.column, item.levels),
             "variable_kind": "categorical" if item.summary == "count_percent" else "continuous",
-            "test": item.test if required else "none_descriptive_smd_only",
+            "test": item.test,
         } for item in spec.variables],
     })
 
@@ -446,7 +444,8 @@ def _describe_result(spec, table, ctx, missing_group=0):
     for (variable_order, order), subset in grouped.groupby(["variable_order", "group_order"], sort=False):
         variable = spec.variables[variable_order - 1]
         prefix = [variable.column, f"group_{order}", _count(subset.nonmissing_n.iloc[0], ctx)]
-        missing = _count(int(subset.missing_n.iloc[0]), ctx)
+        missing_n = int(subset.missing_n.iloc[0])
+        missing = _count(missing_n, ctx) if missing_n or not spec.p_values_required else None
         all_groups = grouped.loc[grouped.variable_order.eq(variable_order)]
         inference = []
         if spec.p_values_required:
@@ -456,7 +455,7 @@ def _describe_result(spec, table, ctx, missing_group=0):
                 counts = pd.concat([all_groups["count"], counts - all_groups["count"]])
             elif all_groups.sd.eq(0).all() and all_groups["mean"].nunique() == 1:
                 p, test = None, "not_testable_no_variation"
-            if pd.notna(p) and counts.min() < _minimum(ctx):
+            if ((0 < counts) & (counts < _minimum(ctx))).any():
                 p, test = None, "not_reported_small_cell"
             inference = [float(p) if pd.notna(p) else None, test]
         if variable.summary == "count_percent":
@@ -485,8 +484,6 @@ def _describe_result(spec, table, ctx, missing_group=0):
         supported = all(_supported(n, ctx) for n in all_groups.nonmissing_n)
         diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
         rows.append([*prefix, None, None, None, *values, *diagnostics, *inference])
-    if spec.p_values_required:
-        rows = [[None if cell == _SUPPRESSED else cell for cell in row] for row in rows]
     return _result(
         "Grouped Table one computed. Group and category labels follow the declared order.",
         tables=[_group_table(group_rows, events=False), *([ResultTable(
@@ -921,7 +918,7 @@ def _tool(verb, description, params, run):
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    _tool("describe", "Generate a grouped Table 1 for declared levels and variables.", TableParams[DescribeSpec], _describe),
+    _tool("describe", "Grouped Table 1.", TableParams[DescribeSpec], _describe),
     _tool("km", "Estimate Kaplan–Meier survival at declared times and run the grouped log-rank test.", TableParams[KMSpec], _km),
     _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test. "
           "Accepts admission or landmark tables.", TableParams[CoxSpec], _cox),

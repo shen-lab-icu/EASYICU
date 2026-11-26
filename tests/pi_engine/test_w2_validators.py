@@ -22,7 +22,7 @@ def review(tmp_path):
     ctx = ToolContext("synthetic", "synthetic", tmp_path, {"database": "miiv"},
                       EngineConfig(engine="pi"), tmp_path / "guard_log.jsonl")
 
-    def run(tool, args=None, *, patch=None, estimate=None, manuscript=None, malformed=False):
+    def run(tool, args=None, *, patch=None, estimate=None, manuscript=None, malformed=False, severity=None):
         document = {
             "question": "Compare the synthetic groups.",
             "database": "miiv",
@@ -47,7 +47,7 @@ def review(tmp_path):
         assert (result["status"], result["guard"]) == ("ok", "passed")
         findings = result["data"]["findings"]
         assert all(item["location"] and item["fix_hint"] for item in findings)
-        return {item["code"] for item in findings}
+        return {item["code"] for item in findings if severity is None or item["severity"] == severity}
 
     return run
 
@@ -372,3 +372,26 @@ def test_table_one_projection_contract(review, change, expected):
              "rows": [[row[key] for key in columns] for row in rows]}
     findings = review("table_one", patch={"tables": [table, groups]})
     assert ("table_one_contract" in findings) is (expected is not None)
+
+
+@pytest.mark.parametrize("smd", [0.0, 9.9, "Infinity"])
+def test_two_group_smd_without_receipt(review, smd):
+    table = dict(id="table_one", title="Table 1", columns=["variable", "group", "n", "mean", "sd", "smd"],
+                 rows=[["score", "group_1", 60, 10, 2, smd], ["score", "group_2", 60, 10, 2, smd]])
+    findings = review("table_one", patch={"tables": [table]}, severity="error")
+    assert ("table_one_contract" in findings) is (smd != 0.0)
+
+
+@pytest.mark.parametrize("change", ["inference", "negative", "coverage"])
+def test_table_one_variable_contract(review, change):
+    columns = ["variable", "group", "n", "missing_n", "count", "p_value", "test_name"]
+    rows = [["score", f"group_{i}", 60, 0, 60, 0.1, "welch_t"] for i in (1, 2)]
+    if change == "inference":
+        rows[1][-1] = "mann_whitney_u"
+    elif change == "negative":
+        rows[0][2:5] = [120, -20, 130]
+        rows.insert(1, [*rows[0][:4], -10, *rows[0][5:]])
+    else:
+        rows.append(["other", *rows[0][1:]])
+    table = dict(id="table_one", title="Table 1", columns=columns, rows=rows)
+    assert "table_one_contract" in review("table_one", patch={"tables": [table]}, severity="error")

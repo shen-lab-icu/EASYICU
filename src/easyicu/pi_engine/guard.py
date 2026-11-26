@@ -250,6 +250,11 @@ def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
         raw_rows.append(metrics)
         proj.append(_project(metrics, minimum, step, depth=depth))
     proj = _suppress_complementary(raw_rows, proj, minimum, pc)
+    if {"variable", "p_value", "test_name"} <= set(columns):
+        masked = {r["variable"] for r, p in zip(raw_rows, proj) if "test_name" not in p}
+        for row in proj:
+            if row.get("variable") in masked:
+                row.update(p_value=None, test_name="not_reported_small_cell")
     return [[r.get(c) for c in columns] for r in proj], proj != raw_rows
 
 

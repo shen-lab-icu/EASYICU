@@ -390,6 +390,11 @@ def test_table_one_test_references(source, frame, render):
     result_path = ctx.workspace / tools_results._RESULTS
     document = json.loads(result_path.read_text())
     table = next(item for item in described["tables"] if item["id"] == "table_one")
+    call(ctx, "pe_methods_describe", {
+        "table_path": "tables/description.parquet",
+        "model": {"group_by": "arm", "group_levels": [0, 1], "variables": [{"column": "score", "summary": "median_iqr"}]},
+    })
+    table.update(id="baseline", title="Table 1. Baseline characteristics")
     document["tables"] = [table]
     result_path.write_text(json.dumps(document))
     findings = call(ctx, "pe_validators_table_one", {})["findings"]
