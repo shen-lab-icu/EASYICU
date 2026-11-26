@@ -226,16 +226,16 @@ def test_record_counts_match_latest_survival_call(ctx, records):
     )
     covariate = dict(label="score", estimate=1.3, supported=True)
     primary = dict(label="signal", estimate=0.8, supported=True)
-    journal["analyses"] = [call | {"estimates": [covariate]}, call | {"estimates": [covariate, primary]}]
+    latest = call | {"arguments": None, "effective_arguments": call["arguments"], "estimates": [covariate, primary]}
+    journal["analyses"] = [call | {"estimates": [covariate]}, latest]
     write(ctx, JOURNAL, journal)
     write(ctx, MANUSCRIPT, "## Results\n\nWe ran three independent sensitivity analyses.\n")
     expected = {"sensitivity_count_mismatch", "validator_input_missing"}
     assert set(codes(ctx, "sensitivity_counts", from_records=True)) == expected
-    write(ctx, MANUSCRIPT, "## Results\n\nWe ran one independent sensitivity analysis.\n")
+    write(ctx, MANUSCRIPT, "## Results\n\nWe ran two independent sensitivity analyses.\n")
     assert codes(ctx, "sensitivity_counts", from_records=True) == ["validator_input_missing"]
     journal["analyses"].reverse()
     write(ctx, JOURNAL, journal)
-    write(ctx, MANUSCRIPT, "## Results\n\nWe ran two independent sensitivity analyses.\n")
     assert set(codes(ctx, "sensitivity_counts", from_records=True)) == expected
 
 
