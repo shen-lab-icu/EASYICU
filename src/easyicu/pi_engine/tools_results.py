@@ -647,6 +647,11 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             arguments["matching"] = call["matching"]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
+        if call["tool"] == "pe_methods_describe" and arguments.get("model", {}).get("p_values_required"):
+            names = {r[-1] for t in call.get("tables", ()) for r in t["rows"]}
+            refs = {"welch_t": "Welch (1947)", "chi_square": "Pearson chi-square"}
+            for name in sorted(n for n in names if n and not n.startswith("not_")):
+                calls.append(f"- Table 1: {refs.get(name, name)}.".replace("_", " "))
     identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
     if not identity:
         with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:

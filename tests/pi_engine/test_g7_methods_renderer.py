@@ -374,6 +374,45 @@ def test_checklist_receives_markdown_exhibits(source, render, monkeypatch):
     assert render(source[0])[1]["advisory"]["exhibits_checked"]
 
 
+def test_table_one_test_references(source, frame, render):
+    ctx, *_ = source
+    path = ctx.workspace / "tables" / "description.parquet"
+    path.parent.mkdir()
+    frame.to_parquet(path, index=False)
+    described = call(ctx, "pe_methods_describe", {
+        "table_path": "tables/description.parquet",
+        "model": {"group_by": "arm", "group_levels": [0, 1], "p_values_required": True,
+                  "variables": [{"column": "score", "test": "welch_t_or_anova"}]},
+    })
+    record(ctx)
+    text, _ = render(ctx)
+    assert "Welch (1947)" in text and "welch_t" in text
+    assert [line for line in text.splitlines() if line.startswith("- Table 1:")] == [
+        "- Table 1: Welch (1947)."
+    ]
+    result_path = ctx.workspace / tools_results._RESULTS
+    document = json.loads(result_path.read_text())
+    table = next(item for item in described["tables"] if item["id"] == "table_one")
+    call(ctx, "pe_methods_describe", {
+        "table_path": "tables/description.parquet",
+        "model": {"group_by": "arm", "group_levels": [0, 1], "variables": [{"column": "score", "summary": "median_iqr"}]},
+    })
+    table.update(id="baseline", title="Table 1. Baseline characteristics")
+    document["tables"] = [table]
+    result_path.write_text(json.dumps(document))
+    findings = call(ctx, "pe_validators_table_one", {})["findings"]
+    assert not [item["message"] for item in findings if item["severity"] == "error"]
+    columns = [name for name in table["columns"] if name != "missing_n"]
+    rows = [[0.0001 if name == "p_value" else row[table["columns"].index(name)] for name in columns] for row in table["rows"]]
+    result_path.write_text(json.dumps(dict(document, tables=[dict(table, columns=columns, rows=rows)])))
+    findings = call(ctx, "pe_validators_table_one", {})["findings"]
+    assert any(item["code"] == "table_one_contract" for item in findings)
+    table["rows"][0][table["columns"].index("smd")] = 9.9
+    result_path.write_text(json.dumps(document))
+    findings = call(ctx, "pe_validators_table_one", {})["findings"]
+    assert any(item["severity"] == "error" and item["code"] == "table_one_contract" for item in findings)
+
+
 def test_legacy_methods_preserve_heading():
     from easyicu.pi_engine.builder_definitions import render_definitions
 

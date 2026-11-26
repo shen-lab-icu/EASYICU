@@ -7,7 +7,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from functools import partial
-from math import inf, isfinite
+from math import inf, isclose, isfinite
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, FiniteFloat, PositiveInt
@@ -27,6 +27,8 @@ from easyicu.research_agent.contracts.manuscript_sentence_context import (
     manuscript_regions,
     prose_sentences,
 )
+from easyicu.research_agent.contracts.table_one import _NOT_TESTABLE, _TESTS
+from easyicu.research_agent.methods.table_one import standardized_difference_from_moments
 from easyicu.research_agent.review.causal_audit import _disclaimed
 from easyicu.research_agent.reporting.robustness_consistency import (
     Tier,
@@ -870,6 +872,74 @@ def _totals_agree(total: int, group_counts: list[int], increment: int) -> bool:
     return delta <= (len(group_counts) + 1) * (increment / 2)
 
 
+def _table_one_projection_issues(table, counts, ctx):
+    if "variable" not in table.columns:
+        return
+    statuses = _NOT_TESTABLE | _TESTS["none_descriptive_smd_only"]
+    statuses.add("not_reported_small_cell")
+    tests = set().union(*_TESTS.values()) - statuses
+    grouped, inference = defaultdict(list), {}
+    for cells in table.rows:
+        row = dict(zip(table.columns, cells))
+        grouped[row.get("variable"), _normalized(row.get("group", ""))].append(row)
+        p, name = row.get("p_value"), row.get("test_name")
+        if inference.setdefault(row.get("variable"), (p, name)) != (p, name):
+            yield "Table 1 inference must be consistent per variable."
+        if p is not None and not (type(p) in (int, float) and 0 <= p <= 1):
+            yield "Invalid Table 1 p-value."
+        if ("test_name" in table.columns or p is not None) and str(name) not in (statuses if p is None else tests):
+            yield "Invalid Table 1 test name."
+    for (_, group), rows in grouped.items():
+        n, missing = rows[0].get("n"), rows[0].get("missing_n")
+        if any((row.get("n"), row.get("missing_n")) != (n, missing) for row in rows):
+            yield "Table 1 group denominators are inconsistent."
+        missing = 0 if missing is None and "missing_n" in table.columns else missing
+        rows.sort(key=lambda row: str(row.get("category", "")))
+        for total, parts in ((counts.get(group), [n, missing]), (n, [row.get("count") for row in rows])):
+            if any(type(x) is int and x < 0 for x in parts):
+                yield "Table 1 counts must be non-negative."
+            if all(type(x) is int for x in (total, *parts)) and not _totals_agree(total, parts, ctx.config.round_to):
+                yield "Table 1 denominators do not reconcile."
+    groups = dict.fromkeys(g for _, g in grouped if g not in _OVERALL)
+    multi = {"welch_anova", "kruskal_wallis"}
+    allowed = {2: tests - multi, 3: multi | {"chi_square"}}.get(min(len(groups), 3), ())
+    if any(p is not None and name not in allowed for p, name in inference.values()):
+        yield "Table 1 test name does not match the group count."
+    if len(groups) * len(inference) != sum(g in groups for _, g in grouped):
+        yield "Table 1 variables must contain all groups."
+    for value, in _column_rows(table, "smd"):
+        if value is not None and not (
+            len(groups) == 2 and type(value) in (int, float) and -inf < value < inf
+        ):
+            yield "Table 1 SMD must be finite and requires two groups."
+    recorded = []
+    for call in read_analysis(ctx).get("analyses", []):
+        if call.get("tool") == "pe_methods_describe":
+            recorded.extend(t for t in call.get("tables", []) if t["id"] == "table_one")
+    if recorded:
+        signature = table.columns, table.rows
+        if signature not in [(t["columns"], t["rows"]) for t in recorded]:
+            yield "Table 1 does not match a guarded describe result."
+    elif len(groups) == 2:
+        pairs = [zip(*(grouped.get((v, g), ()) for g in groups)) for v in inference]
+        for rows in (pair for variable_pairs in pairs for pair in variable_pairs):
+            (m1, s1), (m2, s2) = [(r.get("mean"), r.get("sd")) for r in rows]
+            if all(type(r.get("percentage")) in (int, float) for r in rows):
+                m1, m2 = (r["percentage"] / 100 for r in rows)
+                s1, s2 = (m1 * (1 - m1)) ** 0.5, (m2 * (1 - m2)) ** 0.5
+            level_1, level_2 = (row.get("category") for row in rows)
+            if None in (m1, s1, m2, s2) or level_1 != level_2:
+                continue
+            try:
+                smd = standardized_difference_from_moments(m1, s1 * s1, m2, s2 * s2).value
+                for row in rows:
+                    value = row.get("smd")
+                    if value is not None and (smd is None or not isclose(value, smd)):
+                        yield "Table 1 SMD disagrees with the reported moments."
+            except (TypeError, ValueError, OverflowError):
+                yield "Table 1 SMD moments are invalid."
+
+
 def _table_one(
     document: ResultsDocument, params: _TableOneParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
@@ -891,6 +961,9 @@ def _table_one(
             continue
         pointer = f"/tables/{index}"
         counts = _table_counts(table, document.tables)
+        code = "table_one_contract"
+        for issue in sorted(set(_table_one_projection_issues(table, counts, ctx))):
+            yield _issue(code, issue, "Rebuild Table 1.", pointer, severity="error")
         overall = {
             count
             for group, count in counts.items()
@@ -906,6 +979,7 @@ def _table_one(
                 "Table 1 reports conflicting overall denominators.",
                 "Record a single overall cohort denominator.",
                 pointer,
+                severity="error",
             )
             continue
         table_n = next(iter(overall), None)
@@ -935,6 +1009,7 @@ def _table_one(
                 "Table 1 groups do not reconcile with its overall denominator.",
                 "Reconcile the disjoint group totals with the Table 1 population.",
                 pointer,
+                severity="error",
             )
         if (table_n is not None and table_n != expected_n) or (
             table_n is None and not _totals_agree(expected_n, complete, increment)
