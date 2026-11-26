@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .core import ID, ConceptSpec, hours, unwrap
+from .core import ID, ConceptSpec, equal, hours, unwrap
 
 NO_REFERENCE = {"vent_mode": "mimic-code lacks control-axis ventilator mode columns."}
 _P = "DEFINITION_DIFFERENCE: "
@@ -55,7 +55,12 @@ def _ref(ctx, spec: ConceptSpec) -> pd.Series:
         q = _B.format(f"t.{col}", "first_day_gcs", f" WHERE t.{col} IS NOT NULL")
         if not spec.name.endswith("_stock"):
             q = f"SELECT s.stay_id,{agg.upper()}(t.{col}) AS v FROM _stays s JOIN mimiciv_icu.icustays i USING (stay_id) JOIN mimiciv_derived.{tbl} t USING (stay_id) WHERE t.{col} IS NOT NULL AND t.charttime>=i.intime AND t.charttime<i.intime+INTERVAL '24 hours' GROUP BY s.stay_id"
-        return _q(ctx, q)
+        pinned = _q(ctx, q)
+        return (
+            _stock_gcs_reference(ctx, spec, pinned)
+            if spec.key in _GCS and spec.name.endswith("_stock")
+            else pinned
+        )
     col, agg = ("starttime", "MIN") if spec.key == "vent_start" else ("endtime", "MAX")
     h = f"EXTRACT(EPOCH FROM (v.{col}-i.intime))/3600.0"
     w = f"v.{col}>=i.intime AND v.{col}<=i.outtime"
@@ -99,6 +104,278 @@ def _kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
     return sub.groupby(ID)[spec.key].agg(spec.aggregation).astype(float)
 
 
+# The alternate arm uses native points or independently assembled dependencies.
+_OWNERS = {
+    "rrt": "lane-d-renal-support",
+    "supp_o2": "lane-d-respiratory-support",
+    "sirs": "lane-d-clinical-scores",
+    "egcs": "lane-d-neurologic-scores",
+    "mgcs": "lane-d-neurologic-scores",
+    "vgcs": "lane-d-neurologic-scores",
+    "icp": "lane-d-neuro-monitoring",
+    "vent_start": "lane-d-ventilation-episodes",
+    "vent_end": "lane-d-ventilation-episodes",
+    "height": "lane-d-anthropometry",
+    "weight_admit_strict": "lane-d-admission-weight",
+}
+_GCS = {
+    "egcs": (220739, 4, "gcs_eyes"),
+    "mgcs": (223901, 6, "gcs_motor"),
+    "vgcs": (223900, 5, "gcs_verbal"),
+}
+_COMPONENTS = {
+    "sirs": ("temp", "hr", "resp", "pco2", "wbc", "bnd"),
+    "supp_o2": ("vent_ind", "fio2", "o2_flow"),
+}
+
+
+def _cached(ctx, key, compute):
+    if key not in ctx.scratch:
+        ctx.scratch[key] = compute()
+    return ctx.scratch[key]
+
+
+def _source_rows(ctx, table, codes, fields, clock):
+    ctx.db.register("_stays", pd.DataFrame({ID: ctx.stays}))
+    return ctx.sql(f"""
+        SELECT s.stay_id, epoch(e.{clock}-i.intime)/3600 AS t,
+               epoch(i.outtime-i.intime)/3600 AS los, {fields}
+        FROM _stays s JOIN mimiciv_icu.icustays i USING (stay_id)
+        JOIN mimiciv_icu.{table} e USING (stay_id)
+        WHERE e.itemid IN {tuple(codes)}
+    """)
+
+
+def _points(ctx, key, window, closed=False):
+    code, hi, _ = _GCS.get(key, (220765, 100, "icp"))
+    codes = (code, 227989) if key == "icp" else (code, code)
+    rows = _source_rows(ctx, "chartevents", codes, "e.valuenum AS v", "charttime")
+    rows = rows.loc[rows.t.between(*window, inclusive="both" if closed else "left")]
+    if key == "icp":
+        return tuple(
+            rows.loc[mask].groupby(ID).v.max()
+            for mask in (
+                rows.v.between(-10, hi),
+                rows.v.between(0, hi, inclusive="neither"),
+            )
+        )
+    return rows.loc[rows.v.between(1, hi)].groupby(ID).v.min()
+
+
+def _batches(stays):
+    for offset in range(0, len(stays), 5000):
+        yield stays[offset : offset + 5000].tolist()
+
+
+def _stock_minima(ctx, stays):
+    specs = [s for s in CONCEPTS if s.key in _GCS and s.name.endswith("_stock")]
+    parts = [
+        {s.key: _kernel(ctx, s, batch) for s in specs} for batch in _batches(stays)
+    ]
+    return (
+        pd.concat([pd.DataFrame(part) for part in parts])
+        if parts
+        else pd.DataFrame(columns=list(_GCS))
+    )
+
+
+def _stock_gcs(ctx):
+    # Rank by total alone, as in the pinned reference, and retain complete assessments.
+    derived = ", ".join(col for _, _, col in _GCS.values())
+    candidates = ctx.sql(f"""
+        SELECT g.stay_id, {derived}
+        FROM _stays s JOIN mimiciv_icu.icustays i USING (stay_id)
+        JOIN mimiciv_derived.gcs g USING (stay_id)
+        WHERE g.charttime BETWEEN i.intime - INTERVAL '6 hours' AND i.intime + INTERVAL '24 hours'
+        QUALIFY dense_rank() OVER (PARTITION BY g.stay_id ORDER BY g.gcs NULLS FIRST) = 1
+    """).drop_duplicates()
+    stored = ctx.sql(
+        f"SELECT stay_id, {derived} FROM _stays JOIN mimiciv_derived.first_day_gcs USING (stay_id)"
+    )
+    candidates.columns = [ID, *_GCS]
+    stored.columns = [ID, *_GCS]
+    tied = candidates.loc[candidates[ID].duplicated(keep=False)]
+    columns = [ID, *_GCS]
+    eligible = tied.dropna().merge(stored, on=columns)[ID].unique()
+    minima = _stock_minima(ctx, eligible).dropna().rename_axis(ID).reset_index()
+    selected = tied.dropna().merge(minima, on=columns)
+    return selected.set_index(ID), pd.Index(tied[ID].unique())
+
+
+def _stock_gcs_reference(ctx, spec, pinned):
+    capable = ctx.sql("""
+        SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_schema = 'mimiciv_derived' AND table_name = 'gcs'
+                         AND column_name = 'gcs') AS available
+    """).at[0, "available"]
+    if not capable:
+        return pinned
+    selected, _ = _cached(ctx, "ldcvt_gcs_ties", lambda: _stock_gcs(ctx))
+    return selected[spec.key].combine_first(pinned)
+
+
+def _procedure_rows(ctx, key):
+    from easyicu.concept.callback_apply import _drop_excluded_statuses
+    from easyicu.resources import registered_definition
+
+    sources = registered_definition(key).sources["miiv"]
+    source = next(s for s in sources if s.table == "procedureevents")
+    rows = _source_rows(
+        ctx, "procedureevents", source.ids, "e.statusdescription", "starttime"
+    )
+    return _drop_excluded_statuses(rows, source)
+
+
+_STOCK_DAY = "t.charttime BETWEEN i.intime - INTERVAL '6 hours' AND i.intime + INTERVAL '24 hours'"
+
+
+def _stock_replay(ctx, field, table, condition):
+    scope = f"JOIN mimiciv_icu.icustays i USING (stay_id) WHERE {condition} GROUP BY s.stay_id"
+    return _q(ctx, _B.format(field, table, scope))
+
+
+def _rrt_alternate(ctx, spec):
+    from easyicu.concept.mimic_support import support_evidence
+    from easyicu.resources import registered_definition
+
+    chart = registered_definition("rrt").sources["miiv"][0]
+    rows = _source_rows(
+        ctx, "chartevents", chart.ids, "e.itemid, e.value, e.valuenum", "charttime"
+    )
+    rows = support_evidence(rows, chart, "rrt")
+    points = pd.concat(
+        [rows[[ID, "t"]], _procedure_rows(ctx, "rrt")[[ID, "t"]]], ignore_index=True
+    )
+    closed = spec.name == "rrt_stock"
+    positive = points.loc[
+        points.t.between(*spec.window, inclusive="both" if closed else "left"), ID
+    ]
+    stock = (
+        _stock_replay(ctx, "MAX(t.dialysis_active)", "rrt", _STOCK_DAY)
+        if closed
+        else _q(ctx, SQL["rrt_24h"])
+    )
+    return pd.Series(1.0, index=pd.Index(positive.unique())), stock
+
+
+def _components(ctx, key):
+    from easyicu.concept.callbacks import _callback_sirs, _callback_supp_o2
+
+    callback = _callback_sirs if key == "sirs" else _callback_supp_o2
+    parts = []
+    for ids in _batches(ctx.stays):
+        tables = ctx.load(
+            list(_COMPONENTS[key]),
+            ids,
+            tables=True,
+            interval="1h",
+            aggregate=None if key == "sirs" else False,
+        )
+        item = callback(tables, None)
+        df = unwrap(item)
+        if not df.empty:
+            t = hours(df[item.index_column])
+            in_window = t.between(-6, 24)
+            parts.append(df.loc[in_window, [ID, key]].assign(t=t[in_window]))
+    return (
+        pd.concat(parts, ignore_index=True)
+        if parts
+        else pd.DataFrame(columns=[ID, key, "t"])
+    )
+
+
+def _alternate(ctx, spec):
+    key = spec.key
+    if key in _GCS or key == "icp":
+        replay = _points(ctx, key, spec.window, spec.name.endswith("_stock"))
+        return replay if key == "icp" else (replay, None)
+    if key == "rrt":
+        return _rrt_alternate(ctx, spec)
+    if key in _COMPONENTS:
+        rows = _cached(ctx, ("ldcvt_components", key), lambda: _components(ctx, key))
+        closed = spec.name == "sirs_stock"
+        rows = rows.loc[
+            rows.t.between(*spec.window, inclusive="both" if closed else "left")
+        ]
+        return rows.groupby(ID)[key].max().astype(float), None
+    if key in ("vent_start", "vent_end"):
+        rows = _procedure_rows(ctx, key)
+        scope = (
+            rows.t.between(*spec.window, inclusive="left")
+            if spec.window
+            else rows.t.ge(0) & rows.t.le(rows.los)
+        )
+        return rows.loc[scope].groupby(ID).t.agg(spec.aggregation), None
+    if key == "height":
+        rows = _source_rows(
+            ctx, "chartevents", (226707, 226707), "e.valuenum * 2.54 AS cm", "charttime"
+        )
+        rows = rows.loc[rows.cm.between(10, 230)]
+        stock = _stock_replay(ctx, "ROUND(AVG(t.height), 2)", "height", _STOCK_DAY)
+        return rows.sort_values("t", kind="stable").groupby(ID).cm.first(), stock
+    from easyicu.concept.weight_strict import LB_TO_KG, select_strict_weight
+
+    rows = _source_rows(
+        ctx,
+        "chartevents",
+        (226512, 226531, 224639),
+        "e.itemid, e.valuenum",
+        "charttime",
+    )
+    channels = {226512: "admission", 226531: "admission_lbs"}
+    obs = rows.assign(
+        sid=rows[ID],
+        channel=rows.itemid.map(channels).fillna("fallback"),
+        rank=0,
+        time_h=rows.t,
+        kg=rows.valuenum.where(rows.itemid.ne(226531), rows.valuenum * LB_TO_KG),
+    )
+    replay = (
+        select_strict_weight(obs, pd.Series(ctx.stays))
+        .set_index("sid")
+        .weight_admit_strict
+    )
+    condition = (
+        "t.weight_type = 'admit' AND t.starttime <= i.intime + INTERVAL '24 hours'"
+    )
+    stock = (
+        _stock_replay(ctx, "AVG(t.weight)", "weight_durations", condition)
+        if spec.name.endswith("_stock")
+        else _q(ctx, SQL["weight_admit_strict"])
+    )
+    return replay, stock
+
+
+def _agrees(ref, easy, spec):
+    match = equal(ref, easy, spec)
+    return match | (ref - easy).abs().le(spec.grid_hour) if spec.grid_hour else match
+
+
+def _diagnose(ctx, spec, ref, easy):
+    if ctx.layer not in ("L1", "L2"):
+        return {}
+    x, y = ref.reindex(ctx.stays), easy.reindex(ctx.stays)
+    alt, check_ref = _cached(
+        ctx, ("ldcvt_alternate", spec.name), lambda: _alternate(ctx, spec)
+    )
+    alt = alt.reindex(ctx.stays)
+    witness = ~_agrees(x, y, spec) & _agrees(alt, y, spec) & ~_agrees(x, alt, spec)
+    if check_ref is not None:
+        witness &= equal(x, check_ref.reindex(ctx.stays), spec)
+    evidence = {spec.key: (f"definition:{_OWNERS[spec.key]}", witness)}
+    if (
+        spec.key in _GCS
+        and spec.name.endswith("_stock")
+        and "ldcvt_gcs_ties" in ctx.scratch
+    ):
+        _, tied = ctx.scratch["ldcvt_gcs_ties"]
+        evidence["tied_minimum_gcs"] = (
+            "reference:mimic-code-gcs",
+            pd.Series(ctx.stays.isin(tied), index=ctx.stays),
+        )
+    return evidence
+
+
 def _specs() -> list[ConceptSpec]:
     bk = dict(categories=(0, 1), kernel=_kernel, l1=False, confusion=True)
     rk, ck = {**bk, "assessable": _assess}, {**bk, "categories": (1, 2, 3, 4)}
@@ -128,7 +405,18 @@ def _specs() -> list[ConceptSpec]:
         a, kw = ("max", lk) if k == "los_hosp" else ("mean", {})
         rows.append((n, k, None, a, f"mimic-code {n}", "dict", kw))
     dd = DEFINITION_DIFFERENCE
-    return [ConceptSpec(*r[:4], _ref, dd.get(r[0], r[4]), r[5], **r[6]) for r in rows]
+    excluded = {"height", "egcs_min", "mgcs_min"}
+    return [
+        ConceptSpec(
+            *r[:4],
+            _ref,
+            dd.get(r[0], r[4]),
+            r[5],
+            diagnose=_diagnose if r[1] in _OWNERS and r[0] not in excluded else None,
+            **r[6],
+        )
+        for r in rows
+    ]
 
 
 CONCEPTS: list[ConceptSpec] = _specs()
