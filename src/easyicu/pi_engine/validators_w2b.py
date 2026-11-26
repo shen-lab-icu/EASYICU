@@ -505,7 +505,7 @@ def _independence(params: _Variants, _ctx: ToolContext) -> ToolResult:
 
 
 def _manuscript(
-    audit: Callable[..., Iterable[_Finding]], params: _NoParams, ctx: ToolContext,
+    audit: Callable[..., Iterable[_Finding]], params: _NoParams, ctx: ToolContext, retry: bool = False,
 ) -> ToolResult:
     try:
         text = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
@@ -520,9 +520,12 @@ def _manuscript(
                 if _no_manuscript(ctx, False):
                     result.data["not_applicable"] = "no_manuscript"
                     return result
-        return _feedback([_manuscript_unavailable("manuscript/")])
+                if not retry:
+                    return _manuscript(audit, params, ctx, True)
+                return _feedback([_manuscript_unavailable("manuscript/"), *audit("", params, ctx)])
+        return _feedback([_manuscript_unavailable("manuscript/"), *(audit("", params, ctx) if retry else ())])
     except (OSError, ValueError):
-        return _feedback([_manuscript_unavailable(_MANUSCRIPT)])
+        return _feedback([_manuscript_unavailable(_MANUSCRIPT), *(audit("", params, ctx) if retry else ())])
     return _feedback(audit(text, params, ctx))
 
 

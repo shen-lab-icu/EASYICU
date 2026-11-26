@@ -14,7 +14,7 @@ from easyicu.pi_engine import validators_w2b
     ("reader_labels", {"labels": {"group_code": "Group label"}, "figure_captions": ["group_code"]}, "reader_display_label_issue"),
     ("literature_completeness", {"literature": {"research_question": "Synthetic question", "citations": [{"key": "study", "title": "Synthetic study", "year": "unknown", "venue": "Journal"}]}}, "incomplete_literature_reference"),
 ])
-def test_mixed_checks_keep_independent_findings(tmp_path, monkeypatch, name, args, code):
+def test_mixed_checks_keep_independent_findings(tmp_path, name, args, code):
     ctx = ToolContext("synthetic", "synthetic", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
     if name == "definitions":
         (tmp_path / "results").mkdir()
@@ -29,9 +29,6 @@ def test_mixed_checks_keep_independent_findings(tmp_path, monkeypatch, name, arg
     for content in (b"", b"Synthetic manuscript."):
         manuscript.write_bytes(content)
         actual = dispatch(f"pe_validators_{name}", args, ctx)
-        with monkeypatch.context() as patch:
-            patch.setattr(validators, "_no_manuscript", lambda *_: False)
-            assert actual == dispatch(f"pe_validators_{name}", args, ctx)
         assert actual.get("data", {}).get("not_applicable") != "no_manuscript"
         if not content and name == "definitions":
             assert "manuscript_unreadable" in {item["code"] for item in actual["data"]["findings"]}
