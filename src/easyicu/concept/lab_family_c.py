@@ -12,6 +12,8 @@ _EICU = {"sodium": "na", "chloride": "cl", "bicarbonate": "bicar", "HCO3": "bica
 _MIMIC = {50983: "na", 50902: "cl", 50882: "bicar"}
 _SIC = {469: "na", 450: "cl", 456: "bicar"}
 _BOUNDS = {"na": (110, 165), "cl": (80, 130), "bicar": (5, 50)}
+_MOLAR_UNITS = {"mmol/l", "mmole/l", "mmoll", "mm/l"}
+_GAP_UNITS = _MOLAR_UNITS | {"meq/l"}
 _OPTIONAL_COLUMNS = {
     "labmeasurenamesystem",
     "specimen_id",
@@ -31,13 +33,22 @@ def source_table_loader(load_table, callback):
                 return load_table(
                     table, columns=columns, filters=filters, verbose=verbose
                 )
-            except ArrowInvalid as error:
+            except (ArrowInvalid, ValueError) as error:
+                message = str(error).casefold()
+                if isinstance(error, ArrowInvalid):
+                    field = "fieldref.name({})"
+                elif message.startswith(
+                    "usecols do not match columns, columns expected but not found:"
+                ):
+                    field = "'{}'"
+                else:
+                    raise
                 missing = next(
                     (
                         col
                         for col in columns or ()
                         if col.casefold() in _OPTIONAL_COLUMNS
-                        and f"FieldRef.Name({col})".casefold() in str(error).casefold()
+                        and field.format(col.casefold()) in message
                     ),
                     None,
                 )
@@ -96,7 +107,7 @@ def _measured_gap(rows):
     specimen = ["subject_id", "hadm_id", "specimen_id"]
     value = pd.to_numeric(rows["valuenum"], errors="coerce")
     units = _unit(rows, "valueuom")
-    valid = np.isfinite(value) & value.le(10000) & units.isin({"", "meq/l", "mmol/l"})
+    valid = np.isfinite(value) & value.le(10000) & units.isin(_GAP_UNITS | {""})
     rows = rows.loc[valid & rows["charttime"].notna()].assign(
         valuenum=value, valueuom="mEq/L"
     )
@@ -139,8 +150,12 @@ def _panel_gap(rows):
         latest = revisions.groupby([rows[col] for col in [*keys, selector]]).transform(
             "max"
         )
-        rows = rows.loc[revisions.eq(latest)]
-        units = _eicu_unit(rows)
+        rows = rows.loc[revisions.eq(latest) | (raw_revisions.isna() & latest.isna())]
+        interface = _unit(rows, unit)
+        system = _unit(rows, "labmeasurenamesystem")
+        fallback = system.where(interface.ne("meq/ml") | system.isin(_MOLAR_UNITS))
+        units = interface.where(interface.isin(_GAP_UNITS), fallback)
+        units = units.where(interface.eq("") | units.ne(""))
     elif "laboratoryid" in rows:
         keys = ["caseid", "offset"]
         if "laboratorytype" in rows:
@@ -157,7 +172,7 @@ def _panel_gap(rows):
     ].copy()
     panels["analyte"] = rows[selector].map(names)
     values = pd.to_numeric(rows[value], errors="coerce")
-    panels["result"] = values.where(units.isin({"", "meq/l", "mmol/l"}))
+    panels["result"] = values.where(units.isin(_GAP_UNITS | {""}))
     panels = panels.dropna(subset=["analyte"]).drop_duplicates()
     panels = panels.loc[~panels.duplicated([*keys, "analyte"], keep=False)]
     wide = panels.pivot(index=keys, columns="analyte", values="result").reindex(

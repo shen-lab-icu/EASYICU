@@ -28,7 +28,7 @@ def _load(path, db, *keys, native=False):
     }
 
 
-def _write_mimic(root, db, events):
+def _write_mimic(root, db, events, *, duplicate_event_at=None):
     stay = "stay_id" if db.startswith("miiv") else "icustay_id"
     stays = pd.DataFrame({stay: [1], "subject_id": [1], "hadm_id": [1]})
     stays = stays.assign(intime=_START, outtime=_START + pd.Timedelta("12h"))
@@ -37,6 +37,8 @@ def _write_mimic(root, db, events):
         subject_id=1, hadm_id=1, valueuom="mEq/L"
     )
     labs["labevent_id"] = range(1, len(labs) + 1)
+    if duplicate_event_at is not None:
+        labs = pd.concat([labs, labs.iloc[[duplicate_event_at]]], ignore_index=True)
     labs["charttime"] = _START + pd.to_timedelta(labs.pop("minute"), unit="min")
     labs["storetime"] = labs["charttime"]
     if db == "mimic_demo":
@@ -79,14 +81,15 @@ def test_measured_gap_uses_specimens_and_no_calculated_fallback(tmp_path, db):
     measured = [(10, 9, 1), (10, 12, 1), (20, 14, 2), (70, -4, 3)]
     measured += [(130, 0, None), (140, 4, None), (190, 12, 4), (190, 60, 4)]
     measured += [(200, 10001, 5), (200, 9, 5)]
+    measured += [(230, 7, 7), (245, 6, 7)]
     labs = [(t, 50868, value, specimen) for t, value, specimen in measured]
     labs += [
         (250, code, value, 6)
         for code, value in zip([50983, 50902, 50882], [140, 100, 23])
     ]
-    _write_mimic(tmp_path, db, labs)
+    _write_mimic(tmp_path, db, labs, duplicate_event_at=measured.index((130, 0, None)))
     # The archived 0.1.5 loader emits only the calculated-only hour (17).
-    assert _values(_load(tmp_path, db, _GAP, "na"), _GAP) == [14, -4, 4, 9]
+    assert _values(_load(tmp_path, db, _GAP, "na"), _GAP) == [14, -4, 4, 9, 7]
     assert _values(_load(tmp_path, db, _GAP, native=True), _GAP) == [
         12,
         14,
@@ -94,6 +97,7 @@ def test_measured_gap_uses_specimens_and_no_calculated_fallback(tmp_path, db):
         0,
         4,
         9,
+        7,
     ]
 
 
@@ -168,6 +172,36 @@ def test_eicu_gap_checks_clock_type_revision_and_aliases(tmp_path, db):
     assert _values(_load(tmp_path, db, _GAP, native=True), _GAP) == [16, 11, 13]
 
 
+@pytest.mark.parametrize(
+    "interface,system,revision,eligible",
+    [
+        (" mMole / L ", None, None, True),
+        (" MMOLL ", None, 10, True),
+        (" m m/L ", None, 10, True),
+        ("unknown", " mMol/L ", 10, True),
+        (" MEQ/ML ", " mmol / L ", 10, True),
+        ("MEQ/ML", None, 10, False),
+        ("MEQ/ML", "mEq/L", 10, False),
+        ("mmol/L", "mg/dL", 10, True),
+        ("", "mmole/L", 10, True),
+        ("unknown", None, 10, False),
+    ],
+)
+def test_eicu_gap_panel_units_and_missing_revision(
+    tmp_path, interface, system, revision, eligible
+):
+    rows = [
+        (1, 10, name, value, 1, revision, interface, system)
+        for name, value in zip(_ELECTROLYTES, [140, 100, 23])
+    ]
+    if revision is not None and eligible:
+        rows.append((1, 10, "sodium", 155, 1, None, "mmol/L", None))
+    _write_eicu(tmp_path, rows)
+    assert _values(_load(tmp_path, "eicu", _GAP, native=True), _GAP) == (
+        [17] if eligible else []
+    )
+
+
 @pytest.mark.parametrize("db", ["eicu", "eicu_demo"])
 def test_calcium_normalizes_before_bounds_and_correction(tmp_path, db):
     calcium = [(10, 2, "mmol/L", "mg/dL"), (20, 9, "mg/dL", "mmol/L")]
@@ -189,9 +223,14 @@ def test_calcium_normalizes_before_bounds_and_correction(tmp_path, db):
     assert _values(out, "corrected_calcium") == pytest.approx([8.816, 8.816])
 
 
-def test_eicu_calcium_without_system_unit_column(tmp_path):
+@pytest.mark.parametrize("file_format", ["csv", "parquet"])
+def test_eicu_calcium_without_system_unit_column(tmp_path, file_format):
     _write_eicu(tmp_path, [(1, 10, "calcium", 9, 1, 10, "", None)])
     path = tmp_path / "lab.parquet"
     lab = pd.read_parquet(path).drop(columns="labmeasurenamesystem")
-    lab.to_parquet(path, index=False)
+    if file_format == "csv":
+        lab.to_csv(path.with_suffix(".csv"), index=False)
+        path.unlink()
+    else:
+        lab.to_parquet(path, index=False)
     assert _values(_load(tmp_path, "eicu", "ca", native=True), "ca") == [9]
