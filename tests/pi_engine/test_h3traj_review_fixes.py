@@ -62,4 +62,4 @@ def test_missing_builder_record_refuses(trajectory, provenance):
 
 def test_catalog_declares_repeated_windows():
     tool = next(tool for tool in methods.TOOLS if tool.name == "pe_methods_trajectory")
-    assert "≥2 time windows" in tool.description
+    assert "≥2 declared time windows" in tool.description

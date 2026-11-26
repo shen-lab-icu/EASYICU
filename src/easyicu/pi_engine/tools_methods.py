@@ -853,7 +853,7 @@ def _check_trajectory_windows(table_path: str, features: list[str], ctx: ToolCon
         by_key = {d["key"]: d["window"] for d in build["definitions"]}
         for index, feature in enumerate(features):
             window = by_key[feature]
-            if window is None:
+            if window is None or window == "stay-level":
                 continue
             basis = window["basis"]
             start, end = window["start_hours"], window["end_hours"]
@@ -962,6 +962,6 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
     _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
           TableParams[PropensitySpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture across ≥2 time windows.",
+    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture over ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )
