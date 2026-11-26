@@ -206,25 +206,28 @@ def _digest_files(paths: Iterable[Path]) -> str:
     return digest.hexdigest()
 
 
+# These resources supply definitions, source mappings, or inputs to concept callbacks.
+_PACKAGED_DICTIONARY_FILES = (
+    "aki-profile-registry.json",
+    "community-concept-sources.json",
+    "concept-dict.json",
+    "data-sources.json",
+    "derived-outcome-dict.json",
+    "sic-case-duration-overlay.v1.json",
+    "sofa2-dict.json",
+    "vent_mode_map.json",
+)
+
+
 @lru_cache(maxsize=1)
 def _packaged_dictionary_fingerprint() -> str:
-    """Packaged data does not change within a process; hash it once.
-
-    The computation identity is bound by the caller, outside this cache.
-    """
-
-    digest = hashlib.sha256(b"easyicu.packaged_dictionaries/1")
-
-    def visit(node, prefix: str) -> None:
-        for child in sorted(node.iterdir(), key=lambda item: item.name):
-            name = f"{prefix}/{child.name}"
-            if child.is_dir():
-                visit(child, name)
-            elif child.name.endswith(".json"):
-                digest.update(b"\0" + name.encode("utf-8") + b"\0")
-                digest.update(child.read_bytes())
-
-    visit(resources.files("easyicu.data"), "")
+    digest = hashlib.sha256()
+    root = resources.files("easyicu.data")
+    for name in _PACKAGED_DICTIONARY_FILES:
+        resource = root.joinpath(name)
+        if resource.is_file():
+            digest.update(name.encode("utf-8"))
+            digest.update(resource.read_bytes())
     return digest.hexdigest()
 
 
