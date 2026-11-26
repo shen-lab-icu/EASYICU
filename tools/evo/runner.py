@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .locks import IntegrityError, _Stop, run_binding
+from . import resume
 
 CAUSES = frozenset(
     "cohort_definition variable_mapping window unit estimator ci_method "
@@ -65,7 +66,7 @@ def _guard_fields(fields):
     return fields
 
 
-def _ledger_state(path):
+def _ledger_state(path, rows=None):
     seq, tip = 0, ZERO
     with path.open("rb") as stream:
         for seq, line in enumerate(stream, 1):
@@ -73,6 +74,8 @@ def _ledger_state(path):
             if row["seq"] != seq or row["prev_sha256"] != tip:
                 raise ValueError("invalid ledger chain")
             tip = sha256(line).hexdigest()
+            if rows is not None:
+                rows.append(row)
     if path.with_suffix(".sha256").read_text() != tip:
         raise ValueError("invalid ledger tip")
     return seq, tip
@@ -83,12 +86,12 @@ def verify_ledger(path):
 
 
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, *, rows=None):
         self.path = Path(path)
         self.anchor = self.path.with_suffix(".sha256")
         self.seq, self.tip = (0, ZERO)
         if self.path.exists() or self.anchor.exists():
-            self.seq, self.tip = _ledger_state(self.path)
+            self.seq, self.tip = _ledger_state(self.path, rows)
 
     def append(self, kind, **fields):
         row = {"round": 0} | fields
@@ -146,8 +149,7 @@ def run_rounds(
         for item in sorted(evolve_items)
     }
     work.mkdir(parents=True, exist_ok=True)
-    incumbent = _git(root, "rev-parse", "HEAD")
-    attempts, number, used, asked = 0, 0, set(), set()
+    incumbent, attempts, last_round, used, asked = resume.hydrate(ledger, oracle, root)
 
     def note(kind, **fields):
         if kind in {"baseline", "promote"}:
@@ -171,6 +173,7 @@ def run_rounds(
         verify(tree)
         run_dir, out = work / "runs" / str(attempts), None
         try:
+            note("run_started", attempt=attempts, item_id=item)
             out = run(item, tree, task, run_dir)
         finally:
             verify(tree)
@@ -218,14 +221,14 @@ def run_rounds(
                 regressions += len(baseline[item][1] - evaluate(tree, item, task)[1])
         return passed, gain, regressions
 
-    reason = "max_rounds"
+    reason, number = "max_rounds", last_round
     stop_fields = {}
     try:
         if not repairable <= CAUSES:
             raise _Stop("integrity")
         manifests = {root: dict(signed_manifest)}
         verify(root)
-        for number in range(1, max_rounds + 1):
+        for number in range(last_round + 1, max_rounds + 1):
             baseline = {item: evaluate(root, item) for item in tasks}
             note("baseline")
             selected = None
@@ -311,7 +314,7 @@ def run_rounds(
                     _git(root, "fetch", str(tree), f"HEAD:refs/evo/r{number}/{name}")
                     receipt = oracle.query(incumbent, commit)
                     fields = {key: getattr(receipt, key) for key in RECEIPT_FIELDS}
-                    query = {"incumbent": incumbent, "commit": commit}
+                    query = {"incumbent": incumbent, "commit": commit, "tree": tree_id}
                     note("oracle_query", **query, receipt=fields)
                     if receipt.accept:
                         verify(root)

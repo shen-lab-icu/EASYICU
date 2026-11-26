@@ -71,6 +71,21 @@ class BudgetedOracle:
         self._state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._state_dir.chmod(0o700)
 
+    def public_queries(self) -> list[tuple[str, str, Receipt]]:
+        journal = self._state_dir / "queries.jsonl"
+        lock_path = journal.with_suffix(".lock")
+        if not (journal.exists() or lock_path.exists()):
+            return []
+        with open(lock_path, opener=_private_file) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            if not journal.exists():
+                return []
+            with open(journal, encoding="utf-8", opener=_private_file) as stream:
+                return [
+                    (r["incumbent"], r["candidate"], _receipt(r, r["budget"]))
+                    for r in _read_queries(stream)
+                ]
+
     def query(self, incumbent: str, candidate: str) -> Receipt:
         with (self._state_dir / "queries.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

@@ -6,7 +6,7 @@ from pathlib import Path
 from shlex import split
 from subprocess import PIPE, check_output
 
-from tools.evo import decide, edits, locks, oracle, runner, stub_round
+from tools.evo import decide, edits, locks, oracle, resume, runner, stub_round
 
 
 def _locked_bytes(path):
@@ -20,6 +20,10 @@ def _copy_task(pack, path, target):
     decide.private_path(engine, (pack,))
     task, prompt = map(_locked_bytes, (source / "task.json", source / "prompt.md"))
     loads(task, object_hook=lambda d: locks._gate("data_root" not in d, "data_root"))
+    if engine.exists() or engine.is_symlink():
+        existing = [_locked_bytes(engine / key) for key in ("task.json", "prompt.md")]
+        locks._gate(existing == [task, prompt], "pack_mismatch", locks.IntegrityError)
+        return
     engine.mkdir(parents=True)
     (engine / "task.json").write_bytes(task)
     (engine / "prompt.md").write_bytes(prompt)
@@ -78,6 +82,7 @@ def main(argv=None):
     roots = (work, root, pack, work / "runs", Path.cwd())
     oracle_dir = decide.private_path(args.oracle_dir.absolute(), roots)
     items, budget = locks.load_evolve_manifest(args.manifest)
+    ledger, _ = resume.snapshot(work / "ledger/ledger.jsonl")
     tasks = {item: work / "tasks" / item for item in items}
     score = command(args.score_cmd, "out_dir")
     classify = command(args.classify_cmd, "item_id", "check_id", "out_dir")
@@ -87,9 +92,8 @@ def main(argv=None):
     evaluate = decide.make_evaluate(decision, oracle_dir, seed=None, runner_roots=roots)
     git = edits.GitApplier(entry["path"] for entry in edits.inventory(root))
     budgeted = oracle.BudgetedOracle(evaluate, budget, oracle_dir)
-    ledger = work / "ledger/ledger.jsonl"
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    state = git, budgeted, work, runner.Ledger(ledger)
+    ledger.path.parent.mkdir(parents=True, exist_ok=True)
+    state = git, budgeted, work, ledger
     opts = dict(tasks=tasks, audit=locks.run_audit, signed_manifest=git.manifest(root))
     return runner.run_rounds(root, items, *hooks, *state, **opts)
 
@@ -97,5 +101,7 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         raise SystemExit(int(main().stop_reason in {"isolation", "integrity"}))
+    except resume.ResumeRefused as error:
+        raise SystemExit(str(error)) from None
     except Exception as exc:
         raise SystemExit(type(exc).__name__) from None
