@@ -33186,6 +33186,7 @@
   "class_name": "rec_cncpt"
  },
  "egfr": {
+  "definition_version": "v2",
   "unit": [
    "mL/min/1.73m2"
   ],

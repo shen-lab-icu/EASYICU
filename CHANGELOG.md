@@ -11,6 +11,10 @@
   eICU `ventilator` with a `ValueError`. The default module selection includes both.
   See `docs/extraction_resource_strategy.md`, item 12.
 
+### Definition changes
+
+- `egfr@v1 → @v2`: requires explicit F/Female or M/Male for the 2021 CKD-EPI creatinine equation, Inker et al. (2021), Table 2, DOI 10.1056/NEJMoa2102953. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
