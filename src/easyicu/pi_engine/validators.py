@@ -77,7 +77,16 @@ _CI_LVL = r"(?i)(?<![A-Za-z0-9_.])9[059]\s*%\s*(?:CI|CrI|confidence\s+interval)\
 _VITAL_U = r"(?i)^\s*(?:\([^)\n]+\)\s*)?(?:bpm|(?:beat|breath)?s?/min|min[-−]1|min⁻¹)"
 _VITAL_C = r"(?i)\b(?:bpm|(?:heart|respiratory)\s+rate)\b|/min\b"
 _STAT_A = r"(?i)[\s,(\[;]*(?:with\s+)?(?:(?:9[059]\s*%\s*)?(?:CI|CrI|confidence\s+interval)\b|p(?:[ _-]?value)?\s*[<>=≤≥]|\d+\.\d+\s*(?:[-–—,]|\bto\b)\s*\d+\.\d+)"
-_AUX_COL = r"(?i)(?:^|[^a-z])(?:ci|lower|upper|sd|se)(?:$|[^a-z])|^\s*(?:\d+%\s*)?(?:low|hi(?:gh)?)\s*$|_(?:low|hi(?:gh)?)\s*$"
+_AUX_COL = (
+    r"(?i)(?:^|[^a-z])(?:ci|lower|upper|sd|se)(?:$|[^a-z])"
+    r"|^\s*(?:\d+(?:\.\d+)?\s*%\s*)?(?:low|hi(?:gh)?)\s*$"
+    r"|^\s*(?:\d+(?:\.\d+)?\s*%\s*)?(?:(?:est(?:imate)?|val(?:ue)?|cri|conf(?:idence)?|pred(?:iction)?"
+    r"|boot(?:strap)?|q\d*(?:\.\d+)?|quant(?:ile)?|pct(?:ile)?|percentile)[\s_-]+)?"
+    r"(?:(?:low|hi(?:gh)?)[\s_-]+(?:bound|limit)s?|(?:bound|limit)s?[\s_-]+(?:low|hi(?:gh)?))\s*$"
+    r"|_(?:low|hi(?:gh)?)\s*$"
+    r"|(?:^|[\s_-])(?:est(?:imate)?|val(?:ue)?|cri|conf(?:idence)?|pred(?:iction)?"
+    r"|boot(?:strap)?|q\d*(?:\.\d+)?|quant(?:ile)?)-(?:low|hi(?:gh)?)\s*$"
+)
 _OPT_P = r"(?:\s*\((?:[^0-9)\n]|9[059]\s*%\s*(?:CI|confidence\s+interval)){1,30}\))?"
 _ROLE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(a?(?:OR|HR|RR)|IRR|[sS]HR|RD|(?i:(?:adjusted\s+)?(?:odds|hazard|risk)\s+ratio|"
