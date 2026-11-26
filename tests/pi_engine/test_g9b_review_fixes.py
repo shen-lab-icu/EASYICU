@@ -1,0 +1,56 @@
+import pytest
+
+from easyicu.pi_engine import validators_w2b
+from easyicu.pi_engine.registry import dispatch
+from test_g2_endpoint_coverage import freeze as freeze_endpoints
+from test_g9_review import JOURNAL, MANUSCRIPT, RESULTS, codes, freeze, results, write
+from test_g9_review import ctx as ctx
+from test_g9_review import records as records
+
+
+@pytest.mark.parametrize("metrics", [0, 2, None])
+def test_record_calibration_requires_one_readable_metric(ctx, metrics):
+    write(ctx, MANUSCRIPT, "The calibration slope was above one.")
+    if metrics is None:
+        write(ctx, RESULTS, "{broken")
+    else:
+        results(ctx, estimates=[
+            dict(id=f"slope-{index}", label="Slope", measure="calibration_slope",
+                 estimate=value, method="validation")
+            for index, value in enumerate([0.8, 0.7][:metrics])
+        ])
+    response = dispatch("pe_validators_calibration_direction", {"from_records": True}, ctx)
+    assert response["status"] == "ok"
+    assert [f["code"] for f in response["data"]["findings"]] == [
+        "results_unreadable" if metrics is None else "validator_input_missing"
+    ]
+
+
+@pytest.mark.parametrize("database, matched", [("MIMIC-IV", True), ("mimiciv", True), ("eicu", False)])
+def test_record_sensitivity_matches_database_aliases(ctx, records, database, matched):
+    protocol, journal = records
+    protocol["sensitivity_variants"].pop()
+    freeze(ctx, protocol)
+    method = protocol["method"]
+    args = method["arguments"]
+    journal["analyses"] = [dict(
+        tool=method["tool"], database=database,
+        arguments={**args, "model": {**args["model"], "event": "alternative"}},
+        estimates=[dict(label="signal", estimate=0.8)],
+    )]
+    write(ctx, JOURNAL, journal)
+    panel = validators_w2b._record_inputs("sensitivity_counts", ctx, [])["panel"]
+    assert [row["point_estimate"] for row in panel["rows"]] == [0.8 if matched else None]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_effect_measure_uses_frozen_spec_location_and_handles_its_absence(ctx, missing):
+    freeze_endpoints(ctx, "first")
+    results(ctx)
+    spec = "results/specs/synthetic.json"
+    if missing:
+        (ctx.workspace / spec).unlink()
+        assert codes(ctx, "effect_measure") == ["effect_measure_unspecified"]
+    else:
+        response = dispatch("pe_validators_effect_measure", {}, ctx)
+        assert response["data"]["findings"][0]["location"] == f"{spec}#/endpoints/0"
