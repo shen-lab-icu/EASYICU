@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_serializer, model_validator
 
 from easyicu import api
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
@@ -36,8 +36,14 @@ from easyicu.databases.profiles import get_packaged_registry
 from easyicu.databases.research_capabilities import ResearchCapabilityProfile, research_capability_profile
 from easyicu.datasource import ICUDataSource, LAB_AUDIT_ATTR, LAB_PRE_ICU_LOOKBACK_HOURS, LAB_WINDOW_HOURS, registered_source_config
 from easyicu.outcome_availability import FIXED_HORIZON_MORTALITY_ENDPOINTS, structural_outcome_unavailability
-from easyicu.patient_filter import PatientFilter
-from easyicu.research_agent.acquisition.first_icu_stay import COORDINATE_FLAG_COLUMN, COORDINATE_STAY_COLUMN
+from easyicu.patient_filter import PatientFilter, PatientFilterCriterionError
+from easyicu.research_agent.acquisition.first_icu_stay import (
+    COORDINATE_FLAG_COLUMN,
+    COORDINATE_STAY_COLUMN,
+    FLAG as HOSPITALIZATION_FIRST_FLAG,
+    derive_first_icu_stay,
+    derive_first_icu_stay_per_hospitalization,
+)
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.research_agent.concept_availability import availability_source_snapshot
@@ -271,12 +277,30 @@ class Population(EmptyParams):
     los_min_hours: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     los_max_hours: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     exclude_chronic_dialysis: bool | None = None
+    index_stay: Literal["all", "first", "first_per_hospitalization"] = "all"
+    criteria: list[CohortCriterion] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _serialize_population(self, handler):
+        data = handler(self)
+        # Frozen protocols written by legacy callers retain their canonical payload.
+        if "index_stay" not in self.model_fields_set:
+            data.pop("index_stay", None)
+        if not self.criteria:
+            data.pop("criteria", None)
+        return data
 
     def effective_age_min(self):
         return max(_ADULT_YEARS, self.age_min or 0) if self.adult else self.age_min
 
     @model_validator(mode="after")
     def ordered_bounds(self) -> Population:
+        if "index_stay" not in self.model_fields_set:
+            object.__setattr__(self, "index_stay", self.icu_stays)
+        elif "icu_stays" in self.model_fields_set and self.icu_stays == "first" and self.index_stay != "first":
+            raise ValueError("icu_stays and index_stay disagree.")
+        else:
+            object.__setattr__(self, "icu_stays", "first" if self.index_stay == "first" else "all")
         age_min = self.effective_age_min() or 0
         if self.age_max is not None and self.age_max < age_min:
             raise ValueError("Maximum age precedes the lower age bound.")
@@ -300,6 +324,14 @@ class Window(EmptyParams):
         if self.start_hours >= self.end_hours:
             raise ValueError("The ICU admission-relative window must have positive width.")
         return self
+
+
+class CohortCriterion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["include", "exclude"]
+    key: str
+    window: Window
+    missing_policy: Literal["complete_case", "treat_as_not_met", "exclude"]
 
 
 def _declared_rule(text: str) -> str:
@@ -507,6 +539,23 @@ def _public_count(n: int, ctx: ToolContext) -> int | str:
     return (n + multiple // 2) // multiple * multiple
 
 
+def _first_per_hospitalization(cohort, database):
+    if database in {"miiv", "mimic", "mimic_demo"}:
+        demographics = cohort._load_demographics()
+        stay_column = "stay_id" if database == "miiv" else "icustay_id"
+        derived = derive_first_icu_stay(
+            demographics, stay_column=stay_column, patient_column="hadm_id",
+            order_column="intime", identity_table_name="icustays",
+        )
+        return derived, COORDINATE_FLAG_COLUMN
+    if database in {"eicu", "eicu_demo"}:
+        derived = derive_first_icu_stay_per_hospitalization(cohort._load_demographics())
+        return derived, HOSPITALIZATION_FIRST_FLAG
+    raise PatientFilterCriterionError(
+        "index_stay_unavailable", "index_stay", "Hospitalization-level first-stay ordering is unavailable for this source.",
+    )
+
+
 def _select_stays(population: Population, database: str, source: Path):
     cohort = PatientFilter(database=database, data_path=source, verbose=False)
     stays = cohort.filter(
@@ -517,10 +566,15 @@ def _select_stays(population: Population, database: str, source: Path):
     flow = {"source_icu_stays": {"n": steps[0]["n_before"] if steps else len(stays)}}
     for step in steps:
         flow[step["criterion"]] = {"n": step["n_remaining"], "excluded": step["n_excluded"]}
-    if population.icu_stays == "first":
-        derived, source_receipt = derive_raw_source_first_icu_stay(data_path=source, database=database)
-        order = getattr(derived, "receipt", source_receipt)
-        first_stays = set(derived.frame.loc[derived.frame[COORDINATE_FLAG_COLUMN], COORDINATE_STAY_COLUMN])
+    if population.index_stay != "all":
+        if population.index_stay == "first":
+            derived, source_receipt = derive_raw_source_first_icu_stay(data_path=source, database=database)
+            order = getattr(derived, "receipt", source_receipt)
+            flag = COORDINATE_FLAG_COLUMN
+        else:
+            derived, flag = _first_per_hospitalization(cohort, database)
+            order = derived.receipt
+        first_stays = set(derived.frame.loc[derived.frame[flag], COORDINATE_STAY_COLUMN])
         selected = [stay for stay in stays if stay in first_stays]
         flow["first_icu_stay"] = {
             "n": len(selected), "excluded": len(stays) - len(selected),
@@ -678,6 +732,26 @@ def _renal_outcome(key):
     return is_aki(key) or key in CONCEPT_GROUPS_INTERNAL["renal"] or (
         key in CONCEPT_GROUPS_INTERNAL["chemistry"] and key.startswith("crea")
     )
+
+
+def _apply_criteria(criteria, table, flow, database, source, id_col):
+    for index, criterion in enumerate(criteria, start=1):
+        before = len(table)
+        if before:
+            column = ConceptColumn(key=criterion.key, window=criterion.window, aggregation="max")
+            values, _ = _load_column(column, database, source, id_col, table[id_col].tolist())
+            observed = table[id_col].map(values.set_index(id_col, verify_integrity=True)[criterion.key])
+            if not observed.dropna().isin([False, True]).all():
+                raise _ColumnError("Eligibility criteria require a binary concept.", column=criterion.key)
+            met = observed.eq(True).fillna(False)
+            keep = met if criterion.action == "include" else ~met
+            if criterion.missing_policy != "treat_as_not_met":
+                keep &= observed.notna()
+            table = table.loc[keep]
+        flow[f"criterion_{index}"] = {
+            "n": len(table), "excluded": before - len(table), "definition": criterion.model_dump(mode="json"),
+        }
+    return table
 
 
 def _screen_dialysis(stays, flow, profile, source, id_col, enabled):
@@ -912,6 +986,11 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
+    if any(criterion.window.end_hours > (hours or 0) for criterion in params.population.criteria):
+        return ToolResult(
+            status="error", error_code="pe_criterion_window",
+            summary="Eligibility criterion windows must end at or before the cohort index.",
+        )
     if hours is not None:
         if any(column.window is not None and column.window.end_hours > hours for column in columns):
             return ToolResult(status="error", error_code="pe_landmark_window", summary=(
@@ -941,6 +1020,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         for column in columns
     ):
         return _error("All columns must use exact registered concept or outcome keys.")
+    if any(not registered_definition(item.key) and not profile.concept(item.key).mapped for item in params.population.criteria):
+        return _error("Every eligibility criterion must name a registered concept.")
     if any(structural_outcome_unavailability(column.key, database) for column in columns):
         return _error("A requested outcome is structurally unavailable in the bound database.")
     if hours is not None and (not profile.icu_los or structural_outcome_unavailability("icu_death", database)):
@@ -970,33 +1051,38 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             enabled = not disabled and (
                 legacy_staging_outcome or nonrenal_override or any(map(_renal_outcome, outcome_keys))
             )
-            stays, screen = _screen_dialysis(stays, flow, profile, source, id_col, enabled)
-            if disabled:
-                screen["reason"] = "disabled by analyst"
             rules = {
                 "icu_stays": population.icu_stays,
+                "index_stay": population.index_stay,
+                "criteria": {
+                    f"criterion_{index}": criterion.model_dump(mode="json")
+                    for index, criterion in enumerate(population.criteria, start=1)
+                },
                 "first_stay_order": flow.get("first_icu_stay", {}).get("definition"),
                 "adult_threshold_years": _ADULT_YEARS if population.adult else None,
                 "age_min_years": population.effective_age_min(), "age_max_years": population.age_max,
                 "los_min_hours": population.los_min_hours, "los_max_hours": population.los_max_hours,
                 "bounds": "Age and length-of-stay bounds include their endpoints.",
-                "chronic_dialysis": screen,
                 "landmark": None if hours is None else {
                     "hours": hours, "time_origin": "icu_landmark",
                     "entry": "Alive and still in the ICU strictly after the landmark; follow-up restarts at entry.",
                 },
             }
             rules["null_reasons"] = {key: "No restriction specified." for key, value in rules.items() if value is None}
-            if population.icu_stays == "first" and rules["first_stay_order"] is None:
+            if population.index_stay != "all" and rules["first_stay_order"] is None:
                 rules["null_reasons"]["first_stay_order"] = "The source did not declare an ordering key."
-            definitions.append(definition_record("population", rules))
             table = pd.DataFrame({id_col: stays})
             if hours is not None:
                 try:
                     table, timing = _landmark_cohort(table, flow, database, source, id_col, stays, hours)
                 except _ColumnError as exc:
                     return _landmark_error(exc)
-                stays = table[id_col].tolist()
+            table = _apply_criteria(population.criteria, table, flow, database, source, id_col)
+            stays, screen = _screen_dialysis(table[id_col].tolist(), flow, profile, source, id_col, enabled)
+            table = table.loc[table[id_col].isin(stays)]
+            screen = dict(screen, reason="disabled by analyst") if disabled else screen
+            rules["chronic_dialysis"] = screen
+            definitions.append(definition_record("population", rules))
             units = {unit.unit for unit in getattr(profile, "units", ()) if unit.column == id_col}
             hospital_unit = "hospitalization" in units and "icu_stay" not in units
 
@@ -1121,18 +1207,14 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("pe_data_sources", "data", "Show the bound source and packaged database roster.", EmptyParams, _sources),
+    ToolSpec("pe_data_sources", "data", "Bound source and packaged databases.", EmptyParams, _sources),
     ToolSpec("pe_concepts_search", "concepts", "Find registered concepts, scores and variants by text.", SearchParams, _search),
     ToolSpec("pe_concepts_get", "concepts", "Read an exact registered concept variant and its source mappings.", GetParams, _get),
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),
     ToolSpec(
         "pe_data_build_table", "data",
-        "Write a private demo ICU-stay Parquet table from a population, concept windows and outcomes. "
-        "Optional landmark_hours restricts entry to stays still in the ICU and alive, with follow-up from entry. "
-        "Use windowed outcome objects for timed AKI outcomes. Composite callbacks retain the hourly ICU grid. "
-        "AKI missing_components modes are available_criteria (default), all_required and coalesced (legacy). "
-        "Set population.exclude_chronic_dialysis to override the default screen for AKI builds. "
-        "Returns its relative path, aggregate schema, cohort flow and builder definitions.",
+        "ICU-stay Parquet. Timed AKI needs windowed objects. AKI-only missing_components: coalesced (legacy). "
+        "Dialysis flag overrides AKI default.",
         BuildTableParams, _build_table, mutating=True,
     ),
 )

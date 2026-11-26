@@ -131,16 +131,16 @@ def test_flow_steps_follow_selection_order(source):
         "age",
         "los",
         "first_icu_stay",
-        "chronic_dialysis",
         "landmark",
+        "chronic_dialysis",
     ]
     rules = [
         "All ICU stays in the bound source.",
         "age_min_years",
         "los_min_hours",
         "icu_stays",
-        "chronic_dialysis",
         "landmark",
+        "chronic_dialysis",
     ]
     fields = {"step", "order", "rule", "n_before", "n_excluded", "n_remaining"}
     for rows in (exported, exact):
@@ -158,7 +158,7 @@ def test_flow_steps_follow_selection_order(source):
         a["n_remaining"] == b["n_before"] for a, b in zip(exact, exact[1:])
     )
     assert continuous
-    assert [row["n_remaining"] for row in exported] == [50, 40, 30, 30, 30, 20]
+    assert [row["n_remaining"] for row in exported] == [50, 40, 30, 30, 20, 20]
     assert [row["n_excluded"] for row in exported] == [
         "<10",
         "<10",
@@ -167,7 +167,7 @@ def test_flow_steps_follow_selection_order(source):
         "<10",
         "<10",
     ]
-    assert [row["n_before"] for row in exported] == [50, 50, 40, 30, 30, 30]
+    assert [row["n_before"] for row in exported] == [50, 50, 40, 30, 30, 20]
     assert list(result["data"]["cohort_flow"]) == steps
     long_name = "a_" * 32
     longest = dispatch(BUILD, {**ARGS, "name": long_name}, source)
@@ -259,7 +259,7 @@ def test_private_aggregates_keep_exact_counts(source):
         43,
         32,
         29,
-        27,
+        23,
         23,
     ]
     assert correct_flow, "private attrition counts remain exact"

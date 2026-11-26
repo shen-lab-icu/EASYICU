@@ -179,6 +179,31 @@ def _read_results(ctx: ToolContext) -> ResultsDocument:
         return ResultsDocument.model_validate(json.load(handle))
 
 
+def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    if protocol:
+        path = protocol.method.arguments.get("table_path")
+    else:
+        analyses = reversed(read_analysis(ctx).get("analyses", []))
+        paths = ((call.get("arguments") or {}).get("table_path") for call in analyses)
+        path = next(filter(None, paths), None)
+    build = next((row for row in reversed(read_builder_definitions(ctx)) if path is None or row["path"] == path), {})
+    rules = next((row["population_rules"] for row in build.get("definitions", []) if row["key"] == "population"), {})
+    flow = []
+    for step, cells in build.get("cohort_flow", {}).items():
+        counts = {key: cells.get(key) for key in ("n", "excluded")}
+        counts = {key: value if isinstance(value, int) else None for key, value in counts.items()}
+        reason = None
+        if step in {"source_icu_stays", "first_icu_stay"} and "index_stay" in rules:
+            reason = f"index_stay={rules['index_stay']}"
+        elif rule := rules.get("criteria", {}).get(step):
+            reason = f"{rule['action']} {rule['key']} (missing_policy={rule['missing_policy']})"
+        flow.append(FlowStep(step=step, reason=reason, **counts))
+    return flow
+
+
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -188,7 +213,8 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         except (*_IO_ERRORS, ValueError):
             return _error("invalid_results_document", "The saved results document could not be read or validated.")
 
-        updates = params.model_dump(exclude_unset=True, exclude={"mode"}, exclude_none=True)
+        omitted = {key for key in params.model_fields_set if getattr(params, key) is None}
+        updates = params.model_dump(exclude_unset=True, exclude=omitted | {"mode"})
         superseded = []
         if params.mode == "append":
             for section, fields in _SECTION_KEYS.items():
@@ -210,7 +236,9 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
                     indexed[identity] = item
                 updates[section] = list(indexed.values())
         try:
-            document = ResultsDocument.model_validate({**prior, **updates})
+            merged = prior | updates
+            merged["cohort_flow"] = merged.get("cohort_flow") or _builder_flow(ctx)
+            document = ResultsDocument.model_validate(merged)
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
@@ -738,18 +766,17 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "pe_results_record", "results",
-        "Record pre-guarded aggregate results. Append updates named items in place. "
-        "Replace sets the supplied sections, including empty sections. Supply question and database on the first call.",
+        "Aggregate results. Append upserts. Replace uses given sections, even empty ones. First needs question and database.",
         RecordResultsParams, _record, mutating=True,
     ),
     ToolSpec(
         "pe_results_write_manuscript", "results",
-        "Render manuscript Markdown, PDF, and BibTeX from supplied section prose and the saved aggregate results.",
+        "Render manuscript Markdown, PDF and BibTeX from section prose and saved aggregate results.",
         WriteManuscriptParams, _write_manuscript, mutating=True,
     ),
     ToolSpec(
         "pe_literature_search", "literature",
-        "Search the staged offline literature packet and the built-in catalog for BibTeX keys and abstract snippets.",
+        "Search staged offline packet and built-in catalog for BibTeX keys and abstract snippets.",
         LiteratureSearchParams, _search_literature,
     ),
     ToolSpec(

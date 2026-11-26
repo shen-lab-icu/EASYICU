@@ -90,7 +90,7 @@ class ToolSpec:
 class FlowStep(BaseModel):
     model_config = ConfigDict(extra="forbid")
     step: str
-    n: int
+    n: int | None
     excluded: int | None = None
     reason: str | None = None
 

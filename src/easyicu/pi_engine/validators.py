@@ -265,13 +265,13 @@ def _flow_issues(document: ResultsDocument, _ctx: ToolContext) -> Iterator[_Find
     previous: int | None = None
     for index, step in enumerate(document.cohort_flow):
         location = f"{_RESULTS}#/cohort_flow/{index}"
-        if step.n < 0 or (index and step.excluded is None) or (step.excluded is not None and step.excluded < 0):
+        if step.n is None or step.n < 0 or (index and step.excluded is None) or (step.excluded is not None and step.excluded < 0):
             yield _finding("flow_count_unavailable", "A cohort flow count is absent or invalid.",
                            "Record the remaining and applicable excluded counts.", location)
-        elif previous is not None and step.excluded is not None and step.n != previous - step.excluded:
+        elif previous is not None and step.n is not None and step.excluded is not None and step.n != previous - step.excluded:
             yield _finding("flow_arithmetic_mismatch", "The remaining cohort disagrees with the preceding step.",
                            "Reconcile the remaining and excluded counts against the preceding cohort.", location)
-        previous = step.n if step.n >= 0 else None
+        previous = step.n if step.n is not None and step.n >= 0 else None
     if not any(estimate.supported for estimate in document.estimates):
         yield _finding("analysis_n_unavailable", "No supported estimate supplies an analysis denominator.",
                        "Record the analysis denominator with a supported estimate.", f"{_RESULTS}#/estimates")
