@@ -6,11 +6,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import jsonschema
+import pytest
 
 from easyicu.pi_engine import tools_ideas
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent.bibliographic_metadata import CitationRecord
 from easyicu.research_agent.discovery.idea_mining_feasibility_tier import SourceItemIndex
+from easyicu.research_agent.discovery.idea_mining_funnel import _coerce_citation
 from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "fixtures" / "evidence.schema.json"
@@ -38,9 +41,9 @@ def _validator() -> jsonschema.Draft202012Validator:
     return jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8")))
 
 
-def _run(tmp_path: Path, quote: str, *, avail_probe: Any = None, feas_probe: Any = None, dbs: list[str] | None = None, extra_src: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def _run(tmp_path: Path, quote: str, *, avail_probe: Any = None, feas_probe: Any = None, dbs: list[str] | None = None, extra_src: dict[str, Any] | None = None, citation_key="syn_1") -> tuple[dict[str, Any], dict[str, Any]]:
     payload = [{
-        "citation_key": "syn_1", "population": SYN_SIGNAL["population"], "exposure_or_predictor": "biomarker_alpha",
+        "citation_key": citation_key, "population": SYN_SIGNAL["population"], "exposure_or_predictor": "biomarker_alpha",
         "outcome": "event_beta", "rationale": "Synthetic rationale.", "source_quote": quote,
         "analysis_family": "association", "exposure_core_concept": "biomarker_alpha", "outcome_core_concept": "event_beta",
     }]
@@ -56,7 +59,7 @@ def _run(tmp_path: Path, quote: str, *, avail_probe: Any = None, feas_probe: Any
     src.update(extra_src or {})
     (tmp_path / "results").mkdir(parents=True, exist_ok=True)
     ctx = ToolContext(workspace=tmp_path, session_id="s1", run_id="r1", guard_log=tmp_path / "guard.jsonl", config=EngineConfig(engine="pi"), source=src)
-    res = dispatch("pe_ideas_generate", {"topic": SYN_TOPIC, "seed": 7, "arm": "full", "databases": dbs or ["MIMIC-IV", "eICU-CRD"]}, ctx)
+    res = dispatch("pe_ideas_generate", {"topic": SYN_TOPIC, "seed": 7, "arm": "full", "databases": dbs if dbs is not None else ["MIMIC-IV", "eICU-CRD"]}, ctx)
     assert res["status"] == "ok" and res["guard"] == "passed"
     ev = json.loads((tmp_path / res["data"]["evidence_path"]).read_text(encoding="utf-8"))
     _validator().validate(ev)
@@ -120,6 +123,9 @@ def test_row100_workflow_checks_target_db_and_feasibility_probe(tmp_path: Path) 
     wf_bad = res_bad["data"]["idea_checks"][ev_bad["ideas"][0]["idea_id"]]
     assert len(ev_bad["ideas"]) == 1 and wf_bad["target_databases"] == [] and wf_bad["feasibility_probed"] is False
     assert wf_bad["workflow_ok"] is False and wf_bad["workflow_issues"] == ["missing_target_db", "missing_feasibility_probe"]
+    res_empty, ev_empty = _run(tmp_path / "wf_empty", "Biomarker Alpha Elevation", dbs=[])
+    wf_empty = res_empty["data"]["idea_checks"][ev_empty["ideas"][0]["idea_id"]]
+    assert wf_empty["target_databases"] == [] and "missing_target_db" in wf_empty["workflow_issues"]
 
 
 def test_fix1_attributable_text_and_excerpt_boundaries(tmp_path: Path) -> None:
@@ -168,3 +174,34 @@ def test_fix4_probe_provenance_rejects_tier_catalog_and_false(tmp_path: Path) ->
     for df in ({"coverage_source": False, "n_joint_complete": False, "denominator_n": False}, {"coverage_source": "variable_missingness"}):
         c = tools_ideas._check_workflow([{"database": "MIMIC-IV"}], {"MIMIC-IV"}, SimpleNamespace(database_feasibility=df, feasibility_tier=None))
         assert c["feasibility_probed"] is False and c["workflow_ok"] is False
+
+
+@pytest.mark.parametrize(("mode", "reason"), [
+    ("pubmed", "ok"), ("relevance", "missing_source"), ("keyless", "ok"), ("generator", "ok"),
+    ("paragraph", "ok"), ("retained", "ok"), ("discarded", "quote_not_found"), ("failed", "missing_source"),
+])
+def test_search_abstracts(tmp_path, mode, reason):
+    early, late = "Early Biomarker Alpha Elevation", "Discarded abstract text"
+    abstract = "Early Biomarker\n\nAlpha Elevation" if mode == "paragraph" else early
+    record = dict(title=f"{early}. {late}.", year="2026", venue="SynJ", abstract=abstract)
+    if mode != "keyless":
+        record["key"] = "syn_1"
+    key = _coerce_citation(record).key
+    if mode in {"pubmed", "relevance"}:
+        prefix = "Study-design excerpt: " if mode == "pubmed" else "Metadata: "
+        record = CitationRecord(title=record["title"], year=record["year"], venue=record["venue"], key=key, relevance=prefix + early)
+    text_reads = []
+    def search(*args, **kwargs):
+        candidate = {**record, "abstract": late} if text_reads and mode in {"retained", "discarded"} else record
+        return iter([candidate]) if mode == "generator" else [candidate]
+    def text_client(citation, route):
+        text_reads.append(route)
+        if mode == "failed" and len(text_reads) == 1:
+            raise OSError("unreadable synthetic text")
+        return ""
+
+    tc = text_client if mode in {"retained", "discarded", "failed"} else None
+    res, ev = _run(tmp_path, late if mode == "discarded" else early, extra_src={"search_client": search, "text_client": tc}, citation_key=key)
+    assert not text_reads or len(text_reads) > 1
+    assert len(ev["ideas"]) == 1
+    assert res["data"]["idea_checks"][ev["ideas"][0]["idea_id"]]["quote_reason"] == reason

@@ -18,6 +18,7 @@ from easyicu.research_agent.discovery.idea_mining_data_first import generate_dat
 from easyicu.research_agent.discovery.idea_mining_funnel import (
     LiteratureFunnelSpec,
     _call_text_client,
+    _coerce_citation,
     fetch_literature_funnel_source_materials,
 )
 from easyicu.research_agent.discovery.idea_scope import LiteratureScopeSpec
@@ -226,22 +227,38 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_ou
     pilot_dbs = {_PILOT_DB[d.strip().lower()] for d in raw_dbs if d.strip().lower() in _PILOT_DB}
     search = src.get("search_client") or PubMedLiteratureClient()
     terms = [t.strip() for t in re.split(r"[.;\n]", params.topic) if t.strip()][:2] or [params.topic[:80]]
-    abstracts, raw_tc = {}, src.get("text_client")
-    def _search(q: str, **kw: Any) -> Sequence[Any]:
+    raw_tc = src.get("text_client")
+    candidate_text: dict[int, str] = {}
+    failed_text: set[str] = set()
+
+    def _search(q, **kw):
         recs = (search.search if hasattr(search, "search") else search)(q, **kw)
+        prefix = "Study-design excerpt: "
+        citations = []
         for r in recs:
-            if isinstance(r, Mapping) and isinstance(ab := r.get("abstract"), str):
-                k = str(r.get("key") or r.get("pmid") or r.get("id") or "").strip()
-                if ab.strip() and k and k != "None":
-                    abstracts[k] = ab.strip()
-        return recs
-    def _read_text(cit: Any, route: Any = None) -> str:
+            citation = _coerce_citation(r)
+            if isinstance(r, Mapping):
+                ab = r.get("abstract")
+            else:
+                text = citation.relevance or ""
+                ab = text.removeprefix(prefix) if text.startswith(prefix) else ""
+            # Each candidate replaces any prior entry with the same object identity.
+            candidate_text[id(citation)] = " ".join(ab.split()) if isinstance(ab, str) else ""
+            citations.append(citation)
+        return citations
+
+    def _read_text(cit: Any, route: Any = None):
         try:
             return _call_text_client(raw_tc, cit, route)
         except Exception:
-            abstracts.pop(getattr(cit, "key", None), None)
+            failed_text.add(cit.key)
             return ""
     materials = fetch_literature_funnel_source_materials(LiteratureFunnelSpec(base_scope=LiteratureScopeSpec(topic_terms=terms)), _search, text_client=_read_text if raw_tc is not None else None, retmax_per_route=int(src.get("retmax_per_route", 10)))
+    abstracts = {
+        m.citation.key: candidate_text[id(m.citation)]
+        for m in materials
+        if m.citation.key not in failed_text
+    }
     if not materials:
         return []
     concepts = list(load_concept_catalog().keys()) if src.get("available_concepts") is None else src["available_concepts"]
