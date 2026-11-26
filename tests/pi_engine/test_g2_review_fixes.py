@@ -347,3 +347,19 @@ def test_g2b_configured_cell_status(ctx):
     assert json.loads(path.read_text())["estimates"][0]["status"] == "completed_with_suppression"
     assert dispatch("pe_validators_flow", {}, ctx)["status"] == "ok"
     assert export(ctx)
+
+
+def test_g2b_declared_sandbox_binding(ctx, monkeypatch):
+    exposure = "custom:intervention"
+    freeze(ctx, monkeypatch, {"id": "primary", "exposure": exposure})
+    row = estimate(endpoint_id="primary", label=exposure)
+    name = "pe_sandbox_run_python"
+    stub_analysis(monkeypatch, name, row)
+    args = {"code": "pass", "endpoint_id": "primary", "roles": {"outcome": "response", "exposure": exposure}}
+    for bad in ({"endpoint_id": "invalid\nlabel"}, {"variant_id": []}, {"roles": {"outcome": []}}):
+        assert dispatch_recorded(name, args | bad, ctx)["status"] == "error"
+    assert read_analysis(ctx)["analyses"] == []
+    assert dispatch_recorded(name, args, ctx)["status"] == "ok"
+    assert read_analysis(ctx)["analyses"][0]["roles"] == args["roles"]
+    assert record(ctx, row)["status"] == "ok"
+    assert export(ctx)["endpoints"]["delivered"] == ["primary"]

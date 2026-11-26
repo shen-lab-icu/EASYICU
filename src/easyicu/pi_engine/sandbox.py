@@ -17,8 +17,10 @@ from collections.abc import Iterator
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from .contracts import ToolContext, ToolResult, ToolSpec
+from .discovery_safeguards import ProtocolText
 from .cancel import is_cancelled, record_process
 from .guard import _unsafe_text, parse_sandbox_streams, safe_file_part
 
@@ -33,9 +35,13 @@ _FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|
 _EXCEPTION_CLASS = re.compile(rb"^([A-Z]\w*(?:Error|Exception))(?=:|\r?$)", re.M)
 
 
+SandboxRoles = dict[ProtocolText, ProtocolText]
+
+
 class _Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str = Field(min_length=1, max_length=65_536, description="Python source to save and run.")
+    roles: SkipJsonSchema[SandboxRoles | None] = None
 
 
 def _walk_error(exc: OSError) -> None:

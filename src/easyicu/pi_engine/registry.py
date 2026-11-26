@@ -263,7 +263,7 @@ def _skill_pointers(name: str, params: Any, ctx: ToolContext):
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
-    if name.startswith("pe_methods_") and args.keys() & set(ENDPOINT_LABELS):
+    if (name.startswith("pe_methods_") or name == "pe_sandbox_run_python") and args.keys() & set(ENDPOINT_LABELS):
         from .receipts import endpoint_labels
 
         try:

@@ -414,7 +414,8 @@ _NOT_COMPLETED_NOTE = (
 def _binds(call, estimate, endpoint, status):
     from .discovery_safeguards import _describe_variables, _endpoint
 
-    roles = (call.get("arguments") or {}).get("model") or {}
+    declared = call.get("roles") if call["tool"] == "pe_sandbox_run_python" else None
+    roles = declared or (call.get("arguments") or {}).get("model") or {}
     described = "variables" in roles and _describe_variables(call["tool"], roles) or ()
     outcomes = {_endpoint(roles), *(item["column"] for item in described)}
     exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment")} - {None}
@@ -428,7 +429,7 @@ def _binds(call, estimate, endpoint, status):
         and call.get("variant_id") == estimate.variant_id
         and any(
             row.get("id") == estimate.id
-            and (term is None or row.get("label") == estimate.label == term)
+            and (term is None or (declared or row.get("label") == estimate.label == term))
             and _measure(row.get("measure", estimate.measure)) == _measure(estimate)
             and (
                 row.get("supported", True)
