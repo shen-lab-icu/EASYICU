@@ -1023,6 +1023,14 @@ def _landmark_error(exc: "_ColumnError") -> ToolResult:
                       data={"reason": str(exc), **exc.detail})
 
 
+def _is_stay_outcome(key: str) -> bool:
+    if key in _OUTCOMES:
+        return True
+    definition = registered_definition(key)
+    category = getattr(definition, "category", None)
+    return category == "outcome" and getattr(definition, "target", None) == "id_tbl"
+
+
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
@@ -1040,7 +1048,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             error_code="pe_landmark_los",
             summary="Minimum ICU length of stay must be at or before the landmark.",
         )
-    outcome_criterion = next((criterion.key for criterion in params.population.criteria if criterion.key in _OUTCOMES), None)
+    outcome_criterion = next((criterion.key for criterion in params.population.criteria if _is_stay_outcome(criterion.key)), None)
     if outcome_criterion is not None:
         return ToolResult(
             status="error",
@@ -1054,12 +1062,15 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             summary="Eligibility criterion windows must end at or before the cohort index.",
         )
     if hours is not None:
-        outcome_concept = next((column.key for column in params.concepts if column.key in _OUTCOMES), None)
+        windowed = [column for column in outcomes if column.window is not None]
+        outcome_concept = next(
+            (col.key for col in (*params.concepts, *windowed) if _is_stay_outcome(col.key)), None
+        )
         if outcome_concept is not None:
             return ToolResult(
                 status="error",
                 error_code="pe_landmark_window",
-                summary="Stay-level outcomes must be declared in outcomes for a landmark build.",
+                summary="Landmark builds require stay-level outcomes in outcomes without a window.",
                 data={"column": outcome_concept},
             )
         if any(column.window is not None and column.window.end_hours > hours for column in params.concepts):
