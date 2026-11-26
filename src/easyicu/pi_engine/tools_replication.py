@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from easyicu.databases.profiles import get_database_profile
+from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.methods.sensitivity import compute_meta_analysis
 from easyicu.webserver import demo_source_storage as storage
 
@@ -26,6 +27,35 @@ from .workspace import atomic_write
 
 _CRITICAL = NormalDist().inv_cdf(.975)
 _Database = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_. -]{0,39}$")]
+_FIELDS = "units absence_semantics rule_elements missing_components window".split()
+_COUNTS = {"absence_assessment", "criterion_combinations", "availability"}
+
+
+def definition_digests(data: dict | None, *, drop_counts: bool = False) -> dict:
+    if not isinstance(data, dict) or not isinstance(data.get("definitions"), list):
+        return {}
+    top = None if drop_counts else data.get("absence_semantics")
+    skip = _COUNTS if drop_counts else ()
+    out = {}
+    for r in data["definitions"]:
+        if isinstance(r, dict) and isinstance(k := r.get("key"), str):
+            sem = r.get("absence_semantics")
+            t = top.get(k) if isinstance(top, dict) else sem
+            vals = {f: r.get(f) for f in _FIELDS}
+            vals["absence_semantics"] = (sem, r.get("absence"), t)
+            vals["definitions"] = {x: v for x, v in r.items() if x not in skip}
+            out[k] = {f: canonical_sha256(v) for f, v in vals.items()}
+    return out
+
+
+def diff_definitions(left: dict, right: dict) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for k in sorted(left | right):
+        a, b = left.get(k, {}), right.get(k, {})
+        bad = [f"{f}_mismatch" for f in _FIELDS if a.get(f) != b.get(f)]
+        if bad or a.get("definitions") != b.get("definitions"):
+            out[k] = bad or ["definitions_mismatch"]
+    return out
 
 
 class _Params(BaseModel):
