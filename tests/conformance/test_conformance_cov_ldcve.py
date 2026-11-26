@@ -10,20 +10,22 @@ import pytest
 
 from tools.conformance import concepts_cov_ldcve as mod, core
 
-F, T, NAN, SPECS = False, True, float("nan"), {s.name: s for s in mod.CONCEPTS}
-DDL = "CREATE SCHEMA mimiciv_icu; CREATE SCHEMA mimiciv_hosp; CREATE SCHEMA mimiciv_derived; CREATE TABLE mimiciv_icu.icustays AS SELECT * FROM (VALUES (1,10,100,TIMESTAMP '2020-01-02 00:00:00',TIMESTAMP '2020-01-03 12:00:00'),(2,20,200,TIMESTAMP '2020-01-02 00:00:00',TIMESTAMP '2020-01-02 10:00:00')) t(stay_id,subject_id,hadm_id,intime,outtime); CREATE TABLE mimiciv_derived.enzyme AS SELECT * FROM (VALUES (10,100,TIMESTAMP '2020-01-01 22:00:00',4.0,90.0,400.0,120.0),(10,100,TIMESTAMP '2020-01-02 00:00:00',2.5,60.0,250.0,80.0),(10,100,TIMESTAMP '2020-01-03 00:00:00',9.0,300.0,900.0,500.0),(20,200,TIMESTAMP '2020-01-02 04:00:00',80.0,5500.0,25000.0,4000.0),(20,200,TIMESTAMP '2020-01-02 14:00:00',12.0,150.0,500.0,200.0)) t(subject_id,hadm_id,charttime,bilirubin_direct,ggt,ld_ldh,amylase); CREATE TABLE mimiciv_derived.first_day_lab AS SELECT * FROM (VALUES (1,9.0,300.0,900.0,500.0),(2,80.0,5500.0,25000.0,4000.0)) t(stay_id,bilirubin_direct_max,ggt_max,ld_ldh_max,amylase_max); CREATE TABLE mimiciv_derived.cardiac_marker AS SELECT * FROM (VALUES (10,100,TIMESTAMP '2020-01-02 00:00:00',0.0,0.0),(10,100,TIMESTAMP '2020-01-03 00:00:00',999.0,2.5),(20,200,TIMESTAMP '2020-01-02 04:00:00',150000.0,0.45)) t(subject_id,hadm_id,charttime,ntprobnp,troponin_t); CREATE TABLE mimiciv_hosp.labevents AS SELECT * FROM (VALUES (20,200,TIMESTAMP '2020-01-02 04:00:00',50883,0.0,'mg/dL'),(10,100,TIMESTAMP '2020-01-02 04:00:00',50883,2.5,'mg/dL')) t(subject_id,hadm_id,charttime,itemid,valuenum,valueuom)"
+F, T, NAN, RP = False, True, float("nan"), "reference_plausibility"
+SPECS, ROWS = {s.name: s for s in mod.CONCEPTS}, []
+DDL = "CREATE SCHEMA mimiciv_icu; CREATE SCHEMA mimiciv_hosp; CREATE SCHEMA mimiciv_derived; CREATE TABLE mimiciv_icu.icustays AS SELECT * FROM (VALUES (1,10,100,TIMESTAMP '2020-01-02 00:00:00',TIMESTAMP '2020-01-03 12:00:00'),(2,20,200,TIMESTAMP '2020-01-02 00:00:00',TIMESTAMP '2020-01-02 10:00:00')) t(stay_id,subject_id,hadm_id,intime,outtime); CREATE TABLE mimiciv_derived.enzyme AS SELECT * FROM (VALUES (10,100,TIMESTAMP '2020-01-01 22:00:00',4.0,90.0,400.0,120.0),(10,100,TIMESTAMP '2020-01-02 00:00:00',2.5,60.0,250.0,80.0),(10,100,TIMESTAMP '2020-01-03 00:00:00',9.0,300.0,900.0,500.0),(20,200,TIMESTAMP '2020-01-02 04:00:00',80.0,5500.0,25000.0,4000.0),(20,200,TIMESTAMP '2020-01-02 14:00:00',12.0,150.0,500.0,200.0)) t(subject_id,hadm_id,charttime,bilirubin_direct,ggt,ld_ldh,amylase); CREATE TABLE mimiciv_derived.first_day_lab AS SELECT * FROM (VALUES (1,9.0,300.0,900.0,500.0),(2,80.0,5500.0,25000.0,4000.0)) t(stay_id,bilirubin_direct_max,ggt_max,ld_ldh_max,amylase_max); CREATE TABLE mimiciv_derived.cardiac_marker AS SELECT * FROM (VALUES (10,100,TIMESTAMP '2020-01-02 00:00:00',0.0,0.0),(10,100,TIMESTAMP '2020-01-03 00:00:00',999.0,2.5),(20,200,TIMESTAMP '2020-01-02 04:00:00',150000.0,0.45)) t(subject_id,hadm_id,charttime,ntprobnp,troponin_t); CREATE TABLE mimiciv_hosp.labevents AS SELECT * FROM (VALUES (20,200,TIMESTAMP '2020-01-02 04:00:00',50883,0.0,'mg/dL'),(20,200,TIMESTAMP '2020-01-02 04:00:00',50927,1.0,'U/L'),(20,200,TIMESTAMP '2020-01-02 04:00:00',50954,2.0,'U/L'),(20,200,TIMESTAMP '2020-01-02 04:00:00',50867,3.0,'U/L'),(10,100,TIMESTAMP '2020-01-02 04:00:00',50883,2.5,'mg/dL')) t(subject_id,hadm_id,charttime,itemid,valuenum,valueuom)"
 _R = "bili_dir:2.5:9:80 ggt:60:300:5500 ldh:250:900:25000 amylase:80:500:4000"
-ROWS = [
-    (f"{k}{s}", {1: float(a), 2: float(c)})
-    for k, x, y, c in (w.split(":") for w in _R.split())
-    for s, a in (("_max", x), ("_max_stock", y))
-] + [("ntprobnp_max", {1: 0.0, 2: 150000.0}), ("tnt_max", {1: 0.0, 2: 0.45})]
 DIAG = [
     ("bili_dir_max", {1: 2.5, 2: 12.0}, "easyicu_plausibility", {1: F, 2: T}),
-    ("bili_dir_max", {1: 2.5, 2: 0.0}, "reference_plausibility", {1: F, 2: T}),
     ("bili_dir_max_stock", {1: 4.0, 2: 80.0}, "stock_end_boundary", {1: T, 2: F}),
     ("ntprobnp_max", {1: 0.0, 2: NAN}, "easyicu_plausibility", {1: F, 2: T}),
+    ("tnt_max", {1: 0.0, 2: 0.45}, RP, {1: F, 2: F}),
 ]
+for _i, _w in enumerate(_R.split()):
+    _k, _x, _y, _c = _w.split(":")
+    ROWS.append((f"{_k}_max", {1: float(_x), 2: float(_c)}))
+    ROWS.append((f"{_k}_max_stock", {1: float(_y), 2: float(_c)}))
+    DIAG.append((f"{_k}_max", {1: float(_x), 2: float(_i)}, RP, {1: F, 2: T}))
+ROWS += [("ntprobnp_max", {1: 0.0, 2: 150000.0}), ("tnt_max", {1: 0.0, 2: 0.45})]
 GATE = "/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/laneD/agy_ldcve/FULL_CMD.sh"
 
 
@@ -49,8 +51,7 @@ def test_unique_ledger_names_with_ldcov():
         cmd = ["git", "-C", str(pkg.parents[1]), "show", ref]
         res = subprocess.run(cmd, capture_output=True, text=True)
         ns = {"__package__": "tools.conformance"}
-        if res.returncode == 0:
-            exec(compile(res.stdout, "concepts_ldcov.py", "exec"), ns)
+        res.returncode or exec(compile(res.stdout, "concepts_ldcov.py", "exec"), ns)
         other |= {s.name for s in ns.get("CONCEPTS", ())} | {"crp_max"}
     assert len(ours) == len(set(ours)) and set(ours).isdisjoint(other)
 
@@ -73,26 +74,25 @@ def test_stock_kernel_closed_upper_edge():
 @pytest.mark.parametrize(("name", "easy_map", "bucket", "want"), DIAG)
 def test_diagnostics_across_families(ctx, name, easy_map, bucket, want):
     s, easy = SPECS[name], pd.Series(easy_map)
+    if mod.SPECS[s.key][0] == "cardiac_marker":
+        ctx.db.execute("DROP TABLE mimiciv_hosp.labevents")
+        assert mod.SPECS[s.key][2] is None
     assert s.diagnose(ctx, s, s.reference(ctx, s), easy)[bucket][1].to_dict() == want
     ctx.layer = "L1-L2"
     assert s.diagnose(ctx, s, s.reference(ctx, s), easy) == {}
 
 
 def test_inbox_gate_whole_line_only(monkeypatch):
-    p, mp = Path(GATE), monkeypatch
-    if not p.is_file():
-        pytest.skip("FULL_CMD.sh absent")
-    code = p.read_text().split("<<'PY' || exit 3\n", 1)[1].split("\nPY\n", 1)[0]
-    of, r, c = Path.is_file, Path.read_text, [""]
+    txt = Path(GATE).read_text() if Path(GATE).is_file() else pytest.skip("no gate")
+    assert 'WT="${WT:-$PWD}"' in txt and "wt_s732ldcve" not in txt
+    code = txt.split("<<'PY' || exit 3\n", 1)[1].split("\nPY\n", 1)[0]
+    of, r, c, mp = Path.is_file, Path.read_text, [""], monkeypatch
     mp.setattr(sys, "argv", ["gate", "i"])
     mp.setattr(Path, "is_file", lambda s: s.name == "i" or of(s))
     mp.setattr(Path, "read_text", lambda s, **k: c[0] if s.name == "i" else r(s, **k))
-    for c[0], want in [
-        ("HOLD\nWaiting for FULLDATA_GO\n", 3),
-        ("HOLD\nno FULLDATA_GO has been issued\n", 3),
-        ("[lane D] FULLDATA_GO\n", 3),
-        ("HOLD\nFULLDATA_GO\n", 0),
-    ]:
+    gc = "HOLD\nWaiting for FULLDATA_GO\n|3;HOLD\nno FULLDATA_GO has been issued\n|3;[lane D] FULLDATA_GO\n|3;HOLD\nFULLDATA_GO\n|0"
+    for item in gc.split(";"):
+        c[0], want = item.split("|")[0], int(item.split("|")[1])
         try:
             exec(compile(code, "gate", "exec"), {})
             assert want == 0

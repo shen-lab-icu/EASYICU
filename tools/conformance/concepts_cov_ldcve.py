@@ -12,14 +12,14 @@ CHOICE = "design:reference_choice"
 INF = float("inf")
 STOCK_DEF = "firstday/first_day_lab.sql inclusive [-6,24] vs EasyICU L2 [-6,24]."
 
-# key: (table, column, itemid, upper_bound)
+# key: (table, column, itemid_for_ref_plaus_or_None, upper_bound)
 SPECS = {
     "bili_dir": ("enzyme", "bilirubin_direct", 50883, 50.0),
     "ggt": ("enzyme", "ggt", 50927, 5000.0),
     "ldh": ("enzyme", "ld_ldh", 50954, 20000.0),
     "amylase": ("enzyme", "amylase", 50867, 3000.0),
-    "ntprobnp": ("cardiac_marker", "ntprobnp", 50963, 100000.0),
-    "tnt": ("cardiac_marker", "troponin_t", 51003, INF),
+    "ntprobnp": ("cardiac_marker", "ntprobnp", None, 100000.0),
+    "tnt": ("cardiac_marker", "troponin_t", None, INF),
 }
 OWNERS = {
     "easyicu_plausibility": "kernel:concept/builder",
@@ -74,7 +74,7 @@ def _stock_kernel(ctx, spec, batch):
 
 def _alternates(ctx, spec):
     key, agg = spec.key, spec.aggregation
-    table, _, item, hi = SPECS[key]
+    _, _, item, hi = SPECS[key]
     if spec.name.endswith("_stock"):
         sql = (
             f", pre AS (SELECT stay_id, {agg}(value) AS pre_icu_window FROM ({_events(key, 0, True)}) GROUP BY stay_id),"
@@ -82,17 +82,21 @@ def _alternates(ctx, spec):
             " SELECT s.stay_id, pre.pre_icu_window, oe.stock_end_boundary FROM stays s LEFT JOIN pre USING (stay_id) LEFT JOIN oe USING (stay_id)"
         )
         return _query(ctx, sql)
-    rp = f"{agg}(valuenum) FILTER (WHERE valuenum BETWEEN 0 AND '{hi}'::DOUBLE)"
-    ref_plaus = rp if table != "cardiac_marker" else "NULL::DOUBLE"
-    sql = (
+    ea = (
         f", ev AS ({_events(key, 0)}),"
-        f" raw AS (SELECT s.stay_id, le.valuenum FROM stays s JOIN mimiciv_hosp.labevents le ON le.subject_id = s.subject_id AND le.itemid = {item} AND le.valuenum IS NOT NULL AND le.charttime >= s.intime AND le.charttime < s.intime + INTERVAL 24 HOUR),"
         f" ea AS (SELECT stay_id, {agg}(value) FILTER (WHERE hadm_id = stay_hadm_id) AS admission_stay_assignment,"
         f" {agg}(value) FILTER (WHERE hadm_id IS NOT NULL) AS missing_admission_assignment,"
         f" {agg}(value) FILTER (WHERE charttime <= outtime) AS icu_discharge_clip,"
-        f" {agg}(value) FILTER (WHERE value BETWEEN 0 AND '{hi}'::DOUBLE) AS easyicu_plausibility FROM ev GROUP BY stay_id),"
-        f" ra AS (SELECT stay_id, {ref_plaus} AS reference_plausibility FROM raw GROUP BY stay_id)"
-        " SELECT s.stay_id, ea.admission_stay_assignment, ea.missing_admission_assignment, ea.icu_discharge_clip, ea.easyicu_plausibility, ra.reference_plausibility FROM stays s LEFT JOIN ea USING (stay_id) LEFT JOIN ra USING (stay_id)"
+        f" {agg}(value) FILTER (WHERE value BETWEEN 0 AND '{hi}'::DOUBLE) AS easyicu_plausibility FROM ev GROUP BY stay_id)"
+    )
+    if item is None:
+        sql = f"{ea} SELECT s.stay_id, ea.* EXCLUDE (stay_id), NULL::DOUBLE AS reference_plausibility FROM stays s LEFT JOIN ea USING (stay_id)"
+        return _query(ctx, sql)
+    rp = f"{agg}(valuenum) FILTER (WHERE valuenum BETWEEN 0 AND '{hi}'::DOUBLE)"
+    sql = (
+        f"{ea}, raw AS (SELECT s.stay_id, le.valuenum FROM stays s JOIN mimiciv_hosp.labevents le ON le.subject_id = s.subject_id AND le.itemid = {item} AND le.valuenum IS NOT NULL AND le.charttime >= s.intime AND le.charttime < s.intime + INTERVAL 24 HOUR),"
+        f" ra AS (SELECT stay_id, {rp} AS reference_plausibility FROM raw GROUP BY stay_id)"
+        " SELECT s.stay_id, ea.* EXCLUDE (stay_id), ra.reference_plausibility FROM stays s LEFT JOIN ea USING (stay_id) LEFT JOIN ra USING (stay_id)"
     )
     return _query(ctx, sql)
 
