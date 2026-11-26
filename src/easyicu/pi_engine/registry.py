@@ -35,7 +35,7 @@ _TOOL_EXTENSIONS = {
 }
 
 _SCHEMA_BUDGET = 6_000
-_SHALLOW_FIELD_HINT = "Validated by the engine; an invalid value returns invalid_fields with the failing path."
+_SHALLOW_FIELD_HINT = "Engine checks; invalid_fields has error path."
 
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
     disabled = set(config.disabled_tool_groups) | ({"concepts"} if config.raw_tables_mode else set())
@@ -143,8 +143,8 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
         if spec.name.startswith("pe_methods_"):
             properties.update(dict.fromkeys(ENDPOINT_LABELS, {"type": "string"}))
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
-            properties.update(idea_id={"type": "string", "description": "Discovery idea name."},
-                              spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."})
+            properties.update(idea_id={"type": "string", "description": "Idea name."},
+                              spec_hash={"type": "string", "description": "pe_spec_freeze SHA-256."})
         rows.append({"name": spec.name, "description": spec.description, "parameters": _published_parameters(parameters), "mutating": spec.mutating})
     return rows
 
