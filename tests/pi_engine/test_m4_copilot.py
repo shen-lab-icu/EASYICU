@@ -57,8 +57,8 @@ def offline_sidecar(tmp_path, monkeypatch):
           const cancelling = prompt.includes("cancellation fixture");
           const newRun = cancelling || prompt.includes("without the measure tool");
           const unconfirmed = prompt.includes("before selecting a source");
-          const names = body.tools?.map(tool => tool.function.name).join() ?? "";
-          if (names !== (newRun ? "" : "pe_data_measure")) {
+          const names = body.tools?.map(tool => tool.function.name).sort().join() ?? "";
+          if (names !== (newRun ? "questionnaire" : "pe_data_measure,questionnaire")) {
             throw new Error("Unexpected PI tool catalog");
           }
           if (cancelling) {
