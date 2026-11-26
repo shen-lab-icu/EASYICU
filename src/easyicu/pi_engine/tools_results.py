@@ -324,7 +324,7 @@ _CJK_TERMS = {
     "急性肾损伤": "acute kidney injury aki",
     "肾脏替代": "renal replacement",
     "透析": "dialysis",
-    "升压药": "vasopressor",
+    "升压药": "vasopressor vasopressors",
     "去甲肾上腺素": "norepinephrine",
     "乳酸": "lactate",
     "血流动力学": "hemodynamic hemodynamics",
@@ -373,13 +373,15 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
     idf = {t: log1p((size - count + 0.5) / (count + 0.5)) for t, count in df.items()}
     ranked = {}
     for key, (freq, _, exact) in docs.items():
+        if exact:
+            ranked[key] = (0, 0.0, "")
+            continue
         hits = sorted(terms.intersection(freq))
         if not hits:
             continue
         norm = 1.2 * (0.25 + 0.75 * sum(freq.values()) / average)
         score = sum(idf[t] * (2.2 * freq[t]) / (freq[t] + norm) for t in hits)
-        # Exact matches retain packet and curated source order.
-        ranked[key] = (0, 0.0, "") if exact else (1, -score, key)
+        ranked[key] = (1, -score, key)
     for key in sorted(ranked, key=ranked.__getitem__)[: params.limit]:
         record = records[key]
         abstract = docs[key][1]
@@ -389,6 +391,8 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
                 item[field] = int(item[field])
         snippets = (part[:600].strip() for part in re.split(r"\r?\n|(?<=[.!?])\s+", abstract))
         safe = (part for part in snippets if part and not _unsafe_text(part))
+        # Stable sorting breaks token-overlap ties by legacy substring overlap.
+        safe = sorted(safe, key=lambda s: -sum(word in s.casefold() for word in legacy_words))
         if snippet := max(safe, key=lambda s: len(terms & set(_lit_tokens(s))), default=""):
             item["abstract"] = snippet
         matches[key] = item

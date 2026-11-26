@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -15,6 +16,9 @@ PACKET = (
     ("zeta_tie", "Benchmark cohort", ""),
     ("alpha_tie", "Benchmark cohort", ""),
     ("resp_zh", "潮气量研究", ""),
+    ("pna_zh", "重症肺炎临床队列", "背景。重症肺炎治疗。"),
+    ("vaso_pl", "Sepsis Management with Vasopressors",
+     "Intro sentence. We evaluated vasopressors in septic ICU cohorts."),
 )
 
 
@@ -40,8 +44,9 @@ def search(tmp_path):
     )
     tool = next(tool for tool in TOOLS if tool.name == "pe_literature_search")
 
-    def run(query, limit=8):
-        result = tool.run(tool.params.model_validate({"query": query, "limit": limit}), context)
+    def run(query, limit=8, *, packet_override=packet):
+        params = tool.params.model_validate({"query": query, "limit": limit})
+        result = tool.run(params, replace(context, literature_packet=packet_override))
         assert result.status == "ok"
         return result.data["citations"]
 
@@ -78,3 +83,21 @@ def test_exact_matches_keep_legacy_order_and_partial_matches_tie_by_key(search):
     assert list(search("BENCHMARK", limit=2)) == ["zeta_tie", "alpha_tie"]
     assert list(search("benchmark unlisted", limit=2)) == ["alpha_tie", "zeta_tie"]
     assert "strobe_2007" in search("STROBE")
+
+
+def test_legacy_exact_records_keep_order(search):
+    assert list(search("guideline"))[:2] == ["kdigo_aki_2012", "strobe_2007"]
+    assert list(search("vasopressor"))[:2] == ["shock_z", "vaso_pl"]
+    assert next(iter(search("outcome"))) == "vent"
+    assert list(search("研究")) == ["resp_zh"]
+    assert list(search("肺炎")) == ["pna_zh"]
+    assert list(search("the"))[:2] == ["shock_z", "aki_a"]
+    assert list(search("")) == [key for key, _, _ in PACKET]
+
+
+def test_plural_snippet_and_cjk_match(search, tmp_path):
+    assert search("sepsis vasopressor")["vaso_pl"]["abstract"].startswith("We evaluated vasopressors")
+    assert "vaso_pl" in search("升压药")
+    (tmp_path / "references.bib").touch()
+    for packet in (None, tmp_path):
+        assert list(search("guideline", packet_override=packet))[:2] == ["kdigo_aki_2012", "strobe_2007"]
