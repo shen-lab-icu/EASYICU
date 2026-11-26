@@ -382,8 +382,10 @@ def test_g2b_primary_endpoint_sections(ctx, monkeypatch):
     from easyicu.pi_engine import tools_results
 
     freeze(
-        ctx, monkeypatch, {"id": "primary"},
-        {"id": "follow-up", "outcome": {"key": "follow_up"}},
+        ctx, monkeypatch, {"id": "28-day mortality", "outcome": {"key": "mort_28d"}},
+        {"id": "follow-up", "outcome": {"key": "icu_death"}},
+        {"id": "duplicate A", "outcome": {"key": "shared"}},
+        {"id": "duplicate B", "outcome": {"key": "shared"}},
         {"id": "secondary", "priority": "secondary", "outcome": {"key": "secondary"}},
     )
     assert record(ctx, estimate(endpoint_id="primary"))["status"] == "ok"
@@ -392,12 +394,16 @@ def test_g2b_primary_endpoint_sections(ctx, monkeypatch):
     monkeypatch.setattr(tools_results, "render_pdf_for_run", lambda **_: SimpleNamespace(success=True, pdf_path=pdf))
     sections = dict.fromkeys(
         ("title", "abstract", "introduction", "methods", "results", "discussion", "limitations", "conclusion"),
-        "Synthetic response and follow-up outcomes.",
+        "Synthetic 28-day mortality. 主要终点icu_death如下。Duplicate A and duplicate B.",
     )
     tool = "pe_results_write_manuscript"
     for section in ("abstract", "results"):
-        incomplete = sections | {section: "Synthetic response and follow-upstream outcomes."}
-        result = dispatch(tool, {"sections": incomplete}, ctx)
-        assert result["error_code"] == "primary_endpoint_missing"
-        assert result["data"]["gaps"] == {section: ["follow_up"]}
-    assert dispatch(tool, {"sections": sections}, ctx)["status"] == "ok"
+        result = dispatch(tool, {"sections": {**sections, section: "Synthetic prose."}}, ctx)
+        assert result["status"] == "ok"
+        assert result["data"]["missing_primary_endpoints"] == {
+            section: ["28-day mortality", "follow-up", "duplicate A", "duplicate B"],
+        }
+    result = dispatch(tool, {"sections": {**sections, "results": "Mort 28d, follow-upstream and shared."}}, ctx)
+    assert result["data"]["missing_primary_endpoints"] == {"results": ["follow-up", "duplicate A", "duplicate B"]}
+    covered = dispatch(tool, {"sections": sections}, ctx)
+    assert covered["status"] == "ok" and "missing_primary_endpoints" not in covered["data"]

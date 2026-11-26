@@ -550,15 +550,19 @@ def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[
         return {}
     primary = [item for item in protocol.endpoints if item.priority == "primary"]
     names = [item.outcome.key.removeprefix("custom:") for item in primary]
-    labels = [item.id if names.count(name) > 1 else name for item, name in zip(primary, names, strict=True)]
+    labels = [(item.id, name if names.count(name) == 1 else item.id) for item, name in zip(primary, names, strict=True)]
 
     def words(text: str) -> str:
-        return " " + re.sub(r"[\W_]+", " ", text.casefold()).strip() + " "
+        return re.sub(r"[\W_]+", " ", text.casefold()).strip()
 
     missing = {}
     for section in ("abstract", "results"):
         body = words(prose[section])
-        if gaps := [label for label in labels if words(label) not in body]:
+        gaps = [
+            label for label, key in labels
+            if not re.search(rf"(?<![a-z0-9])(?:{re.escape(words(label))}|{re.escape(words(key))})(?![a-z0-9])", body)
+        ]
+        if gaps:
             missing[section] = gaps
     return missing
 
@@ -571,12 +575,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             return _error("invalid_results_document", "Record a valid aggregate results document before rendering.")
         try:
             prose = params.sections.model_dump()
-            if not ctx.config.subagents and (missing := _missing_primary_endpoints(prose, ctx)):
-                return ToolResult(
-                    status="error", error_code="primary_endpoint_missing",
-                    summary="Cover each primary endpoint in both Abstract and Results.",
-                    data={"gaps": missing},
-                )
+            gaps = {} if ctx.config.subagents else _missing_primary_endpoints(prose, ctx)
             sections = {
                 spec.key: _ensure_section_heading(spec, prose[spec.key])
                 for spec in manuscript_section_specs()
@@ -622,8 +621,9 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
+    advisory = {"missing_primary_endpoints": gaps} if gaps else {}
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
-                      data={**coverage}, files=list(_MANUSCRIPT))
+                      data={**coverage, **advisory}, files=list(_MANUSCRIPT))
 
 
 def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ctx: ToolContext) -> dict:
