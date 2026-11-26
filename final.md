@@ -37,7 +37,7 @@ Per-file pytest results:
 - `tests/pi_engine/test_s732_rvx3_replay_definitions.py`: `pytest exit 0, 9 passed, 0 failed` (`checks/tests_pi_engine_test_s732_rvx3_replay_definitions.py.log`).
 - `tests/pi_engine/test_xr_replicate.py`: `pytest exit 0, 24 passed, 0 failed` (`checks/tests_pi_engine_test_xr_replicate.py.log`).
 - `tests/core/test_api_cohort.py`: `pytest exit 0, 11 passed, 0 failed` (`checks/tests_core_test_api_cohort.py.log`).
-- `tests/core/test_d2_storage_owner_decides_missing.py`: `pytest exit 0, 4 passed, 0 failed` (`checks/tests_core_test_d2_storage_owner_decides_missing.py.log`).
+- `tests/core/test_d2_storage_owner_decides_missing.py`: `pytest exit 0, 6 passed, 0 failed` (`checks/tests_core_test_d2_storage_owner_decides_missing.py.log`).
 - `tests/core/test_patient_filter_correctness.py`: `pytest exit 0, 59 passed, 0 failed` (`checks/tests_core_test_patient_filter_correctness.py.log`).
 - `tests/core/test_review_source_integrity.py`: `pytest exit 0, 19 passed, 0 failed` (`checks/tests_core_test_review_source_integrity.py.log`).
 - `tests/core/test_storage_readers_validated.py`: `pytest exit 0, 14 passed, 0 failed` (`checks/tests_core_test_storage_readers_validated.py.log`).
