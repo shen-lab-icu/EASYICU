@@ -225,6 +225,15 @@ def load_concept_cached(
     sidecar on write and verified on read (unsigned/tampered entries are
     deleted and recomputed).
     """
+    from collections.abc import Mapping
+
+    versions = kwargs.get("definition_versions")
+    if isinstance(versions, Mapping) and versions.get("sep3") == "zero_baseline":
+        from .concepts import _check_sep3_baseline_mix
+
+        concepts = [concepts] if isinstance(concepts, str) else list(concepts)
+        _check_sep3_baseline_mix(concepts)
+
     return _load_concept_cached_impl(
         concepts,
         source,
