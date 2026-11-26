@@ -48,6 +48,13 @@ def test_staged_binding_and_identity(tmp_path):
     assert (identity["kind"], identity["release"], identity["source_id"]) == ("synthetic", "synthetic", "synthetic_demo")
 
 
+def test_full_binding_rejects_demo_label(tmp_path):
+    ctx = context(tmp_path, "evaluator_snapshot")
+    ctx.source["label"] = "miiv_demo"
+    findings = validators._source(document("MIMIC-IV Demo"), validators._SourceParams(), ctx)
+    assert list(findings)
+
+
 @pytest.mark.parametrize("binding,scope", [("public_demo", "demo"), ("evaluator_snapshot", "full")])
 def test_manuscript_source(tmp_path, monkeypatch, binding, scope):
     ctx = context(tmp_path, binding)

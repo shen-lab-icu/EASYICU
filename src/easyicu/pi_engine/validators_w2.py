@@ -1371,6 +1371,8 @@ def _source(
     expected = ctx.source.get("database")
     bound, label = bound_source_info(ctx.source)
     accepted = {normalize_database_name(str(expected)), normalize_database_name(bound), normalize_database_name(label or bound)}
+    if ctx.source.get("binding") == "evaluator_snapshot":
+        accepted = {name for name in accepted if not name.endswith("_demo")}
     if isinstance(expected, str) and normalize_database_name(document.database.replace(" ", "-")) not in accepted:
         yield _issue(
             "results_source_mismatch",
