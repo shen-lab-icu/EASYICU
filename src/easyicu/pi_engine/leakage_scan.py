@@ -55,12 +55,13 @@ def scan_analysis_code(
             yield from _post(c, nxt)
         yield sc, n
 
-    def _deps(n):
+    def _deps(n, sc):
         if isinstance(n, ast.Name):
-            return ({n.id} | deps.get(n.id, set())) - mods
-        sk = n.func if isinstance(n, ast.Call) and _name(n.func) in _FT else 0
+            return ({n.id} | deps.get((sc, n.id), set())) - mods
+        f = n.func if isinstance(n, ast.Call) else None
+        sk = f if isinstance(f, ast.Name) or _name(f) in _FT else 0
         it = ast.iter_child_nodes(n) if n else ()
-        return {x for c in it if c is not sk for x in _deps(c)}
+        return {x for c in it if c is not sk for x in _deps(c, sc)}
 
     def _cols(n: ast.AST | None) -> list[str]:
         if isinstance(n, ast.Constant):
@@ -108,7 +109,7 @@ def scan_analysis_code(
                 if not isinstance(n.targets[0], ast.Name):
                     continue
                 tid, val = n.targets[0].id, n.value
-                binds[tid], deps[tid] = (cols := _cols(val)), _deps(val)
+                binds[tid], deps[sc, tid] = (cols := _cols(val)), _deps(val, sc)
                 assignments[tid] = assignments.get(_name(val), val)
                 if _name(getattr(val, "func", None)).endswith(_KF):
                     al[tid] = "KFold"
@@ -128,11 +129,13 @@ def scan_analysis_code(
                 inline = isinstance(rv, ast.Call) and rc.endswith(_KF)
                 if nm in _SPLITS or (nm == "split" and (inline or rc == "KFold")):
                     sp.setdefault(sc, seq)
-                    sd.setdefault(sc, set()).update(_deps(a0))
+                    sd.setdefault(sc, set()).update(_deps(a0, sc))
                     if nm == "train_test_split" and isinstance(a0, ast.Name):
                         u.add((sc, a0.id))
                 elif nm in ("fit", "fit_transform") and rv is not None:
-                    fits.append((sc, seq, ln, rc, getattr(a0, "id", ""), n, _deps(a0)))
+                    fits.append(
+                        (sc, seq, ln, rc, getattr(a0, "id", ""), n, _deps(a0, sc))
+                    )
                     preds.extend((c, ln) for c in _cols(a0))
                 f = kw.get("formula") or (a0 if nm in _FCALLS else None)
                 for s in _cols(f):
