@@ -648,11 +648,17 @@ def _question(params: _Question, _ctx: ToolContext) -> ToolResult:
 def _typed_requirement(params: _TypedRequirement, _ctx: ToolContext) -> ToolResult:
     decision = matcher.match(params.requirement, authority=params.authority, dictionary=params.dictionary,
                              facts=params.facts, gaps=params.gaps)
-    if decision.state == "covered":
-        return _feedback(())
-    return _feedback([_finding(f"typed_requirement_{decision.state}", "The typed question part has unresolved coverage.",
-                               "Bind the exact concept, time and method to applicable recorded facts, or record the verified gap.",
-                               _PLAN, severity="error" if decision.state == "not_covered" else "warning")])
+    return _typed_findings((decision,))
+
+
+def _typed_findings(decisions):
+    return _feedback(_typed_finding(decision) for decision in decisions if decision.state != "covered")
+
+
+def _typed_finding(decision):
+    return _finding(f"typed_requirement_{decision.state}", "The typed question part has unresolved coverage.",
+             "Bind the exact concept, time and method to applicable recorded facts, or record the verified gap.",
+             _PLAN, severity="error" if decision.state == "not_covered" else "warning")
 
 
 def _is_delivered(ctx: ToolContext, relative: str) -> bool:
@@ -715,15 +721,16 @@ _MISSING_PRODUCERS = {
     "event_semantics": "R3 aggregate audit (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
-    "typed_requirement": "typed question/requirement record (G2/G7)",
-    "question_requirements": "typed question/requirement record (G2/G7)",
     "figure_boundaries": "figure claim-boundary record (BK-val)",
     "target_trial": "typed population/context record (G4b)",
     "sensitivity_counts": "sensitivity producer model/call matching (G5)",
     "robustness_independence": "sensitivity producer model/call matching (G5)",
     "calibration_direction": "typed estimate-direction record (G5)",
 }
+_QUESTION_PRODUCER = "typed question/requirement record (G2/G7)"
 _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
+    "question_requirements",
+    "typed_requirement",
     "aggregations",
     "nominal_groups",
     "method_compatibility",
@@ -827,6 +834,24 @@ class _ReplayError(Exception):
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
     from .tools_results import WriteManuscriptParams, _literature_bundle
+
+    if name in ("question_requirements", "typed_requirement"):
+        try:
+            protocol = latest_protocol(ctx)
+        except FileNotFoundError:
+            raise _MissingRecord(_QUESTION_PRODUCER) from None
+        bundle = protocol._question_record if protocol is not None else None
+        if (
+            not isinstance(bundle, Mapping)
+            or not isinstance(bundle.get("typed"), list)
+            or not bundle["typed"]
+            or not isinstance(bundle.get("plan"), Mapping)
+            or not isinstance(bundle.get("record"), Mapping)
+        ):
+            raise _MissingRecord(_QUESTION_PRODUCER)
+        if name == "typed_requirement":
+            return {"typed": bundle["typed"]}
+        return {"plan": bundle["plan"], "record": bundle["record"]}
 
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
@@ -966,6 +991,12 @@ def _run_recorded(name, legacy, run, params, ctx):
     if params.from_records:
         try:
             recorded = _record_inputs(name, ctx, notes)
+            if name == "typed_requirement":
+                try:
+                    parts = [typing_contract.PartResult.model_validate(part) for part in recorded["typed"]]
+                except ValidationError:
+                    raise _MissingRecord(_QUESTION_PRODUCER) from None
+                return _typed_findings(part.decision for part in parts)
             replay_status = recorded.pop("_replay_status", None)
             args.update(recorded)
         except _ReplayError as error:
