@@ -32,6 +32,7 @@ from easyicu.research_agent.reporting.manuscript_sections import (
     _ensure_section_heading,
     manuscript_section_specs,
 )
+from easyicu.research_agent.reporting.reporting_checklist import build_record_checklist, build_strobe_checklist
 from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
@@ -549,8 +550,18 @@ def _with_table_one(document: ResultsDocument, ctx: ToolContext) -> ResultsDocum
     return document
 
 
-def _reporting_advice(bibliography: LiteratureBundle) -> dict[str, Any]:
+def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str, Any]:
     items: dict[str, Any] = {}
+    for name, build in (("RECORD", build_record_checklist), ("STROBE", build_strobe_checklist)):
+        try:
+            checklist = build(evidence_records=(), bound_manuscript=markdown)
+            items[name] = {
+                item.item_id: {"status": item.status, "message": item.statement}
+                for item in checklist.items
+                if item.status in {"open", "partial", "researcher_to_complete"}
+            }
+        except Exception:
+            items[name] = {"status": "unavailable"}
     try:
         findings = verify_literature_reference_completeness(bibliography)
         items["incomplete_literature_references"] = {
@@ -614,7 +625,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
-    advisory = _reporting_advice(bibliography)
+    advisory = _reporting_advice(markdown, bibliography)
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
                       data={**coverage, "advisory": advisory}, files=list(_MANUSCRIPT))
 
