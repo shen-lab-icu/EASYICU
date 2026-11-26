@@ -47,7 +47,7 @@ function buildTypedPayload(
   if (params?.confirm_point !== undefined && !CONFIRM_POINTS.includes(params.confirm_point)) {
     return { error: "unknown confirmation point" };
   }
-	if (!params || typeof params !== "object" || !Array.isArray(params.questions) || !params.questions.length || !params.questions.length || params.questions.some((q) => !q || typeof q.id !== "string" || !q.id.trim() || typeof q.prompt !== "string" || !Array.isArray(q.options) || !q.options.length || !q.options.length || q.options.some((o) => !o || typeof o.value !== "string" || !o.value.trim() || typeof o.label !== "string")) || (p !== undefined && (typeof p !== "object" || p === null || Array.isArray(p)))) return { error: "invalid input" };
+	if (!params || typeof params !== "object" || !Array.isArray(params.questions) || !params.questions.length || params.questions.some((q) => !q || typeof q.id !== "string" || !q.id.trim() || typeof q.prompt !== "string" || !Array.isArray(q.options) || !q.options.length || q.options.some((o) => !o || typeof o.value !== "string" || !o.value.trim() || typeof o.label !== "string")) || (p !== undefined && (typeof p !== "object" || p === null || Array.isArray(p)))) return { error: "invalid input" };
   const keys = Object.keys(p ?? {});
   if (p !== undefined && !keys.length) return { error: "empty checkpoint payload" };
 	if (point === "data_source" || point === "export") {
