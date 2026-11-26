@@ -2896,7 +2896,21 @@ def _callback_avpu(
         value_column="avpu",
     )
 
-def _compute_hourly_norepi_equiv(
+# ricu conversion factors on hourly means (docs/mimiccode_deviations.md:25).
+NOREPI_EQUIV_DEFINITIONS = ("ricu_hourly_mean",)
+
+
+def _validate_norepi_equiv_definition(compute):
+    @wraps(compute)
+    def select(tables, ctx, *, norepi_equiv_definition=NOREPI_EQUIV_DEFINITIONS[0]):
+        if norepi_equiv_definition not in NOREPI_EQUIV_DEFINITIONS:
+            raise ValueError(f"norepi_equiv_definition: {NOREPI_EQUIV_DEFINITIONS!r}")
+        return compute(tables, ctx)
+    return select
+
+
+@_validate_norepi_equiv_definition
+def _callback_norepi_equiv(
     tables: Dict[str, ICUTable],
     ctx: ConceptCallbackContext,
 ) -> ICUTable:
@@ -2982,22 +2996,6 @@ def _compute_hourly_norepi_equiv(
         index_column=index_column,
         value_column="norepi_equiv",
     )
-
-# ricu conversion factors on hourly means (docs/mimiccode_deviations.md:25).
-NOREPI_EQUIV_DEFINITIONS = ("ricu_hourly_mean",)
-
-
-@wraps(_compute_hourly_norepi_equiv, assigned=())
-def _callback_norepi_equiv(
-    tables: Dict[str, ICUTable],
-    ctx: ConceptCallbackContext,
-    *,
-    norepi_equiv_definition: str = NOREPI_EQUIV_DEFINITIONS[0],
-) -> ICUTable:
-    if norepi_equiv_definition not in NOREPI_EQUIV_DEFINITIONS:
-        raise ValueError(f"norepi_equiv_definition must be one of {NOREPI_EQUIV_DEFINITIONS!r}")
-    return _compute_hourly_norepi_equiv(tables, ctx)
-
 
 def _callback_sofa_component(
     func: Callable[..., pd.Series],

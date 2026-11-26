@@ -36,6 +36,7 @@ from typing import Iterable, Optional, Sequence, Union
 #: so results cached by an older implementation are not reused. The code
 #: digest below catches a missed bump wherever the sources are readable.
 CONCEPT_COMPUTATION_VERSION = "2026-11-11.1"
+DEFAULT_DEFINITION_VERSION = "v1"
 
 #: Package subdirectories (relative to the ``easyicu`` package) whose ``.py``
 #: files compute concept values: the resolver and its callbacks, scores, unit,
@@ -122,9 +123,7 @@ _NEE_HOOKS = ("concept/definition_identity.py", "concept/__init__.py", "api/cach
 def norepi_option_digest() -> str:
     return _digest_files(_package_root() / name for name in _NEE_MODULES + _NEE_HOOKS)
 # END NEE OPTION
-def _update_code_digest(digest, name: str, payload: bytes) -> None:
-    encoded = name.encode("utf-8")
-    digest.update(len(encoded).to_bytes(8, "big") + encoded)
+def _update_code_payload(digest, payload: bytes) -> None:
     digest.update(len(payload).to_bytes(8, "big") + payload)
 
 
@@ -151,6 +150,8 @@ def _code_digest(package_root: Optional[Path]) -> str:
         if name in _NEE_MODULES:
             continue
         # END NEE OPTION
+        encoded = name.encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big") + encoded)
         if path is None:
             payload = b"<absent>"
         else:
@@ -166,9 +167,8 @@ def _code_digest(package_root: Optional[Path]) -> str:
             blocks = rb"(?ms)^ *# BEGIN NEE OPTION\n.*?^ *# END NEE OPTION\n"
             payload = re.sub(blocks, b"", payload)
         # END NEE OPTION
-        _update_code_digest(digest, name, payload)
+        _update_code_payload(digest, payload)
     return "sha256:" + digest.hexdigest()
-
 
 @lru_cache(maxsize=1)
 def concept_code_digest() -> str:
@@ -198,22 +198,17 @@ def _canonical(value: object) -> object:
     return str(value)
 
 
-
-DEFAULT_DEFINITION_VERSION = "v1"
-
-
 @lru_cache(maxsize=1)
 def _definition_entries() -> dict[str, dict]:
-    root = resources.files("easyicu.data")
-    entries = {}
-    for name in ("concept-dict.json", "sofa2-dict.json"):
-        entries.update(json.loads(root.joinpath(name).read_text(encoding="utf-8")))
-    return entries
+    from ..resources import _load_package_json
+
+    primary = _load_package_json("concept-dict.json")
+    return primary | _load_package_json("sofa2-dict.json")
 
 
 def resolve_definition_id(concept_key: str, *, version: str | None = None) -> str:
-    """Resolve a packaged concept's current definition ID."""
-    current = _definition_entries()[concept_key].get("definition_version", DEFAULT_DEFINITION_VERSION)
+    entry = _definition_entries()[concept_key]
+    current = entry.get("definition_version", DEFAULT_DEFINITION_VERSION)
     if version is not None and version != current:
         raise ValueError(f"{concept_key}: selectable versions: {current!r}")
     return f"{concept_key}@{current}"
@@ -222,28 +217,29 @@ def resolve_definition_id(concept_key: str, *, version: str | None = None) -> st
 def _callback_code_digest(callback) -> str:
     callback = inspect.unwrap(callback)
     source = dedent(inspect.getsource(callback))
-    tree = ast.parse("{" + source + "}" if callback.__name__ == "<lambda>" else source)
+    tree = ast.parse(f"{{{source}}}" if callback.__name__ == "<lambda>" else source)
     if isinstance(tree.body[0], ast.FunctionDef):
-        tree.body[0].name = "callback"
+        tree.body[0].decorator_list = []
     bindings = {
-        name: _callback_code_digest(value) if inspect.isfunction(value) else value
-        for name, value in inspect.getclosurevars(callback).nonlocals.items()
+        key: _callback_code_digest(value) if inspect.isfunction(value) else value
+        for key, value in inspect.getclosurevars(callback).nonlocals.items()
     }
-    digest = hashlib.sha256()
-    _update_code_digest(digest, callback.__module__, ast.dump(tree).encode("utf-8"))
-    digest.update(json.dumps(_canonical(bindings), sort_keys=True).encode("utf-8"))
+    digest = hashlib.sha256(ast.dump(tree).encode())
+    encoded = json.dumps(_canonical(bindings), sort_keys=True).encode()
+    _update_code_payload(digest, encoded)
     return digest.hexdigest()
 
 
 def concept_definition_digest(concept_key: str) -> str:
-    """Hash a packaged definition entry and its bound concept callback."""
     from .callbacks import CALLBACK_REGISTRY
 
-    entry = _definition_entries()[concept_key]
-    definition = {key: value for key, value in entry.items() if key not in ("definition_version", "definition_id")}
-    callback = CALLBACK_REGISTRY[entry["callback"]] if entry.get("callback") else None
-    payload = [definition, _callback_code_digest(callback) if callback is not None else None]
-    encoded = json.dumps(_canonical(payload), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    entry = _definition_entries()[concept_key].copy()
+    entry.pop("definition_version", None)
+    entry.pop("definition_id", None)
+    callback = entry.get("callback")
+    bound = _callback_code_digest(CALLBACK_REGISTRY[callback]) if callback else None
+    payload = _canonical([entry, bound])
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()[:12]
 
 
