@@ -3163,8 +3163,9 @@
   }
  },
  "bmi": {
-  "min": 8,
-  "max": 70,
+  "definition_version": "v2",
+  "min": 10,
+  "max": 100,
   "concepts": [
    "weight",
    "height"
@@ -4755,6 +4756,7 @@
   }
  },
  "cvp": {
+  "definition_version": "v2",
   "unit": [
    "mmHg",
    "mm Hg"
@@ -4774,6 +4776,7 @@
   "_comment": "R6-F008 supersedes the round-4 artefact exclusions and SIC/HiRID caps: R2 retains 30-50 mmHg inclusively with high-value, arterial-proximity and isolated-spike flags in cvp_qc. Only values outside the existing -5 to 50 bounds are dropped. SIC uses invasive arterial diastolic item 702; absent evidence is flagged, never a reason to cap at 30. cvp_raw retains its existing source-specific bounds and charted values."
  },
  "cvp_raw": {
+  "definition_version": "v2",
   "unit": [
    "mmHg",
    "mm Hg"
@@ -4800,7 +4803,7 @@
      ],
      "table": "numericitems",
      "sub_var": "itemid",
-     "callback": "transform_fun(na_below(1))",
+     "callback": "transform_fun(na_below(-5))",
      "_comment": "2026-11-03 audit round 2 (H3): 20926 is the high-frequency transducer channel; its values <= 0 (5.6%) are artefacts and are dropped. 6655 (manual) is unchanged. | 2026-11-04 audit round 3 (M H3): validated manual 6655 is preferred in each hour; 20926 (about 60 points per hour) fills the other hours.",
      "source_channel": "transducer"
     }
@@ -5169,6 +5172,7 @@
   }
  },
  "death": {
+  "definition_version": "v2",
   "class_name": "lgl_cncpt",
   "description": "in hospital mortality",
   "omopid": 4306655,
@@ -5198,7 +5202,7 @@
    "eicu_demo": [
     {
      "table": "patient",
-     "index_var": "unitdischargeoffset",
+     "index_var": "hospitaldischargeoffset",
      "val_var": "hospitaldischargestatus",
      "callback": "transform_fun(comp_na(`==`, 'Expired'))",
      "class_name": "col_itm"
@@ -22190,7 +22194,7 @@
   "canonical_definition": true,
   "requires_explicit_opt_in": false,
   "definition_source": "Sepsis-3 JAMA 2016",
-  "definition_version": "2016",
+  "definition_version": "2016-v2",
   "clinical_contract_id": "sepsis3_2016",
   "omopid": 132797,
   "category": "outcome",
@@ -22586,6 +22590,7 @@
   }
  },
  "susp_inf": {
+  "definition_version": "v2",
   "concepts": [
    "abx",
    "samp",
@@ -38790,6 +38795,7 @@
   "class_name": "rec_cncpt"
  },
  "cvp_qc": {
+  "definition_version": "v2",
   "class_name": "chr_cncpt",
   "description": "Central venous pressure quality flags",
   "category": "vitals",

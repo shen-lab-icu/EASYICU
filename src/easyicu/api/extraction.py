@@ -2923,6 +2923,9 @@ def _load_concept_bounds_map():
             stacklevel=2,
         )
         bounds = {}
+    if "bmi" in bounds:
+        # The published BMI series retains its historical export bounds.
+        bounds["bmi"] = (8.0, 70.0)
     _CONCEPT_BOUNDS_CACHE = bounds
     return bounds
 

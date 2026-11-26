@@ -9,7 +9,7 @@
   "canonical_definition": false,
   "requires_explicit_opt_in": true,
   "definition_source": "SOFA-2 Table 2 + Sepsis-3 sensitivity adaptation",
-  "definition_version": "2025-sensitivity-v1",
+  "definition_version": "2025-sensitivity-v2",
   "clinical_contract_id": "sepsis3_sofa2_sensitivity_2025",
   "category": "outcome",
   "callback": "sep3_sofa2",
