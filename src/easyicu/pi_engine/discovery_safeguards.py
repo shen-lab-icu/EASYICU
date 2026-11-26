@@ -366,7 +366,7 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             inputs = {spec.outcome.key, *model_covariates}
             inputs.update((exposure_key,) if exposure_key else ())
             payload["_question_record"] = _build_question_record(
-                spec, payload, described if variables is not None else inputs
+                spec, payload, inputs | described if variables is not None else inputs
             )
         canonical = canonical_json(payload)
     except (KeyError, TypeError, ValueError):
