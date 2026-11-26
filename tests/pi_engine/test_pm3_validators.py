@@ -337,3 +337,37 @@ def test_row89_licence_disclosure_profiles(delivery, db, src, ev, codes):
     doc.estimates[0].events = ev
     _write_results(ctx, **doc.model_dump())
     assert _codes(_run(ctx, "validators_small_cells")) == codes
+
+
+def test_vital_exemption_requires_claim_evidence(delivery):
+    doc, m = _write_results(delivery), ["number_role_mismatch"]
+    t, (e0, e1) = doc.tables[0], doc.estimates
+    e0.measure, e0.estimate, e0.p_value = "OR", 1.85, 0.42
+    e0.ci_low, e0.ci_high, e1.measure, e1.estimate = 1.05, 2.40, "HR", 1.24
+    t.title, t.columns = "Table 1. Baseline characteristics", ["Var", "Mean", "SD"]
+    t.rows = [["Lactate (mmol/L)", 1.85, 0.6], ["Heart rate (bpm)", 92, 18]]
+    t.rows.append(["Respiratory rate", 18, 4])
+    p1 = "Cox regression showed HR 1.85 (1.05-2.40).\nMultivariable Cox model showed HR 1.85 (p = 0.42).\nThe adjusted RR was 1.85.\nThe adjusted HR was 1.85.\nHR 92 bpm and RR 18 breaths/min."
+    p2 = "Adjusted for Table 1 covariates, HR was 1.85 (p = 0.42).\nBaseline heart rate predicted mortality (HR 1.85, 1.05-2.40).\nElevated respiratory rate yielded RR 1.85 (p = 0.42)."
+    for tbls, prose, want in (([t], p1, m * 4), ([], p2, m * 3)):
+        doc.tables = tbls
+        _write_results(delivery, **doc.model_dump())
+        _write_manuscript(delivery, prose)
+        assert _codes(_run(delivery, "numeric_audit_manuscript")) == want
+
+
+def test_aux_column_header_token_boundaries(delivery):
+    doc = _write_results(delivery, estimates=[])
+    t, r1 = doc.tables[0], [["AUROC", 0.82, 0.81, 0.79]]
+    c1 = ["Metric", "MIMIC-IV", "HiRID", "Sensitivity"]
+    c2 = ["Metric", "Sepsis cohort", "Baseline", "95% CI lower", "SE"]
+    r2 = [["Hazard ratio", 1.35, 1.2, 1.05, 0.12], ["AUROC", 0.81, 0.77, 0.7, 0.04]]
+    p1 = "MIMIC-IV AUROC was 0.82.\nHiRID AUROC was 0.81.\nSensitivity analysis AUROC was 0.79."
+    p2 = "In the sepsis cohort, HR was 1.35.\nIn the sepsis cohort, AUROC was 0.81.\nBaseline HR was 1.20 and AUROC was 0.77.\nAUROC was 0.70.\nHR was 0.12.\nAUROC was 0.04."
+    w2 = ["metric_claim_mismatch", "number_role_mismatch", "metric_claim_mismatch"]
+    for cols, rows, prose, want in ((c1, r1, p1, []), (c2, r2, p2, w2)):
+        t.title, t.columns, t.rows = "Table 2", cols, rows
+        _write_results(delivery, **doc.model_dump())
+        _write_manuscript(delivery, prose)
+        assert _codes(_run(delivery, "numeric_audit_manuscript")) == want
+

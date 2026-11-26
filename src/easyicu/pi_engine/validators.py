@@ -75,7 +75,9 @@ _DB_VER = r"(?i)(?:\s+\(?|\()(?:v(?:er\w*)?\.?\s*\d+|\d+\.\d+)(?:\.\d+)*\s*\)?$"
 _DELTA_CUE = re.compile(r"(?:delta|change|diff|improv|gain|drop|Δ)\w*\s*(?:in\s+)?$", re.I)
 _CI_LVL = r"(?i)(?<![A-Za-z0-9_.])9[059]\s*%\s*(?:CI|CrI|confidence\s+interval)\b"
 _VITAL_U = r"(?i)^\s*(?:\([^)\n]+\)\s*)?(?:bpm|(?:beat|breath)?s?/min|min[-−]1|min⁻¹)"
-_VITAL_C = r"(?i)\b(?:bpm|mmhg|vitals?|(?:heart|respiratory)\s+rate|table\s*1)\b|/min\b"
+_VITAL_C = r"(?i)\b(?:bpm|(?:heart|respiratory)\s+rate)\b|/min\b"
+_STAT_A = r"(?i)[\s,(\[;]*(?:with\s+)?(?:(?:9[059]\s*%\s*)?(?:CI|CrI|confidence\s+interval)\b|p(?:[ _-]?value)?\s*[<>=≤≥]|\d+\.\d+\s*(?:[-–—,]|\bto\b)\s*\d+\.\d+)"
+_AUX_COL = r"(?i)(?:^|[^a-z])(?:ci|low(?:er)?|hi(?:gh)?|upper|sd|se)(?:$|[^a-z])"
 _OPT_P = r"(?:\s*\((?:[^0-9)\n]|9[059]\s*%\s*(?:CI|confidence\s+interval)){1,30}\))?"
 _ROLE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(a?(?:OR|HR|RR)|IRR|[sS]HR|RD|(?i:(?:adjusted\s+)?(?:odds|hazard|risk)\s+ratio|"
@@ -583,12 +585,12 @@ def _role_has(v: Decimal, pct: bool, r: str, dec: bool, pairs) -> bool:
 
 
 def _is_vital(line: str, m: re.Match[str], v: Decimal, vitals) -> bool:
-    a, w = line[m.end() : m.end() + 28], line[max(0, m.start() - 36) : m.end() + 28]
     if m[1] not in {"HR", "RR"}:
         return False
-    if re.match(_VITAL_U, a) or re.match(r"(?i)[\s,(\[]*(?:9[059]\s*%\s*)?CI\b", a):
-        return bool(re.match(_VITAL_U, a))
-    return bool(re.search(_VITAL_C, w)) or any(_matches(v, x) for x in vitals)
+    a = line[m.end() : m.end() + 32]
+    if re.match(_STAT_A, a):
+        return False
+    return bool(re.match(_VITAL_U, a)) or any(_matches(v, x) for x in vitals)
 
 
 def _line_claims(line: str, path: str, ln: int, roles, fams, pairs):
@@ -637,7 +639,7 @@ def _idx_tbl(doc: ResultsDocument, n: _Number, roles, fams) -> None:
         t, ri, ci = doc.tables[int(s[3])], int(s[5]), int(s[6])
         col, row = t.columns[ci], t.rows[ri]
         lbl = row[0] if ci and isinstance(row[0], str) else ""
-        aux = n.scale in {"p_value", "count"} or re.search(r"(?i)ci|low|hi|sd|se", col)
+        aux = n.scale in {"p_value", "count"} or re.search(_AUX_COL, col)
         if r := _mrole(col) or ("" if aux else _mrole(lbl)):
             roles.setdefault(r, []).append((n.value, n.scale))
         if f := _mfam(col) or ("" if aux else _mfam(lbl)):
@@ -645,7 +647,7 @@ def _idx_tbl(doc: ResultsDocument, n: _Number, roles, fams) -> None:
             if len(s) == 7 and ci + 2 < len(row) and "low" in t.columns[ci + 1].lower():
                 lo, hi = _decimal(str(row[ci + 1])), _decimal(str(row[ci + 2]))
             fams.setdefault(f, []).append((n.value, lo, hi))
-        elif not r and re.search(_VITAL_C, f"{t.title} {lbl} {col}"):
+        elif not r and not aux and re.search(_VITAL_C, f"{lbl} {col}"):
             roles.setdefault("_v", []).append(n.value)
 
 
