@@ -61,7 +61,6 @@ _IDENTIFIER = re.compile(
     r"|patient[a-z]*stayid|uniquepid|^(?:patient|subject|person|stay|hadm|admission|encounter|icustay)$",
     re.IGNORECASE,
 )
-_SUPPRESSED = "<10"
 
 
 class _Spec(BaseModel):
@@ -220,8 +219,7 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
         raise _MethodError("Model roles must use distinct non-identifier columns.")
     path = Path(params.table_path)
     if path.is_absolute() or path.parts[:1] != ("tables",) or ".." in path.parts or path.suffix != ".parquet":
-        error = _RiskSetMismatch if return_origin else _MethodError
-        raise error("Select a workspace Parquet table under tables/.")
+        raise _MethodError("Select a workspace Parquet table under tables/.")
     try:
         with SecureDirectory(ctx.workspace / path.parent) as directory:
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
@@ -454,11 +452,11 @@ def _describe_result(spec, table, ctx, missing_group=0):
                                 for cell in category_rows.itertuples())
                 smd = row.standardized_mean_difference
                 diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
-                rows.append([*prefix, f"level_{level}", count if safe or count == _SUPPRESSED else None,
+                rows.append([*prefix, f"level_{level}", count if safe or isinstance(count, str) else None,
                              float(row.percentage) if safe else None, *([None] * 5), *diagnostics])
             continue
         values = [None] * 5
-        if prefix[-1] != _SUPPRESSED:
+        if isinstance(prefix[-1], int):
             row = subset.iloc[0]
             if variable.summary != "median_iqr":
                 values[:2] = [row["mean"], row["sd"]]
@@ -854,7 +852,7 @@ def _trajectory(params, ctx):
             fields = dict(id=f"trajectory_{group}_{index}", label=f"{group} {feature}",
                           measure="mean", method="observed_data_diagonal_gmm_profile")
             n = _count(len(observed), ctx)
-            if n == _SUPPRESSED:
+            if isinstance(n, str):
                 estimates.append(Estimate(**fields, supported=False, unsupported_reason="small_cell"))
             else:
                 mean = float(observed.mean())

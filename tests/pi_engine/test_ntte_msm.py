@@ -1,3 +1,4 @@
+from math import log
 import json
 
 import numpy as np
@@ -5,8 +6,10 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from scipy.special import expit
+from scipy.stats import norm
 
 from easyicu.pi_engine import receipts
+from easyicu.pi_engine.discovery_safeguards import _primary
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
 from easyicu.pi_engine.tools_data import LANDMARK_HOURS_METADATA
 from easyicu.pi_engine.tools_results import _recorded_methods
@@ -61,6 +64,13 @@ def test_msm_fit_discloses_weights_and_keeps_rows_private(panel):
     assert data["truncation_quantiles"] == "(0.05, 0.95)"
     labels = {item["label"] for item in data["estimates"]}
     assert labels == {"treatment", "treatment_lag_1"}
+    primary, ref = _primary(data, model["treatment"], ctx)
+    assert primary.measure == "OR" and ref.endswith("_treatment")
+    for estimate in data["estimates"]:
+        coefficient = log(estimate["estimate"])
+        se = (log(estimate["ci_high"]) - coefficient) / norm.ppf(0.975)
+        assert estimate["p_value"] == pytest.approx(2 * norm.sf(abs(coefficient / se)), rel=1e-10, abs=0)
+    assert primary.p_value == data["estimates"][0]["p_value"]
     table = data["tables"][0]
     assert table["columns"] == ["period", "n", "weight_mean", "weight_min", "weight_max", "weight_ess",
                                 "raw_weight_ess", "censor_model", "trunc_low", "trunc_high"]

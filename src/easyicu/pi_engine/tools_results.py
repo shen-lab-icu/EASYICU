@@ -424,10 +424,8 @@ def _binds(call, estimate, endpoint, status):
     if endpoint.exposure and endpoint.exposure not in (exposures or covariates):
         return False
     term = endpoint.exposure if not exposures and len(covariates) > 1 else None
-    if roles.get("strategy") == "clone_censor":
-        term = None
-    elif roles.get("strategy") == "msm" and term is not None:
-        term = "treatment"
+    strategy = roles.get("strategy")
+    term = {"clone_censor": "risk_difference", "msm": "treatment"}.get(strategy, term)
     return (
         endpoint.outcome.key in outcomes
         and call.get("endpoint_id") == endpoint.id

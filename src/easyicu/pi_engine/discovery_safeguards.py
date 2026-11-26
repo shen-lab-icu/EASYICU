@@ -356,8 +356,13 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         exposure = model.get("onset_hours", model.get("treatment", group))
         if exposure is None and exposure_key in (model.get("covariates") or ()):
             exposure = exposure_key
-        model_covariates = model.get("covariates") or ()
-        if not set(model_covariates) <= columns or any(map(_unsafe_text, model_covariates)):
+        model_covariates = set(model.get("covariates") or ())
+        for role in ("confounder_history", "baseline", "inclusions", "exclusions"):
+            model_covariates.update(model.get(role) or ())
+        for role in ("censoring", "icu_exit_hours", "endpoint_observed"):
+            if column := model.get(role):
+                model_covariates.add(column)
+        if not model_covariates <= columns or any(map(_unsafe_text, model_covariates)):
             raise ValueError("Invalid model covariates")
         if not (_registered(spec, table) and bound and exposure == exposure_key):
             raise ValueError("Bind the registered exposure and outcome to the method roles.")
@@ -493,11 +498,16 @@ def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
 
 
 def _primary(data, exposure, ctx):
+    from .tools_methods_tte import CCW, MSM
+
     items = data.get("estimates")
     if not isinstance(items, list):
         items = []
-    matches = [row for row in items if isinstance(row, dict) and row.get("label") == exposure]
-    if not matches and len(items) == 1 and isinstance(items[0], dict):
+    terms = {CCW: "risk_difference", MSM: "treatment"}
+    matches = [
+        row for row in items if isinstance(row, dict) and row.get("label") == terms.get(row.get("method"), exposure)
+    ]
+    if len(items) == 1 and isinstance(items[0], dict) and items[0].get("method") not in terms:
         matches = items
     if len(matches) == 1 and matches[0].get("supported") is not False:
         try:

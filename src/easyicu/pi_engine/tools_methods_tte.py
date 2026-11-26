@@ -2,6 +2,7 @@ from functools import partial
 from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat, StrictInt, model_validator
+from scipy.special import ndtr
 from typing_extensions import TypeAliasType
 
 from easyicu.research_agent.contracts import time_varying_exposure as tve
@@ -51,8 +52,12 @@ class CloneCensorSpec(TrialSpec):
     @model_validator(mode="after")
     def _window(self):
         low, high = self.onset_window_hours
-        if not low <= 0 < high or self.grace_period_hours >= self.horizon_hours:
+        zero = self.time_zero_hours
+        if zero is None:
+            zero = self.landmark_hours or ccw.MIN_TIME_ZERO_HOURS
+        if not low <= 0 < high or int(zero) != zero:
             raise ValueError("Provide a valid admission-clock onset window and trial timing.")
+        ccw.TrialTiming(int(zero), self.grace_period_hours, self.horizon_hours)
         return self
 
 
@@ -123,21 +128,25 @@ def _clone_censor_weight(params, ctx):
     group = spec.group_id or spec.stay_id
     keys = tuple(dict.fromkeys((spec.stay_id, group)))
     frame, hours = m._read(params, ctx, cols, private=keys, risk_set=spec, return_origin=True)
-    zero = hours or 0
-    if int(zero) != zero or spec.time_zero_hours not in (None, zero):
-        raise m._RiskSetMismatch("time_zero_hours must match the recorded landmark or admission.")
+    zero = hours if hours is not None else spec.time_zero_hours
+    if zero is None or int(zero) != zero or spec.time_zero_hours not in (None, zero):
+        raise m._RiskSetMismatch("Set time_zero_hours for admission or match the recorded landmark hour.")
     if hours and set(roles.values()) & m._LANDMARK_RELATIVE_CLOCKS:
         raise m._RiskSetMismatch("Clone-censor timing columns must use the admission clock.")
+    try:
+        timing = ccw.TrialTiming(int(zero), spec.grace_period_hours, spec.horizon_hours)
+    except ccw.CloneCensorWeightError:
+        raise m._RiskSetMismatch("The recorded origin is incompatible with the declared trial timing.") from None
     inc, exc = frame[spec.inclusions], frame[spec.exclusions]
     flow = ccw.reconcile_eligibility(frame, inclusions=dict(inc.items()), exclusions=dict(exc.items()))
     rows = frame.take(flow.analysis_positions)
+    m._check_binary_terms(rows, spec.covariates, ctx)
     inputs = {name: rows[column] for name, column in roles.items()}
     flag = inputs["endpoint_observed"]
     m._binary(flag)
     inputs.update(endpoint_observed=flag.astype(bool), group_ids=rows[group])
     inputs.update(covariates=rows[spec.covariates], covariate_names=spec.covariates)
     inputs["onset_window_hours"] = spec.onset_window_hours
-    timing = ccw.TrialTiming(int(zero), spec.grace_period_hours, spec.horizon_hours)
     fit = ccw.estimate_clone_censor_weight(ccw.trial_stays(stay_ids=rows[spec.stay_id], **inputs), timing)
     weights = diagnostics.weight_summaries(fit)
     n = fit.eligible.n
@@ -176,7 +185,8 @@ def _clone_censor_weight(params, ctx):
     weight_rows = []
     for w in weights:
         arm = fit.arms[w.arm]
-        weight_rows.append([w.arm, w.truncated, count(w.n), w.mean, w.ess, *arm.truncation_bounds, arm.risk_truncated])
+        truncated = (*arm.truncation_bounds, arm.risk_truncated) if w.truncated else (None, None, None)
+        weight_rows.append([w.arm, w.truncated, count(w.n), w.mean, w.ess, *truncated])
     tables = [_table("ccw", "Ordered eligibility", "step excluded n_before n_remaining", flow_rows)]
     cols = "arm truncated n mean ess lower_cutoff upper_cutoff risk_truncated"
     tables.append(_table("ccw_weights", "Clone-censor weights", cols, weight_rows))
@@ -215,8 +225,9 @@ def _msm(params, ctx):
     count = partial(m._count, ctx=ctx)
     terms = ["treatment", *(f"treatment_lag_{lag}" for lag in model.treatment_lags)]
     effects = fit.estimates.set_index("term").rename(columns={"odds_ratio": "estimate"})
+    effects["p_value"] = 2 * ndtr(-(effects["coefficient"] / effects["standard_error"]).abs())
     stats = dict(n=count(n), events=count(events), measure="OR", method=MSM)
-    estimates = [Estimate(id=term, label=term, **stats, **effects.loc[term, ['estimate', 'ci_low', 'ci_high']].to_dict()) for term in terms]
+    estimates = [Estimate(id=term, label=term, **stats, **effects.loc[term, ['estimate', 'ci_low', 'ci_high', "p_value"]].to_dict()) for term in terms]
     columns = "period n weight_mean weight_min weight_max weight_ess raw_weight_ess censor_model"
     truncation = model.truncation_quantiles
     if truncation:
