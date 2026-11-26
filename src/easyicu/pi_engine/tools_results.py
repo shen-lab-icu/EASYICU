@@ -474,7 +474,9 @@ def _analysis_status(document, ctx):
         status = "not_completed"
     return {"analysis_status": status, "endpoints": states}
 
-def _render_design(protocol, coverage, document: ToolContext) -> str:
+def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) -> str:
+    from .discovery_safeguards import _LEDGER, _events
+
     if protocol is None:
         return "Design not recorded." + ("\n\nprotocol: missing" if coverage.get("protocol") == "missing" else "")
     lines = []
@@ -493,8 +495,12 @@ def _render_design(protocol, coverage, document: ToolContext) -> str:
                                     if e.endpoint_id == endpoint.id and e.not_estimable_reason)
             lines.extend(f"  - Reason: {reason}" for reason in reasons)
     idea, parent = protocol.idea_id, protocol.amends
-    if parent:
+    amendments = {
+        event["idea_id"]: event["amends"] for event in _events(ctx, _LEDGER) if event.get("event") == "deviation"
+    }
+    while parent:
         lines.append(f"- Protocol deviation: **{idea}** amends **{parent}**.")
+        idea, parent = parent, amendments.pop(parent, None)
     return "\n".join(lines) or "Design not recorded."
 
 
@@ -518,7 +524,7 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
     sections = {
-        "Design": _render_design(latest_protocol(ctx), coverage, document),
+        "Design": _render_design(latest_protocol(ctx), coverage, document, ctx),
         "Cohort": render_cohort(builds) or "Cohort not recorded.",
         "Definitions": render_definitions(builds) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
