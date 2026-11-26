@@ -1,7 +1,7 @@
 from typing import Literal
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
-from typing_extensions import Annotated, TypedDict
+from typing_extensions import Annotated, NotRequired, TypedDict
 
 REFERENCE = "Hernán and Robins (2016), doi:10.1093/aje/kwv254, and Causal Inference What If, ch. 22"
 RULES = dict.fromkeys(("tte_eligibility_order@1", "tte_time_zero@1"), REFERENCE)
@@ -52,6 +52,7 @@ class VariableDescriptor(TypedDict):
 class PopulationContextRecord(TypedDict):
     __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
 
+    generation: NotRequired[str]
     schema_version: Annotated[int, Field(ge=1, le=1)]
     database: str
     population: PopulationSpec
@@ -89,7 +90,7 @@ def population_context_from_build(build) -> PopulationContextRecord | None:
     return record
 
 
-def builder_context_fields(database, params, data):
+def builder_context_fields(database, params, data, generation):
     """Project the guarded builder metadata in the applied flow order."""
     rules = data["definitions"][0].get("population_rules")
     if not (params.landmark_hours or params.population.model_fields_set):
@@ -128,6 +129,7 @@ def builder_context_fields(database, params, data):
     n = size if isinstance(size, int) else None
     record = PopulationContextRecord(
         schema_version=1,
+        generation=generation,
         database=database,
         dialysis=dialysis,
         definitions=RULES,

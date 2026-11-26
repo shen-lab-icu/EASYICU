@@ -198,7 +198,14 @@ def read_builder_definitions(ctx: ToolContext) -> list[dict]:
 def read_population_context(ctx: ToolContext, table_path: str) -> PopulationContextRecord | None:
     for build in reversed(read_builder_definitions(ctx)):
         if isinstance(build, dict) and build.get("path") == table_path:
-            return population_context_from_build(build)
+            try:
+                info = (ctx.workspace / table_path).lstat()
+            except OSError:
+                return None
+            context = population_context_from_build(build)
+            stamp = f"{info.st_ino:x}-{info.st_mtime_ns:x}"
+            if context and context.get("generation", "").partition("/")[2] == stamp:
+                return context
     return None
 
 

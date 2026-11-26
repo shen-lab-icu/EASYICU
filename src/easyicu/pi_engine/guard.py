@@ -143,13 +143,14 @@ def _is_count(key: str) -> bool:
     return key in _COUNTS or key.startswith("n_") or key.endswith(("_count", "_n"))
 
 
-def _count(value: Any, minimum: int, step: int) -> int | str | None:
-    if value is None or value == f"<{minimum}":
-        return value
+def _count(value: Any, minimum: int | tuple[int, int], step: int) -> int | str | None:
+    floor, source = minimum if isinstance(minimum, tuple) else (minimum, 0)
+    if value is None or value == f"<{source or floor}":
+        return None if value is None else f"<{max(floor, source)}"
     if type(value) is not int or value < 0:
         raise ValueError("invalid_count")
-    if value < minimum:
-        return f"<{minimum}"
+    if value < floor and (source != floor or value != _count(floor, floor, step)):
+        return f"<{floor}"
     return (value * 2 + step) // (step * 2) * step
 
 
@@ -225,7 +226,7 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
                 counts[key] = _count(item, minimum, step)
             else:
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1)
-        if f"<{minimum}" in counts.values():
+        if any(isinstance(cell, str) for cell in counts.values()):
             # Landmark definitions and already projected flow counts are safe at any cohort size.
             landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
             result = {
@@ -335,7 +336,10 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         return blocked, decision
     try:
         if {"definitions", "columns", "cohort_flow", "path"} <= data.keys():
-            minimum, step = max(10, minimum), math.lcm(10, step)
+            step = math.lcm(10, step)
+            stamp = (data.get("population_context") or {}).get("generation", "")
+            if (source := stamp.partition("/")[0]).isascii() and source.isdecimal():
+                minimum = (minimum, int(source))
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:

@@ -256,3 +256,41 @@ def test_results_reads_criteria_without_legacy_flow(synthetic, monkeypatch):
     flow = tools_results._builder_flow(synthetic)
     assert [stage.step for stage in flow] == ["criterion_1", "criterion_2"]
     assert all(stage.reason for stage in flow)
+
+
+def test_open_generation_after_failed_rebuild(synthetic, monkeypatch):
+    first = build(synthetic, end=3)
+    path = first["data"]["path"]
+    assert receipts.read_population_context(synthetic, path) is not None
+    atomic_write = receipts.atomic_write
+
+    def fail_journal(dest, *args, **kwargs):
+        if dest.name == "analysis_calls.json":
+            raise OSError
+        atomic_write(dest, *args, **kwargs)
+
+    stays = list(range(57))
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}))
+    monkeypatch.setattr(receipts, "atomic_write", fail_journal)
+    assert build(synthetic, end=6)["error_code"] == "pe_analysis_receipt_failed"
+    assert receipts.read_population_context(synthetic, path) is None
+
+
+def test_open_count_policy_can_resuppress_a_rounded_value(synthetic, monkeypatch):
+    from dataclasses import replace
+
+    ctx = replace(synthetic, config=EngineConfig(engine="pi", min_cell=41, round_to=8))
+    stays = list(range(57))
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}))
+    args = dict(name="one_round", concepts=[{"key": "age"}], landmark_hours=6)
+    result = registry.dispatch(BUILD, args, ctx)
+    assert result["status"] == "ok"
+    data = result["data"]
+    assert data["n_rows"] == data["population_context"]["cohort_size"]["rounded_n"] == 40
+    flow = json.loads((ctx.workspace / result["files"][1]).read_text())
+    assert flow[-1]["n_remaining"] == data["cohort_flow"]["landmark"]["n"] == 40
+    assert guard.guard_output(result, ctx)[0]["data"] == data
+    stricter = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 58}))
+    projected, _ = guard.guard_output(result, stricter)
+    assert projected["data"]["n_rows"] == "<58"
+    assert projected["data"]["population_context"]["cohort_size"] == {"rounded_n": None, "suppressed": True}

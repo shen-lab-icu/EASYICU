@@ -962,7 +962,7 @@ def _stage_table(
     *,
     landmark_hours: float | None = None,
     absence_semantics: dict[str, str] | None = None,
-) -> Iterator[None]:
+) -> Iterator[os.stat_result]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
     with SecureDirectory(destination.parent) as directory:
@@ -979,7 +979,7 @@ def _stage_table(
                 if landmark_hours is not None:
                     metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
                 pq.write_table(parquet.replace_schema_metadata(metadata), stream)
-            yield
+            yield directory.stat(staged)
             directory.replace(staged, destination.name)
         except BaseException:
             directory.unlink(staged)
@@ -1337,7 +1337,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ctx.workspace / relative,
                 landmark_hours=hours,
                 absence_semantics=absence_semantics,
-            ):
+            ) as generation:
                 flow_path = write_cohort_flow(
                     ctx.workspace,
                     params.name,
@@ -1382,7 +1382,9 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             },
         },
     )
-    result.data.update(builder_context_fields(ctx.source["database"], params, result.data))
+    stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
+    database = ctx.source["database"]
+    result.data.update(builder_context_fields(database, params, result.data, stamp))
     return result
 
 
