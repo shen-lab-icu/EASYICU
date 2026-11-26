@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -40,13 +41,12 @@ function matchRoleTools(entries, rawPatterns) {
   const rx = rawPatterns.split(",").map((p) => p.trim()).filter((p) => p.startsWith("pe_")).map((p) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`));
   return rx.length ? entries.filter((e) => rx.some((r) => r.test(e.name))) : [];
 }
-export function resolveGuardHookPath(env = process.env, fallback = "/pi_engine/extensions/guard_hook.ts") {
-  const explicit = Object.prototype.hasOwnProperty.call(env, "EASYICU_PI_GUARD_HOOK");
-  const guardPath = explicit ? String(env.EASYICU_PI_GUARD_HOOK ?? "").trim() : fallback;
-  if (!guardPath || !fs.existsSync(guardPath) || !fs.statSync(guardPath).isFile()) {
-    throw new Error(`subagent_guard_hook_missing: ${guardPath || "EASYICU_PI_GUARD_HOOK unset"}`);
-  }
-  return guardPath;
+function resolveGuardHookPath(env) {
+  const guardPath = path.resolve(env.EASYICU_PI_GUARD_HOOK?.trim() ?? "/pi_engine/extensions/guard_hook.ts");
+  try {
+    if (fs.statSync(guardPath).isFile() && createHash("sha256").update(fs.readFileSync(guardPath)).digest("hex") === "6c1881d5d6168db319e7aec0277950e1de4bdefcd6fa01d7ab0f92e36764c2d6") return guardPath;
+  } catch { /* Unreadable hooks cannot authorize dispatch. */ }
+  throw new Error("Subagent guard_hook missing or unverified");
 }
 export function buildSubagentLoaderConfig(env = process.env) {
   if (!/^(1|true)$/i.test(String(env.PI_ENGINE_SUBAGENTS ?? "").trim())) return null;
@@ -75,11 +75,14 @@ export default function registerBridgeExtension(pi) {
   }
 }
 // Thin equivalent of ShellBudgetGuard token budget (src/easyicu/webserver/pi_copilot/node_app/src/shell-budget.mjs:44,:66,:226; main.mjs:38,:1510).
-export function parseTokenBudget(env = process.env) {
-  const parsed = Number.parseInt(String(env.EASYICU_PI_TOKEN_BUDGET ?? "").trim(), 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+function parseTokenBudget() {
+  const raw = process.env.EASYICU_PI_TOKEN_BUDGET;
+  if (raw === undefined) return null;
+  const budget = Number(raw);
+  if (/\D/.test(raw) || !Number.isSafeInteger(budget) || budget <= 0) throw new Error("Invalid EASYICU_PI_TOKEN_BUDGET");
+  return budget;
 }
-export function sessionConsumedTokens(session) {
+function sessionConsumedTokens(session) {
   const total = session?.getSessionStats?.()?.tokens?.total;
   if (Number.isFinite(total) && total >= 0) return total;
   return (session?.messages ?? []).reduce((s, m) => s + (m?.role === "assistant" && Number.isFinite(m.usage?.totalTokens) ? m.usage.totalTokens : 0), 0);
@@ -108,6 +111,7 @@ const INCOMPLETE_NUDGE = "The exported package records the analysis as not compl
   + "If the bibliography is empty, find supporting sources with pe_literature_search and record their citation_keys. "
   + "Then record the result, rewrite the manuscript and export again. For each id in endpoints.open or endpoints.substituted, estimate it or record it not_estimable with a reason code.";
 if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
+  const tokenBudget = parseTokenBudget();
   const customTools = JSON.parse(fs.readFileSync(process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
     name: e.name, label: e.name, description: e.description || e.name,
     parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
@@ -121,14 +125,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
         result = {};
       }
       if (result?.status === "ok") {
-        exported = ["completed", "completed_not_estimable"].includes(result.data?.analysis_status);
+        exported ||= ["completed", "completed_not_estimable"].includes(result.data?.analysis_status);
         incomplete = !exported;
       }
     }
       return { content: [{ type: "text", text }], details: {} };
     },
   }));
-  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: true } });
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: tokenBudget === null } });
   const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
   modelRuntime.registerProvider("s2432", { baseUrl: process.argv[2], apiKey: "local-bridge", api: "openai-responses", models: [providerModelSpec()] });
   const model = modelRuntime.getModel("s2432", modelId);
@@ -144,17 +148,26 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const extPaths = [...new Set([...(sub?.additionalExtensionPaths ?? []), ...(questionnaireEnabled && fs.existsSync(process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])])];
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(extPaths.length ? { additionalExtensionPaths: extPaths } : {}) });
   await resourceLoader.reload();
+  if (sub && !resourceLoader.getExtensions().extensions.some((ext) => ext.resolvedPath === sub.additionalExtensionPaths[0] && ext.handlers.has("tool_call"))) throw new Error("Subagent guard hook did not register");
   const extTools = resourceLoader.getExtensions().extensions.flatMap((e) => [...(e.tools?.keys() ?? [])]);
   const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
-    const tokenBudget = parseTokenBudget();
-    let input = fs.readFileSync(0, "utf8");
+      const budgetReached = () => tokenBudget !== null && sessionConsumedTokens(session) >= tokenBudget;
+  if (tokenBudget !== null) {
+    const stream = session.agent.streamFunction;
+    session.agent.streamFunction = (...args) => {
+      if (budgetReached()) throw new Error("budget_exhausted");
+      return stream(...args);
+    };
+  }
+  let input = fs.readFileSync(0, "utf8");
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
+    if (exported) break;
+      if (budgetReached()) { recordStopReason("budget_exhausted"); break; }
       const last = session.messages.at(-1);
       if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
-      if (tokenBudget !== null && sessionConsumedTokens(session) > tokenBudget) { recordStopReason("budget_exhausted"); break; }
-      if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) { if (Date.now() > deadline) recordStopReason("wall_clock"); break; }
+      if (nudges >= MAX_NUDGES || Date.now() > deadline) { if (Date.now() > deadline) recordStopReason("wall_clock"); break; }
       input = incomplete ? INCOMPLETE_NUDGE : NUDGE;
     }
   } finally { session.dispose(); }

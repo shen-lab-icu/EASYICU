@@ -13,6 +13,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -449,11 +450,11 @@ async function runSingleAgent(
 		"guard_hook.ts",
 	);
 	const guardExt = Object.prototype.hasOwnProperty.call(process.env, "EASYICU_PI_GUARD_HOOK")
-		? String(process.env.EASYICU_PI_GUARD_HOOK ?? "").trim()
-		: defaultGuardExt;
-	if (!guardExt || !fs.existsSync(guardExt) || !fs.statSync(guardExt).isFile()) {
-		return createUnstartedResult(agentName, task, step, "failed", `Subagent refused: guard hook missing (${guardExt || "EASYICU_PI_GUARD_HOOK unset"}).`);
-	}
+	let guardVerified = false;
+	try {
+		guardVerified = fs.statSync(guardExt).isFile() && createHash("sha256").update(fs.readFileSync(guardExt)).digest("hex") === "6c1881d5d6168db319e7aec0277950e1de4bdefcd6fa01d7ab0f92e36764c2d6";
+	} catch { /* An unreadable hook cannot authorize dispatch. */ }
+	if (!guardVerified) return createUnstartedResult(agentName, task, step, "failed", "Subagent guard hook missing or unverified");
 
 	const isAdvisory = REVIEW_ROLES.has(agentName);
 	let reviewRound = 0;
@@ -483,7 +484,7 @@ async function runSingleAgent(
 		const key = path.resolve(extPath);
 		if (seenExtensions.has(key)) continue;
 		seenExtensions.add(key);
-		args.push("-e", extPath);
+		args.push("-e", key);
 	}
 
 	let tmpPromptDir: string | null = null;

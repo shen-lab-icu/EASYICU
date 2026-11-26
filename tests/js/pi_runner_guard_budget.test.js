@@ -17,6 +17,7 @@ const fakeSession = `
     const messages = []; let prompts = 0;
     return { session: {
       messages,
+    agent: { streamFunction() {} },
       getSessionStats() { return { tokens: { total: prompts * 120 } }; },
       async prompt() { prompts += 1; messages.push({ role: "assistant", stopReason: "stop", usage: { input: 100, output: 20, totalTokens: 120 } }); },
       dispose() { process.stdout.write(String(prompts)); },
@@ -64,6 +65,10 @@ test("#150 token budget stops loop and records budget_exhausted; unset is unchan
     assert.equal(unset.stdout, "5");
     assert.equal(unset.stderr, "");
     assert.equal(fs.existsSync(rUnset), false);
+    for (const value of ["1e6", "100k", "100,000", ""]) {
+      const bad = runRunner({ EASYICU_PI_TOKEN_BUDGET: value });
+      assert.ok(bad.status && /Invalid EASYICU_PI_TOKEN_BUDGET/.test(bad.stderr));
+    }
     const rCap = path.join(dir, "cap_receipt.json");
     const capped = runRunner({ EASYICU_PI_TOKEN_BUDGET: "200", EASYICU_RUN_RECEIPT_PATH: rCap });
     assert.equal(capped.status, 0, capped.stderr);

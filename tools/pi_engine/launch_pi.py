@@ -244,7 +244,12 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             if not locked:
                 gateway.write_failed_calls(root / "failed_tool_calls.json")
             rt_path = root / "runtime/receipts/run_receipt.json"
-            rt_data = json.loads(rt_path.read_text()) if rt_path.is_file() else {}
+            try:
+                rt_data = json.loads(rt_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                rt_data = {}
+            if not isinstance(rt_data, dict):
+                rt_data = {}
             rt_stop = rt_data.get("stop_reason")
             rt_stop = rt_stop if rt_stop in {"budget_exhausted", "wall_clock"} else None
             failure = failure or rt_stop or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
