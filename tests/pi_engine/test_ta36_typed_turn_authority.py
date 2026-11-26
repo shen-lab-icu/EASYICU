@@ -54,7 +54,7 @@ def test_receipt_keeps_typed_confirmation(tmp_path):
     receipt = RunReceipt(run, {}, {"pe_data_build_table"})
     cp = {"point": "export", "payload": {"deliverables": ["synth_fig"]}}
     (run.workspace / RECEIPT_FILE).write_text(json.dumps({"confirmations": [cp]}))
-    receipt.record_tool("pe_data_build_table", {"ok": True, "status": "ok", "guard": {"status": "passed"}})
+    receipt.record_tool("pe_data_build_table", {"status": "ok", "guard": "passed"})
     receipt.finish("done")
     saved = read_receipt(run.workspace)
     assert (saved["confirmations"], saved["status"], len(saved["tools_called"])) == ([cp], "done", 1)
