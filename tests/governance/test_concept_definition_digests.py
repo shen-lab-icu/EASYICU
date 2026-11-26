@@ -18,15 +18,14 @@ TRANSITION = re.compile(
 
 
 def _parse_definition_changes(text):
-    changes = re.finditer(r"(?ms)^### Definition changes[ \t]*\n(.*?)(?=^#{1,3}[ \t]|\Z)", text)
-    return {match.groups() for section in changes for line in section[1].splitlines()
+    changes = re.findall(r"(?ms)^### Definition changes *\n(.*?)(?=^#{1,3} |\Z)", text)
+    return {match.groups() for section in changes for line in section.splitlines()
             if (match := TRANSITION.fullmatch(line.strip()))}
 
 
 
 def check_digest_drift(locked, current, *, resolver, changelog_text):
-    missing = sorted(locked.keys() ^ current.keys())
-    errors = [f"{key}: missing key" for key in missing]
+    errors = [f"{key}: missing key" for key in sorted(locked.keys() ^ current.keys())]
     documented = _parse_definition_changes(changelog_text)
     for key in sorted(locked.keys() & current.keys()):
         old, new = locked[key], current[key]

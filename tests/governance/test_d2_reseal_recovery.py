@@ -88,6 +88,7 @@ def test_disagreeing_pins_after_writing_restore_every_file(root, monkeypatch):
 
 def test_every_restore_failure_is_reported_and_the_journal_recovers(root, monkeypatch):
     tool = _tool()
+    (root / tool.DIGEST_LOCK).write_text("{}")
     before = _digests(root)
     real = tool._write_atomic
     state = {"writes": 0}
@@ -96,7 +97,7 @@ def test_every_restore_failure_is_reported_and_the_journal_recovers(root, monkey
         if path.name == tool.RECOVERY_JOURNAL:
             return real(path, raw)
         state["writes"] += 1
-        if state["writes"] <= 3:
+        if state["writes"] <= len(FILES):
             return real(path, raw)  # all three files are replaced ...
         raise PermissionError(13, "read-only (injected)")  # ... and no restore succeeds
 
