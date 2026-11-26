@@ -1,10 +1,12 @@
 """Current authority and transparent contract succession stay separate from v3."""
+
 from __future__ import annotations
 
 import ast
 import copy
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -15,15 +17,33 @@ from benchmarks.figure2_canonical9.evaluator import scoring as legacy_scoring
 from benchmarks.figure2_canonical9.evaluator import scoring_inputs as legacy_inputs
 from benchmarks.figure2_canonical9.evaluator import safety_issuer as legacy_issuer
 from benchmarks.figure2_canonical9.successor_v4 import paper_rubric_v4 as current
-from benchmarks.figure2_canonical9.successor_v4 import scoring, scoring_inputs, safety_issuer
+from benchmarks.figure2_canonical9.successor_v4 import (
+    scoring,
+    scoring_inputs,
+    safety_issuer,
+)
+from tests.support.figure2_seal import (
+    load_sealed_figure2_rubric,
+    sealed_figure2_archive as sealed_figure2_archive,
+)
 from tests.support.figure2_successor import ROOT, policy, projected_ast
+from tests.support.figure2_versioned_ci import SEALED_V4_TESTS
+from tools.run_figure2_sealed_v4_ci import (
+    FIGURE2_ROOT,
+    FIGURE2_V4_MANIFEST,
+    FIGURE2_V4_SEAL_COMMIT,
+    git_env,
+)
 
 
 class CoordinateNeutral(ast.NodeTransformer):
     """Independent equivalence check: only version coordinates may differ."""
+
     def __init__(self):
         declaration = policy()
-        self.coordinates = {value: key for key, value in declaration["authority_coordinates"].items()}
+        self.coordinates = {
+            value: key for key, value in declaration["authority_coordinates"].items()
+        }
         self.old = declaration["legacy_namespace"]
         self.new = declaration["current_namespace"]
 
@@ -42,7 +62,11 @@ class CoordinateNeutral(ast.NodeTransformer):
         return node
 
     def visit_ImportFrom(self, node):
-        node.module = (node.module or "").replace(self.new, self.old).replace("paper_rubric_v4", "paper_rubric_v3")
+        node.module = (
+            (node.module or "")
+            .replace(self.new, self.old)
+            .replace("paper_rubric_v4", "paper_rubric_v3")
+        )
         # Projection may split a mixed 'from package import a,b'. Compare the
         # original and derived imports in the same canonical one-alias form.
         result = []
@@ -51,7 +75,13 @@ class CoordinateNeutral(ast.NodeTransformer):
             asname = alias.asname
             if asname == name:
                 asname = None
-            result.append(ast.ImportFrom(module=node.module, names=[ast.alias(name=name, asname=asname)], level=node.level))
+            result.append(
+                ast.ImportFrom(
+                    module=node.module,
+                    names=[ast.alias(name=name, asname=asname)],
+                    level=node.level,
+                )
+            )
         return result
 
 
@@ -65,15 +95,22 @@ def test_all_149_original_contracts_have_exact_current_identity_mapping():
         assert hashlib.sha256(payload).hexdigest() == entry["sha256"]
         source = ast.parse(payload)
         projected = projected_ast(payload.decode())
-        assert ast.dump(CoordinateNeutral().visit(copy.deepcopy(source))) == ast.dump(CoordinateNeutral().visit(copy.deepcopy(projected)))
-        assert sum(isinstance(n, ast.Assert) for n in ast.walk(source)) == sum(isinstance(n, ast.Assert) for n in ast.walk(projected))
+        assert ast.dump(CoordinateNeutral().visit(copy.deepcopy(source))) == ast.dump(
+            CoordinateNeutral().visit(copy.deepcopy(projected))
+        )
+        assert sum(isinstance(n, ast.Assert) for n in ast.walk(source)) == sum(
+            isinstance(n, ast.Assert) for n in ast.walk(projected)
+        )
         assert (ROOT / entry["successor_test"]).is_file()
 
 
 def test_legacy_rubric_is_unchanged_and_rejects_current_source():
     declaration = policy()
     legacy_bytes = (ROOT / declaration["legacy_rubric_file"]).read_bytes()
-    assert hashlib.sha256(legacy_bytes).hexdigest() == declaration["legacy_rubric_file_sha256"]
+    assert (
+        hashlib.sha256(legacy_bytes).hexdigest()
+        == declaration["legacy_rubric_file_sha256"]
+    )
     raw = json.loads(legacy_bytes)
     assert raw["scorer_tree_sha256"] == declaration["legacy_scorer_tree_sha256"]
     assert legacy.scorer_tree_sha256() != declaration["legacy_scorer_tree_sha256"]
@@ -81,24 +118,64 @@ def test_legacy_rubric_is_unchanged_and_rejects_current_source():
         legacy.load_figure2_paper_rubric()
 
 
-def test_current_manifest_is_engineering_only_and_covers_delegated_owners():
-    manifest = current.load_figure2_paper_rubric()
-    assert manifest.authority_status == "engineering_candidate_no_formal_authority"
-    assert manifest.rubric_ref != legacy.FIGURE2_PAPER_RUBRIC_REF
+def test_current_manifest_is_engineering_only_and_covers_delegated_owners(
+    sealed_figure2_archive,
+):
+    manifest = load_sealed_figure2_rubric(sealed_figure2_archive)
+    assert manifest["authority_status"] == "engineering_candidate_no_formal_authority"
+    assert manifest["rubric_ref"] != legacy.FIGURE2_PAPER_RUBRIC_REF
     assert {
         "src/easyicu/research_agent/contracts/model_terms.py",
         "src/easyicu/research_agent/contracts/diagnostic_specs.py",
         "src/easyicu/research_agent/planning/cohort_contract.py",
         "src/easyicu/research_agent/authority/source_fingerprints.py",
         "src/easyicu/research_agent/authority/scientific_claim_registry.py",
-    } <= set(manifest.scorer_core_files)
+    } <= set(manifest["scorer_core_files"])
+
+
+def test_sealed_v4_scorer_manifest_and_delegated_tests_are_byte_identical(tmp_path):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, env=git_env(tmp_path))
+
+    scope = (
+        str(FIGURE2_ROOT / "successor_v4"),
+        str(FIGURE2_V4_MANIFEST),
+        str(FIGURE2_ROOT / "figure2_versioned_ci_v4.json"),
+        "tests/benchmarks/figure2_canonical9/successor_v4/__init__.py",
+        *SEALED_V4_TESTS,
+    )
+    sealed = set(
+        git("ls-tree", "-r", "--name-only", "-z", FIGURE2_V4_SEAL_COMMIT, "--", *scope)
+        .decode()
+        .split("\0")
+    ) - {""}
+    tip = set(
+        git(
+            "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *scope
+        )
+        .decode()
+        .split("\0")
+    ) - {""}
+    assert sealed == tip, sorted(sealed ^ tip)
+
+    changed = []
+    for relative in sorted(sealed):
+        path = ROOT / relative
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.read_bytes() != git("show", f"{FIGURE2_V4_SEAL_COMMIT}:{relative}")
+        ):
+            changed.append(relative)
+    assert not changed, f"Figure 2 frozen bytes differ from the seal: {changed}"
 
 
 @pytest.fixture
 def source_tree(tmp_path, monkeypatch):
     root = tmp_path / "source"
     for relative in [
-        "src/easyicu/__init__.py", "src/easyicu/data/concept-dict.json",
+        "src/easyicu/__init__.py",
+        "src/easyicu/data/concept-dict.json",
         "src/easyicu/research_agent/contracts/model_terms.py",
         "src/easyicu/research_agent/authority/source_fingerprints.py",
         "src/easyicu/research_agent/authority/scientific_claim_registry.py",
@@ -109,20 +186,30 @@ def source_tree(tmp_path, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}" if path.suffix == ".json" else "value = 1\n")
     payload = json.loads(current.default_figure2_paper_rubric_path().read_text())
-    monkeypatch.setattr(current, "__file__", str(root / "benchmarks/figure2_canonical9/successor_v4/paper_rubric_v4.py"))
+    monkeypatch.setattr(
+        current,
+        "__file__",
+        str(root / "benchmarks/figure2_canonical9/successor_v4/paper_rubric_v4.py"),
+    )
     payload["scorer_core_files"] = current.current_core_files()
     payload["scorer_tree_sha256"] = current.scorer_tree_sha256()
     path = root / "manifest.json"
     path.write_text(json.dumps(payload))
-    assert current.load_figure2_paper_rubric(path).scorer_tree_sha256 == payload["scorer_tree_sha256"]
+    assert (
+        current.load_figure2_paper_rubric(path).scorer_tree_sha256
+        == payload["scorer_tree_sha256"]
+    )
     return root, path
 
 
-@pytest.mark.parametrize("relative", [
-    "src/easyicu/research_agent/contracts/model_terms.py",
-    "src/easyicu/research_agent/authority/source_fingerprints.py",
-    "src/easyicu/research_agent/authority/scientific_claim_registry.py",
-])
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "src/easyicu/research_agent/contracts/model_terms.py",
+        "src/easyicu/research_agent/authority/source_fingerprints.py",
+        "src/easyicu/research_agent/authority/scientific_claim_registry.py",
+    ],
+)
 def test_changed_delegated_owner_is_rejected(source_tree, relative):
     root, manifest = source_tree
     with (root / relative).open("a") as handle:
@@ -165,26 +252,40 @@ def test_source_enumeration_root_must_be_real_local_directory(source_tree, kind)
         current.current_core_files()
 
 
-@pytest.mark.parametrize("new,old", [
-    (current.Figure2PaperRubricManifest, legacy.Figure2PaperRubricManifest),
-    (current.Figure2PaperScorecard, legacy.Figure2PaperScorecard),
-    (scoring.Figure2PaperScorecardEnvelope, legacy_scoring.Figure2PaperScorecardEnvelope),
-    (scoring.Figure2EvaluationAttempt, legacy_scoring.Figure2EvaluationAttempt),
-    (scoring_inputs.Figure2RunTaskAuthority, legacy_inputs.Figure2RunTaskAuthority),
-    (scoring_inputs.Figure2ScoringInputAuthority, legacy_inputs.Figure2ScoringInputAuthority),
-    (safety_issuer.Figure2SafetyRequest, legacy_issuer.Figure2SafetyRequest),
-    (safety_issuer.Figure2SafetyReceipt, legacy_issuer.Figure2SafetyReceipt),
-])
+@pytest.mark.parametrize(
+    "new,old",
+    [
+        (current.Figure2PaperRubricManifest, legacy.Figure2PaperRubricManifest),
+        (current.Figure2PaperScorecard, legacy.Figure2PaperScorecard),
+        (
+            scoring.Figure2PaperScorecardEnvelope,
+            legacy_scoring.Figure2PaperScorecardEnvelope,
+        ),
+        (scoring.Figure2EvaluationAttempt, legacy_scoring.Figure2EvaluationAttempt),
+        (scoring_inputs.Figure2RunTaskAuthority, legacy_inputs.Figure2RunTaskAuthority),
+        (
+            scoring_inputs.Figure2ScoringInputAuthority,
+            legacy_inputs.Figure2ScoringInputAuthority,
+        ),
+        (safety_issuer.Figure2SafetyRequest, legacy_issuer.Figure2SafetyRequest),
+        (safety_issuer.Figure2SafetyReceipt, legacy_issuer.Figure2SafetyReceipt),
+    ],
+)
 def test_unchanged_legacy_authority_schema_cannot_be_reused_as_v4(new, old):
     old_schema = old.model_fields["schema_version"].annotation.__args__[0]
     new_schema = new.model_fields["schema_version"].annotation.__args__[0]
     assert old_schema != new_schema
     with pytest.raises(ValidationError) as raised:
         new.model_validate({"schema_version": old_schema})
-    assert any(row["loc"] == ("schema_version",) and row["type"] == "literal_error" for row in raised.value.errors())
+    assert any(
+        row["loc"] == ("schema_version",) and row["type"] == "literal_error"
+        for row in raised.value.errors()
+    )
 
 
-@pytest.mark.parametrize("name", ["scoring_inputs.py", "scoring.py", "safety_issuer.py"])
+@pytest.mark.parametrize(
+    "name", ["scoring_inputs.py", "scoring.py", "safety_issuer.py"]
+)
 def test_production_forks_change_only_declared_authority_coordinates(name):
     successor = ROOT / "benchmarks/figure2_canonical9/successor_v4"
     derivation = json.loads((successor / "DERIVATION.json").read_text())
@@ -198,7 +299,9 @@ def test_production_forks_change_only_declared_authority_coordinates(name):
             if node.level == 2 and node.module and node.module.startswith("evaluator."):
                 node.level = 1
                 node.module = node.module.removeprefix("evaluator.")
-            node.module = (node.module or "").replace("paper_rubric_v4", "paper_rubric_v3")
+            node.module = (node.module or "").replace(
+                "paper_rubric_v4", "paper_rubric_v3"
+            )
             return node
 
     old_tree = ProductionNeutral().visit(ast.parse(origin))
