@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 from easyicu.pi_engine.flow_projection import flow_with_denominators
@@ -76,28 +77,49 @@ def _has_file(p: Path) -> bool:
     return p.is_file() and not p.is_symlink() and p.stat().st_size > 0
 
 
+def _read_safe(path: Path) -> bytes:
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as fh:
+            return fh.read()
+    except OSError:
+        return b""
+
+
+def _atomic_write_bytes(dst: Path, data: bytes) -> None:
+    tmp = dst.parent / f".{dst.name}.{os.urandom(6).hex()}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _certified_digests(work: Path) -> dict[Any, Any]:
     receipt = work / "receipts/deliverables.json"
     if receipt.parent.is_symlink() or not _has_file(receipt):
         return {}
     try:
-        files = json.loads(receipt.read_text(encoding="utf-8"))["files"]
-        return {e.get("path"): e.get("sha256") for e in files if isinstance(e, dict)}
+        files, h = json.loads(_read_safe(receipt))["files"], set("0123456789abcdef")
+        d = {e["path"]: e["sha256"] for e in files if isinstance(files, list)}
+        w, ok = work.resolve(), len(d) == len(files) and _safe_files(list(d))
+        ok &= all(type(v) is str and len(v) == 64 and set(v) <= h for v in d.values())
+        return d if ok and all(w in (work / p).resolve().parents for p in d) else {}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
 
 def _verify_deliverable(src: Path, dst: Path, expected: Any) -> bool:
     target = dst if _has_file(dst) else src
-    if not isinstance(expected, str) or not _has_file(target):
-        return False
-    if any(p.is_symlink() for p in (dst, dst.parent, target.parent)):
-        return False
-    payload = target.read_bytes()
-    if hashlib.sha256(payload).hexdigest() != expected:
+    bad = any(p.is_symlink() for p in (dst, dst.parent, target.parent))
+    payload = b"" if bad or not expected else _read_safe(target)
+    if not payload or hashlib.sha256(payload).hexdigest() != expected:
+        if not dst.is_symlink() and not dst.parent.is_symlink() and dst.is_file():
+            dst.unlink(missing_ok=True)
         return False
     if target != dst:
-        dst.write_bytes(payload)
+        _atomic_write_bytes(dst, payload)
     return True
 
 
@@ -169,7 +191,7 @@ def _write_lineage(run: Path, replay: Path, dest: Path) -> bool:
                         **_lineage_arguments(args if isinstance(args, dict) else {}),
                         "status": status, "check_ids": checks if isinstance(checks, list) and
                         all(map(_lineage_label, checks)) else None})
-    dest.write_text("".join(json.dumps(record, allow_nan=False) + "\n" for record in records), encoding="utf-8")
+    atomic_write(dest, "".join(f"{json.dumps(r, allow_nan=False)}\n" for r in records))
     return True
 
 
@@ -257,6 +279,10 @@ def _write_analysis(run, replay, dest):
 
 def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     work, deliv = run / "work", run / "work/deliverables"
+    if work.is_symlink() or deliv.is_symlink():
+        out = {Path(r).name: False for r in (*_CERTIFIED, "analysis.py", "run.log")}
+        out["withheld"] = dict.fromkeys(out, "deliverable_unverified")
+        return out | {"next_action": _UNVERIFIED_ACTION}
     deliv.mkdir(parents=True, exist_ok=True)
     digests, bridged = _certified_digests(work), {}
     for rel in _CERTIFIED:
@@ -275,7 +301,7 @@ def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any
         if withheld:
             lines.append(f"withheld={json.dumps(withheld, sort_keys=True)}")
             lines.append(f"next_action={_UNVERIFIED_ACTION}")
-        log_dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _atomic_write_bytes(log_dst, ("\n".join(lines) + "\n").encode())
         bridged["run.log"] = True
     if withheld:
         bridged.update(withheld=withheld, next_action=_UNVERIFIED_ACTION)
