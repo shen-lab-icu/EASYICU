@@ -45,7 +45,7 @@ def _pending_copy(copy: Path) -> Path:
     path = copy / "src/easyicu/data/concept-dict.json"
     if _lock_matches_files(copy):
         data = json.loads(path.read_text())
-        data["_comment_reseal_test"] = "changed by the test"
+        data["abdominal_circumference"]["definition_id"] = "changed by the test"
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
     return copy
 
@@ -99,3 +99,16 @@ def test_apply_refuses_without_consent_and_writes_nothing(copy):
     with pytest.raises(tool.ResealError, match="consent"):
         tool.apply(root, consent="  ", label="x", locked_at="2026-11-07T12:00:00Z", source_commit="0" * 40)
     assert [p.read_bytes() for p in paths] == before
+
+
+@pytest.mark.parametrize("consent", ["", "approved"])
+def test_digests_only_needs_consent_and_updates_only_its_lock(copy, consent):
+    tool = _tool()
+    path = copy / tool.DIGEST_LOCK
+    path.write_text("{}")
+    protected = (tool.LOCK, tool.CONCEPT_DICT, tool.SOFA2_DICT)
+    before = [(copy / name).read_bytes() for name in protected]
+    result = tool.main(["--root", str(copy), "--digests-only", "--apply", "--consent", consent])
+    assert result == (0 if consent else 2)
+    assert (path.read_text() != "{}") == bool(consent)
+    assert [(copy / name).read_bytes() for name in protected] == before

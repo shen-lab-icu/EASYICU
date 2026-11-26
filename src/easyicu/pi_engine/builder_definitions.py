@@ -1,9 +1,11 @@
 """Aggregate definitions owned by the native PI table builder."""
 
 import re
+from collections.abc import Collection
 from typing import Literal, TypedDict, get_args
 
 from easyicu.concept.catalog import CONCEPT_GROUPS_INTERNAL
+from easyicu.concept.definition_identity import resolve_definition_id
 from easyicu.concept.export_metadata import metadata_definition_for_concept
 from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES, CONCEPT_OUTPUT_LOAD_SOURCES
 from easyicu.resources import registered_definition
@@ -19,6 +21,13 @@ class RuleElement(TypedDict):
     origin: Literal["engine_default", "producer", "declared"]
     applied: bool
     disclosure: str
+
+
+
+class DefaultEntry(TypedDict):
+    value: str | None
+    reason: Literal["engine_default", "no_producer_declaration"]
+    code: str
 
 
 _WINDOWED = {
@@ -149,10 +158,10 @@ _REQUIRED = frozenset({
 })
 _OPTIONAL = frozenset({
     "terminal_clipping", "unit_validation", "availability", "missing_components",
-    "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements",
+    "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements", "definition_id",
 })
 _ABSENCE_FIELDS = ("absence", "absence_rule", "absence_assessment", "sepsis_definition")
-_OPTIONAL |= frozenset(_ABSENCE_FIELDS)
+_OPTIONAL |= frozenset((*_ABSENCE_FIELDS, "defaults"))
 
 
 def is_definition_record(value: object) -> bool:
@@ -163,8 +172,44 @@ def is_definition_record(value: object) -> bool:
     )
 
 
+def _resolve_public_definition_id(key: str, source_concept: str | None) -> str | None:
+    for candidate in filter(None, (key, source_concept)):
+        try:
+            resolved = resolve_definition_id(candidate)
+        except KeyError:
+            continue
+        concept, version = resolved.rsplit("@", 1)
+        return (
+            f"{concept}@sha1-{version[:12]}"
+            if re.fullmatch(r"[0-9a-fA-F]{40}", version)
+            else resolved
+        )
+    return None
+
+
+def _entry(value: str | None, reason: Literal["engine_default", "no_producer_declaration"], code: str) -> DefaultEntry:
+    return {"value": value, "reason": reason, "code": code}
+
+
+def _defaults(record: dict, defaulted: Collection[str], *, empty_cohort: bool) -> dict[str, DefaultEntry]:
+    out: dict[str, DefaultEntry] = {}
+    for field, code in (("units", "missing_units"), ("unit_validation", "missing_unit_validation")):
+        if record[field] is None and not empty_cohort:
+            out[field] = _entry(None, "no_producer_declaration", code)
+    clip = record["window"].get("clip") if isinstance(record["window"], dict) else None
+    if isinstance(clip, dict) and clip.get("origin") == "engine_default":
+        out["window.clip"] = _entry(clip.get("end"), "engine_default", "default_terminal_clip")
+    if "absence" in defaulted and "absence" in record:
+        val = record["absence"]
+        code = "default_assessable_negative" if val == "assessable_negative" else "default_as_recorded"
+        out["absence"] = _entry(val, "engine_default", code)
+    if "missing_components" in defaulted and isinstance(record.get("missing_components"), dict):
+        out["missing_components"] = _entry(record["missing_components"]["mode"], "engine_default", "default_missing_components")
+    return out
+
+
 def definition_record(key, population_rules, *, window="stay-level", aggregation="none",
-                      semantics=None, owner=None, availability=None, declare=None, executed=()):
+                      semantics=None, owner=None, availability=None, declare=None, executed=(), defaulted=(), empty_cohort=False):
     producer = owner or {}
     population = key == "population"
     value_key = "aki_stage_reference" if key == "kdigo_aki" else key
@@ -207,8 +252,12 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
         if field in producer:
             record[field] = producer[field]
     if not population:
+        if definition_id := _resolve_public_definition_id(key, record["source_concept"]):
+            record["definition_id"] = definition_id
         registered = registered or registered_definition(record["source_concept"])
         record["rule_elements"] = _rule_elements(record, producer, registered, declare or {}, executed)
+        if defaults := _defaults(record, defaulted, empty_cohort=empty_cohort):
+            record["defaults"] = defaults
     return record
 
 
@@ -233,6 +282,15 @@ def render_cohort(builds: list[dict]) -> str:
                 prefix = "**population** " if field == "population_rules" else ""
                 lines.append(f"- {prefix}{label}: {_display(value)}")
     return "\n".join(lines)
+
+
+def _render_defaults(defaults: dict[str, DefaultEntry]) -> str:
+    return "; ".join(
+        f"⚠ {e['code'].replace('_', ' ', 1).capitalize()} [{e['code']}]"
+        if e["code"] == "default_assessable_negative"
+        else f"{f} = {e['value'] or 'unspecified'} [{e['code']}; {e['reason']}]"
+        for f, e in defaults.items()
+    )
 
 
 def _window_row(record, role, rule, source_tables) -> str:
@@ -265,11 +323,16 @@ def render_definitions(builds: list[dict], roles: dict[str, str] | None = None) 
             reasons = record.get("null_reasons") or {}
             fields = (
                 f"{key.replace('_', ' ').capitalize()} = "
-                f"{reasons[key] if value is None else _display(value)}"
-                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements", "role"} and (value is not None or key in reasons)
+                f"{reasons[key] if value is None else (_render_defaults(value) if key == 'defaults' else _display(value))}"
+                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements", "role", "definition_id"} and (value is not None or key in reasons)
             )
             label = f"{record['key']} [{role}]" if role else record["key"]
-            lines.append(f"- **{label}** ({build['path']}). " + " | ".join(fields))
+            definition_id = record.get("definition_id")
+            if definition_id:
+                label = f"`{record['key']}` (`{definition_id}`)" + (f" [{role}]" if role else "")
+            else:
+                label = f"**{label}**"
+            lines.append(f"- {label} ({build['path']}). {' | '.join(fields)}")
             if record["key"] != "population" and (rules := record.get("rule_elements")):
                 slots = []
                 for slot, rule in rules.items():

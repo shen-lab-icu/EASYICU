@@ -366,6 +366,22 @@ class ConceptColumn(GetParams):
     los_death: Literal["include", "survivors_only", "competing_declared"] = "include"
     missing_components: MissingComponents | None = None
     declare: dict[RuleSlot, DeclaredText] = Field(default_factory=dict)
+    definition_versions: SkipJsonSchema[dict[str, str | None] | None] = None
+
+    @model_validator(mode="after")
+    def _validate_definition_versions(self):
+        try:
+            api.concepts.resolve_definition_versions(self.definition_versions)
+        except KeyError as error:
+            raise ValueError(f"Unknown concept pin: {error}") from error
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_column(self, handler):
+        result = handler(self)
+        if self.definition_versions is None:
+            result.pop("definition_versions", None)
+        return result
 
     @model_validator(mode="after")
     def window_with_aggregation(self) -> ConceptColumn:
@@ -688,6 +704,11 @@ def _load_column(
             progress=False,
             align_to_admission=True,
             availability_sink=availability,
+            **(
+                {"definition_versions": column.definition_versions}
+                if column.definition_versions
+                else {}
+            ),
         )
         item = tables[load_key]
     except Exception as exc:  # noqa: BLE001 - library failures become a masked, column-scoped reason
@@ -930,7 +951,7 @@ def _terminal_clip(column, *, outcome, hospital_unit, terminal):
         bounds[anchor] = values.where(np.isfinite(values)) * (24 if key == "los_icu" else 1)
     record = {
         "start": clip.start, "end": end, "bounds": "half-open",
-        "origin": "declared" if clip.model_fields_set else "engine_default",
+        "origin": "declared" if clip.end is not None else "engine_default",
     }
     if keys:
         record["missing_bound"] = "use_available_or_scheduled_end"
@@ -1089,6 +1110,14 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
     }
 
 
+def _is_stay_outcome(key: str) -> bool:
+    if key in _OUTCOMES:
+        return True
+    definition = registered_definition(key)
+    category = getattr(definition, "category", None)
+    return category == "outcome" and getattr(definition, "target", None) == "id_tbl"
+
+
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     for prev in read_analysis(ctx).get("failed_builds", []):
         if isinstance(prev, dict) and prev.get("window") is not None:
@@ -1132,13 +1161,38 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
+    if (params.population.los_min_hours or 0) > (hours or 0):
+        return ToolResult(
+            status="error",
+            error_code="pe_landmark_los",
+            summary="Minimum ICU length of stay must be at or before the landmark.",
+        )
+    outcome_criterion = next((criterion.key for criterion in params.population.criteria if _is_stay_outcome(criterion.key)), None)
+    if outcome_criterion is not None:
+        return ToolResult(
+            status="error",
+            error_code="pe_criterion_window",
+            summary="Stay-level outcomes cannot serve as population criteria.",
+            data={"column": outcome_criterion},
+        )
     if any(criterion.window.end_hours > (hours or 0) for criterion in params.population.criteria):
         return ToolResult(
             status="error", error_code="pe_criterion_window",
             summary="Eligibility criterion windows must end at or before the cohort index.",
         )
     if hours is not None:
-        if any(column.window is not None and column.window.end_hours > hours for column in columns):
+        windowed = [column for column in outcomes if column.window is not None]
+        outcome_concept = next(
+            (col.key for col in (*params.concepts, *windowed) if _is_stay_outcome(col.key)), None
+        )
+        if outcome_concept is not None:
+            return ToolResult(
+                status="error",
+                error_code="pe_landmark_window",
+                summary="Landmark builds require stay-level outcomes in outcomes without a window.",
+                data={"column": outcome_concept},
+            )
+        if any(column.window is not None and column.window.end_hours > hours for column in params.concepts):
             return ToolResult(status="error", error_code="pe_landmark_window", summary=(
                 "Set window.end_hours at or before landmark_hours, or choose a later prespecified landmark."
             ))
@@ -1248,6 +1302,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 owner = {}
                 mode = None
                 executed = ["window", "tie_break"] if column.window else []
+                defaulted: list[str] = []
                 clip, clip_record = None, None
                 if column.window:
                     clip, clip_record = _terminal_clip(
@@ -1255,6 +1310,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         hospital_unit=hospital_unit, terminal=terminal,
                     )
                 if column.key in AKI_REFERENCE_VALUES:
+                    if column.missing_components is None and not explicit_missing:
+                        defaulted.append("missing_components")
                     if executed and (column.missing_components is not None or explicit_missing):
                         executed += ("missingness",)
                     mode = column.missing_components or params.missing_components
@@ -1385,12 +1442,10 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         "unknown_n": _public_count(int(values.isna().sum()), ctx),
                     }
                     owner["absence"] = "assessable_negative"
-                    if column.absence is None:
-                        owner["absence_rule"] = (
-                            "⚠ Default assessable_negative. " + owner["absence_rule"]
-                        )
                 else:
                     owner["absence"] = "as_recorded"
+                if column.absence is None:
+                    defaulted.append("absence")
                 if semantics:
                     absence_semantics[column.key] = semantics
                     absence_semantics[column.key + "\0"] = owner.get("absence")
@@ -1410,7 +1465,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     window["pre_icu_info"] = _pre_icu_info(column, pre, database, ctx)
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
-                    semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed,
+                    semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted, empty_cohort=not stays,
                 ))
             if hours is not None:
                 try:

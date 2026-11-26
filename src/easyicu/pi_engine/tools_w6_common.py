@@ -22,7 +22,7 @@ Model = TypeVar("Model", bound=Spec)
 
 
 class TableParams(Spec, Generic[Model]):
-    table_path: str = Field(description="Workspace-relative tables/ Parquet")
+    table_path: str = Field(description="<ws>-relative tables/ Parquet")
     model: Model
 
 

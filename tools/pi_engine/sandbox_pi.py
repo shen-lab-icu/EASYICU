@@ -78,6 +78,8 @@ def agent_command(run: Path, bridge: Path, node_bin: Path, pi_modules: Path, *, 
     if pi_skills_dir is not None and pi_skills_dir.is_dir():
         binds.append(("--ro-bind", pi_skills_dir, "/pi_engine/pi_skills"))
     env = {"HOME": "/runtime/home", "TMPDIR": "/runtime/tmp", "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": "/runtime/home/cache", "XDG_CONFIG_HOME": "/runtime/home/config", "XDG_DATA_HOME": "/runtime/home/data", "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1", "EASYICU_ENGINE": "pi", "PI_ENGINE_MODEL": model, "PI_ENGINE_EFFORT": effort, "PI_ENGINE_MAX_NUDGES": str(max_nudges), "EASYICU_RUN_RECEIPT_PATH": "/runtime/receipts/run_receipt.json", **({"EASYICU_BOUND_DATABASES": bound_db} if bound_db else {})}
+    if (budget := os.environ.get("EASYICU_PI_TOKEN_BUDGET")) is not None:
+        env["EASYICU_PI_TOKEN_BUDGET"] = budget
     if subagents:
         pi_src = REPO_ROOT / "src/easyicu/pi_engine"
         binds.extend([("--ro-bind", pi_src / "agents", "/pi_engine/agents"), ("--ro-bind", pi_src / "prompts", "/pi_engine/prompts")])

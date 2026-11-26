@@ -1473,8 +1473,10 @@ class ConceptResolver:
     def _raw_cache_scope(cls, kwargs: Optional[Mapping[str, object]]) -> object:
         hours = cls._pre_admission_hours_from_kwargs(kwargs)
         scope = None if hours is None else ("pre_admission_hours", hours)
-        if "vent_definition" in kwargs:
+        if kwargs and "vent_definition" in kwargs:
             scope = (scope, kwargs["vent_definition"])
+        if kwargs and (pins := kwargs.get("_definition_version_pins")):
+            scope = (scope, pins)
         if kwargs and kwargs.get('_preserve_sofa_score_grid', False):
             # A full-score respiratory table includes null time anchors that
             # must not be reused by a standalone respiratory request (or vice versa).

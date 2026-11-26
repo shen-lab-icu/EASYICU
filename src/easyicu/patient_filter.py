@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from .databases.profiles import normalize_database_key
+from .databases.profiles import get_database_profile
 from .io.identity import read_identity_csv_header, resolve_identity_columns
 from .storage_layout import StorageIntegrityError, parquet_columns
 from .hospital_mortality import hospital_mortality_status_from_flag
@@ -240,9 +240,15 @@ class PatientFilter:
         verbose: bool = False
     ):
         try:
-            self.database = normalize_database_key(database)
-        except KeyError as exc:
-            raise ValueError(f"不支持的数据库: {database}") from exc
+            profile = get_database_profile(database)
+        except KeyError:
+            profile = None
+        if profile is None:
+            raise ValueError(
+                f"unsupported_database:{database} (不支持的数据库: {database})"
+            )
+        self.database = profile.key
+        self._database_family = profile.parent_key or profile.key
         self.data_path = Path(data_path) if data_path else None
         self.verbose = verbose
         
@@ -262,22 +268,24 @@ class PatientFilter:
         if self.data_path is None:
             raise ValueError("data_path未设置")
         
-        if self.database == 'miiv':
+        if self._database_family == 'miiv':
             # MIMIC-IV: 需要合并 patients + icustays + admissions
             self._demographics = self._load_miiv_demographics()
-        elif self.database == 'mimic':
+        elif self._database_family == 'mimic':
             # MIMIC-III: 使用 icustay_id 而非 stay_id
             self._demographics = self._load_mimic3_demographics()
-        elif self.database == 'eicu':
+        elif self._database_family == 'eicu':
             self._demographics = self._load_eicu_demographics()
-        elif self.database == 'aumc':
+        elif self._database_family == 'aumc':
             self._demographics = self._load_aumc_demographics()
-        elif self.database == 'hirid':
+        elif self._database_family == 'hirid':
             self._demographics = self._load_hirid_demographics()
-        elif self.database == 'sic':
+        elif self._database_family == 'sic':
             self._demographics = self._load_sic_demographics()
         else:
-            raise ValueError(f"不支持的数据库: {self.database}")
+            raise ValueError(
+                f"unsupported_database:{self.database} (不支持的数据库: {self.database})"
+            )
         
         return self._demographics
     
@@ -706,7 +714,7 @@ class PatientFilter:
         from .storage_layout import csv_table_scan
 
         csv_table_scan(storage_source(self.database, self.data_path), table_name, path)
-        fields = _MIMIC_DEMOGRAPHIC_FIELDS.get(table_name) if self.database == "mimic" else None
+        fields = _MIMIC_DEMOGRAPHIC_FIELDS.get(table_name) if self._database_family == "mimic" else None
         if not fields:
             return pd.read_csv(path)
         physical = resolve_identity_columns(read_identity_csv_header(path), fields, table=table_name)
@@ -730,7 +738,7 @@ class PatientFilter:
 
             self._storage = storage_source(self.database, self.data_path)
 
-        fields = _MIMIC_DEMOGRAPHIC_FIELDS.get(table_name) if self.database == "mimic" else None
+        fields = _MIMIC_DEMOGRAPHIC_FIELDS.get(table_name) if self._database_family == "mimic" else None
 
         def read_parquet(path: Path) -> pd.DataFrame:
             if not fields:
@@ -754,19 +762,24 @@ class PatientFilter:
             sub_path = self.data_path / sub
             if sub_path.is_dir():
                 search_dirs.append(sub_path)
+        names = (table_name,)
+        if self._database_family == "mimic" and self.database != self._database_family:
+            names += (table_name.upper(),)
         for search_dir in search_dirs:
-            for ext in ['.csv.gz', '.csv']:
-                path = search_dir / f"{table_name}{ext}"
-                if path.exists():
+            for name in names:
+                for ext in [".csv.gz", ".csv"]:
+                    path = search_dir / f"{name}{ext}"
+                    if path.exists():
+                        return self._read_csv(table_name, path)
+        for ext in [".parquet", ".csv.gz", ".csv"]:
+            for name in (table_name,) if ext == ".parquet" else names:
+                found = sorted(self.data_path.rglob(f"{name}{ext}"))
+                if found:
+                    path = found[0]
+                    if ext == ".parquet":
+                        (path,) = self._validated(table_name, path)
+                        return read_parquet(path)
                     return self._read_csv(table_name, path)
-        for ext in ['.parquet', '.csv.gz', '.csv']:
-            found = sorted(self.data_path.rglob(f"{table_name}{ext}"))
-            if found:
-                path = found[0]
-                if ext == '.parquet':
-                    (path,) = self._validated(table_name, path)
-                    return read_parquet(path)
-                return self._read_csv(table_name, path)
 
         raise SourceTableNotInstalled(table_name, self.data_path)
 

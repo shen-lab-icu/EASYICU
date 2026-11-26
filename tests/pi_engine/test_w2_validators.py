@@ -22,7 +22,7 @@ def review(tmp_path):
     ctx = ToolContext("synthetic", "synthetic", tmp_path, {"database": "miiv"},
                       EngineConfig(engine="pi"), tmp_path / "guard_log.jsonl")
 
-    def run(tool, args=None, *, patch=None, estimate=None, manuscript=None, malformed=False):
+    def run(tool, args=None, *, patch=None, estimate=None, manuscript=None, malformed=False, severity=None):
         document = {
             "question": "Compare the synthetic groups.",
             "database": "miiv",
@@ -47,7 +47,7 @@ def review(tmp_path):
         assert (result["status"], result["guard"]) == ("ok", "passed")
         findings = result["data"]["findings"]
         assert all(item["location"] and item["fix_hint"] for item in findings)
-        return {item["code"] for item in findings}
+        return {item["code"] for item in findings if severity is None or item["severity"] == severity}
 
     return run
 
@@ -342,3 +342,75 @@ def test_ablation_hides_tools(tmp_path):
     assert all(item.group == "validators" for item in all_tools(config) if item.name in enabled - remaining)
     ctx = ToolContext("synthetic", "synthetic", tmp_path, {}, config, tmp_path / "guard_log.jsonl")
     assert dispatch("pe_validators_timing", {}, replace(ctx, config=disabled))["error_code"] == "pe_tool_unavailable"
+
+
+@pytest.mark.parametrize(
+    "change,expected",
+    [
+        ({"p_value": 2.5, "test_name": "welch_t"}, "p_value"),
+        ({"p_value": 0.2, "test_name": "unregistered"}, "test"),
+        ({"p_value": None, "test_name": "not_testable_fake"}, "test"),
+        ({"count": 20}, "denominator"),
+        ({"missing_n": 50}, "denominator"),
+        ({"smd": 9.9}, "smd"),
+        ({}, None),
+        ({"p_value": None, "test_name": "not_reported_data_derived_groups"}, None),
+    ],
+)
+def test_table_one_projection_contract(review, change, expected):
+    groups = {"id": "analysis_groups", "title": "Groups", "columns": ["group", "n"],
+              "rows": [["group_1", 70], ["group_2", 70], ["group_3", 60]]}
+    cell = dict(variable="signal", category="level_1", n=60, missing_n=10, count=60, smd=None)
+    rows = [dict(cell, group=f"group_{i}") for i in (1, 2, 3)]
+    rows[2].update(n=50, count=50)
+    rows[0].update(change)
+    if "p_value" in change:
+        for row in rows[1:]:
+            row.update(p_value=None, test_name="not_reported_data_derived_groups")
+    columns = list(rows[0])
+    table = {"id": "table_one", "title": "Table 1", "columns": columns,
+             "rows": [[row[key] for key in columns] for row in rows]}
+    findings = review("table_one", patch={"tables": [table, groups]})
+    assert ("table_one_contract" in findings) is (expected is not None)
+
+
+@pytest.mark.parametrize("smd", [0.0, 9.9, "Infinity"])
+def test_two_group_smd_without_receipt(review, smd):
+    table = dict(id="table_one", title="Table 1", columns=["variable", "group", "n", "mean", "sd", "smd"],
+                 rows=[["score", "group_1", 60, 10, 2, smd], ["score", "group_2", 60, 10, 2, smd]])
+    findings = review("table_one", patch={"tables": [table]}, severity="error")
+    assert ("table_one_contract" in findings) is (smd != 0.0)
+
+
+@pytest.mark.parametrize("change", ["inference", "negative", "coverage"])
+def test_table_one_variable_contract(review, change):
+    columns = ["variable", "group", "n", "missing_n", "count", "p_value", "test_name"]
+    rows = [["score", f"group_{i}", 60, 0, 60, 0.1, "welch_t"] for i in (1, 2)]
+    if change == "inference":
+        rows[1][-1] = "mann_whitney_u"
+    elif change == "negative":
+        rows[0][2:5] = [120, -20, 130]
+        rows.insert(1, [*rows[0][:4], -10, *rows[0][5:]])
+    else:
+        rows.append(["other", *rows[0][1:]])
+    table = dict(id="table_one", title="Table 1", columns=columns, rows=rows)
+    assert "table_one_contract" in review("table_one", patch={"tables": [table]}, severity="error")
+
+
+@pytest.mark.parametrize("groups,test", [(3, "welch_t"), (2, "welch_anova"), (2, "welch_t")])
+def test_table_one_arity_and_null_denominator(review, groups, test):
+    columns = ["variable", "group", "n", "missing_n", "p_value", "test_name"]
+    rows = [["score", f"group_{i + 1}", 120 // groups, 0, 0.04, test] for i in range(groups)]
+    tables = [dict(id="table_one", title="Table 1", columns=columns, rows=rows)]
+    if groups == 2 and test == "welch_t":
+        rows[0][2:4], rows[1][2:4] = [20, None], [100, None]
+        tables.append(dict(id="analysis_groups", title="Groups", columns=["group", "n"],
+                           rows=[["group_1", 100], ["group_2", 100]]))
+    assert "table_one_contract" in review("table_one", patch={"tables": tables})
+
+
+def test_table_one_categorical_smd_without_receipt(review):
+    columns = ["variable", "group", "n", "category", "count", "percentage", "smd"]
+    rows = [["sex", f"group_{g}", 60, f"level_{c}", 30, 50.0, 9.9] for g, c in [(1, 1), (1, 2), (2, 1), (2, 2)]]
+    table = dict(id="table_one", title="Table 1", columns=columns, rows=rows)
+    assert "table_one_contract" in review("table_one", patch={"tables": [table]})
