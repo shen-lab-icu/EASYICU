@@ -22,7 +22,11 @@ from easyicu import resources
 from easyicu.concept.catalog import CONCEPT_DICTIONARY
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES
-from easyicu.research_agent.gates.publication_disclosure import count_name_key, is_subject_count_name
+from easyicu.databases.profiles import normalize_database_key
+from easyicu.research_agent.authority import numeric_claim_identity as _nci
+from easyicu.research_agent.gates.publication_disclosure import (
+    count_name_key, is_subject_count_name, source_disclosure, strictest_profile,
+)
 from easyicu.research_agent.mcp_policy import is_identifier_column
 from easyicu.research_agent.reporting.manuscript_sections import _existing_scientific_sections
 from easyicu.runtime.platform_compat import SecureDirectory
@@ -64,6 +68,23 @@ _ZH_NUMBER = re.compile(
 _DECLINE_CONTEXT = re.compile(
     r"(?:\b(?:lower|decreased?|reduced?|fell|dropped)\s+by\b|\b(?:reduction|decrease|decline)\s+of\b"
     r"|下降|降低|减少|降幅)(?:[ \t]|了|为)*$", re.I,
+)
+_QK = _nci.NumericQuantityKind
+_DB_ALIAS = {"mimic4": "miiv", "miiv_demo": "mimic_demo", "aumcdb": "aumc"}
+_DELTA_CUE = re.compile(r"(?:delta|change|diff|improv|gain|drop|Δ)\w*\s*(?:in\s+)?$", re.I)
+_ROLE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(a?(?:OR|HR|RR)|IRR|[sS]HR|RD|(?i:(?:adjusted\s+)?(?:odds|hazard|risk)\s+ratio|"
+    r"relative\s+risk|(?:absolute\s+)?risk\s+difference|incidence\s+rate\s+ratio|sub(?:distribution)?[- ]?hazard\s+ratio))"
+    r"\s*(?:of|was|were|is|=|:|,)?\s*([+\-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(%|percent\b|percentage[ \t]+points?\b)?"
+)
+_ROLE_MAP = dict(p.split(":") for p in "aor:or odds_ratio:or ahr:hr hazard_ratio:hr arr:rr risk_ratio:rr relative_risk:rr risk_difference:rd incidence_rate_ratio:irr subdistribution_hazard_ratio:shr sub_hazard_ratio:shr subhazard_ratio:shr".split())
+_PAIR_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<m>AUROC|AUC|c[- ]?statistic|c[- ]?index|Brier(?:\s+score)?)"
+    r"\s*(?:of|was|were|is|=|:|,)?\s*(?P<v>[01]\.\d+)"
+    r"(?:\s*,?\s*(?:[\(\[]\s*(?:(?:(?P<l1>9[059])%\s*)?(?:CI|confidence\s+interval)[:,=\s]*)?|"
+    r"(?P<l2>9[059])%\s*(?:CI|confidence\s+interval)[:,=\s]*)"
+    r"(?P<lo>[01]\.\d+)\s*(?:\u2013|\u2014|-|to|,)\s*(?P<hi>[01]\.\d+)\s*[\)\]]?)?",
+    re.I,
 )
 _PROPORTION_SCALES = {
     "absolute_risk", "incidence_proportion", "prevalence", "probability", "proportion", "rate", "rd",
@@ -390,7 +411,20 @@ def _result_numbers(document: ResultsDocument, *, evidence: bool = False) -> Ite
             yield from _cell_numbers(cell, scale, location)
 
 
+def _resolve_db(token: str) -> str:
+    try:
+        return normalize_database_key(token)
+    except KeyError:
+        k = re.sub(r"[^a-z0-9]+", "_", token.lower()).strip("_")
+        return _DB_ALIAS.get(k, k)
+
+
 def _small_cell_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+    cdb = ctx.source.get("database")
+    raw = (document.database, cdb) if isinstance(cdb, str) else (document.database,)
+    srcs = [_resolve_db(p.strip()) for s in raw for p in re.split(r"[,;+/&]+", s) if p.strip()]
+    if not document.database.strip() or strictest_profile(tuple(map(source_disclosure, srcs))) is None:
+        yield _finding("disclosure_profile_undeclared", "Undeclared profile.", "Declare source.", f"{_RESULTS}#/database")
     threshold = max(ctx.config.min_cell, document.min_cell)
     for value, scale, location in _result_numbers(document):
         if scale == "count" and 0 <= value < threshold and value == value.to_integral_value():
@@ -487,9 +521,110 @@ def _bound(observed: Decimal, scale: _Scale, op: str | None, decline: bool,
     return False
 
 
+def _src_kind(doc: ResultsDocument, n: _Number):
+    if n.scale in ("count", "percent", "proportion"):
+        return _QK.COUNT if n.scale == "count" else _QK.PROPORTION
+    if n.scale == "p_value" or "#/" not in n.location:
+        return None
+    p = n.location.split("#/", 1)[1].split("/")
+    if p[0] == "estimates" and len(p) >= 2:
+        e = doc.estimates[int(p[1])]
+        return _nci.source_field_quantity_kind(f"{e.label}.{e.measure}")
+    if p[0] == "tables" and len(p) >= 5:
+        t, ri, ci = doc.tables[int(p[1])], int(p[3]), int(p[4])
+        col = t.columns[ci] if ci < len(t.columns) else ""
+        lbl = t.rows[ri][0] if ci > 0 and t.rows[ri] else ""
+        return _nci.source_field_quantity_kind(f"{lbl}.{col}")
+    return None
+
+
+def _kind_split(typed, pk):
+    ok, bad = [], []
+    for n, k in typed:
+        non_int = pk is _QK.COUNT and n.value != n.value.to_integral_value()
+        (bad if pk is not None and (non_int or (k is not None and k is not pk)) else ok).append(n)
+    return ok, bad
+
+
+def _mrole(name: str) -> str:
+    k = re.sub(r"^(?:adjusted|absolute)_", "", re.sub(r"[^a-z]+", "_", name.lower()).strip("_"))
+    return _ROLE_MAP.get(k, k if k in {"or", "hr", "rr", "irr", "shr", "rd"} else "")
+
+
+def _mfam(name: str) -> str:
+    k = name.lower()
+    if re.search(r"auroc|auc|c[-_ ]?(?:stat|ind)", k):
+        return "auroc"
+    return "brier" if "brier" in k else ""
+
+
+def _role_has(v: Decimal, pct: bool, r: str, dec: bool, pairs) -> bool:
+    for x, s in pairs:
+        if pct and s not in {"proportion", "percent"}:
+            continue
+        sh = 2 if pct and s == "proportion" else (-2 if not pct and s == "percent" else 0)
+        exp = x.scaleb(sh) if sh else x
+        if _matches(v, -exp if r == "rd" and dec and exp < 0 else exp):
+            return True
+    return False
+
+
+def _line_claims(line: str, path: str, ln: int, roles, fams, pairs):
+    out, cov = [], set()
+
+    def _emit(code: str, msg: str, col: int) -> None:
+        loc = f"{path}#line={ln},column={col + 1}"
+        out.append(_finding(code, msg, "Verify against results.", loc))
+
+    for m in _PAIR_RE.finditer(line):
+        cov.update(m.start(g) for g in ("l1", "l2") if m.group(g))
+        if _DELTA_CUE.search(line[max(0, m.start() - 28) : m.start()]):
+            continue
+        fam, val = _mfam(m.group("m")), _decimal(m.group("v"))
+        lo, hi = _decimal(m.group("lo") or ""), _decimal(m.group("hi") or "")
+        if not fam or val is None:
+            continue
+        hit = [r for r in fams.get(fam, ()) if _matches(val, r[0])]
+        if not hit:
+            cov.update(m.start(g) for g in ("v", "lo", "hi") if m.group(g))
+            _emit("metric_claim_mismatch", "Metric claim mismatch.", m.start("v"))
+        elif lo is not None and hi is not None and not any(
+            None not in r[1:] and _matches(lo, r[1]) and _matches(hi, r[2]) for r in hit
+        ):
+            cov.update((m.start("lo"), m.start("hi")))
+            _emit("ci_claim_mismatch", "CI claim mismatch.", m.start("lo"))
+    for m in _ROLE_RE.finditer(line):
+        pos, r, v = m.start(2), _mrole(m.group(1)), _decimal(m.group(2))
+        if pos in cov or not r or v is None or _DELTA_CUE.search(line[max(0, m.start() - 28) : m.start()]):
+            continue
+        pct = bool(m.group(3))
+        dec = bool(_DECLINE_CONTEXT.search(line[max(0, m.start() - 32) : m.start()]))
+        if not _role_has(v, pct, r, dec, roles.get(r, ())) and _role_has(v, pct, r, dec, pairs):
+            cov.add(pos)
+            _emit("number_role_mismatch", "Number role mismatch.", pos)
+    return out, cov
+
+
 def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
-    sources = [number for number in _result_numbers(document, evidence=True)
-               if number.scale != "count" or number.value >= max(ctx.config.min_cell, _MIN_CELL)]
+    threshold = max(ctx.config.min_cell, document.min_cell)
+    typed, roles, fams = [], {}, {}
+    for n in _result_numbers(document, evidence=True):
+        if n.scale == "count" and n.value < threshold:
+            continue
+        k = _src_kind(document, n)
+        if n.scale == "unknown" and k is _QK.PROPORTION and 0 <= n.value <= 1:
+            n = _Number(n.value, "proportion", n.location)
+        typed.append((n, k))
+    for e in document.estimates:
+        if e.supported and e.estimate is not None:
+            v = Decimal(str(e.estimate))
+            if r := _mrole(e.measure):
+                roles.setdefault(r, []).append((v, _scale(e.measure)))
+            if f := _mfam(e.measure):
+                lo = None if e.ci_low is None else Decimal(str(e.ci_low))
+                hi = None if e.ci_high is None else Decimal(str(e.ci_high))
+                fams.setdefault(f, []).append((v, lo, hi))
+    pairs = [(n.value, n.scale) for n, _ in typed]
     for path, content in _manuscript_sources(ctx):
         if content is None:
             yield _manuscript_unavailable(path)
@@ -498,11 +633,16 @@ def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         if path == _MANUSCRIPT:
             text = _MARKDOWN_SYNTAX.sub(_space_markup, text)
         for line_number, line in enumerate(text.splitlines(), start=1):
+            claims, covered = _line_claims(line, path, line_number, roles, fams, pairs)
+            yield from claims
             for match in sorted((*_NUMBER.finditer(line), *_ZH_NUMBER.finditer(line)), key=lambda item: item.start()):
+                st, en = match.span()
+                if st in covered:
+                    continue
                 chinese = match.re is _ZH_NUMBER
                 value = _zh_decimal(match["ratio"] or match["quantity"]) if chinese else _decimal(match["number"])
-                before = line[max(0, match.start() - 32):match.start()]
-                after = line[match.end():match.end() + 24]
+                before = line[max(0, st - 32):st]
+                after = line[en:en + 24]
                 p_context = _P_CONTEXT.search(before)
                 scale: _Scale = "unknown"
                 if match["percent"] or (not chinese and match["cn_percent"]):
@@ -511,15 +651,23 @@ def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
                     scale = "p_value"
                 elif _COUNT_CONTEXT.search(before) or _COUNT_UNIT.match(after):
                     scale = "count"
-                if (value == max(ctx.config.min_cell, _MIN_CELL) and _SUPPRESSION_CONTEXT.search(before)
+                if (value == threshold and _SUPPRESSION_CONTEXT.search(before)
                         and (not after.strip() or after.lstrip().startswith("|"))):
                     continue
-                op = p_context[1] if p_context else None
-                decline = bool(_DECLINE_CONTEXT.search(before))
-                if value is None or not _bound(value, scale, op, decline, sources, ctx):
-                    yield _finding("number_unbound", "A manuscript number has no compatible recorded result.",
-                                   "Verify the value, unit and displayed precision against the typed results.",
-                                   f"{path}#line={line_number},column={match.start() + 1}")
+                op, decline = p_context[1] if p_context else None, bool(_DECLINE_CONTEXT.search(before))
+                pk = _nci.prose_quantity_kind(line, start=st, end=en)
+                if pk is None and scale in ("count", "percent") and not decline:
+                    pk = _QK.COUNT if scale == "count" else _QK.PROPORTION
+                ok_s, bad_s = _kind_split(typed, pk)
+                if value is None or not _bound(value, scale, op, decline, ok_s, ctx):
+                    bad_ok = [n for n in bad_s if not (decline and n.scale == "count")]
+                    km = value is not None and pk is not None and (
+                        _bound(value, "unknown", op, decline, bad_ok, ctx) or any(_matches(value, n.value) for n in bad_ok)
+                    )
+                    code = "quantity_kind_mismatch" if km else "number_unbound"
+                    msg = "Quantity kind mismatch." if km else "No compatible recorded result."
+                    loc = f"{path}#line={line_number},column={st + 1}"
+                    yield _finding(code, msg, "Verify value, unit and precision.", loc)
 
 
 def _identifier_field(field: str) -> bool:

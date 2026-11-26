@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 from importlib import import_module
 
@@ -249,3 +250,69 @@ def test_privacy_declines_symlinked_manuscript(delivery):
     unregistered.write_text("IPD payload placeholder.", encoding="utf-8")
     (delivery.workspace / "manuscript/manuscript.md").symlink_to(unregistered)
     assert _codes(_run(delivery, "validators_privacy")) == ["manuscript_unreadable"]
+
+
+@pytest.mark.parametrize(("prose", "codes"), [
+    ("Adjusted model showed OR 0.42.", ["number_role_mismatch"]),
+    ("The hazard ratio was 1.85.", ["number_role_mismatch"]),
+    ("The hazard ratio was 1.01.", ["number_role_mismatch"]),
+    ("Adjusted model showed OR 9.99.", ["number_unbound"]),
+    ("Model showed OR 1.85 (p = 0.42) or 1.24.", []),
+    ("Change in HR of 0.10.", []),
+])
+def test_row71_role_bound_prose_numbers(delivery, prose, codes):
+    doc = _write_results(delivery)
+    e0 = doc.estimates[0]
+    e0.measure, e0.estimate, e0.p_value = "OR", 1.85, 0.42
+    doc.estimates.append(e0.model_copy(update={"id": "e2", "measure": "HR", "estimate": 1.24, "p_value": 0.04}))
+    doc.tables[0].columns, doc.tables[0].rows = ["M", "V"], [["Delta", 0.10]]
+    _write_results(delivery, **doc.model_dump())
+    _write_manuscript(delivery, prose)
+    assert _codes(_run(delivery, "numeric_audit_manuscript")) == codes
+
+
+@pytest.mark.parametrize(("cols", "row", "prose", "codes"), [
+    (["M", "window_hours"], ["Exp", 24], "Overall mortality was 24%.", ["quantity_kind_mismatch"]),
+    (["M", "window_hours"], ["Exp", 24], "Included 24 patients aged 24 years.", ["quantity_kind_mismatch"] * 2),
+    (["M", "score"], ["Exp", 12.5], "Included 12.5 patients.", ["quantity_kind_mismatch"]),
+    (["G", "window_hours", "mortality_rate", "age_years"], ["All", 24, 0.24, 64], "Within 24 hours, mortality was 24% among 1203 patients aged 64 years.", []),
+    (["G", "horizon", "mortality_rate"], ["All", 28, 0.24], "28-day mortality was 24%.", []),
+])
+def test_row72_quantity_kind_identity(delivery, cols, row, prose, codes):
+    doc = _write_results(delivery)
+    doc.tables[0].columns, doc.tables[0].rows = cols, [row]
+    _write_results(delivery, **doc.model_dump())
+    _write_manuscript(delivery, prose)
+    assert _codes(_run(delivery, "numeric_audit_manuscript")) == codes
+
+
+@pytest.mark.parametrize(("prose", "codes"), [
+    ("Model achieved AUROC 0.81 (0.75-0.89).", ["ci_claim_mismatch"]),
+    ("Calibration yielded Brier score 0.25.", ["metric_claim_mismatch"]),
+    ("AUROC 0.81 (95% CI, 0.70-0.89), Brier score 0.14 (0.11-0.17), delta AUROC 0.03.", []),
+])
+def test_row73_paired_auroc_brier_ci_claims(delivery, prose, codes):
+    doc = _write_results(delivery)
+    e0 = doc.estimates[0]
+    specs = (("a", "AUROC", 0.812, 0.701, 0.889, 0.25), ("b", "brier_score", 0.141, 0.112, 0.169, None))
+    doc.estimates = [e0.model_copy(update=dict(zip(("id", "measure", "estimate", "ci_low", "ci_high", "p_value"), s))) for s in specs]
+    doc.tables[0].columns, doc.tables[0].rows = ["M", "V", "window_hours"], [["Sens", 0.75, 95], ["Delta", 0.03, 95]]
+    _write_results(delivery, **doc.model_dump())
+    _write_manuscript(delivery, prose)
+    assert _codes(_run(delivery, "numeric_audit_manuscript")) == codes
+
+
+@pytest.mark.parametrize(("db", "src", "ev", "codes"), [
+    ("undeclared_hospital_db", None, 4, ["disclosure_profile_undeclared", "small_cell_statistics"]),
+    ("miiv, unknown_cohort", None, 20, ["disclosure_profile_undeclared"]),
+    ("   ", None, 20, ["disclosure_profile_undeclared"]),
+    ("miiv", "undeclared_source", 20, ["disclosure_profile_undeclared"]),
+    ("miiv", None, 20, []), ("MIMIC-IV", None, 20, []), ("AmsterdamUMCdb", None, 20, []),
+    ("miiv, eICU-CRD", None, 20, []), ("synthetic", None, 20, []),
+])
+def test_row89_licence_disclosure_profiles(delivery, db, src, ev, codes):
+    ctx = dataclasses.replace(delivery, source={"database": src}) if src else delivery
+    doc = _write_results(ctx, database=db)
+    doc.estimates[0].events = ev
+    _write_results(ctx, **doc.model_dump())
+    assert _codes(_run(ctx, "validators_small_cells")) == codes
