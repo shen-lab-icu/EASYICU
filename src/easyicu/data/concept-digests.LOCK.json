@@ -432,8 +432,8 @@
     "definition_id": "driving_pres_controlled@v1"
   },
   "ecmo": {
-    "concept_definition_digest": "5488093707c8",
-    "definition_id": "ecmo@v1"
+    "concept_definition_digest": "251ec88f28de",
+    "definition_id": "ecmo@None"
   },
   "ecmo_blood_flow": {
     "concept_definition_digest": "4c6f6b62042f",
@@ -444,8 +444,8 @@
     "definition_id": "ecmo_fio2@v1"
   },
   "ecmo_indication": {
-    "concept_definition_digest": "06ef17d47fe8",
-    "definition_id": "ecmo_indication@v1"
+    "concept_definition_digest": "f499a3aa9d84",
+    "definition_id": "ecmo_indication@None"
   },
   "ecmo_pump_speed": {
     "concept_definition_digest": "81d84607e4ea",
@@ -844,8 +844,8 @@
     "definition_id": "mean_airway_pres@v1"
   },
   "mech_circ_support": {
-    "concept_definition_digest": "601ad3ed989b",
-    "definition_id": "mech_circ_support@v1"
+    "concept_definition_digest": "0ac9ef93bb79",
+    "definition_id": "mech_circ_support@None"
   },
   "mech_vent": {
     "concept_definition_digest": "2fe79404d851",
@@ -1324,12 +1324,12 @@
     "definition_id": "rocuronium@v1"
   },
   "rrt": {
-    "concept_definition_digest": "1b7f9ff75267",
-    "definition_id": "rrt@v1"
+    "concept_definition_digest": "73d589e3ef93",
+    "definition_id": "rrt@None"
   },
   "rrt_criteria": {
-    "concept_definition_digest": "33ccb261ed1e",
-    "definition_id": "rrt_criteria@v1"
+    "concept_definition_digest": "49026fdce46b",
+    "definition_id": "rrt_criteria@None"
   },
   "rrt_modality": {
     "concept_definition_digest": "46e3a7833ea7",
@@ -1592,8 +1592,8 @@
     "definition_id": "tsh@v1"
   },
   "uo_12h": {
-    "concept_definition_digest": "c8f87ca2ca6e",
-    "definition_id": "uo_12h@v1"
+    "concept_definition_digest": "7c8d0bd8e5b8",
+    "definition_id": "uo_12h@None"
   },
   "uo_12h_covered_h": {
     "concept_definition_digest": "14d25c8e6dfa",
@@ -1604,8 +1604,8 @@
     "definition_id": "uo_12h_partial_window@v1"
   },
   "uo_24h": {
-    "concept_definition_digest": "33c749834d36",
-    "definition_id": "uo_24h@v1"
+    "concept_definition_digest": "2c23f770c309",
+    "definition_id": "uo_24h@None"
   },
   "uo_24h_covered_h": {
     "concept_definition_digest": "d33571b8ea1d",
@@ -1616,8 +1616,8 @@
     "definition_id": "uo_24h_partial_window@v1"
   },
   "uo_6h": {
-    "concept_definition_digest": "24706b358cb5",
-    "definition_id": "uo_6h@v1"
+    "concept_definition_digest": "a23d28c53cc7",
+    "definition_id": "uo_6h@None"
   },
   "uo_6h_covered_h": {
     "concept_definition_digest": "b64c8d48f694",
@@ -1700,8 +1700,8 @@
     "definition_id": "vancomycin_piperacillin_tazobactam@v1"
   },
   "vaso_ind": {
-    "concept_definition_digest": "dda87241d96a",
-    "definition_id": "vaso_ind@v1"
+    "concept_definition_digest": "bd69048b3bad",
+    "definition_id": "vaso_ind@None"
   },
   "vco2": {
     "concept_definition_digest": "722f210d9417",
