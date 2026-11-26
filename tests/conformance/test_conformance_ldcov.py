@@ -52,6 +52,7 @@ def test_reference_columns_and_windows():
     }
     for line in expected.strip().splitlines():
         key, table, column, stock_table = line.split()
+        link = core.ID if table in ("vitalsign", "ventilator_setting") else "subject_id"
         for agg in ("min", "max"):
             for stock in (False, True):
                 name = f"{key}_{agg}" + ("_stock" if stock else "")
@@ -70,8 +71,9 @@ def test_reference_columns_and_windows():
                 else:
                     assert f"mimiciv_derived.{table} " in sql
                     assert f"{agg}(e.{column}) AS value" in sql
+                    assert f"ON e.{link} = s.{link}" in sql
                     assert ("e.specimen = 'ART.'" in sql) == (stock_table == "bg_art")
-                    assert ("INTERVAL '-6' hours" in sql) == stock
+                    assert f"INTERVAL '{-6 if stock else 0}' hours" in sql
                     assert ("e.charttime <= s.intime" in sql) == stock
 
 
