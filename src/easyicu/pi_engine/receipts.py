@@ -119,6 +119,13 @@ def read_analysis(ctx: ToolContext) -> dict[str, Any]:
     return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
 
 
+def record_failed_build(ctx: ToolContext, entry: dict[str, Any]) -> None:
+    with _ANALYSIS_LOCK:
+        journal = read_analysis(ctx)
+        journal.setdefault("failed_builds", []).append(entry)
+        atomic_write(ctx.workspace / _ANALYSIS_FILE, json.dumps(journal, allow_nan=False) + "\n")
+
+
 def read_builder_definitions(ctx: ToolContext) -> list[dict]:
     journal = read_analysis(ctx)
     if "builder_definitions" in journal:
