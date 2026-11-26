@@ -59,3 +59,28 @@ def test_charlson_requires_observed_score_and_exact_age_delta(ctx):
     owner, mask = spec.diagnose(ctx, spec, ref, easy)["age_points_omitted"]
     assert owner == "definition:lane-d-comorbidity"
     assert mask.tolist() == [True, False, False, False, False]
+
+
+@pytest.mark.parametrize(
+    "name", ["lymph_abs_min", "neut_abs_max_stock", "d_dimer_max", "d_dimer_max_stock"]
+)
+def test_scoped_sources_require_pinned_and_alternate_agreement(ctx, monkeypatch, name):
+    spec = next(s for s in hem.CONCEPTS if s.name == name)
+    ref = pd.Series([1.0, 1.0, 1.0, None, 1.0])
+    easy = pd.Series([None, None, 2.0, 4.0, None])
+    alt = pd.DataFrame(
+        {
+            "reference_window": [1.0, 3.0, 1.0, None, 1.0],
+            "additional_easyicu_items": ref,
+            "d_dimer_extra_only": float("nan"),
+        }
+    )
+    ctx.stays, ctx.scratch = ref.index, {"ldcvh_alt": {name: alt}}
+    replay = pd.Series([None, None, 2.0, 4.0, 3.0])
+    monkeypatch.setattr(
+        hem, "_scoped_sources", lambda ctx, spec, selected: replay.reindex(selected)
+    )
+    owner, mask = spec.diagnose(ctx, spec, ref, easy)["scoped_source_assignment"]
+    absolute = spec.key != "d_dimer"
+    assert owner == "definition:lane-d-hematology"
+    assert mask.tolist() == [True, False, absolute, absolute, False]

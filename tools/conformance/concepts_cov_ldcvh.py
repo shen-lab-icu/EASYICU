@@ -4,6 +4,8 @@ from dataclasses import replace
 
 import pandas as pd
 
+from easyicu.datasource import _lab_query
+
 from .core import ConceptSpec, equal
 
 CBC, DIF, COG = "complete_blood_count", "blood_differential", "coagulation"
@@ -88,7 +90,7 @@ def _alternates(ctx, spec):
     tbl, _, _, ids, lo, hi, _ = ITEMS[spec.key]
     ev, win = _events(spec.key, -6 if stock else spec.window[0], stock)
     hi_sql = f"value <= {hi}" if hi is not None else "TRUE"
-    q = f"SELECT stay_id, {agg}(value) FILTER (WHERE e_hadm=hadm_id) AS admission_stay_assignment, {agg}(value) FILTER (WHERE charttime <= outtime) AS icu_discharge_clip, {agg}(value) FILTER (WHERE value >= {lo} AND {hi_sql}) AS easyicu_plausibility FROM ({ev}) GROUP BY stay_id"
+    q = f"SELECT stay_id, {agg}(value) AS reference_window, {agg}(value) FILTER (WHERE e_hadm=hadm_id) AS admission_stay_assignment, {agg}(value) FILTER (WHERE charttime <= outtime) AS icu_discharge_clip, {agg}(value) FILTER (WHERE value >= {lo} AND {hi_sql}) AS easyicu_plausibility FROM ({ev}) GROUP BY stay_id"
     df = _query(ctx, q).set_index("stay_id").reindex(ctx.stays)
     if stock:
         df["stock_end_boundary"] = _reduce(ctx, _events(spec.key, -6, False)[0], agg)
@@ -107,6 +109,42 @@ def _alternates(ctx, spec):
         if spec.key == "d_dimer":
             df["d_dimer_extra_only"] = _reduce(ctx, xsql, agg)
     return df
+
+
+def _scoped_sources(ctx, spec, eligible):
+    _, _, _, ids, lo, hi, _ = ITEMS[spec.key]
+    table, _, extra, units = EXTRA[spec.key]
+    dimer = spec.key == "d_dimer"
+    labs = f"{ids},{extra}" if dimer else ids
+    _, window = _events(spec.key, spec.window[0], spec.closed_end)
+    number = "CASE WHEN e.itemid = 52769 THEN e.valuenum * 0.001 ELSE e.valuenum END"
+    if spec.key == "lymph_abs":
+        units = f" AND ((e.itemid <> 52769{U_KUL}) OR (e.itemid = 52769{U_KUL.replace('K/uL', '#/uL')}))"
+    source = f"""SELECT e.subject_id, e.hadm_id, e.charttime, e.itemid, e.valuenum,
+                       e.valueuom, e.specimen_id, e.labevent_id, e.value
+                FROM mimiciv_hosp.labevents e
+                JOIN subjects USING (subject_id) WHERE e.itemid IN ({labs})"""
+    readings = f"SELECT e.stay_id, {number} AS v FROM assigned e JOIN targets s USING (stay_id) WHERE {window} {units}"
+    lab = _lab_query(source, "SELECT * FROM episode_stays", readings)
+    chart = ""
+    if not dimer:
+        chart = f" UNION ALL SELECT e.stay_id, e.valuenum FROM {table} e JOIN targets s USING (stay_id) WHERE e.itemid IN ({extra}) AND {window} {U_KUL}"
+    bound = "" if dimer else f"WHERE v BETWEEN {lo} AND {hi}"
+    ctx.db.register("ldcvh_scope_ids", pd.DataFrame({"stay_id": eligible}))
+    try:
+        q = f"""SELECT * FROM (
+                WITH targets AS (SELECT s.* FROM stays s JOIN ldcvh_scope_ids USING (stay_id)),
+                subjects AS (SELECT DISTINCT subject_id FROM targets),
+                episode_stays AS (
+                    SELECT stay_id, subject_id, hadm_id, intime, outtime
+                    FROM mimiciv_icu.icustays JOIN subjects USING (subject_id)),
+                __miiv_lab_admissions AS (
+                    SELECT subject_id, hadm_id, admittime, dischtime
+                    FROM mimiciv_hosp.admissions JOIN subjects USING (subject_id))
+                SELECT stay_id, {spec.aggregation}(v) AS value FROM (SELECT stay_id, v FROM ({lab}) {chart}) {bound} GROUP BY stay_id)"""
+        return _query(ctx, q).set_index("stay_id")["value"]
+    finally:
+        ctx.db.unregister("ldcvh_scope_ids")
 
 
 def _diagnose(ctx, spec, ref, easy):
@@ -129,6 +167,21 @@ def _diagnose(ctx, spec, ref, easy):
             HEMATOLOGY_OWNER,
             added & r.isna() & e.notna() & equal(alt["d_dimer_extra_only"], e, spec),
         )
+    if spec.key in ("lymph_abs", "neut_abs", "d_dimer") and "reference_window" in alt:
+        pending = neq & equal(r, alt["reference_window"], spec)
+        if spec.key == "d_dimer":
+            pending &= r.notna() & e.isna()
+        for owner, mask in masks.values():
+            if owner == HEMATOLOGY_OWNER:
+                pending &= ~mask
+        if pending.any():
+            value = _scoped_sources(ctx, spec, pending.index[pending]).reindex(
+                ctx.stays
+            )
+            masks["scoped_source_assignment"] = (
+                HEMATOLOGY_OWNER,
+                pending & equal(value, e, spec),
+            )
     return masks
 
 
