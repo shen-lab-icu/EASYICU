@@ -21,18 +21,23 @@ computation version: such an install then relies on the version bump.
 
 from __future__ import annotations
 
+import ast
 from dataclasses import asdict
 from functools import lru_cache
 import hashlib
 from importlib import resources
+import inspect
 import json
 from pathlib import Path
+from textwrap import dedent
 from typing import Iterable, Optional, Sequence, Union
 
 #: Bump when concept computation changes meaning without a dictionary change,
 #: so results cached by an older implementation are not reused. The code
 #: digest below catches a missed bump wherever the sources are readable.
 CONCEPT_COMPUTATION_VERSION = "2026-11-11.1"
+# The baseline NEE uses ricu factors on hourly means (docs/mimiccode_deviations.md:25).
+DEFAULT_DEFINITION_VERSION = "v1"
 
 #: Package subdirectories (relative to the ``easyicu`` package) whose ``.py``
 #: files compute concept values: the resolver and its callbacks, scores, unit,
@@ -119,6 +124,10 @@ _NEE_HOOKS = ("concept/definition_identity.py", "concept/__init__.py", "api/cach
 def norepi_option_digest() -> str:
     return _digest_files(_package_root() / name for name in _NEE_MODULES + _NEE_HOOKS)
 # END NEE OPTION
+def _update_code_payload(digest, payload: bytes) -> None:
+    digest.update(len(payload).to_bytes(8, "big") + payload)
+
+
 def _code_digest(package_root: Optional[Path]) -> str:
     """Digest the covered source files under ``package_root``.
 
@@ -159,9 +168,8 @@ def _code_digest(package_root: Optional[Path]) -> str:
             blocks = rb"(?ms)^ *# BEGIN NEE OPTION\n.*?^ *# END NEE OPTION\n"
             payload = re.sub(blocks, b"", payload)
         # END NEE OPTION
-        digest.update(len(payload).to_bytes(8, "big") + payload)
+        _update_code_payload(digest, payload)
     return "sha256:" + digest.hexdigest()
-
 
 @lru_cache(maxsize=1)
 def concept_code_digest() -> str:
@@ -189,6 +197,52 @@ def _canonical(value: object) -> object:
     if hasattr(value, "tolist"):
         return _canonical(value.tolist())
     return str(value)
+
+
+@lru_cache(maxsize=1)
+def _definition_entries() -> dict:
+    from ..resources import _load_package_json, load_dictionary
+
+    primary = _load_package_json("concept-dict.json")
+    sofa2 = _load_package_json("sofa2-dict.json")
+    effective = load_dictionary(include_sofa2=True)
+    shared = {key: asdict(effective[key]) for key in primary.keys() & sofa2.keys()}
+    return primary | sofa2 | shared
+
+
+def resolve_definition_id(concept_key: str, *, version: str | None = None) -> str:
+    entry = _definition_entries()[concept_key]
+    current = entry.get("definition_version", DEFAULT_DEFINITION_VERSION)
+    if version is not None and version != current:
+        raise ValueError(f"{concept_key}: selectable versions: {current!r}")
+    return f"{concept_key}@{current}"
+
+
+def _callback_code_digest(callback) -> str:
+    callback = inspect.unwrap(callback)
+    source = dedent(inspect.getsource(callback))
+    tree = ast.parse(f"{{{source}}}" if callback.__name__ == "<lambda>" else source)
+    bindings = {
+        key: _callback_code_digest(value) if inspect.isfunction(value) else value
+        for key, value in inspect.getclosurevars(callback).nonlocals.items()
+    }
+    digest = hashlib.sha256(ast.dump(tree).encode())
+    encoded = json.dumps(_canonical(bindings), sort_keys=True).encode()
+    _update_code_payload(digest, encoded)
+    return digest.hexdigest()
+
+
+def concept_definition_digest(concept_key: str) -> str:
+    from .callbacks import CALLBACK_REGISTRY
+
+    entry = _definition_entries()[concept_key].copy()
+    entry.pop("definition_version", None)
+    entry.pop("definition_id", None)
+    callback = entry.get("callback")
+    bound = _callback_code_digest(CALLBACK_REGISTRY[callback]) if callback else None
+    payload = _canonical([entry, bound])
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()[:12]
 
 
 def definition_fingerprint(dictionary: object) -> str:
