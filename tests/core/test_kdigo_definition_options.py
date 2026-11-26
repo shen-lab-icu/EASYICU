@@ -13,12 +13,22 @@ ENTRY = pd.Timestamp("2000-01-01")
 
 
 def creatinine(history):
-    stays = pd.DataFrame({"stay_id": [STAY], "subject_id": [SUBJECT], "intime": [ENTRY],
-                          "outtime": [ENTRY + pd.Timedelta(days=1)]})
-    labs = pd.DataFrame([*history, (0, 50912, 3.0)], columns=["charttime", "itemid", "valuenum"])
+    stays = pd.DataFrame(
+        {
+            "stay_id": [STAY],
+            "subject_id": [SUBJECT],
+            "intime": [ENTRY],
+            "outtime": [ENTRY + pd.Timedelta(days=1)],
+        }
+    )
+    labs = pd.DataFrame(
+        [*history, (0, 50912, 3.0)], columns=["charttime", "itemid", "valuenum"]
+    )
     labs["charttime"] = ENTRY + pd.to_timedelta(labs.charttime, unit="h")
     labs["subject_id"] = SUBJECT
-    return kdigo_creatinine(None, history_definition=STOCK, icu_stays=stays, patient_labs=labs)
+    return kdigo_creatinine(
+        None, history_definition=STOCK, icu_stays=stays, patient_labs=labs
+    )
 
 
 @pytest.mark.parametrize(
@@ -29,7 +39,9 @@ def creatinine(history):
         pytest.param([(-1, 50912, 150.0), (-2, 50912, 151.0)], 150.0, id="cap"),
         pytest.param([(-1, 50912, 1.0), (-1, 50912, 3.0)], 2.0, id="mean"),
         pytest.param([(-1, 50912, 2.0), (-2, 50912, 0.0)], 2.0, id="positive"),
-        pytest.param([(-1, 50912, 149.0), (-1, 50912, 151.0)], 149.0, id="same-time-cap"),
+        pytest.param(
+            [(-1, 50912, 149.0), (-1, 50912, 151.0)], 149.0, id="same-time-cap"
+        ),
     ],
 )
 def test_stock_creatinine_history(history, expected):
@@ -41,10 +53,17 @@ def test_stock_creatinine_history(history, expected):
 
 def urine(times, amounts, spans=None, admission_kg=None):
     frame = pd.DataFrame({"stay_id": STAY, "charttime": times, "urine": amounts})
-    weights = pd.DataFrame(spans, columns=["starttime", "endtime", "weight"]).assign(stay_id=STAY)
+    weights = pd.DataFrame(spans, columns=["starttime", "endtime", "weight"]).assign(
+        stay_id=STAY
+    )
     fallback = pd.DataFrame({"stay_id": [STAY], "weight": [admission_kg]})
-    return kdigo_uo(frame, fallback, time_unit="hours", uo_definition=STOCK,
-                    weight_durations=weights).set_index("charttime")
+    return kdigo_uo(
+        frame,
+        fallback,
+        time_unit="hours",
+        uo_definition=STOCK,
+        weight_durations=weights,
+    ).set_index("charttime")
 
 
 def test_stock_first_row_hour():
@@ -80,13 +99,19 @@ def test_stock_early_zero_and_assessment():
 
 
 def test_implicit_default():
-    events = pd.DataFrame({"stay_id": STAY, "charttime": range(7), "crea": 1.0, "urine": 50.0})
+    events = pd.DataFrame(
+        {"stay_id": STAY, "charttime": range(7), "crea": 1.0, "urine": 50.0}
+    )
     weight = pd.DataFrame({"stay_id": [STAY], "weight": [80.0]})
     assert kdigo_creatinine(events, time_unit="hours").equals(
-        kdigo_creatinine(events, time_unit="hours", history_definition="stay_attributed_v1")
+        kdigo_creatinine(
+            events, time_unit="hours", history_definition="stay_attributed_v1"
+        )
     )
     assert kdigo_uo(events, weight, time_unit="hours").equals(
-        kdigo_uo(events, weight, time_unit="hours", uo_definition="collection_trimmed_v1")
+        kdigo_uo(
+            events, weight, time_unit="hours", uo_definition="collection_trimmed_v1"
+        )
     )
 
 
@@ -104,29 +129,56 @@ def test_stock_overlapping_weights():
 
 
 def test_concept_options(monkeypatch, tmp_path):
-    stays = pd.DataFrame({"stay_id": [STAY], "subject_id": [SUBJECT], "hadm_id": ["synthetic-admit"],
-                          "intime": [ENTRY], "outtime": [ENTRY + pd.Timedelta(days=1)]})
+    stays = pd.DataFrame(
+        {
+            "stay_id": [STAY],
+            "subject_id": [SUBJECT],
+            "hadm_id": ["synthetic-admit"],
+            "intime": [ENTRY],
+            "outtime": [ENTRY + pd.Timedelta(days=1)],
+        }
+    )
     stays.to_parquet(tmp_path / "icustays.parquet")
-    labs = pd.DataFrame({"subject_id": SUBJECT, "itemid": 50912, "valuenum": [1., 3., 3.],
-                         "charttime": ENTRY + pd.to_timedelta([-1, -1, 0], unit="h")})
-    weight = pd.DataFrame({"stay_id": [STAY], "weight": [80.]})
-    durations = weight.assign(starttime=0., endtime=24.)
-    uo = pd.DataFrame({"stay_id": STAY, "charttime": range(8), "kdigo_urine_input": 1.})
+    labs = pd.DataFrame(
+        {
+            "subject_id": SUBJECT,
+            "itemid": 50912,
+            "valuenum": [1.0, 3.0, 3.0],
+            "charttime": ENTRY + pd.to_timedelta([-1, -1, 0], unit="h"),
+        }
+    )
+    weight = pd.DataFrame({"stay_id": [STAY], "weight": [80.0]})
+    durations = weight.assign(starttime=0.0, endtime=24.0)
+    uo = pd.DataFrame(
+        {"stay_id": STAY, "charttime": range(8), "kdigo_urine_input": 1.0}
+    )
 
     def inputs(scope, history, urine):
         assert history and urine
-        return None, dict(history_inputs=dict(icu_stays=stays, patient_labs=labs),
-                          weight_durations=durations, pounds=pd.Series(dtype=str))
+        return None, dict(
+            history_inputs=dict(icu_stays=stays, patient_labs=labs),
+            weight_durations=durations,
+            pounds=pd.Series(dtype=str),
+        )
 
     def components(*, concepts, **kwargs):
-        return {"kdigo_urine_input": uo, "weight": weight}.get(concepts[0], pd.DataFrame())
+        return {"kdigo_urine_input": uo, "weight": weight}.get(
+            concepts[0], pd.DataFrame()
+        )
 
     monkeypatch.setattr(score, "stock_inputs_for_path", inputs)
     monkeypatch.setattr(score, "kdigo_component_sources_for_path", lambda *args: None)
     monkeypatch.setattr(api, "load_concepts", components)
     keys = ["kdigo_aki", "kdigo_creat", "kdigo_uo", "creat_low_past_48hr"]
-    result = load_concepts(keys, database="miiv", data_path=tmp_path, merge=False,
-                           history_definition=STOCK, uo_definition=STOCK, r_compatible=False)
+    result = load_concepts(
+        keys,
+        database="miiv",
+        data_path=tmp_path,
+        merge=False,
+        history_definition=STOCK,
+        uo_definition=STOCK,
+        r_compatible=False,
+    )
     assert result["creat_low_past_48hr"]["creat_low_past_48hr"].dropna().eq(2).any()
     assert result["kdigo_uo"]["kdigo_uo"].eq(1).any()
     assert result["kdigo_aki"]["kdigo_aki"].eq(1).any()

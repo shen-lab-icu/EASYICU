@@ -29,7 +29,9 @@ def stock_inputs_for_path(scope, history, urine):
             """).df()
             data["history_inputs"] = {"icu_stays": stays, "patient_labs": raw}
         if urine:
-            files = source.resolve_target_files("chartevents", "itemid", (224639, 226512, 226531))
+            files = source.resolve_target_files(
+                "chartevents", "itemid", (224639, 226512, 226531)
+            )
             events = parquet_relation(tuple(files), ordered=False)
             weights = db.sql(f"""
         WITH w AS (SELECT stay_id, itemid, valuenum AS weight, epoch(charttime-intime)/3600 AS h,
@@ -49,20 +51,23 @@ def stock_inputs_for_path(scope, history, urine):
     return ids, data
 
 
-
 def stock_urine(urine, fallback, durations, keys, urine_col, weight_col):
     id_col, time_col = keys
-    u = urine[[*keys, urine_col]].set_axis(["entity", "h", "ml"], axis=1).dropna()
+    urine_events = (
+        urine[[*keys, urine_col]].set_axis(["entity", "h", "ml"], axis=1).dropna()
+    )
     cols = [id_col, "starttime", "endtime", weight_col]
-    d = durations[cols].dropna().sort_values('starttime')
-    d = d.loc[d.endtime.gt(d.starttime)].set_axis(["entity", "start", "stop", "kg"], axis=1)
+    d = durations[cols].dropna().sort_values("starttime")
+    d = d.loc[d.endtime.gt(d.starttime)].set_axis(
+        ["entity", "start", "stop", "kg"], axis=1
+    )
     if d.groupby("entity").stop.shift().gt(d.start).any():
         raise ValueError("Stock weight intervals must not overlap")
     if fallback is None or fallback.empty:
         fallback = urine[[id_col]].iloc[:0].assign(**{weight_col: 0.0})
-    f = fallback[[id_col, weight_col]].set_axis(["entity", "kg"], axis=1)
+    fallback_weights = fallback[[id_col, weight_col]].set_axis(["entity", "kg"], axis=1)
     span = "PARTITION BY entity ORDER BY round(h*3600) RANGE"
-    windows = ", ".join(f"w{w} AS ({span} {w*3600} PRECEDING)" for w in (6, 12, 24))
+    windows = ", ".join(f"w{w} AS ({span} {w * 3600} PRECEDING)" for w in (6, 12, 24))
     rates = ", ".join(
         f"sum(gap) OVER w{w} AS uo_rt_{w}hr_covered_h, "
         f"if(kg>0 AND uo_rt_{w}hr_covered_h>={w} "
@@ -71,6 +76,8 @@ def stock_urine(urine, fallback, durations, keys, urine_col, weight_col):
         for w in (6, 12, 24)
     )
     with _get_duckdb_connection().cursor() as db:
+        db.register("u", urine_events)
+        db.register("f", fallback_weights)
         result = db.sql(f"""
             WITH events AS (SELECT entity,h::DOUBLE AS h,sum(ml) AS ml FROM u GROUP BY ALL),
             weighted AS (SELECT e.*, if(h<d.stop,d.kg,f.kg) AS kg,
