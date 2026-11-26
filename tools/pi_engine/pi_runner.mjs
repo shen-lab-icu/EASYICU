@@ -40,12 +40,21 @@ function matchRoleTools(entries, rawPatterns) {
   const rx = rawPatterns.split(",").map((p) => p.trim()).filter((p) => p.startsWith("pe_")).map((p) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`));
   return rx.length ? entries.filter((e) => rx.some((r) => r.test(e.name))) : [];
 }
+export function resolveGuardHookPath(env = process.env, fallback = "/pi_engine/extensions/guard_hook.ts") {
+  const explicit = Object.prototype.hasOwnProperty.call(env, "EASYICU_PI_GUARD_HOOK");
+  const guardPath = explicit ? String(env.EASYICU_PI_GUARD_HOOK ?? "").trim() : fallback;
+  if (!guardPath || !fs.existsSync(guardPath) || !fs.statSync(guardPath).isFile()) {
+    throw new Error(`subagent_guard_hook_missing: ${guardPath || "EASYICU_PI_GUARD_HOOK unset"}`);
+  }
+  return guardPath;
+}
 export function buildSubagentLoaderConfig(env = process.env) {
   if (!/^(1|true)$/i.test(String(env.PI_ENGINE_SUBAGENTS ?? "").trim())) return null;
+  const guardPath = resolveGuardHookPath(env);
   const workflowPath = env.EASYICU_PI_WORKFLOW_PROMPT || "/pi_engine/prompts/research_workflow.md";
   const workflowText = fs.existsSync(workflowPath) ? fs.readFileSync(workflowPath, "utf8").trim() : "";
   return {
-    additionalExtensionPaths: [env.EASYICU_PI_GUARD_HOOK || "/pi_engine/extensions/guard_hook.ts", env.EASYICU_PI_SUBAGENT_EXT || "/pi_engine/extensions/subagent/index.ts", ...(fs.existsSync(env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])],
+    additionalExtensionPaths: [guardPath, env.EASYICU_PI_SUBAGENT_EXT || "/pi_engine/extensions/subagent/index.ts", ...(fs.existsSync(env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])],
     appendSystemPrompt: workflowText ? [`# Workflow\n\n${workflowText}`] : [],
   };
 }
@@ -108,7 +117,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   if (sub) {
     process.env.PI_ENGINE_BASE_URL = process.argv[2];
     const exts = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS || "").split(path.delimiter).filter(Boolean);
-    if (!exts.includes(HERE_FILE)) process.env.EASYICU_PI_SUBAGENT_EXTENSIONS = [...exts, HERE_FILE].join(path.delimiter);
+    for (const ext of [sub.additionalExtensionPaths[0], HERE_FILE]) if (!exts.includes(ext)) exts.push(ext);
+    process.env.EASYICU_PI_SUBAGENT_EXTENSIONS = exts.join(path.delimiter);
   }
   const questionnaireEnabled = customTools.some(t => t.name === "questionnaire");
   const extPaths = [...new Set([...(sub?.additionalExtensionPaths ?? []), ...(questionnaireEnabled && fs.existsSync(process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])])];

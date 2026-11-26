@@ -443,6 +443,18 @@ async function runSingleAgent(
 		);
 	}
 
+	const defaultGuardExt = path.resolve(
+		typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url)),
+		"..",
+		"guard_hook.ts",
+	);
+	const guardExt = Object.prototype.hasOwnProperty.call(process.env, "EASYICU_PI_GUARD_HOOK")
+		? String(process.env.EASYICU_PI_GUARD_HOOK ?? "").trim()
+		: defaultGuardExt;
+	if (!guardExt || !fs.existsSync(guardExt) || !fs.statSync(guardExt).isFile()) {
+		return createUnstartedResult(agentName, task, step, "failed", `Subagent refused: guard hook missing (${guardExt || "EASYICU_PI_GUARD_HOOK unset"}).`);
+	}
+
 	const isAdvisory = REVIEW_ROLES.has(agentName);
 	let reviewRound = 0;
 	if (isAdvisory && reviewState) {
@@ -462,17 +474,12 @@ async function runSingleAgent(
 		args.push("--thinking", dispatchDefaults.thinkingLevel);
 	}
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
-	const defaultGuardExt = path.resolve(
-		typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url)),
-		"..",
-		"guard_hook.ts",
-	);
 	const envExtensions = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS ?? "")
 		.split(path.delimiter)
 		.map((entry) => entry.trim())
 		.filter(Boolean);
 	const seenExtensions = new Set<string>();
-	for (const extPath of [defaultGuardExt, ...envExtensions]) {
+	for (const extPath of [guardExt, ...envExtensions]) {
 		const key = path.resolve(extPath);
 		if (seenExtensions.has(key)) continue;
 		seenExtensions.add(key);
