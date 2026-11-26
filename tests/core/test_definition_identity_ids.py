@@ -13,9 +13,9 @@ from tests.support.urine_raw_source import _load, _source, _stays
     ("key", "version"),
     [
         ("hr", "v1"),
-        ("norepi_equiv", "v1"),
+        ("norepi_equiv", "v2"),
         ("kdigo_creat", "2012"),
-        ("sofa2_cardio", "2025"),
+        ("sofa2_cardio", "2025-v2"),
     ],
 )
 def test_resolves_current_definition(key, version):

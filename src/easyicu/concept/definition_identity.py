@@ -28,6 +28,7 @@ import hashlib
 from importlib import resources
 import inspect
 import json
+import re
 from pathlib import Path
 from textwrap import dedent
 from typing import Iterable, Optional, Sequence, Union
@@ -207,7 +208,11 @@ def _definition_entries() -> dict:
     sofa2 = _load_package_json("sofa2-dict.json")
     effective = load_dictionary(include_sofa2=True)
     shared = {key: asdict(effective[key]) for key in primary.keys() & sofa2.keys()}
-    return primary | sofa2 | shared
+    special = {
+        "circ_event": {"definition_version": "v2"},
+        "circ_failure": {"definition_version": "v2"},
+    }
+    return primary | sofa2 | shared | special
 
 
 def resolve_definition_id(concept_key: str, *, version: str | None = None) -> str:
@@ -236,7 +241,10 @@ def concept_definition_digest(concept_key: str) -> str:
     from .callbacks import CALLBACK_REGISTRY
 
     entry = _definition_entries()[concept_key].copy()
-    entry.pop("definition_version", None)
+    version = entry.pop("definition_version", None)
+    legacy_labels = {"2025-ascertainment-alias-v2", "2025-delirium-tx-ascertainment-v2"}
+    if version not in legacy_labels and re.search(r"(?:^|-)v(?:[2-9]|[1-9]\d+)$", str(version)):
+        entry["definition_version"] = version
     entry.pop("definition_id", None)
     callback = entry.get("callback")
     bound = _callback_code_digest(CALLBACK_REGISTRY[callback]) if callback else None

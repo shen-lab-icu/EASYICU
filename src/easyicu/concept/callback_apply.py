@@ -3273,15 +3273,16 @@ def _apply_callback_body(
         )
 
     # Handle eicu_rate_kg(ml_to_mcg = VALUE) - eICU dose rate conversion with weight
-    match = re.fullmatch(r"eicu_rate_kg\(\s*ml_to_mcg\s*=\s*(.+)\)", expr, flags=re.DOTALL)
+    match = re.fullmatch(r"eicu_rate_kg(_literal)?\(\s*ml_to_mcg\s*=\s*(.+)\)", expr, flags=re.DOTALL)
     if match:
-        from ..utils.callback_utils import eicu_rate_kg_callback
+        from ..utils.callback_utils import eicu_rate_kg_callback, eicu_rate_kg_literal_callback
         
         # ``NA`` (2026-11-03 audit round 2, V2): ml/hr rows have no recorded
         # concentration, so they give no dose and stay exposure evidence.
-        _ml_arg = match.group(1).strip()
+        _ml_arg = match.group(2).strip()
         ml_to_mcg = float("nan") if _ml_arg.upper() == "NA" else float(_ml_arg)
-        callback_fn = eicu_rate_kg_callback(ml_to_mcg)
+        factory = eicu_rate_kg_literal_callback if match.group(1) else eicu_rate_kg_callback
+        callback_fn = factory(ml_to_mcg)
         
         # Get necessary variables
         val_var = source.value_var or concept_name
