@@ -1371,7 +1371,7 @@ def _source(
     expected = ctx.source.get("database")
     bound, label = bound_source_info(ctx.source)
     accepted = {normalize_database_name(str(expected)), normalize_database_name(bound), normalize_database_name(label or bound)}
-    if isinstance(expected, str) and normalize_database_name(document.database) not in accepted:
+    if isinstance(expected, str) and normalize_database_name(document.database.replace(" ", "-")) not in accepted:
         yield _issue(
             "results_source_mismatch",
             "Results name a different database from the session's bound source.",
