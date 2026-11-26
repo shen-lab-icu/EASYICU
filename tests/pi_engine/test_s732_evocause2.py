@@ -39,6 +39,13 @@ def test_keep_source(run, tmp_path, monkeypatch, selection):
         assert expected.is_dir()
         if selection == "flag":
             assert not env.exists()
+        else:
+            def fail_copy(*args, **kwargs):
+                raise OSError("synthetic")
+            monkeypatch.setattr(evo.shutil, "copytree", fail_copy)
+            failed = run()[1]
+            assert failed["custody_error"] == "copy_failed"
+            assert failed["keep_source"] == "env"
 
 
 @pytest.mark.parametrize("kind", ["empty", "nonempty", "mode", "symlink"])

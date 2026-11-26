@@ -428,11 +428,12 @@ def _run(args) -> int:
         status = {"status": "failed", "reason": str(exc) if isinstance(exc, Refused) else "engine_infrastructure_failed"}
         if cause is not None:
             status["cause"] = cause
+        if keep is not None:
+            status["keep_source"] = "flag" if args.keep_failed_dir else "env"
         if keep is not None and temp is not None:
             try:
                 shutil.copytree(scratch, keep, symlinks=True, dirs_exist_ok=keep.exists(), ignore=shutil.ignore_patterns("skills", "gateway.sock"))
                 status["kept_path"] = str(keep)
-                status["keep_source"] = "flag" if args.keep_failed_dir else "env"
             except (OSError, shutil.Error):
                 status["custody_error"] = "copy_failed"
         _write(out / "status.json", status)
