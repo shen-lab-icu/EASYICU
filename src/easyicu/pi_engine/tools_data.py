@@ -64,7 +64,7 @@ from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
 from .guard import safe_text
-from .receipts import read_analysis, record_failed_build, write_cohort_flow
+from .receipts import read_analysis, update_failed_builds, write_cohort_flow
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -322,6 +322,12 @@ class Window(EmptyParams):
     start_hours: float = Field(allow_inf_nan=False)
     end_hours: float = Field(allow_inf_nan=False)
     clip: WindowClip = Field(default_factory=WindowClip)
+    pre_icu: Literal["sepsis3_standard", "user_specified"] | None = None
+
+    @model_serializer(mode="wrap")
+    def _ser_window(self, handler):
+        d = handler(self)
+        return {k: v for k, v in d.items() if k != "pre_icu" or v is not None}
 
     @model_validator(mode="after")
     def ordered_bounds(self) -> Window:
@@ -647,15 +653,7 @@ def _infection_captured(profile, database, source):
     )
 
 
-def _load_column(column: ConceptColumn, *args, **kwargs):
-    try:
-        return _load_column_inner(column, *args, **kwargs)
-    except _ColumnError as exc:
-        exc.detail.setdefault("column", column.key)
-        raise
-
-
-def _load_column_inner(
+def _load_column(
     column: ConceptColumn, database: str, source: Path, id_col: str, stays: list, *, clip=None,
     sofa_inputs: tuple[str, ...] = (),
 ):
@@ -741,6 +739,13 @@ def _load_column_inner(
     if (frame[key].notna() & ~np.isfinite(hours).fillna(False)).any():
         raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
     start, end = column.window.start_hours, column.window.end_hours
+    if key in _SEPSIS_CRITERIA and start < 0 and stays:
+        pre = frame[key].notna() & hours.ge(start) & hours.lt(min(end, 0))
+        n_pre = len(set(frame.loc[pre, id_col]) & set(stays))
+        if not n_pre:
+            msg = "No pre-ICU rows available; use a within-ICU window with landmark_hours."
+            raise _ColumnError(msg, error_code="pe_pre_icu_no_data", column=key)
+        owner["pre_icu_n"] = (n_pre, len(stays))
     if column.window.clip.start == "icu_admission":
         start = max(start, 0)
     if clip is not None:
@@ -785,10 +790,15 @@ def _renal_outcome(key):
 
 def _apply_criteria(criteria, table, flow, database, source, id_col):
     for index, criterion in enumerate(criteria, start=1):
-        before = len(table)
+        before, pre = len(table), None
         if before:
             column = ConceptColumn(key=criterion.key, window=criterion.window, aggregation="max")
-            values, _ = _load_column(column, database, source, id_col, table[id_col].tolist())
+            try:
+                values, _ = _load_column(column, database, source, id_col, table[id_col].tolist())
+            except _ColumnError as exc:
+                exc.detail.update(column=criterion.key, criterion_index=index - 1)
+                raise
+            pre = values.attrs.get("pi_definition", {}).get("pre_icu_n")
             observed = table[id_col].map(values.set_index(id_col, verify_integrity=True)[criterion.key])
             if not observed.dropna().isin([False, True]).all():
                 raise _ColumnError("Eligibility criteria require a binary concept.", column=criterion.key)
@@ -799,6 +809,7 @@ def _apply_criteria(criteria, table, flow, database, source, id_col):
             table = table.loc[keep]
         flow[f"criterion_{index}"] = {
             "n": len(table), "excluded": before - len(table), "definition": criterion.model_dump(mode="json"),
+            **({"_pre_n": pre} if pre else {}),
         }
     return table
 
@@ -1031,40 +1042,74 @@ def _landmark_error(exc: "_ColumnError") -> ToolResult:
                       data={"reason": str(exc), **exc.detail})
 
 
-def _win_dict(w: Window) -> dict[str, float]:
-    return {"start_hours": w.start_hours, "end_hours": w.end_hours}
+def _cohort_sig(pop: Population, skip: int | None = None) -> dict:
+    d = pop.model_dump(mode="json")
+    if skip is not None and skip < len(d.get("criteria", ())):
+        d["criteria"][skip].pop("window", None)
+    return d
 
 
-def _check_window_guards(params: BuildTableParams, items: list, ctx: ToolContext) -> ToolResult | None:
-    prior_map = {
-        k: (w, prev.get("column") or k, prev["error_code"])
-        for prev in read_analysis(ctx).get("failed_builds", [])
-        if isinstance(prev, dict)
-        for k, w in prev.get("windows", {}).items()
+def _slot_win(p: BuildTableParams, e: dict) -> tuple[bool, dict | None]:
+    idx, col = e.get("index"), e.get("column")
+    if e.get("cohort") != _cohort_sig(p.population, idx):
+        return False, None
+    cols = (*p.concepts, *p.outcome_columns())
+    src = p.population.criteria[idx : idx + 1] if idx is not None else cols
+    for c in src:
+        if c.key == col:
+            return True, c.window.model_dump(mode="json") if c.window else None
+    return False, None
+
+
+def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict:
+    w, (n_pre, tot) = item.window, pre
+    p, t = _public_count(n_pre, ctx), _public_count(tot, ctx)
+    prop = round(p / t, 2) if isinstance(p, int) and isinstance(t, int) else p
+    m = suspected_infection_mode(db)
+    diffs = {"si_mode": {"ours": m, "ricu": "and"}} if m != "and" else {}
+    if item.key == "sep3_sofa2":
+        diffs["sofa_score"] = {"ours": "sofa2", "ricu": "sofa"}
+    a, b = w.start_hours, w.end_hours
+    return {
+        "window": f"[{a:g},{b:g}) includes pre-ICU evidence ({w.pre_icu})",
+        "pre_icu_coverage": "full" if n_pre >= tot else "partial",
+        "coverage_counts": {"pre_icu_n": p, "stays_n": t},
+        "pre_icu_proportion": prop,
+        "assumption": "baseline_sofa_zero_if_unknown",
+        "ricu_diffs": diffs or "none",
+        "sensitivity_hint": "Consider a within-ICU-window sensitivity analysis.",
     }
-    for item in items:
-        if item.window is None:
-            continue
-        cur = _win_dict(item.window)
-        if (hit := prior_map.get(item.key)) and hit[0] != cur:
-            prior, missing, err = hit
-            msg = "Window changed after a prior build error; reuse the original window or drop the criterion."
-            return ToolResult(status="error", error_code="pe_window_fallback", summary=msg, data={"column": item.key, "failed_column": missing, "prior_error_code": err, "prior_window": prior, "window": cur})
-    for c in params.population.criteria:
-        if c.key in _SEPSIS_CRITERIA and c.window.end_hours <= 0:
-            msg = "Pre-ICU sepsis criterion window ends at or before ICU admission; set landmark_hours for an ICU window."
-            return ToolResult(status="error", error_code="pe_criterion_window", summary=msg, data={"column": c.key, "reason": "pre_icu_sepsis_criterion", "window": _win_dict(c.window)})
-    return None
 
 
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
-    items = [*params.population.criteria, *params.concepts, *params.outcome_columns()]
-    if (err := _check_window_guards(params, items, ctx)) is not None:
-        return err
+    for prev in read_analysis(ctx).get("failed_builds", []):
+        if isinstance(prev, dict) and prev.get("window") is not None:
+            hit, cur = _slot_win(params, prev)
+            if hit and cur != prev["window"]:
+                c, err = prev["column"], prev["error_code"]
+                d = {"column": c, "failed_column": c, "prior_error_code": err}
+                d.update(prior_window=prev["window"], window=cur)
+                m = "Window changed after build error; reuse the original window or drop it."
+                ec = "pe_window_fallback"
+                return ToolResult(status="error", error_code=ec, summary=m, data=d)
+    for c in (*params.population.criteria, *params.concepts, *params.outcome_columns()):
+        w = c.window
+        if c.key in _SEPSIS_CRITERIA and w and w.start_hours < 0 and not w.pre_icu:
+            m = "Pre-ICU sepsis window requires window.pre_icu or a landmark_hours window."
+            d = {"column": c.key, "window": w.model_dump(mode="json")}
+            ec = "pe_pre_icu_undeclared"
+            return ToolResult(status="error", error_code=ec, summary=m, data=d)
     res = _run_build_table(params, ctx)
-    if res.error_code in {"pe_column_unavailable", "pe_population_unavailable"}:
-        wins = {c.key: _win_dict(c.window) for c in items if c.window}
-        record_failed_build(ctx, {"error_code": res.error_code, "column": res.data.get("column"), "windows": wins})
+    idx = res.data.pop("criterion_index", None)
+    if res.status == "ok" and read_analysis(ctx).get("failed_builds"):
+        update_failed_builds(ctx, drop=lambda e: _slot_win(params, e)[0])
+    elif res.error_code in {"pe_column_unavailable", "pe_population_unavailable"}:
+        if res.error_code != "pe_population_unavailable":
+            idx = None
+        e = {"error_code": res.error_code, "column": res.data.get("column")}
+        e.update(index=idx, cohort=_cohort_sig(params.population, idx))
+        e["window"] = _slot_win(params, e)[1]
+        update_failed_builds(ctx, add=e)
     return res
 
 
@@ -1169,8 +1214,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 try:
                     table, timing = _landmark_cohort(table, flow, database, source, id_col, stays, hours)
                 except _ColumnError as exc:
+                    exc.detail.setdefault("column", "los_icu")
                     return _landmark_error(exc)
             table = _apply_criteria(population.criteria, table, flow, database, source, id_col)
+            for i, c in enumerate(population.criteria, 1):
+                if pre := flow[k := f"criterion_{i}"].pop("_pre_n", None):
+                    rules["criteria"][k]["pre_icu_info"] = _pre_icu_info(c, pre, database, ctx)
             stays, screen = _screen_dialysis(table[id_col].tolist(), flow, profile, source, id_col, enabled)
             table = table.loc[table[id_col].isin(stays)]
             screen = dict(screen, reason="disabled by analyst") if disabled else screen
@@ -1235,6 +1284,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                             column, database, source, id_col, stays, **load_options
                         )
                     except _ColumnError as exc:
+                        if exc.detail.get("error_code") == "pe_pre_icu_no_data":
+                            raise
                         if "availability_reason" not in exc.detail or not (
                             assess_infection or assess_treatment
                         ):
@@ -1347,6 +1398,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     "clip": clip_record,
                     "builder_terminal_clipping": clip is not None,
                 } if column.window else "stay-level"
+                if isinstance(window, dict) and (pre := owner.pop("pre_icu_n", None)):
+                    window["pre_icu_info"] = _pre_icu_info(column, pre, database, ctx)
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed,
@@ -1388,7 +1441,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     private_dir=ctx.private_dir,
                 )
     except _ColumnError as exc:
-        return ToolResult(status="error", error_code="pe_population_unavailable", summary=str(exc), data=exc.detail)
+        code = exc.detail.pop("error_code", "pe_population_unavailable")
+        return ToolResult(status="error", error_code=code, summary=str(exc), data=exc.detail)
     except Exception as exc:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
         return ToolResult(status="error", error_code="pe_table_failed",

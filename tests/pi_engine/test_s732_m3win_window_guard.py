@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,17 +7,26 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from easyicu.pi_engine import tools_data
+from easyicu.pi_engine import builder_definitions as bd, receipts, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
-from easyicu.pi_engine.tools_data import CohortCriterion, ConceptColumn
 from easyicu.scores import icu_mortality
 from easyicu.table import ICUTable
 
-_BUILD = "pe_data_build_table"
-_CRIT = lambda key="sep3", s=0, e=24: {  # noqa: E731
-    "action": "include", "key": key, "window": {"start_hours": s, "end_hours": e}, "missing_policy": "complete_case"
-}
+_WF, _CU, _PI = "pe_window_fallback", "pe_column_unavailable", "pe_pre_icu_undeclared"
+_PU, _ND, _AGE = "pe_population_unavailable", "pe_pre_icu_no_data", [{"key": "age"}]
+_SKEY = {"sep3", "sep3_sofa1", "sep3_sofa2", "susp_inf", "vent_ind"}
+_PRE = [("sep3", -24, 24, 24), ("sep3_sofa2", -12, 12, 24), ("susp_inf", -24, 0, None)]
+
+
+def _c(k="lact", s=0, e=24, **kw):
+    w = {"start_hours": s, "end_hours": e, **kw}
+    return {"key": k, "window": w, "aggregation": "max"}
+
+
+def _cr(k="sep3", s=0, e=24, **kw):
+    w = {"start_hours": s, "end_hours": e, **kw}
+    d = {"action": "include", "key": k, "missing_policy": "complete_case"}
+    return {**d, "window": w}
 
 
 @pytest.fixture
@@ -27,116 +35,129 @@ def synthetic(tmp_path, monkeypatch):
     los = pd.Series(3.0, index=ids)
     death = pd.Series(ids % 2 == 0, index=ids, dtype="boolean")
     dtime = pd.Series(60.0, index=ids).where(death)
-    state = {"fail_keys": set()}
-    ctx = ToolContext(
-        "session", "run", tmp_path, {"database": "miiv", "path": str(tmp_path)},
-        EngineConfig(engine="pi"), tmp_path / "guard.jsonl",
-    )
-    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: SimpleNamespace(database="miiv"))
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (ids.to_list(), {"source_icu_stays": {"n": len(ids)}}))
+    st, src = {"fail": set(), "pre_n": 4}, {"database": "miiv", "path": str(tmp_path)}
+    cfg = EngineConfig(engine="pi")
+    ctx = ToolContext("s", "r", tmp_path, src, cfg, tmp_path / "g")
+    demo = SimpleNamespace(database="miiv")
+    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: demo)
+    flow = (ids.to_list(), {"source_icu_stays": {"n": 40}})
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: flow)
 
-    def load_concepts(keys, **kwargs):
-        req = [keys] if isinstance(keys, str) else list(keys)
-        sel = kwargs["patient_ids"]["stay_id"]
-        out = {}
-        for k in req:
-            if k in state["fail_keys"]:
-                raise RuntimeError(f"unavailable:{k}")
-            if k == "los_icu":
-                out[k] = los.loc[sel].rename(k).reset_index()
-            elif k == "icu_death":
-                out[k] = death.loc[sel].rename(k).reset_index()
+    def load(keys, **kw):
+        sel, out = kw["patient_ids"]["stay_id"], {}
+        for k in [keys] if isinstance(keys, str) else list(keys):
+            if k in st["fail"]:
+                raise RuntimeError(k)
+            if k in {"los_icu", "icu_death"}:
+                s = los if k == "los_icu" else death
+                out[k] = s.loc[sel].rename(k).reset_index()
             elif k == "age":
                 out[k] = pd.DataFrame({"stay_id": sel, "age": 60.0})
-            elif k in {"sep3", "sep3_sofa1", "sep3_sofa2", "susp_inf", "vent_ind"}:
-                rows = [{"stay_id": s, "charttime": -6.0 if s < 4 else 6.0, k: True} for s in sel if s < 34]
-                out[k] = ICUTable(pd.DataFrame(rows, columns=["stay_id", "charttime", k]), id_columns=["stay_id"], index_column="charttime")
+            elif k in _SKEY:
+                sub = [i for i in sel if i < 34]
+                t = [-6.0 if i < st["pre_n"] else 6.0 for i in sub]
+                df = pd.DataFrame({"stay_id": sub, "t": t, k: True})
+                out[k] = ICUTable(df, id_columns=["stay_id"], index_column="t")
             else:
-                out[k] = ICUTable(pd.DataFrame({"stay_id": sel, "charttime": 4.0, k: np.linspace(1.0, 4.0, len(sel))}), id_columns=["stay_id"], index_column="charttime")
+                v = np.linspace(1, 4, len(sel))
+                df = pd.DataFrame({"stay_id": sel, "t": 4.0, k: v})
+                out[k] = ICUTable(df, id_columns=["stay_id"], index_column="t")
         return out
 
-    def load_deaths(*_, patient_ids):
-        f = pd.DataFrame({"icu_death": death, "icu_death_time_hours": dtime}).loc[patient_ids["stay_id"]].reset_index()
+    def deaths(*_, patient_ids):
+        f = pd.DataFrame({"icu_death": death, "icu_death_time_hours": dtime})
+        f = f.loc[patient_ids["stay_id"]].reset_index()
         f.attrs["event_time_kind"] = "recorded"
         return f
 
-    monkeypatch.setattr(tools_data.api, "load_concepts", load_concepts)
-    monkeypatch.setattr(icu_mortality, "load_icu_death", load_deaths)
-    return ctx, state
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    monkeypatch.setattr(icu_mortality, "load_icu_death", deaths)
+
+    def go(name, concepts=None, criteria=None, lm=None, fail=None, **pop):
+        if fail:
+            st["fail"].add(fail)
+        req = {"name": name, "concepts": concepts or [_c()], "outcomes": ["icu_death"]}
+        req["population"] = {"criteria": criteria or [], **pop}
+        if lm is not None:
+            req["landmark_hours"] = lm
+        res = receipts.dispatch_recorded("pe_data_build_table", req, ctx)
+        st["fail"].clear()
+        return res
+
+    return ctx, st, go
 
 
-@pytest.mark.parametrize("fail_key,err_code,kind", [("lact", "pe_column_unavailable", "criterion"), ("sep3", "pe_population_unavailable", "concept")])
-def test_post_error_window_change_refused_and_same_window_allowed(synthetic, fail_key, err_code, kind):
-    ctx, state = synthetic
-    state["fail_keys"].add(fail_key)
-    base = {
-        "name": "a1", "landmark_hours": 24, "population": {"criteria": [_CRIT("sep3", 0, 24)]},
-        "concepts": [{"key": "lact", "window": {"start_hours": 0, "end_hours": 24}, "aggregation": "max"}],
-        "outcomes": ["icu_death"],
-    }
-    first = dispatch_recorded(_BUILD, base, ctx)
-    assert first["status"] == "error" and first["error_code"] == err_code
-    assert first["data"]["column"] == fail_key
-    fb = read_analysis(ctx)["failed_builds"]
-    assert len(fb) == 1 and set(fb[0]) == {"error_code", "column", "windows"}
-    assert fb[0] == {
-        "error_code": err_code, "column": fail_key,
-        "windows": {"sep3": {"start_hours": 0.0, "end_hours": 24.0}, "lact": {"start_hours": 0.0, "end_hours": 24.0}},
-    }
-
-    state["fail_keys"].clear()
-    changed = (
-        {"name": "chg", "population": {"criteria": [_CRIT("sep3", -24, 0)]}, "concepts": [{"key": "age"}], "outcomes": ["icu_death"]}
-        if kind == "criterion"
-        else {"name": "chg", "landmark_hours": 24, "population": {"criteria": [_CRIT("sep3", 0, 24)]},
-              "concepts": [{"key": "lact", "window": {"start_hours": 0, "end_hours": 12}, "aggregation": "max"}], "outcomes": ["icu_death"]}
-    )
-    refused = dispatch_recorded(_BUILD, changed, ctx)
-    assert refused["status"] == "error" and refused["error_code"] == "pe_window_fallback" and refused["guard"] == "passed"
-    assert refused["data"]["failed_column"] == fail_key and "reuse the original window" in refused["summary"] and "deviation" not in refused["summary"].lower()
-    assert not list(ctx.workspace.glob("tables/*.parquet"))
-    assert dispatch_recorded(_BUILD, {**base, "name": "same_win"}, ctx)["status"] == "ok"
+def test_scope_recovery_and_collision(synthetic):
+    _, _, go = synthetic
+    assert go("a", [_c("crea"), _c()], fail="lact")["error_code"] == _CU
+    assert go("b", [_c("lact", 0, 12)])["error_code"] == _WF
+    assert go("c", [_c("crea", 0, 12)])["status"] == "ok"
+    assert go("d", [_c("lact", 0, 12)], adult=True)["status"] == "ok"
+    assert go("e", [_c("lact", 0.0, 24.0)])["status"] == "ok"
+    assert go("s48", [_c("lact", 0, 48)])["status"] == "ok"
+    cs, cr = [_c("sep3", 0, 12), _c()], [_cr("sep3", 0, 24)]
+    assert go("m1", cs, cr, lm=24, fail="lact")["error_code"] == _CU
+    assert go("m2", cs, cr, lm=24)["status"] == "ok"
+    dup = [_cr("sep3", 0, 12), _cr("sep3", 12, 24)]
+    assert go("d1", _AGE, dup, lm=24, fail="sep3")["error_code"] == _PU
+    bad = [_cr("sep3", 0, 6), _cr("sep3", 12, 24)]
+    assert go("d2", _AGE, bad, lm=24)["error_code"] == _WF
+    assert go("d3", _AGE, dup, lm=24)["status"] == "ok"
 
 
-def test_unwindowed_failure_allows_initial_window(synthetic):
-    ctx, state = synthetic
-    state["fail_keys"].add("age")
-    first = dispatch_recorded(_BUILD, {"name": "u1", "concepts": [{"key": "age"}], "outcomes": ["icu_death"]}, ctx)
-    assert first["error_code"] == "pe_column_unavailable" and read_analysis(ctx)["failed_builds"][0]["windows"] == {}
-    state["fail_keys"].clear()
-    res = dispatch_recorded(_BUILD, {"name": "u2", "concepts": [{"key": "lact", "window": {"start_hours": 0, "end_hours": 24}, "aggregation": "max"}], "outcomes": ["icu_death"]}, ctx)
-    assert res["status"] == "ok"
+def test_effective_window_clip_removal_and_initial(synthetic):
+    _, _, go = synthetic
+    assert go("v1", [_c("vent_ind", -12, 12)], fail="vent_ind")["error_code"] == _CU
+    for clip in ({"start": "icu_admission"}, {"end": "none"}):
+        r = go("vb", [_c("vent_ind", -12, 12, clip=clip)])
+        assert r["error_code"] == _WF and r["guard"] == "passed"
+    assert go("vr", [{"key": "vent_ind"}])["error_code"] == _WF
+    assert go("vd", [_c("vent_ind", -12, 12, clip={"start": "none"})])["status"] == "ok"
+    assert go("a1", [_c("age", 0, 24)], fail="age")["error_code"] == _CU
+    assert go("a2", _AGE)["error_code"] == _WF
+    assert go("u1", [{"key": "lact"}])["error_code"] == _CU
+    assert go("u2", [_c("lact", 0, 24)])["status"] == "ok"
 
 
-@pytest.mark.parametrize("key", ["sep3", "sep3_sofa1", "sep3_sofa2", "susp_inf"])
-def test_pre_icu_sepsis_criterion_refused(synthetic, monkeypatch, key):
-    ctx, _ = synthetic
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *a, **k: pytest.fail("reached stay selection"))
-    res = dispatch_recorded(_BUILD, {"name": f"pre_{key}", "population": {"criteria": [_CRIT(key, -24, 0)]}, "concepts": [{"key": "age"}], "outcomes": ["icu_death"]}, ctx)
-    assert res["status"] == "error" and res["error_code"] == "pe_criterion_window" and res["guard"] == "passed"
-    assert res["data"]["reason"] == "pre_icu_sepsis_criterion" and res["data"]["column"] == key
-    assert "landmark_hours" in res["summary"] and "deviation" not in res["summary"].lower()
+@pytest.mark.parametrize("k,s,e,lm", _PRE)
+def test_pre_icu_undeclared_refused(synthetic, k, s, e, lm):
+    _, _, go = synthetic
+    r = go("p0", _AGE, [_cr(k, s, e)], lm=lm)
+    assert r["error_code"] == _PI and r["guard"] == "passed"
+    assert "window.pre_icu" in r["summary"] and "deviation" not in r["summary"].lower()
 
 
-@pytest.mark.parametrize("key,s,e,lm", [("sep3", 0, 24, 24), ("vent_ind", -24, 0, None)])
-def test_sepsis_with_landmark_and_non_sepsis_pre_icu_allowed(synthetic, key, s, e, lm):
-    ctx, _ = synthetic
-    args = {"name": f"ok_{key}", "population": {"criteria": [_CRIT(key, s, e)]}, "concepts": [{"key": "age"}], "outcomes": ["icu_death"]}
-    if lm is not None:
-        args["landmark_hours"] = lm
-    assert dispatch_recorded(_BUILD, args, ctx)["status"] == "ok"
+@pytest.mark.parametrize("pre_n,exp_n,exp_p", [(4, "<10", "<10"), (20, 20, 0.5)])
+def test_pre_icu_declared_coverage_and_zero(synthetic, pre_n, exp_n, exp_p):
+    ctx, st, go = synthetic
+    st["pre_n"] = pre_n
+    cr = [_cr("sep3", -24, 24, pre_icu="sepsis3_standard")]
+    r = go("p1", _AGE, cr, lm=24)
+    assert r["status"] == "ok" and r["guard"] == "passed"
+    b = receipts.read_analysis(ctx)["builder_definitions"]
+    pop = b[-1]["definitions"][0]["population_rules"]
+    info = pop["criteria"]["criterion_1"]["pre_icu_info"]
+    assert info["pre_icu_coverage"] == "partial" and info["pre_icu_proportion"] == exp_p
+    assert info["coverage_counts"]["pre_icu_n"] == exp_n
+    assert info["assumption"] == "baseline_sofa_zero_if_unknown"
+    txt = bd.render_cohort(b) + bd.render_definitions(b)
+    assert "includes pre-ICU evidence (sepsis3_standard)" in txt and "partial" in txt
+    assert "baseline_sofa_zero_if_unknown" in txt and "sensitivity" in txt
+    st["pre_n"] = 0
+    z = go("p0z", _AGE, cr, lm=24)
+    assert z["error_code"] == _ND and z["guard"] == "passed"
+    assert "within-ICU" in z["summary"]
 
 
-def test_no_hidden_deviation_and_clean_receipt_bytes(synthetic):
-    ctx, _ = synthetic
-    assert "deviation" not in CohortCriterion.model_json_schema()["properties"]
-    assert "deviation" not in ConceptColumn.model_json_schema()["properties"]
+def test_non_pre_icu_and_schema(synthetic):
+    ctx, _, go = synthetic
+    assert "pre_icu" in tools_data.Window.model_json_schema()["properties"]
+    for cls in (tools_data.CohortCriterion, tools_data.ConceptColumn):
+        assert "deviation" not in cls.model_json_schema()["properties"]
     with pytest.raises(ValidationError):
-        CohortCriterion(**_CRIT("sep3", 0, 24), deviation="x")
-    with pytest.raises(ValidationError):
-        ConceptColumn(key="age", deviation="x")
-    assert dispatch_recorded(_BUILD, {"name": "clean", "concepts": [{"key": "age"}], "outcomes": ["icu_death"]}, ctx)["status"] == "ok"
-    raw = (ctx.workspace / "receipts" / "analysis_calls.json").read_bytes()
-    parsed = json.loads(raw)
-    assert "failed_builds" not in parsed and b"failed_builds" not in raw and b"deviation" not in raw
-    assert raw == (json.dumps(parsed, allow_nan=False) + "\n").encode()
+        tools_data.CohortCriterion(**_cr("sep3", 0, 24), deviation="x")
+    assert go("icu", _AGE, [_cr("sep3", 0, 24)], lm=24)["status"] == "ok"
+    assert go("vent", _AGE, [_cr("vent_ind", -24, 0)])["status"] == "ok"
+    j = receipts.read_analysis(ctx)
+    c1 = j["builder_definitions"][0]["definitions"][0]["population_rules"]["criteria"]
+    assert "failed_builds" not in j and "pre_icu_info" not in c1["criterion_1"]
