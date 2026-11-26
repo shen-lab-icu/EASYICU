@@ -145,7 +145,7 @@ def _is_count(key: str) -> bool:
 
 def _count(value: Any, minimum: int | tuple[int, int], step: int) -> int | str | None:
     floor, source = minimum if isinstance(minimum, tuple) else (minimum, 0)
-    if value is None or value == f"<{source or floor}":
+    if value is None or value == f"<{source or floor}" or 0 < source < floor:
         return None if value is None else f"<{max(floor, source)}"
     if type(value) is not int or value < 0:
         raise ValueError("invalid_count")

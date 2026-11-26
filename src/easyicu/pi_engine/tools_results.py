@@ -197,8 +197,8 @@ def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
     criteria = context["population"]["criteria"] if context else ()
     criteria_by_step = {item["criterion_id"]: item for item in criteria}
     flow = []
-    rows = build.get("cohort_flow", {}) | dict.fromkeys(criteria_by_step, {})
-    for step, cells in rows.items():
+    rows = (build.get("cohort_flow", {}) | dict.fromkeys(criteria_by_step, {})).items()
+    for step, cells in rows if context == build.get("population_context") else ():
         if criterion := criteria_by_step.get(step):
             cells = {"n": criterion["n_remaining"], "excluded": criterion["n_excluded"]}
         counts = {key: cells.get(key) for key in ("n", "excluded")}
@@ -520,6 +520,9 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     from .discovery_safeguards import latest_protocol
 
     builds = read_builder_definitions(ctx)
+    for row in builds[:]:
+        if row.get("population_context") != read_population_context(ctx, row["path"]):
+            builds.remove(row)
     journal = read_analysis(ctx)
     calls = []
     for call in journal.get("analyses", ()):

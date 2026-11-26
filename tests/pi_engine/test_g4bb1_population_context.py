@@ -294,3 +294,51 @@ def test_open_count_policy_can_resuppress_a_rounded_value(synthetic, monkeypatch
     projected, _ = guard.guard_output(result, stricter)
     assert projected["data"]["n_rows"] == "<58"
     assert projected["data"]["population_context"]["cohort_size"] == {"rounded_n": None, "suppressed": True}
+
+
+@pytest.mark.parametrize("fail_write", [False, True])
+def test_superseded_receipt_is_omitted(synthetic, monkeypatch, fail_write):
+    from test_c195_definitions import _manuscript
+
+    initial = build(synthetic, end=3)
+    path = initial["data"]["path"]
+    assert "time zero" in _manuscript(synthetic, monkeypatch).lower()
+    args = dict(
+        name="trial",
+        concepts=[{"key": "age"}],
+        landmark_hours=6,
+        population={"criteria": [criterion("sep3", "include", 6)]},
+    )
+    if fail_write:
+        write = receipts.atomic_write
+
+        def fail_journal(dest, *args, **kwargs):
+            if dest.name == "analysis_calls.json":
+                raise OSError
+            return write(dest, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(receipts, "atomic_write", fail_journal)
+            assert receipts.dispatch_recorded(BUILD, args, synthetic)["status"] == "error"
+    else:
+        assert registry.dispatch(BUILD, args, synthetic)["status"] == "ok"
+    assert receipts.read_population_context(synthetic, path) is None
+    request = dict(mode="replace", question="Synthetic trial", database="miiv_demo", cohort_flow=[])
+    assert registry.dispatch("pe_results_record", request, synthetic)["status"] == "ok"
+    assert not tools_results._read_results(synthetic).cohort_flow
+    assert "time zero" not in _manuscript(synthetic, monkeypatch).lower()
+
+
+def test_stricter_guard_suppresses_counts_that_rounded_up(synthetic, monkeypatch):
+    from dataclasses import replace
+
+    config = EngineConfig(engine="pi", min_cell=41, round_to=8)
+    ctx = replace(synthetic, config=config)
+    stays = list(range(65))
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}))
+    result = registry.dispatch(BUILD, dict(name="trial", concepts=[{"key": "age"}], landmark_hours=6, population={}), ctx)
+    assert result["data"]["n_rows"] == 80
+    stricter = replace(ctx, config=config.model_copy(update={"min_cell": 79}))
+    projected, _ = guard.guard_output(result, stricter)
+    assert projected["data"]["n_rows"] == "<79"
+    assert projected["data"]["population_context"]["cohort_size"] == {"rounded_n": None, "suppressed": True}
