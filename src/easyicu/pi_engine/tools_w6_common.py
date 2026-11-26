@@ -81,7 +81,7 @@ def _record(params, ctx, *, verb, run):
 
 def _execute_adapter(params, ctx, *, verb, run):
     from .tools_methods import _execute
-    return _execute(params, ctx, run=partial(_record, verb=verb, run=run))
+    return _execute(params, ctx, run=partial(_record, verb=verb, run=run), verb=verb)
 
 
 def tool(verb, description, params, run):

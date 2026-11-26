@@ -128,7 +128,8 @@ def _dispatch(case, tool):
     assert result["status"] == "ok", result.get("error_code")
     assert result["guard"] == "passed"
     (path,) = result["files"]
-    assert json.loads((ctx.workspace / path).read_text()) == result["data"]
+    persisted = {key: value for key, value in result["data"].items() if key != "advisories"}
+    assert json.loads((ctx.workspace / path).read_text()) == persisted
     return result["data"]
 
 
@@ -403,7 +404,8 @@ def test_external_validation(case, monkeypatch):
     assert result["status"] == "ok", result.get("error_code")
     assert result["guard"] == "passed"
     (path,) = result["files"]
-    assert json.loads((ctx.workspace / path).read_text()) == result["data"]
+    persisted = {key: value for key, value in result["data"].items() if key != "advisories"}
+    assert json.loads((ctx.workspace / path).read_text()) == persisted
     expected = run_external_validation(model_bytes=payload.encode(), spec=spec, sources=(source,))["databases"][0]
     got = result["data"]["cohorts"]["cohort_1"]
     assert got["transport"]["auroc"] == pytest.approx(expected["transport"]["auroc"])

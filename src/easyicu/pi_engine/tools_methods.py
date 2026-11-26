@@ -863,12 +863,18 @@ def _trajectory(params, ctx):
     )
 
 
-def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
+def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResult:
     try:
         if ctx.config.round_to < 10 or ctx.config.round_to % 10:
             raise _MethodError("Count rounding must use a positive multiple of ten.")
         with warnings.catch_warnings(record=True):
-            return run(params, ctx)
+            result = run(params, ctx)
+        if result.status == "ok" and verb:
+            from .advisories import study_advisories
+
+            if advisories := study_advisories(params, ctx, verb=verb):
+                result.data["advisories"] = advisories
+        return result
     except _SmallCellError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
@@ -893,7 +899,7 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
 
 def _tool(verb, description, params, run):
     return ToolSpec(f"pe_methods_{verb}", "methods", description, params,
-                    partial(_execute, run=run), mutating=True)
+                    partial(_execute, run=run, verb=verb), mutating=True)
 
 
 TOOLS: tuple[ToolSpec, ...] = (
