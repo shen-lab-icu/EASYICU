@@ -203,7 +203,7 @@ def _definition_entries() -> dict[str, dict]:
     from ..resources import _load_package_json
 
     primary = _load_package_json("concept-dict.json")
-    return primary | _load_package_json("sofa2-dict.json")
+    return _load_package_json("sofa2-dict.json") | primary
 
 
 def resolve_definition_id(concept_key: str, *, version: str | None = None) -> str:

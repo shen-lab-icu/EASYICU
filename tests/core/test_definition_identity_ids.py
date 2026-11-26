@@ -21,6 +21,15 @@ def test_resolves_current_definition(key, version):
     assert identity.resolve_definition_id(key, version=version) == f"{key}@{version}"
 
 
+def test_overlapping_key_uses_the_default_dictionary():
+    from easyicu.resources import _load_package_json
+
+    assert (
+        identity._definition_entries()["ecmo"]
+        == _load_package_json("concept-dict.json")["ecmo"]
+    )
+
+
 def test_invalid_definition_version_names_key_and_selectable_version():
     with pytest.raises(ValueError, match="hr.*v1"):
         identity.resolve_definition_id("hr", version="unknown")
