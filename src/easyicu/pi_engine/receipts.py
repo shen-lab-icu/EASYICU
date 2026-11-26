@@ -155,8 +155,8 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
             protocol = {}
             if spec.group == "methods" and "safeguards" not in ctx.config.disabled_tool_groups:
-                protocol = {key: arguments[key] for key in ("idea_id", "spec_hash") if key in arguments}
-                arguments = {key: value for key, value in arguments.items() if key not in protocol}
+                protocol = {key: arguments.get(key) for key in ("idea_id", "spec_hash")}
+                arguments = {key: value for key, value in arguments.items() if key not in {"idea_id", "spec_hash"}}
             arguments = {
                 key: value for key, value in arguments.items() if key not in ENDPOINT_LABELS
             }
