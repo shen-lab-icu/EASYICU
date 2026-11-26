@@ -97,14 +97,48 @@ def test_release_bug_witnesses(tmp_path, events, expected):
         ([(3540, MODE, "Standby"), (3600, PLATEAU, 22)], []),
         ([(3540, MODE, "Ambient"), (3600, PLATEAU, 22)], []),
         ([(3540, MODE, "CMV"), (3540, MODE, "PCV+"), (3600, PLATEAU, 22)], []),
+        (
+            [
+                (3540, MODE, "CMV"),
+                (3540, MODE, "PSV"),
+                (3540, PEEP, 9),
+                (3540, PLATEAU, 22),
+            ],
+            [],
+        ),
         ([(3600, MODE, "CMV"), (3600, PLATEAU, 22), (3601, PEEP, 5)], [(1, 14)]),
         ([(3602, MODE, "CMV"), (3600, PLATEAU, 22), (3601, PEEP, 5)], [(1, 14)]),
         ([(3600, MODE, "PCV+"), (3600, PEEP, 5), (3600, PLATEAU, 22)], [(1, 17)]),
-        ([(3600, MODE, "CMV"), (3600, PIP, 19), (3600, PLATEAU, 22)], []),
-        ([(3600, MODE, "CMV"), (3600, PIP, 20), (3600, PLATEAU, 22)], [(1, 14)]),
+        ([(3600, PIP, 20.5), (3600, PLATEAU, 22)], []),
+        ([(3600, PIP, 20), (3600, PLATEAU, 22)], []),
+        ([(3600, PIP, 21), (3600, PLATEAU, 22)], [(1, 14)]),
         ([(3601, PIP, 19), (3600, PLATEAU, 22)], [(1, 14)]),
         ([(3600, PLATEAU, 22), (3600, PLATEAU, 24)], []),
         ([(3600, PLATEAU, 22), (3600, PLATEAU, 22)], [(1, 14)]),
+        ([(10, PEEP, 9), (10, PEEP, 10), (10, PLATEAU, 22), (3600, PLATEAU, 22)], []),
+        ([(10, PEEP, 9), (10, PEEP, 45), (3600, PLATEAU, 22)], []),
+        (
+            [(10, PEEP, 9), (10, PEEP, 10), (20, PEEP, 7), (3600, PLATEAU, 22)],
+            [(1, 15)],
+        ),
+        (
+            [
+                (0, PIP, 21),
+                (10, PIP, 20),
+                (10, PIP, 22),
+                (10, PLATEAU, 22),
+                (3600, PLATEAU, 24),
+            ],
+            [(1, 16)],
+        ),
+        (
+            [(3600, PLATEAU, 10, STAY, "mbar"), (3600, PIP, 10, STAY, "mbar")],
+            [(1, pytest.approx(2.19716))],
+        ),
+        (
+            [(3600, PLATEAU, 20), (3600, PEEP, 10, STAY, "mbar")],
+            [(1, pytest.approx(9.80284))],
+        ),
         ([(3600, PLATEAU, 22, STAY, "unknown")], []),
         ([(3600, PLATEAU, 8)], []),
         ([(3600, PLATEAU, 69)], []),
@@ -120,15 +154,23 @@ def test_release_bug_witnesses(tmp_path, events, expected):
         "unknown-reset",
         "standby-reset",
         "ambient-reset",
+        "controlled-mode-conflict",
         "conflict-reset",
         "future-peep",
         "future-renewal",
         "same-time-mode-first",
         "pip-qc",
+        "pip-qc-plus-two",
         "inclusive-pip-qc",
         "future-pip",
         "pressure-conflict",
         "pressure-duplicate",
+        "peep-conflict-clears-prior",
+        "peep-conflict-before-bounds",
+        "peep-conflict-allows-new-reading",
+        "pip-conflict-clears-prior",
+        "plateau-and-pip-mbar",
+        "peep-mbar",
         "invalid-pressure-unit",
         "zero-difference",
         "excessive-difference",
@@ -158,6 +200,23 @@ def test_stay_scope_and_grid(tmp_path):
         assert list(zip(result["stay_id"], result["charttime"], result[KEY])) == [
             (STAY, hour, value) for hour, value in expected
         ]
+
+
+def test_pressure_conflicts_are_stay_local(tmp_path):
+    events = [
+        (0, MODE, "CMV"),
+        (0, MODE, "CMV", 2),
+        (0, PEEP, 8, 2),
+        (0, PIP, 22, 2),
+        (10, PEEP, 8),
+        (10, PEEP, 10),
+        (10, PIP, 20),
+        (10, PIP, 22),
+        (30, PLATEAU, 22, 2),
+        (60, PLATEAU, 24, 2),
+    ]
+    result = load_native(tmp_path, events, stays=(1, 2))
+    assert list(zip(result["stay_id"], result[KEY])) == [(2, 14)]
 
 
 def test_miiv_item_specific_mode_map(tmp_path):

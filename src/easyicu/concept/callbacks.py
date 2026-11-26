@@ -8213,28 +8213,36 @@ def _callback_driving_pressure_controlled(
         units = pressure.valueuom.astype("string").fillna("").str.lower()
         units = units.str.replace(" ", "")
         values = values.where(units.ne("mbar"), values * 1.019716)
-        lower = pressure.itemid.eq(plateau).astype(int)
-        upper = pressure.itemid.eq(peep).map({True: 40, False: 100})
-        valid = values.between(lower, upper) & units.isin(
+        valid = (pressure.itemid.ne(plateau) | values.between(1, 100)) & units.isin(
             ("", "cmh2o", "cmh₂o", "mbar")
         )
         pressure["value"] = values.where(valid)
         bounds = pressure.groupby([*keys, "itemid"])["value"].agg(["min", "max"])
         values = bounds["min"].where(bounds["min"].eq(bounds["max"]))
+        conflicts = bounds["min"].notna() & bounds["min"].ne(bounds["max"])
+        conflicts = conflicts.unstack("itemid", fill_value=False).reindex(
+            columns=[peep, pip], fill_value=False
+        )
         pressure = values.unstack("itemid").reindex(columns=[plateau, peep, pip])
-        pressure = pressure.reset_index().sort_values(time)
+        pressure = pressure.join(conflicts.add_suffix("_conflict")).reset_index()
+        pressure = pressure.sort_values(time)
         modes = modes[[*keys, "mode", "episode"]].sort_values(time)
         paired = pd.merge_asof(pressure, modes, by=stay, on=time, tolerance=hour)
         paired = paired.loc[paired["mode"].fillna("").ne("")].copy()
-        for component in (peep, pip):
-            observed = paired[[component, time]].where(paired[component].notna())
-            previous = observed.groupby(paired.episode).ffill()
+        for component, limit in ((peep, 40), (pip, 100)):
+            conflict = paired[f"{component}_conflict"]
+            carry_group = conflict.groupby(paired.episode).cumsum()
+            observed = paired[[component, time]].where(
+                paired[component].between(0, limit)
+            )
+            previous = observed.groupby([paired.episode, carry_group]).ffill()
             fresh = paired[time].sub(previous[time]).le(hour)
             paired[component] = previous[component].where(fresh)
 
         difference = paired[plateau].sub(paired[peep])
-        pip_ok = paired[pip].isna() | paired[plateau].le(paired[pip] + 2)
-        valid = difference.gt(0) & difference.le(60) & pip_ok
+        pip_ok = paired[pip].isna() | paired[plateau].le(paired[pip] + 1)
+        conflict_free = ~(paired[f"{peep}_conflict"] | paired[f"{pip}_conflict"])
+        valid = difference.gt(0) & difference.le(60) & pip_ok & conflict_free
         result = paired.loc[valid, keys].assign(**{key: difference[valid]})
         if result.empty:
             return empty
