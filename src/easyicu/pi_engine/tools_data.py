@@ -1034,13 +1034,35 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
+    if (params.population.los_min_hours or 0) > (hours or 0):
+        return ToolResult(
+            status="error",
+            error_code="pe_landmark_los",
+            summary="Minimum ICU length of stay must be at or before the landmark.",
+        )
+    outcome_criterion = next((criterion.key for criterion in params.population.criteria if criterion.key in _OUTCOMES), None)
+    if outcome_criterion is not None:
+        return ToolResult(
+            status="error",
+            error_code="pe_criterion_window",
+            summary="Stay-level outcomes cannot serve as population criteria.",
+            data={"column": outcome_criterion},
+        )
     if any(criterion.window.end_hours > (hours or 0) for criterion in params.population.criteria):
         return ToolResult(
             status="error", error_code="pe_criterion_window",
             summary="Eligibility criterion windows must end at or before the cohort index.",
         )
     if hours is not None:
-        if any(column.window is not None and column.window.end_hours > hours for column in columns):
+        outcome_concept = next((column.key for column in params.concepts if column.key in _OUTCOMES), None)
+        if outcome_concept is not None:
+            return ToolResult(
+                status="error",
+                error_code="pe_landmark_window",
+                summary="Stay-level outcomes must be declared in outcomes for a landmark build.",
+                data={"column": outcome_concept},
+            )
+        if any(column.window is not None and column.window.end_hours > hours for column in params.concepts):
             return ToolResult(status="error", error_code="pe_landmark_window", summary=(
                 "Set window.end_hours at or before landmark_hours, or choose a later prespecified landmark."
             ))

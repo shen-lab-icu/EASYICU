@@ -78,7 +78,7 @@ def synthetic(tmp_path, monkeypatch):
 
 def _build(ctx, *, key="synthetic_signal", exclusions=None, end=2, aggregation="max", mode=None,
            first=False, name="synthetic_table", recorded=False, extra=(), outcome=False):
-    population = {"icu_stays": "first" if first else "all", "adult": True, "los_min_hours": 12}
+    population = {"icu_stays": "first" if first else "all", "adult": True, }
     if exclusions is not None:
         population["exclude_chronic_dialysis"] = exclusions
     column = {"key": key, "window": {"start_hours": 0, "end_hours": end}, "aggregation": aggregation}
