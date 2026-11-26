@@ -38,7 +38,6 @@ class StandardizedDifferenceResult:
 
 
 def standardized_difference_from_moments(
-    *,
     reference_location: float | None,
     reference_variance: float | None,
     comparison_location: float | None,
@@ -230,9 +229,10 @@ def _numeric_test(
         return None, "not_testable_empty_group"
     if spec.test == "welch_t_or_anova":
         if any(values.size < 2 for values in groups):
-            raise TableOneContractError(
-                f"Welch comparison for {spec.name!r} requires at least two values per group"
-            )
+            return None, "not_testable_insufficient_group_values"
+        constant = [np.ptp(values) == 0 for values in groups]
+        if (all(constant)) or (len(groups) > 2 and any(constant)):
+            return None, "not_testable_no_variation"
         if len(groups) == 2:
             result = stats.ttest_ind(groups[0], groups[1], equal_var=False)
             return float(result.pvalue), "welch_t"

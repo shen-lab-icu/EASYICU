@@ -71,7 +71,7 @@ def _run(ctx, name):
     assert not result.files
     assert not ctx.guard_log.exists()
     for finding in result.data["findings"]:
-        assert set(finding) == {"severity", "code", "message", "fix_hint", "location"}
+        assert set(finding) == {"severity", "code", "message", "fix_hint", "location", "finding_class"}
     return result
 
 

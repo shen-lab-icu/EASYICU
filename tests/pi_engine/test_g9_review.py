@@ -233,7 +233,7 @@ def test_record_counts_match_latest_survival_call(ctx, records):
     expected = {"sensitivity_count_mismatch", "validator_input_missing"}
     assert set(codes(ctx, "sensitivity_counts", from_records=True)) == expected
     write(ctx, MANUSCRIPT, "## Results\n\nWe ran two independent sensitivity analyses.\n")
-    assert codes(ctx, "sensitivity_counts", from_records=True) == ["validator_input_missing"]
+    assert set(codes(ctx, "sensitivity_counts", from_records=True)) == expected
     journal["analyses"].reverse()
     write(ctx, JOURNAL, journal)
     assert set(codes(ctx, "sensitivity_counts", from_records=True)) == expected

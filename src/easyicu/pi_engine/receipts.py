@@ -19,7 +19,7 @@ from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
 
 RECEIPT_FILE = "receipts/run_receipt.json"
-_FINDING_FIELDS = ("severity", "code", "message", "fix_hint", "location")
+_FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
 
 
@@ -283,7 +283,13 @@ def record_analysis(
                 for key, value in arguments.items()
                 if key not in ENDPOINT_LABELS
             }
-            typed = spec.params.model_validate(arguments).model_dump(mode="json", exclude_unset=is_table or name in {"pe_methods_psm", "pe_methods_iptw"})
+            typed = spec.params.model_validate(arguments).model_dump(
+                mode="json", exclude_unset=is_table or name in {'pe_methods_psm', 'pe_methods_iptw'}
+            )
+            if is_describe and not typed["model"]["p_values_required"]:
+                typed["model"].pop("p_values_required")
+                for variable in typed["model"]["variables"]:
+                    variable.pop("test")
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
                 if path not in result["files"]:
@@ -348,7 +354,7 @@ def record_analysis(
                         ),
                         **{
                             key: result["data"][key]
-                            for key in ("matching", "weighting", "balance_summary")
+                            for key in ("matching",)
                             if key in result["data"]
                         },
                         "estimates": [dict(item, **labels) for item in estimates],
