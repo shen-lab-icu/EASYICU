@@ -9,7 +9,7 @@ const GUARD_HOOK = path.resolve(__dirname, "../../src/easyicu/pi_engine/extensio
 const TMP_BASE = process.env.TMPDIR || path.resolve(__dirname, "../../.tmp_test");
 
 const fakeSession = `
-  export class DefaultResourceLoader { async reload() {} }
+  export class DefaultResourceLoader { constructor(options) { this.paths = options.additionalExtensionPaths ?? []; } async reload() {} getExtensions() { return { extensions: this.paths.map(resolvedPath => ({ resolvedPath, handlers: new Map([["tool_call", []]]), tools: new Map() })) }; } }
   export const SettingsManager = { inMemory: () => ({}) };
   export const SessionManager = { inMemory: () => ({}) };
   export const ModelRuntime = { create: async () => ({ registerProvider() {}, getModel: () => ({}) }) };

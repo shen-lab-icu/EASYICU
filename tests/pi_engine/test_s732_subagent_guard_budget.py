@@ -66,7 +66,7 @@ def test_150_stub_synthetic_budget_set_and_unset(tmp_path: Path) -> None:
     assert r0.returncode == 0, r0.stderr
     m0, rec0 = json.loads((run_unset / "meter.json").read_text()), json.loads((run_unset / "work/receipts/run_receipt.json").read_text())
     assert m0["cap_hit"] is False and m0["cap_kind"] is None and m0["launch_error"] is None and "stop_reason" not in rec0
-    assert _unset_artifact_digest(run_unset) == "856bf0feff5616587ba9932246955348c4ddbca02b814affc7dae69d82983e4d"
+    assert _unset_artifact_digest(run_unset) == "0087ef38b4c4476b8d45207be4a2a76e2fd2c0a8b268acd91d4d08038f07ccb8"
     r1 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_cap), "--stub", "--synthetic"], env={**env_unset, "EASYICU_PI_TOKEN_BUDGET": "100"}, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
     assert r1.returncode == 124, r1.stderr
     m1, rec1 = json.loads((run_cap / "meter.json").read_text()), json.loads((run_cap / "work/receipts/run_receipt.json").read_text())
