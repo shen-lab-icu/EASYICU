@@ -136,7 +136,7 @@ def test_landmark_build_to_method_to_endpoint_status(source, monkeypatch, render
     assert f"**{_PENDING}** (icu_death): open" in design
     assert "narrower observation window" in design
     assert "**active_protocol** amends **revised_protocol**" in design
-    assert "**revised_protocol** amends **original_protocol**" not in design
+    assert "**revised_protocol** amends **original_protocol**" in design
     assert result["endpoints"]["open"] == [_PENDING]
 
     cohort = section(text, "Cohort")
