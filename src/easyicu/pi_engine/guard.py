@@ -302,7 +302,7 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
 
 def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, Any], GuardStatus]:
     minimum, step = ctx.config.min_cell, ctx.config.round_to
-    if minimum < 1 or step < 1:
+    if type(minimum) is not int or minimum < 10 or step < 1:
         return _blocked()
     data = payload.get("data", {})
     files = payload.get("files", [])

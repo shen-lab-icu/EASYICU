@@ -391,7 +391,7 @@ def _result_numbers(document: ResultsDocument, *, evidence: bool = False) -> Ite
 
 
 def _small_cell_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
-    threshold = max(ctx.config.min_cell, _MIN_CELL)
+    threshold = max(ctx.config.min_cell, document.min_cell)
     for value, scale, location in _result_numbers(document):
         if scale == "count" and 0 <= value < threshold and value == value.to_integral_value():
             yield _finding("small_cell_statistics", "The results disclose a count below the privacy threshold.",

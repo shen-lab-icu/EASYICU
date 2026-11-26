@@ -351,6 +351,12 @@ def test_first_results_read_rejects_copied_config_below_floor(ctx):
     weakened = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 9}))
     with pytest.raises(ValueError, match="privacy: min_cell"):
         _read_results(weakened)
+    from easyicu.pi_engine.contracts import Estimate
+    from easyicu.pi_engine.guard import guard_output
+
+    with pytest.raises(ValueError):
+        Estimate.model_validate(estimate(n=9, estimate=1.2)).completion_status(weakened.config.min_cell)
+    assert guard_output({"status": "ok", "data": {"n": 9, "estimate": 1.2}}, weakened)[0]["status"] == "error"
 
 
 def test_g2b_configured_cell_status(ctx):
@@ -362,6 +368,16 @@ def test_g2b_configured_cell_status(ctx):
     assert json.loads(path.read_text())["estimates"][0]["status"] == "completed_with_suppression"
     assert dispatch("pe_validators_flow", {}, ctx)["status"] == "ok"
     assert export(ctx)
+
+
+@pytest.mark.parametrize("endpoint", ({}, {"endpoint_id": "primary"}))
+def test_g2b_recorded_cell_survives_default_export(ctx, endpoint):
+    high = replace(ctx, config=EngineConfig(engine="pi", min_cell=20))
+    assert record(high, estimate(n=40, events=15, estimate=1.5, **endpoint))["status"] == "ok"
+    assert dispatch("pe_export_package", {}, ctx)["status"] == "ok"
+    row = json.loads((ctx.workspace / "deliverables/result_tables.json").read_text())["estimates"][0]
+    assert row["estimate"] is None and row["events"] is None
+    assert json.loads((ctx.workspace / "results/result_tables.json").read_text())["min_cell"] == 20
 
 
 def test_g2b_sandbox_receipt_keeps_published_contract(ctx, monkeypatch):

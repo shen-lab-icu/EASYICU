@@ -268,6 +268,7 @@ def _study_result(
     typed = root / "work/results/result_tables.json"
     delivered = root / "work/deliverables/result_tables.json"
     raw = ResultsDocument.model_validate_json(typed.read_bytes(), context={"min_cell": minimum}).model_dump() if typed.is_file() and not typed.is_symlink() else {}
+    minimum = max(minimum, raw.get("min_cell", 10))
     doc = project_results_document(raw)
     if not stub:
         # Typed estimates give bounds. Only the recorded export or check row gives their level.

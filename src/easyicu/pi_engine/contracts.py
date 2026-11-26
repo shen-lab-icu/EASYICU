@@ -154,6 +154,7 @@ class Estimate(BaseModel):
     _min_cell: int = PrivateAttr(default=EngineConfig().min_cell)
 
     def completion_status(self, min_cell: int) -> EstimateStatus:
+        EngineConfig._validate_min_cell(min_cell)
         if self.unsupported_reason == "small_cell" or (
             self.supported
             and any(count is not None and count < min_cell for count in (self.n, self.events))
@@ -171,7 +172,8 @@ class Estimate(BaseModel):
         self._min_cell = (info.context or {}).get("min_cell", self._min_cell)
         if type(self._min_cell) is not int or self._min_cell < 10:
             raise ValueError("privacy: min_cell must be an integer of at least 10")
-        if self.declared_status is not None and self.declared_status != self.status:
+        recorded = (info.context or {}).get("recorded_min_cell", self._min_cell)
+        if self.declared_status not in (None, self.completion_status(recorded)):
             raise ValueError("estimate status disagrees with support or suppression")
         if self.not_estimable_reason is not None and (
             self.status != "not_estimable"
@@ -179,6 +181,7 @@ class Estimate(BaseModel):
             and self.unsupported_reason != self.not_estimable_reason
         ):
             raise ValueError("estimate reason disagrees with support or the unsupported reason")
+        self._min_cell = max(self._min_cell, recorded)
         return self
 
     @model_serializer(mode="wrap")
@@ -213,3 +216,10 @@ class ResultsDocument(BaseModel):
     figures: list[str] = Field(default_factory=list)  # workspace-relative
     limitations: list[str] = Field(default_factory=list)
     citation_keys: list[str] = Field(default_factory=list)
+    min_cell: int = Field(default=10, ge=10, strict=True)
+
+    @model_validator(mode="before")
+    def _restore_min_cell(cls, data: Any, info: ValidationInfo) -> Any:
+        if isinstance(data, dict) and info.context and "min_cell" in data:
+            info.context["recorded_min_cell"] = data["min_cell"]
+        return data
