@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, FiniteFloat, PositiveInt
 
 from easyicu.research_agent.concept_availability import normalize_database_name
+from easyicu.research_agent.audits.manuscript_claims import registered_prediction_metric_id
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
 from easyicu.research_agent.contracts.exposure_group_rules import (
     ExposureGroupPartitionError,
@@ -29,6 +30,7 @@ from easyicu.research_agent.reporting.robustness_consistency import Tier, classi
 from easyicu.research_agent.robustness.panel import RobustnessPanelRow
 
 from .contracts import Estimate, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .receipts import read_analysis
 from .validator_rules import read_rule
 from .validators import (
     _RESULTS,
@@ -155,8 +157,9 @@ class _RobustnessParams(_ModelParams):
     )
 
 
-def _issue(code: str, message: str, fix: str, pointer: str) -> _Finding:
-    return _finding(code, message, fix, f"{_RESULTS}#{pointer}", severity="warning")
+def _issue(code: str, message: str, fix: str, pointer: str, *,
+           severity: Literal["error", "warning"] = "warning") -> _Finding:
+    return _finding(code, message, fix, f"{_RESULTS}#{pointer}", severity=severity)
 
 
 def _normalized(value: str) -> str:
@@ -629,10 +632,10 @@ def _source(document: ResultsDocument, params: _SourceParams, ctx: ToolContext) 
 
 
 def _weighting_family(value: str) -> str | None:
-    match = re.search(r"\b(iptw|ipw|psm|matching)\b", _normalized(value))
+    match = re.search(r"\b(iptw|ipw|psm|matching|matched|propensity|aipw|doubly robust|ps weight|weighting)\b", _normalized(value))
     if match is None:
         return None
-    return "iptw" if match[0] in {"iptw", "ipw"} else "psm"
+    return "psm" if match[0] in {"psm", "matched", "matching"} else "iptw"
 
 
 def _adjusted_balance(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
@@ -645,15 +648,19 @@ def _adjusted_balance(document: ResultsDocument, ctx: ToolContext) -> Iterator[_
         for model, index in fits.items():
             values = []
             for table in document.tables:
+                if re.search(r"\b(unadjusted|unweighted|before|crude|raw|pre)\b", _normalized(table.id + " " + table.title)):
+                    continue
                 if _normalized(table.id) != "balance" and _weighting_family(table.title) != family:
                     continue
                 table_family = _weighting_family(table.title)
                 if table_family is not None and table_family != family:
                     continue
-                if "model id" in {_normalized(name) for name in table.columns}:
-                    values.extend(value for key, value in _column_rows(table, "model id", "smd after") if key == model)
+                columns = {_normalized(name) for name in table.columns}
+                smd = next((name for name in ("smd after", "abs smd", "smd", "std mean diff", "smd abs") if name in columns), "smd after")
+                if "model id" in columns:
+                    values.extend(value for key, value in _column_rows(table, "model id", smd) if key == model)
                 elif len(fits) == 1 and (len(matches) == 1 or table_family == family):
-                    values.extend(value for (value,) in _column_rows(table, "smd after"))
+                    values.extend(value for (value,) in _column_rows(table, smd))
             usable = [abs(value) for value in values if type(value) is int or type(value) is float and isfinite(value)]
             pointer = f"/estimates/{index}"
             if not usable or len(usable) < len(values):
@@ -664,17 +671,70 @@ def _adjusted_balance(document: ResultsDocument, ctx: ToolContext) -> Iterator[_
                              "Review the propensity model and report residual covariate imbalance.", pointer)
 
 
+def _prediction_validation(document: ResultsDocument, params: _ValidityParams, ctx: ToolContext) -> Iterator[_Finding]:
+    metrics = []
+    bounded = {"auroc", "brier_score", "average_precision", "sensitivity", "specificity", "ppv", "npv", "event_rate"}
+    for index, item in _reported(document):
+        name = _normalized(item.measure).replace(" ", "_")
+        registered = registered_prediction_metric_id(name)
+        metric = registered.value if registered else name
+        if registered or name in bounded:
+            metrics.append((index, item, metric))
+    if metrics and params.prediction_split is None and not any(
+        call.get("tool") in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
+        for call in read_analysis(ctx)["analyses"]
+    ):
+        yield _issue("prediction_split_unavailable", "Prediction validation has no documented split.",
+                     "Record the split or a native prediction validation call.", "/estimates", severity="error")
+    for index, item, metric in metrics:
+        if (metric in bounded and any(value is not None and (not isfinite(value) or not 0 <= value <= 1)
+                                      for value in (item.estimate, item.ci_low, item.ci_high))
+                or item.events is not None and item.n is not None and (item.events <= 0 or item.events >= item.n)):
+            yield _issue("prediction_metric_out_of_bounds", "Prediction metrics or class support are invalid.",
+                         "Reconcile prediction metrics and observed class support.", f"/estimates/{index}", severity="error")
+    for table in document.tables:
+        if not re.search(r"calibration|threshold", _normalized(table.id + " " + table.title)):
+            continue
+        columns = [_normalized(name) for name in table.columns]
+        for row in table.rows:
+            if len(row) != len(columns):
+                continue
+            values = dict(zip(columns, row, strict=True))
+            def numbers(*names: str) -> bool:
+                return all(type(values.get(name)) in (int, float) and isfinite(values[name]) for name in names)
+            if (numbers("event n", "n") and values["event n"] > values["n"]
+                    or numbers("min prob", "max prob") and values["min prob"] > values["max prob"]
+                    or numbers("tp", "fp", "tn", "fn", "n")
+                    and sum(values[name] for name in ("tp", "fp", "tn", "fn")) != values["n"]):
+                yield _issue("prediction_table_inconsistent", "A prediction validation table is internally inconsistent.",
+                             "Reconcile the calibration bins or threshold counts.", "/tables", severity="error")
+                break
+
+
 def _validity(document: ResultsDocument, params: _ValidityParams, ctx: ToolContext) -> Iterator[_Finding]:
     yield from _adjusted_balance(document, ctx)
+    yield from _prediction_validation(document, params, ctx)
+    for table in document.tables:
+        if not re.search(r"\b(positivity|overlap)\b", _normalized(table.id + " " + table.title)):
+            continue
+        for column in table.columns:
+            if not re.search(r"positivity|overlap|decision|verdict|status", _normalized(column)):
+                continue
+            if any(isinstance(value, str) and re.search(r"violat|fail|no.overlap|poor", value, re.I)
+                   for (value,) in _column_rows(table, _normalized(column))):
+                yield _issue("positivity_violation", "A recorded overlap diagnostic reports a violation.",
+                             "Review positivity and disclose the diagnostic limitation.", "/tables")
+                break
     split = params.prediction_split
     if split is None:
         return
     if split.patient_overlap:
         yield _issue("prediction_subject_overlap", "Prediction splits share patients.",
-                     "Repeat evaluation using disjoint patient groups.", "/estimates")
-    if split.unit != "patient" and split.patient_overlap is not False:
+                     "Repeat evaluation using disjoint patient groups.", "/estimates", severity="error")
+    if split.unit == "row" or split.unit != "patient" and split.patient_overlap is not False:
         yield _issue("prediction_split_unit", "The split does not establish separation by patient.",
-                     "Split by patient or provide verification of zero patient overlap.", "/estimates")
+                     "Split by patient or provide verification of zero patient overlap.", "/estimates",
+                     severity="error" if split.unit == "row" else "warning")
 
 
 def _intersects(interval: GroupInterval, minimum: float, maximum: float) -> bool:
@@ -721,8 +781,14 @@ def _robustness_row(item: Estimate, axis: str) -> RobustnessPanelRow | None:
     )
 
 
-def _robustness(document: ResultsDocument, params: _RobustnessParams, _ctx: ToolContext) -> Iterator[_Finding]:
+def _robustness(document: ResultsDocument, params: _RobustnessParams, ctx: ToolContext) -> Iterator[_Finding]:
     if not params.variants:
+        from .discovery_safeguards import latest_protocol
+
+        protocol = latest_protocol(ctx)
+        if any(item.variant_id is not None for item in document.estimates) or (protocol and protocol.sensitivity_variants):
+            yield _issue("robustness_variants_undeclared", "Sensitivity results or protocol variants lack comparisons.",
+                         "Declare comparisons for the recorded sensitivity variants.", "/estimates")
         return
     primary = _primary(document, params.primary_estimate_id)
     reference = _robustness_row(primary[1], "primary") if primary else None
@@ -732,20 +798,25 @@ def _robustness(document: ResultsDocument, params: _RobustnessParams, _ctx: Tool
                      "Record a valid primary result before comparing sensitivity variants.", "/estimates")
         return
     estimates = {item.id: (index, item) for index, item in _reported(document)}
+    seen: set[str] = set()
     for claim in params.variants:
         selected = estimates.get(claim.estimate_id)
         candidate = _robustness_row(selected[1], "variant") if selected else None
         pointer = f"/estimates/{selected[0]}" if selected else "/estimates"
-        if candidate is None or candidate.spec_id == reference.spec_id or candidate.effect_scale != reference.effect_scale:
+        duplicate = claim.estimate_id in seen
+        seen.add(claim.estimate_id)
+        if (candidate is None or candidate.spec_id == reference.spec_id or candidate.effect_scale != reference.effect_scale
+                or duplicate or (primary[1].endpoint_id and selected[1].endpoint_id
+                                 and primary[1].endpoint_id != selected[1].endpoint_id)):
             yield _issue("robustness_variant_unavailable", "A distinct sensitivity result on the primary scale is unavailable.",
                          "Bind the sensitivity comparison to an estimable variant of the same contrast and scale.", pointer)
             continue
         if classify_variant(reference, candidate, null_value=null) != claim.tier:
             yield _issue("robustness_tier_mismatch", "The declared consistency tier disagrees with the estimates.",
-                         "Reclassify the variant using its direction and the primary confidence interval.", pointer)
+                         "Reclassify the variant using its direction and the primary confidence interval.", pointer, severity="error")
         if (candidate.ci_low <= null <= candidate.ci_high) != claim.ci_includes_null:
             yield _issue("robustness_null_inclusion_mismatch", "The sensitivity interval's declared null inclusion is incorrect.",
-                         "Verify whether the variant confidence interval includes the effect scale's null.", pointer)
+                         "Verify whether the variant confidence interval includes the effect scale's null.", pointer, severity="error")
 
 
 def _run(audit: Callable[..., Iterator[_Finding]], params: BaseModel, ctx: ToolContext) -> ToolResult:
