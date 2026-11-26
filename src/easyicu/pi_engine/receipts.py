@@ -229,11 +229,17 @@ def record_analysis(
         else []
     )
     is_describe = name == "pe_methods_describe"
+    advisory_method = not estimates and name in {
+        "pe_methods_competing_risks",
+        "pe_methods_missing_data",
+        "pe_methods_ipw_missing",
+    }
     if not (
         is_table
         or is_sandbox
         or estimates
         or is_describe
+        or advisory_method
         or name
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
     ):
@@ -244,7 +250,9 @@ def record_analysis(
 
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
-        if is_sandbox:
+        if advisory_method:
+            journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
+        elif is_sandbox:
             journal["analyses"].append({"tool": name})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)

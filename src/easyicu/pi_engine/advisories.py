@@ -73,6 +73,7 @@ def study_advisories(params, ctx, rows=0, counts=None, tags=None, *, verb=None):
     try:
         journal = read_analysis(ctx)
         seen = {item["tool"] for item in journal.get("analyses", ())}
+        seen.update(journal.get("advisory_methods", ()))
         build, cluster, path, nulls = params, None, None, ()
         primary = verb not in _AUXILIARY and verb != "time_varying_panel"
         if verb:
