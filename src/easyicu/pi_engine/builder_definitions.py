@@ -1,7 +1,10 @@
 """Aggregate definitions owned by the native PI table builder."""
 
 import re
+from collections.abc import Mapping
 from typing import Literal, TypedDict, get_args
+
+from pydantic import BaseModel
 
 from easyicu.concept.catalog import CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import metadata_definition_for_concept
@@ -219,7 +222,7 @@ def _display(value):
         return ", ".join(_display(item) for item in value) or "none"
     if value is None:
         return "unspecified"
-    return str(value).replace("<", "below ")
+    return re.sub(r"<(?!=)", "below ", str(value))
 
 
 def render_cohort(builds: list[dict]) -> str:
@@ -235,19 +238,23 @@ def render_cohort(builds: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def render_definitions(builds: list[dict]) -> str:
+def render_definitions(builds: list[dict], roles: Mapping[str, str] | None = None) -> str:
     lines = []
     for build in builds:
         for record in build["definitions"]:
+            if isinstance(record, BaseModel):
+                record = record.model_dump(mode="json")
             if record.get("key") == "population":
                 continue
-            reasons = record["null_reasons"]
+            role = record.get("role") or (roles or {}).get(record["key"])
+            reasons = record.get("null_reasons", {})
             fields = (
                 f"{key.replace('_', ' ').capitalize()} = "
                 f"{reasons[key] if value is None else _display(value)}"
-                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements"}
+                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements", "role"} and (value is not None or key in reasons)
             )
-            lines.append(f"- **{record['key']}** ({build['path']}). " + " | ".join(fields))
+            label = f"{record['key']} [{role}]" if role else record["key"]
+            lines.append(f"- **{label}** ({build['path']}). " + " | ".join(fields))
             if record["key"] != "population" and (rules := record.get("rule_elements")):
                 slots = []
                 for slot, rule in rules.items():
