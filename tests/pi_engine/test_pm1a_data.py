@@ -374,7 +374,16 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
     sep3 = None if source == "hirid" else "zero_baseline"
     expected.update(sep3=sep3, age=None, norepi_equiv=nee)
     for key, variant in expected.items():
-        data = dispatch("pe_concepts_get", {"key": key}, context)["data"]
+        result = dispatch("pe_concepts_get", {"key": key}, context)
+        data = result["data"]
+        if source == "miiv" and key in {"kdigo_creatinine_input", "kdigo_urine_input"}:
+            # Freeze the U2c egress result for both KDIGO inputs.
+            assert (result["status"], result["error_code"], data) == (
+                "error",
+                "privacy_blocked",
+                {},
+            )
+            continue
         if source == "hirid" and key == "sep3":
             assert data["available"] is False
         versions = data.get("definition_versions", {})
