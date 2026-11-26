@@ -681,7 +681,8 @@ _DOMAINS = (
 def _gcell(v: Any, allow_int: bool) -> str:
     if isinstance(v, str):
         return _normalized(v)
-    return str(v) if allow_int and type(v) is int else ""
+    ok = type(v) is int or (type(v) is float and isfinite(v) and v.is_integer())
+    return str(int(v)) if allow_int and ok else ""
 
 
 def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
@@ -695,6 +696,9 @@ def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
     sz_c = {"n", "count", "size", "pct", "percent", "percentage", "proportion"}
     cc, num = {"n", "count", "size"}, (int, float)
     part = re.compile(r"\b(?:cluster|phenotype|trajectory)")
+    cpre = re.compile(r"\b(?:cluster|phenotype)")
+    tcol = re.compile(r"\b(time(point)?|hour|day|week|month|window|visit|period)s?\b")
+    scol = re.compile(r"\b(?:mean|sd|median|iqr|se|ci|rate)\b")
     for ti, t in enumerate(doc.tables):
         cols = [_normalized(c) for c in t.columns]
         cs = [j for j, c in enumerate(cols) if c in sz_c]
@@ -709,25 +713,29 @@ def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
         if not part.search(blob):
             continue
         sv = {j: {s for r in rs if (s := _gcell(r[j], False))} for j in gs}
-        pc = {
-            j for j in gs if part.search(cols[j]) or any(part.search(s) for s in sv[j])
-        }
+        nc = {j for j in gs if not cpre.search(cols[j].rsplit(" ", 1)[-1])}
+        tc = {j for j in nc if tcol.search(cols[j])}
+        ts = tc | {j for j in nc if scol.search(cols[j])}
+        pc = {j for j in gs if any(part.search(s) for s in (cols[j], *sv[j]))} - ts
         cv = {j: {s for r in rs if (s := _gcell(r[j], j in pc))} for j in gs}
-        p_ov = any(cv[j] for j in pc) and not any(cv[j] - _OVERALL for j in pc)
-        if rs and len(rs) == len(t.rows) and p_ov:
-            continue
         vgs = [j for j in gs if len(cv[j]) > 1 and cv[j] - _OVERALL]
+        ov_c = any(cv[j] and not (cv[j] - _OVERALL) for j in gs)
+        p_ov = any(cv[j] for j in pc) and not any(cv[j] - _OVERALL for j in pc)
+        t_ov = not pc and ov_c and bool(tc & set(vgs)) and set(vgs) <= ts
+        if rs and len(rs) == len(t.rows) and (p_ov or t_ov):
+            continue
         kept = []
         for r in rs:
             ls = {s for j in (vgs or gs) if (s := _gcell(r[j], j in pc))}
-            if not (ls & _OVERALL if vgs else ls and ls <= _OVERALL):
+            if not (ls & _OVERALL if (vgs or not pc) else ls and ls <= _OVERALL):
                 kept.append(r)
         vs = [r[sz] for r in kept]
         if not vs and len(rs) == len(t.rows):
             continue
         ns = [float(v) for v in vs if type(v) in num and 0 <= v < inf]
         ns += [float(m[1]) for v in vs if isinstance(v, str) and (m := _PCT_S.match(v))]
-        pl = [len({s for r in kept if (s := _gcell(r[j], True))}) for j in pc]
+        cp = {j for j in pc if any(cpre.search(s) for s in (cols[j], *sv[j]))}
+        pl = [len({s for r in kept if (s := _gcell(r[j], True))}) for j in (cp or pc)]
         bad = len(ns) != len(vs) or len(rs) != len(t.rows) or sum(ns) <= 0
         if bad or (pl and max(pl) < 2) or len(ns) < 2 or min(ns) / sum(ns) < 0.01:
             msg = "Degenerate cluster partition (<2 groups or <1% cluster)."

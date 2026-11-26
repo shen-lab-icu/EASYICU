@@ -79,3 +79,104 @@ def test_n3_percent_space_before_sign(tmp_path):
     assert "scale_coherence_mismatch" in _codes(
         tmp_path, "plausibility", {"tables": t_sc}, e_sc
     )
+
+
+def test_m2_float_serialized_partition_ids(tmp_path):
+    dcp = "degenerate_cluster_partition"
+    deg = _tab(
+        "c", ("cohort", "cluster", "n"), [["Overall", 1.0, 995], ["Overall", 2.0, 5]]
+    )
+    assert dcp in _codes(tmp_path, "plausibility", {"tables": deg})
+    ok = _tab("c", ("cluster", "n"), [[1.0, 600], [2.0, 400]])
+    assert not _codes(tmp_path, "plausibility", {"tables": ok})
+    for bad_rows in (
+        [[1.0, 600], [1, 400]],
+        [[1.5, 600], [2.5, 400]],
+        [[True, 600], [False, 400]],
+    ):
+        t = _tab("c", ("cluster", "n"), bad_rows)
+        assert dcp in _codes(tmp_path, "plausibility", {"tables": t})
+    one = _tab("c", ("cohort", "cluster", "n"), [["Overall", 1.0, 1000]])
+    assert dcp in _codes(tmp_path, "plausibility", {"tables": one})
+
+
+def test_m3_overall_trajectory_summary_string_cells(tmp_path):
+    dcp = "degenerate_cluster_partition"
+    t_a = _tab(
+        "lactate_trajectory",
+        ("group", "n", "mean_sd"),
+        [["Overall", 1000, "2.3 (1.1)"]],
+    )
+    t_b = _tab(
+        "lactate_trajectory",
+        ("group", "timepoint", "n", "mean"),
+        [["Overall", "24h", 1000, 2.3]],
+    )
+    assert not _codes(tmp_path, "plausibility", {"tables": t_a + t_b})
+    t_pc = _tab("p", ("cohort", "phenotype", "n"), [["Overall", "Phenotype A", 1000]])
+    t_non = _tab(
+        "lactate_trajectory",
+        ("group", "n", "mean_sd"),
+        [["Subgroup A", 1000, "2.3 (1.1)"]],
+    )
+    for tab in (t_pc, t_non):
+        assert dcp in _codes(tmp_path, "plausibility", {"tables": tab})
+
+
+def test_m4_overall_trajectory_timepoint_attrition(tmp_path):
+    dcp = "degenerate_cluster_partition"
+    t_att = _tab(
+        "lactate_trajectory",
+        ("group", "timepoint", "n"),
+        [["Overall", "0h", 1000], ["Overall", "72h", 5]],
+    )
+    t_stat = _tab(
+        "lactate_trajectory",
+        ("group", "timepoint", "n", "mean_sd"),
+        [["Overall", "0h", 1000, "2.3 (1.1)"], ["Overall", "72h", 5, "1.8 (0.9)"]],
+    )
+    assert not _codes(tmp_path, "plausibility", {"tables": t_att + t_stat})
+    t_grp = _tab(
+        "cluster_summary",
+        ("cohort", "group", "n"),
+        [["Overall", "G1", 995], ["Overall", "G2", 5]],
+    )
+    t_pc = _tab(
+        "lactate_trajectory",
+        ("cohort", "cluster", "timepoint", "n"),
+        [["Overall", "C1", "0h", 995], ["Overall", "C2", "0h", 5]],
+    )
+    for tab in (t_grp, t_pc):
+        assert dcp in _codes(tmp_path, "plausibility", {"tables": tab})
+
+
+def test_n5_single_level_cluster_with_other_part_col(tmp_path):
+    dcp = "degenerate_cluster_partition"
+    t_tp = _tab(
+        "t",
+        ("trajectory_timepoint", "cluster", "n"),
+        [["0h", "Cluster 1", 600], ["24h", "Cluster 1", 580]],
+    )
+    t_ph = _tab(
+        "t",
+        ("trajectory_phase", "cluster", "n"),
+        [["Acute", "Cluster 1", 600], ["Late", "Cluster 1", 580]],
+    )
+    for tab in (t_tp, t_ph):
+        assert dcp in _codes(tmp_path, "plausibility", {"tables": tab})
+    t_ok = _tab(
+        "t",
+        ("trajectory_timepoint", "cluster", "n"),
+        [
+            ["0h", "Cluster 1", 600],
+            ["0h", "Cluster 2", 400],
+            ["24h", "Cluster 1", 580],
+            ["24h", "Cluster 2", 390],
+        ],
+    )
+    t_desc = _tab(
+        "t",
+        ("cluster_desc", "cluster", "n"),
+        [["Sepsis", "Cluster 1", 600], ["Sepsis", "Cluster 2", 400]],
+    )
+    assert not _codes(tmp_path, "plausibility", {"tables": t_ok + t_desc})
