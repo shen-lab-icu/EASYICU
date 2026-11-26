@@ -171,10 +171,14 @@ def _snapshot_cache_cutoff() -> int:
     return time.time_ns() - 1_000_000_000
 
 
+def default_snapshot_registry() -> Path:
+    return Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
+
+
 def bind_snapshot(
     snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()
 ) -> SnapshotEntry:
-    default = Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
+    default = default_snapshot_registry()
     reg = Path(os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default))
     try:
         if not reg.is_absolute() or ".." in reg.parts:

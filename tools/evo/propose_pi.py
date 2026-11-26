@@ -9,12 +9,14 @@ from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
 from easyicu.pi_engine.evo import launcher
+from easyicu.pi_engine.tools_data import default_snapshot_registry
+from tools.pi_engine.sandbox_pi import read_scope_deny
 
 OK = {(".", ".md"), ("skills", ".md"), ("rules", ".json")}
-_EVO = "/home/zhuhb/easyicu_dev9/eval_design_s2432/EVO"
-READ_SCOPE_DENY = (_EVO, "eval_registry", "baseline_s2432/sealed_ref*", "build_ref*")
+READ_SCOPE_DENY = (*read_scope_deny(), default_snapshot_registry().parent.name)
 R = "Generalise; never name benchmark items or reference answers; use only evidence."
-P_SYS = f"Minimal *.md/rules/*.json edit. {R} JSON:path,old,new,rationale."
+OLD = "old must be an exact verbatim substring."
+P_SYS = f"Minimal *.md/rules/*.json edit. {OLD} {R} JSON:path,old,new,rationale."
 R_SYS = f"Review diff vs evidence. {R} JSON:verdict(accept|reject),reason."
 
 
@@ -44,6 +46,12 @@ def main(argv: list[str] | None = None) -> int:
         r, d = os.path.realpath(str(p)) + "/", READ_SCOPE_DENY
         return any(fnmatchcase(r, f"{'' if s[0] == '/' else '*/'}{s}/*") for s in d)
 
+    def _unsafe(p: Path, root: Path, strict: bool = True) -> bool:
+        rel = p.relative_to(root).parts if strict else ()
+        if any(root.joinpath(*rel[: i + 1]).is_symlink() for i in range(len(rel))):
+            return True
+        return _bad(p) or (strict and not p.resolve().is_relative_to(root.resolve()))
+
     def _chk(ok: object, msg: str) -> None:
         if not ok:
             raise ValueError(msg)
@@ -55,9 +63,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max", type=int, default=2)
     ap.add_argument("--stub", action="store_true")
     a = ap.parse_args(argv)
-    for p in [a.skills_root, *([a.pack] if a.pack else []), *a.snapshot]:
-        w = () if _bad(p) or not p.is_dir() else os.walk(os.path.realpath(p))
-        if _bad(p) or any(_bad(os.path.join(r, n)) for r, d, f in w for n in (*d, *f)):
+    for i, p in enumerate([a.skills_root, *([a.pack] if a.pack else []), *a.snapshot]):
+        rt, st = Path(os.path.realpath(p)), i > 0
+        w = () if _bad(p) or not p.is_dir() else os.walk(rt)
+        if _bad(p) or any(_unsafe(Path(r, n), rt, st) for r, d, f in w for n in d + f):
             return print("read_scope_denied", file=sys.stderr) or print("[]") or 0
     raw = loads(sys.stdin.read() or "{}").get("evidence")
     xs = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
@@ -73,7 +82,9 @@ def main(argv: list[str] | None = None) -> int:
         ps = [p for p in sorted(c.rglob("*")) if p.is_file()]
         files = {r: p.read_text() for p in ps if _ok(r := str(p.relative_to(c)))}
         for p in sorted(a.pack.glob("*/engine/prompt.md"))[:4] if a.pack else ():
-            if p.is_file() and not p.is_symlink():
+            if _unsafe(p, a.pack):
+                return print("read_scope_denied", file=sys.stderr) or print("[]") or 0
+            if p.is_file():
                 pk[p.parents[1].name] = p.read_text(errors="replace")[:500]
         for _ in range(1 if a.stub else max(0, min(a.max, 6))):
             try:

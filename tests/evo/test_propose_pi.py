@@ -101,7 +101,10 @@ def test_refuse_cases(base_skills, tmp_path, monkeypatch, capsys, mode, reason):
     assert out.err.strip() == f"refused: {reason}"
 
 
-@pytest.mark.parametrize("mode", ["pack", "snapshot", "symlink", "sealed", "reg"])
+DENY_MODES = ["pack", "snapshot", "symlink", "sealed", "sealed_bare", "reg"]
+
+
+@pytest.mark.parametrize("mode", DENY_MODES)
 def test_read_scope_denied(base_skills, tmp_path, monkeypatch, capsys, mode):
     skills = Path(shutil.copytree(base_skills, tmp_path / "skills"))
     pack = tmp_path / "pack"
@@ -113,6 +116,7 @@ def test_read_scope_denied(base_skills, tmp_path, monkeypatch, capsys, mode):
         "snapshot": ["--snapshot", EVO_SYN],
         "symlink": ["--pack", str(pack)],
         "sealed": ["--pack", f"{BASE}/baseline_s2432/sealed_ref_x"],
+        "sealed_bare": ["--pack", str(tmp_path / "sealed_ref_bare")],
         "reg": ["--snapshot", f"{BASE}/eval_registry/x"],
     }[mode]
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"evidence": [EV]})))
@@ -120,3 +124,45 @@ def test_read_scope_denied(base_skills, tmp_path, monkeypatch, capsys, mode):
     out = capsys.readouterr()
     assert rc == 0 and json.loads(out.out) == []
     assert out.err.strip() == "read_scope_denied"
+
+
+@pytest.mark.parametrize("kind", ["repro", "in_root", "snapshot"])
+def test_nested_dir_symlink_denied(base_skills, tmp_path, monkeypatch, capsys, kind):
+    skills = Path(shutil.copytree(base_skills, tmp_path / "skills"))
+    pack, snap = tmp_path / "pack", tmp_path / "snap"
+    if kind == "repro":
+        sec, mid = tmp_path / "build_ref_secret", tmp_path / "allowed_mid"
+        [d.mkdir() for d in (sec, mid, pack)]
+        secret, extra = sec / "prompt.md", ["--pack", str(pack)]
+        os.symlink(sec, mid / "engine")
+        os.symlink(mid, pack / "SYN1")
+    elif kind == "in_root":
+        secret, extra = pack / "real/engine/prompt.md", ["--pack", str(pack)]
+        secret.parent.mkdir(parents=True)
+        os.symlink(pack / "real", pack / "SYN1")
+    else:
+        tgt = tmp_path / "allowed_snap_target"
+        [d.mkdir() for d in (tgt, snap)]
+        secret, extra = tgt / "note.md", ["--snapshot", str(snap)]
+        os.symlink(tgt, snap / "link")
+    secret.write_text("SYNTHETIC_SECRET_MARKER_42\n")
+    orig, reads, calls = Path.read_text, [], []
+
+    def spy(self: Path, *a, **kw) -> str:
+        t = orig(self, *a, **kw)
+        if self.resolve() == secret.resolve():
+            reads.append(len(t))
+        return t
+
+    monkeypatch.setattr(Path, "read_text", spy)
+    monkeypatch.setattr(propose_pi, "_call_model", lambda *a: calls.append(a))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"evidence": [EV]})))
+    rc = propose_pi.main(["--skills-root", str(skills), *extra, "--max=1"])
+    out = capsys.readouterr()
+    assert rc == 0 and json.loads(out.out) == []
+    assert out.err.strip() == "read_scope_denied" and not reads and not calls
+
+
+def test_p_sys_exact_verbatim_old() -> None:
+    low = propose_pi.P_SYS.lower()
+    assert "exact" in low and "verbatim" in low and "substring" in low
