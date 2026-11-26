@@ -43,6 +43,7 @@ from .contracts import (
     ToolSpec,
 )
 from .receipts import read_analysis
+from .receipts import read_builder_definitions
 from .validator_rules import read_rule
 from .validators import (
     _RESULTS,
@@ -107,6 +108,11 @@ class _TimingParams(_NoParams):
         default=None,
         description="Aggregate earliest observation end in retained stays, from time zero.",
     )
+
+
+class _TimingCheckParams(_TimingParams):
+    time_zero: str = Field(default="", description="Time zero. Omit to check receipts.")
+    from_records: bool = False
 
 
 class _ModelParams(_NoParams):
@@ -261,9 +267,78 @@ def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_F
         )
 
 
+def _timing_records(ctx: ToolContext):
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    calls = read_analysis(ctx).get("analyses", ())
+    args = [c.get("effective_arguments") or c.get("arguments", {}) for c in calls]
+    paths = (a.get("table_path") for a in reversed(args))
+    target = protocol.method.arguments.get("table_path") if protocol else None
+    path = next(filter(None, paths), target)
+    builds = read_builder_definitions(ctx)
+    build = next((b for b in reversed(builds) if path in (None, b.get("path"))), {})
+    build = build or (builds[-1] if builds else {})
+    rows = [build, *build.get("definitions", ())]
+    rules = next(filter(None, (d.get("population_rules") for d in rows)), {})
+    index = protocol.index_time if protocol else None
+    planned_hours = index.landmark_hours if index else None
+    hours = (rules.get("landmark") or {}).get("hours") if build else planned_hours
+    return index, build, rules, zip(calls, args), hours
+
+
+def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolContext):
+    index, build, rules, args, hours = _timing_records(ctx)
+    risk_set = "landmark" if hours is not None else "admission"
+    loc = "receipts/analysis_calls.json"
+    issue = partial(_finding, fix_hint="Align T0.", location=loc, severity="warning")
+    if not build:
+        yield issue("definition_window_unavailable", "Record the analysis table build.")
+        return
+    if index and index.landmark_hours != hours:
+        yield issue("time_anchor_mismatch", "Protocol and build time origins differ.")
+    path = build.get("path")
+    models = {c.get("tool"): a for c, a in args if a.get("table_path") == path}
+    for tool, arguments in models.items():
+        model = arguments.get("model") or {}
+        if tool == "pe_methods_landmark":
+            model = {"risk_set": "admission"}
+        elif tool not in ("pe_methods_cox", "pe_methods_logistic"):
+            continue
+        anchor, landmark = model.get("risk_set"), model.get("landmark_hours")
+        if anchor not in (None, risk_set) or landmark not in (None, hours):
+            yield issue("time_anchor_mismatch", "Method and build time origins differ.")
+            break
+    cutoff = hours or 0
+    criteria = (rules.get("criteria") or {}).values()
+    ends = [(c.get("window") or {}).get("end_hours", 0) for c in criteria]
+    los_min = rules.get("los_min_hours") or 0
+    if rules.get("los_max_hours") is not None or max(los_min, *ends, 0) > cutoff:
+        yield issue("post_time_zero_eligibility", "Eligibility extends past entry.")
+    outcomes = _definition_keys(doc, "outcome")
+    if any(c.get("key") in outcomes for c in criteria):
+        yield issue("outcome_based_eligibility", "Eligibility uses the outcome.")
+    exposures = _definition_keys(doc, "exposure")
+    predictors = exposures | _definition_keys(doc, "covariate")
+    for row in build.get("definitions", ()):
+        window, key = row.get("window"), row.get("key")
+        if not isinstance(window, dict) or window.get("end_hours", 0) <= cutoff:
+            continue
+        if key in exposures and params.exposure_assignment == "fixed_at_time_zero":
+            yield issue("post_time_zero_exposure", "Exposure extends past entry.")
+        if key in predictors and params.prediction == "static":
+            yield issue("post_prediction_time_feature", "Predictor extends past entry.")
+
+
 def _timing(
-    document: ResultsDocument, params: _TimingParams, _ctx: ToolContext
+    document: ResultsDocument, params: _TimingCheckParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
+    if params.from_records or not params.time_zero:
+        try:
+            yield from _recorded_timing(document, params, ctx)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            yield _issue("invalid_timing_records", "Invalid receipts.", "Verify.", "")
+        return
     outcome_keys = _definition_keys(document, "outcome")
     if not _definition_keys(document, "exposure") and not outcome_keys:
         yield _issue(
@@ -1670,7 +1745,7 @@ TOOLS = (
         "pe_validators_timing",
         "validators",
         "Review time-zero alignment and eligibility timing.",
-        _TimingParams,
+        _TimingCheckParams,
         partial(_run, _timing),
     ),
     ToolSpec(

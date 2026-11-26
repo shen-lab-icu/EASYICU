@@ -788,7 +788,15 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         "estimates": estimates,
         "intervals": intervals,
         "missing_reasons": missing,
+        **_landmark_metadata(ctx),
     }
+
+
+def _landmark_metadata(ctx: ToolContext) -> dict[str, Any]:
+    from .validators_w2 import _timing_records
+
+    *_, hours = _timing_records(ctx)
+    return {"landmark_hours": hours, "time_origin": "icu_landmark"} if hours else {}
 
 
 def _file_entry(relative: str, payload: bytes) -> dict[str, str | int]:
