@@ -512,6 +512,14 @@ def _manuscript(
         if not text.strip():
             raise ValueError("Empty manuscript")
     except FileNotFoundError:
+        if audit in (_reader_labels, _literature):
+            from .validators import _no_manuscript
+
+            if _no_manuscript(ctx, False):
+                result = _feedback(audit("", params, ctx))
+                if _no_manuscript(ctx, False):
+                    result.data["not_applicable"] = "no_manuscript"
+                    return result
         return _feedback([_manuscript_unavailable("manuscript/")])
     except (OSError, ValueError):
         return _feedback([_manuscript_unavailable(_MANUSCRIPT)])
@@ -1254,6 +1262,10 @@ def _run_recorded(name, legacy, run, params, ctx):
             notes + [item for item in result.data["findings"] if item not in notes]
         )
         combined.data["more_findings"] |= result.data["more_findings"]
+        if "not_applicable" in result.data:
+            combined.data["not_applicable"] = result.data["not_applicable"]
+        if replay_status:
+            combined.data["replay_status"] = replay_status
         return combined
     if replay_status:
         result.data["replay_status"] = replay_status
