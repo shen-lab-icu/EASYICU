@@ -77,7 +77,10 @@ def study_advisories(params, ctx, rows=0, counts=None, tags=None, *, verb=None):
         seen = {item["tool"] for item in journal.get("analyses", ())}
         seen.update(journal.get("advisory_methods", ()))
         build, cluster, path, nulls = params, None, None, ()
-        primary = verb not in _AUXILIARY and verb != "time_varying_panel"
+        primary = verb not in _AUXILIARY and verb not in {
+            "time_varying_panel",
+            "external_validation",
+        }
         if verb:
             seen.add(f"pe_methods_{verb}")
             path = getattr(params, "table_path", None)
@@ -108,9 +111,14 @@ def study_advisories(params, ctx, rows=0, counts=None, tags=None, *, verb=None):
                 for k, n in counts.items()
                 if k not in masked and tags.get(k) not in _EVENT
             )
-        elif path and not seen & _MISSING and (meta := _footer(Path(path), ctx)):
+        elif (
+            primary
+            and path
+            and not seen & _MISSING
+            and (meta := _footer(Path(path), ctx))
+        ):
             rows, nulls = meta.num_rows, _null_counts(meta, masked)
-        assess = not seen & _MISSING and rows >= ctx.config.min_cell
+        assess = primary and not seen & _MISSING and rows >= ctx.config.min_cell
         if assess and any(n * 10 > rows for n in nulls):
             _add(out, "high_missingness", "methods_missing_data", "Assess missingness.")
     except Exception:
