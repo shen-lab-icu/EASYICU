@@ -157,7 +157,7 @@ def _clean_claims(
             if checks is not None and any(k in item for k in _QUOTE_KEYS):
                 ck = str(item.get("citation_key") or "").strip()
                 q = item.get("source_quote") or item.get("quote")
-                txt = item.get("source_text") or (src_texts or {}).get(ck)
+                txt = (src_texts or {}).get(ck) if ck else None
                 checks[f"{db}:{c}"] = _verify_quote(q, txt)
     return claims
 
