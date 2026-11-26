@@ -487,6 +487,12 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
         value = design.get(label)
         if value is not None:
             lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
+    if protocol.exposure is not None:
+        exposure = protocol.exposure.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        lines.append(f"- Exposure: {_display({'key': protocol.exposure.key, **exposure})}")
+    if trial := design.get("target_trial"):
+        parts = {key: trial[key] for key in ("treatment", "strategies", "time_zero", "grace_period") if key in trial}
+        lines.append(f"- Target trial: {_display(parts)}")
     states = {key: state for state, keys in coverage.get("endpoints", {}).items() for key in keys}
     for endpoint in protocol.endpoints or ():
         fields = endpoint.model_dump(mode="json", exclude={"id", "outcome"}, exclude_none=True)
