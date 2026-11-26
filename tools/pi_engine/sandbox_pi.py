@@ -80,9 +80,17 @@ def agent_command(run: Path, bridge: Path, node_bin: Path, pi_modules: Path, *, 
     env = {"HOME": "/runtime/home", "TMPDIR": "/runtime/tmp", "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": "/runtime/home/cache", "XDG_CONFIG_HOME": "/runtime/home/config", "XDG_DATA_HOME": "/runtime/home/data", "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1", "EASYICU_ENGINE": "pi", "PI_ENGINE_MODEL": model, "PI_ENGINE_EFFORT": effort, "PI_ENGINE_MAX_NUDGES": str(max_nudges), "EASYICU_RUN_RECEIPT_PATH": "/runtime/receipts/run_receipt.json", **({"EASYICU_BOUND_DATABASES": bound_db} if bound_db else {})}
     if subagents:
         pi_src = REPO_ROOT / "src/easyicu/pi_engine"
-        binds.extend([("--ro-bind", pi_src / "agents", "/pi_engine/agents"), ("--ro-bind", pi_src / "extensions" / "guard_hook.ts", "/pi_engine/extensions/guard_hook.ts"), ("--ro-bind", pi_src / "extensions" / "subagent", "/pi_engine/extensions/subagent"), ("--ro-bind", pi_src / "prompts", "/pi_engine/prompts")])
+        binds.extend([("--ro-bind", pi_src / "agents", "/pi_engine/agents"), ("--ro-bind", pi_src / "prompts", "/pi_engine/prompts")])
+        extensions = pi_src / "extensions"
+        if questionnaire_enabled:
+            binds.append(("--ro-bind", extensions, "/pi_engine/extensions"))
+        else:
+            binds.extend(
+                ("--ro-bind", extensions / name, f"/pi_engine/extensions/{name}")
+                for name in ("guard_hook.ts", "subagent")
+            )
         env.update({"PI_ENGINE_SUBAGENTS": "1", "EASYICU_PI_AGENTS_DIR": "/pi_engine/agents", "EASYICU_PI_GUARD_HOOK": "/pi_engine/extensions/guard_hook.ts", "EASYICU_PI_SUBAGENT_EXT": "/pi_engine/extensions/subagent/index.ts", "EASYICU_PI_WORKFLOW_PROMPT": "/pi_engine/prompts/research_workflow.md", "EASYICU_PI_CLI": "/pi_engine/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", "EASYICU_PI_RUN_PIDS_FILE": "/runtime/run_pids.jsonl", "EASYICU_RUN_RECEIPT_PATH": "/runtime/receipts/run_receipt.json", "EASYICU_GUARD_LOG": "/runtime/guard_log.jsonl", "EASYICU_WORKSPACE": "/runtime", "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1"})
-    if questionnaire_enabled:
+    if questionnaire_enabled and not subagents:
         ext = REPO_ROOT / "src/easyicu/pi_engine/extensions/confirm_points.ts"
         binds.append(("--ro-bind", ext, "/pi_engine/extensions/confirm_points.ts"))
     return [*base(), *(p for f, s, d in binds for p in (f, str(s), d)), "--chdir", "/runtime", *(p for k, v in env.items() for p in ("--setenv", k, v)), "--", "/usr/bin/python3", "-B", "/pi_engine/runtime_pi.py", "/pi_engine/node"]

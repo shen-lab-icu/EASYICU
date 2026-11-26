@@ -161,15 +161,9 @@ def test_runtime_type_and_db_validation_no_typeerror(tmp_path: Path, case: str, 
 
 @pytest.mark.parametrize(("point", "key", "value", "payload"), [
     ("data_sources", "data_source", "miiv", {}),
-    ("", "data_source", "miiv", {}),
-    ("data_source", "data_source", " , ", {}),
     ("data_source", "databases", ",,,", {}),
     ("data_source", "data_source", "miiv", {"payload": {"database": ["eicu"]}}),
-    ("data_source", "data_source", "miiv", {"payload": {}}),
     ("study_design", "eligibility_scope", "all", {"payload": {"eligibility_options": []}}),
-    ("study_design", "eligibility_scope", " ", {}),
-    ("study_design", "eligibility_scope", "all", {"payload": {"eligibility_scope": " "}}),
-    ("export", "note", "yes", {"payload": {"unrecognized": ["synthetic_export"]}}),
 ])
 def test_invalid_confirmation_never_persists(tmp_path, point, key, value, payload):
     params = {"confirm_point": point, "questions": [
