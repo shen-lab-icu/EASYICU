@@ -67,9 +67,10 @@ _SECTION_KEYS = {
 _IO_ERRORS = (OSError, AuthorityFilesystemError)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _BIB_ENTRY = re.compile(r"@([a-z]+)\s*([{(])", re.I)
-_BIB_DELIM = re.compile(r"\\[{}]|[{}()]")
-_BIB_FIELD = re.compile(r'([\w-]+)\s*=\s*(?:(?=\{)|"((?:\\.|[^"])*)"|([^\s,}]+))')
-_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\n+\s*(?!##\s)\S", re.M | re.I)
+_BIB_SKIP = re.compile(r"(?:%[^\n]*|\s)*")
+_BIB_DELIM = re.compile(r'\\\\|\\[{}"]|[{}()"]')
+_BIB_FIELD = re.compile(r'\s*([\w-]+)\s*=\s*(?:([{"])|([^\s,{}"=()#%]+))')
+_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\r?\n+\s*(?!#{1,2}\s)\S", re.M | re.I)
 
 
 class RecordResultsParams(BaseModel):
@@ -258,31 +259,38 @@ def _curated_citations() -> dict[str, CitationRecord]:
 
 
 def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]]]:
-    def close(s: str, i: int, ch: str) -> int | None:
-        d = int(ch == "{")
+    def close(s: str, i: int, ch: str, quote: bool = False) -> int | None:
+        d, q, want = 0, False, {"{": "}", "(": ")", '"': '"'}[ch]
         for t in _BIB_DELIM.finditer(s, i):
-            d += (t[0] == "{") - (t[0] == "}")
-            if d < 0 or (d == 0 and t[0] == ("}" if ch == "{" else ")")):
-                return t.start() if d == 0 else None
+            if t[0] == '"' and d == 0 and quote:
+                q = not q
+            elif not q and d == 0 and t[0] == want:
+                return t.start()
+            elif (d := d + (t[0] == "{") - (t[0] == "}")) < 0:
+                return None
 
     entries, pos = [], 0
     while not text.startswith("\ufeff"):
-        head = _BIB_ENTRY.search(text, pos)
-        stop = head.start() if head else len(text)
-        if any(t[0] in "{}" for t in _BIB_DELIM.finditer(text, pos, stop)):
+        if (pos := _BIB_SKIP.match(text, pos).end()) == len(text):
+            return True, entries
+        if not (head := _BIB_ENTRY.match(text, pos)):
             break
-        if head is None or (end := close(text, head.end(), head[2])) is None:
-            return head is None, entries
-        if head[1].casefold() not in {"comment", "string", "preamble"}:
+        kind = head[1].lower()
+        if (end := close(text, head.end(), head[2], kind != "comment")) is None:
+            break
+        if kind not in {"comment", "string", "preamble"}:
             key, sep, rest = text[head.end() : end].partition(",")
             fields, fpos = {}, 0
-            if sep and (key := key.strip()) and not re.search(r"[\s{}()]", key):
-                while fm := _BIB_FIELD.search(rest, fpos):
-                    val, fpos = fm[3] if fm[2] is None else fm[2], fm.end()
-                    if val is None and (fend := close(rest, fpos + 1, "{")) is not None:
-                        val, fpos = rest[fpos + 1 : fend], fend + 1
-                    fields[fm[1].casefold()] = val
-            if not fields:
+            if sep and (key := key.strip()) and not re.search(r'[\s{}()"=#%]', key):
+                while fm := _BIB_FIELD.match(rest, fpos):
+                    s, v = fm.end(), fm[2]
+                    if (e := close(rest, s, v) if v else s) is None:
+                        break
+                    fields[fm[1].lower()], fpos = rest[s:e] if v else fm[3], e + bool(v)
+                    if not (tail := rest[fpos:].lstrip()).startswith(","):
+                        break
+                    fpos = len(rest) - len(tail) + 1
+            if not fields or rest[fpos:].strip():
                 break
             entries.append((key, text[head.start() : end + 1].strip(), fields))
         pos = end + 1
@@ -373,9 +381,9 @@ def _literature_bundle(
     seen, extra = set(), []
     for r in (*bundle.citations, *(citations[k] for k in keys if k not in selected)):
         ids = {v.strip().lower().split("doi.org/")[-1] for v in (r.pmid, r.doi) if v}
-        if r.key not in selected and not (ids & seen):
-            extra.append(r)
-        seen |= ids
+        if r.key in selected or not (ids & seen):
+            seen |= ids
+            extra.extend(() if r.key in selected else (r,))
     staged = {record.key: packet[record.key][1] for record in extra if record.key in packet}
     decisions = [LiteratureScreeningDecision(
         citation_key=key, source="staged_packet", disposition="include", evidence_role="related_context",
@@ -821,7 +829,7 @@ def _empty_bibliography(root: Path) -> bool:
     with _open_artifact(root, _BIB) as handle:
         bibtex = handle.read().decode("utf-8")
     valid, entries = _parse_bibtex(bibtex)
-    if (valid and entries) or (not valid and "@" in bibtex):
+    if not valid or entries:
         return not valid
     with _open_artifact(root, _MARKDOWN) as handle:
         markdown = handle.read().decode("utf-8")
