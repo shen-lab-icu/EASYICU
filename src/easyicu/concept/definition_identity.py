@@ -110,6 +110,15 @@ def _package_version() -> str:
         return "unknown"
 
 
+# BEGIN NEE OPTION
+_NEE_MODULES = ("concept/interval_nee.py", "concept/recorded_norepi.py")
+_NEE_HOOKS = ("concept/definition_identity.py", "concept/__init__.py", "api/cache.py")
+
+
+@lru_cache(maxsize=1)
+def norepi_option_digest() -> str:
+    return _digest_files(_package_root() / name for name in _NEE_MODULES + _NEE_HOOKS)
+# END NEE OPTION
 def _code_digest(package_root: Optional[Path]) -> str:
     """Digest the covered source files under ``package_root``.
 
@@ -129,6 +138,10 @@ def _code_digest(package_root: Optional[Path]) -> str:
         return "fallback:" + hashlib.sha256(fallback.encode("utf-8")).hexdigest()
     digest = hashlib.sha256(b"easyicu.concept_code/1\0")
     for name, path in entries:
+        # BEGIN NEE OPTION
+        if name in _NEE_MODULES:
+            continue
+        # END NEE OPTION
         encoded = name.encode("utf-8")
         digest.update(len(encoded).to_bytes(8, "big") + encoded)
         if path is None:
@@ -138,6 +151,14 @@ def _code_digest(package_root: Optional[Path]) -> str:
                 payload = path.read_bytes()
             except OSError as exc:
                 payload = f"<unreadable:{type(exc).__name__}>".encode("utf-8")
+        # BEGIN NEE OPTION
+        # The marked opt-in hooks have their own cache identity.
+        if name in _NEE_HOOKS:
+            import re
+
+            blocks = rb"(?ms)^ *# BEGIN NEE OPTION\n.*?^ *# END NEE OPTION\n"
+            payload = re.sub(blocks, b"", payload)
+        # END NEE OPTION
         digest.update(len(payload).to_bytes(8, "big") + payload)
     return "sha256:" + digest.hexdigest()
 

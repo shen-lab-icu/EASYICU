@@ -1,16 +1,9 @@
 {
   "baseline_change_summary": {
-    "source_digest_changes": [],
-    "summary_changes": {
-      "max_planner_with_resources_bytes": {
-        "now": 63520,
-        "was": 63482
-      },
-      "max_planner_without_resources_bytes": {
-        "now": 59112,
-        "was": 59074
-      }
-    }
+    "source_digest_changes": [
+      "src/easyicu/resources.py"
+    ],
+    "summary_changes": {}
   },
   "baseline_history": [
     {
@@ -463,9 +456,16 @@
           "was": 59074
         }
       }
+    },
+    {
+      "reason": "ld5k2d: norepi_equiv opt-in disclosure (+0 B planner, charged to t1trim)",
+      "source_digest_changes": [
+        "src/easyicu/resources.py"
+      ],
+      "summary_changes": {}
     }
   ],
-  "baseline_reason": "wsfix 1d5d1b675 published sep3 + vancomycin_piperacillin_tazobactam (catalog 373 -> 375): planner typed context +38 B (task 5, ~9 tokens); historical ceilings hold; schema.py untouched",
+  "baseline_reason": "ld5k2d: norepi_equiv opt-in disclosure (+0 B planner, charged to t1trim)",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -507,7 +507,7 @@
     "src/easyicu/research_agent/resources/scheduler.py": "50d836934c0f079c35265004495a067a543ed575e2ed1757319fe619c9c7a280",
     "src/easyicu/research_agent/resources/schema.py": "456053a9d96a8ee5fe0b3e8b2cfa22187f6bb0d8cc81b43d28569ffd311fd288",
     "src/easyicu/research_agent/schema.py": "2aa78e2c557df990a79a31f34619a745e8c84253d80995e4ebdbab52c4bf3c36",
-    "src/easyicu/resources.py": "d2b27b8d9110cb124eae1ebab615de9184510dd62782fdc87b4eb018f9b9498f",
+    "src/easyicu/resources.py": "3320ed40840b8c6a5ae19f212b6a8a3d8af09e57877f94700e59168035e3555f",
     "tools/research_agent_resource_baseline.py": "643dd67bf97f51cf8ad87179404c6b29fbee7dffbb986fd7c1c15801b8d380e4"
   },
   "summary": {

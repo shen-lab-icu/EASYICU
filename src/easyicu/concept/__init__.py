@@ -2974,6 +2974,13 @@ class ConceptResolver:
             verbose = False  # 批量加载时抑制verbose输出
         from .sicdb_sources import source_definition
 
+        # BEGIN NEE OPTION
+        option = kwargs.get("norepi_equiv_definition")
+        if concept_name == "norepi_equiv" and option is not None:
+            from .interval_nee import load_interval_nee
+
+            return load_interval_nee(data_source, patient_ids, option)
+        # END NEE OPTION
         definition = source_definition(self.dictionary[concept_name], data_source.config.name)
 
         _icu_window_memo: list = []
@@ -10300,6 +10307,15 @@ class ConceptResolver:
     ) -> ICUTable:
         # 🚀 优化：增强概念数据缓存（避免重复加载相同概念，如urine、vaso_ind、pafi）
         # 🔧 使用统一的 hash 函数，确保 list 和 dict 形式得到相同的 hash
+        # BEGIN NEE OPTION
+        option = kwargs.pop("norepi_equiv_definition", None)
+        kwargs.pop("norepi_option_digest", None)
+        if concept_name == "norepi_equiv" and option is not None:
+            from .definition_identity import norepi_option_digest
+
+            kwargs["norepi_equiv_definition"] = option
+            kwargs["norepi_option_digest"] = norepi_option_digest()
+        # END NEE OPTION
         patient_ids_hash = _compute_patient_ids_hash(patient_ids)
         agg_value = aggregators.get(concept_name, "auto")
         if agg_value in (None, "auto"):
