@@ -113,12 +113,8 @@ def vpt_coexposure_callback(tables, ctx):
     index = next((t.index_column for t in present.values() if t.index_column), None)
     if index is None and all(t is not None and t.data.empty for t in parts):
         columns = set(vanco.data.columns) & set(piptazo.data.columns)
-        columns -= set(vanco.id_columns) | {
-            VANCOMYCIN,
-            PIPTAZO,
-            vanco.value_column,
-            piptazo.value_column,
-        }
+        values = (VANCOMYCIN, PIPTAZO, vanco.value_column, piptazo.value_column)
+        columns.difference_update(vanco.id_columns, values)
         if len(columns) == 1:
             index = columns.pop()
     if any(
