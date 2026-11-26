@@ -60,15 +60,30 @@ def _de(val, reason, code):
 
 
 def test_missing_units_and_unit_validation_recorded(env):
-    defs = _build(env, "u1", [{"key": "syn_lab_bare", "window": FULL, "aggregation": "max", "absence": "as_recorded"}, {"key": "syn_lab_full", "window": FULL, "aggregation": "max", "absence": "as_recorded"}])
-    want = {"units": _de(None, "no_producer_declaration", "missing_units"), "unit_validation": _de(None, "no_producer_declaration", "missing_unit_validation")}
-    assert defs["syn_lab_bare"]["defaults"] == want and "defaults" not in defs["syn_lab_full"] and "defaults" not in defs["population"]
-    assert {d["key"]: d for d in receipts.read_builder_definitions(env)[-1]["definitions"]}["syn_lab_bare"]["defaults"] == want
+    defs = _build(env, "u1", [dict(key=k, window=FULL, aggregation="max", absence="as_recorded")
+                              for k in ("syn_lab_bare", "syn_lab_full")])
+    want = {k: _de(None, "no_producer_declaration", f"missing_{k}") for k in ("units", "unit_validation")}
+    assert defs["syn_lab_bare"]["defaults"] == want
+    assert all("defaults" not in defs[key] for key in ("syn_lab_full", "population"))
+    stored = receipts.read_builder_definitions(env)
+    assert {d["key"]: d for d in stored[-1]["definitions"]}["syn_lab_bare"]["defaults"] == want
 
 
-def test_default_window_clip_and_as_recorded_absence(env):
-    rec = _build(env, "c1", [{"key": "syn_lab_full", "window": WIN, "aggregation": "mean"}])["syn_lab_full"]
-    assert rec["defaults"] == {"window.clip": _de("icu_discharge_or_death", "engine_default", "default_terminal_clip"), "absence": _de("as_recorded", "engine_default", "default_as_recorded")}
+def test_empty_build_skips_missing_producer_declarations(env, monkeypatch):
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: ([], {"source_icu_stays": {"n": 0}}))
+    monkeypatch.setattr(tools_data, "_screen_dialysis", lambda stays, *_: (stays, {"status": "not_used"}))
+    concept = dict(key="syn_lab_full", window=FULL, aggregation="max", absence="as_recorded")
+    rec = _build(env, "empty", [concept])["syn_lab_full"]
+    assert "defaults" not in rec
+
+
+@pytest.mark.parametrize("clip", [None, {"start": "icu_admission"}, {"end": None}])
+def test_default_window_clip_and_as_recorded_absence(env, clip):
+    window = WIN if clip is None else {**WIN, "clip": clip}
+    rec = _build(env, "c1", [{"key": "syn_lab_full", "window": window, "aggregation": "mean"}])["syn_lab_full"]
+    assert rec["window"]["clip"]["origin"] == "engine_default"
+    assert rec["defaults"] == {"window.clip": _de("icu_discharge_or_death", "engine_default", "default_terminal_clip"),
+                               "absence": _de("as_recorded", "engine_default", "default_as_recorded")}
 
 
 def test_treatment_absence_typed_code_and_renderer(env):
@@ -80,6 +95,10 @@ def test_treatment_absence_typed_code_and_renderer(env):
 
 def test_kdigo_default_missing_components_and_absence(env):
     d_def = _build(env, "k1", [{"key": "kdigo_aki", "window": FULL, "aggregation": "max"}])["kdigo_aki"]
-    assert not d_def["absence_rule"].startswith("⚠") and d_def["defaults"] == {"absence": _de("assessable_negative", "engine_default", "default_assessable_negative"), "missing_components": _de("available_criteria", "engine_default", "default_missing_components")}
-    d_exp = _build(env, "k2", [{"key": "kdigo_aki", "window": FULL, "aggregation": "max", "absence": "assessable_negative", "missing_components": "all_required"}])["kdigo_aki"]
+    assert not d_def["absence_rule"].startswith("⚠")
+    assert d_def["defaults"] == {"absence": _de("assessable_negative", "engine_default", "default_assessable_negative"),
+                                 "missing_components": _de(
+                                     "available_criteria", "engine_default", "default_missing_components")}
+    d_exp = _build(env, "k2", [{"key": "kdigo_aki", "window": FULL, "aggregation": "max",
+                                  "absence": "assessable_negative", "missing_components": "all_required"}])["kdigo_aki"]
     assert "defaults" not in d_exp
