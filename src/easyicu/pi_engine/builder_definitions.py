@@ -1,10 +1,7 @@
 """Aggregate definitions owned by the native PI table builder."""
 
 import re
-from collections.abc import Mapping
 from typing import Literal, TypedDict, get_args
-
-from pydantic import BaseModel
 
 from easyicu.concept.catalog import CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import metadata_definition_for_concept
@@ -238,15 +235,32 @@ def render_cohort(builds: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def render_definitions(builds: list[dict], roles: Mapping[str, str] | None = None) -> str:
-    lines = []
+def _window_row(record, role, rule, source_tables) -> str:
+    window, clip = record.get("window"), None
+    if isinstance(window, dict):
+        start, end, basis = (window.get(k) for k in ("start_hours", "end_hours", "basis"))
+        clip = window.get("clip")
+        if None not in (start, end) and window.get("bounds") == "half-open":
+            window = f"[{start}, {end})" + (f" ({basis})" if basis else "")
+    cells = [record["key"], role, window, clip, record.get("aggregation")]
+    cells.extend((rule or None, source_tables))
+    values = ["—" if v is None else _display(v).replace("|", r"\|") for v in cells]
+    return f"| {' | '.join(values)} |"
+
+
+
+def render_definitions(builds: list[dict], roles: dict[str, str] | None = None) -> str:
+    lines, windows = [], []
     for build in builds:
         for record in build["definitions"]:
-            if isinstance(record, BaseModel):
+            if not isinstance(record, dict):
                 record = record.model_dump(mode="json")
             if record.get("key") == "population":
                 continue
             role = record.get("role") or (roles or {}).get(record["key"])
+            keys = ("threshold", "dose_rule", "dose", "groups")
+            rule = {key: record[key] for key in keys if record.get(key) is not None}
+            windows.append((record, role, rule, record.get("source_tables")))
             reasons = record.get("null_reasons", {})
             fields = (
                 f"{key.replace('_', ' ').capitalize()} = "
@@ -263,4 +277,8 @@ def render_definitions(builds: list[dict], roles: Mapping[str, str] | None = Non
                         detail += f"; {rule['disclosure']}"
                     slots.append(f"{slot}: {_display(rule['value'])} [{rule['origin']}{detail}]")
                 lines.append("  - " + " | ".join(slots))
+    if any(role or rule or sources for _, role, rule, sources in windows):
+        cols = "| Concept | Role | Window | Clip | Aggregation | Rule | Source tables |"
+        lines += ["", "#### Observation windows", "", cols, "| ---" * 7 + " |"]
+        lines.extend(_window_row(*row) for row in windows)
     return "\n".join(lines)

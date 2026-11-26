@@ -487,12 +487,12 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
         value = design.get(label)
         if value is not None:
             lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
-    if protocol.exposure is not None:
-        exposure = protocol.exposure.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
-        lines.append(f"- Exposure: {_display({'key': protocol.exposure.key, **exposure})}")
+    if spec := protocol.exposure:
+        fields = spec.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        lines.append(f"- Exposure: {_display(fields)}")
     if trial := design.get("target_trial"):
-        parts = {key: trial[key] for key in ("treatment", "strategies", "time_zero", "grace_period") if key in trial}
-        lines.append(f"- Target trial: {_display(parts)}")
+        keys = ("treatment", "strategies", "time_zero", "grace_period")
+        lines.append(f"- Target trial: {_display({key: trial[key] for key in keys})}")
     states = {key: state for state, keys in coverage.get("endpoints", {}).items() for key in keys}
     for endpoint in protocol.endpoints or ():
         fields = endpoint.model_dump(mode="json", exclude={"id", "outcome"}, exclude_none=True)
@@ -515,23 +515,6 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
     return "\n".join(lines) or "Design not recorded."
 
 
-def _recorded_roles(protocol, document: ResultsDocument) -> dict[str, str]:
-    roles = {definition.key: definition.role for definition in document.definitions}
-    if protocol is None:
-        return roles
-    roles.update((column.key, "covariate") for column in protocol.covariates)
-    roles[protocol.outcome.key] = "outcome"
-    for endpoint in protocol.endpoints or []:
-        roles[endpoint.outcome.key] = "outcome"
-        if endpoint.exposure:
-            roles[endpoint.exposure] = "exposure"
-    if protocol.target_trial:
-        roles.update(dict.fromkeys(protocol.target_trial.treatment.concepts, "exposure"))
-    if protocol.exposure:
-        roles[protocol.exposure.key] = "exposure"
-    return roles
-
-
 def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dict) -> str:
     from .discovery_safeguards import latest_protocol
 
@@ -552,10 +535,21 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
     protocol = latest_protocol(ctx)
+    roles = {definition.key: definition.role for definition in document.definitions}
+    if protocol:
+        endpoints = protocol.endpoints or []
+        roles.update((col.key, "covariate") for col in protocol.covariates)
+        roles.update((ep.outcome.key, "outcome") for ep in endpoints)
+        roles.update((ep.exposure, "exposure") for ep in endpoints if ep.exposure)
+        roles[protocol.outcome.key] = "outcome"
+        if trial := protocol.target_trial:
+            roles.update(dict.fromkeys(trial.treatment.concepts, "exposure"))
+        if exposure := protocol.exposure:
+            roles[exposure.key] = "exposure"
     sections = {
         "Design": _render_design(protocol, coverage, document, ctx),
         "Cohort": render_cohort(builds) or "Cohort not recorded.",
-        "Definitions": render_definitions(builds, _recorded_roles(protocol, document)) or "Definitions not recorded.",
+        "Definitions": render_definitions(builds, roles) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
     }
     sections["Statistical analysis"] += (
