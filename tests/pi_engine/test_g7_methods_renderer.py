@@ -311,7 +311,10 @@ def test_reporting_advisories_leave_export_available(source, render, item):
     citation = "synthetic_reference"
     literature = {
         "research_question": "Is a synthetic reference complete?",
-        "citations": [{"key": citation, "title": "Synthetic reference", "year": "2024"}],
+        "citations": [
+            {"key": citation, "title": "Synthetic reference", "year": "2024"},
+            {"key": "synthetic_count", "title": "Synthetic count reference", "year": "2024"},
+        ],
     }
     citation_keys = [citation]
     if item == "unresolved":
@@ -321,7 +324,8 @@ def test_reporting_advisories_leave_export_available(source, render, item):
     assert (ctx.workspace / tools_results._EXPORT_RECEIPT).is_file()
     advice = result.get("advisory", {})
     if item == "completeness":
-        assert advice.get("incomplete_literature_references", {}).get(citation)
+        incomplete = advice.get("incomplete_literature_references", {})
+        assert incomplete.get(citation) and incomplete.get("synthetic_count (citation)")
     elif item == "checklists":
         for name in ("RECORD", "STROBE"):
             assert any(

@@ -40,7 +40,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
 from .validators_w2 import _measure
@@ -566,7 +566,9 @@ def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str
     try:
         findings = verify_literature_reference_completeness(bibliography)
         items["incomplete_literature_references"] = {
-            key: list(reasons) for key, reasons in findings.items() if not (_identifier(key) or _unsafe_text(key))
+            (f"{key} (citation)" if _is_count(_normalize(key)) or key.endswith(" (citation)") else key): list(reasons)
+            for key, reasons in findings.items()
+            if not (_identifier(key) or _unsafe_text(key))
         }
     except Exception:
         items["literature_completeness"] = "unavailable"
