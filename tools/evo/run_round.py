@@ -87,13 +87,14 @@ def main(argv=None):
     score = command(args.score_cmd, "out_dir")
     classify = command(args.classify_cmd, "item_id", "check_id", "out_dir")
     propose = command(args.propose_cmd, "evidence", rows=runner.Candidate)
-    hooks = stub_round.run_engine, score, classify, build_packs(pack, tasks), propose
     decision = command(args.decide_cmd, "incumbent", "candidate")
     evaluate = decide.make_evaluate(decision, oracle_dir, seed=None, runner_roots=roots)
     git = edits.GitApplier(entry["path"] for entry in edits.inventory(root))
     budgeted = oracle.BudgetedOracle(evaluate, budget, oracle_dir)
     ledger.path.parent.mkdir(parents=True, exist_ok=True)
     state = git, budgeted, work, ledger
+    resume.hydrate(ledger, budgeted, root)
+    hooks = stub_round.run_engine, score, classify, build_packs(pack, tasks), propose
     opts = dict(tasks=tasks, audit=locks.run_audit, signed_manifest=git.manifest(root))
     return runner.run_rounds(root, items, *hooks, *state, **opts)
 

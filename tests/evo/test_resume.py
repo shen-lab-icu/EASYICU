@@ -1,6 +1,7 @@
 import json
 from functools import partial
-from unittest.mock import Mock, patch
+from runpy import run_path
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,9 +14,16 @@ RECEIPT = dict(receipt_id="synthetic", accept=False, query_index=1, budget_left=
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    root, ledger = tmp_path / "skills", runner.Ledger(tmp_path / "ledger.jsonl")
-    charge, refs = Mock(return_value=(-1, (-2, 0))), []
-    decision = oracle.BudgetedOracle(charge, 3, tmp_path / "oracle")
+    root = tmp_path / "skills_root"
+    root.mkdir()
+    ledger = runner.Ledger(tmp_path / "work/ledger/ledger.jsonl")
+    ledger.path.parent.mkdir(parents=True)
+    source = tmp_path / "pack" / ITEM / "engine"
+    source.mkdir(parents=True)
+    (source / "task.json").write_text("{}")
+    (source / "prompt.md").write_text("synthetic")
+    charge, refs = Mock(return_value=(-1, -2, 0)), []
+    decision = oracle.BudgetedOracle(charge, 3, tmp_path / "oracle_dir")
 
     def git(path, command, *args):
         if command == "for-each-ref":
@@ -41,7 +49,7 @@ def state(tmp_path, monkeypatch):
     "case",
     "stopped verification legacy_run legacy_tree unsettled budget head ref journal".split(),
 )
-def test_refusals(state, case):
+def test_refusals(state, case, tmp_path, monkeypatch):
     ledger, _, charge, refs, execute = state
     ledger.append("baseline", round=1, commit="other" if case == "head" else INC)
     receipt = RECEIPT | {"budget_left": 0 if case == "budget" else 2}
@@ -57,18 +65,25 @@ def test_refusals(state, case):
     }
     for kind, fields in rows.get(case, ()):
         ledger.append(kind, round=1, **fields)
+    monkeypatch.setattr(ledger, "tip", "old" if case == "verification" else ledger.tip)
+    refs[:] = ["orphan"] if case == "ref" else []
+    before = ledger.tip, ledger.path.read_bytes(), charge.call_count
+    reason = f"^resume_{case.split('_')[0]}$"
+    with pytest.raises(IntegrityError, match=reason):
+        execute()
     if case == "verification":
         ledger.anchor.write_text("tampered")
-    refs[:] = ["orphan"] if case == "ref" else []
-    before = ledger.tip, ledger.path.read_bytes()
-    with pytest.raises(IntegrityError, match=f"^resume_{case.split('_')[0]}$"):
-        execute()
-    assert before == (ledger.tip, ledger.path.read_bytes())
-    charge.assert_not_called()
+    paths = {key: tmp_path / key for key in "work skills_root pack oracle_dir".split()}
+    monkeypatch.setattr("argparse.ArgumentParser.parse_args", lambda *_: Mock(**paths))
+    monkeypatch.setattr(run_round.locks, "load_evolve_manifest", lambda _: ([ITEM], 3))
+    with pytest.raises(SystemExit, match=reason):
+        run_path(run_round.__file__, run_name="__main__")
+    assert not any((paths["work"] / "tasks").glob("*"))
+    assert before == (ledger.tip, ledger.path.read_bytes(), charge.call_count)
 
 
 @pytest.mark.parametrize("gap", ["settled", "journal"])
-def test_double_charge(state, tmp_path, gap):
+def test_double_charge(state, tmp_path, gap, monkeypatch):
     ledger, decision, charge, _, execute = state
     ledger.append("run_started", round=1, attempt=1, item_id=ITEM)
     (tmp_path / "runs" / "1").mkdir(parents=True)
@@ -81,7 +96,8 @@ def test_double_charge(state, tmp_path, gap):
         if kind == "reject":
             raise KeyboardInterrupt
 
-    with patch.object(ledger, "append", crash), pytest.raises(KeyboardInterrupt):
+    monkeypatch.setattr(ledger, "append", crash)
+    with pytest.raises(KeyboardInterrupt):
         execute()
     journal = (decision._state_dir / "queries.jsonl").read_bytes
     saved, before = journal(), ledger.path.read_bytes()
@@ -105,13 +121,9 @@ def test_double_charge(state, tmp_path, gap):
 
 
 @pytest.mark.parametrize("case", ["identical", "differ", "missing"])
-def test_pack_reuse(tmp_path, case):
-    pack, target = tmp_path / "pack", tmp_path / "target"
-    source, prompt = pack / ITEM / "engine", target / "engine" / "prompt.md"
-    source.mkdir(parents=True)
-    (source / "task.json").write_text("{}")
-    (source / "prompt.md").write_text("synthetic")
-    copy = partial(run_round._copy_task, pack, ITEM, target)
+def test_pack_reuse(state, tmp_path, case):
+    prompt = tmp_path / "target/engine/prompt.md"
+    copy = partial(run_round._copy_task, tmp_path / "pack", ITEM, tmp_path / "target")
     copy()
     assert prompt.read_text() == "synthetic"
     if case == "identical":
