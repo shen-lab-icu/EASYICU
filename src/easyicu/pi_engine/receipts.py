@@ -179,6 +179,16 @@ def read_analysis(ctx: ToolContext) -> dict[str, Any]:
     return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
 
 
+def update_failed_builds(ctx: ToolContext, add=None, drop=None) -> None:
+    with _ANALYSIS_LOCK:
+        j = read_analysis(ctx)
+        fb = [x for x in j.get("failed_builds", []) if not (drop and drop(x))]
+        fb.extend([add] if add is not None else ())
+        j.update(failed_builds=fb) if fb else j.pop("failed_builds", None)
+        raw = json.dumps(j, allow_nan=False) + "\n"
+        atomic_write(ctx.workspace / _ANALYSIS_FILE, raw)
+
+
 def read_builder_definitions(ctx: ToolContext) -> list[dict]:
     journal = read_analysis(ctx)
     if "builder_definitions" in journal:
