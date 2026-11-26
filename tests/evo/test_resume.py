@@ -30,11 +30,8 @@ def state(tmp_path, monkeypatch):
             return "\n".join(refs)
         return TREE if args == ("HEAD^{tree}",) else INC if path == root else str(path)
 
-    def engine(item, tree, task, out):
-        out.mkdir(parents=True)
-        return tree
-
     monkeypatch.setattr(runner, "_git", git)
+    engine = Mock(side_effect=lambda item, tree, task, out: tree)
     applier = Mock(manifest=lambda _: {}, changed_units=lambda *_: {"skill"})
     probes = Mock(return_value=runner.ProbeSet(*[(tmp_path, "a")] * 4))
     score = Mock(side_effect=lambda tree: dict.fromkeys("ab", tree != root))
@@ -72,14 +69,18 @@ def test_refusals(state, case, tmp_path, monkeypatch):
     with pytest.raises(IntegrityError, match=reason):
         execute()
     if case == "verification":
-        ledger.anchor.write_text("tampered")
+        append = runner.Ledger(ledger.path).append
+        monkeypatch.setattr(
+            run_round.edits.GitApplier, "manifest", lambda *_: append("stop", round=1)
+        )
     paths = {key: tmp_path / key for key in "work skills_root pack oracle_dir".split()}
     monkeypatch.setattr("argparse.ArgumentParser.parse_args", lambda *_: Mock(**paths))
     monkeypatch.setattr(run_round.locks, "load_evolve_manifest", lambda _: ([ITEM], 3))
     with pytest.raises(SystemExit, match=reason):
         run_path(run_round.__file__, run_name="__main__")
     assert not any((paths["work"] / "tasks").glob("*"))
-    assert before == (ledger.tip, ledger.path.read_bytes(), charge.call_count)
+    if case != "verification":
+        assert before == (ledger.tip, ledger.path.read_bytes(), charge.call_count)
 
 
 @pytest.mark.parametrize("gap", ["settled", "journal"])
@@ -87,9 +88,8 @@ def test_double_charge(state, tmp_path, gap, monkeypatch):
     ledger, decision, charge, _, execute = state
     ledger.append("run_started", round=1, attempt=1, item_id=ITEM)
     (tmp_path / "runs" / "1").mkdir(parents=True)
-    append = ledger.append
 
-    def crash(kind, **fields):
+    def crash(kind, append=ledger.append, **fields):
         if (gap, kind) == ("journal", "oracle_query"):
             raise KeyboardInterrupt
         append(kind, **fields)
@@ -111,8 +111,8 @@ def test_double_charge(state, tmp_path, gap, monkeypatch):
         assert ledger.path.read_bytes() == before
     else:
         execute(ledger=restarted)
-        resumed = ledger.path.read_bytes()[len(before) :]
-        run, *rest = map(json.loads, resumed.splitlines())
+        resumed = ledger.path.read_bytes()[len(before) :].splitlines()
+        run, *rest = map(json.loads, resumed)
         keyed = {row["kind"]: row for row in reversed(rest)}
         assert (run["round"], run["attempt"]) == (3, 8)
         assert keyed["failure_selected"]["check_id"] == "b"

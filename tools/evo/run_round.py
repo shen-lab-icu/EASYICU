@@ -82,7 +82,6 @@ def main(argv=None):
     roots = (work, root, pack, work / "runs", Path.cwd())
     oracle_dir = decide.private_path(args.oracle_dir.absolute(), roots)
     items, budget = locks.load_evolve_manifest(args.manifest)
-    ledger, _ = resume.snapshot(work / "ledger/ledger.jsonl")
     tasks = {item: work / "tasks" / item for item in items}
     score = command(args.score_cmd, "out_dir")
     classify = command(args.classify_cmd, "item_id", "check_id", "out_dir")
@@ -91,11 +90,12 @@ def main(argv=None):
     evaluate = decide.make_evaluate(decision, oracle_dir, seed=None, runner_roots=roots)
     git = edits.GitApplier(entry["path"] for entry in edits.inventory(root))
     budgeted = oracle.BudgetedOracle(evaluate, budget, oracle_dir)
-    ledger.path.parent.mkdir(parents=True, exist_ok=True)
-    state = git, budgeted, work, ledger
-    resume.hydrate(ledger, budgeted, root)
-    hooks = stub_round.run_engine, score, classify, build_packs(pack, tasks), propose
+    ledger = work / "ledger/ledger.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    state = git, budgeted, work, resume.snapshot(ledger)[0]
+    hooks = stub_round.run_engine, score, classify, None, propose
     opts = dict(tasks=tasks, audit=locks.run_audit, signed_manifest=git.manifest(root))
+    opts["prepare"] = lambda: build_packs(pack, tasks)
     return runner.run_rounds(root, items, *hooks, *state, **opts)
 
 

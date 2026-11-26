@@ -138,18 +138,18 @@ def run_rounds(
     signed_manifest: dict[str, str],
     tasks: dict[str, Path] | None = None,
     stub: bool = False,
+    prepare=None,
 ):
     if not stub and audit is None:
         raise IntegrityError("audit is required for non-stub rounds")
     root, work = Path(skills_root).absolute(), Path(work_dir).resolve()
     tasks = {
-        item: Path(tasks[item]).resolve()
-        if tasks is not None
-        else work / "tasks" / item
+        item: work / "tasks" / item if tasks is None else Path(tasks[item]).resolve()
         for item in sorted(evolve_items)
     }
     work.mkdir(parents=True, exist_ok=True)
     incumbent, attempts, last_round, used, asked = resume.hydrate(ledger, oracle, root)
+    probes = prepare() if prepare is not None else probes
 
     def note(kind, **fields):
         if kind in {"baseline", "promote"}:

@@ -52,6 +52,5 @@ def hydrate(ledger, oracle, root):
         raise ResumeRefused("resume_journal") from None
     require(journal == queries, "resume_journal")
     refs = runner._git(root, "for-each-ref", "--format=%(objectname)", "refs/evo/")
-    commits = {commit for _, commit, _ in queries}
-    require(set(refs.splitlines()) <= commits, "resume_ref")
+    require(set(refs.splitlines()) <= {sha for _, sha, _ in queries}, "resume_ref")
     return head, attempts, max((r["round"] for r in rows), default=0), used, asked
