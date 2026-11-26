@@ -523,6 +523,9 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             arguments["matching"] = call["matching"]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
+        if call["tool"] == "pe_methods_describe" and arguments.get("model", {}).get("p_values_required"):
+            references = "Welch (1947), Mann & Whitney (1947), Kruskal & Wallis (1952), and Fisher's exact test"
+            calls.append(f"Grouped Table 1 test references include {references}.")
     identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
     if not identity:
         with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:

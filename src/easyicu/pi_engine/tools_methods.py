@@ -30,6 +30,7 @@ from easyicu.research_agent.execution.runners.trajectory_stability_executor impo
 )
 from easyicu.research_agent.figures.base import km_estimate
 from easyicu.research_agent.contracts.dependence import PlannedDependenceRequirement
+from easyicu.research_agent.contracts.table_one import table_one_frame_findings
 from easyicu.research_agent.methods.patient_cluster_survival import (
     bind_groups, clustered_ph_test, cox_fit_arguments, fit_landmark_cox, groups_for,
 )
@@ -39,6 +40,7 @@ from easyicu.research_agent.methods.propensity_weighting import (
 )
 from easyicu.research_agent.methods.table_one import TableOneContractError, _closed_masks, build_grouped_table_one
 from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_estimator
+from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTest
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
@@ -78,12 +80,14 @@ class _Grouped(_Spec):
 
 
 class DescribeVariable(_Spec):
+    test: TableOneTest = "none_descriptive_smd_only"
     column: Column
     summary: Literal["both", "mean_sd", "median_iqr", "count_percent"] = "both"
     levels: list[Level] = Field(default_factory=list, max_length=20)
 
 
 class DescribeSpec(_Grouped):
+    p_values_required: StrictBool = False
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
     missing_group: Literal["fail", "exclude_and_report"] = Field(
         default="fail", description="Rows whose grouping value is missing: fail, or exclude them and report the count",
@@ -410,21 +414,28 @@ def _describe(params, ctx):
 
 
 def _table_one(frame, spec, group_levels, levels):
-    return build_grouped_table_one(frame, {
-        "schema_version": "easyicu.table_one/3",
+    required = spec.p_values_required
+    contract = TableOneSpec.model_validate( {
+        "schema_version": f"easyicu.table_one/{1 if required else 3}",
         "group_by": spec.group_by,
         "group_levels": group_levels,
         "missing_group_policy": "exclude_and_report" if spec.missing_group == "exclude_and_report" else "fail_closed",
-        "p_values_required": False,
-        "p_value_adjustment": "not_applicable_data_derived_groups",
+        "p_values_required": required,
+        "p_value_adjustment": "none_descriptive_table" if required else "not_applicable_data_derived_groups",
         "variables": [{
             "name": item.column,
             "summary": item.summary,
             "levels": levels.get(item.column, item.levels),
             "variable_kind": "categorical" if item.summary == "count_percent" else "continuous",
-            "test": "none_descriptive_smd_only",
+            "test": item.test if required else "none_descriptive_smd_only",
         } for item in spec.variables],
     })
+
+    table = build_grouped_table_one(frame, contract)
+    step = AnalysisStep(step_id="describe", intent="Grouped Table 1")
+    if table_one_frame_findings(step, contract, table):
+        raise TableOneContractError("Grouped Table 1 failed its output contract.")
+    return table
 
 
 def _describe_result(spec, table, ctx, missing_group=0):
@@ -437,6 +448,17 @@ def _describe_result(spec, table, ctx, missing_group=0):
         prefix = [variable.column, f"group_{order}", _count(subset.nonmissing_n.iloc[0], ctx)]
         missing = _count(int(subset.missing_n.iloc[0]), ctx)
         all_groups = grouped.loc[grouped.variable_order.eq(variable_order)]
+        inference = []
+        if spec.p_values_required:
+            p, test = subset[["p_value", "test_name"]].iloc[0]
+            counts = all_groups.nonmissing_n
+            if variable.summary == "count_percent":
+                counts = pd.concat([all_groups["count"], counts - all_groups["count"]])
+            elif all_groups.sd.eq(0).all() and all_groups["mean"].nunique() == 1:
+                p, test = None, "not_testable_no_variation"
+            if pd.notna(p) and counts.min() < _minimum(ctx):
+                p, test = None, "not_reported_small_cell"
+            inference = [float(p) if pd.notna(p) else None, test]
         if variable.summary == "count_percent":
             # Exact percentages in a partition can reconstruct a sole suppressed cell.
             safe = all(_supported(row.nonmissing_n, ctx, int(row.count)) for row in subset.itertuples())
@@ -448,7 +470,7 @@ def _describe_result(spec, table, ctx, missing_group=0):
                 smd = row.standardized_mean_difference
                 diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
                 rows.append([*prefix, f"level_{level}", count if safe or count == _SUPPRESSED else None,
-                             float(row.percentage) if safe else None, *([None] * 5), *diagnostics])
+                             float(row.percentage) if safe else None, *([None] * 5), *diagnostics, *inference])
             continue
         values = [None] * 5
         if prefix[-1] != _SUPPRESSED:
@@ -462,7 +484,9 @@ def _describe_result(spec, table, ctx, missing_group=0):
         smd = subset.standardized_mean_difference.iloc[0]
         supported = all(_supported(n, ctx) for n in all_groups.nonmissing_n)
         diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
-        rows.append([*prefix, None, None, None, *values, *diagnostics])
+        rows.append([*prefix, None, None, None, *values, *diagnostics, *inference])
+    if spec.p_values_required:
+        rows = [[None if cell == _SUPPRESSED else cell for cell in row] for row in rows]
     return _result(
         "Grouped Table one computed. Group and category labels follow the declared order.",
         tables=[_group_table(group_rows, events=False), *([ResultTable(
@@ -471,7 +495,7 @@ def _describe_result(spec, table, ctx, missing_group=0):
         )] if missing_group else []), ResultTable(
             id="table_one", title="Grouped Table 1",
             columns=["variable", "group", "n", "category", "count", "percentage",
-                     "mean", "sd", "median", "q25", "q75", "missing_n", "smd"], rows=rows,
+                     "mean", "sd", "median", "q25", "q75", "missing_n", "smd"] + (["p_value", "test_name"] if spec.p_values_required else []), rows=rows,
         )], files=_counts_plot(ctx, "describe", group_rows),
     )
 

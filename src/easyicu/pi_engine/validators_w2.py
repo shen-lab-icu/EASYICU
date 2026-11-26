@@ -27,6 +27,7 @@ from easyicu.research_agent.contracts.manuscript_sentence_context import (
     manuscript_regions,
     prose_sentences,
 )
+from easyicu.research_agent.contracts.table_one import _NOT_TESTABLE, _TESTS
 from easyicu.research_agent.review.causal_audit import _disclaimed
 from easyicu.research_agent.reporting.robustness_consistency import (
     Tier,
@@ -663,6 +664,38 @@ def _totals_agree(total: int, group_counts: list[int], increment: int) -> bool:
     return delta <= (len(group_counts) + 1) * (increment / 2)
 
 
+def _table_one_projection_issues(table, counts, ctx):
+    if "variable" not in table.columns:
+        return
+    statuses = _NOT_TESTABLE | _TESTS["none_descriptive_smd_only"]
+    statuses.add("not_reported_small_cell")
+    tests = set().union(*_TESTS.values()) - statuses
+    grouped = defaultdict(list)
+    for cells in table.rows:
+        row = dict(zip(table.columns, cells))
+        grouped[row.get("variable"), _normalized(row.get("group", ""))].append(row)
+        p, name = row.get("p_value"), row.get("test_name")
+        if p is not None and not (type(p) in (int, float) and 0 <= p <= 1):
+            yield "Invalid Table 1 p-value."
+        if ("test_name" in table.columns or p is not None) and str(name) not in (statuses if p is None else tests):
+            yield "Invalid Table 1 test name."
+    for (_, group), rows in grouped.items():
+        n, missing = rows[0].get("n"), rows[0].get("missing_n")
+        if any((row.get("n"), row.get("missing_n")) != (n, missing) for row in rows):
+            yield "Table 1 group denominators are inconsistent."
+        for total, parts in ((counts.get(group), [n, missing]), (n, [row.get("count") for row in rows])):
+            if all(type(x) is int for x in (total, *parts)) and not _totals_agree(total, parts, ctx.config.round_to):
+                yield "Table 1 denominators do not reconcile."
+    if len({group for _, group in grouped} - _OVERALL) > 2:
+        if any(smd is not None for (smd,) in _column_rows(table, "smd")):
+            yield "Table 1 SMD requires two groups."
+    for call in reversed(read_analysis(ctx).get("analyses", [])):
+        if call.get("tool") == "pe_methods_describe" and call.get("tables"):
+            if "missing_n" in table.columns and table.model_dump(mode="json") not in call["tables"]:
+                yield "Table 1 differs from its recorded aggregates."
+            break
+
+
 def _table_one(
     document: ResultsDocument, params: _TableOneParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
@@ -684,6 +717,9 @@ def _table_one(
             continue
         pointer = f"/tables/{index}"
         counts = _table_counts(table, document.tables)
+        code = "table_one_contract"
+        for issue in sorted(set(_table_one_projection_issues(table, counts, ctx))):
+            yield _issue(code, issue, "Rebuild Table 1.", pointer, severity="error")
         overall = {
             count
             for group, count in counts.items()
@@ -699,6 +735,7 @@ def _table_one(
                 "Table 1 reports conflicting overall denominators.",
                 "Record a single overall cohort denominator.",
                 pointer,
+                severity="error",
             )
             continue
         table_n = next(iter(overall), None)
@@ -728,6 +765,7 @@ def _table_one(
                 "Table 1 groups do not reconcile with its overall denominator.",
                 "Reconcile the disjoint group totals with the Table 1 population.",
                 pointer,
+                severity="error",
             )
         if (table_n is not None and table_n != expected_n) or (
             table_n is None and not _totals_agree(expected_n, complete, increment)

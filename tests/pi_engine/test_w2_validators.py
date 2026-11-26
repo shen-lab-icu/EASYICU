@@ -342,3 +342,33 @@ def test_ablation_hides_tools(tmp_path):
     assert all(item.group == "validators" for item in all_tools(config) if item.name in enabled - remaining)
     ctx = ToolContext("synthetic", "synthetic", tmp_path, {}, config, tmp_path / "guard_log.jsonl")
     assert dispatch("pe_validators_timing", {}, replace(ctx, config=disabled))["error_code"] == "pe_tool_unavailable"
+
+
+@pytest.mark.parametrize(
+    "change,expected",
+    [
+        ({"p_value": 2.5, "test_name": "welch_t"}, "p_value"),
+        ({"p_value": 0.2, "test_name": "unregistered"}, "test"),
+        ({"p_value": None, "test_name": "not_testable_fake"}, "test"),
+        ({"count": 20}, "denominator"),
+        ({"missing_n": 50}, "denominator"),
+        ({"smd": 9.9}, "smd"),
+        ({}, None),
+        ({"p_value": None, "test_name": "not_reported_data_derived_groups"}, None),
+    ],
+)
+def test_table_one_projection_contract(review, change, expected):
+    groups = {"id": "analysis_groups", "title": "Groups", "columns": ["group", "n"],
+              "rows": [["group_1", 70], ["group_2", 70], ["group_3", 60]]}
+    cell = dict(variable="signal", category="level_1", n=60, missing_n=10, count=60, smd=None)
+    rows = [dict(cell, group=f"group_{i}") for i in (1, 2, 3)]
+    rows[2].update(n=50, count=50)
+    rows[0].update(change)
+    if "p_value" in change:
+        for row in rows[1:]:
+            row.update(p_value=None, test_name="not_reported_data_derived_groups")
+    columns = list(rows[0])
+    table = {"id": "table_one", "title": "Table 1", "columns": columns,
+             "rows": [[row[key] for key in columns] for row in rows]}
+    findings = review("table_one", patch={"tables": [table, groups]})
+    assert ("table_one_contract" in findings) is (expected is not None)

@@ -255,6 +255,10 @@ def record_analysis(
             typed = spec.params.model_validate(arguments).model_dump(
                 mode="json", exclude_unset=is_table
             )
+            if is_describe and not typed["model"]["p_values_required"]:
+                typed["model"].pop("p_values_required")
+                for variable in typed["model"]["variables"]:
+                    variable.pop("test")
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
                 if path not in result["files"]:
