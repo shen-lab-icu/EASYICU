@@ -9,7 +9,6 @@ well enough for the packaged concept dictionary.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import wraps
 from typing import Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..scores.urine_windows import assess_urine_windows, urine_evidence_columns
@@ -2896,20 +2895,6 @@ def _callback_avpu(
         value_column="avpu",
     )
 
-# ricu conversion factors on hourly means (docs/mimiccode_deviations.md:25).
-NOREPI_EQUIV_DEFINITIONS = ("ricu_hourly_mean",)
-
-
-def _validate_norepi_equiv_definition(compute):
-    @wraps(compute)
-    def select(tables, ctx, *, norepi_equiv_definition=NOREPI_EQUIV_DEFINITIONS[0]):
-        if norepi_equiv_definition not in NOREPI_EQUIV_DEFINITIONS:
-            raise ValueError(f"norepi_equiv_definition: {NOREPI_EQUIV_DEFINITIONS!r}")
-        return compute(tables, ctx)
-    return select
-
-
-@_validate_norepi_equiv_definition
 def _callback_norepi_equiv(
     tables: Dict[str, ICUTable],
     ctx: ConceptCallbackContext,

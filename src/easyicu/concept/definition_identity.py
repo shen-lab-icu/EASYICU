@@ -36,6 +36,7 @@ from typing import Iterable, Optional, Sequence, Union
 #: so results cached by an older implementation are not reused. The code
 #: digest below catches a missed bump wherever the sources are readable.
 CONCEPT_COMPUTATION_VERSION = "2026-11-11.1"
+# The baseline NEE uses ricu factors on hourly means (docs/mimiccode_deviations.md:25).
 DEFAULT_DEFINITION_VERSION = "v1"
 
 #: Package subdirectories (relative to the ``easyicu`` package) whose ``.py``
@@ -218,8 +219,6 @@ def _callback_code_digest(callback) -> str:
     callback = inspect.unwrap(callback)
     source = dedent(inspect.getsource(callback))
     tree = ast.parse(f"{{{source}}}" if callback.__name__ == "<lambda>" else source)
-    if isinstance(tree.body[0], ast.FunctionDef):
-        tree.body[0].decorator_list = []
     bindings = {
         key: _callback_code_digest(value) if inspect.isfunction(value) else value
         for key, value in inspect.getclosurevars(callback).nonlocals.items()

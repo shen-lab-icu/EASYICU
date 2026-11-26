@@ -4,17 +4,17 @@ import pandas as pd
 import pytest
 
 from easyicu.concept import definition_identity as identity
-from easyicu.concept.callbacks import (
-    NOREPI_EQUIV_DEFINITIONS,
-    ConceptCallbackContext,
-    _callback_norepi_equiv,
-)
-from easyicu.table import ICUTable
+from tests.support.urine_raw_source import _load, _source, _stays
 
 
 @pytest.mark.parametrize(
     ("key", "version"),
-    [("hr", "v1"), ("kdigo_creat", "2012"), ("sofa2_cardio", "2025")],
+    [
+        ("hr", "v1"),
+        ("norepi_equiv", "v1"),
+        ("kdigo_creat", "2012"),
+        ("sofa2_cardio", "2025"),
+    ],
 )
 def test_resolves_current_definition(key, version):
     assert identity.resolve_definition_id(key) == f"{key}@{version}"
@@ -71,38 +71,36 @@ def test_digest_tracks_bound_callback_code(monkeypatch):
 
 
 @pytest.fixture
-def ctx():
-    return ConceptCallbackContext(
-        concept_name="norepi_equiv",
-        target=None,
-        interval=None,
-        resolver=None,
-        data_source=None,
-        patient_ids=None,
+def norepi_source(tmp_path):
+    clock = pd.Timestamp("2000-01-01")
+    stays = _stays("miiv", clock)
+    selector = identity._definition_entries()["norepi_rate"]["sources"]["miiv"][0]
+    events = stays[["stay_id", "subject_id", "hadm_id"]].assign(
+        itemid=selector["ids"],
+        starttime=clock + pd.Timedelta(minutes=15),
+        endtime=clock + pd.Timedelta(hours=2),
+        amount=1.0,
+        amountuom="mg",
+        rate=0.25,
+        rateuom="mcg/kg/min",
+        patientweight=70.0,
+        statusdescription="FinishedRunning",
+        orderid=stays["stay_id"],
+        linkorderid=stays["stay_id"],
     )
+    return _source(tmp_path, "miiv", icustays=stays, inputevents=events)
 
 
-def test_norepi_equiv_default_is_hourly_mean_with_ricu_factors(ctx):
-    tables = {
-        "dopa_rate": ICUTable(
-            pd.DataFrame({"stay_id": ["synthetic"], "dopa_rate": [150.0]}),
-            id_columns=["stay_id"],
-            value_column="dopa_rate",
-        ),
-        "norepi_rate": ICUTable(
-            pd.DataFrame({"stay_id": ["synthetic"], "norepi_rate": [0.25]}),
-            id_columns=["stay_id"],
-            value_column="norepi_rate",
-        ),
-    }
-    implicit = _callback_norepi_equiv(tables, ctx)
-    explicit = _callback_norepi_equiv(
-        tables, ctx, norepi_equiv_definition=NOREPI_EQUIV_DEFINITIONS[0]
-    )
-    assert implicit.data["norepi_equiv"].tolist() == [1.25]
-    assert implicit.data.equals(explicit.data)
+def test_norepi_equiv_default_is_hourly_mean_with_ricu_factors(norepi_source):
+    concepts = ["norepi_equiv"]
+    implicit = _load(norepi_source, concepts)["norepi_equiv"].data
+    explicit = _load(norepi_source, concepts, norepi_equiv_definition=None)[
+        "norepi_equiv"
+    ].data
+    assert implicit["norepi_equiv"].tolist() == [0.25, 0.25]
+    assert implicit.equals(explicit)
 
 
-def test_unknown_norepi_equiv_definition(ctx):
-    with pytest.raises(ValueError, match="norepi_equiv_definition.*ricu_hourly_mean"):
-        _callback_norepi_equiv({}, ctx, norepi_equiv_definition="unknown")
+def test_unknown_norepi_equiv_definition(norepi_source):
+    with pytest.raises(ValueError, match="norepi_equiv_interval_v1"):
+        _load(norepi_source, ["norepi_equiv"], norepi_equiv_definition="unknown")
