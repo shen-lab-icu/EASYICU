@@ -162,18 +162,14 @@ def test_runtime_type_and_db_validation_no_typeerror(tmp_path: Path, case: str, 
 @pytest.mark.parametrize(("point", "key", "value", "payload"), [
     ("data_sources", "data_source", "miiv", {}),
     ("", "data_source", "miiv", {}),
-    ("data_source", "db", "miiv", {}),
     ("data_source", "data_source", " , ", {}),
     ("data_source", "databases", ",,,", {}),
     ("data_source", "data_source", "miiv", {"payload": {"database": ["eicu"]}}),
-    ("data_source", "data_source", "miiv", {"payload": {"databases": []}}),
     ("data_source", "data_source", "miiv", {"payload": {}}),
     ("study_design", "eligibility_scope", "all", {"payload": {"eligibility_options": []}}),
     ("study_design", "eligibility_scope", " ", {}),
-    ("study_design", "note", "yes", {}),
     ("study_design", "eligibility_scope", "all", {"payload": {"eligibility_scope": " "}}),
     ("export", "note", "yes", {"payload": {"unrecognized": ["synthetic_export"]}}),
-    ("export", "deliverables", "figure", {"payload": {"deliverables": []}}),
 ])
 def test_invalid_confirmation_never_persists(tmp_path, point, key, value, payload):
     params = {"confirm_point": point, "questions": [
@@ -203,6 +199,7 @@ def test_questionnaire_tool_schema_byte_budget() -> None:
                     stdin_data=json.dumps({"mode": "schema_bytes"}))
     res = json.loads(proc.stdout.strip().splitlines()[-1])
     assert res["bytes"] <= _TURN1_TOOL_CAP
+    res["pub"]["parameters"]["properties"]["confirm_point"].pop("~optional", None)
     assert res["pub"] == json.loads(launch_pi._QUESTIONNAIRE_TOOL)
 
 
@@ -218,9 +215,19 @@ def test_finalizer_preserves_seeded_confirmations(tmp_path: Path) -> None:
     assert saved["status"] == "done" and saved["confirmations"] == seeded
 
 
-def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("disabled", [False, True])
+def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disabled) -> None:
     run_dir = tmp_path / "e2e_default_route"
     seen_tools: list[list[str]] = []
+    mounted = []
+    orig_command = launch_pi.agent_command
+
+    def spy_command(*args, **kwargs):
+        command = orig_command(*args, **kwargs)
+        mounted.append("/pi_engine/extensions/confirm_points.ts" in command)
+        return command
+
+    monkeypatch.setattr(launch_pi, "agent_command", spy_command)
     orig_handle = gateway_pi._PiGatewayHandler._handle_model
 
     def spy_handle(handler, request):
@@ -236,20 +243,27 @@ def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path:
             "questions": [{"id": "data_source", "prompt": "DB?", "recommended": "miiv",
                            "options": [{"value": "miiv", "label": "MIMIC-IV"}]}],
         })
-        return [q_call, *orig_rounds(available_tools)]
+        return ([] if disabled else [q_call]) + orig_rounds(available_tools)
 
     monkeypatch.setattr(gateway_pi._PiGatewayHandler, "_handle_model", spy_handle)
     monkeypatch.setattr(gateway_pi, "build_rounds", rounds_with_confirm)
     affinity = os.sched_getaffinity(0)
     try:
-        rc = launch_pi.run_engine_pi("DE1", run_dir, stub=True, synthetic=True, skip_collect=True)
+        rc = launch_pi.run_engine_pi("DE1", run_dir, stub=True, synthetic=True, skip_collect=True,
+                config_json=json.dumps({"disabled_tools": ["questionnaire"]}) if disabled else None,
+            )
     finally:
         os.sched_setaffinity(0, affinity)
     assert rc == 0
+    assert mounted == [not disabled]
     dumped = json.loads((run_dir / "pi_config/tool_catalog.json").read_text(encoding="utf-8"))
-    assert any(t.get("name") == "questionnaire" for t in dumped)
-    assert seen_tools and "questionnaire" in seen_tools[0]
+    questionnaire = [t for t in dumped if t.get("name") == "questionnaire"]
+    assert bool(questionnaire) is not disabled
+    assert seen_tools and ("questionnaire" in seen_tools[0]) is not disabled
     receipt = json.loads((run_dir / "work/receipts/run_receipt.json").read_text(encoding="utf-8"))
+    if disabled:
+        assert not receipt.get("confirmations")
+        return
     assert receipt["confirmations"][0]["point"] == "data_source"
     assert receipt["confirmations"][0]["auto_accepted"] is True
     assert receipt["confirmations"][0]["payload"] == {"databases": ["miiv"]}

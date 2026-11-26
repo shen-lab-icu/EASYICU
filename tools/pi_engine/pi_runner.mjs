@@ -110,7 +110,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
     const exts = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS || "").split(path.delimiter).filter(Boolean);
     if (!exts.includes(HERE_FILE)) process.env.EASYICU_PI_SUBAGENT_EXTENSIONS = [...exts, HERE_FILE].join(path.delimiter);
   }
-  const extPaths = [...new Set([...(sub?.additionalExtensionPaths ?? []), ...(fs.existsSync(process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])])];
+  const questionnaireEnabled = customTools.some(t => t.name === "questionnaire");
+  const extPaths = [...new Set([...(sub?.additionalExtensionPaths ?? []), ...(questionnaireEnabled && fs.existsSync(process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])])];
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(extPaths.length ? { additionalExtensionPaths: extPaths } : {}) });
   await resourceLoader.reload();
   const extTools = resourceLoader.getExtensions().extensions.flatMap((e) => [...(e.tools?.keys() ?? [])]);
