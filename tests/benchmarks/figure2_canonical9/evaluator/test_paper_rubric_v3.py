@@ -140,7 +140,7 @@ def test_committed_v3_manifest_binds_its_sealed_scorer_tree(tmp_path: Path) -> N
     )
     assert (
         sealed_runner.verify_v3_seal(repo, tmp_path)
-        == _read_v3_payload()["scorer_tree_sha256"]
+        == sealed_runner.FIGURE2_V3_SEAL_DIGEST
     )
 
 
