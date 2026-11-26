@@ -951,7 +951,7 @@ def _terminal_clip(column, *, outcome, hospital_unit, terminal):
         bounds[anchor] = values.where(np.isfinite(values)) * (24 if key == "los_icu" else 1)
     record = {
         "start": clip.start, "end": end, "bounds": "half-open",
-        "origin": "declared" if clip.model_fields_set else "engine_default",
+        "origin": "declared" if clip.end is not None else "engine_default",
     }
     if keys:
         record["missing_bound"] = "use_available_or_scheduled_end"
@@ -1302,6 +1302,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 owner = {}
                 mode = None
                 executed = ["window", "tie_break"] if column.window else []
+                defaulted: list[str] = []
                 clip, clip_record = None, None
                 if column.window:
                     clip, clip_record = _terminal_clip(
@@ -1309,6 +1310,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         hospital_unit=hospital_unit, terminal=terminal,
                     )
                 if column.key in AKI_REFERENCE_VALUES:
+                    if column.missing_components is None and not explicit_missing:
+                        defaulted.append("missing_components")
                     if executed and (column.missing_components is not None or explicit_missing):
                         executed += ("missingness",)
                     mode = column.missing_components or params.missing_components
@@ -1439,12 +1442,10 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         "unknown_n": _public_count(int(values.isna().sum()), ctx),
                     }
                     owner["absence"] = "assessable_negative"
-                    if column.absence is None:
-                        owner["absence_rule"] = (
-                            "⚠ Default assessable_negative. " + owner["absence_rule"]
-                        )
                 else:
                     owner["absence"] = "as_recorded"
+                if column.absence is None:
+                    defaulted.append("absence")
                 if semantics:
                     absence_semantics[column.key] = semantics
                     absence_semantics[column.key + "\0"] = owner.get("absence")
@@ -1464,7 +1465,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     window["pre_icu_info"] = _pre_icu_info(column, pre, database, ctx)
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
-                    semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed,
+                    semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted, empty_cohort=not stays,
                 ))
             if hours is not None:
                 try:
