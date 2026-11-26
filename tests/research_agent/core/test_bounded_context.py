@@ -16,17 +16,17 @@ from easyicu.research_agent.schema import CohortDescriptor, ConceptDescriptor, R
 
 def test_planner_renders_opt_in_norepi_equiv_definition() -> None:
     try:
-        context = ResearchContext(
-            research_question="Use norepi_equiv_definition=norepi_equiv_interval_v1.",
-            cohort=CohortDescriptor(cohort_name="Synthetic", database="miiv", n_stays=1),
-            variables=[ConceptDescriptor(name="norepi_equiv", dtype="float64")],
-        )
-        (definition,) = clinical_definitions(["norepi_equiv"], database="miiv")["items"]
-        rendered = PlannerAgent.request_messages(
-            context, planning_contract_context=definition["description"]
-        )[-1].content
-        assert "norepi_equiv_interval_v1" in definition["description"] and "interval-peak" in rendered
-        assert "dopamine/150 (mimic-code v3.0.1 uses /100) and extra phenylephrine 229630/229632" in rendered
+        spec = ConceptDescriptor(name="norepi_equiv", dtype="float64")
+        group = CohortDescriptor(cohort_name="Synthetic", database="miiv", n_stays=1)
+        query = "Use norepi_equiv_definition=norepi_equiv_interval_v1."
+        task = ResearchContext(research_question=query, cohort=group, variables=[spec])
+        (definition,) = clinical_definitions([spec.name], database="miiv")["items"]
+        desc = definition["description"]
+        messages = PlannerAgent.request_messages(task, planning_contract_context=desc)
+        assert desc in messages[-1].content and "interval-peak" in desc
+        assert "norepi_equiv_interval_v1" in desc
+        assert "dopamine/150 (mimic-code v3.0.1 uses /100)" in desc
+        assert "extra phenylephrine 229630/229632" in desc
     except Exception as error:
         pytest.fail(type(error).__name__, pytrace=False)
 
