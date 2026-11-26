@@ -74,6 +74,26 @@ export default function registerBridgeExtension(pi) {
     });
   }
 }
+// Thin equivalent of ShellBudgetGuard token budget (src/easyicu/webserver/pi_copilot/node_app/src/shell-budget.mjs:44,:66,:226; main.mjs:38,:1510).
+export function parseTokenBudget(env = process.env) {
+  const parsed = Number.parseInt(String(env.EASYICU_PI_TOKEN_BUDGET ?? "").trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+export function sessionConsumedTokens(session) {
+  const total = session?.getSessionStats?.()?.tokens?.total;
+  if (Number.isFinite(total) && total >= 0) return total;
+  return (session?.messages ?? []).reduce((s, m) => s + (m?.role === "assistant" && Number.isFinite(m.usage?.totalTokens) ? m.usage.totalTokens : 0), 0);
+}
+function recordStopReason(reason, env = process.env) {
+  const p = env.EASYICU_RUN_RECEIPT_PATH || (fs.existsSync("/runtime") ? "/runtime/receipts/run_receipt.json" : "");
+  if (!p) return;
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  let data = {};
+  try { data = JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch {}
+  const tmp = `${p}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ ...data, stop_reason: reason }, null, 2)}\n`, "utf8");
+  fs.renameSync(tmp, p);
+}
 // A text-only turn ends pi's prompt(); the study is finished only once pe_export_package succeeds
 // with a completed analysis. An export marked not completed is honest, but while budget remains it is not an end.
 let exported = false;
@@ -127,12 +147,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const extTools = resourceLoader.getExtensions().extensions.flatMap((e) => [...(e.tools?.keys() ?? [])]);
   const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
+    const tokenBudget = parseTokenBudget();
     let input = fs.readFileSync(0, "utf8");
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
       const last = session.messages.at(-1);
       if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
-      if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) break;
+      if (tokenBudget !== null && sessionConsumedTokens(session) > tokenBudget) { recordStopReason("budget_exhausted"); break; }
+      if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) { if (Date.now() > deadline) recordStopReason("wall_clock"); break; }
       input = incomplete ? INCOMPLETE_NUDGE : NUDGE;
     }
   } finally { session.dispose(); }
