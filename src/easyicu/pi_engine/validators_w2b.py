@@ -75,6 +75,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .receipts import read_analysis, read_builder_definitions
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
+from .discovery_safeguards import _db
 from .guard import safe_file_part
 from .validator_rules import read_rule
 from .validators import (
@@ -418,7 +419,8 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
         metric = manuscript_claims.registered_prediction_metric_id(estimate.measure)
         if metric in manuscript_claims.CALIBRATION_IDEALS and estimate.supported and estimate.estimate is not None:
             values.setdefault(metric, {})[estimate.id] = estimate.estimate
-    prose = re.sub(r"(?<=[A-Za-z])\s*\[\^[^\]\n]+\](?!:)", "", text)
+    prose = re.sub(r"(?<=\d)\)(\[\^[^]\n]+\])", r"\1)", text)
+    prose = re.sub(r"(?i)(slope|intercept)\s*(\[\^[^]\n]+\])", r"\1 0\2", prose)
     footnotes = dict(manuscript_claims._FOOTNOTE_DEFINITION_RE.findall(text))
     for match, _sentence in manuscript_claims._calibration_direction_claims(prose):
         metric = manuscript_claims.PredictionMetricId(f"calibration_{match['metric'].casefold()}")
@@ -431,7 +433,7 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
         registered = values.get(metric, {})
         note = footnotes.get(match["footnote"], "")
         evidence = note.partition("evidence=")[2].split(";")[0].strip()
-        candidates = (registered[evidence],) if evidence in registered else registered.values()
+        candidates = [v for k, v in registered.items() if not evidence or k == evidence]
         expected = {manuscript_claims.calibration_direction(metric, v) for v in candidates}
         direction = manuscript_claims._CALIBRATION_DIRECTIONS[match["direction"].casefold()]
         if not expected:
@@ -450,7 +452,8 @@ def _sensitivity(text: str, params: _Panel, _ctx: ToolContext) -> Iterator[_Find
         for count in robustness_consistency.sensitivity_sentence_counts(
             text[span.start:span.end], registered_totals=() if expected is None else (expected,),
         ):
-            if count.value > expected or (count.is_grid_total and count.value != expected):
+            total_mismatch = count.is_grid_total and count.value != expected
+            if total_mismatch or (expected is not None and count.value > expected):
                 yield _finding("sensitivity_count_mismatch", "A claimed sensitivity count is unsupported by the recorded fits.",
                                "Count independent, estimated variants and label subsets explicitly.", _MANUSCRIPT)
 
@@ -919,6 +922,7 @@ def _record_inputs(name, ctx, notes):
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
     context = _record_context(build, question, protocol)
     if sensitivity:
+        _need(protocol.sensitivity_variants, producer)
         columns = {variable["name"] for variable in context["variables"]}
         variants = [
             RobustnessSpec(variant.id, "outcome", variant.change, outcome_override={"column": variant.change})
@@ -926,14 +930,13 @@ def _record_inputs(name, ctx, notes):
             if variant.axis == "outcome_definition" and variant.change in columns
         ]
         parsed = _parse_context(context)
-        rows = {r["spec_id"]: r for r in _tagged_rows(ctx, protocol, parsed)}
+        recorded = _tagged_rows(ctx, protocol, parsed, build, variants)
+        counts = name == "sensitivity_counts"
+        rows = {r["spec_id"]: r for r in recorded if counts or r["converged"]}
         variants = [v for v in variants if v.spec_id not in rows]
         if len(rows) + len(variants) < len(protocol.sensitivity_variants):
             notes.append(_missing(producer))
         if name == "sensitivity_counts":
-            if variants:
-                for row in _recorded_variant_rows(ctx, protocol, parsed, variants):
-                    rows[row["spec_id"]] = row
             return {"panel": {"rows": list(rows.values())}}
         code = "robustness_variant_repeats_primary"
         for _ in (r for r in rows.values() if not r["independent_variant"]):
@@ -943,40 +946,43 @@ def _record_inputs(name, ctx, notes):
 
 
 def _cohort_repeats(base, raw):
-    candidate = type(base).model_validate(raw)
-    if (candidate.effective_age_min() or 0) > (base.effective_age_min() or 0):
-        return False
-    for key in ("age_max", "los_min_hours", "los_max_hours"):
-        if (limit := getattr(candidate, key)) is None:
-            continue
-        original = getattr(base, key)
-        lower = key == "los_min_hours"
-        if original is None or (limit > original if lower else limit < original):
-            return False
-    return (candidate.index_stay in ("all", base.index_stay)
-            and (not candidate.exclude_chronic_dialysis or base.exclude_chronic_dialysis)
-            and all(rule in base.criteria for rule in candidate.criteria))
+    def rules(pop):
+        return vars(pop) | dict(adult=False, age_min=pop.effective_age_min())
+    return rules(base) == rules(type(base).model_validate(raw))
 
 
-def _tagged_rows(ctx, protocol, context):
+def _tagged_rows(ctx, protocol, context, build, variants):
     journal = read_analysis(ctx)
     tagged, paths, primary = {}, {}, {}
+    frozen = protocol.method.arguments.get("model") or {}
     for call in journal["analyses"]:
-        for row in call.get("estimates", ()):
+        if not (db := call.get("database")) or _db(db) != protocol.discovery_db:
+            continue
+        args = call.get("effective_arguments") or call.get("arguments") or {}
+        model = args.get("model") or frozen
+        primary_call = call.get("tool") == protocol.method.tool
+        estimates = call.get("estimates", ())
+        for row in estimates:
+            if len(estimates) > 1 and row.get("label") != context.primary_exposure:
+                continue
             tag = row.get("variant_id") or call.get("variant_id")
             if tag and row.get("supported", True):
                 tagged[tag] = row
-                paths[tag] = call.get("arguments", {}).get("table_path")
+                paths[tag] = args.get("table_path")
+            elif not tag and primary_call and model | frozen == model:
+                key = row.get("measure"), row.get("endpoint_id")
+                primary[key] = dict(row, point_estimate=row.get("estimate"))
     if document := _optional_results(ctx):
         for item in document.estimates:
             if item.supported:
                 row = dict(item.model_dump(), point_estimate=item.estimate)
                 if item.variant_id:
-                    tagged[item.variant_id] = row
+                    tagged.setdefault(item.variant_id, row)
                 else:
-                    primary[item.label, item.measure, item.endpoint_id] = row
+                    primary.setdefault((item.measure, item.endpoint_id), row)
     columns = (protocol.exposure, protocol.outcome, *protocol.covariates)
-    profiles = [getattr(context.variable(c.key), "missingness", None) for c in columns]
+    n = next(reversed((build.get("cohort_flow") or {}).values()), {}).get("n")
+    profiles = [build.get("columns", {}).get(c.key, {}) for c in columns if c]
     base_path = protocol.method.arguments.get("table_path")
     for variant in protocol.sensitivity_variants:
         tag, axis = variant.id, variant.axis
@@ -984,20 +990,21 @@ def _tagged_rows(ctx, protocol, context):
             continue
         row = dict(tagged[tag], point_estimate=effect, converged=True)
         path = paths.get(tag)
-        bounds = journal.get("tables", {}).get(path, {}).get("population")
-        key = row.get("label"), row.get("measure"), row.get("endpoint_id")
+        bounds = journal["tables"].get(path, {}).get("population", {})
+        key = (row.get("measure"), row.get("endpoint_id"))
         repeats = panel_row_duplicates_primary(row, primary.get(key))
-        if axis == "cohort" and (bounds is not None or path == base_path):
-            repeats |= _cohort_repeats(protocol.population, bounds or {})
-        if axis == "missingness":
-            repeats |= all(p is not None and p.n_missing == 0 for p in profiles)
+        if axis == "cohort" and (path == base_path or path in journal["tables"]):
+            repeats |= path == base_path or _cohort_repeats(protocol.population, bounds)
+        if axis == "missingness" and type(n) is int:
+            repeats |= all(p.get("non_missing") == n for p in profiles)
         if axis == "outcome_definition":
             repeats |= variant.change == context.target_outcome
         yield dict(row, spec_id=tag, axis=axis, independent_variant=not repeats)
+    if untagged := [v for v in variants if v.spec_id not in tagged]:
+        yield from _recorded_variant_rows(ctx, protocol, context, untagged, primary)
 
 
-def _recorded_variant_rows(ctx, protocol, context, variants):
-    from .discovery_safeguards import _db
+def _recorded_variant_rows(ctx, protocol, context, variants, base):
     from .registry import all_tools
 
     method = _need(
@@ -1040,6 +1047,9 @@ def _recorded_variant_rows(ctx, protocol, context, variants):
             if len(matches) == 1 and matches[0].get("supported", True):
                 effect = matches[0].get("estimate")
                 if effect is not None:
+                    row = dict(matches[0], point_estimate=effect)
+                    key = row.get("measure"), row.get("endpoint_id")
+                    independent = not panel_row_duplicates_primary(row, base.get(key))
                     break
         yield {
             "spec_id": variant.spec_id, "axis": variant.axis, "point_estimate": effect,
