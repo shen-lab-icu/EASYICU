@@ -366,6 +366,22 @@ class ConceptColumn(GetParams):
     los_death: Literal["include", "survivors_only", "competing_declared"] = "include"
     missing_components: MissingComponents | None = None
     declare: dict[RuleSlot, DeclaredText] = Field(default_factory=dict)
+    definition_versions: SkipJsonSchema[dict[str, str | None] | None] = None
+
+    @model_validator(mode="after")
+    def _validate_definition_versions(self):
+        try:
+            api.concepts.resolve_definition_versions(self.definition_versions)
+        except KeyError as error:
+            raise ValueError(f"Unknown concept pin: {error}") from error
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_column(self, handler):
+        result = handler(self)
+        if self.definition_versions is None:
+            result.pop("definition_versions", None)
+        return result
 
     @model_validator(mode="after")
     def window_with_aggregation(self) -> ConceptColumn:
@@ -688,6 +704,11 @@ def _load_column(
             progress=False,
             align_to_admission=True,
             availability_sink=availability,
+            **(
+                {"definition_versions": column.definition_versions}
+                if column.definition_versions
+                else {}
+            ),
         )
         item = tables[load_key]
     except Exception as exc:  # noqa: BLE001 - library failures become a masked, column-scoped reason

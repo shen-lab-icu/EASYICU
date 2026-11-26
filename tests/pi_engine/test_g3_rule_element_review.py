@@ -237,3 +237,41 @@ def test_population_has_no_rule_elements(synthetic_builder):
     built = native_build(ctx, build_params("crea"))
     assert "rule_elements" not in built["definitions"][0]
     assert "rule_elements" in built["definitions"][-1]
+
+
+@pytest.mark.parametrize("pin", [None, "mimic_code_v3_0_1"])
+def test_builder_passes_kdigo_pin(synthetic_builder, monkeypatch, tmp_path, pin):
+    from easyicu.api import concepts
+    from easyicu.concept import provenance
+    from easyicu.scores import kdigo_aki
+
+    ctx, stays = synthetic_builder
+    key, pin_key = "kdigo_creat", "_definition_version_pins"
+    frame = pd.DataFrame(dict(stay_id=stays, charttime=1.0, aki_stage_creat=1))
+    frame[key] = 1
+    options, cache_inputs = [], []
+
+    def load(keys, **kwargs):
+        assert ("definition_versions" in kwargs) == bool(pin)
+        tables = concepts.load_concepts(keys, **kwargs)
+        return {key: SimpleNamespace(data=tables[key], index_column="charttime")}
+
+    def compute(**kwargs):
+        options.append(kwargs.get("history_definition"))
+        return frame.copy()
+
+    loader = SimpleNamespace(database="miiv", data_path=tmp_path)
+    loader.load_concepts = lambda **_: {key: frame.copy()}
+    monkeypatch.setattr(concepts, "_get_global_loader", lambda **_: loader)
+    monkeypatch.setattr(
+        provenance,
+        "record_resolver_inputs",
+        lambda kw, _: cache_inputs.append(pin_key in kw),
+    )
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    monkeypatch.setattr(kdigo_aki, "load_kdigo_aki", compute)
+    settings = {"definition_versions": {key: pin}} if pin else {}
+    params = build_params(key, column_settings=settings)
+    assert dispatch("pe_data_build_table", params, ctx)["status"] == "ok"
+    assert options == ([pin] if pin else [])
+    assert cache_inputs and all(seen == bool(pin) for seen in cache_inputs)
