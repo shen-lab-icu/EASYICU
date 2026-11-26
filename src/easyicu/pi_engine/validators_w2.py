@@ -28,10 +28,20 @@ from easyicu.research_agent.contracts.manuscript_sentence_context import (
     prose_sentences,
 )
 from easyicu.research_agent.review.causal_audit import _disclaimed
-from easyicu.research_agent.reporting.robustness_consistency import Tier, classify_variant
+from easyicu.research_agent.reporting.robustness_consistency import (
+    Tier,
+    classify_variant,
+)
 from easyicu.research_agent.robustness.panel import RobustnessPanelRow
 
-from .contracts import Estimate, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
+from .contracts import (
+    Estimate,
+    ResultsDocument,
+    ResultTable,
+    ToolContext,
+    ToolResult,
+    ToolSpec,
+)
 from .receipts import read_analysis
 from .validator_rules import read_rule
 from .validators import (
@@ -49,14 +59,21 @@ from .validators import (
 
 
 class _Window(_NoParams):
-    origin: str = Field(min_length=1, description="Time anchor, using the declared study time-zero label.")
+    origin: str = Field(
+        min_length=1,
+        description="Time anchor, using the declared study time-zero label.",
+    )
     start_hours: FiniteFloat
-    end_hours: FiniteFloat = Field(description="Measurement end and first availability (h from origin).")
+    end_hours: FiniteFloat = Field(
+        description="Measurement end and first availability (h from origin)."
+    )
 
 
 class _Eligibility(_NoParams):
     key: str | None = None
-    available_at_hours: FiniteFloat = Field(description="Earliest criterion can be decided, relative to study time zero.")
+    available_at_hours: FiniteFloat = Field(
+        description="Earliest criterion can be decided, relative to study time zero."
+    )
 
 
 class _Covariate(_NoParams):
@@ -66,26 +83,42 @@ class _Covariate(_NoParams):
 
 
 class _TimingParams(_NoParams):
-    time_zero: str = Field(min_length=1, description="Anchor of follow-up or prediction, including any landmark.")
+    time_zero: str = Field(
+        min_length=1,
+        description="Anchor of follow-up or prediction, including any landmark.",
+    )
     windows: dict[str, _Window] = Field(
-        default_factory=dict, description="Windows keyed by result definition. Outcome start is ascertainment start."
+        default_factory=dict,
+        description="Windows keyed by result definition. Outcome start is ascertainment start.",
     )
     eligibility: list[_Eligibility] = Field(default_factory=list)
-    covariates: list[_Covariate] | None = Field(default=None, description="Terms used in the fit. Use [] for an unadjusted fit.")
-    exposure_components: list[str] = Field(default_factory=list, description="Constituent keys, including nested components.")
-    exposure_assignment: Literal["fixed_at_time_zero", "time_varying", "cloned_grace_period"] = "fixed_at_time_zero"
+    covariates: list[_Covariate] | None = Field(
+        default=None, description="Terms used in the fit. Use [] for an unadjusted fit."
+    )
+    exposure_components: list[str] = Field(
+        default_factory=list,
+        description="Constituent keys, including nested components.",
+    )
+    exposure_assignment: Literal[
+        "fixed_at_time_zero", "time_varying", "cloned_grace_period"
+    ] = "fixed_at_time_zero"
     prediction: Literal["static", "other"] = "other"
     earliest_followup_end_hours: FiniteFloat | None = Field(
-        default=None, description="Aggregate earliest observation end in retained stays, from time zero."
+        default=None,
+        description="Aggregate earliest observation end in retained stays, from time zero.",
     )
 
 
 class _ModelParams(_NoParams):
-    primary_estimate_id: str | None = Field(default=None, description="Primary result ID (default: first result)")
+    primary_estimate_id: str | None = Field(
+        default=None, description="Primary result ID (default: first result)"
+    )
 
 
 class _PlausibilityParams(_NoParams):
-    parameter_count: int | None = Field(default=None, gt=0, description="Fitted parameters excluding intercepts.")
+    parameter_count: int | None = Field(
+        default=None, gt=0, description="Fitted parameters excluding intercepts."
+    )
     model_parameter_counts: dict[str, PositiveInt] = Field(
         default_factory=dict, description="Parameter counts by model ID."
     )
@@ -93,13 +126,14 @@ class _PlausibilityParams(_NoParams):
 
 class _TableOneParams(_ModelParams):
     table_flow_step: str | None = Field(
-        default=None, description="Recorded cohort flow step explicitly described by a subgroup or landmark Table 1."
+        default=None,
+        description="Recorded cohort flow step explicitly described by a subgroup or landmark Table 1.",
     )
 
 
 class _CausalParams(_NoParams):
-    study_design: Literal["observational", "descriptive", "randomized", "other"] = Field(
-        description="Design of the analysis discussed in the manuscript."
+    study_design: Literal["observational", "descriptive", "randomized", "other"] = (
+        Field(description="Design of the analysis discussed in the manuscript.")
     )
 
 
@@ -107,31 +141,48 @@ _Measure = Literal["OR", "RR", "HR", "RD"]
 
 
 class _EffectParams(_NoParams):
-    requested_measures: list[_Measure] = Field(default_factory=list, min_length=1, description="Effect measures explicitly requested by the user.")
+    requested_measures: list[_Measure] = Field(
+        default_factory=list,
+        min_length=1,
+        description="Effect measures explicitly requested by the user.",
+    )
     estimate_ids: list[str] = Field(
-        default_factory=list, description="Results answering the request. Omit to check the first supported fit."
+        default_factory=list,
+        description="Results answering the request. Omit to check the first supported fit.",
     )
 
 
 class _ViabilityParams(_ModelParams):
     predictor_coverage: dict[str, FiniteFloat] | None = Field(
-        default=None, description="Nonmissing fractions for distinct candidate predictors."
+        default=None,
+        description="Nonmissing fractions for distinct candidate predictors.",
     )
-    exposure_levels: int | None = Field(default=None, ge=0, description="Observed distinct nonmissing exposure levels.")
-    outcome_levels: int | None = Field(default=None, ge=0, description="Observed distinct nonmissing outcome levels.")
+    exposure_levels: int | None = Field(
+        default=None, ge=0, description="Observed distinct nonmissing exposure levels."
+    )
+    outcome_levels: int | None = Field(
+        default=None, ge=0, description="Observed distinct nonmissing outcome levels."
+    )
 
 
 class _SourceParams(_NoParams):
-    expected_outcome_key: str | None = Field(default=None, description="Exact requested primary outcome key or variant.")
+    expected_outcome_key: str | None = Field(
+        default=None, description="Exact requested primary outcome key or variant."
+    )
 
 
 class _PredictionSplit(_NoParams):
     unit: Literal["patient", "stay", "row", "other"]
-    patient_overlap: bool | None = Field(default=None, description="Aggregate indication of patients shared across splits.")
+    patient_overlap: bool | None = Field(
+        default=None,
+        description="Aggregate indication of patients shared across splits.",
+    )
 
 
 class _ValidityParams(_NoParams):
-    prediction_split: _PredictionSplit | None = Field(default=None, description="Split facts for a prediction study.")
+    prediction_split: _PredictionSplit | None = Field(
+        default=None, description="Split facts for a prediction study."
+    )
 
 
 class _Threshold(_NoParams):
@@ -140,7 +191,9 @@ class _Threshold(_NoParams):
 
 
 class _GroupingParams(_NoParams):
-    exposure_key: str = Field(description="Key of the exposure definition with this threshold grouping.")
+    exposure_key: str = Field(
+        description="Key of the exposure definition with this threshold grouping."
+    )
     thresholds: list[_Threshold] = Field(min_length=1, max_length=6)
     otherwise: bool = False
     domain_min: FiniteFloat | None = None
@@ -155,7 +208,8 @@ class _VariantClaim(_NoParams):
 
 class _RobustnessParams(_ModelParams):
     variants: list[_VariantClaim] = Field(
-        default_factory=list, description="Declared comparisons for independent variants of the primary estimand."
+        default_factory=list,
+        description="Declared comparisons for independent variants of the primary estimand.",
     )
 
 
@@ -175,113 +229,230 @@ def _normalized(value: str) -> str:
 
 
 def _definition_keys(document: ResultsDocument, role: str) -> set[str]:
-    return {key for item in document.definitions if item.role == role for key in (item.key, item.variant) if key}
+    return {
+        key
+        for item in document.definitions
+        if item.role == role
+        for key in (item.key, item.variant)
+        if key
+    }
 
 
 def _valid_window(window: _Window, time_zero: str) -> bool:
-    return window.end_hours >= window.start_hours and _normalized(window.origin) == _normalized(time_zero)
+    return window.end_hours >= window.start_hours and _normalized(
+        window.origin
+    ) == _normalized(time_zero)
 
 
 def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_Finding]:
     if window.end_hours < window.start_hours:
-        yield _issue("invalid_time_window", "A declared measurement window runs backwards.",
-                     "Supply the start and end in chronological order.", pointer)
+        yield _issue(
+            "invalid_time_window",
+            "A declared measurement window runs backwards.",
+            "Supply the start and end in chronological order.",
+            pointer,
+        )
     if _normalized(window.origin) != _normalized(time_zero):
-        yield _issue("time_anchor_mismatch", "A measurement window uses a different anchor from study time zero.",
-                     "Translate the measurement window to the declared study time zero.", pointer)
+        yield _issue(
+            "time_anchor_mismatch",
+            "A measurement window uses a different anchor from study time zero.",
+            "Translate the measurement window to the declared study time zero.",
+            pointer,
+        )
 
 
-def _timing(document: ResultsDocument, params: _TimingParams, _ctx: ToolContext) -> Iterator[_Finding]:
+def _timing(
+    document: ResultsDocument, params: _TimingParams, _ctx: ToolContext
+) -> Iterator[_Finding]:
     outcome_keys = _definition_keys(document, "outcome")
     if not _definition_keys(document, "exposure") and not outcome_keys:
-        yield _issue("definition_window_unavailable", "No exposure or outcome definitions supply a measurement window.",
-                     "Record the time-anchored definitions used by the analysis.", "/definitions")
+        yield _issue(
+            "definition_window_unavailable",
+            "No exposure or outcome definitions supply a measurement window.",
+            "Record the time-anchored definitions used by the analysis.",
+            "/definitions",
+        )
     for index, definition in enumerate(document.definitions):
         if definition.role not in {"exposure", "outcome"}:
             continue
         pointer = f"/definitions/{index}"
-        window = params.windows.get(definition.variant or "") or params.windows.get(definition.key)
+        window = params.windows.get(definition.variant or "") or params.windows.get(
+            definition.key
+        )
         if window is None:
-            yield _issue("definition_window_unavailable", "The definition has no declared measurement window.",
-                         "Provide the window used by this definition, relative to study time zero.", pointer)
+            yield _issue(
+                "definition_window_unavailable",
+                "The definition has no declared measurement window.",
+                "Provide the window used by this definition, relative to study time zero.",
+                pointer,
+            )
             continue
         yield from _window_issues(window, params.time_zero, pointer)
-        if (definition.role == "exposure" and _valid_window(window, params.time_zero)
-                and params.exposure_assignment == "fixed_at_time_zero" and window.end_hours > 0):
-            yield _issue("post_time_zero_exposure", "Fixed exposure assignment uses information after time zero.",
-                         "Align follow-up to exposure availability or use a design that models changing exposure.", pointer)
+        if (
+            definition.role == "exposure"
+            and _valid_window(window, params.time_zero)
+            and params.exposure_assignment == "fixed_at_time_zero"
+            and window.end_hours > 0
+        ):
+            yield _issue(
+                "post_time_zero_exposure",
+                "Fixed exposure assignment uses information after time zero.",
+                "Align follow-up to exposure availability or use a design that models changing exposure.",
+                pointer,
+            )
     for rule in params.eligibility:
         if rule.available_at_hours > 0:
-            yield _issue("post_time_zero_eligibility", "A cohort criterion depends on information after time zero.",
-                         "Use eligibility knowable at entry or re-define entry with an explicit landmark.", "/cohort_flow")
+            yield _issue(
+                "post_time_zero_eligibility",
+                "A cohort criterion depends on information after time zero.",
+                "Use eligibility knowable at entry or re-define entry with an explicit landmark.",
+                "/cohort_flow",
+            )
         if rule.key in outcome_keys:
-            yield _issue("outcome_based_eligibility", "Cohort membership conditions on the study outcome.",
-                         "Define entry eligibility independently of the subsequent outcome.", "/cohort_flow")
-    if (params.prediction == "static" and params.earliest_followup_end_hours is not None
-            and params.earliest_followup_end_hours < 0):
-        yield _issue("prediction_risk_set_precedes_entry", "The static prediction cohort includes follow-up ending before entry.",
-                     "Build the risk set from stays still under observation at prediction time.", "/cohort_flow")
+            yield _issue(
+                "outcome_based_eligibility",
+                "Cohort membership conditions on the study outcome.",
+                "Define entry eligibility independently of the subsequent outcome.",
+                "/cohort_flow",
+            )
+    if (
+        params.prediction == "static"
+        and params.earliest_followup_end_hours is not None
+        and params.earliest_followup_end_hours < 0
+    ):
+        yield _issue(
+            "prediction_risk_set_precedes_entry",
+            "The static prediction cohort includes follow-up ending before entry.",
+            "Build the risk set from stays still under observation at prediction time.",
+            "/cohort_flow",
+        )
 
 
-def _adjustment(document: ResultsDocument, params: _TimingParams, _ctx: ToolContext) -> Iterator[_Finding]:
+def _adjustment(
+    document: ResultsDocument, params: _TimingParams, _ctx: ToolContext
+) -> Iterator[_Finding]:
     outcome_keys = _definition_keys(document, "outcome")
     outcome_starts = [
-        window.start_hours for key, window in params.windows.items()
+        window.start_hours
+        for key, window in params.windows.items()
         if key in outcome_keys and _valid_window(window, params.time_zero)
     ]
     outcome_start = min(outcome_starts, default=None)
     definitions = {
         key: f"/definitions/{index}"
         for index, item in enumerate(document.definitions)
-        for key in (item.key, item.variant) if key
+        for key in (item.key, item.variant)
+        if key
     }
     covariates = params.covariates
     if covariates is None and _definition_keys(document, "covariate"):
-        yield _issue("adjustment_inputs_unavailable", "The fitted terms and their timing were not supplied.",
-                     "Supply the terms, their scientific roles and measurement windows.", "/definitions")
+        yield _issue(
+            "adjustment_inputs_unavailable",
+            "The fitted terms and their timing were not supplied.",
+            "Supply the terms, their scientific roles and measurement windows.",
+            "/definitions",
+        )
     for term in covariates or ():
         pointer = definitions.get(term.key, "/definitions")
         if term.key in outcome_keys:
-            yield _issue("outcome_feature_leakage", "The feature is the registered study outcome.",
-                         "Remove the outcome from predictors and adjustment terms.", pointer)
+            yield _issue(
+                "outcome_feature_leakage",
+                "The feature is the registered study outcome.",
+                "Remove the outcome from predictors and adjustment terms.",
+                pointer,
+            )
         elif term.role == "outcome":
-            yield _issue("outcome_concept_leakage", "An outcome concept is used as a feature.",
-                         "Use only features available without observing an outcome.", pointer)
+            yield _issue(
+                "outcome_concept_leakage",
+                "An outcome concept is used as a feature.",
+                "Use only features available without observing an outcome.",
+                pointer,
+            )
         if term.role == "mediator":
-            yield _issue("mediator_adjustment", "Adjustment includes a mediator.",
-                         "Revisit the estimand and reserve adjustment for a justified set of covariates.", pointer)
+            yield _issue(
+                "mediator_adjustment",
+                "Adjustment includes a mediator.",
+                "Revisit the estimand and reserve adjustment for a justified set of covariates.",
+                pointer,
+            )
         if term.role == "collider":
-            yield _issue("collider_adjustment", "Adjustment includes a collider.",
-                         "Remove the collider from the adjustment set.", pointer)
+            yield _issue(
+                "collider_adjustment",
+                "Adjustment includes a collider.",
+                "Remove the collider from the adjustment set.",
+                pointer,
+            )
         if term.key in params.exposure_components:
-            yield _issue("exposure_component_adjustment", "Adjustment includes part of the exposure definition.",
-                         "Remove exposure constituents from the adjustment set or redefine the estimand.", pointer)
+            yield _issue(
+                "exposure_component_adjustment",
+                "Adjustment includes part of the exposure definition.",
+                "Remove exposure constituents from the adjustment set or redefine the estimand.",
+                pointer,
+            )
         window = term.window
         if window is None or outcome_start is None:
-            yield _issue("feature_window_unavailable", "Feature or outcome timing is unavailable for a leakage check.",
-                         "Supply the feature measurement window and the outcome ascertainment start.", pointer)
+            yield _issue(
+                "feature_window_unavailable",
+                "Feature or outcome timing is unavailable for a leakage check.",
+                "Supply the feature measurement window and the outcome ascertainment start.",
+                pointer,
+            )
         if window is None:
             continue
         yield from _window_issues(window, params.time_zero, pointer)
         if not _valid_window(window, params.time_zero):
             continue
-        if outcome_start is not None and (window.end_hours > outcome_start or window.start_hours >= outcome_start):
-            yield _issue("outcome_window_leakage", "A feature draws on information at or after outcome ascertainment starts.",
-                         "Use a feature window that ends before ascertainment begins.", pointer)
+        if outcome_start is not None and (
+            window.end_hours > outcome_start or window.start_hours >= outcome_start
+        ):
+            yield _issue(
+                "outcome_window_leakage",
+                "A feature draws on information at or after outcome ascertainment starts.",
+                "Use a feature window that ends before ascertainment begins.",
+                pointer,
+            )
         if params.prediction == "static" and window.end_hours > 0:
-            yield _issue("post_prediction_time_feature", "A static predictor is unavailable at prediction time.",
-                         "End predictor measurements at or before the declared prediction time.", pointer)
+            yield _issue(
+                "post_prediction_time_feature",
+                "A static predictor is unavailable at prediction time.",
+                "End predictor measurements at or before the declared prediction time.",
+                pointer,
+            )
 
 
 _MEASURES = {
-    "or": "OR", "odds ratio": "OR", "adjusted odds ratio": "OR", "aor": "OR",
-    "rr": "RR", "risk ratio": "RR", "relative risk": "RR", "adjusted risk ratio": "RR", "arr": "RR",
-    "hr": "HR", "hazard ratio": "HR", "adjusted hazard ratio": "HR", "ahr": "HR",
-    "rd": "RD", "risk difference": "RD", "absolute risk difference": "RD",
+    "or": "OR",
+    "odds ratio": "OR",
+    "adjusted odds ratio": "OR",
+    "aor": "OR",
+    "rr": "RR",
+    "risk ratio": "RR",
+    "relative risk": "RR",
+    "adjusted risk ratio": "RR",
+    "arr": "RR",
+    "hr": "HR",
+    "hazard ratio": "HR",
+    "adjusted hazard ratio": "HR",
+    "ahr": "HR",
+    "rd": "RD",
+    "risk difference": "RD",
+    "absolute risk difference": "RD",
 }
-_PROPORTIONS = {"proportion", "risk", "probability", "survival probability", "event rate", "prevalence"}
+_PROPORTIONS = {
+    "proportion",
+    "risk",
+    "probability",
+    "survival probability",
+    "event rate",
+    "prevalence",
+}
 _PERCENTAGES = {"percent", "percentage", "%"}
-_OBSERVED_RATES = {"observed prevalence", "observed proportion", "crude prevalence", "crude proportion"}
+_OBSERVED_RATES = {
+    "observed prevalence",
+    "observed proportion",
+    "crude prevalence",
+    "crude proportion",
+}
 
 
 def _measure(estimate: Estimate | str) -> str:
@@ -290,12 +461,22 @@ def _measure(estimate: Estimate | str) -> str:
 
 
 def _reported(document: ResultsDocument) -> Iterator[tuple[int, Estimate]]:
-    return ((index, item) for index, item in enumerate(document.estimates) if item.supported)
+    return (
+        (index, item) for index, item in enumerate(document.estimates) if item.supported
+    )
 
 
-def _primary(document: ResultsDocument, estimate_id: str | None) -> tuple[int, Estimate] | None:
-    return next(((index, estimate) for index, estimate in _reported(document)
-                 if estimate_id is None or estimate.id == estimate_id), None)
+def _primary(
+    document: ResultsDocument, estimate_id: str | None
+) -> tuple[int, Estimate] | None:
+    return next(
+        (
+            (index, estimate)
+            for index, estimate in _reported(document)
+            if estimate_id is None or estimate.id == estimate_id
+        ),
+        None,
+    )
 
 
 def _count_range(count: int, increment: int) -> tuple[int, int]:
@@ -304,23 +485,39 @@ def _count_range(count: int, increment: int) -> tuple[int, int]:
     return max(0, count - increment // 2), count + increment - 1 - increment // 2
 
 
-def _observed_rate_disagrees(item: Estimate, measure: str, increment: int, tolerance: float) -> bool:
-    if (_normalized(item.method) not in _OBSERVED_RATES or item.estimate is None
-            or item.events is None or item.n is None or not 0 <= item.events <= item.n or item.n == 0
-            or measure not in _PROPORTIONS | _PERCENTAGES):
+def _observed_rate_disagrees(
+    item: Estimate, measure: str, increment: int, tolerance: float
+) -> bool:
+    if (
+        _normalized(item.method) not in _OBSERVED_RATES
+        or item.estimate is None
+        or item.events is None
+        or item.n is None
+        or not 0 <= item.events <= item.n
+        or item.n == 0
+        or measure not in _PROPORTIONS | _PERCENTAGES
+    ):
         return False
     rate = item.estimate / 100 if measure in _PERCENTAGES else item.estimate
     events_low, events_high = _count_range(item.events, increment)
     n_low, n_high = _count_range(item.n, increment)
-    return not events_low / n_high - tolerance <= rate <= min(1, events_high / max(n_low, 1)) + tolerance
+    return (
+        not events_low / n_high - tolerance
+        <= rate
+        <= min(1, events_high / max(n_low, 1)) + tolerance
+    )
 
 
-def _plausibility(document: ResultsDocument, params: _PlausibilityParams, ctx: ToolContext) -> Iterator[_Finding]:
+def _plausibility(
+    document: ResultsDocument, params: _PlausibilityParams, ctx: ToolContext
+) -> Iterator[_Finding]:
     tolerance = read_rule("observed_rate_tolerance", skills_dir=ctx.skills_dir)
     events_per_parameter = read_rule("events_per_parameter", skills_dir=ctx.skills_dir)
     native_model_terms: dict[str, set[str]] = defaultdict(set)
     for _, item in _reported(document):
-        if item.model_id and (_is_cox(item) or _normalized(item.method) in {"logistic", "logit"}):
+        if item.model_id and (
+            _is_cox(item) or _normalized(item.method) in {"logistic", "logit"}
+        ):
             native_model_terms[item.model_id].add(item.label)
     epv_reviewed: set[str] = set()
     for index, item in _reported(document):
@@ -329,40 +526,87 @@ def _plausibility(document: ResultsDocument, params: _PlausibilityParams, ctx: T
         values = [value for value in (point, low, high) if value is not None]
         measure = _measure(item)
         if any(count is not None and count < 0 for count in (item.n, item.events)):
-            yield _issue("negative_result_count", "A result has a negative count.",
-                         "Recompute the model denominator and events from the analytic cohort.", pointer)
+            yield _issue(
+                "negative_result_count",
+                "A result has a negative count.",
+                "Recompute the model denominator and events from the analytic cohort.",
+                pointer,
+            )
         if item.events is not None and item.n is not None and item.events > item.n:
-            yield _issue("events_exceed_n", "A result has more events than observations.",
-                         "Reconcile the number of affected observations with the model denominator.", pointer)
+            yield _issue(
+                "events_exceed_n",
+                "A result has more events than observations.",
+                "Reconcile the number of affected observations with the model denominator.",
+                pointer,
+            )
         if low is not None and high is not None:
             if low >= high:
-                yield _issue("invalid_confidence_interval", "The confidence interval is reversed or has zero width.",
-                             "Recompute the interval and check the reporting precision.", pointer)
+                yield _issue(
+                    "invalid_confidence_interval",
+                    "The confidence interval is reversed or has zero width.",
+                    "Recompute the interval and check the reporting precision.",
+                    pointer,
+                )
             elif point is not None and not low <= point <= high:
-                yield _issue("estimate_outside_interval", "The point estimate falls outside its confidence interval.",
-                             "Use a point estimate and interval from the same fit and scale.", pointer)
+                yield _issue(
+                    "estimate_outside_interval",
+                    "The point estimate falls outside its confidence interval.",
+                    "Use a point estimate and interval from the same fit and scale.",
+                    pointer,
+                )
         if measure in {"OR", "HR", "RR"} and any(value <= 0 for value in values):
-            yield _issue("nonpositive_ratio", "A ratio estimate or bound is non-positive.",
-                         "Check exponentiation and report the ratio and interval on the stated scale.", pointer)
+            yield _issue(
+                "nonpositive_ratio",
+                "A ratio estimate or bound is non-positive.",
+                "Check exponentiation and report the ratio and interval on the stated scale.",
+                pointer,
+            )
         if measure in _PROPORTIONS and any(not 0 <= value <= 1 for value in values):
-            yield _issue("invalid_proportion", "A proportion or bound is outside the fraction scale.",
-                         "Use fractions or explicitly report a percentage scale.", pointer)
+            yield _issue(
+                "invalid_proportion",
+                "A proportion or bound is outside the fraction scale.",
+                "Use fractions or explicitly report a percentage scale.",
+                pointer,
+            )
         if measure in _PERCENTAGES and any(not 0 <= value <= 100 for value in values):
-            yield _issue("invalid_percentage", "A percentage or bound is outside the percentage scale.",
-                         "Recompute the percentage from its numerator and denominator.", pointer)
+            yield _issue(
+                "invalid_percentage",
+                "A percentage or bound is outside the percentage scale.",
+                "Recompute the percentage from its numerator and denominator.",
+                pointer,
+            )
         if _observed_rate_disagrees(item, measure, ctx.config.round_to, tolerance):
-            yield _issue("observed_rate_count_mismatch", "The observed rate conflicts with its aggregate counts.",
-                         "Reconcile the rate, its declared units and the cohort counts.", pointer)
+            yield _issue(
+                "observed_rate_count_mismatch",
+                "The observed rate conflicts with its aggregate counts.",
+                "Reconcile the rate, its declared units and the cohort counts.",
+                pointer,
+            )
         if item.p_value is not None and not 0 <= item.p_value <= 1:
-            yield _issue("invalid_p_value", "A p-value falls outside its probability range.",
-                         "Record a valid p-value from the fitted model.", f"{pointer}/p_value")
-        parameters = (params.model_parameter_counts.get(item.model_id or "") or params.parameter_count
-                      or len(native_model_terms.get(item.model_id or "", ())))
-        if (parameters > 0 and item.events is not None and 0 <= item.events < events_per_parameter * parameters
-                and (item.n is None or item.events <= item.n)
-                and (item.model_id is None or item.model_id not in epv_reviewed)):
-            yield _issue("low_events_per_variable", "Event support per fitted parameter is low.",
-                         "Review model complexity, precision and the need for penalization.", pointer)
+            yield _issue(
+                "invalid_p_value",
+                "A p-value falls outside its probability range.",
+                "Record a valid p-value from the fitted model.",
+                f"{pointer}/p_value",
+            )
+        parameters = (
+            params.model_parameter_counts.get(item.model_id or "")
+            or params.parameter_count
+            or len(native_model_terms.get(item.model_id or "", ()))
+        )
+        if (
+            parameters > 0
+            and item.events is not None
+            and 0 <= item.events < events_per_parameter * parameters
+            and (item.n is None or item.events <= item.n)
+            and (item.model_id is None or item.model_id not in epv_reviewed)
+        ):
+            yield _issue(
+                "low_events_per_variable",
+                "Event support per fitted parameter is low.",
+                "Review model complexity, precision and the need for penalization.",
+                pointer,
+            )
             if item.model_id is not None:
                 epv_reviewed.add(item.model_id)
 
@@ -390,13 +634,19 @@ def _group_counts(table: ResultTable) -> dict[str, int | None]:
 _OVERALL = {"all", "total", "overall", "全部", "总体", "合计"}
 
 
-def _table_counts(table: ResultTable, tables: list[ResultTable]) -> dict[str, int | None]:
+def _table_counts(
+    table: ResultTable, tables: list[ResultTable]
+) -> dict[str, int | None]:
     columns = {_normalized(name) for name in table.columns}
     if "variable" not in columns:
         return _group_counts(table)
     # Native grouped Table 1 has nonmissing n per variable. Its denominator
     # companion is identifiable by matching groups and the describe schema.
-    groups = {_normalized(group) for (group,) in _column_rows(table, "group") if isinstance(group, str)}
+    groups = {
+        _normalized(group)
+        for (group,) in _column_rows(table, "group")
+        if isinstance(group, str)
+    }
     for candidate in tables:
         if candidate.id == "analysis_groups" and candidate.columns == ["group", "n"]:
             counts = _group_counts(candidate)
@@ -413,14 +663,20 @@ def _totals_agree(total: int, group_counts: list[int], increment: int) -> bool:
     return delta <= (len(group_counts) + 1) * (increment / 2)
 
 
-def _table_one(document: ResultsDocument, params: _TableOneParams, ctx: ToolContext) -> Iterator[_Finding]:
+def _table_one(
+    document: ResultsDocument, params: _TableOneParams, ctx: ToolContext
+) -> Iterator[_Finding]:
     flow = document.cohort_flow
     final_n = flow[-1].n if flow else None
     primary = _primary(document, params.primary_estimate_id)
     analysis_n = primary[1].n if primary is not None else None
     if analysis_n is not None and final_n is not None and analysis_n != final_n:
-        yield _issue("table_one_flow_n_mismatch", "The primary analysis denominator disagrees with the final flow count.",
-                     "Record the analysis exclusions in flow or select the correct primary estimate.", "/cohort_flow")
+        yield _issue(
+            "table_one_flow_n_mismatch",
+            "The primary analysis denominator disagrees with the final flow count.",
+            "Record the analysis exclusions in flow or select the correct primary estimate.",
+            "/cohort_flow",
+        )
     for index, table in enumerate(document.tables):
         if _normalized(table.id) not in {"table 1", "table one"} and not re.search(
             r"\btable\s+(?:1\b|one\b)|表\s*1(?!\d)", table.title, flags=re.I
@@ -428,82 +684,140 @@ def _table_one(document: ResultsDocument, params: _TableOneParams, ctx: ToolCont
             continue
         pointer = f"/tables/{index}"
         counts = _table_counts(table, document.tables)
-        overall = {count for group, count in counts.items() if group in _OVERALL and count is not None}
-        group_counts = [count for group, count in counts.items() if group not in _OVERALL]
+        overall = {
+            count
+            for group, count in counts.items()
+            if group in _OVERALL and count is not None
+        }
+        group_counts = [
+            count for group, count in counts.items() if group not in _OVERALL
+        ]
         complete = [count for count in group_counts if count is not None]
         if len(overall) > 1:
-            yield _issue("table_one_group_n_mismatch", "Table 1 reports conflicting overall denominators.",
-                         "Record a single overall cohort denominator.", pointer)
+            yield _issue(
+                "table_one_group_n_mismatch",
+                "Table 1 reports conflicting overall denominators.",
+                "Record a single overall cohort denominator.",
+                pointer,
+            )
             continue
         table_n = next(iter(overall), None)
         expected_n = analysis_n if analysis_n is not None else final_n
         if params.table_flow_step is not None:
-            step_counts = {step.n for step in flow if step.step == params.table_flow_step}
+            step_counts = {
+                step.n for step in flow if step.step == params.table_flow_step
+            }
             expected_n = next(iter(step_counts)) if len(step_counts) == 1 else None
         groups_usable = bool(complete) and len(complete) == len(group_counts)
         if expected_n is None or (table_n is None and not groups_usable):
-            yield _issue("table_one_n_unavailable", "The Table 1 denominator could not be reconciled.",
-                         "Record its overall count or complete group totals and the matching analysis or flow step.", pointer)
+            yield _issue(
+                "table_one_n_unavailable",
+                "The Table 1 denominator could not be reconciled.",
+                "Record its overall count or complete group totals and the matching analysis or flow step.",
+                pointer,
+            )
             continue
         increment = ctx.config.round_to
-        if table_n is not None and groups_usable and not _totals_agree(table_n, complete, increment):
-            yield _issue("table_one_group_n_mismatch", "Table 1 groups do not reconcile with its overall denominator.",
-                         "Reconcile the disjoint group totals with the Table 1 population.", pointer)
+        if (
+            table_n is not None
+            and groups_usable
+            and not _totals_agree(table_n, complete, increment)
+        ):
+            yield _issue(
+                "table_one_group_n_mismatch",
+                "Table 1 groups do not reconcile with its overall denominator.",
+                "Reconcile the disjoint group totals with the Table 1 population.",
+                pointer,
+            )
         if (table_n is not None and table_n != expected_n) or (
             table_n is None and not _totals_agree(expected_n, complete, increment)
         ):
-            yield _issue("table_one_analysis_n_mismatch", "Table 1 disagrees with its analysis or declared flow denominator.",
-                         "Use the matching cohort or bind Table 1 to its explicitly described flow step.", pointer)
+            yield _issue(
+                "table_one_analysis_n_mismatch",
+                "Table 1 disagrees with its analysis or declared flow denominator.",
+                "Use the matching cohort or bind Table 1 to its explicitly described flow step.",
+                pointer,
+            )
 
 
-_CLAUSE_BREAK = re.compile(r"[,;，；。！？]|\b(?:but|however|whereas|yet)\b|但是|然而|却")
+_CLAUSE_BREAK = re.compile(
+    r"[,;，；。！？]|\b(?:but|however|whereas|yet)\b|但是|然而|却"
+)
 _EN_QUALIFIER = re.compile(
     r"\b(?:(?:can|could|may|might|would)\s+|(?:does|did|do|is|was|were|are)\s+not\s+|"
-    r"(?:cannot|could not|no evidence (?:that|of))\s+)(?:\w+\s+){0,3}$", re.I
+    r"(?:cannot|could not|no evidence (?:that|of))\s+)(?:\w+\s+){0,3}$",
+    re.I,
 )
-_ZH_QUALIFIER = re.compile(r"(?:无法|不能|未能|不足以|没有证据|并非|而非|是否|可能)[^，；。]{0,12}$")
-_CAUSAL_LIMIT = re.compile(r"\s+(?:inference|interpretation|conclusions?)\s+(?:is|are|was|were)\s+limited\b", re.I)
+_ZH_QUALIFIER = re.compile(
+    r"(?:无法|不能|未能|不足以|没有证据|并非|而非|是否|可能)[^，；。]{0,12}$"
+)
+_CAUSAL_LIMIT = re.compile(
+    r"\s+(?:inference|interpretation|conclusions?)\s+(?:is|are|was|were)\s+limited\b",
+    re.I,
+)
 _DESCRIPTIVE_PREFIX = re.compile(r"\b(?:a|an|the|of|with)\s+(?:\w+ly\s+)?$", re.I)
 
 
 def _asserted(prose: str, match: re.Match[str]) -> bool:
     if _disclaimed(prose, match):
         return False
-    clause = _CLAUSE_BREAK.split(prose[:match.start()])[-1].strip()
+    clause = _CLAUSE_BREAK.split(prose[: match.start()])[-1].strip()
     prefix = f"{clause} "
     if match[0].casefold() == "causal" and _CAUSAL_LIMIT.match(prose, match.end()):
         return False
-    if match[0].casefold() in {"reduced", "increased", "decreased", "improved"} and _DESCRIPTIVE_PREFIX.search(prefix):
+    if match[0].casefold() in {
+        "reduced",
+        "increased",
+        "decreased",
+        "improved",
+    } and _DESCRIPTIVE_PREFIX.search(prefix):
         return False
     return not (_EN_QUALIFIER.search(prefix) or _ZH_QUALIFIER.search(clause))
 
 
-def _causal_language(_document: ResultsDocument, params: _CausalParams, ctx: ToolContext) -> Iterator[_Finding]:
+def _causal_language(
+    _document: ResultsDocument, params: _CausalParams, ctx: ToolContext
+) -> Iterator[_Finding]:
     if params.study_design not in {"observational", "descriptive"}:
         return
-    causal_language = re.compile("|".join(read_rule("causal_claims", skills_dir=ctx.skills_dir)), re.I)
+    causal_language = re.compile(
+        "|".join(read_rule("causal_claims", skills_dir=ctx.skills_dir)), re.I
+    )
     for path, content in _manuscript_sources(ctx):
         if content is None:
             yield _manuscript_unavailable(path)
             continue
         newlines = [match.start() for match in re.finditer("\n", content)]
         for region in manuscript_regions(content):
-            if region.heading and _normalized(region.heading) in {"references", "bibliography", "参考文献"}:
+            if region.heading and _normalized(region.heading) in {
+                "references",
+                "bibliography",
+                "参考文献",
+            }:
                 break
             if region.kind != "prose":
                 continue
-            block = content[region.start:region.end]
+            block = content[region.start : region.end]
             for sentence in prose_sentences(block):
-                prose = _text(SENTENCE_CITATIONS_RE.sub(" ", block[sentence.start:sentence.end]))
-                if any(_asserted(prose, match) for match in causal_language.finditer(prose)):
+                prose = _text(
+                    SENTENCE_CITATIONS_RE.sub(" ", block[sentence.start : sentence.end])
+                )
+                if any(
+                    _asserted(prose, match) for match in causal_language.finditer(prose)
+                ):
                     line = bisect_right(newlines, region.start + sentence.start) + 1
-                    yield _finding("observational_causal_overclaim",
-                                   "A claim implies causation or independence beyond the study design.",
-                                   "Describe the observed association and qualify any mechanistic interpretation.",
-                                   f"{path}#line={line}", severity="warning")
+                    yield _finding(
+                        "observational_causal_overclaim",
+                        "A claim implies causation or independence beyond the study design.",
+                        "Describe the observed association and qualify any mechanistic interpretation.",
+                        f"{path}#line={line}",
+                        severity="warning",
+                    )
 
 
-def _effect_measure(document: ResultsDocument, params: _EffectParams, _ctx: ToolContext) -> Iterator[_Finding]:
+def _effect_measure(
+    document: ResultsDocument, params: _EffectParams, _ctx: ToolContext
+) -> Iterator[_Finding]:
     if not params.requested_measures:
         from .discovery_safeguards import _spec_path, latest_protocol
 
@@ -513,18 +827,23 @@ def _effect_measure(document: ResultsDocument, params: _EffectParams, _ctx: Tool
             protocol = None
         if protocol is None or not protocol.endpoints:
             yield _issue(
-                "effect_measure_unspecified", "No effect measure was requested or frozen.",
-                "Supply requested measures or freeze the endpoints.", "/estimates",
+                "effect_measure_unspecified",
+                "No effect measure was requested or frozen.",
+                "Supply requested measures or freeze the endpoints.",
+                "/estimates",
             )
             return
         reported = {
-            (item.endpoint_id, _measure(item)) for _, item in _reported(document)
-            if item.estimate is not None and (not params.estimate_ids or item.id in params.estimate_ids)
+            (item.endpoint_id, _measure(item))
+            for _, item in _reported(document)
+            if item.estimate is not None
+            and (not params.estimate_ids or item.id in params.estimate_ids)
         }
         for index, endpoint in enumerate(protocol.endpoints):
             if (endpoint.id, _measure(endpoint.measure)) not in reported:
                 yield _finding(
-                    "requested_effect_measure_missing", f"Frozen endpoint measure not reported: {endpoint.measure}.",
+                    "requested_effect_measure_missing",
+                    f"Frozen endpoint measure not reported: {endpoint.measure}.",
                     "Report the requested measure for this endpoint.",
                     f"{_spec_path(protocol.idea_id)}#/endpoints/{index}",
                     severity="warning",
@@ -535,15 +854,24 @@ def _effect_measure(document: ResultsDocument, params: _EffectParams, _ctx: Tool
         estimate = primary[1]
         selected.add(estimate.id)
         if estimate.model_id is not None:
-            selected.update(item.id for _, item in _reported(document) if item.model_id == estimate.model_id)
+            selected.update(
+                item.id
+                for _, item in _reported(document)
+                if item.model_id == estimate.model_id
+            )
     reported = {
-        _measure(item) for _, item in _reported(document)
+        _measure(item)
+        for _, item in _reported(document)
         if item.estimate is not None and item.id in selected
     }
     for measure in dict.fromkeys(params.requested_measures):
         if measure not in reported:
-            yield _issue("requested_effect_measure_missing", f"A requested {measure} estimate is unavailable.",
-                         "Report the requested effect measure or explain why it could not be estimated.", "/estimates")
+            yield _issue(
+                "requested_effect_measure_missing",
+                f"A requested {measure} estimate is unavailable.",
+                "Report the requested effect measure or explain why it could not be estimated.",
+                "/estimates",
+            )
 
 
 def _is_cox(item: Estimate) -> bool:
@@ -551,7 +879,12 @@ def _is_cox(item: Estimate) -> bool:
     return bool(re.search(r"\bcox\b|coxph|比例风险回归", method))
 
 
-_PH_NAMES = {"ph test", "schoenfeld", "ph diagnostics", "proportional hazards diagnostics"}
+_PH_NAMES = {
+    "ph test",
+    "schoenfeld",
+    "ph diagnostics",
+    "proportional hazards diagnostics",
+}
 
 
 def _ph_terms(table: ResultTable) -> Iterator[tuple[str | None, str]]:
@@ -563,12 +896,19 @@ def _ph_terms(table: ResultTable) -> Iterator[tuple[str | None, str]]:
     bound = "model id" in columns
     for row in _column_rows(table, term, p, *(("model id",) if bound else ())):
         label, p_value, *model = row
-        if (isinstance(label, str) and label.strip() and type(p_value) in (int, float)
-                and 0 <= p_value <= 1 and (not bound or isinstance(model[0], str) and model[0].strip())):
+        if (
+            isinstance(label, str)
+            and label.strip()
+            and type(p_value) in (int, float)
+            and 0 <= p_value <= 1
+            and (not bound or isinstance(model[0], str) and model[0].strip())
+        ):
             yield model[0] if model else None, _normalized(label)
 
 
-def _cox_ph(document: ResultsDocument, _params: _NoParams, _ctx: ToolContext) -> Iterator[_Finding]:
+def _cox_ph(
+    document: ResultsDocument, _params: _NoParams, _ctx: ToolContext
+) -> Iterator[_Finding]:
     fits: dict[str | None, list[tuple[int, Estimate]]] = defaultdict(list)
     for index, item in _reported(document):
         if _is_cox(item):
@@ -583,60 +923,132 @@ def _cox_ph(document: ResultsDocument, _params: _NoParams, _ctx: ToolContext) ->
         terms = diagnostics[model]
         if len(fits) == 1:
             terms = terms | diagnostics[None]
-        if "global" not in terms and not all(_normalized(item.label) in terms for _, item in estimates):
-            yield _issue("cox_ph_check_missing", "A Cox model has no usable proportional hazards diagnostic.",
-                         "Record its global or complete term-level Schoenfeld tests and bind them to this model.",
-                         f"/estimates/{estimates[0][0]}/method")
+        if "global" not in terms and not all(
+            _normalized(item.label) in terms for _, item in estimates
+        ):
+            yield _issue(
+                "cox_ph_check_missing",
+                "A Cox model has no usable proportional hazards diagnostic.",
+                "Record its global or complete term-level Schoenfeld tests and bind them to this model.",
+                f"/estimates/{estimates[0][0]}/method",
+            )
 
 
-def _viability(document: ResultsDocument, params: _ViabilityParams, ctx: ToolContext) -> Iterator[_Finding]:
+def _viability(
+    document: ResultsDocument, params: _ViabilityParams, ctx: ToolContext
+) -> Iterator[_Finding]:
     primary = _primary(document, params.primary_estimate_id)
     if primary is None:
-        yield _issue("viability_inputs_unavailable", "Primary outcome support has not been recorded.",
-                     "Record the planned model's cohort size and outcome event count.", "/estimates")
+        yield _issue(
+            "viability_inputs_unavailable",
+            "Primary outcome support has not been recorded.",
+            "Record the planned model's cohort size and outcome event count.",
+            "/estimates",
+        )
     else:
         index, estimate = primary
         pointer = f"/estimates/{index}"
         n, events = estimate.n, estimate.events
         if n is None or events is None or not 0 <= events <= n:
-            yield _issue("viability_inputs_unavailable", "The analysis denominator or event support is unavailable.",
-                         "Record valid aggregate counts for both outcome classes.", pointer)
+            yield _issue(
+                "viability_inputs_unavailable",
+                "The analysis denominator or event support is unavailable.",
+                "Record valid aggregate counts for both outcome classes.",
+                pointer,
+            )
         else:
             if n < read_rule("viability_minimum_cohort", skills_dir=ctx.skills_dir):
-                yield _issue("cohort_too_small", "The analysis cohort is below the viability threshold.",
-                             "Review feasibility and justify model complexity for the available cohort.", pointer)
-            if min(events, n - events) < read_rule("viability_minority_outcome", skills_dir=ctx.skills_dir):
-                yield _issue("minority_outcome_too_small", "The minority outcome class has limited support.",
-                             "Review feasibility and use a method appropriate for sparse outcomes.", pointer)
+                yield _issue(
+                    "cohort_too_small",
+                    "The analysis cohort is below the viability threshold.",
+                    "Review feasibility and justify model complexity for the available cohort.",
+                    pointer,
+                )
+            if min(events, n - events) < read_rule(
+                "viability_minority_outcome", skills_dir=ctx.skills_dir
+            ):
+                yield _issue(
+                    "minority_outcome_too_small",
+                    "The minority outcome class has limited support.",
+                    "Review feasibility and use a method appropriate for sparse outcomes.",
+                    pointer,
+                )
     coverage = params.predictor_coverage
-    if coverage is None or any(not 0 <= fraction <= 1 for fraction in coverage.values()):
-        yield _issue("predictor_coverage_unavailable", "Valid aggregate predictor coverage is unavailable.",
-                     "Supply the nonmissing fraction of each candidate predictor.", "/definitions")
+    if coverage is None or any(
+        not 0 <= fraction <= 1 for fraction in coverage.values()
+    ):
+        yield _issue(
+            "predictor_coverage_unavailable",
+            "Valid aggregate predictor coverage is unavailable.",
+            "Supply the nonmissing fraction of each candidate predictor.",
+            "/definitions",
+        )
     else:
-        minimum_fraction = read_rule("viability_predictor_fraction", skills_dir=ctx.skills_dir)
-        minimum_predictors = read_rule("viability_predictor_count", skills_dir=ctx.skills_dir)
-        if sum(fraction >= minimum_fraction for fraction in coverage.values()) < minimum_predictors:
-            yield _issue("too_few_observed_predictors", "Few candidate predictors have adequate observed coverage.",
-                         "Review candidate predictors and missingness before fitting the proposed model.", "/definitions")
+        minimum_fraction = read_rule(
+            "viability_predictor_fraction", skills_dir=ctx.skills_dir
+        )
+        minimum_predictors = read_rule(
+            "viability_predictor_count", skills_dir=ctx.skills_dir
+        )
+        if (
+            sum(fraction >= minimum_fraction for fraction in coverage.values())
+            < minimum_predictors
+        ):
+            yield _issue(
+                "too_few_observed_predictors",
+                "Few candidate predictors have adequate observed coverage.",
+                "Review candidate predictors and missingness before fitting the proposed model.",
+                "/definitions",
+            )
     if params.exposure_levels is None or params.outcome_levels is None:
-        yield _issue("variation_unavailable", "Observed exposure or outcome variation has not been recorded.",
-                     "Supply distinct nonmissing level counts for the primary contrast.", "/definitions")
+        yield _issue(
+            "variation_unavailable",
+            "Observed exposure or outcome variation has not been recorded.",
+            "Supply distinct nonmissing level counts for the primary contrast.",
+            "/definitions",
+        )
     minimum_levels = read_rule("viability_minimum_levels", skills_dir=ctx.skills_dir)
-    if any(count is not None and count < minimum_levels for count in (params.exposure_levels, params.outcome_levels)):
-        yield _issue("primary_contrast_no_variation", "The exposure or outcome has insufficient observed variation.",
-                     "Check the definitions and observed levels before interpreting the primary contrast.", "/definitions")
+    if any(
+        count is not None and count < minimum_levels
+        for count in (params.exposure_levels, params.outcome_levels)
+    ):
+        yield _issue(
+            "primary_contrast_no_variation",
+            "The exposure or outcome has insufficient observed variation.",
+            "Check the definitions and observed levels before interpreting the primary contrast.",
+            "/definitions",
+        )
 
 
-def _source(document: ResultsDocument, params: _SourceParams, ctx: ToolContext) -> Iterator[_Finding]:
+def _source(
+    document: ResultsDocument, params: _SourceParams, ctx: ToolContext
+) -> Iterator[_Finding]:
     expected = ctx.source.get("database")
-    if isinstance(expected, str) and normalize_database_name(document.database) != normalize_database_name(expected):
-        yield _issue("results_source_mismatch", "Results name a different database from the session's bound source.",
-                     "Verify the run's data source and use its database name in the results.", "/database")
+    if isinstance(expected, str) and normalize_database_name(
+        document.database
+    ) != normalize_database_name(expected):
+        yield _issue(
+            "results_source_mismatch",
+            "Results name a different database from the session's bound source.",
+            "Verify the run's data source and use its database name in the results.",
+            "/database",
+        )
     if params.expected_outcome_key is not None:
-        outcome = next((item.variant or item.key for item in document.definitions if item.role == "outcome"), None)
+        outcome = next(
+            (
+                item.variant or item.key
+                for item in document.definitions
+                if item.role == "outcome"
+            ),
+            None,
+        )
         if outcome != params.expected_outcome_key:
-            yield _issue("outcome_definition_mismatch", "The primary outcome does not match the requested definition.",
-                         "Use the requested definition or disclose and justify the alternative outcome.", "/definitions")
+            yield _issue(
+                "outcome_definition_mismatch",
+                "The primary outcome does not match the requested definition.",
+                "Use the requested definition or disclose and justify the alternative outcome.",
+                "/definitions",
+            )
 
 
 def _weighting_family(value: str) -> str | None:
@@ -663,7 +1075,9 @@ def _adjusted_balance(
         for model, index in fits.items():
             values = []
             for table in document.tables:
-                if "smd after" not in {_normalized(name) for name in table.columns} and re.search(
+                if "smd after" not in {
+                    _normalized(name) for name in table.columns
+                } and re.search(
                     r"\b(unadjusted|unweighted|before|crude|raw|pre)\b",
                     _normalized(table.id + " " + table.title),
                 ):
@@ -745,11 +1159,18 @@ def _prediction_validation(
     if metrics and params.prediction_split is None:
         try:
             calls = read_analysis(ctx)["analyses"]
-            if not isinstance(calls, list) or not all(isinstance(call, dict) for call in calls):
+            if not isinstance(calls, list) or not all(
+                isinstance(call, dict) for call in calls
+            ):
                 raise ValueError("Malformed analysis receipt")
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
-            yield _issue("prediction_receipt_unreadable", "The prediction analysis receipt is unreadable.",
-                         "Restore a valid analysis receipt.", "/estimates", severity="error")
+            yield _issue(
+                "prediction_receipt_unreadable",
+                "The prediction analysis receipt is unreadable.",
+                "Restore a valid analysis receipt.",
+                "/estimates",
+                severity="error",
+            )
             calls = []
     if (
         metrics
@@ -771,12 +1192,27 @@ def _prediction_validation(
         if (
             metric in bounded
             and any(
-                value is not None and (not isfinite(value) or not 0 <= value <= (2 if metric == "brier_score" and "binary" not in _normalized(item.method) else 1))
+                value is not None
+                and (
+                    not isfinite(value)
+                    or not 0
+                    <= value
+                    <= (
+                        2
+                        if metric == "brier_score"
+                        and "binary" not in _normalized(item.method)
+                        else 1
+                    )
+                )
                 for value in (item.estimate, item.ci_low, item.ci_high)
             )
             or item.events is not None
             and item.n is not None
-            and (item.events <= 0 or item.events >= item.n and "binary" in _normalized(item.method))
+            and (
+                item.events <= 0
+                or item.events >= item.n
+                and "binary" in _normalized(item.method)
+            )
         ):
             yield _issue(
                 "prediction_metric_out_of_bounds",
@@ -794,8 +1230,15 @@ def _prediction_validation(
         for row in table.rows:
             malformed = len(row) != len(columns)
             values = dict(zip(columns, row))
-            for short, full in zip(("tp", "fp", "tn", "fn"),
-                                   ("true positive n", "false positive n", "true negative n", "false negative n")):
+            for short, full in zip(
+                ("tp", "fp", "tn", "fn"),
+                (
+                    "true positive n",
+                    "false positive n",
+                    "true negative n",
+                    "false negative n",
+                ),
+            ):
                 if full in values:
                     values[short] = values[full]
 
@@ -807,15 +1250,27 @@ def _prediction_validation(
 
             if (
                 malformed
-                or any(type(values.get(name)) in (int, float) and values[name] < 0
-                       for name in ("tp", "fp", "tn", "fn", "event n", "n"))
+                or any(
+                    type(values.get(name)) in (int, float) and values[name] < 0
+                    for name in ("tp", "fp", "tn", "fn", "event n", "n")
+                )
                 or numbers("event n", "n")
                 and values["event n"] > values["n"]
                 or numbers("min prob", "max prob")
                 and values["min prob"] > values["max prob"]
                 or numbers("tp", "fp", "tn", "fn", "n")
-                and (sum(_count_range(values[name], ctx.config.round_to)[0] for name in ("tp", "fp", "tn", "fn")) > _count_range(values["n"], ctx.config.round_to)[1]
-                     or sum(_count_range(values[name], ctx.config.round_to)[1] for name in ("tp", "fp", "tn", "fn")) < _count_range(values["n"], ctx.config.round_to)[0])
+                and (
+                    sum(
+                        _count_range(values[name], ctx.config.round_to)[0]
+                        for name in ("tp", "fp", "tn", "fn")
+                    )
+                    > _count_range(values["n"], ctx.config.round_to)[1]
+                    or sum(
+                        _count_range(values[name], ctx.config.round_to)[1]
+                        for name in ("tp", "fp", "tn", "fn")
+                    )
+                    < _count_range(values["n"], ctx.config.round_to)[0]
+                )
             ):
                 yield _issue(
                     "prediction_table_inconsistent",
@@ -845,7 +1300,9 @@ def _validity(
             if any(
                 isinstance(value, str)
                 and re.search(r"violat|fail|no.overlap|poor", value, re.I)
-                and not re.search(r"\bno\s+(?:positivity\s+)?(?:violat|fail)", value, re.I)
+                and not re.search(
+                    r"\bno\s+(?:positivity\s+)?(?:violat|fail)", value, re.I
+                )
                 for (value,) in _column_rows(table, _normalized(column))
             ):
                 yield _issue(
@@ -881,45 +1338,86 @@ def _validity(
 
 
 def _intersects(interval: GroupInterval, minimum: float, maximum: float) -> bool:
-    starts_before_end = interval.lower < maximum or (interval.lower == maximum and interval.lower_inclusive)
-    ends_after_start = interval.upper > minimum or (interval.upper == minimum and interval.upper_inclusive)
+    starts_before_end = interval.lower < maximum or (
+        interval.lower == maximum and interval.lower_inclusive
+    )
+    ends_after_start = interval.upper > minimum or (
+        interval.upper == minimum and interval.upper_inclusive
+    )
     return starts_before_end and ends_after_start
 
 
-def _exposure_groups(document: ResultsDocument, params: _GroupingParams, _ctx: ToolContext) -> Iterator[_Finding]:
+def _exposure_groups(
+    document: ResultsDocument, params: _GroupingParams, _ctx: ToolContext
+) -> Iterator[_Finding]:
     pointer = "/definitions"
     minimum = params.domain_min if params.domain_min is not None else -inf
     maximum = params.domain_max if params.domain_max is not None else inf
-    if minimum > maximum or params.exposure_key not in _definition_keys(document, "exposure"):
-        yield _issue("exposure_group_spec_unavailable", "The threshold rules have no valid exposure or clinical domain.",
-                     "Bind the thresholds to the recorded exposure and its valid domain.", pointer)
+    if minimum > maximum or params.exposure_key not in _definition_keys(
+        document, "exposure"
+    ):
+        yield _issue(
+            "exposure_group_spec_unavailable",
+            "The threshold rules have no valid exposure or clinical domain.",
+            "Bind the thresholds to the recorded exposure and its valid domain.",
+            pointer,
+        )
         return
-    rules = [{"id": str(i), "rule": {"op": item.operator, "value": item.cutoff, "summary": "value"}}
-             for i, item in enumerate(params.thresholds)]
+    rules = [
+        {
+            "id": str(i),
+            "rule": {"op": item.operator, "value": item.cutoff, "summary": "value"},
+        }
+        for i, item in enumerate(params.thresholds)
+    ]
     try:
         intervals, gaps = partition_intervals(rules)
     except ExposureGroupPartitionError:
-        yield _issue("exposure_group_rules_overlap", "Threshold rules overlap.",
-                     "Use mutually exclusive thresholds and specify boundary inclusion.", pointer)
+        yield _issue(
+            "exposure_group_rules_overlap",
+            "Threshold rules overlap.",
+            "Use mutually exclusive thresholds and specify boundary inclusion.",
+            pointer,
+        )
         return
     has_gap = any(_intersects(gap, minimum, maximum) for gap in gaps)
     if has_gap and not params.otherwise:
-        yield _issue("exposure_group_gap", "The group rules leave part of the declared domain unassigned.",
-                     "Cover the clinical domain or declare a residual group.", pointer)
-    if any(not _intersects(interval, minimum, maximum) for interval in intervals.values()) or (
-        params.otherwise and not has_gap
-    ):
-        yield _issue("exposure_group_unreachable", "A group cannot occur in the declared domain.",
-                     "Revise the thresholds or remove unreachable groups.", pointer)
+        yield _issue(
+            "exposure_group_gap",
+            "The group rules leave part of the declared domain unassigned.",
+            "Cover the clinical domain or declare a residual group.",
+            pointer,
+        )
+    if any(
+        not _intersects(interval, minimum, maximum) for interval in intervals.values()
+    ) or (params.otherwise and not has_gap):
+        yield _issue(
+            "exposure_group_unreachable",
+            "A group cannot occur in the declared domain.",
+            "Revise the thresholds or remove unreachable groups.",
+            pointer,
+        )
 
 
 def _robustness_row(item: Estimate, axis: str) -> RobustnessPanelRow | None:
-    if (item.estimate is None or item.ci_low is None or item.ci_high is None
-            or not item.ci_low <= item.estimate <= item.ci_high or item.ci_low == item.ci_high):
+    if (
+        item.estimate is None
+        or item.ci_low is None
+        or item.ci_high is None
+        or not item.ci_low <= item.estimate <= item.ci_high
+        or item.ci_low == item.ci_high
+    ):
         return None
     return RobustnessPanelRow(
-        spec_id=item.id, axis=axis, n=item.n or 0, point_estimate=item.estimate,
-        ci_low=item.ci_low, ci_high=item.ci_high, se=None, evidence_id="", converged=item.supported,
+        spec_id=item.id,
+        axis=axis,
+        n=item.n or 0,
+        point_estimate=item.estimate,
+        ci_low=item.ci_low,
+        ci_high=item.ci_high,
+        se=None,
+        evidence_id="",
+        converged=item.supported,
         effect_scale=_measure(item).replace(" ", "_"),
     )
 
@@ -933,7 +1431,11 @@ def _robustness(
     claimed = {claim.estimate_id for claim in params.variants}
     variants = [item for _, item in _reported(document) if item.variant_id is not None]
     claimed_variants = {item.variant_id for item in variants if item.id in claimed}
-    declared = {item.id for item in (protocol.sensitivity_variants or [])} if protocol else set()
+    declared = (
+        {item.id for item in (protocol.sensitivity_variants or [])}
+        if protocol
+        else set()
+    )
     if any(item.id not in claimed for item in variants) or declared - claimed_variants:
         yield _issue(
             "robustness_variants_undeclared",
@@ -1000,7 +1502,9 @@ def _robustness(
             )
 
 
-def _run(audit: Callable[..., Iterator[_Finding]], params: BaseModel, ctx: ToolContext) -> ToolResult:
+def _run(
+    audit: Callable[..., Iterator[_Finding]], params: BaseModel, ctx: ToolContext
+) -> ToolResult:
     try:
         document = _read_results(ctx)
         if audit is _effect_measure:
@@ -1011,28 +1515,88 @@ def _run(audit: Callable[..., Iterator[_Finding]], params: BaseModel, ctx: ToolC
 
 
 TOOLS = (
-    ToolSpec("pe_validators_timing", "validators", "Review time-zero alignment and eligibility timing.",
-             _TimingParams, partial(_run, _timing)),
-    ToolSpec("pe_validators_adjustment", "validators", "Review outcome leakage and inappropriate adjustment.",
-             _TimingParams, partial(_run, _adjustment)),
-    ToolSpec("pe_validators_plausibility", "validators", "Review estimate, interval and event-count plausibility.",
-             _PlausibilityParams, partial(_run, _plausibility)),
-    ToolSpec("pe_validators_table_one", "validators", "Reconcile Table 1 with analysis and flow denominators.",
-             _TableOneParams, partial(_run, _table_one)),
-    ToolSpec("pe_validators_causal_language", "validators", "Review manuscript claims against the declared design.",
-             _CausalParams, partial(_run, _causal_language)),
-    ToolSpec("pe_validators_effect_measure", "validators", "Compare explicitly requested and reported effect measures.",
-             _EffectParams, partial(_run, _effect_measure)),
-    ToolSpec("pe_validators_cox_ph", "validators", "Check for proportional hazards diagnostics on Cox fits.",
-             _NoParams, partial(_run, _cox_ph)),
-    ToolSpec("pe_validators_viability", "validators", "Review cohort viability and observed contrast variation.",
-             _ViabilityParams, partial(_run, _viability)),
-    ToolSpec("pe_validators_source", "validators", "Compare the results database with the bound data source.",
-             _SourceParams, partial(_run, _source)),
-    ToolSpec("pe_validators_validity", "validators", "Review propensity balance and patient-level prediction splits.",
-             _ValidityParams, partial(_run, _validity)),
-    ToolSpec("pe_validators_exposure_groups", "validators", "Review the declared exposure grouping for overlap and gaps.",
-             _GroupingParams, partial(_run, _exposure_groups)),
-    ToolSpec("pe_validators_robustness", "validators", "Verify declared sensitivity tiers and interval null inclusion.",
-             _RobustnessParams, partial(_run, _robustness)),
+    ToolSpec(
+        "pe_validators_timing",
+        "validators",
+        "Review time-zero alignment and eligibility timing.",
+        _TimingParams,
+        partial(_run, _timing),
+    ),
+    ToolSpec(
+        "pe_validators_adjustment",
+        "validators",
+        "Review outcome leakage and inappropriate adjustment.",
+        _TimingParams,
+        partial(_run, _adjustment),
+    ),
+    ToolSpec(
+        "pe_validators_plausibility",
+        "validators",
+        "Review estimate, interval and event-count plausibility.",
+        _PlausibilityParams,
+        partial(_run, _plausibility),
+    ),
+    ToolSpec(
+        "pe_validators_table_one",
+        "validators",
+        "Reconcile Table 1 with analysis and flow denominators.",
+        _TableOneParams,
+        partial(_run, _table_one),
+    ),
+    ToolSpec(
+        "pe_validators_causal_language",
+        "validators",
+        "Review manuscript claims against the declared design.",
+        _CausalParams,
+        partial(_run, _causal_language),
+    ),
+    ToolSpec(
+        "pe_validators_effect_measure",
+        "validators",
+        "Compare explicitly requested and reported effect measures.",
+        _EffectParams,
+        partial(_run, _effect_measure),
+    ),
+    ToolSpec(
+        "pe_validators_cox_ph",
+        "validators",
+        "Check for proportional hazards diagnostics on Cox fits.",
+        _NoParams,
+        partial(_run, _cox_ph),
+    ),
+    ToolSpec(
+        "pe_validators_viability",
+        "validators",
+        "Review cohort viability and observed contrast variation.",
+        _ViabilityParams,
+        partial(_run, _viability),
+    ),
+    ToolSpec(
+        "pe_validators_source",
+        "validators",
+        "Compare the results database with the bound data source.",
+        _SourceParams,
+        partial(_run, _source),
+    ),
+    ToolSpec(
+        "pe_validators_validity",
+        "validators",
+        "Review propensity balance and patient-level prediction splits.",
+        _ValidityParams,
+        partial(_run, _validity),
+    ),
+    ToolSpec(
+        "pe_validators_exposure_groups",
+        "validators",
+        "Review the declared exposure grouping for overlap and gaps.",
+        _GroupingParams,
+        partial(_run, _exposure_groups),
+    ),
+    ToolSpec(
+        "pe_validators_robustness",
+        "validators",
+        "Verify declared sensitivity tiers and interval null inclusion.",
+        _RobustnessParams,
+        partial(_run, _robustness),
+    ),
 )
