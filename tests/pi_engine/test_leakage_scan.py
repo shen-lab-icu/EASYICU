@@ -140,23 +140,35 @@ def test_never_raises_on_deep_recursion_and_malformed_metadata() -> None:
 
 
 def test_split_import_aliases_and_nested_cv_fit_flagged() -> None:
-    alias_split = "\n".join(
-        [
-            "from sklearn.model_selection import train_test_split as tts",
-            "X_s = scaler.fit_transform(X)",
-            "X_tr, X_te, y_tr, y_te = tts(X_s, y)",
-        ]
+    alias_split = (
+        "from sklearn.model_selection import train_test_split as tts\n"
+        "X_s = scaler.fit_transform(X)\nX_tr, X_te, y_tr, y_te = tts(X_s, y)"
     )
     assert scan_analysis_code(alias_split) == (LeakageFinding("pre_split_fit", 2, "scaler"),)
-
-    alias_cv = "\n".join(
-        [
-            "from sklearn.model_selection import cross_val_score as cvs",
-            "X_s = scaler.fit_transform(X)",
-            "cvs(model, X_s, y)",
-        ]
+    alias_cv = (
+        "from sklearn.model_selection import cross_val_score as cvs\n"
+        "X_s = scaler.fit_transform(X)\ncvs(model, X_s, y)"
     )
     assert scan_analysis_code(alias_cv) == (LeakageFinding("pre_split_fit", 2, "scaler"),)
-
     inline_cv = "cross_val_score(model, scaler.fit_transform(X), y)"
     assert scan_analysis_code(inline_cv) == (LeakageFinding("pre_split_fit", 1, "scaler"),)
+
+
+def test_fit_kwargs_aliases_chains_and_drop_subtraction() -> None:
+    assert scan_analysis_code('model.fit(X=df[["subject_id"]], y=y)') == (
+        LeakageFinding("identifier_feature_leakage", 1, None),
+    )
+    assert scan_analysis_code('sub = df[["subject_id"]]\nmodel.fit(sub, y)') == (
+        LeakageFinding("identifier_feature_leakage", 2, None),
+    )
+    assert scan_analysis_code('model.fit(df[["subject_id", "feat"]].fillna(0), y)') == (
+        LeakageFinding("identifier_feature_leakage", 1, None),
+    )
+    keep_id = 'model.fit(df[["subject_id", "signal"]].drop(columns=["signal"]), y)'
+    assert scan_analysis_code(keep_id) == (LeakageFinding("identifier_feature_leakage", 1, None),)
+    drop_id = 'model.fit(df[["subject_id", "signal"]].drop(columns=["subject_id"]), y)'
+    assert scan_analysis_code(drop_id) == ()
+    drop_then = 'model.fit(df.drop(columns=["subject_id"])[["synth_event", "feat"]], y)'
+    assert scan_analysis_code(drop_then, outcome_columns=["synth_event"]) == (
+        LeakageFinding("outcome_predictor_leakage", 1, None),
+    )

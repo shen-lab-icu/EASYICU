@@ -22,18 +22,6 @@ class LeakageFinding:
     symbol: str | None = None
 
 
-def _seq(v: object) -> Iterable[object]:
-    if isinstance(v, (bytes, bytearray, Mapping)) or not isinstance(v, Iterable):
-        return ()
-    return (v,) if isinstance(v, str) else v
-
-
-def _post(node: ast.AST) -> Iterable[ast.AST]:
-    for child in ast.iter_child_nodes(node):
-        yield from _post(child)
-    yield node
-
-
 def scan_analysis_code(
     code: str,
     *,
@@ -42,6 +30,10 @@ def scan_analysis_code(
     spec: Mapping[str, object] | None = None,
 ) -> tuple[LeakageFinding, ...]:
     """Return advisory leakage findings (code, line, short AST identifier)."""
+    def _seq(v: object) -> Iterable[object]:
+        if isinstance(v, (bytes, bytearray, Mapping)) or not isinstance(v, Iterable):
+            return ()
+        return (v,) if isinstance(v, str) else v
     sp = spec if isinstance(spec, Mapping) else {}
     vals = [*_seq(outcome_columns), *_seq(post_outcome_columns)]
     vals.extend(x for k in _KEYS for x in _seq(sp.get(k)))
@@ -49,50 +41,57 @@ def scan_analysis_code(
         if isinstance(d, Mapping) and d.get("role") in ("outcome", "post_outcome"):
             vals.extend((d.get("key"), d.get("column")))
     outcomes = {s.strip().casefold() for s in vals if isinstance(s, str)} - {""}
-    al, lists, unsplit = {}, {}, set()
+    al, binds, unsplit = {}, {}, set()
     splits, fits, preds = [], [], []
-
     def _name(n: ast.AST | None) -> str:
         return al.get(n.id, n.id) if isinstance(n, ast.Name) else getattr(n, "attr", "")
-
-    def _cols(n: ast.AST) -> list[str]:
+    def _post(n: ast.AST) -> Iterable[ast.AST]:
+        for c in ast.iter_child_nodes(n):
+            yield from _post(c)
+        yield n
+    def _cols(n: ast.AST | None) -> list[str]:
         if isinstance(n, ast.Constant):
             return [n.value] if isinstance(n.value, str) else []
         if isinstance(n, (ast.List, ast.Tuple, ast.Set)):
             return [s for e in n.elts for s in _cols(e)]
         if isinstance(n, ast.Name):
-            return list(lists.get(n.id, ()))
+            return list(binds.get(n.id, ()))
+        if isinstance(n, ast.Attribute):
+            return _cols(n.value)
         if isinstance(n, ast.Subscript):
-            if _name(getattr(n.value, "func", None)) == "drop":
-                return []
             s = n.slice.elts[-1] if isinstance(n.slice, ast.Tuple) else n.slice
-            return _cols(s)
+            return _cols(s) or _cols(n.value)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            base = _cols(n.func.value)
+            if n.func.attr != "drop":
+                return base
+            col = next((k.value for k in n.keywords if k.arg == "columns"), None)
+            drop = {c.strip().casefold() for c in _cols(col)}
+            return [c for c in base if c.strip().casefold() not in drop]
         return []
-
     try:
         for seq, n in enumerate(_post(ast.parse(code))):
             if isinstance(n, (ast.Import, ast.ImportFrom)):
                 al |= {a.asname: a.name.split(".")[-1] for a in n.names if a.asname}
             elif isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
                 tid, val = n.targets[0].id, n.value
-                if isinstance(val, (ast.List, ast.Tuple, ast.Set)):
-                    lists[tid] = _cols(val)
-                elif _name(getattr(val, "func", None)).endswith(("KFold", "Split")):
+                binds[tid] = cols = _cols(val)
+                if _name(getattr(val, "func", None)).endswith(("KFold", "Split")):
                     al[tid] = "KFold"
                 if _FEAT.fullmatch(tid):
-                    preds.extend((c, n.lineno) for c in _cols(val))
+                    preds.extend((c, n.lineno) for c in cols)
             elif isinstance(n, ast.Call):
                 nm, rv = _name(n.func), getattr(n.func, "value", None)
                 rc = _name(getattr(rv, "func", None)) or _name(rv)
-                a0 = n.args[0] if n.args else None
+                kw = {k.arg: k.value for k in n.keywords if k.arg}
+                a0 = n.args[0] if n.args else kw.get("X", kw.get("x"))
                 if nm in _SPLITS or (nm == "split" and rc.endswith(("KFold", "Split"))):
                     splits.append(seq)
                     if nm == "train_test_split" and isinstance(a0, ast.Name):
                         unsplit.add(a0.id)
                 elif nm in ("fit", "fit_transform") and rv is not None:
                     fits.append((seq, n.lineno, rc, getattr(a0, "id", "")))
-                    if isinstance(a0, (ast.Subscript, ast.List, ast.Tuple)):
-                        preds.extend((c, n.lineno) for c in _cols(a0))
+                    preds.extend((c, n.lineno) for c in _cols(a0))
             elif isinstance(n, ast.Constant) and isinstance(n.value, str):
                 if "~" in n.value and "\n" not in n.value:
                     lhs, rhs = n.value.split("~", 1)
