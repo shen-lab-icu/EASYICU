@@ -130,6 +130,10 @@ from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _publish
             "results", "time_nc.csv", b"admit_time_n_count,age,lactate\n20,67,4.2\n",
             "timestamp_blocked", id="csv-repeated-count-suffix",
         ),
+        pytest.param(
+            "code", "sneaky.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><text>n=3</text></svg>',
+            "small_cell", id="code-figure-small-cell",
+        ),
     ],
 )
 def test_publish_scans_batch(tmp_path, area, name, body, rule):
@@ -156,3 +160,16 @@ def test_publish_scans_batch(tmp_path, area, name, body, rule):
         assert published == [f"{folder}/synthetic/{filename}" for folder, filename in payloads]
         assert all((workspace / folder / "synthetic" / filename).read_bytes() == payload
                    for (folder, filename), payload in payloads.items())
+
+
+@pytest.mark.parametrize(("floor", "count"), [(5, 5), (True, 1)])
+def test_publish_rejects_invalid_min_cell(tmp_path, floor, count):
+    stage = tmp_path / "stage"
+    path = stage / "results" / "floor.csv"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"group,n\nalpha,{count}\n", encoding="utf-8")
+
+    workspace = tmp_path / "workspace"
+    with pytest.raises(SandboxPublishBlockedError, match=r"results/floor\.csv: unsafe_artifact"):
+        list(_publish(stage, workspace, "synthetic", [("results", Path(path.name))], min_cell=floor))
+    assert not workspace.exists()

@@ -206,10 +206,10 @@ class SandboxPublishBlockedError(ValueError): ...
 
 
 def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
-    if area == "figures":
-        return guard.scan_figure_file(path, min_cell=min_cell)
-    if path.stat().st_size > 32 * 1024**2:
+    if type(min_cell) is not int or min_cell < 10 or path.stat().st_size > 32 * 1024**2:
         return ["unsafe_artifact"]
+    if area in {"code", "figures"}:
+        return guard.scan_figure_file(path, min_cell=min_cell)
     return _scan_text(path.read_text("utf-8-sig"), path.suffix.lower(), min_cell)
 
 
@@ -266,7 +266,7 @@ def _scan_text(text, ext, min_cell):
 
 def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path]], min_cell: int) -> Iterator[str]:
     for area, relative in files:
-        if area != "code":
+        if area != "code" or relative.suffix.lower() in {".svg", ".png", ".pdf"}:
             try:
                 hits = _scan_published_file(stage / area / relative, area, min_cell)
             except (OSError, ValueError, csv.Error, IndexError, RecursionError):
