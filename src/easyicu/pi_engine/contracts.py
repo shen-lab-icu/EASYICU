@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     computed_field,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -48,6 +49,13 @@ class EngineConfig(BaseModel):
     subagents: bool = False
     min_cell: int = 10
     round_to: int = 10
+
+    @field_validator("min_cell", mode="before")
+    @classmethod
+    def _validate_min_cell(cls, value: object) -> int:
+        if type(value) is not int or value < 10:
+            raise ValueError("privacy: min_cell must be an integer of at least 10")
+        return value
 
 
 @dataclass(frozen=True)
