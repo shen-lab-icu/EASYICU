@@ -178,7 +178,7 @@ def _json_bytes(value: Any) -> bytes:
 
 def _read_results(ctx: ToolContext) -> ResultsDocument:
     with _open_artifact(ctx.workspace, _RESULTS) as handle:
-        return ResultsDocument.model_validate(json.load(handle))
+        return ResultsDocument.model_validate(json.load(handle), context={"min_cell": ctx.config.min_cell})
 
 
 def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
@@ -240,7 +240,8 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         try:
             merged = prior | updates
             merged["cohort_flow"] = merged.get("cohort_flow") or _builder_flow(ctx)
-            document = ResultsDocument.model_validate(merged)
+            merged["min_cell"] = max(prior.get("min_cell", 10), ctx.config.min_cell)
+            document = ResultsDocument.model_validate(merged, context={"min_cell": ctx.config.min_cell})
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
@@ -455,7 +456,7 @@ def _analysis_status(document, ctx):
     for endpoint in protocol.endpoints:
         candidates = {"open"}
         for estimate in (item for item in document.estimates if item.endpoint_id == endpoint.id):
-            status = estimate.completion_status(ctx.config.min_cell).replace(
+            status = estimate.status.replace(
                 "completed_with_suppression", "suppressed"
             )
             if status == "not_estimable":
@@ -582,6 +583,31 @@ def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str
     return items
 
 
+def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[str, list[str]]:
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    if not protocol or not protocol.endpoints:
+        return {}
+    primary = [item for item in protocol.endpoints if item.priority == "primary"]
+    names = [item.outcome.key.removeprefix("custom:") for item in primary]
+    labels = [(item.id, name if names.count(name) == 1 else item.id) for item, name in zip(primary, names, strict=True)]
+
+    def words(text: str) -> str:
+        return " " + re.sub(r"[\W_]+", " ", text.casefold()).strip() + " "
+
+    def mentions(body: str, *labels: str) -> bool:
+        aliases = "|".join(words(label).strip() or r"(?!)" for label in labels)
+        return bool(re.search(rf"(?<![a-z0-9])(?:{aliases})(?![a-z0-9])", body))
+
+    missing = {}
+    for section in ("abstract", "results"):
+        body = words(prose[section])
+        if gaps := [pair[0] for pair in labels if not mentions(body, *pair)]:
+            missing[section] = gaps
+    return missing
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -595,6 +621,8 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 for spec in manuscript_section_specs()
             }
             coverage = _analysis_status(document, ctx)
+            if gaps := _missing_primary_endpoints(prose, ctx):
+                coverage["missing_primary_endpoints"] = gaps
             sections["methods"] += _recorded_methods(document, ctx, coverage)
             markdown = _assemble_scientific_sections(sections)
             completed = coverage["analysis_status"] != "not_completed"
@@ -651,7 +679,7 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         missing[path] = {"code": code, "explanation": explanation}
 
     def suppressed(value: int | None) -> bool:
-        return value is not None and value < ctx.config.min_cell
+        return value is not None and value < max(document.min_cell, ctx.config.min_cell)
 
     def count(value: int | None, path: str, reason: str = "The count was not reported.") -> int | None:
         if suppressed(value):
@@ -699,8 +727,6 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
     for estimate in document.estimates:
         path = f"estimates.{estimate.id}"
         row = estimate.model_dump(exclude={"ci_low", "ci_high"}, exclude_none=True)
-        if "status" in row:
-            row["status"] = estimate.completion_status(ctx.config.min_cell)
         hide = (
             suppressed(estimate.n)
             or suppressed(estimate.events)

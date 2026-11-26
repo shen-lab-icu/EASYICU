@@ -158,7 +158,7 @@ def _finite_float(text: str) -> float:
 def _read_results(ctx: ToolContext) -> ResultsDocument:
     data = json.loads(_read(ctx.workspace, _RESULTS), object_pairs_hook=_unique_fields,
                       parse_float=_finite_float, parse_constant=_finite_float)
-    return ResultsDocument.model_validate(data, strict=True)
+    return ResultsDocument.model_validate(data, strict=True, context={"min_cell": ctx.config.min_cell})
 
 
 def _results_unreadable() -> _Finding:
@@ -391,7 +391,7 @@ def _result_numbers(document: ResultsDocument, *, evidence: bool = False) -> Ite
 
 
 def _small_cell_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
-    threshold = max(ctx.config.min_cell, _MIN_CELL)
+    threshold = max(ctx.config.min_cell, document.min_cell)
     for value, scale, location in _result_numbers(document):
         if scale == "count" and 0 <= value < threshold and value == value.to_integral_value():
             yield _finding("small_cell_statistics", "The results disclose a count below the privacy threshold.",

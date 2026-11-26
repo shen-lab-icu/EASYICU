@@ -348,7 +348,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
         else:
             tool, advisory = spec.name, spec.group == "validators" or name == "pe_validators_discovery"
             try:
-                params = spec.params.model_validate(args)
+                params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
                 token = _RUNNING_TOOL.set(True)
                 try:
                     res = spec.run(params, ctx)
