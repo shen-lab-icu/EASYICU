@@ -184,11 +184,14 @@ def run_layers(ctx, spec, batch, results, errors):
                     item = ctx.load([spec.key], batch, tables=True)[spec.key]
                     frame = unwrap(item)
                     time_col = getattr(item, "index_column", None)
-                    # The L1 adapter casts empty times to float, which pandas rejects for timedeltas.
+                    # The L1 adapter casts empty times to float, which pandas rejects for datetimelike dtypes.
                     if (
                         not frame.empty
                         or time_col not in frame
-                        or not pd.api.types.is_timedelta64_dtype(frame[time_col])
+                        or not (
+                            pd.api.types.is_datetime64_any_dtype(frame[time_col])
+                            or pd.api.types.is_timedelta64_dtype(frame[time_col])
+                        )
                     ):
                         raise
                     values = reduce_window(item, spec.key, window, spec.aggregation)

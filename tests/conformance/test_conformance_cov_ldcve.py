@@ -100,7 +100,8 @@ def test_inbox_gate_whole_line_only(monkeypatch):
             assert exc.code == want
 
 
-def test_ggt_l1_empty_timedelta_window(monkeypatch):
+@pytest.mark.parametrize("time_dtype", ["datetime64[us]", "timedelta64[ns]"])
+def test_ggt_l1_empty_datetimelike_window(monkeypatch, time_dtype):
     from types import SimpleNamespace
 
     from easyicu.pi_engine import tools_data
@@ -110,7 +111,7 @@ def test_ggt_l1_empty_timedelta_window(monkeypatch):
     batch = pd.Index([1], name=core.ID)
     frame = pd.DataFrame({
         core.ID: pd.Series(dtype="int64"),
-        "charttime": pd.Series(dtype="timedelta64[ns]"),
+        "charttime": pd.Series(dtype=time_dtype),
         "ggt": pd.Series(dtype="float64"),
     })
     item = SimpleNamespace(data=frame, index_column="charttime", value_column="ggt")
