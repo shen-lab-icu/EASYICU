@@ -64,7 +64,7 @@ from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
 from .guard import safe_text
-from .receipts import write_cohort_flow
+from .receipts import read_analysis, record_failed_build, write_cohort_flow
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -74,6 +74,7 @@ _DIALYSIS_UNAVAILABLE = "history source not captured in this DB/extract"
 _FIXED_FOLLOWUP = {endpoint.followup_concept for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()}
 _ICU_FOLLOWUP = "icu_followup_hours"
 _ICU_DEATH_TIME = "icu_death_time_hours"
+_SEPSIS_CRITERIA = frozenset({"sep3", "sep3_sofa1", "sep3_sofa2", "susp_inf"})
 ABSENCE_SEMANTICS_METADATA = b"easyicu.pi_engine.absence_semantics"
 LANDMARK_HOURS_METADATA = b"easyicu.pi_engine.landmark_hours"
 LandmarkHours = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
@@ -329,7 +330,15 @@ class Window(EmptyParams):
         return self
 
 
-class CohortCriterion(BaseModel):
+class _Deviatable(BaseModel):
+    deviation: SkipJsonSchema[DeclaredText | None] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_deviation(self, handler):
+        return {k: v for k, v in handler(self).items() if k != "deviation" or v is not None}
+
+
+class CohortCriterion(_Deviatable):
     model_config = ConfigDict(extra="forbid")
     action: Literal["include", "exclude"]
     key: str
@@ -347,7 +356,7 @@ DeclaredText = Annotated[str, Field(max_length=300, strict=True), AfterValidator
 AssessableNegative = Literal["assessable_negative"]
 
 
-class ConceptColumn(GetParams):
+class ConceptColumn(GetParams, _Deviatable):
     absence: Literal["as_recorded"] | SkipJsonSchema[AssessableNegative] | None = None
     window: Window | None = Field(default=None, description="Half-open hours from ICU admission.")
     aggregation: Literal["mean", "median", "min", "max", "first", "last", "sum", "count", "any"] | None = None
@@ -646,7 +655,15 @@ def _infection_captured(profile, database, source):
     )
 
 
-def _load_column(
+def _load_column(column: ConceptColumn, *args, **kwargs):
+    try:
+        return _load_column_inner(column, *args, **kwargs)
+    except _ColumnError as exc:
+        exc.detail.setdefault("column", column.key)
+        raise
+
+
+def _load_column_inner(
     column: ConceptColumn, database: str, source: Path, id_col: str, stays: list, *, clip=None,
     sofa_inputs: tuple[str, ...] = (),
 ):
@@ -1022,7 +1039,44 @@ def _landmark_error(exc: "_ColumnError") -> ToolResult:
                       data={"reason": str(exc), **exc.detail})
 
 
+def _win_dict(w: Window) -> dict[str, float]:
+    return {"start_hours": w.start_hours, "end_hours": w.end_hours}
+
+
+def _check_window_guards(params: BuildTableParams, items: list, ctx: ToolContext) -> ToolResult | None:
+    prior_map = {
+        k: (w, prev.get("column") or k, prev["error_code"])
+        for prev in read_analysis(ctx).get("failed_builds", [])
+        if isinstance(prev, dict)
+        for k, w in prev.get("windows", {}).items()
+    }
+    for item in items:
+        if item.window is None or item.deviation is not None:
+            continue
+        cur = _win_dict(item.window)
+        if (hit := prior_map.get(item.key)) and hit[0] != cur:
+            prior, missing, err = hit
+            msg = f"Window changed for {item.key} after {err} on {missing}; declare deviation."
+            return ToolResult(status="error", error_code="pe_window_fallback", summary=msg, data={"column": item.key, "failed_column": missing, "prior_error_code": err, "prior_window": prior, "window": cur})
+    for c in params.population.criteria:
+        if c.key in _SEPSIS_CRITERIA and c.window.end_hours <= 0 and c.deviation is None:
+            msg = f"Pre-ICU window for {c.key} ends at or before 0h; set landmark_hours or declare deviation."
+            return ToolResult(status="error", error_code="pe_criterion_window", summary=msg, data={"column": c.key, "reason": "pre_icu_sepsis_criterion", "window": _win_dict(c.window)})
+    return None
+
+
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+    items = [*params.population.criteria, *params.concepts, *params.outcome_columns()]
+    if (err := _check_window_guards(params, items, ctx)) is not None:
+        return err
+    res = _run_build_table(params, ctx)
+    if res.error_code in {"pe_column_unavailable", "pe_population_unavailable"}:
+        wins = {c.key: _win_dict(c.window) for c in items if c.window}
+        record_failed_build(ctx, {"error_code": res.error_code, "column": res.data.get("column"), "windows": wins})
+    return res
+
+
+def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     if any(
@@ -1301,6 +1355,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     "clip": clip_record,
                     "builder_terminal_clipping": clip is not None,
                 } if column.window else "stay-level"
+                if isinstance(window, dict) and column.deviation:
+                    window["deviation"] = column.deviation
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed,
