@@ -208,10 +208,9 @@ class SandboxPublishBlockedError(ValueError): ...
 def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
     if area == "figures":
         return guard.scan_figure_file(path, min_cell=min_cell)
-    ext = path.suffix.lower()
     if path.stat().st_size > 32 * 1024**2:
         return ["unsafe_artifact"]
-    return _scan_text(path.read_text(encoding="utf-8-sig"), ext, min_cell)
+    return _scan_text(path.read_text("utf-8-sig"), path.suffix.lower(), min_cell)
 
 
 def _json(pairs):
@@ -219,12 +218,13 @@ def _json(pairs):
     invalid = [guard._normalize(k) for k, v in obj.items() if type(v) is not int]
     if any(map(guard._is_count, invalid)) or any(map(guard._identifier, obj)):
         raise ValueError("row_like")
-    rows = () if guard._raw_counts(obj) else obj.values()
-    if guard._table(obj, 0, 1, 0):
+    rows = filter(dict.__instancecheck__, obj.values())
+    if table := guard._table(obj, 0, 1, 0):
         cols = obj["columns"]
         rows = (_json(zip(cols, r)) for r in obj["rows"] or [[0] * len(cols)])
-    rows = filter(dict.__instancecheck__, rows)
-    if not all(guard._raw_counts(r) or guard._table(r, 0, 1, 0) for r in rows):
+    rows = [r for r in rows if not (guard._raw_counts(r) or guard._table(r, 0, 1, 0))]
+    keys = [k for r in rows for k in r]
+    if rows and (table or not guard._raw_counts(obj) or len(keys) != len(set(keys))):
         raise ValueError("row_like")
     return obj
 
@@ -238,7 +238,7 @@ def _scan_text(text, ext, min_cell):
     elif (sep := {".csv": ",", ".tsv": "\t"}.get(ext, ext)) in set(",\t|;"):
         header, *rows = csv.reader(lines, delimiter=sep, strict=True)
         keys = list(map(guard._normalize, header))
-        if r := guard.scan_text_lines(re.sub("(_n|_count)?$", "=", k) for k in keys):
+        if r := guard.scan_text_lines(re.sub("(_n|_count)*$", "=", k) for k in keys):
             return r
         cells = [(k, v) for row in rows for k, v in zip(keys, row, strict=True)]
         counts = [v.strip() for k, v in cells if guard._is_count(k)]

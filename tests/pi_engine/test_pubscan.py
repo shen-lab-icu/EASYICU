@@ -113,6 +113,23 @@ from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _publish
             "results", "clean_ci.json", b'{"n":20,"ci":{"lower":1.1,"upper":2.3}}',
             None, id="json-counted-ci",
         ),
+        pytest.param(
+            "results", "counted_rows.json",
+            b'{"n":20,"r1":{"age":67,"sex":"F","lactate":4.2},"r2":{"age":54,"sex":"M","lactate":2.1}}',
+            "unsafe_artifact", id="counted-json-row-map",
+        ),
+        pytest.param(
+            "results", "clean_nested.json", b'{"n":20,"summary":{"cohort":"sepsis","unit":"mmol/L"},"ci":{"lower":1.1,"upper":2.3}}',
+            None, id="counted-json-disjoint-metadata",
+        ),
+        pytest.param(
+            "results", "bare_mixed_rows.json", b'[["a",20,67],["b",null,54]]',
+            "unsafe_artifact", id="bare-json-mixed-rows",
+        ),
+        pytest.param(
+            "results", "time_nc.csv", b"admit_time_n_count,age,lactate\n20,67,4.2\n",
+            "timestamp_blocked", id="csv-repeated-count-suffix",
+        ),
     ],
 )
 def test_publish_scans_batch(tmp_path, area, name, body, rule):
