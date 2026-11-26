@@ -239,13 +239,14 @@ def _window_row(record, role, rule, source_tables) -> str:
     window, clip = record.get("window"), None
     if isinstance(window, dict):
         start, end, basis = (window.get(k) for k in ("start_hours", "end_hours", "basis"))
-        clip = window.get("clip")
+        window = window.copy()
+        clip = window.pop("clip", None)
         if None not in (start, end) and window.get("bounds") == "half-open":
             window = f"[{start}, {end})" + (f" ({basis})" if basis else "")
     cells = [record["key"], role, window, clip, record.get("aggregation")]
     cells.extend((rule or None, source_tables))
     values = ["—" if v is None else _display(v).replace("|", r"\|") for v in cells]
-    return f"| {' | '.join(values)} |"
+    return f"| {' | '.join(' '.join(value.splitlines()) for value in values)} |"
 
 
 
@@ -261,7 +262,7 @@ def render_definitions(builds: list[dict], roles: dict[str, str] | None = None) 
             keys = ("threshold", "dose_rule", "dose", "groups")
             rule = {key: record[key] for key in keys if record.get(key) is not None}
             windows.append((record, role, rule, record.get("source_tables")))
-            reasons = record.get("null_reasons", {})
+            reasons = record.get("null_reasons") or {}
             fields = (
                 f"{key.replace('_', ' ').capitalize()} = "
                 f"{reasons[key] if value is None else _display(value)}"
@@ -279,6 +280,6 @@ def render_definitions(builds: list[dict], roles: dict[str, str] | None = None) 
                 lines.append("  - " + " | ".join(slots))
     if any(role or rule or sources for _, role, rule, sources in windows):
         cols = "| Concept | Role | Window | Clip | Aggregation | Rule | Source tables |"
-        lines += ["", "#### Observation windows", "", cols, "| ---" * 7 + " |"]
+        lines += ["", "#### Observation windows", "", cols, "| --- " * 7 + "|"]
         lines.extend(_window_row(*row) for row in windows)
     return "\n".join(lines)

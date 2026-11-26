@@ -1,4 +1,5 @@
 import pytest
+from pydantic import create_model
 from test_g7_methods_renderer import call, render as render, section
 from easyicu.pi_engine import discovery_safeguards, tools_results
 from easyicu.pi_engine.builder_definitions import render_definitions
@@ -61,6 +62,20 @@ def test_windows():
     window = {"start_hours": 0, "end_hours": 24, "basis": "icu", "bounds": "half-open", "clip": {"enabled": True}}
     records = [{"key": "synthetic_exp", "role": "exposure", "window": window, "aggregation": "mean", "null_reasons": {}},
                {"key": "other", "window": "stay-level", "null_reasons": {}}]
+    fallback_window = {"start_hours": 0, "end_hours": 24, "clip": {"end": "icu_discharge"}}
+    fallback = {"key": "k2", "role": "exposure", "window": fallback_window, "aggregation": "mean", "null_reasons": {}}
+    multiline = {"key": "k4", "role": "exposure", "threshold": "a\nb", "null_reasons": {}}
+    records.extend([fallback, multiline])
     markdown = render_definitions([{"path": "synthetic", "definitions": records}])
     assert "| Concept | Role | Window | Clip | Aggregation | Rule | Source tables |" in markdown
     assert all(item in markdown for item in ("[0, 24) (icu) |", "enabled", "| mean |", "| other | — | stay-level | — |"))
+    assert "| --- | --- | --- | --- | --- | --- | --- |" in markdown.splitlines()
+    assert "| k2 | exposure | start hours = 0, end hours = 24 | end = icu_discharge | mean | — | — |" in markdown.splitlines()
+    assert "| k4 | exposure | — | — | — | threshold = a b | — |" in markdown.splitlines()
+
+
+@pytest.mark.parametrize("dumped", [True, False], ids=["dict", "model"])
+def test_explicit_null_reasons(dumped):
+    model = create_model("SynthDef", key=(str, "k1"), threshold=(float | None, None), null_reasons=(dict | None, None))()
+    record = model.model_dump() if dumped else model
+    assert "- **k1** (t.parquet)." in render_definitions([{"path": "t.parquet", "definitions": [record]}])
