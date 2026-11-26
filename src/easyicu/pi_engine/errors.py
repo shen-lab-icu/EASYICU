@@ -13,7 +13,9 @@ _NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:[.,]\d+)*(?![A-Za-z_])")
 
 def mask(text: str, limit: int = 160) -> str:
     """Paths, long hex tokens and standalone numbers masked; only plain punctuation kept."""
-    reason = re.match(r"^([a-z][a-z0-9_]*):", text)
+    if not text.strip():
+        return ""
+    reason = re.match(r"^([a-z][a-z0-9]*_[a-z0-9_]*):", text)
     if reason:
         text = reason.group(1)
     text = _NUMBER.sub("#", _HEX_TOKEN.sub("<id>", _PATH.sub("<path>", text)))
@@ -55,8 +57,13 @@ def validation_fields(exc: BaseException) -> list[str] | None:
     if not isinstance(exc, ValidationError):
         return None
     return [
-        f"{mask('.'.join(str(part) for part in error['loc']))}: {mask(error['msg'])}"[
+        f"{_mask_location('.'.join(str(part) for part in error['loc']))}: {mask(error['msg'], 200)}".strip()[
             :200
         ]
         for error in exc.errors(include_input=False, include_url=False)
     ][:12]
+
+
+def _mask_location(text: str) -> str:
+    text = _NUMBER.sub("#", _HEX_TOKEN.sub("<id>", _PATH.sub("<path>", text)))
+    return re.sub(r"[^A-Za-z0-9_ <>#'.:,()=-]", "", text)
