@@ -84,8 +84,8 @@ def test_row105_data_source_typed_payload(tmp_path: Path) -> None:
     assert rec_u["auto_accepted"] is False and rec_u["payload"] == {"databases": ["synth_b"]}
 
     q_untyped = [{"id": "db", "prompt": "DB?", "options": [{"value": "synth_a", "label": "A"}]}]
-    _, rec_m = _invoke(tmp_path / "m", {"confirm_point": "data_source", "questions": q_untyped})
-    assert rec_m["auto_accepted"] is True and rec_m["payload"] == {"databases": []}
+    err, receipt = _exec_node(tmp_path / "m", {"confirm_point": "data_source", "questions": q_untyped})
+    assert err["isError"] is True and not receipt.exists()
 
 
 def test_row103_study_design_eligibility_scope_payload(tmp_path: Path) -> None:
@@ -101,8 +101,8 @@ def test_row103_study_design_eligibility_scope_payload(tmp_path: Path) -> None:
     assert rec_u["payload"]["eligibility_scope"] == "adult_all_stays"
 
     q_untyped = [{"id": "design", "prompt": "Proceed?", "options": [{"value": "proceed", "label": "Go"}]}]
-    _, rec_m = _invoke(tmp_path / "m", {"confirm_point": "study_design", "questions": q_untyped})
-    assert rec_m["payload"] == {"eligibility_scope": None, "eligibility_options": []}
+    err, receipt = _exec_node(tmp_path / "m", {"confirm_point": "study_design", "questions": q_untyped})
+    assert err["isError"] is True and not receipt.exists()
 
 
 def test_row104_export_deliverables_payload(tmp_path: Path) -> None:
@@ -116,8 +116,8 @@ def test_row104_export_deliverables_payload(tmp_path: Path) -> None:
     assert rec_u["auto_accepted"] is False and rec_u["payload"] == {"deliverables": ["report.md"]}
 
     q_untyped = [{"id": "export", "prompt": "Export?", "options": [{"value": "export_now", "label": "Now"}]}]
-    _, rec_m = _invoke(tmp_path / "m", {"confirm_point": "export", "questions": q_untyped})
-    assert rec_m["auto_accepted"] is True and rec_m["payload"] == {"deliverables": []}
+    err, receipt = _exec_node(tmp_path / "m", {"confirm_point": "export", "questions": q_untyped})
+    assert err["isError"] is True and not receipt.exists()
 
 
 def test_selector_wins_and_unoffered_payload_rejected(tmp_path: Path) -> None:
@@ -157,6 +157,30 @@ def test_runtime_type_and_db_validation_no_typeerror(tmp_path: Path, case: str, 
     out, receipt = _exec_node(tmp_path / case, params, extra_env=extra_env)
     assert out["isError"] is True and out["details"]["cancelled"] is True
     assert "Expected:" in out["text"] and not receipt.exists()
+
+
+@pytest.mark.parametrize(("point", "key", "value", "payload"), [
+    ("data_sources", "data_source", "miiv", {}),
+    ("", "data_source", "miiv", {}),
+    ("data_source", "db", "miiv", {}),
+    ("data_source", "data_source", " , ", {}),
+    ("data_source", "databases", ",,,", {}),
+    ("data_source", "data_source", "miiv", {"payload": {"database": ["eicu"]}}),
+    ("data_source", "data_source", "miiv", {"payload": {"databases": []}}),
+    ("data_source", "data_source", "miiv", {"payload": {}}),
+    ("study_design", "eligibility_scope", "all", {"payload": {"eligibility_options": []}}),
+    ("study_design", "eligibility_scope", " ", {}),
+    ("study_design", "note", "yes", {}),
+    ("study_design", "eligibility_scope", "all", {"payload": {"eligibility_scope": " "}}),
+    ("export", "note", "yes", {"payload": {"unrecognized": ["synthetic_export"]}}),
+    ("export", "deliverables", "figure", {"payload": {"deliverables": []}}),
+])
+def test_invalid_confirmation_never_persists(tmp_path, point, key, value, payload):
+    params = {"confirm_point": point, "questions": [
+        {"id": key, "prompt": "Choose", "options": [{"value": value, "label": "Choice"}]},
+    ], **payload}
+    out, receipt = _exec_node(tmp_path, params, extra_env={"EASYICU_BOUND_DATABASES": "miiv"})
+    assert out["isError"] is True and not receipt.exists()
 
 
 def test_database_list_deduplication_and_custom_questionnaire_unchanged(tmp_path: Path) -> None:

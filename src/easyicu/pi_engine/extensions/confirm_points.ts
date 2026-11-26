@@ -44,19 +44,34 @@ function buildTypedPayload(
 	point: ConfirmPoint | "custom", params: QuestionnaireInput, answers?: Array<{ id: string; value: string }>,
 ): { payload?: ConfirmPayload; error?: string } {
 	const p = params?.payload;
-	if (!params || typeof params !== "object" || !Array.isArray(params.questions) || !params.questions.length || params.questions.some((q) => !q || typeof q.id !== "string" || !q.id.trim() || typeof q.prompt !== "string" || !Array.isArray(q.options) || !q.options.length || q.options.some((o) => !o || typeof o.value !== "string" || typeof o.label !== "string")) || (p !== undefined && (typeof p !== "object" || p === null || Array.isArray(p)))) return { error: "invalid input" };
+  if (params?.confirm_point !== undefined && !CONFIRM_POINTS.includes(params.confirm_point)) {
+    return { error: "unknown confirmation point" };
+  }
+	if (!params || typeof params !== "object" || !Array.isArray(params.questions) || !params.questions.length || !params.questions.length || params.questions.some((q) => !q || typeof q.id !== "string" || !q.id.trim() || typeof q.prompt !== "string" || !Array.isArray(q.options) || !q.options.length || !q.options.length || q.options.some((o) => !o || typeof o.value !== "string" || !o.value.trim() || typeof o.label !== "string")) || (p !== undefined && (typeof p !== "object" || p === null || Array.isArray(p)))) return { error: "invalid input" };
+  const keys = Object.keys(p ?? {});
+  if (p !== undefined && !keys.length) return { error: "empty checkpoint payload" };
 	if (point === "data_source" || point === "export") {
 		const isDb = point === "data_source", q = params.questions.find((i) => (isDb ? ["databases", "data_source"] : ["deliverables"]).includes(i.id)), offered = q ? q.options.map((o) => splitValues(o.value)) : [], bound = isDb ? splitValues(process.env.EASYICU_BOUND_DATABASES || process.env.EASYICU_SOURCE_DB) : [];
+    const key = isDb ? "databases" : "deliverables";
+    if (keys.some(k => k !== key)) return { error: `unknown ${key} payload key` };
 		const raw = isDb ? p?.databases : p?.deliverables, explicit = raw === undefined ? undefined : cleanList(raw), vals = q ? splitValues(answers?.find((a) => a.id === q.id)?.value) : (explicit ?? []);
 		if (raw !== undefined && (!explicit?.length || (q && !offered.some((o) => o.length === explicit.length && o.every((x) => explicit.includes(x)))) || (isDb && (bound.length ? !explicit.every((d) => bound.includes(d)) : !q && !explicit.every((d) => ["miiv", "mimic", "eicu", "hirid", "aumc", "sic", "miiv_demo", "mimic_demo", "eicu_demo", "sic_demo"].includes(d)))))) return { error: `invalid ${isDb ? "databases" : "deliverables"}` };
+    if (answers && !vals.length) return { error: `missing ${key}` };
 		return isDb && answers && bound.length && vals.some((d) => !bound.includes(d)) ? { error: "unbound database" } : { payload: isDb ? { databases: vals } : { deliverables: vals } };
 	}
 	if (point === "study_design") {
+    if (keys.some(k => k !== "eligibility_scope" && k !== "eligibility_options")) {
+      return { error: "unknown study design payload key" };
+    }
 		const q = params.questions.find((item) => item.id === "eligibility_scope"), offered = q ? (cleanList(q.options.map((o) => o.value)) ?? []) : [], expOpts = p?.eligibility_options === undefined ? undefined : cleanList(p.eligibility_options), eligibility_options = q ? offered : (expOpts ?? []), rawScope = p?.eligibility_scope, expScope = typeof rawScope === "string" ? rawScope.trim() : null;
-		if ((p?.eligibility_options !== undefined && (!expOpts || (q && !expOpts.every((x) => offered.includes(x))))) || (rawScope !== undefined && (!expScope || !eligibility_options.includes(expScope)))) return { error: "invalid eligibility payload" };
-		return { payload: { eligibility_scope: q ? (answers?.find((a) => a.id === q.id)?.value.trim() || null) : expScope, eligibility_options } };
+		if ((p?.eligibility_options !== undefined && (!expOpts?.length || (q && !expOpts.every((x) => offered.includes(x))))) || (rawScope !== undefined && (!expScope || !eligibility_options.includes(expScope)))) return { error: "invalid eligibility payload" };
+    const scope = q ? (answers?.find(a => a.id === q.id)?.value.trim() || null) : expScope;
+    if (answers && (!scope || !eligibility_options.length)) {
+      return { error: "eligibility scope and options are required" };
+    }
+    return { payload: { eligibility_scope: scope, eligibility_options } };
 	}
-	return {};
+  return keys.length ? { error: "unexpected questionnaire payload" } : {};
 }
 
 function isHeadless(hasUI: boolean): boolean {
