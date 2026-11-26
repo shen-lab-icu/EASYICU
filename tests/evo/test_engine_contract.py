@@ -1,9 +1,24 @@
 import json
 import os
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
 from tools.evo import stub_round
+
+
+@pytest.mark.parametrize("timeout", [False, True], ids=["exit", "timeout"])
+def test_persistent_group(tmp_path, monkeypatch, capsys, timeout):
+    code = stub_round.subprocess.TimeoutExpired("engine", 1) if timeout else 1
+    engine = MagicMock(**{"__enter__.return_value.wait.side_effect": [code]})
+    fake = Mock(**(vars(stub_round.subprocess) | {"Popen": lambda *args, **kw: engine}))
+    monkeypatch.setattr(stub_round, "subprocess", fake)
+    monkeypatch.setattr(stub_round, "killpg", Mock())
+    monkeypatch.setattr(stub_round, "sleep", Mock())
+    stub_round._synthetic(tmp_path, "probes")
+    stop = json.loads((tmp_path / "ledger/ledger.jsonl").read_text().splitlines()[-1])
+    assert (stop["kind"], stop["reason"]) == ("stop", "engine_group_not_empty")
+    assert capsys.readouterr().out.strip() == f"stop={stop['reason']}"
 
 
 @pytest.fixture
