@@ -41720,6 +41720,7 @@
   "sources": {}
  },
  "nsaid": {
+  "definition_version": "v2",
   "class_name": "lgl_cncpt",
   "description": "systemic non-steroidal anti-inflammatory drug administration (non-aspirin COX inhibitors)",
   "category": "medications",
@@ -41742,6 +41743,20 @@
      "excluded_statuses": [
       "Rewritten"
      ]
+    },
+    {
+      "table": "emar",
+      "sub_var": "medication",
+      "val_var": "event_txt",
+          "index_var": "charttime",
+      "regex": "(?i)(?:^|[^a-z0-9])(?:aspirin|bromfenac|celecoxib|diclofenac|diflunisal|etodolac|fenoprofen|flurbiprofen|ibuprofen|indomethacin|ketoprofen|mefenamic acid|meloxicam|nabumetone|naproxen|nepafenac|oxaprozin|piroxicam|sulindac|tolmetin|ketorolac|toradol)(?:$|[^a-z0-9])",
+      "extra_vars": [
+        "event_txt",
+        "emar_id",
+        "emar_seq",
+        "pharmacy_id"
+      ],
+      "callback": "emar_nsaid_administration"
     }
    ],
    "aumc": [

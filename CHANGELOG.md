@@ -11,6 +11,10 @@
   eICU `ventilator` with a `ValueError`. The default module selection includes both.
   See `docs/extraction_resource_strategy.md`, item 12.
 
+### Definition changes
+
+- `nsaid@v1 → @v2`: MIMIC-IV adds dose-confirmed systemic eMAR NSAID administration alongside ICU ketorolac, MIMIC-IV eMAR and mimic-code NSAID vocabulary (c7e07560). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier).
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.

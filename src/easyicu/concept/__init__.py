@@ -6541,7 +6541,10 @@ class ConceptResolver:
                     point_rows = pd.DataFrame()
                     expansion_input = combined
                     if (
-                        concept_name in MIXED_POINT_WINDOW_CONCEPTS
+                (
+                    concept_name in MIXED_POINT_WINDOW_CONCEPTS
+                    or any(src.callback == "emar_nsaid_administration" for src in sources)
+                )
                         and end_col in combined.columns
                         and index_column in combined.columns
                     ):
