@@ -274,11 +274,16 @@ def test_unchanged_cache_hit_rechecks_binding(snapshot, monkeypatch, case):
     assert not snapshot.hashes
 
 
-@pytest.mark.parametrize("selected", ["member", "directory"])
+@pytest.mark.parametrize("selected", ["member", "directory", "future-mtime"])
 def test_racy_timestamps_are_rehashed_until_aged(snapshot, monkeypatch, selected):
     root = Path(snapshot.entry["path"])
-    target = snapshot.member if selected == "member" else root
+    target = root if selected == "directory" else snapshot.member
     cutoff = max(target.stat().st_ctime_ns, target.stat().st_mtime_ns)
+    if selected == "future-mtime":
+        cutoff += 1_000_000_000
+        os.utime(target, ns=(cutoff + 1, cutoff + 1))
+        sig = tools_data._stat_signature
+        monkeypatch.setattr(tools_data, "_stat_signature", lambda i: (*sig(i)[:4], 0))
     if selected == "member":
         assert target.stat().st_ctime_ns == cutoff
     _set_cutoff(monkeypatch, cutoff)

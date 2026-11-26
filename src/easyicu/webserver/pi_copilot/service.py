@@ -1618,7 +1618,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 status_code=403,
             )
         source = (
-            {"path": bound["path"], "database": bound["database"], "format": bound.get("format") or "auto"}
+            {
+                "path": bound["path"],
+                "database": bound["database"],
+                "format": bound.get("format") or "auto",
+            }
             if isinstance(bound, Mapping) and bound.get("path") and bound.get("database")
             else {}
         )
