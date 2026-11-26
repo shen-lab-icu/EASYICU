@@ -101,3 +101,55 @@ def test_capture_stderr(task, tmp_path, monkeypatch):
     assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
     assert (kept / "0/codex.stderr.log").read_text() == "synthetic diagnostic\n"
     assert json.loads((out / "status.json").read_text())["cause"]["stderr_tail"] == "synthetic diagnostic"
+
+
+@pytest.mark.parametrize("swap", ["symlink", "nonempty", "mode", "replaced"])
+def test_custody_changed_during_run(task, tmp_path, monkeypatch, swap):
+    kept, victim = tmp_path / "kept", tmp_path / "victim"
+    kept.mkdir(mode=0o700)
+    victim.mkdir(mode=0o700)
+    def changed(_item, root, **_kwargs):
+        (root / "marker").write_text("synthetic")
+        if swap == "symlink":
+            kept.rmdir()
+            kept.symlink_to(victim)
+        elif swap == "replaced":
+            kept.rename(tmp_path / "original")
+            kept.mkdir(mode=0o700)
+        elif swap == "mode":
+            kept.chmod(0o755)
+        else:
+            (kept / "intruder").write_text("synthetic")
+        return 7
+    monkeypatch.setattr(evo.launcher(), "run_engine_pi", changed)
+    out = tmp_path / "out"
+    assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
+    status = json.loads((out / "status.json").read_text())
+    assert status["reason"] == "engine_run_failed" and status["cause"]["exit_code"] == 7
+    assert status["custody_error"] == "copy_failed" and "kept_path" not in status
+    assert not (victim / "0/marker").exists()
+
+
+def test_custody_exclusions_and_private_parents(task, tmp_path, monkeypatch):
+    def failed(_item, root, **_kwargs):
+        for name in ("bridge/gateway.sock", "pi_config/pi_skills/secret"):
+            p = root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.touch()
+        return 7
+    monkeypatch.setattr(evo.launcher(), "run_engine_pi", failed)
+    out, kept = tmp_path / "out", tmp_path / "newparent/kept"
+    assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
+    assert kept.parent.stat().st_mode & 0o777 == 0o700
+    assert kept.stat().st_mode & 0o777 == 0o700
+    assert not list(kept.rglob("gateway.sock")) and not list(kept.rglob("pi_skills"))
+
+
+@pytest.mark.parametrize("kind", ["nested_out", "ancestor_symlink"])
+def test_custody_rejects_overlaps_and_symlink_ancestors(task, tmp_path, kind):
+    out = tmp_path / "out"
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    kept = out / "child" if kind == "nested_out" else link / "child"
+    assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
+    assert not out.exists()

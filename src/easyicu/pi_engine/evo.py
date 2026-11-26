@@ -322,12 +322,22 @@ def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
                 continue
             if field == "launch_error":
                 meter = json.loads(path.read_text())
-                cause.update({key: meter[key] for key in ("cap_hit", "cap_kind") if key in meter})
+                if not isinstance(meter, dict):
+                    continue
+                if isinstance(meter.get("cap_hit"), bool):
+                    cause["cap_hit"] = meter["cap_hit"]
+                if isinstance(meter.get("cap_kind"), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", meter["cap_kind"]):
+                    cause["cap_kind"] = meter["cap_kind"]
                 value = meter.get(field)
             else:
                 value = None
                 for line in path.read_text().splitlines():
-                    value = json.loads(line).get("type")
+                    try:
+                        phase = json.loads(line).get("type")
+                        if isinstance(phase, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", phase):
+                            value = phase
+                    except (ValueError, AttributeError):
+                        continue
             if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", value):
                 cause[field] = value
         except (OSError, ValueError, AttributeError):
@@ -337,22 +347,61 @@ def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
         if not path.is_symlink():
             with path.open("rb") as stream:
                 stream.seek(0, os.SEEK_END)
-                stream.seek(max(0, stream.tell() - 2048))
-                cause["stderr_tail"] = mask(stream.read().decode("utf-8", errors="replace"), limit=2048)
+                start = max(0, stream.tell() - 65536)
+                stream.seek(start)
+                if start:
+                    stream.readline()
+                masked = mask(stream.read().decode("utf-8", errors="replace"), limit=65536)
+                if len(masked) > 2048:
+                    cut = len(masked) - 2048
+                    masked = masked[cut:] if masked[cut - 1].isspace() else masked[cut:].partition(" ")[2]
+                cause["stderr_tail"] = masked
     except OSError:
         pass
     return cause
+
+
+def _custody_copy(scratch: Path, keep: Path, original) -> None:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for part in keep.parts[1:-1]:
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                os.mkdir(part, 0o700, dir_fd=fd)
+                child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        if original is None:
+            os.mkdir(keep.name, 0o700, dir_fd=fd)
+        child = os.open(keep.name, flags, dir_fd=fd)
+        os.close(fd)
+        fd = child
+        current = os.fstat(fd)
+        if (original is not None and (current.st_dev, current.st_ino) != original
+                or current.st_uid != os.getuid() or current.st_mode & 0o7777 != 0o700 or os.listdir(fd)):
+            raise OSError("custody changed")
+        os.mkdir("attempt", 0o700, dir_fd=fd)
+        child = os.open("attempt", flags, dir_fd=fd)
+        os.close(fd)
+        fd = child
+        shutil.copytree(scratch, f"/proc/self/fd/{fd}/data", symlinks=True,
+                        ignore=shutil.ignore_patterns("skills", "gateway.sock", "pi_skills"))
+    finally:
+        os.close(fd)
 
 
 def _run(args) -> int:
     root, out, skills = args.task_dir.resolve(), args.out_dir.resolve(), args.skills_dir.resolve()
     launch = launcher()
     selected = args.keep_failed_dir or (Path(value) if (value := os.environ.get("EASYICU_EVO_KEEP_FAILED_DIR")) else None)
-    keep = selected.resolve() if selected else None
-    if keep and (selected.is_symlink() or not launch.private_root(keep) or (keep.exists() and
-                 (not keep.is_dir() or keep.stat().st_mode & 0o7777 != 0o700 or any(keep.iterdir()))) or out.is_relative_to(keep)
+    keep = Path(os.path.abspath(selected)) if selected else None
+    if keep and (any(path.is_symlink() for path in (keep, *keep.parents)) or not launch.private_root(keep) or (keep.exists() and
+                 (not keep.is_dir() or keep.stat().st_uid != os.getuid() or keep.stat().st_mode & 0o7777 != 0o700 or any(keep.iterdir()))) or out.is_relative_to(keep) or keep.is_relative_to(out)
                  or any(keep.is_relative_to(source) for source in (root, skills))):
         return 1
+    original = (keep.stat().st_dev, keep.stat().st_ino) if keep and keep.exists() else None
     if not launch.private_root(out) or any(out.is_relative_to(source) for source in (root, skills)):
         return 1
     try:
@@ -432,7 +481,7 @@ def _run(args) -> int:
             status["keep_source"] = "flag" if args.keep_failed_dir else "env"
         if keep is not None and temp is not None:
             try:
-                shutil.copytree(scratch, keep, symlinks=True, dirs_exist_ok=keep.exists(), ignore=shutil.ignore_patterns("skills", "gateway.sock"))
+                _custody_copy(scratch, keep, original)
                 status["kept_path"] = str(keep)
             except (OSError, shutil.Error):
                 status["custody_error"] = "copy_failed"
