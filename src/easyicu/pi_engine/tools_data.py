@@ -704,6 +704,11 @@ def _load_column(
             progress=False,
             align_to_admission=True,
             availability_sink=availability,
+            **(
+                {"definition_versions": column.definition_versions}
+                if column.definition_versions
+                else {}
+            ),
         )
         item = tables[load_key]
     except Exception as exc:  # noqa: BLE001 - library failures become a masked, column-scoped reason

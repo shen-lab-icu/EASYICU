@@ -38,7 +38,7 @@ def test_public_loader_validates_pins_before_access(pins, error):
     ],
 )
 def test_routes_and_conflicts(key, pin, options):
-    kwargs = {options[0]: pin}
+    kwargs = {}
     assert resolve_definition_versions({key: pin}, kwargs) == ((key, f"{key}@{pin}"),)
     assert kwargs == dict.fromkeys(options, pin)
     with pytest.raises(ValueError, match=options[0]):
