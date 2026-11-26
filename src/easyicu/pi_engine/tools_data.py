@@ -727,8 +727,14 @@ def _load_column(
             f"through {ICU_TIME_POST_DISCHARGE_HOURS:g} hours after ICU discharge, with inclusive bounds."
         ))
     if column.window is None:
-        unique_bool = pd.api.types.is_bool_dtype(frame[key]) and frame[id_col].is_unique
-        if time_col is not None and not (_is_stay_outcome(key) and unique_bool):
+        point_stay_outcome = (
+            _is_stay_outcome(key)
+            and getattr(item, "dur_var", None) is None
+            and frame[key].dtype in (np.dtype(bool), pd.BooleanDtype())
+            and frame[id_col].notna().all()
+            and frame[id_col].is_unique
+        )
+        if time_col is not None and not point_stay_outcome:
             raise _ColumnError("A timed concept requires a window and aggregation.",
                                **_window_example(key, frame[key]))
         values = frame[[id_col, key]].copy()

@@ -1636,7 +1636,7 @@ def _logistic_separation(result: Any) -> Tuple[bool, str]:
                 | (probabilities >= 1.0 - _CERTAIN_PROBABILITY_TOLERANCE)
             )
         )
-        if certain and _binary_design_separated(result):
+        if certain:
             signals.append(
                 f"{certain} of {probabilities.size} fitted probabilities are "
                 "numerically 0 or 1"
@@ -1644,28 +1644,6 @@ def _logistic_separation(result: Any) -> Tuple[bool, str]:
     if not signals:
         return False, ""
     return True, "separation suspected: " + "; ".join(signals)
-
-
-def _binary_design_separated(result: Any) -> bool:
-    import numpy as np  # type: ignore
-    from scipy.optimize import linprog  # type: ignore
-
-    model = getattr(result, "model", None)
-    exog, endog = getattr(model, "exog", None), getattr(model, "endog", None)
-    if exog is None or endog is None:
-        return True
-    try:
-        p, se = np.asarray(result.params, float), np.asarray(result.bse, float)
-        x, y = np.asarray(exog, float), np.asarray(endog, float)
-        if not (np.isfinite(p).all() and np.isfinite(se).all()):
-            return True
-        if x.ndim != 2 or len(x) != len(y) or not np.isin(y, (0.0, 1.0)).all():
-            return True
-        s = (x / np.maximum(1.0, np.abs(x).max(0))) * (2.0 * y[:, None] - 1.0)
-        lp = linprog(-s.mean(0), -s, np.zeros(len(y)), bounds=(-1, 1), method="highs")
-        return not lp.success or float(-lp.fun) > 1e-9
-    except Exception:  # noqa: BLE001
-        return True
 
 
 def _conf_interval_for(
