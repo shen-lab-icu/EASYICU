@@ -84,13 +84,13 @@ def study_advisories(params, ctx, rows=0, counts=None, tags=None, *, verb=None):
         if verb:
             seen.add(f"pe_methods_{verb}")
             path = getattr(params, "table_path", None)
-            model = params.model
+            model = getattr(params, "model", None)
             build = journal.get("tables", {}).get(path)
             build = BuildTableParams.model_validate(build) if build else None
             cluster = getattr(model, "patient_cluster", getattr(model, "cluster", None))
             if primary and "pe_methods_describe" not in seen:
                 _add(out, "table_one_missing", "methods_describe", "Describe cohort.")
-            if verb in _REGRESSION and len(model.covariates) == 1:
+            if verb in _REGRESSION and model is not None and len(model.covariates) == 1:
                 if not getattr(model, "strata", ()):
                     msg = "Consider adjustment for prespecified confounders."
                     _add(out, "unadjusted_regression", f"methods_{verb}", msg)
@@ -121,6 +121,6 @@ def study_advisories(params, ctx, rows=0, counts=None, tags=None, *, verb=None):
         assess = primary and not seen & _MISSING and rows >= ctx.config.min_cell
         if assess and any(n * 10 > rows for n in nulls):
             _add(out, "high_missingness", "methods_missing_data", "Assess missingness.")
-    except Exception:
-        pass  # Advisory evidence is optional.
+    except (OSError, ValueError):
+        return out
     return out
