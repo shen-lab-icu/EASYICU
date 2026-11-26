@@ -60,15 +60,16 @@ def _unit_id(path, content=None):
 def inventory(root: Path) -> list[dict]:
     _gate(root.is_dir() and root.resolve() == root.absolute(), "path", IntegrityError)
     entries = []
-    for folder, suffix in UNITS.items():
+    for folder, suffix in (*UNITS.items(), (".", ".md")):
         _gate(not (root / folder).is_symlink(), "path", IntegrityError)
-        for path in sorted((root / folder).glob(f"*{suffix}")):
+        pattern = "easyicu-*.md" if folder == "." else f"*{suffix}"
+        for path in sorted((root / folder).glob(pattern)):
             _gate(path.is_file() and not path.is_symlink(), "path", IntegrityError)
             data = path.read_bytes()
             entry = {
                 "path": path.relative_to(root).as_posix(),
                 "unit_id": _unit_id(path, data),
-                "kind": "skill" if folder == "skills" else "validator",
+                "kind": "skill" if suffix == ".md" else "validator",
                 "sha256": sha256(data).hexdigest(),
             }
             entries.append(entry)
@@ -135,7 +136,8 @@ class GitApplier:
         tags = re.findall(rb"^(?:diff --git|---|\+\+\+) ([^\t\r\n]+)", header, re.M)
         _gate(tags in (paths, [b" ".join(paths), *paths]), "path")
         rel = Path(os.fsdecode(match[1]))
-        _gate(UNITS.get(rel.parent.as_posix()) == rel.suffix, "path")
+        root_skill = len(rel.parts) == 1 and rel.match("easyicu-*.md")
+        _gate(root_skill or UNITS.get(rel.parent.as_posix()) == rel.suffix, "path")
         path = root / rel
         ancestry = (path, *path.absolute().parents)
         _gate(not any(part.is_symlink() for part in ancestry), "path")
