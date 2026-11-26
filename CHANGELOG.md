@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 — unreleased
+## 0.1.5 — 2026-11-26 — pre-release
 
 - Known issue: in an export of selected modules, longitudinal modules need `outcome`
   in the same export, and eICU `ventilator` also needs `demographics`. Without them,
