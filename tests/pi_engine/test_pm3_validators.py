@@ -361,11 +361,17 @@ def test_aux_column_header_token_boundaries(delivery):
     t, r1 = doc.tables[0], [["AUROC", 0.82, 0.81, 0.79]]
     c1 = ["Metric", "MIMIC-IV", "HiRID", "Sensitivity"]
     c2 = ["Metric", "Sepsis cohort", "Baseline", "95% CI lower", "SE"]
-    r2 = [["Hazard ratio", 1.35, 1.2, 1.05, 0.12], ["AUROC", 0.81, 0.77, 0.7, 0.04]]
+    r2 = [["Hazard ratio", 1.35, 1.20, 1.05, 0.12], ["AUROC", 0.81, 0.77, 0.70, 0.04]]
     p1 = "MIMIC-IV AUROC was 0.82.\nHiRID AUROC was 0.81.\nSensitivity analysis AUROC was 0.79."
     p2 = "In the sepsis cohort, HR was 1.35.\nIn the sepsis cohort, AUROC was 0.81.\nBaseline HR was 1.20 and AUROC was 0.77.\nAUROC was 0.70.\nHR was 0.12.\nAUROC was 0.04."
     w2 = ["metric_claim_mismatch", "number_role_mismatch", "metric_claim_mismatch"]
-    for cols, rows, prose, want in ((c1, r1, p1, []), (c2, r2, p2, w2)):
+    c3 = "Metric|Sepsis|Clinical|Highest lactate|Low-dose|Baseline|Seizure".split("|")
+    r3 = [["AUROC", 0.81, 0.82, 0.83, 0.84, 0.85, 0.86], ["Hazard ratio", 1.11, 1.22, 1.33, 1.44, 1.55, 1.66]]
+    p3 = "Sepsis AUROC 0.81, Clinical AUROC 0.82, Highest lactate AUROC 0.83, Low-dose AUROC was 0.84 and HR was 1.44, Baseline AUROC 0.85, Seizure AUROC 0.86 and HR 1.66."
+    c4 = "Metric|Low-dose|High-dose|High-risk|Low-flow|High flow|CI low|CI high|95% CI upper|Lower 95%|low|high".split("|")
+    r4 = [["AUROC", 0.84, 0.83, 0.82, 0.81, 0.80, 0.71, 0.91, 0.92, 0.72, 0.73, 0.93]]
+    p4 = "Low-dose AUROC 0.84, High-dose AUROC 0.83, High-risk AUROC 0.82, Low-flow AUROC 0.81, High flow AUROC 0.80.\n" + "\n".join(f"AUROC was {v}." for v in (0.71, 0.91, 0.92, 0.72, 0.73, 0.93))
+    for cols, rows, prose, want in ((c1, r1, p1, []), (c2, r2, p2, w2), (c3, r3, p3, []), (c4, r4, p4, ["metric_claim_mismatch"] * 6)):
         t.title, t.columns, t.rows = "Table 2", cols, rows
         _write_results(delivery, **doc.model_dump())
         _write_manuscript(delivery, prose)
