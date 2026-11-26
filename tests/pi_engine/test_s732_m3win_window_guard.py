@@ -35,8 +35,8 @@ def synthetic(tmp_path, monkeypatch):
     los = pd.Series(3.0, index=ids)
     death = pd.Series(ids % 2 == 0, index=ids, dtype="boolean")
     dtime = pd.Series(60.0, index=ids).where(death)
-    st, src = {"fail": set(), "pre_n": 4}, {"database": "miiv", "path": str(tmp_path)}
-    cfg = EngineConfig(engine="pi")
+    st, cfg = {"fail": set(), "pre_n": 4, "n": {}}, EngineConfig(engine="pi")
+    src = {"database": "miiv", "path": str(tmp_path)}
     ctx = ToolContext("s", "r", tmp_path, src, cfg, tmp_path / "g")
     demo = SimpleNamespace(database="miiv")
     monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: demo)
@@ -46,27 +46,25 @@ def synthetic(tmp_path, monkeypatch):
     def load(keys, **kw):
         sel, out = kw["patient_ids"]["stay_id"], {}
         for k in [keys] if isinstance(keys, str) else list(keys):
-            if k in st["fail"]:
+            st["n"][k] = st["n"].get(k, 0) + 1
+            if k in st["fail"] or f"{k}:{st['n'][k]}" in st["fail"]:
                 raise RuntimeError(k)
             if k in {"los_icu", "icu_death"}:
                 s = los if k == "los_icu" else death
                 out[k] = s.loc[sel].rename(k).reset_index()
             elif k == "age":
                 out[k] = pd.DataFrame({"stay_id": sel, "age": 60.0})
-            elif k in _SKEY:
-                sub = [i for i in sel if i < 34]
-                t = [-6.0 if i < st["pre_n"] else 6.0 for i in sub]
-                df = pd.DataFrame({"stay_id": sub, "t": t, k: True})
-                out[k] = ICUTable(df, id_columns=["stay_id"], index_column="t")
             else:
-                v = np.linspace(1, 4, len(sel))
-                df = pd.DataFrame({"stay_id": sel, "t": 4.0, k: v})
+                sub = [i for i in sel if i < 34] if k in _SKEY else sel
+                t = [-6.0 if i < st["pre_n"] else 6.0 for i in sub]
+                v = True if k in _SKEY else np.linspace(1, 4, len(sel))
+                df = pd.DataFrame({"stay_id": sub, "t": t if k in _SKEY else 4.0, k: v})
                 out[k] = ICUTable(df, id_columns=["stay_id"], index_column="t")
         return out
 
     def deaths(*_, patient_ids):
-        f = pd.DataFrame({"icu_death": death, "icu_death_time_hours": dtime})
-        f = f.loc[patient_ids["stay_id"]].reset_index()
+        d = pd.DataFrame({"icu_death": death, "icu_death_time_hours": dtime})
+        f = d.loc[patient_ids["stay_id"]].reset_index()
         f.attrs["event_time_kind"] = "recorded"
         return f
 
@@ -74,6 +72,7 @@ def synthetic(tmp_path, monkeypatch):
     monkeypatch.setattr(icu_mortality, "load_icu_death", deaths)
 
     def go(name, concepts=None, criteria=None, lm=None, fail=None, **pop):
+        st["n"].clear()
         if fail:
             st["fail"].add(fail)
         req = {"name": name, "concepts": concepts or [_c()], "outcomes": ["icu_death"]}
@@ -98,9 +97,11 @@ def test_scope_recovery_and_collision(synthetic):
     cs, cr = [_c("sep3", 0, 12), _c()], [_cr("sep3", 0, 24)]
     assert go("m1", cs, cr, lm=24, fail="lact")["error_code"] == _CU
     assert go("m2", cs, cr, lm=24)["status"] == "ok"
+    assert go("m3", cs, cr, lm=24, fail="sep3:2")["error_code"] == _CU
+    assert go("m4", cs, cr, lm=24)["status"] == "ok"
     dup = [_cr("sep3", 0, 12), _cr("sep3", 12, 24)]
-    assert go("d1", _AGE, dup, lm=24, fail="sep3")["error_code"] == _PU
-    bad = [_cr("sep3", 0, 6), _cr("sep3", 12, 24)]
+    assert go("d1", _AGE, dup, lm=24, fail="sep3:2")["error_code"] == _PU
+    bad = [dup[0], _cr("sep3", 12, 18)]
     assert go("d2", _AGE, bad, lm=24)["error_code"] == _WF
     assert go("d3", _AGE, dup, lm=24)["status"] == "ok"
 
