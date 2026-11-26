@@ -17,6 +17,7 @@ from easyicu.research_agent.discovery.idea_mining import run_idea_mining_dry_run
 from easyicu.research_agent.discovery.idea_mining_data_first import generate_data_first_candidates
 from easyicu.research_agent.discovery.idea_mining_funnel import (
     LiteratureFunnelSpec,
+    _call_text_client,
     fetch_literature_funnel_source_materials,
 )
 from easyicu.research_agent.discovery.idea_scope import LiteratureScopeSpec
@@ -103,8 +104,6 @@ def _clean_signal(raw: Any, fallback: dict[str, Any] | None) -> dict[str, Any] |
 
 
 def _verify_quote(quote: Any, source: Any) -> dict[str, Any]:
-    if isinstance(source, (list, tuple)):
-        source = "\n\n".join(x for x in source if isinstance(x, str))
     if not isinstance(source, str) or not source.strip():
         return {"quote_verified": False, "quote_reason": "missing_source"}
     if not isinstance(quote, str) or not quote.strip():
@@ -121,10 +120,8 @@ def _verify_quote(quote: Any, source: Any) -> dict[str, Any]:
 def _src_text(m: Any, abstracts: Mapping[str, str] | None = None) -> str:
     if getattr(m, "source_text_role", None) == "fulltext_hash_only":
         return ""
-    txt = getattr(m, "source_text", None)
-    if isinstance(txt, str) and txt.strip():
-        return txt.strip()
-    return (abstracts or {}).get(m.citation.key, "")
+    txt = str(getattr(m, "source_text", None) or "").strip()
+    return txt or (abstracts or {}).get(m.citation.key, "")
 
 
 def _check_workflow(claims: Sequence[Any], dbs: set[str], rec: Any) -> dict[str, Any]:
@@ -216,17 +213,22 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_ou
     pilot_dbs = {_PILOT_DB[d.strip().lower()] for d in raw_dbs if d.strip().lower() in _PILOT_DB}
     search = src.get("search_client") or PubMedLiteratureClient()
     terms = [t.strip() for t in re.split(r"[.;\n]", params.topic) if t.strip()][:2] or [params.topic[:80]]
-    abstracts: dict[str, str] = {}
+    abstracts, raw_tc = {}, src.get("text_client")
     def _search(q: str, **kw: Any) -> Sequence[Any]:
         recs = (search.search if hasattr(search, "search") else search)(q, **kw)
         for r in recs:
-            ab = r.get("abstract") if isinstance(r, Mapping) else None
-            if isinstance(ab, str) and ab.strip():
+            if isinstance(r, Mapping) and isinstance(ab := r.get("abstract"), str):
                 k = str(r.get("key") or r.get("pmid") or r.get("id") or "").strip()
-                if k and k != "None":
+                if ab.strip() and k and k != "None":
                     abstracts[k] = ab.strip()
         return recs
-    materials = fetch_literature_funnel_source_materials(LiteratureFunnelSpec(base_scope=LiteratureScopeSpec(topic_terms=terms)), _search, text_client=src.get("text_client"), retmax_per_route=int(src.get("retmax_per_route", 10)))
+    def _read_text(cit: Any, route: Any = None) -> str:
+        try:
+            return _call_text_client(raw_tc, cit, route)
+        except Exception:
+            abstracts.pop(getattr(cit, "key", None), None)
+            return ""
+    materials = fetch_literature_funnel_source_materials(LiteratureFunnelSpec(base_scope=LiteratureScopeSpec(topic_terms=terms)), _search, text_client=_read_text if raw_tc is not None else None, retmax_per_route=int(src.get("retmax_per_route", 10)))
     if not materials:
         return []
     concepts = list(load_concept_catalog().keys()) if src.get("available_concepts") is None else src["available_concepts"]
@@ -264,9 +266,10 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_ou
         c_chk: dict[str, dict[str, Any]] = {}
         claims = _clean_claims(raw_claims, pilot_dbs, src_texts, c_chk)
         if checks_out is not None:
-            quote = (lit.source_quote if lit else None) or rec.gap_evidence_quote
-            q_chk = _verify_quote(quote, src_texts.get(rec.citation_key))
-            checks_out[rec.literature_idea_id] = {**q_chk, **_check_workflow(claims, pilot_dbs, rec), "claim_quote_checks": c_chk}
+            q = (lit.source_quote if lit else None) or rec.gap_evidence_quote
+            chk = _verify_quote(q, src_texts.get(rec.citation_key))
+            chk.update(_check_workflow(claims, pilot_dbs, rec), claim_quote_checks=c_chk)
+            checks_out[rec.literature_idea_id] = chk
         ideas.append({
             "idea_id": rec.literature_idea_id, "title": rec.candidate_topic,
             "rationale": (lit.rationale if lit else rec.go_no_go_reason) or rec.candidate_topic,
