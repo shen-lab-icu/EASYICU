@@ -23,7 +23,9 @@ _COUNTS = frozenset({
     "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
     "at_risk", "group_size", "cohort_size", "stays", "patients",
 })
-_DENOMINATORS = frozenset({"n", "count", "denominator", "sample_size", "n_rows", "n_total"})
+_DENOMINATORS = frozenset(
+    "n count denominator sample_size n_rows n_total total_n total_count cohort_size group_size stays patients".split()
+)
 _LABELS = frozenset({"label", "group", "name", "step", "key", "term", "variable", "column", "dtype", "title"})
 _STATS = frozenset({
     "mean", "median", "sd", "variance", "rate", "percent", "proportion", "estimate",
@@ -44,6 +46,7 @@ _TIME_OK = re.compile(r"^(?:time(?:_(?:origin|columns|zero|anchor|basis|unit|var
 _TIME_VAL = re.compile(r"(?<!\d)(?:\d{4}([-/])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|[12]\d|3[01])/\d{4})(?!\d)")
 _SMALL_TEXT = re.compile(r"\b(?:(?:[a-z0-9_]+_)?(?:n|count|events|records|excluded|cases|subjects|patients|stays)|n_[a-z0-9_]+|at_risk|group_size|cohort_size)\s*[:=]\s*(\d+)\b|\b(\d+)\s+(?:patients?|subjects?|stays?|observations?|rows?|records?|events?|cases?)\b", re.I)
 _ID_TOKEN = re.compile(r"(?<![\d.])\d{6,}(?!\d)")
+_DC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]\d\d:?\d\d)?")
 _META_DATE = frozenset({"description", "definition", "model_version", "citation"})
 # Ids of the tool's own artifacts (estimates, models, tables, figures). Their values are short labels that begin
 # with a letter; a numeric, long or blob-like value stays a possible person identifier and is withheld.
@@ -92,12 +95,13 @@ def _time_key(key: str) -> bool:
     return _TIME_OK.search(nk) is None and _TIME_KEY.search(nk) is not None
 
 
-def _time_val(v: Any, name: str = '') -> bool:
-    ep = type(v) is int and v >= 10**9 and len(str(v)) in (10, 13, 16, 19)
+def _time_val(v: Any, name: str = "") -> bool:
+    num = type(v) is int or (type(v) is float and math.isfinite(v))
+    ep = num and 10**9 <= v < 10**19 and len(str(int(v))) in (10, 13, 16, 19)
     if isinstance(v, _dt.date) or ep:
         return True
     if isinstance(v, str) and _TIME_VAL.search(v):
-        return name not in _META_DATE or bool(re.search(r'\d[T ]\d\d:', v))
+        return name not in _META_DATE or bool(re.search(r"\d[T ]\d\d:", v))
     return False
 
 
@@ -105,7 +109,7 @@ def _artifact_id(key: str, value: Any) -> bool:
     return (
         _normalize(key) in _ARTIFACT_ID_KEYS and isinstance(value, str)
         and _ARTIFACT_ID_VALUE.fullmatch(value) is not None
-        and not _blob(value) and re.search(r"\d{5,}", value) is None
+        and not (_blob(value) or _time_val(value)) and re.search(r"\d{5,}", value) is None
     )
 
 
@@ -212,30 +216,31 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None) -> list[dict]:
                 hi.add((i, k))
     if not hi:
         return proj
-    pden = max((v for k, v in pm.items() if k in _DENOMINATORS), default=None)
+    pden = max(pm.values(), default=None)
     rs, chg = range(len(proj)), True
     ax = [([(i, k) for i in rs], n(k)) for k in cols]
     ax += [([(i, k) for k in cols], "") for i in rs]
     while chg:
         chg = False
         for cells, ck in ax:
-            if any(c in hi for c in cells):
-                vis = [(i, k, raw[i][k]) for i, k in cells if isinstance(proj[i].get(k), int)]
-                pt = pm.get(ck, pden if ck in _DENOMINATORS else None) if ck else None
-                vals = [v for _, _, v in vis] + ([] if pt is None else [pt])
-                top = max(vals) if len(vals) > 1 else None
-                for i, k, v in vis:
-                    if top is not None and v != top:
-                        proj[i][k], chg = "suppressed", True
-                        hi.add((i, k))
-                        flg.add(i)
+            if not any(c in hi for c in cells):
+                continue
+            vis = [(i, k, raw[i][k]) for i, k in cells if type(proj[i].get(k)) is int]
+            pt = pm.get(ck, pden) if ck else None
+            vals = [v for _, _, v in vis] + ([] if pt is None else [pt])
+            top = max(vals) if len(vals) > 1 else None
+            for i, k, v in vis:
+                if top is not None and v != top:
+                    proj[i][k], chg = "suppressed", True
+                    hi.add((i, k))
+                    flg.add(i)
     for i in flg:
         proj[i] = {k: v for k, v in proj[i].items() if _is_count(n(k)) or n(k) in _LABELS}
     return proj
 
 
 def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
-    if any(_time_key(c) for c in columns):
+    if any(_time_key(c) or _time_val(c) for c in columns):
         raise ValueError("timestamp_blocked")
     raw_rows, proj = [], []
     for row in rows:
@@ -281,7 +286,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None) 
             if isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
                 continue
-            if isinstance(key, str) and _time_key(key):
+            if isinstance(key, str) and (_time_key(key) or _time_val(key)):
                 raise ValueError("timestamp_blocked")
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
@@ -322,7 +327,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None) 
                 counts |= {k: "suppressed" for k, v in vis.items() if v != top}
         return {**result, **counts}
     if isinstance(value, list):
-        if name in _INTERVALS and len(value) == 2 and all(_number(item) for item in value):
+        if name in _INTERVALS and len(value) == 2 and all(_number(i) and not _time_val(i) for i in value):
             return value
         tables = all(isinstance(item, dict) and _table(item, minimum, step, depth, pc) is not None for item in value)
         if not (all(isinstance(item, str) for item in value) or all(map(_aggregate_record, value)) or tables):
@@ -530,13 +535,14 @@ def _png_text(raw: bytes) -> list[str]:
         body, p = raw[p + 8 : end], end + 4
         if ck in (b"tEXt", b"zTXt", b"iTXt"):
             k, sep, r = body.partition(b"\x00")
-            ix = ck == b"iTXt"
+            ix, z = ck == b"iTXt", ck == b"zTXt"
             if not sep or (ck != b"tEXt" and r[ix] != 0) or (ix and r[0] > 1):
                 raise ValueError
-            d = r[2:].split(b"\x00", 2)[2] if ix else r[ck == b"zTXt" :]
-            t = zlib.decompress(d) if ck == b"zTXt" or (ix and r[0]) else d
+            la, tk, d = r[2:].split(b"\x00", 2) if ix else (b"", b"", r[z:])
+            t = zlib.decompress(d) if z or (ix and r[0]) else d
             dec = t.decode("utf-8" if ix else "latin1", "replace")
-            out.append(f"{k.decode('latin1')}: {dec}")
+            ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
+            out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"IEND":
             if p == len(raw):
                 return out
@@ -551,15 +557,15 @@ def _svg_lines(txt: str) -> list[str]:
     out = [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
-        if tg == "date" and not el and re.fullmatch(r"\d{4}-\d\d-\d\dT[\d:.+-Z]+", tx):
-            continue
+        dc = el.tag == "{http://purl.org/dc/elements/1.1/}date" and not el
         t = "".join(el.itertext()) if tg in ("text", "title", "desc") else el.text
-        out.extend(s for s in (t, el.tail) if s)
+        out.extend(s for s in ("" if dc and _DC_RE.fullmatch(tx) else t, el.tail) if s)
         for ak, av in el.attrib.items():
             al = ak.rsplit("}", 1)[-1].lower()
             if al in ("id", "aria-label", "title", "desc") or al.startswith("data-"):
                 if al != "id" or not re.fullmatch(r"[mp][0-9a-f]{10}", av):
-                    out.append(f"{av}=1" if _identifier(av) or _time_key(av) else av)
+                    v = f"{al[5:]}={av}" if al.startswith("data-") else av
+                    out.append(f"{av}=1" if _identifier(av) or _time_key(av) else v)
     return out
 
 
