@@ -103,20 +103,28 @@ def _clean_signal(raw: Any, fallback: dict[str, Any] | None) -> dict[str, Any] |
 
 
 def _verify_quote(quote: Any, source: Any) -> dict[str, Any]:
+    if isinstance(source, (list, tuple)):
+        source = "\n\n".join(x for x in source if isinstance(x, str))
     if not isinstance(source, str) or not source.strip():
         return {"quote_verified": False, "quote_reason": "missing_source"}
     if not isinstance(quote, str) or not quote.strip():
         return {"quote_verified": False, "quote_reason": "missing_quote"}
-    q, s = " ".join(quote.split()), " ".join(source.split())
-    if q in s:
+    q = " ".join(quote.split())
+    segs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", source) if p.strip()]
+    if any(q in s for s in segs):
         return {"quote_verified": True, "quote_reason": "ok"}
-    why = "case_mismatch" if q.lower() in s.lower() else "quote_not_found"
+    ql = q.lower()
+    why = "case_mismatch" if any(ql in s.lower() for s in segs) else "quote_not_found"
     return {"quote_verified": False, "quote_reason": why}
 
 
-def _src_text(m: Any) -> str:
-    parts = (m.citation.title, m.citation.venue, m.citation.relevance, m.source_text)
-    return " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+def _src_text(m: Any, abstracts: Mapping[str, str] | None = None) -> str:
+    if getattr(m, "source_text_role", None) == "fulltext_hash_only":
+        return ""
+    txt = getattr(m, "source_text", None)
+    if isinstance(txt, str) and txt.strip():
+        return txt.strip()
+    return (abstracts or {}).get(m.citation.key, "")
 
 
 def _check_workflow(claims: Sequence[Any], dbs: set[str], rec: Any) -> dict[str, Any]:
@@ -208,7 +216,17 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_ou
     pilot_dbs = {_PILOT_DB[d.strip().lower()] for d in raw_dbs if d.strip().lower() in _PILOT_DB}
     search = src.get("search_client") or PubMedLiteratureClient()
     terms = [t.strip() for t in re.split(r"[.;\n]", params.topic) if t.strip()][:2] or [params.topic[:80]]
-    materials = fetch_literature_funnel_source_materials(LiteratureFunnelSpec(base_scope=LiteratureScopeSpec(topic_terms=terms)), search, text_client=src.get("text_client"), retmax_per_route=int(src.get("retmax_per_route", 10)))
+    abstracts: dict[str, str] = {}
+    def _search(q: str, **kw: Any) -> Sequence[Any]:
+        recs = (search.search if hasattr(search, "search") else search)(q, **kw)
+        for r in recs:
+            ab = r.get("abstract") if isinstance(r, Mapping) else None
+            if isinstance(ab, str) and ab.strip():
+                k = str(r.get("key") or r.get("pmid") or r.get("id") or "").strip()
+                if k and k != "None":
+                    abstracts[k] = ab.strip()
+        return recs
+    materials = fetch_literature_funnel_source_materials(LiteratureFunnelSpec(base_scope=LiteratureScopeSpec(topic_terms=terms)), _search, text_client=src.get("text_client"), retmax_per_route=int(src.get("retmax_per_route", 10)))
     if not materials:
         return []
     concepts = list(load_concept_catalog().keys()) if src.get("available_concepts") is None else src["available_concepts"]
@@ -227,7 +245,7 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_ou
         )
     lit_map = {i.literature_idea_id: i for i in dry.literature_ideas}
     src_pmid = {m.citation.key: m.citation.pmid for m in materials if m.citation.pmid}
-    src_texts = {m.citation.key: _src_text(m) for m in materials if m.citation.key}
+    src_texts = {k: _src_text(m, abstracts) for m in materials if (k := m.citation.key)}
     avail_probe, ideas = src.get("availability_probe"), []
     for rec in dry.discovery_records[:3]:
         if (sig := _clean_signal(None, embedded)) is None:
