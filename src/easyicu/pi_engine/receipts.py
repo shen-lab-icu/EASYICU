@@ -141,7 +141,9 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
     is_sandbox = name == "pe_sandbox_run_python"
     estimates = result.get("data", {}).get("estimates", []) if name.startswith("pe_methods_") else []
     is_describe = name == "pe_methods_describe"
-    if not (is_table or is_sandbox or estimates or is_describe):
+    if not (is_table or is_sandbox or estimates or is_describe or name in {
+        "pe_methods_prediction_validation", "pe_methods_external_validation"
+    }):
         return
     from .registry import all_tools
 

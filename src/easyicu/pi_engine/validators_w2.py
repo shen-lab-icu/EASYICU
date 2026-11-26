@@ -640,8 +640,10 @@ def _source(document: ResultsDocument, params: _SourceParams, ctx: ToolContext) 
 
 
 def _weighting_family(value: str) -> str | None:
+    if re.search(r"\b(psm|matching|matched)\b", _normalized(value)):
+        return "psm"
     match = re.search(
-        r"\b(iptw|ipw|psm|matching|matched|propensity|aipw|doubly robust|ps weight|weighting)\b",
+        r"\b(iptw|ipw|psm|matching|matched|propensity|aipw|aiptw|doubly robust|ps weight|weighting)\b",
         _normalized(value),
     )
     if match is None:
@@ -661,7 +663,7 @@ def _adjusted_balance(
         for model, index in fits.items():
             values = []
             for table in document.tables:
-                if re.search(
+                if "smd after" not in {_normalized(name) for name in table.columns} and re.search(
                     r"\b(unadjusted|unweighted|before|crude|raw|pre)\b",
                     _normalized(table.id + " " + table.title),
                 ):
@@ -737,15 +739,25 @@ def _prediction_validation(
         name = _normalized(item.measure).replace(" ", "_")
         registered = registered_prediction_metric_id(name)
         metric = registered.value if registered else name
-        if registered or name in bounded:
+        if (registered or name in bounded) and name != "event_rate":
             metrics.append((index, item, metric))
+    calls = []
+    if metrics and params.prediction_split is None:
+        try:
+            calls = read_analysis(ctx)["analyses"]
+            if not isinstance(calls, list) or not all(isinstance(call, dict) for call in calls):
+                raise ValueError("Malformed analysis receipt")
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            yield _issue("prediction_receipt_unreadable", "The prediction analysis receipt is unreadable.",
+                         "Restore a valid analysis receipt.", "/estimates", severity="error")
+            calls = []
     if (
         metrics
         and params.prediction_split is None
         and not any(
             call.get("tool")
             in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
-            for call in read_analysis(ctx)["analyses"]
+            for call in calls
         )
     ):
         yield _issue(
@@ -759,12 +771,12 @@ def _prediction_validation(
         if (
             metric in bounded
             and any(
-                value is not None and (not isfinite(value) or not 0 <= value <= 1)
+                value is not None and (not isfinite(value) or not 0 <= value <= (2 if metric == "brier_score" and "binary" not in _normalized(item.method) else 1))
                 for value in (item.estimate, item.ci_low, item.ci_high)
             )
             or item.events is not None
             and item.n is not None
-            and (item.events <= 0 or item.events >= item.n)
+            and (item.events <= 0 or item.events >= item.n and "binary" in _normalized(item.method))
         ):
             yield _issue(
                 "prediction_metric_out_of_bounds",
@@ -780,9 +792,12 @@ def _prediction_validation(
             continue
         columns = [_normalized(name) for name in table.columns]
         for row in table.rows:
-            if len(row) != len(columns):
-                continue
-            values = dict(zip(columns, row, strict=True))
+            malformed = len(row) != len(columns)
+            values = dict(zip(columns, row))
+            for short, full in zip(("tp", "fp", "tn", "fn"),
+                                   ("true positive n", "false positive n", "true negative n", "false negative n")):
+                if full in values:
+                    values[short] = values[full]
 
             def numbers(*names: str) -> bool:
                 return all(
@@ -791,13 +806,16 @@ def _prediction_validation(
                 )
 
             if (
-                numbers("event n", "n")
+                malformed
+                or any(type(values.get(name)) in (int, float) and values[name] < 0
+                       for name in ("tp", "fp", "tn", "fn", "event n", "n"))
+                or numbers("event n", "n")
                 and values["event n"] > values["n"]
                 or numbers("min prob", "max prob")
                 and values["min prob"] > values["max prob"]
                 or numbers("tp", "fp", "tn", "fn", "n")
-                and sum(values[name] for name in ("tp", "fp", "tn", "fn"))
-                != values["n"]
+                and (sum(_count_range(values[name], ctx.config.round_to)[0] for name in ("tp", "fp", "tn", "fn")) > _count_range(values["n"], ctx.config.round_to)[1]
+                     or sum(_count_range(values[name], ctx.config.round_to)[1] for name in ("tp", "fp", "tn", "fn")) < _count_range(values["n"], ctx.config.round_to)[0])
             ):
                 yield _issue(
                     "prediction_table_inconsistent",
@@ -827,6 +845,7 @@ def _validity(
             if any(
                 isinstance(value, str)
                 and re.search(r"violat|fail|no.overlap|poor", value, re.I)
+                and not re.search(r"\bno\s+(?:positivity\s+)?(?:violat|fail)", value, re.I)
                 for (value,) in _column_rows(table, _normalized(column))
             ):
                 yield _issue(
@@ -908,19 +927,21 @@ def _robustness_row(item: Estimate, axis: str) -> RobustnessPanelRow | None:
 def _robustness(
     document: ResultsDocument, params: _RobustnessParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
-    if not params.variants:
-        from .discovery_safeguards import latest_protocol
+    from .discovery_safeguards import latest_protocol
 
-        protocol = latest_protocol(ctx)
-        if any(item.variant_id is not None for item in document.estimates) or (
-            protocol and protocol.sensitivity_variants
-        ):
-            yield _issue(
-                "robustness_variants_undeclared",
-                "Sensitivity results or protocol variants lack comparisons.",
-                "Declare comparisons for the recorded sensitivity variants.",
-                "/estimates",
-            )
+    protocol = latest_protocol(ctx)
+    claimed = {claim.estimate_id for claim in params.variants}
+    variants = [item for _, item in _reported(document) if item.variant_id is not None]
+    claimed_variants = {item.variant_id for item in variants if item.id in claimed}
+    declared = {item.id for item in (protocol.sensitivity_variants or [])} if protocol else set()
+    if any(item.id not in claimed for item in variants) or declared - claimed_variants:
+        yield _issue(
+            "robustness_variants_undeclared",
+            "Sensitivity results or protocol variants lack comparisons.",
+            "Declare comparisons for the recorded sensitivity variants.",
+            "/estimates",
+        )
+    if not params.variants:
         return
     primary = _primary(document, params.primary_estimate_id)
     reference = _robustness_row(primary[1], "primary") if primary else None
