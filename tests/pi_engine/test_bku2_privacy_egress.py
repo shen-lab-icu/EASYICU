@@ -159,6 +159,7 @@ def test_blocks_dates_epochs_and_time_keys(ctx: ToolContext) -> None:
     tk = ("admission_time", "measurement_time", "death_time_utc", "ts")
     bad = [{"columns": ["group", "note", "n"], "rows": [["A", "2142-05-14", 50]]}]
     bad += [{"columns": ["group", d, "n"], "rows": [["A", 1.5, 50]]} for d in ds]
+    bad += [{"columns": ["group", ds[0], "n"], "rows": []}]
     bad += [{d: 1.5, "n": 50} for d in ds] + [{"table_id": "tbl_2142-05-14", "n": 50}]
     bad += [{"note": v, "n": 50} for v in (*ds, "05/14/2024 08:15")]
     bad += [{"val": v, "n": 50} for v in ep] + [{"event_time": ds[0], "n": 50}]
