@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -308,13 +309,21 @@ def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
     cause = {"exit_code": code, "last_phase": None, "stderr_tail": ""}
     if name is not None:
         cause["study"] = name
+    if code < 0 or code > 128:
+        cause["signal"] = number = -code if code < 0 else code - 128
+        try:
+            cause["signal_name"] = signal.Signals(number).name
+        except ValueError:
+            pass
     for filename, field in (("meter.json", "launch_error"), ("events.jsonl", "last_phase")):
         path = attempt / filename
         try:
             if path.is_symlink():
                 continue
             if field == "launch_error":
-                value = json.loads(path.read_text()).get(field)
+                meter = json.loads(path.read_text())
+                cause.update({key: meter[key] for key in ("cap_hit", "cap_kind") if key in meter})
+                value = meter.get(field)
             else:
                 value = None
                 for line in path.read_text().splitlines():
@@ -338,8 +347,10 @@ def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
 def _run(args) -> int:
     root, out, skills = args.task_dir.resolve(), args.out_dir.resolve(), args.skills_dir.resolve()
     launch = launcher()
-    keep = args.keep_failed_dir.resolve() if args.keep_failed_dir else None
-    if keep and (args.keep_failed_dir.is_symlink() or not launch.private_root(keep) or keep.exists() or keep == out
+    selected = args.keep_failed_dir or (Path(value) if (value := os.environ.get("EASYICU_EVO_KEEP_FAILED_DIR")) else None)
+    keep = selected.resolve() if selected else None
+    if keep and (selected.is_symlink() or not launch.private_root(keep) or (keep.exists() and
+                 (not keep.is_dir() or keep.stat().st_mode & 0o7777 != 0o700 or any(keep.iterdir()))) or out.is_relative_to(keep)
                  or any(keep.is_relative_to(source) for source in (root, skills))):
         return 1
     if not launch.private_root(out) or any(out.is_relative_to(source) for source in (root, skills)):
@@ -419,8 +430,9 @@ def _run(args) -> int:
             status["cause"] = cause
         if keep is not None and temp is not None:
             try:
-                shutil.copytree(scratch, keep, symlinks=True, ignore=shutil.ignore_patterns("skills", "gateway.sock"))
+                shutil.copytree(scratch, keep, symlinks=True, dirs_exist_ok=keep.exists(), ignore=shutil.ignore_patterns("skills", "gateway.sock"))
                 status["kept_path"] = str(keep)
+                status["keep_source"] = "flag" if args.keep_failed_dir else "env"
             except (OSError, shutil.Error):
                 status["custody_error"] = "copy_failed"
         _write(out / "status.json", status)
