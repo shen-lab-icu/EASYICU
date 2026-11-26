@@ -758,8 +758,11 @@ class PatientFilter:
             sub_path = self.data_path / sub
             if sub_path.is_dir():
                 search_dirs.append(sub_path)
+        names = (table_name,)
+        if self._database_family == 'mimic' and self.database != self._database_family:
+            names += (table_name.upper(),)
         for search_dir in search_dirs:
-            for name in (table_name, table_name.upper()) if self._database_family == 'mimic' else (table_name,):
+            for name in names:
                 for ext in ['.csv.gz', '.csv']:
                     path = search_dir / f"{name}{ext}"
                     if path.exists():
