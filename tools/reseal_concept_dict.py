@@ -204,10 +204,12 @@ def render_profiles(text: str, gen: Generation, concept_sha: str, sofa2_sha: str
     entries = [f"E1_PROGRESSIVE_PLANNER_CANARY_{n}", f"E1_REVIEWED_DEMO_{n}",
                f"E1_PROGRESSIVE_PLANNER_CANARY_LIVE_PUBMED_{n}", f"E1_REVIEWED_DEMO_LIVE_PUBMED_{n}"]
     entries += [f"{name}_{p}" for name in moved + overlays]
-    registry_anchor = f"    E1_PROGRESSIVE_PLANNER_CANARY_{p}.ref: E1_PROGRESSIVE_PLANNER_CANARY_{p},\n"
+    registry_anchor = 'SUBMISSION_PROFILE_REGISTRY: Dict[str, SubmissionProfile] = {\n'
     text = _replace_once(
-        text, registry_anchor,
-        "".join(f"    {e}.ref: {e},\n" for e in entries) + registry_anchor, "registry",
+        text,
+        registry_anchor,
+        registry_anchor + "".join(f"    {e}.ref: {e},\n" for e in entries),
+        "registry",
     )
     return text
 
