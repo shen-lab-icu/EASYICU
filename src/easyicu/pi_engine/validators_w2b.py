@@ -955,21 +955,28 @@ def _tagged_rows(ctx, protocol, context, build, variants):
     journal = read_analysis(ctx)
     tagged, paths, primary = {}, {}, {}
     frozen = protocol.method.arguments.get("model") or {}
+    base_path = protocol.method.arguments.get("table_path")
+    exposure = context.primary_exposure
     for call in journal["analyses"]:
-        if not (db := call.get("database")) or _db(db) != protocol.discovery_db:
+        db = call.get("database")
+        with suppress(KeyError):
+            db = _db(db) if isinstance(db, str) else db
+        if db != protocol.discovery_db:
             continue
         args = call.get("effective_arguments") or call.get("arguments") or {}
-        model = args.get("model") or frozen
+        model = args.get("model")
         primary_call = call.get("tool") == protocol.method.tool
         estimates = call.get("estimates", ())
-        for row in estimates:
-            if len(estimates) > 1 and row.get("label") != context.primary_exposure:
+        path = args.get("table_path")
+        matches = [r for r in estimates if exposure and r.get("label") == exposure]
+        for row in matches or estimates:
+            if not row.get("supported", True):
                 continue
             tag = row.get("variant_id") or call.get("variant_id")
-            if tag and row.get("supported", True):
+            if tag:
                 tagged[tag] = row
-                paths[tag] = args.get("table_path")
-            elif not tag and primary_call and model | frozen == model:
+                paths[tag] = path
+            elif primary_call and path == base_path and model and model == frozen:
                 key = row.get("measure"), row.get("endpoint_id")
                 primary[key] = dict(row, point_estimate=row.get("estimate"))
     if document := _optional_results(ctx):
@@ -981,22 +988,33 @@ def _tagged_rows(ctx, protocol, context, build, variants):
                 else:
                     primary.setdefault((item.measure, item.endpoint_id), row)
     columns = (protocol.exposure, protocol.outcome, *protocol.covariates)
-    n = next(reversed((build.get("cohort_flow") or {}).values()), {}).get("n")
-    profiles = [build.get("columns", {}).get(c.key, {}) for c in columns if c]
-    base_path = protocol.method.arguments.get("table_path")
+    exact = {}
+    axes = {v.axis for v in protocol.sensitivity_variants}
+    if ctx.private_dir and "missingness" in axes:
+        from .receipts import private_flow
+
+        with suppress(OSError, ValueError):
+            exact = private_flow(ctx.private_dir, Path(build["path"]).stem)
+    n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})
+    counts = [non_missing.get(c.key) for c in columns if c]
+    tables = journal["tables"]
+    base_landmark = tables.get(base_path, {}).get("landmark_hours")
     for variant in protocol.sensitivity_variants:
         tag, axis = variant.id, variant.axis
         if (effect := tagged.get(tag, {}).get("estimate")) is None:
             continue
         row = dict(tagged[tag], point_estimate=effect, converged=True)
         path = paths.get(tag)
-        bounds = journal["tables"].get(path, {}).get("population", {})
+        bounds = tables.get(path, {}).get("population", {})
         key = (row.get("measure"), row.get("endpoint_id"))
         repeats = panel_row_duplicates_primary(row, primary.get(key))
-        if axis == "cohort" and (path == base_path or path in journal["tables"]):
-            repeats |= path == base_path or _cohort_repeats(protocol.population, bounds)
+        if axis == "cohort" and path == base_path:
+            repeats = True
+        elif axis == "cohort" and path in tables:
+            if tables[path].get("landmark_hours") == base_landmark:
+                repeats |= _cohort_repeats(protocol.population, bounds)
         if axis == "missingness" and type(n) is int:
-            repeats |= all(p.get("non_missing") == n for p in profiles)
+            repeats |= all(type(count) is int and count == n for count in counts)
         if axis == "outcome_definition":
             repeats |= variant.change == context.target_outcome
         yield dict(row, spec_id=tag, axis=axis, independent_variant=not repeats)
