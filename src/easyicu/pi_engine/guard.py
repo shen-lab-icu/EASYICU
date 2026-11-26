@@ -271,6 +271,26 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
     return {**base, "columns": columns, "rows": projected_rows}
 
 
+_DISCOVERY_FIELDS = frozenset(
+    {"definition", "units", "source_tables", "available", "availability", "reason", "definition_version"}
+)
+
+
+def _is_registered_discovery_version(record: dict, name: str, version: Any, depth: int) -> bool:
+    if type(version) not in (int, str) or not _time_val(version):
+        return False
+    if depth == 0 and record.keys() == _DISCOVERY_FIELDS | {"key", "database", "variants"}:
+        name = record["key"]
+    elif depth != 2 or record.keys() != _DISCOVERY_FIELDS:
+        return False
+    if not isinstance(name, str):
+        return False
+    from easyicu.resources import registered_definition
+
+    definition = registered_definition(name)
+    return definition is not None and str(version) == str(definition.definition_version)
+
+
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None) -> Any:
     if depth > 12:
         raise ValueError("row_like")
@@ -303,6 +323,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None) 
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
                     raw_c[key] = item
+            elif key == "definition_version" and _is_registered_discovery_version(value, name, item, depth):
+                result[key] = item
             else:
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=child_p)
         aggs = [k for k, v in value.items() if _aggregate_record(v) and k in result]

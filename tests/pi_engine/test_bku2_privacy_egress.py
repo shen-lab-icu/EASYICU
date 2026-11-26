@@ -3,7 +3,9 @@ from __future__ import annotations
 import datetime as dt
 import struct
 import zlib
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib
 import pytest
@@ -11,8 +13,10 @@ import pytest
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from easyicu.pi_engine import guard
+from easyicu import resources
+from easyicu.pi_engine import guard, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import dispatch
 
 
 @pytest.fixture
@@ -235,3 +239,41 @@ def test_large_cohort_count_and_typed_figure_refusal(tmp_path: Path) -> None:
     (bad := tmp_path / "b.svg").write_text(s)
     res, st = guard.guard_figure_file(bad)
     assert st == "blocked" and res["forward_action"] and "small_cell" in res["reasons"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (None, None),
+        ("definition", dt.datetime(2040, 1, 1, 1).isoformat()),
+        ("reason", {"stay_id": "synthetic-stay"}),
+        ("units", [[1, 2]]),
+        ("definition_version", 10**9 + 1),
+    ],
+)
+def test_concept_discovery_guards_registered_version_and_other_fields(ctx, monkeypatch, field, value):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    key, version = "synthetic_concept", "v-" + dt.date(2040, 1, 1).isoformat()
+    registered = SimpleNamespace(definition_version=str(version), family=key)
+    monkeypatch.setattr(resources, "_registered_dictionary", lambda: {key: registered})
+    metadata = {
+        "definition": "Change of 0.3 mg/dL or output below 0.5 mL/kg/h.",
+        "units": ["mg/dL", "mL/kg/h"],
+        "source_tables": ["synthetic_labs", "synthetic_outputs"],
+        "available": True,
+        "availability": "full",
+        "reason": None,
+        "definition_version": version,
+    }
+    if field is not None:
+        metadata[field] = value
+    monkeypatch.setattr(tools_data, "_definition_row", lambda profile, key: metadata)
+    monkeypatch.setattr(tools_data, "matching_concept_variants", lambda query: [key])
+    detail = dispatch("pe_concepts_get", {"key": key}, ctx)
+    search = dispatch("pe_concepts_search", {"query": key}, ctx)
+    if field is None:
+        assert detail["status"] == search["status"] == "ok"
+        assert detail["data"]["definition_version"] == version
+        assert search["data"]["concepts"][key] == metadata
+    else:
+        assert detail["error_code"] == search["error_code"] == "privacy_blocked"
