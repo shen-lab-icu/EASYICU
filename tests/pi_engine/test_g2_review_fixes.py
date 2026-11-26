@@ -336,3 +336,14 @@ def test_native_methods_reject_invalid_labels(ctx, monkeypatch, label, value):
     assert direct["error_code"] == "pe_invalid_arguments"
     assert not read_analysis(ctx)["analyses"]
     assert [json.loads(line)["status"] for line in ctx.guard_log.read_text().splitlines()] == ["blocked"] * 2
+
+
+def test_g2b_configured_cell_status(ctx):
+    ctx = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 30}))
+    row = estimate(endpoint_id="primary", n=40, events=20, status="completed_with_suppression")
+    assert record(ctx, row)["status"] == "ok"
+    assert record(ctx, estimate("another"))["status"] == "ok"
+    path = ctx.workspace / "results/result_tables.json"
+    assert json.loads(path.read_text())["estimates"][0]["status"] == "completed_with_suppression"
+    assert dispatch("pe_validators_flow", {}, ctx)["status"] == "ok"
+    assert export(ctx)

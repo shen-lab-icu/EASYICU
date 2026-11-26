@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic import PrivateAttr, ValidationInfo
 
 ToolGroup = Literal[
     "data",          # sources, cohorts, outcomes, analysis-table export (M1a)
@@ -142,6 +143,8 @@ class Estimate(BaseModel):
     error_code: str | None = None
 
 
+    _min_cell: int = PrivateAttr(default=EngineConfig().min_cell)
+
     def completion_status(self, min_cell: int) -> EstimateStatus:
         if self.unsupported_reason == "small_cell" or (
             self.supported
@@ -153,10 +156,11 @@ class Estimate(BaseModel):
     @computed_field
     @property
     def status(self) -> EstimateStatus:
-        return self.completion_status(EngineConfig().min_cell)
+        return self.completion_status(self._min_cell)
 
     @model_validator(mode="after")
-    def _validate_status(self):
+    def _validate_status(self, info: ValidationInfo):
+        self._min_cell = (info.context or {}).get("min_cell", self._min_cell)
         if self.declared_status is not None and self.declared_status != self.status:
             raise ValueError("estimate status disagrees with support or suppression")
         if self.not_estimable_reason is not None and (

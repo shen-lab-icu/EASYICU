@@ -176,7 +176,7 @@ def _json_bytes(value: Any) -> bytes:
 
 def _read_results(ctx: ToolContext) -> ResultsDocument:
     with _open_artifact(ctx.workspace, _RESULTS) as handle:
-        return ResultsDocument.model_validate(json.load(handle))
+        return ResultsDocument.model_validate(json.load(handle), context={"min_cell": ctx.config.min_cell})
 
 
 def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
@@ -238,7 +238,7 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         try:
             merged = prior | updates
             merged["cohort_flow"] = merged.get("cohort_flow") or _builder_flow(ctx)
-            document = ResultsDocument.model_validate(merged)
+            document = ResultsDocument.model_validate(merged, context={"min_cell": ctx.config.min_cell})
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")

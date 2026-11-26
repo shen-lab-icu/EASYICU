@@ -158,7 +158,7 @@ def _finite_float(text: str) -> float:
 def _read_results(ctx: ToolContext) -> ResultsDocument:
     data = json.loads(_read(ctx.workspace, _RESULTS), object_pairs_hook=_unique_fields,
                       parse_float=_finite_float, parse_constant=_finite_float)
-    return ResultsDocument.model_validate(data, strict=True)
+    return ResultsDocument.model_validate(data, strict=True, context={"min_cell": ctx.config.min_cell})
 
 
 def _results_unreadable() -> _Finding:
