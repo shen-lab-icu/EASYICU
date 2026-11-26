@@ -40,6 +40,7 @@ _CONSTRUCTS = frozenset({"eligibility", "exposure", "outcome", "adjustment"})
 _STATUSES = frozenset({"available", "derivable", "absent", "unknown"})
 _SIG_KEYS = ("population", "exposure", "comparator_or_unit", "outcome", "time_zero")
 _QUOTE_KEYS = ("citation_key", "source_text", "source_quote", "quote")
+_PROBE_KEYS = ("coverage_source", "n_joint_complete", "denominator_n")
 
 
 class IdeasGenerateParams(BaseModel):
@@ -116,6 +117,15 @@ def _verify_quote(quote: Any, source: Any) -> dict[str, Any]:
 def _src_text(m: Any) -> str:
     parts = (m.citation.title, m.citation.venue, m.citation.relevance, m.source_text)
     return " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+
+
+def _check_workflow(claims: Sequence[Any], dbs: set[str], rec: Any) -> dict[str, Any]:
+    tdbs = sorted({c["database"] for c in claims if c["database"] in dbs})
+    df = rec.database_feasibility or {}
+    probed = any(df.get(k) not in (None, "") for k in _PROBE_KEYS)
+    feas = probed or rec.feasibility_tier in (_TIERS - {"unresolved"})
+    issues = ([] if tdbs else ["missing_target_db"]) + ([] if feas else ["missing_feasibility_probe"])
+    return {"target_databases": tdbs, "feasibility_probed": feas, "workflow_ok": not issues, "workflow_issues": issues}
 
 
 def _clean_claims(
@@ -238,7 +248,7 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_ou
         if checks_out is not None:
             quote = (lit.source_quote if lit else None) or rec.gap_evidence_quote
             q_chk = _verify_quote(quote, src_texts.get(rec.citation_key))
-            checks_out[rec.literature_idea_id] = {**q_chk, "claim_quote_checks": c_chk}
+            checks_out[rec.literature_idea_id] = {**q_chk, **_check_workflow(claims, pilot_dbs, rec), "claim_quote_checks": c_chk}
         ideas.append({
             "idea_id": rec.literature_idea_id, "title": rec.candidate_topic,
             "rationale": (lit.rationale if lit else rec.go_no_go_reason) or rec.candidate_topic,

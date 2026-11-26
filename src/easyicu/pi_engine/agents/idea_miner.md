@@ -15,7 +15,7 @@ Rules:
 Output format:
 
 ## Candidate Study Angles
-1. **Angle**: question, candidate population/exposure/outcome keys, feasibility summary, and key prior-art context.
+1. **Angle**: question, target database, candidate population/exposure/outcome keys, feasibility probe result, verbatim source quote, and key prior-art context.
 
 ## Recommended Starting Point
 - Most feasible question and definitions to hand off to `planner`.
