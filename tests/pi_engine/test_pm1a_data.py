@@ -237,7 +237,7 @@ def test_every_registered_definition_passes_the_output_guard(tools_data, context
     blocked = []
     for key in sorted(tools_data.CONCEPT_DICTIONARY):
         row = tools_data._definition_row(profile, key)
-        _, status = guard_output({"status": "ok", "summary": "", "data": {"concepts": {key: row}}}, context)
+        _, status = guard_output({"status": "ok", "summary": "", "data": {"database": profile.database, "concepts": {key: row}}}, context)
         if status == "blocked":
             blocked.append(key)
     assert blocked == []

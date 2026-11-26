@@ -241,6 +241,7 @@ def test_large_cohort_count_and_typed_figure_refusal(tmp_path: Path) -> None:
     assert st == "blocked" and res["forward_action"] and "small_cell" in res["reasons"]
 
 
+@pytest.mark.parametrize("epoch", [False, True])
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -249,11 +250,17 @@ def test_large_cohort_count_and_typed_figure_refusal(tmp_path: Path) -> None:
         ("reason", {"stay_id": "synthetic-stay"}),
         ("units", [[1, 2]]),
         ("definition_version", 10**9 + 1),
+        ("definition_version", 30000001),
+        ("definition_version", 5),
+        ("definition_version", "stay_30000001"),
+        ("definition_version", "None"),
     ],
 )
-def test_concept_discovery_guards_registered_version_and_other_fields(ctx, monkeypatch, field, value):
+def test_concept_discovery_guards_registered_version_and_other_fields(ctx, monkeypatch, field, value, epoch):
     ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
     key, version = "synthetic_concept", "v-" + dt.date(2040, 1, 1).isoformat()
+    if epoch:
+        version = 1700000000
     registered = SimpleNamespace(definition_version=str(version), family=key)
     monkeypatch.setattr(resources, "_registered_dictionary", lambda: {key: registered})
     metadata = {
@@ -277,3 +284,36 @@ def test_concept_discovery_guards_registered_version_and_other_fields(ctx, monke
         assert search["data"]["concepts"][key] == metadata
     else:
         assert detail["error_code"] == search["error_code"] == "privacy_blocked"
+
+
+@pytest.mark.parametrize("database", ["mimic_iv", "eicu", "hirid", "aumc", "sic"])
+def test_packaged_discovery_sha_version(ctx, database):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": database})
+    key = "crrt_mode_input"
+    version = resources.registered_definition(key).definition_version
+    detail = dispatch("pe_concepts_get", {"key": key}, ctx)
+    assert detail["status"] == "ok"
+    assert detail["data"]["definition_version"] == version
+    for query in ("crrt", "input"):
+        result = dispatch("pe_concepts_search", {"query": query}, ctx)
+        assert result["status"] == "ok"
+        assert result["data"]["concepts"][key]["definition_version"] == version
+
+
+@pytest.mark.parametrize("shape", ["results", "extra", "table", "arbitrary", "raw_key", "get"])
+def test_discovery_version_requires_root_and_exact_key(ctx, shape):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    key = "kdigo_creatinine_input"
+    record = tools_data._definition_row(tools_data._profile(ctx), key)
+    assert record["definition_version"] == "2026-08-20"
+    payloads = {
+        "results": {"n": 100, "p_value": 0.01, "results": {key: record}},
+        "extra": {"estimates": [], "tables": [], "extra": {key: record}},
+        "table": {"columns": ["group", "n"], "rows": [["A", 50]], key: record},
+        "arbitrary": {"arbitrary": {key.upper(): record}},
+        "raw_key": {"database": "mimic_iv", "concepts": {key.upper(): record}},
+        "get": {"key": key, "database": "mimic_iv", "variants": [], "n": 100, **record},
+    }
+    result, decision = guard.guard_output({"status": "ok", "data": payloads[shape]}, ctx)
+    assert decision == "blocked"
+    assert result["error_code"] == "timestamp_blocked"
