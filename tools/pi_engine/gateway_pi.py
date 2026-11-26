@@ -44,6 +44,7 @@ from pathlib import Path
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.tools_replication import bind_demo_source
+from easyicu.pi_engine.tools_results import _EXPORT_RESULTS, _open_artifact
 from easyicu.pi_engine.validators import _finite_float
 from easyicu.pi_engine.workspace import atomic_write
 
@@ -173,8 +174,14 @@ def _finish_replay(root, refs):
             for estimate in document.get("estimates", []):
                 if isinstance(estimate, dict) and isinstance(estimate_id := estimate.get("id"), str):
                     estimate["id"] = recorded_ids.get(estimate_id, estimate_id)
-            payload = json.dumps(project_results_document(document), indent=2, allow_nan=False)
-            atomic_write(root / "deliverables/result_tables.json", payload + "\\n")
+            projected = project_results_document(document)
+            if any(call["tool"] == "pe_export_package" for call in report["calls"]):
+                # Headline aggregates come from export arguments, outside the raw results.
+                with _open_artifact(root, _EXPORT_RESULTS) as handle:
+                    exported = json.load(handle, parse_float=_finite_float, parse_constant=_finite_float)
+                projected.update({{key: exported[key] for key in ("exposure_summaries", "outcomes")}})
+            payload = json.dumps(projected, indent=2, allow_nan=False)
+            atomic_write(root / _EXPORT_RESULTS, payload + "\\n")
             return
         except Exception as error:
             row = {{"tool": "project_results_document", "passed": False, "error": type(error).__name__}}
