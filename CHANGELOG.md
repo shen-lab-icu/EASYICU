@@ -2,6 +2,8 @@
 
 ## 0.1.5 — unreleased
 
+- Figure 2 canonical9 benchmark retired from the live suite (not used by the current manuscript); v3/v4 verified from their seals only.
+
 - Default change — positive-only concepts in windowed builds now assessable-negative.
 
 - Known issue: in an export of selected modules, longitudinal modules need `outcome`
