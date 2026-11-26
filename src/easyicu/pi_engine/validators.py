@@ -71,18 +71,23 @@ _DECLINE_CONTEXT = re.compile(
 )
 _QK = _nci.NumericQuantityKind
 _DB_ALIAS = {"mimic4": "miiv", "miiv_demo": "mimic_demo", "aumcdb": "aumc"}
+_DB_VER = r"(?i)(?:\s+\(?|\()(?:v(?:er\w*)?\.?\s*\d+|\d+\.\d+)(?:\.\d+)*\s*\)?$"
 _DELTA_CUE = re.compile(r"(?:delta|change|diff|improv|gain|drop|Δ)\w*\s*(?:in\s+)?$", re.I)
+_CI_LVL = r"(?i)(?<![A-Za-z0-9_.])9[059]\s*%\s*(?:CI|CrI|confidence\s+interval)\b"
+_VITAL_U = r"(?i)^\s*(?:\([^)\n]+\)\s*)?(?:bpm|(?:beat|breath)?s?/min|min[-−]1|min⁻¹)"
+_VITAL_C = r"(?i)\b(?:bpm|mmhg|vitals?|(?:heart|respiratory)\s+rate|table\s*1)\b|/min\b"
+_OPT_P = r"(?:\s*\((?:[^0-9)\n]|9[059]\s*%\s*(?:CI|confidence\s+interval)){1,30}\))?"
 _ROLE_RE = re.compile(
     r"(?<![A-Za-z0-9_])(a?(?:OR|HR|RR)|IRR|[sS]HR|RD|(?i:(?:adjusted\s+)?(?:odds|hazard|risk)\s+ratio|"
     r"relative\s+risk|(?:absolute\s+)?risk\s+difference|incidence\s+rate\s+ratio|sub(?:distribution)?[- ]?hazard\s+ratio))"
-    r"\s*(?:of|was|were|is|=|:|,)?\s*([+\-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(%|percent\b|percentage[ \t]+points?\b)?"
+    rf"{_OPT_P}\s*(?:of|was|were|is|=|:|,)?\s*([+\-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(%|percent\b|percentage[ \t]+points?\b)?"
 )
 _ROLE_MAP = dict(p.split(":") for p in "aor:or odds_ratio:or ahr:hr hazard_ratio:hr arr:rr risk_ratio:rr relative_risk:rr risk_difference:rd incidence_rate_ratio:irr subdistribution_hazard_ratio:shr sub_hazard_ratio:shr subhazard_ratio:shr".split())
 _PAIR_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?P<m>AUROC|AUC|c[- ]?statistic|c[- ]?index|Brier(?:\s+score)?)"
-    r"\s*(?:of|was|were|is|=|:|,)?\s*(?P<v>[01]\.\d+)"
-    r"(?:\s*,?\s*(?:[\(\[]\s*(?:(?:(?P<l1>9[059])%\s*)?(?:CI|confidence\s+interval)[:,=\s]*)?|"
-    r"(?P<l2>9[059])%\s*(?:CI|confidence\s+interval)[:,=\s]*)"
+    r"(?<![A-Za-z0-9_-])(?P<m>PR[-_ ]?AUC|AUC[-_ ]?PR|AUPRC|AUROC|AUC(?:[-_ ]?ROC)?|c[- ]?statistic|c[- ]?index|Brier(?:\s+score)?)"
+    rf"{_OPT_P}\s*(?:of|was|were|is|=|:|,)?\s*(?P<v>[01]\.\d+)"
+    r"(?:\s*,?\s*(?:[\(\[]\s*(?:(?:9[059]\s*%\s*)?(?:CI|confidence\s+interval)[:,=\s]*)?|"
+    r"9[059]\s*%\s*(?:CI|confidence\s+interval)[:,=\s]*)"
     r"(?P<lo>[01]\.\d+)\s*(?:\u2013|\u2014|-|to|,)\s*(?P<hi>[01]\.\d+)\s*[\)\]]?)?",
     re.I,
 )
@@ -412,17 +417,20 @@ def _result_numbers(document: ResultsDocument, *, evidence: bool = False) -> Ite
 
 
 def _resolve_db(token: str) -> str:
-    try:
-        return normalize_database_key(token)
-    except KeyError:
-        k = re.sub(r"[^a-z0-9]+", "_", token.lower()).strip("_")
-        return _DB_ALIAS.get(k, k)
+    for cand in (token, re.sub(_DB_VER, "", token)):
+        try:
+            return normalize_database_key(cand.strip())
+        except KeyError:
+            k = re.sub(r"[^a-z0-9]+", "_", cand.lower()).strip("_")
+            if k in _DB_ALIAS:
+                return _DB_ALIAS[k]
+    return k
 
 
 def _small_cell_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
     cdb = ctx.source.get("database")
     raw = (document.database, cdb) if isinstance(cdb, str) else (document.database,)
-    srcs = [_resolve_db(p.strip()) for s in raw for p in re.split(r"[,;+/&]+", s) if p.strip()]
+    srcs = [_resolve_db(p) for s in raw for p in re.split(r"(?i:[,;+/&]+|\band\b)", s) if p.strip()]
     if not document.database.strip() or strictest_profile(tuple(map(source_disclosure, srcs))) is None:
         yield _finding("disclosure_profile_undeclared", "Undeclared profile.", "Declare source.", f"{_RESULTS}#/database")
     threshold = max(ctx.config.min_cell, document.min_cell)
@@ -547,12 +555,17 @@ def _kind_split(typed, pk):
 
 
 def _mrole(name: str) -> str:
-    k = re.sub(r"^(?:adjusted|absolute)_", "", re.sub(r"[^a-z]+", "_", name.lower()).strip("_"))
+    if re.search(_VITAL_C, name) and not re.search(r"(?i)ratio|risk|odds|hazard", name):
+        return ""
+    s = re.sub(r"\([^)]*\)|(?i:\b(?:(?:un)?adjusted|crude|absolute)\b)", " ", name)
+    k = re.sub(r"[^a-z]+", "_", s.lower()).strip("_")
     return _ROLE_MAP.get(k, k if k in {"or", "hr", "rr", "irr", "shr", "rd"} else "")
 
 
 def _mfam(name: str) -> str:
     k = name.lower()
+    if re.search(r"auprc|pr[-_ ]?auc|auc[-_ ]?pr", k):
+        return "auprc"
     if re.search(r"auroc|auc|c[-_ ]?(?:stat|ind)", k):
         return "auroc"
     return "brier" if "brier" in k else ""
@@ -569,15 +582,23 @@ def _role_has(v: Decimal, pct: bool, r: str, dec: bool, pairs) -> bool:
     return False
 
 
+def _is_vital(line: str, m: re.Match[str], v: Decimal, vitals) -> bool:
+    a, w = line[m.end() : m.end() + 28], line[max(0, m.start() - 36) : m.end() + 28]
+    if m[1] not in {"HR", "RR"}:
+        return False
+    if re.match(_VITAL_U, a) or re.match(r"(?i)[\s,(\[]*(?:9[059]\s*%\s*)?CI\b", a):
+        return bool(re.match(_VITAL_U, a))
+    return bool(re.search(_VITAL_C, w)) or any(_matches(v, x) for x in vitals)
+
+
 def _line_claims(line: str, path: str, ln: int, roles, fams, pairs):
-    out, cov = [], set()
+    out, cov = [], {m.start() for m in re.finditer(_CI_LVL, line)}
 
     def _emit(code: str, msg: str, col: int) -> None:
         loc = f"{path}#line={ln},column={col + 1}"
         out.append(_finding(code, msg, "Verify against results.", loc))
 
     for m in _PAIR_RE.finditer(line):
-        cov.update(m.start(g) for g in ("l1", "l2") if m.group(g))
         if _DELTA_CUE.search(line[max(0, m.start() - 28) : m.start()]):
             continue
         fam, val = _mfam(m.group("m")), _decimal(m.group("v"))
@@ -595,7 +616,13 @@ def _line_claims(line: str, path: str, ln: int, roles, fams, pairs):
             _emit("ci_claim_mismatch", "CI claim mismatch.", m.start("lo"))
     for m in _ROLE_RE.finditer(line):
         pos, r, v = m.start(2), _mrole(m.group(1)), _decimal(m.group(2))
-        if pos in cov or not r or v is None or _DELTA_CUE.search(line[max(0, m.start() - 28) : m.start()]):
+        if (
+            pos in cov
+            or not r
+            or v is None
+            or _DELTA_CUE.search(line[max(0, m.start() - 28) : m.start()])
+            or _is_vital(line, m, v, roles.get("_v", ()))
+        ):
             continue
         pct = bool(m.group(3))
         dec = bool(_DECLINE_CONTEXT.search(line[max(0, m.start() - 32) : m.start()]))
@@ -603,6 +630,23 @@ def _line_claims(line: str, path: str, ln: int, roles, fams, pairs):
             cov.add(pos)
             _emit("number_role_mismatch", "Number role mismatch.", pos)
     return out, cov
+
+
+def _idx_tbl(doc: ResultsDocument, n: _Number, roles, fams) -> None:
+    if "#/tables/" in n.location and len(s := n.location.split("/")) >= 7:
+        t, ri, ci = doc.tables[int(s[3])], int(s[5]), int(s[6])
+        col, row = t.columns[ci], t.rows[ri]
+        lbl = row[0] if ci and isinstance(row[0], str) else ""
+        aux = n.scale in {"p_value", "count"} or re.search(r"(?i)ci|low|hi|sd|se", col)
+        if r := _mrole(col) or ("" if aux else _mrole(lbl)):
+            roles.setdefault(r, []).append((n.value, n.scale))
+        if f := _mfam(col) or ("" if aux else _mfam(lbl)):
+            lo = hi = None
+            if len(s) == 7 and ci + 2 < len(row) and "low" in t.columns[ci + 1].lower():
+                lo, hi = _decimal(str(row[ci + 1])), _decimal(str(row[ci + 2]))
+            fams.setdefault(f, []).append((n.value, lo, hi))
+        elif not r and re.search(_VITAL_C, f"{t.title} {lbl} {col}"):
+            roles.setdefault("_v", []).append(n.value)
 
 
 def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
@@ -615,6 +659,7 @@ def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         if n.scale == "unknown" and k is _QK.PROPORTION and 0 <= n.value <= 1:
             n = _Number(n.value, "proportion", n.location)
         typed.append((n, k))
+        _idx_tbl(document, n, roles, fams)
     for e in document.estimates:
         if e.supported and e.estimate is not None:
             v = Decimal(str(e.estimate))

@@ -259,13 +259,24 @@ def test_privacy_declines_symlinked_manuscript(delivery):
     ("Adjusted model showed OR 9.99.", ["number_unbound"]),
     ("Model showed OR 1.85 (p = 0.42) or 1.24.", []),
     ("Change in HR of 0.10.", []),
+    ("Vitals: mean HR 92 bpm, RR 22 breaths/min.", []),
+    ("Table 1: HR 92, RR 22 (MAP 75 mmHg).", []),
+    ("Heart rate risk: HR 1.85 (95% CI, 1.01-2.00).", ["number_role_mismatch"]),
+    ("Cox age HR 1.35 (95% CI, 1.12-1.63).", []),
+    ("Cox age OR 1.35 (95% CI, 1.12-1.63).", ["number_role_mismatch"]),
+    ("The hazard ratio (HR) was 1.85.", ["number_role_mismatch"]),
+    ("Adjusted odds ratio was 1.85.", []),
+    ("Adjusted HR was 1.24 (95% CI, 1.01-2.00).", []),
 ])
 def test_row71_role_bound_prose_numbers(delivery, prose, codes):
     doc = _write_results(delivery)
     e0 = doc.estimates[0]
-    e0.measure, e0.estimate, e0.p_value = "OR", 1.85, 0.42
+    e0.measure, e0.estimate, e0.p_value = "OR (adjusted)", 1.85, 0.42
     doc.estimates.append(e0.model_copy(update={"id": "e2", "measure": "HR", "estimate": 1.24, "p_value": 0.04}))
-    doc.tables[0].columns, doc.tables[0].rows = ["M", "V"], [["Delta", 0.10]]
+    t0 = doc.tables[0]
+    t0.title, t0.columns = "Table 1", ["Var", "Mean", "SD", "window_hours"]
+    t0.rows = [["Heart rate (bpm)", 92, 18, 95], ["Respiratory rate", 22, 5, 95], ["MAP (mmHg)", 75, 0.10, 95]]
+    doc.tables.append(t0.model_copy(update={"id": "t2", "title": "Table 2", "columns": ["Var", "HR", "CI_low", "CI_high"], "rows": [["Age", 1.35, 1.12, 1.63]]}))
     _write_results(delivery, **doc.model_dump())
     _write_manuscript(delivery, prose)
     assert _codes(_run(delivery, "numeric_audit_manuscript")) == codes
@@ -290,13 +301,20 @@ def test_row72_quantity_kind_identity(delivery, cols, row, prose, codes):
     ("Model achieved AUROC 0.81 (0.75-0.89).", ["ci_claim_mismatch"]),
     ("Calibration yielded Brier score 0.25.", ["metric_claim_mismatch"]),
     ("AUROC 0.81 (95% CI, 0.70-0.89), Brier score 0.14 (0.11-0.17), delta AUROC 0.03.", []),
+    ("AUROC 0.81 (95% CI, 0.70-0.89); PR-AUC 0.45 (95% CI, 0.40-0.50).", []),
+    ("AUPRC 0.45 (95% CI, 0.40-0.50).", []),
+    ("AUROC 0.45 (95% CI, 0.40-0.50).", ["metric_claim_mismatch"]),
+    ("AUPRC 0.81 (95% CI, 0.70-0.89).", ["metric_claim_mismatch"]),
+    ("XGB AUROC 0.78 and Brier score 0.19.", []),
+    ("XGB AUROC 0.19 and Brier score 0.78.", ["metric_claim_mismatch"] * 2),
+    ("AUROC (95% CI) of 0.81 (0.70-0.89).", []),
 ])
 def test_row73_paired_auroc_brier_ci_claims(delivery, prose, codes):
     doc = _write_results(delivery)
     e0 = doc.estimates[0]
-    specs = (("a", "AUROC", 0.812, 0.701, 0.889, 0.25), ("b", "brier_score", 0.141, 0.112, 0.169, None))
+    specs = (("a", "AUROC", 0.812, 0.701, 0.889, 0.25), ("b", "brier_score", 0.141, 0.112, 0.169, None), ("c", "PR-AUC", 0.452, 0.401, 0.503, None))
     doc.estimates = [e0.model_copy(update=dict(zip(("id", "measure", "estimate", "ci_low", "ci_high", "p_value"), s))) for s in specs]
-    doc.tables[0].columns, doc.tables[0].rows = ["M", "V", "window_hours"], [["Sens", 0.75, 95], ["Delta", 0.03, 95]]
+    doc.tables[0].columns, doc.tables[0].rows = ["Model", "AUROC", "Brier", "window_hours"], [["XGB", 0.78, 0.19, 95], ["Ref", 0.75, 0.03, 95]]
     _write_results(delivery, **doc.model_dump())
     _write_manuscript(delivery, prose)
     assert _codes(_run(delivery, "numeric_audit_manuscript")) == codes
@@ -309,6 +327,9 @@ def test_row73_paired_auroc_brier_ci_claims(delivery, prose, codes):
     ("miiv", "undeclared_source", 20, ["disclosure_profile_undeclared"]),
     ("miiv", None, 20, []), ("MIMIC-IV", None, 20, []), ("AmsterdamUMCdb", None, 20, []),
     ("miiv, eICU-CRD", None, 20, []), ("synthetic", None, 20, []),
+    ("MIMIC-IV and eICU-CRD", None, 20, []), ("MIMIC-IV v2.2", None, 20, []),
+    ("MIMIC-IV v2.2 and eICU-CRD v2.0", None, 20, []),
+    ("MIMIC-IV and bad_db", None, 20, ["disclosure_profile_undeclared"]),
 ])
 def test_row89_licence_disclosure_profiles(delivery, db, src, ev, codes):
     ctx = dataclasses.replace(delivery, source={"database": src}) if src else delivery
