@@ -494,9 +494,12 @@ def _causal_language(_document: ResultsDocument, params: _CausalParams, ctx: Too
 
 def _effect_measure(document: ResultsDocument, params: _EffectParams, _ctx: ToolContext) -> Iterator[_Finding]:
     if not params.requested_measures:
-        from .discovery_safeguards import latest_protocol
+        from .discovery_safeguards import _spec_path, latest_protocol
 
-        protocol = latest_protocol(_ctx)
+        try:
+            protocol = latest_protocol(_ctx)
+        except FileNotFoundError:
+            protocol = None
         if protocol is None or not protocol.endpoints:
             yield _issue(
                 "effect_measure_unspecified", "No effect measure was requested or frozen.",
@@ -509,9 +512,11 @@ def _effect_measure(document: ResultsDocument, params: _EffectParams, _ctx: Tool
         }
         for index, endpoint in enumerate(protocol.endpoints):
             if (endpoint.id, _measure(endpoint.measure)) not in reported:
-                yield _issue(
+                yield _finding(
                     "requested_effect_measure_missing", f"Frozen endpoint measure not reported: {endpoint.measure}.",
-                    "Report the requested measure for this endpoint.", f"/endpoints/{index}",
+                    "Report the requested measure for this endpoint.",
+                    f"{_spec_path(protocol.idea_id)}#/endpoints/{index}",
+                    severity="warning",
                 )
         return
     selected = set(params.estimate_ids)
@@ -746,6 +751,8 @@ def _robustness(document: ResultsDocument, params: _RobustnessParams, _ctx: Tool
 def _run(audit: Callable[..., Iterator[_Finding]], params: BaseModel, ctx: ToolContext) -> ToolResult:
     try:
         document = _read_results(ctx)
+        if audit is _effect_measure:
+            return _feedback(audit(document, params, ctx))
     except (OSError, ValueError, RecursionError):
         return _feedback([_results_unreadable()])
     return _feedback(audit(document, params, ctx))
