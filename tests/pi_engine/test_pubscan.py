@@ -43,6 +43,71 @@ from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _publish
         pytest.param("results", 'aggregate.md', b'Group report\n\n| group | n |\n|:---|---:|\n| alpha | 20 |\n', None, id='clean-pipes'),
         pytest.param("results", 'aggregate.json', b'{"columns":["group","n","mean"],"rows":[["alpha",20,1.2]]}', None, id='clean-json-table'),
         pytest.param("results", 'nested.json', b'{"alpha":{"n":20,"mean":1.2},"beta":{"n":30,"mean":4.5}}', None, id='clean-json-map'),
+        pytest.param(
+            "results", "tbl_null.json",
+            b'{"columns":["n","age","lactate"],"rows":[[null,67,4.2],[null,54,2.1]]}',
+            "unsafe_artifact", id="json-table-null-count",
+        ),
+        pytest.param(
+            "results", "list_null.json",
+            b'[{"n":null,"age":67,"lactate":4.2},{"n":null,"age":54,"lactate":2.1}]',
+            "unsafe_artifact", id="json-list-null-count",
+        ),
+        pytest.param(
+            "results", "tbl_mix.json",
+            b'{"columns":["group","n","age"],"rows":[["a",20,67],["b",null,54]]}',
+            "unsafe_artifact", id="json-table-mixed-count",
+        ),
+        pytest.param(
+            "results", "semi_small.txt", b"group;n;mean\nalpha;3;1.2\nbeta;20;4.5\n",
+            "small_cell", id="text-semicolon-small",
+        ),
+        pytest.param(
+            "results", "space_small.txt", b"group   n   mean\nalpha   3   1.2\nbeta   20   4.5\n",
+            "small_cell", id="text-space-small",
+        ),
+        pytest.param(
+            "results", "indexed.txt", b"   group   n  mean\n0  alpha   3   1.2\n1   beta  20   4.5\n",
+            "small_cell", id="text-pandas-index",
+        ),
+        pytest.param(
+            "results", "unaligned.txt", b"group  n  mean\nalpha  3   1.2\n beta 20   4.5\n",
+            "small_cell", id="text-pandas-no-index",
+        ),
+        pytest.param(
+            "results", "semi_rows.txt", b"age;sex;lactate\n67;F;4.2\n54;M;2.1\n",
+            "row_like", id="text-semicolon-rows",
+        ),
+        pytest.param(
+            "results", "space_rows.txt", b"age   sex   lactate\n67    F     4.2\n54    M     2.1\n",
+            "row_like", id="text-space-rows",
+        ),
+        pytest.param(
+            "results", "semi_trailing.txt", b"age;subject_id\n67;SYN-A\n",
+            "identifier_key", id="text-semicolon-trailing",
+        ),
+        pytest.param(
+            "results", "space_trailing.txt", b"age subject_id\n67 SYN-A\n",
+            "identifier_key", id="text-space-trailing",
+        ),
+        pytest.param(
+            "results", "single_trailing.txt", b"age,subject_id\n",
+            "identifier_key", id="text-single-header-trailing",
+        ),
+        pytest.param(
+            "results", "prose.md",
+            b"# Summary\n\nIn this cohort, mean age was 65, and mortality was low.\n"
+            b"Across groups, lactate was elevated, with stable trends.\n",
+            None, id="narrative-commas",
+        ),
+        pytest.param(
+            "results", "clean_meta.json", b'{"n":20,"summary":{"cohort":"sepsis","unit":"mmol/L"}}',
+            None, id="json-counted-metadata",
+        ),
+        pytest.param(
+            "results", "clean_ci.json", b'{"n":20,"ci":{"lower":1.1,"upper":2.3}}',
+            None, id="json-counted-ci",
+        ),
     ],
 )
 def test_publish_scans_batch(tmp_path, area, name, body, rule):

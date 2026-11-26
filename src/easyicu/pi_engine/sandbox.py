@@ -216,10 +216,15 @@ def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
 
 def _json(pairs):
     obj = guard._unique_pairs(pairs)
-    rows = [r for r in obj.values() if type(r) is dict and not guard._table(r, 0, 1, 0)]
-    if isinstance(cols := obj.get("columns"), list) and "rows" in obj:
-        rows.append(guard._project({k: 0 for k in cols if type(k) is str}, 0, 1))
-    if any(map(guard._identifier, obj)) or not all(map(guard._raw_counts, rows)):
+    invalid = [guard._normalize(k) for k, v in pairs if type(v) is not int]
+    if any(map(guard._is_count, invalid)) or any(map(guard._identifier, obj)):
+        raise ValueError("row_like")
+    rows = () if guard._raw_counts(obj) else obj.values()
+    if guard._table(obj, 0, 1, 0):
+        cols = obj["columns"]
+        rows = (_json(zip(cols, r)) for r in obj["rows"] or [[0] * len(cols)])
+    rows = filter(dict.__instancecheck__, rows)
+    if not all(guard._raw_counts(r) or guard._table(r, 0, 1, 0) for r in rows):
         raise ValueError("row_like")
     return obj
 
@@ -227,35 +232,35 @@ def _json(pairs):
 def _scan_text(text, ext, min_cell):
     lines = text.splitlines(True)
     if ext == ".json":
-        reject = guard._reject_constant
-        data = json.loads(text, object_pairs_hook=_json, parse_constant=reject)
+        data = json.loads(text, object_pairs_hook=_json)
         if guard._project(data, min_cell, 1) != data:
             return ["small_cell"]
-    elif (delimiter := {".csv": ",", ".tsv": "\t"}.get(ext, ext)) in (",", "\t", "|"):
-        if delimiter == "|":
-            lines = [s.strip().strip("|") for s in lines if re.search(r"\w", s)]
-        rows = list(csv.reader(lines, delimiter=delimiter, strict=True))
-        headers = list(map(guard._normalize, rows[0]))
-        if r := guard.scan_text_lines(re.sub("(_n|_count)?$", "=", k) for k in headers):
+    elif (sep := {".csv": ",", ".tsv": "\t"}.get(ext, ext)) in set(",\t|;"):
+        header, *rows = csv.reader(lines, delimiter=sep, strict=True)
+        keys = list(map(guard._normalize, header))
+        if r := guard.scan_text_lines(re.sub("(_n|_count)?$", "=", k) for k in keys):
             return r
-        keys = ["n" if guard._is_count(name) else name for name in headers]
-        cells = (cell for row in rows[1:] for cell in zip(keys, row, strict=True))
-        counts = [v.strip() for k, v in cells if k == "n"]
-        if "n" not in keys or not all(map(str.isdecimal, counts)):
+        cells = [(k, v) for row in rows for k, v in zip(keys, row, strict=True)]
+        counts = [v.strip() for k, v in cells if guard._is_count(k)]
+        if not any(map(guard._is_count, keys)) or not all(map(str.isdecimal, counts)):
             return ["row_like"]
         if min(map(int, counts), default=min_cell) < min_cell:
             return ["small_cell"]
-        lines = (f"{k}={v}" for row in rows for k, v in zip(keys, row, strict=True))
-        lines = [*counts, *lines]
-    elif ext not in {".txt", ".md"} or "\0" in text:
-        return ["unsafe_artifact"]
-    elif sum(map(bool, map(guard._NUMERIC_FIELDS.fullmatch, lines))) > 1:
-        return ["row_like"]
-    elif ext in {".txt", ".md"}:
-        for table in re.finditer(r"(?m)^[^,\t|\n]*([,\t|]).*\n(?:.*\1.*$\n?)+", text):
-            if hits := _scan_text(table[0], table[1], min_cell):
+        lines = counts + [f"{k}={v}" for k, v in cells]
+    elif ext in {".txt", ".md"} and "\x00" not in text:
+        if sum(map(bool, map(guard._NUMERIC_FIELDS.fullmatch, lines))) > 1:
+            return ["row_like"]
+        key = r''' *["']?[\w.-]+(?:,? [\w.-]+)?["']? *'''
+        pattern = rf"(?m)^((?:{key})?([,;\t|]){key}(?:\2{key})*)\n+(?:.*\2.*$\n?)+"
+        text = re.sub(r"(?m)^[ :|-]+$\n|^ *\||\| *$|^ +(?=\d)|^ (?=\S)", "", text)
+        aligned = re.sub(r"(?m)^.* {2,}.*$", lambda m: re.sub(" +", "\t", m[0]), text)
+        for m in re.finditer(pattern, aligned):
+            rows = [r for r in m[0].splitlines() if r.count(m[2]) == m[1].count(m[2])]
+            if len(rows) > 1 and (hits := _scan_text("\n".join(rows), m[2], min_cell)):
                 return hits
-        lines = [re.sub(r"""['"]""", "", line) for line in lines]
+        lines = [re.sub(r"""['"]""", "", line).rstrip() + "=" for line in lines]
+    else:
+        return ["unsafe_artifact"]
     return guard.scan_text_lines(lines, min_cell=min_cell)
 
 
