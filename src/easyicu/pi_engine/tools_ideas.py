@@ -41,7 +41,6 @@ _CONSTRUCTS = frozenset({"eligibility", "exposure", "outcome", "adjustment"})
 _STATUSES = frozenset({"available", "derivable", "absent", "unknown"})
 _SIG_KEYS = ("population", "exposure", "comparator_or_unit", "outcome", "time_zero")
 _QUOTE_KEYS = ("citation_key", "source_text", "source_quote", "quote")
-_PROBE_KEYS = ("coverage_source", "n_joint_complete", "denominator_n")
 
 
 class IdeasGenerateParams(BaseModel):
@@ -126,11 +125,25 @@ def _src_text(m: Any, abstracts: Mapping[str, str] | None = None) -> str:
 
 def _check_workflow(claims: Sequence[Any], dbs: set[str], rec: Any) -> dict[str, Any]:
     tdbs = sorted({c["database"] for c in claims if c["database"] in dbs})
-    df = rec.database_feasibility or {}
-    probed = any(df.get(k) not in (None, "") for k in _PROBE_KEYS)
-    feas = probed or rec.feasibility_tier in (_TIERS - {"unresolved"})
-    issues = ([] if tdbs else ["missing_target_db"]) + ([] if feas else ["missing_feasibility_probe"])
-    return {"target_databases": tdbs, "feasibility_probed": feas, "workflow_ok": not issues, "workflow_issues": issues}
+    raw_df = rec.database_feasibility
+    df = raw_df if isinstance(raw_df, Mapping) else {}
+    cs = df.get("coverage_source")
+    nj, dn = df.get("n_joint_complete"), df.get("denominator_n")
+    ok_n = type(nj) is int and type(dn) is int and nj >= 0 and dn > 0
+    probed = cs == "pair_joint_feasibility" or (cs in (None, "") and ok_n)
+    tier_only = not probed and rec.feasibility_tier in (_TIERS - {"unresolved"})
+    issues = [] if tdbs else ["missing_target_db"]
+    if not probed:
+        issues.append("missing_feasibility_probe")
+    if tier_only:
+        issues.append("tier_only_feasibility")
+    return {
+        "target_databases": tdbs,
+        "feasibility_probed": probed,
+        "feasibility_tier_only": tier_only,
+        "workflow_ok": not issues,
+        "workflow_issues": issues,
+    }
 
 
 def _clean_claims(
