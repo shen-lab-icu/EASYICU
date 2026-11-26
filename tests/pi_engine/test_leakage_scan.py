@@ -72,12 +72,11 @@ def test_identifier_feature_leakage_detected_and_non_feature_uses_ignored() -> N
     findings = scan_analysis_code(code)
     got = {(f.code, f.line, f.symbol) for f in findings}
     assert got == {
-        ("identifier_feature_leakage", 1, "stay_id"),
-        ("identifier_feature_leakage", 2, "subject"),
-        ("identifier_feature_leakage", 2, "stay"),
-        ("identifier_feature_leakage", 3, "hadm_id"),
-        ("identifier_feature_leakage", 5, "entity_id"),
-        ("identifier_feature_leakage", 6, "record_id"),
+        ("identifier_feature_leakage", 1, None),
+        ("identifier_feature_leakage", 2, None),
+        ("identifier_feature_leakage", 3, None),
+        ("identifier_feature_leakage", 5, None),
+        ("identifier_feature_leakage", 6, None),
     }
 
     clean = "\n".join(
@@ -107,9 +106,8 @@ def test_outcome_and_post_outcome_predictor_leakage_from_spec() -> None:
     findings = scan_analysis_code(code, spec=spec)
     got = {(f.code, f.line, f.symbol) for f in findings}
     assert got == {
-        ("outcome_predictor_leakage", 2, "synth_event"),
-        ("outcome_predictor_leakage", 2, "post_score"),
-        ("outcome_predictor_leakage", 3, "alt_target"),
+        ("outcome_predictor_leakage", 2, None),
+        ("outcome_predictor_leakage", 3, None),
     }
 
     clean_formula = 'smf.ols("synth_event ~ feat_a + feat_b", data=df)'
@@ -124,3 +122,9 @@ def test_advisory_safety_syntax_error_and_short_identifier_only() -> None:
     code = f'features = ["{long_outcome}"]'
     findings = scan_analysis_code(code, outcome_columns=[long_outcome])
     assert findings == (LeakageFinding("outcome_predictor_leakage", 1, None),)
+
+    ident_code = 'X = df[["secret_outcome"]]\nsmf.ols("y ~ secret_outcome", data=df)'
+    assert scan_analysis_code(ident_code, outcome_columns=["secret_outcome"]) == (
+        LeakageFinding("outcome_predictor_leakage", 1, None),
+        LeakageFinding("outcome_predictor_leakage", 2, None),
+    )

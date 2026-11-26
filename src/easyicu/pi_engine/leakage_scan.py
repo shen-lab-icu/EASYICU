@@ -1,12 +1,9 @@
 """Advisory AST scanner for split, ID, and outcome leakage."""
 
-from __future__ import annotations
-
 import ast
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from easyicu.research_agent.mcp_policy import is_identifier_column
 
@@ -16,7 +13,6 @@ _FEAT = re.compile(r"\A(?:x(?:_\w+)?|features?|predictors?|covariates?)\Z", re.I
 _IDENT = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,47}\Z")
 _SKIP = frozenset("C I Q bs cr np log exp sqrt".split())
 _KEYS = ("outcome", "outcomes", "target", "post_outcome", "post_outcome_columns")
-_END = ("KFold", "Split")
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,39 +22,19 @@ class LeakageFinding:
     symbol: str | None = None
 
 
-def _name(node: ast.AST | None) -> str:
-    return node.id if isinstance(node, ast.Name) else getattr(node, "attr", "")
-
-
-def _cols(node: ast.AST, lists: Mapping[str, list[str]]) -> list[str]:
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        vals = [e.value for e in node.elts if isinstance(e, ast.Constant)]
-        return [v for v in vals if isinstance(v, str)]
-    if isinstance(node, ast.Name):
-        return list(lists.get(node.id, ()))
-    if isinstance(node, ast.Subscript):
-        if _name(getattr(node.value, "func", None)) == "drop":
-            return []
-        s = node.slice.elts[-1] if isinstance(node.slice, ast.Tuple) else node.slice
-        if isinstance(s, ast.Constant):
-            return [s.value] if isinstance(s.value, str) else []
-        return _cols(s, lists)
-    return []
-
-
 def scan_analysis_code(
     code: str,
     *,
     outcome_columns: Iterable[str] = (),
     post_outcome_columns: Iterable[str] = (),
-    spec: Mapping[str, Any] | None = None,
+    spec: Mapping[str, object] | None = None,
 ) -> tuple[LeakageFinding, ...]:
-    """Return advisory leakage findings (code, line, short identifier)."""
+    """Return advisory leakage findings (code, line, short AST identifier)."""
     try:
         tree = ast.parse(code)
     except (SyntaxError, TypeError):
         return ()
-    vals: list[Any] = [*outcome_columns, *post_outcome_columns]
+    vals: list[object] = [*outcome_columns, *post_outcome_columns]
     if isinstance(spec, Mapping):
         for k in _KEYS:
             v = spec.get(k)
@@ -67,48 +43,63 @@ def scan_analysis_code(
             if isinstance(d, Mapping) and d.get("role") in ("outcome", "post_outcome"):
                 vals.extend((d.get("key"), d.get("column")))
     outcomes = {s.strip().casefold() for s in vals if isinstance(s, str)} - {""}
+    al: dict[str, str] = {}
     lists: dict[str, list[str]] = {}
-    splitters, unsplit, splits, fits, preds = set(), set(), [], [], []
+    unsplit: set[str] = set()
+    splits: list[int] = []
+    fits: list[tuple[int, str, str]] = []
+    preds: list[tuple[str, int]] = []
+    def _name(n: ast.AST | None) -> str:
+        return al.get(n.id, n.id) if isinstance(n, ast.Name) else getattr(n, "attr", "")
+    def _cols(n: ast.AST) -> list[str]:
+        if isinstance(n, (ast.List, ast.Tuple, ast.Set)):
+            return [e.value for e in n.elts if isinstance(getattr(e, "value", None), str)]
+        if isinstance(n, ast.Name):
+            return list(lists.get(n.id, ()))
+        if isinstance(n, ast.Subscript):
+            if _name(getattr(n.value, "func", None)) == "drop":
+                return []
+            s = n.slice.elts[-1] if isinstance(n.slice, ast.Tuple) else n.slice
+            if isinstance(s, ast.Constant):
+                return [s.value] if isinstance(s.value, str) else []
+            return _cols(s)
+        return []
     for n in sorted(ast.walk(tree), key=lambda x: getattr(x, "lineno", 0)):
         if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
             tid, val = n.targets[0].id, n.value
             if isinstance(val, (ast.List, ast.Tuple, ast.Set)):
-                lists[tid] = _cols(val, {})
-            elif _name(getattr(val, "func", None)).endswith(_END):
-                splitters.add(tid)
+                lists[tid] = _cols(val)
+            elif _name(getattr(val, "func", None)).endswith(("KFold", "Split")):
+                al[tid] = "KFold"
             if _FEAT.fullmatch(tid):
-                preds.extend((c, n.lineno) for c in _cols(val, lists))
+                preds.extend((c, n.lineno) for c in _cols(val))
         elif isinstance(n, ast.Call):
-            nm, a0 = _name(n.func), n.args[0] if n.args else None
-            rv = getattr(n.func, "value", None)
-            rfn = _name(getattr(rv, "func", None))
-            cv = nm == "split" and (_name(rv) in splitters or rfn.endswith(_END))
-            if nm in _SPLITS or cv:
+            nm, rv = _name(n.func), getattr(n.func, "value", None)
+            rc = _name(getattr(rv, "func", None)) or _name(rv)
+            a0 = n.args[0] if n.args else None
+            if nm in _SPLITS or (nm == "split" and rc.endswith(("KFold", "Split"))):
                 splits.append(n.lineno)
                 if nm == "train_test_split" and isinstance(a0, ast.Name):
                     unsplit.add(a0.id)
             elif nm in ("fit", "fit_transform") and rv is not None:
-                a0_id = a0.id if isinstance(a0, ast.Name) else ""
-                fits.append((n.lineno, rfn or _name(rv), a0_id))
+                fits.append((n.lineno, rc, a0.id if isinstance(a0, ast.Name) else ""))
                 if isinstance(a0, (ast.Subscript, ast.List, ast.Tuple)):
-                    preds.extend((c, n.lineno) for c in _cols(a0, lists))
+                    preds.extend((c, n.lineno) for c in _cols(a0))
         elif isinstance(n, ast.Constant) and type(n.value) is str and "~" in n.value:
             lhs, rhs = n.value.split("~", 1)
             if "\n" not in n.value and re.search(r"[A-Za-z_]", lhs):
                 toks = re.findall(r"\b[A-Za-z_]\w*\b", rhs)
                 preds.extend((t, n.lineno) for t in toks if t not in _SKIP)
     first = min(splits, default=None)
-    out = [
+    out = {
         LeakageFinding("pre_split_fit", ln, sym if _IDENT.fullmatch(sym) else None)
         for ln, sym, a0_id in fits
         if first is not None and (ln < first or a0_id in unsplit)
-    ]
+    }
     for col, ln in preds:
-        s = col.strip()
-        norm, sym = s.casefold(), s if _IDENT.fullmatch(s) else None
+        norm = col.strip().casefold()
         if norm in outcomes:
-            out.append(LeakageFinding("outcome_predictor_leakage", ln, sym))
+            out.add(LeakageFinding("outcome_predictor_leakage", ln, None))
         elif norm and (norm in _BARE_IDS or is_identifier_column(norm)):
-            out.append(LeakageFinding("identifier_feature_leakage", ln, sym))
-    out.sort(key=lambda f: (f.line, f.code, f.symbol or ""))
-    return tuple(dict.fromkeys(out))
+            out.add(LeakageFinding("identifier_feature_leakage", ln, None))
+    return tuple(sorted(out, key=lambda f: (f.line, f.code, f.symbol or "")))
