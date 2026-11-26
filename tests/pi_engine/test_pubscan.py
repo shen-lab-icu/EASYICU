@@ -59,6 +59,11 @@ from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _publish
             "unsafe_artifact", id="json-table-mixed-count",
         ),
         pytest.param(
+            "results", "tbl_multi_count.json",
+            b'{"columns":["n","other_count"],"rows":[[20,null]]}',
+            "unsafe_artifact", id="json-table-null-alongside-count",
+        ),
+        pytest.param(
             "results", "semi_small.txt", b"group;n;mean\nalpha;3;1.2\nbeta;20;4.5\n",
             "small_cell", id="text-semicolon-small",
         ),

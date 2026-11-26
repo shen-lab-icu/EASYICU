@@ -216,7 +216,7 @@ def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
 
 def _json(pairs):
     obj = guard._unique_pairs(pairs)
-    invalid = [guard._normalize(k) for k, v in pairs if type(v) is not int]
+    invalid = [guard._normalize(k) for k, v in obj.items() if type(v) is not int]
     if any(map(guard._is_count, invalid)) or any(map(guard._identifier, obj)):
         raise ValueError("row_like")
     rows = () if guard._raw_counts(obj) else obj.values()
