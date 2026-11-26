@@ -5,7 +5,9 @@ from easyicu.pi_engine.workspace import EngineWorkspace
 
 
 def _check(tmp, exp, covs, parts=()):
-    ctx = EngineWorkspace(tmp, "p", "s").create_run("s", "r", {}, EngineConfig(engine="pi"))
+    ctx = EngineWorkspace(tmp, "p", "s").create_run(
+        "s", "r", {}, EngineConfig(engine="pi")
+    )
     ds = [{"key": exp, "role": "exposure"}]
     ds += [{"key": k, "role": "covariate"} for k in covs]
     ds.append({"key": "mort", "role": "outcome"})
@@ -23,8 +25,17 @@ def _check(tmp, exp, covs, parts=()):
 def test_row50_overadjustment_caution_and_negatives(tmp_path):
     r = _check(tmp_path / "a", "sofa", ["crea", "age"])
     assert (r["status"], r["guard"]) == ("ok", "passed")
-    assert [f["code"] for f in r["data"]["findings"]] == ["exposure_component_adjustment"]
+    assert [f["code"] for f in r["data"]["findings"]] == [
+        "exposure_component_adjustment"
+    ]
     c = _check(tmp_path / "b", "sirs", ["age"])
-    assert [f["code"] for f in c["data"]["findings"]] == ["composite_exposure_unverified"]
-    assert _check(tmp_path / "c", "sofa", ["age", "sofa_mean"])["data"]["findings"] == []
+    assert [f["code"] for f in c["data"]["findings"]] == [
+        "composite_exposure_unverified"
+    ]
+    assert (
+        _check(tmp_path / "c", "sofa", ["age", "sofa_mean"])["data"]["findings"] == []
+    )
     assert _check(tmp_path / "d", "sirs", ["age"], ["temp"])["data"]["findings"] == []
+
+    assert not _check(tmp_path / "e", "lactate", ["age"])["data"]["findings"]
+    assert not _check(tmp_path / "f", "sirs", [])["data"]["findings"]

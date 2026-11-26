@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import ast
+from math import isfinite
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
@@ -338,6 +339,105 @@ def _zeros(params: _Context, _ctx: ToolContext) -> ToolResult:
                  "Check source coding and disclose the unresolved measurement issue.", _CONTEXT, severity="warning")
         for _ in manuscript_quality._physiologic_zero_open_items(params.context)
     )
+
+
+def _tnum(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and isfinite(v)
+
+
+def _trajectory_rows(table: ResultTable) -> list[dict[str, Any]]:
+    cols = table.columns
+    return [dict(zip(cols, r)) for r in table.rows if len(r) == len(cols)]
+
+
+def _trajectory_token(value: object) -> str:
+    return str(value).strip() if type(value) in (int, str) else ""
+
+
+def _trajectory_stability(table: ResultTable) -> Iterator[str]:
+    rows, columns = _trajectory_rows(table), set(table.columns)
+    ids = {_trajectory_token(r.get("resample_id")) for r in rows}
+    if "" in ids or len(ids) < 2 or len(ids) != len(table.rows):
+        yield "cluster_stability_resamples_invalid"
+    fields = ("seed", "refit_model_id", "sample_id_hash", "sampling_method")
+    for key in columns.intersection(fields):
+        tokens = {_trajectory_token(r[key]) for r in rows}
+        if "" in tokens or (key != "sampling_method" and len(tokens) != len(rows)):
+            yield "cluster_stability_provenance_invalid"
+            break
+    ari_key = "adjusted_rand_index" if "adjusted_rand_index" in columns else "ari"
+    for row in rows:
+        ari = row.get(ari_key)
+        counts = [row[key] for key in ("sample_n", "n_overlap") if key in columns]
+        bad_counts = (
+            any(type(n) is not int or n < 2 for n in counts) or len(set(counts)) > 1
+        )
+        if not _tnum(ari) or not -1 <= ari <= 1 or bad_counts:
+            yield "cluster_stability_replay_mismatch"
+            break
+
+
+def _trajectory_outcome(
+    table: ResultTable, sizes: ResultTable | None, half_step: float
+) -> str | None:
+    cols, rows = set(table.columns), _trajectory_rows(table)
+    binary = {"event_n", "outcome_rate"} <= cols
+    continuous = {"summary_statistic", "value"} <= cols
+    if not {"cluster", "n", "outcome_n"} <= cols or not (binary or continuous):
+        return "outcome_by_cluster_schema_missing"
+    mismatch = "outcome_by_cluster_replay_mismatch"
+    clusters = {_trajectory_token(r["cluster"]) for r in rows}
+    if not clusters or "" in clusters or len(clusters) != len(table.rows):
+        return mismatch
+    if sizes:
+        key = "cluster" if "cluster" in sizes.columns else "group"
+        if clusters != {_trajectory_token(r.get(key)) for r in _trajectory_rows(sizes)}:
+            return mismatch
+    for row in rows:
+        n, observed = row["n"], row["outcome_n"]
+        if type(n) is not int or type(observed) is not int or not 0 <= observed <= n:
+            return mismatch
+        if not binary:
+            statistic = str(row["summary_statistic"]).strip().lower()
+            if statistic not in {"mean", "median"} or not _tnum(row["value"]):
+                return mismatch
+            continue
+        events, rate = row["event_n"], row["outcome_rate"]
+        counts_ok = type(events) is int and 0 <= events <= observed
+        if not counts_ok or not _tnum(rate) or not 0 <= rate <= 1:
+            return mismatch
+        lo = max(0.0, events - half_step) / max(1.0, observed + half_step)
+        hi = min(1.0, (events + half_step) / max(1.0, observed - half_step))
+        if observed and not lo - 1e-6 <= rate <= hi + 1e-6:
+            return mismatch
+    return None
+
+
+def _trajectory_tool(params: _ContextScript, ctx: ToolContext) -> ToolResult:
+    script, doc = _script(_trajectory, params, ctx), _optional_results(ctx)
+    tables = {t.id: t for t in doc.tables} if doc else {}
+    stab = tables.get("cluster_stability") or tables.get("trajectory_stability")
+    outcome = tables.get("outcome_by_cluster") or tables.get("cluster_outcomes")
+    estimates = doc and any(e.id.startswith("trajectory_") for e in doc.estimates)
+    if not (estimates or stab or outcome):
+        calls = read_analysis(ctx).get("analyses") or []
+        tool = "pe_methods_trajectory"
+        if not any(isinstance(a, dict) and a.get("tool") == tool for a in calls):
+            return script
+    codes = list(_trajectory_stability(stab)) if stab else ["cluster_stability_missing"]
+    if outcome:
+        sizes = tables.get("cluster_sizes") or tables.get("groups")
+        step = ctx.config.round_to
+        code = _trajectory_outcome(outcome, sizes, step / 2 if step > 1 else 0)
+        if code:
+            codes.append(code)
+    findings = script.data["findings"]
+    for code in codes:
+        msg = code.replace("_", " ").capitalize()
+        findings.append(_finding(code, msg, "Review trajectory tables.", "/tables"))
+    result = _feedback(findings)
+    result.data["more_findings"] |= script.data["more_findings"]
+    return result
 
 
 def _trajectory(text: str, _tree: ast.Module, params: _ContextScript) -> Iterator[_Finding]:
@@ -1059,7 +1159,7 @@ TOOLS = (
     _tool("interval_method", "Review interval labeling against the calculation in a script.", _Script, partial(_script, _interval)),
     _tool("event_semantics", "Review aggregate event presence and timing receipts.", _Summary, _events),
     _tool("physiologic_zeros", "Review the recorded physiological zero disclosure.", _Context, _zeros),
-    _tool("trajectory", "Review fixed-window trajectory imputation and future leakage in a script.", _ContextScript, partial(_script, _trajectory)),
+    _tool("trajectory", "Review fixed-window trajectory imputation and future leakage in a script.", _ContextScript, _trajectory_tool),
     _tool("target_trial", "Review a trial protocol against population and source bindings.", _Trial, _trial),
     _tool("robustness_independence", "Review whether sensitivity variants can differ from the primary specification.", _Variants, _independence),
     _tool("method_definitions", "Compare manuscript definitions with recorded thresholds and windows.", _Context, partial(_manuscript, _definitions)),

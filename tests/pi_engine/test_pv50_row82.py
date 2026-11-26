@@ -7,7 +7,9 @@ from easyicu.pi_engine.workspace import EngineWorkspace
 
 
 def test_row82_finding_classes_guard_and_receipt(tmp_path):
-    ctx = EngineWorkspace(tmp_path, "p", "s").create_run("s", "r", {}, EngineConfig(engine="pi"))
+    ctx = EngineWorkspace(tmp_path, "p", "s").create_run(
+        "s", "r", {}, EngineConfig(engine="pi")
+    )
     d = {"question": "q", "database": "demo", "cohort_flow": [{"step": "a", "n": 40}]}
     d |= {"definitions": [], "estimates": []}
     (ctx.workspace / "results/result_tables.json").write_text(json.dumps(d))
@@ -21,7 +23,9 @@ def test_row82_finding_classes_guard_and_receipt(tmp_path):
     rec.record_tool("pe_numeric_audit_manuscript", num)
     saved = json.loads((ctx.workspace / "receipts/run_receipt.json").read_text())
     assert saved["validator_findings"][0]["finding_class"] == "integrity"
-    (ctx.workspace / "manuscript/manuscript.md").write_text("The var_internal_code rose.\n")
+    (ctx.workspace / "manuscript/manuscript.md").write_text(
+        "The var_internal_code rose.\n"
+    )
     lbl = {"labels": {"var_internal_code": "Score"}}
     ed = dispatch("pe_validators_reader_labels", lbl, ctx)
     assert (ed["status"], ed["guard"]) == ("ok", "passed")
