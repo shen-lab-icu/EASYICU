@@ -360,11 +360,11 @@ def latest_protocol(ctx: ToolContext, path: str | None = None, call: dict | None
     call = call or {}
     refs = {item["id"] for item in call.get("estimates", ())}
     attempts = _events(ctx, _LEDGER) if refs else ()
-    attempt = next((row for row in attempts if row["estimate_ref"] in refs), None)
+    attempt = next((row for row in attempts if row.get("estimate_ref") in refs), None)
     for row in reversed(receipts):
         if row["event"] != "freeze" or (attempt is not None and row["sha256"] != attempt["spec_hash"]):
             continue
-        if row["timestamp"] <= call.get("recorded_at", row["timestamp"]):
+        if row.get("timestamp", "") <= call.get("recorded_at", row.get("timestamp", "")):
             spec = _registered_spec(ctx, row["idea_id"], receipts)[0]
             if path is None or spec.method.arguments.get("table_path") == path:
                 return spec
