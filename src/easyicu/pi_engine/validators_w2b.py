@@ -404,12 +404,8 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
         ):
             yield _calibration_finding()
         return
-    producer = _MISSING_PRODUCERS["calibration_direction"]
     try:
         document = _read_results(ctx)
-    except FileNotFoundError:
-        yield _missing(producer) if params._from_records else _results_unreadable()
-        return
     except (OSError, ValueError, RecursionError):
         yield _results_unreadable()
         return
@@ -429,7 +425,7 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
         candidates = values.get(metric, ())
         if len(candidates) != 1 or match["footnote"]:
             if params._from_records and not match["footnote"]:
-                yield _missing(producer)
+                yield _missing(_MISSING_PRODUCERS["calibration_direction"])
             continue
         direction = manuscript_claims._CALIBRATION_DIRECTIONS[match["direction"].casefold()]
         if direction != manuscript_claims.calibration_direction(metric, candidates[0]):
@@ -858,6 +854,7 @@ def _record_inputs(name, ctx, notes):
             "_replay_status": "no_estimates" if not deltas else None,
         }
     if name == "calibration_direction":
+        _need(_optional_results(ctx), producer)
         return {"claims": [], "evidence_by_path": {}}
     sensitivity = name in {"sensitivity_counts", "robustness_independence"}
     if producer and not sensitivity:
@@ -981,6 +978,10 @@ def _run_recorded(name, legacy, run, params, ctx):
             )
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
+        except (OSError, ValueError, RecursionError):
+            if name == "calibration_direction":
+                return _feedback([_results_unreadable()])
+            raise
     typed = legacy.model_validate(args)
     if isinstance(typed, (_Panel, _Calibration)):
         typed._from_records = params.from_records
