@@ -1,17 +1,27 @@
-"""Typed confirmation-point payload tests (rows #105, #103, #104)."""
+"""Typed confirmation-point payload tests (rows #105, #103, #104 + cvncp fixes)."""
 
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+import sys
+
+import pytest
 
 from tests.support.node import run_node
 from tools.pi_engine.sandbox_pi import pi_node_modules
 
 _ROOT = Path(__file__).resolve().parents[2]
+_TOOLS = _ROOT / "tools" / "pi_engine"
+if str(_TOOLS) not in sys.path:
+    sys.path.insert(0, str(_TOOLS))
+import deliverables_bridge  # noqa: E402
+import gateway_pi  # noqa: E402
+import launch_pi  # noqa: E402
+
 _EXT = _ROOT / "src" / "easyicu" / "pi_engine" / "extensions" / "confirm_points.ts"
-_BASE_TOOL_BYTES = 1283
+_TURN1_TOOL_CAP = 700
 
 _HARNESS = r"""
 import { registerHooks } from "node:module";
@@ -34,8 +44,8 @@ const req = JSON.parse(fs.readFileSync(0, "utf8"));
 let tool;
 ext({ registerTool(t) { tool = t; }, appendEntry() {} });
 if (req.mode === "schema_bytes") {
-  const pub = { name: tool.name, label: tool.label, description: tool.description, parameters: tool.parameters };
-  console.log(JSON.stringify({ bytes: Buffer.byteLength(JSON.stringify(pub)) }));
+  const pub = { name: tool.name, description: tool.description, parameters: tool.parameters };
+  console.log(JSON.stringify({ bytes: Buffer.byteLength(JSON.stringify(pub)), pub }));
 } else {
   let idx = 0;
   const ctx = {
@@ -43,24 +53,29 @@ if (req.mode === "schema_bytes") {
     ui: { async select(_p, labels) { return labels[(req.picks || [])[idx++] ?? 0]; } },
   };
   const res = await tool.execute("tc1", req.params, undefined, undefined, ctx);
-  console.log(JSON.stringify(res.details));
+  console.log(JSON.stringify({ details: res.details, isError: Boolean(res.isError), text: res.content?.[0]?.text || "" }));
 }
 """
 
 
-def _invoke(tmp_path: Path, params: dict, *, has_ui: bool = False, picks: list[int] | None = None) -> tuple[dict, dict]:
+def _exec_node(tmp_path: Path, params: dict, *, has_ui: bool = False, picks: list[int] | None = None, extra_env: dict[str, str] | None = None) -> tuple[dict, Path]:
     receipt = tmp_path / "receipts" / "run_receipt.json"
     env = {**os.environ, "EASYICU_PI_NODE_MODULES": str(pi_node_modules()),
-           "EASYICU_RUN_RECEIPT_PATH": str(receipt), "EASYICU_HEADLESS": "0" if has_ui else "1", "EASYICU_EVAL_MODE": "0"}
+           "EASYICU_RUN_RECEIPT_PATH": str(receipt), "EASYICU_HEADLESS": "0" if has_ui else "1",
+           "EASYICU_EVAL_MODE": "0", **(extra_env or {})}
     proc = run_node("node", _HARNESS, str(_EXT), module=True, check=True, env=env,
                     stdin_data=json.dumps({"params": params, "hasUI": has_ui, "picks": picks or []}))
-    details = json.loads(proc.stdout.strip().splitlines()[-1])
-    return details, json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1]
+    return json.loads(proc.stdout.strip().splitlines()[-1]), receipt
+
+
+def _invoke(tmp_path: Path, params: dict, *, has_ui: bool = False, picks: list[int] | None = None, extra_env: dict[str, str] | None = None) -> tuple[dict, dict]:
+    out, receipt = _exec_node(tmp_path, params, has_ui=has_ui, picks=picks, extra_env=extra_env)
+    return out["details"], json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1]
 
 
 def test_row105_data_source_typed_payload(tmp_path: Path) -> None:
-    q = [{"id": "data_source", "prompt": "DB?", "recommended": "synth_a",
-          "options": [{"value": "synth_a", "label": "A"}, {"value": "synth_b", "label": "B"}]}]
+    q = [{"id": "data_source", "prompt": "DB?", "recommended": "synth_a,synth_b",
+          "options": [{"value": "synth_a,synth_b", "label": "A+B"}, {"value": "synth_b", "label": "B"}]}]
     _, rec_h = _invoke(tmp_path / "h", {"confirm_point": "data_source", "questions": q,
                                         "payload": {"databases": ["synth_a", "synth_b"]}})
     assert rec_h["auto_accepted"] is True and rec_h["payload"] == {"databases": ["synth_a", "synth_b"]}
@@ -105,8 +120,112 @@ def test_row104_export_deliverables_payload(tmp_path: Path) -> None:
     assert rec_m["auto_accepted"] is True and rec_m["payload"] == {"deliverables": []}
 
 
+def test_selector_wins_and_unoffered_payload_rejected(tmp_path: Path) -> None:
+    q_db = [{"id": "data_source", "prompt": "DB?", "recommended": "synth_a",
+             "options": [{"value": "synth_a", "label": "A"}, {"value": "synth_b", "label": "B"}]}]
+    _, rec_h = _invoke(tmp_path / "sel_h", {"confirm_point": "data_source", "questions": q_db,
+                                            "payload": {"databases": ["synth_b"]}})
+    assert rec_h["payload"] == {"databases": ["synth_a"]} and rec_h["auto_accepted"] is True
+
+    _, rec_u = _invoke(tmp_path / "sel_u", {"confirm_point": "data_source", "questions": q_db,
+                                            "payload": {"databases": ["synth_a"]}}, has_ui=True, picks=[1])
+    assert rec_u["payload"] == {"databases": ["synth_b"]} and rec_u["auto_accepted"] is False
+
+    q_scope = [{"id": "eligibility_scope", "prompt": "Scope?", "recommended": "adult_first_stay",
+                "options": [{"value": "adult_first_stay", "label": "First"}, {"value": "adult_all_stays", "label": "All"}]}]
+    q_exp = [{"id": "deliverables", "prompt": "Files?", "recommended": "report.md",
+              "options": [{"value": "report.md", "label": "Report"}]}]
+    for name, params in [
+        ("db_unoffered", {"confirm_point": "data_source", "questions": q_db, "payload": {"databases": ["unoffered"]}}),
+        ("db_empty", {"confirm_point": "data_source", "questions": q_db, "payload": {"databases": []}}),
+        ("scope_unoffered", {"confirm_point": "study_design", "questions": q_scope, "payload": {"eligibility_scope": "pediatric"}}),
+        ("exp_unoffered", {"confirm_point": "export", "questions": q_exp, "payload": {"deliverables": ["raw.csv"]}}),
+    ]:
+        out, receipt = _exec_node(tmp_path / name, params)
+        assert out["isError"] is True and out["details"]["cancelled"] is True
+        assert "auto_accepted" not in out["details"] and not receipt.exists()
+
+
+@pytest.mark.parametrize("case,params,extra_env", [
+    ("scalar_db", {"confirm_point": "data_source", "questions": [{"id": "data_source", "prompt": "DB?", "options": [{"value": "synth_a", "label": "A"}]}], "payload": {"databases": "synth_a"}}, None),
+    ("bool_scope", {"confirm_point": "study_design", "questions": [{"id": "eligibility_scope", "prompt": "S?", "options": [{"value": "adult_first_stay", "label": "F"}]}], "payload": {"eligibility_scope": True}}, None),
+    ("mixed_deliv", {"confirm_point": "export", "questions": [{"id": "deliverables", "prompt": "D?", "options": [{"value": "report.md", "label": "R"}]}], "payload": {"deliverables": ["report.md", 123]}}, None),
+    ("unknown_db", {"confirm_point": "data_source", "questions": [{"id": "db", "prompt": "DB?", "options": [{"value": "miiv", "label": "M"}]}], "payload": {"databases": ["unknown_db"]}}, None),
+    ("unbound_db", {"confirm_point": "data_source", "questions": [{"id": "data_source", "prompt": "DB?", "options": [{"value": "eicu", "label": "E"}]}]}, {"EASYICU_BOUND_DATABASES": "miiv"}),
+])
+def test_runtime_type_and_db_validation_no_typeerror(tmp_path: Path, case: str, params: dict, extra_env: dict[str, str] | None) -> None:
+    out, receipt = _exec_node(tmp_path / case, params, extra_env=extra_env)
+    assert out["isError"] is True and out["details"]["cancelled"] is True
+    assert "Expected:" in out["text"] and not receipt.exists()
+
+
+def test_database_list_deduplication_and_custom_questionnaire_unchanged(tmp_path: Path) -> None:
+    q_dup = [{"id": "data_source", "prompt": "DB?", "recommended": "synth_a,synth_a",
+              "options": [{"value": "synth_a,synth_a", "label": "A"}]}]
+    _, rec = _invoke(tmp_path / "dup", {"confirm_point": "data_source", "questions": q_dup,
+                                        "payload": {"databases": ["synth_a", "synth_a"]}})
+    assert rec["payload"] == {"databases": ["synth_a"]}
+
+    q_custom = [{"id": "note", "prompt": "Proceed?", "options": [{"value": "yes", "label": "Yes"}]}]
+    _, custom = _invoke(tmp_path / "custom", {"questions": q_custom})
+    assert list(custom.keys()) == ["point", "confirmed_by", "mode", "ts", "answers"]
+    assert "auto_accepted" not in custom and "payload" not in custom
+    assert custom["point"] == "custom" and custom["answers"] == [{"id": "note", "value": "yes", "label": "Yes"}]
+
+
 def test_questionnaire_tool_schema_byte_budget() -> None:
     env = {**os.environ, "EASYICU_PI_NODE_MODULES": str(pi_node_modules())}
     proc = run_node("node", _HARNESS, str(_EXT), module=True, check=True, env=env,
                     stdin_data=json.dumps({"mode": "schema_bytes"}))
-    assert json.loads(proc.stdout.strip().splitlines()[-1])["bytes"] <= _BASE_TOOL_BYTES
+    res = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert res["bytes"] <= _TURN1_TOOL_CAP
+    assert res["pub"] == json.loads(launch_pi._QUESTIONNAIRE_TOOL)
+
+
+def test_finalizer_preserves_seeded_confirmations(tmp_path: Path) -> None:
+    seeded = [{"point": "data_source", "confirmed_by": "system", "auto_accepted": True,
+               "mode": "headless_auto_accept", "ts": 1.0, "answers": [{"id": "data_source", "value": "miiv", "label": "M"}],
+               "payload": {"databases": ["miiv"]}}]
+    dest = tmp_path / "work/receipts/run_receipt.json"
+    dest.parent.mkdir(parents=True)
+    dest.write_text(json.dumps({"confirmations": seeded}) + "\n", encoding="utf-8")
+    deliverables_bridge.write_run_receipt(tmp_path, {"engine": "pi", "status": "done"})
+    saved = json.loads(dest.read_text(encoding="utf-8"))
+    assert saved["status"] == "done" and saved["confirmations"] == seeded
+
+
+def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = tmp_path / "e2e_default_route"
+    seen_tools: list[list[str]] = []
+    orig_handle = gateway_pi._PiGatewayHandler._handle_model
+
+    def spy_handle(handler, request):
+        if not seen_tools and isinstance(request, dict) and isinstance(request.get("tools"), list):
+            seen_tools.append([t["name"] for t in request["tools"] if isinstance(t, dict) and "name" in t])
+        return orig_handle(handler, request)
+
+    orig_rounds = gateway_pi.build_rounds
+
+    def rounds_with_confirm(available_tools: set[str]):
+        q_call = ("questionnaire", {
+            "confirm_point": "data_source",
+            "questions": [{"id": "data_source", "prompt": "DB?", "recommended": "miiv",
+                           "options": [{"value": "miiv", "label": "MIMIC-IV"}]}],
+        })
+        return [q_call, *orig_rounds(available_tools)]
+
+    monkeypatch.setattr(gateway_pi._PiGatewayHandler, "_handle_model", spy_handle)
+    monkeypatch.setattr(gateway_pi, "build_rounds", rounds_with_confirm)
+    affinity = os.sched_getaffinity(0)
+    try:
+        rc = launch_pi.run_engine_pi("DE1", run_dir, stub=True, synthetic=True, skip_collect=True)
+    finally:
+        os.sched_setaffinity(0, affinity)
+    assert rc == 0
+    dumped = json.loads((run_dir / "pi_config/tool_catalog.json").read_text(encoding="utf-8"))
+    assert any(t.get("name") == "questionnaire" for t in dumped)
+    assert seen_tools and "questionnaire" in seen_tools[0]
+    receipt = json.loads((run_dir / "work/receipts/run_receipt.json").read_text(encoding="utf-8"))
+    assert receipt["confirmations"][0]["point"] == "data_source"
+    assert receipt["confirmations"][0]["auto_accepted"] is True
+    assert receipt["confirmations"][0]["payload"] == {"databases": ["miiv"]}

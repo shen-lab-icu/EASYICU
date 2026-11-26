@@ -45,7 +45,7 @@ export function buildSubagentLoaderConfig(env = process.env) {
   const workflowPath = env.EASYICU_PI_WORKFLOW_PROMPT || "/pi_engine/prompts/research_workflow.md";
   const workflowText = fs.existsSync(workflowPath) ? fs.readFileSync(workflowPath, "utf8").trim() : "";
   return {
-    additionalExtensionPaths: [env.EASYICU_PI_GUARD_HOOK || "/pi_engine/extensions/guard_hook.ts", env.EASYICU_PI_SUBAGENT_EXT || "/pi_engine/extensions/subagent/index.ts"],
+    additionalExtensionPaths: [env.EASYICU_PI_GUARD_HOOK || "/pi_engine/extensions/guard_hook.ts", env.EASYICU_PI_SUBAGENT_EXT || "/pi_engine/extensions/subagent/index.ts", ...(fs.existsSync(env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])],
     appendSystemPrompt: workflowText ? [`# Workflow\n\n${workflowText}`] : [],
   };
 }
@@ -110,9 +110,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
     const exts = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS || "").split(path.delimiter).filter(Boolean);
     if (!exts.includes(HERE_FILE)) process.env.EASYICU_PI_SUBAGENT_EXTENSIONS = [...exts, HERE_FILE].join(path.delimiter);
   }
-  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(sub ? { additionalExtensionPaths: sub.additionalExtensionPaths } : {}) });
+  const extPaths = [...new Set([...(sub?.additionalExtensionPaths ?? []), ...(fs.existsSync(process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])])];
+  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(extPaths.length ? { additionalExtensionPaths: extPaths } : {}) });
   await resourceLoader.reload();
-  const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools, tools: sub ? [...customTools.map((t) => t.name), "subagent"] : customTools.map((t) => t.name) });
+  const extTools = resourceLoader.getExtensions().extensions.flatMap((e) => [...(e.tools?.keys() ?? [])]);
+  const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
     let input = fs.readFileSync(0, "utf8");
     for (let nudges = 0; ; nudges++) {
