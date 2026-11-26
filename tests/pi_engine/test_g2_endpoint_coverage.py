@@ -278,6 +278,19 @@ def test_frozen_method_arguments_and_hash_remain_stable(ctx):
     ) == ("frozen", [], "after_freeze")
 
 
+def test_effect_measure_uses_frozen_endpoints(ctx):
+    args = {"requested_measures": ["OR"]}
+    validator = "pe_validators_effect_measure"
+    row = estimate(endpoint_id="second")
+    record(ctx, row)
+    assert dispatch(validator, args, ctx)["data"]["findings"] == []
+    result = dispatch(validator, {}, ctx)
+    assert [item["code"] for item in result["data"]["findings"]] == ["effect_measure_unspecified"]
+    freeze(ctx, "first", "second")
+    result = dispatch(validator, {}, ctx)
+    assert [item["code"] for item in result["data"]["findings"]] == ["requested_effect_measure_missing"]
+
+
 def test_legacy_protocol_uses_supported_estimate_completion(ctx):
     freeze(ctx)
     assert discovery_safeguards.latest_protocol(ctx).endpoints is None

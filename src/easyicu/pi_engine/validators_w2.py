@@ -103,7 +103,7 @@ _Measure = Literal["OR", "RR", "HR", "RD"]
 
 
 class _EffectParams(_NoParams):
-    requested_measures: list[_Measure] = Field(min_length=1, description="Effect measures explicitly requested by the user.")
+    requested_measures: list[_Measure] = Field(default_factory=list, min_length=1, description="Effect measures explicitly requested by the user.")
     estimate_ids: list[str] = Field(
         default_factory=list, description="Results answering the request. Omit to check the first supported fit."
     )
@@ -493,6 +493,27 @@ def _causal_language(_document: ResultsDocument, params: _CausalParams, ctx: Too
 
 
 def _effect_measure(document: ResultsDocument, params: _EffectParams, _ctx: ToolContext) -> Iterator[_Finding]:
+    if not params.requested_measures:
+        from .discovery_safeguards import latest_protocol
+
+        protocol = latest_protocol(_ctx)
+        if protocol is None or not protocol.endpoints:
+            yield _issue(
+                "effect_measure_unspecified", "No effect measure was requested or frozen.",
+                "Supply requested measures or freeze the endpoints.", "/estimates",
+            )
+            return
+        reported = {
+            (item.endpoint_id, _measure(item)) for _, item in _reported(document)
+            if item.estimate is not None and (not params.estimate_ids or item.id in params.estimate_ids)
+        }
+        for index, endpoint in enumerate(protocol.endpoints):
+            if (endpoint.id, _measure(endpoint.measure)) not in reported:
+                yield _issue(
+                    "requested_effect_measure_missing", f"Frozen endpoint measure not reported: {endpoint.measure}.",
+                    "Report the requested measure for this endpoint.", f"/endpoints/{index}",
+                )
+        return
     selected = set(params.estimate_ids)
     if not selected and (primary := _primary(document, None)) is not None:
         estimate = primary[1]
