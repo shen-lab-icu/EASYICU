@@ -311,29 +311,91 @@ def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, 
     return records
 
 
+_CJK_TERMS = {
+    "重症监护": "intensive care icu",
+    "脓毒症 败血症 敗血症 패혈증": "sepsis",
+    "感染性休克": "septic shock",
+    "机械通气 人工呼吸 인공호흡": "mechanical ventilation",
+    "呼吸衰竭": "respiratory failure",
+    "急性呼吸窘迫综合征": "acute respiratory distress syndrome ards",
+    "呼气末正压": "positive end expiratory pressure peep",
+    "潮气量": "tidal volume",
+    "拔管": "extubation",
+    "急性肾损伤": "acute kidney injury aki",
+    "肾脏替代": "renal replacement",
+    "透析": "dialysis",
+    "升压药": "vasopressor vasopressors",
+    "去甲肾上腺素": "norepinephrine",
+    "乳酸": "lactate",
+    "血流动力学": "hemodynamic hemodynamics",
+    "死亡率": "mortality",
+    "生存": "survival",
+    "预后": "prognosis",
+}
+_LIT_STOPWORDS = frozenset("a an and are as at by for from in is of on or the to with".split())
+_CJK_TEXT = r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+_LIT_WORD = re.compile(rf"[{_CJK_TEXT}]+|[^\W_{_CJK_TEXT}]+")
+
+
+def _lit_tokens(text: str) -> list[str]:
+    tokens = _LIT_WORD.findall(text.casefold())
+    for aliases, english in _CJK_TERMS.items():
+        if any(term in text for term in aliases.split()):
+            tokens.extend(english.split())
+    return [token for token in tokens if token not in _LIT_STOPWORDS]
+
+
 def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> ToolResult:
-    words = params.query.casefold().split()
+    from collections import Counter
+    from math import log1p
+
+    legacy_words = params.query.casefold().split()
+    terms = set(_lit_tokens(params.query))
     packet = _packet_citations(ctx)
     records = {key: record for key, (record, _, _) in packet.items()}
     for key, record in _curated_citations().items():
         records.setdefault(key, record)
     metadata = {"title", "year", "authors", "venue", "doi", "pmid", "url"}
     matches = {}
+    docs = {}
     for key, record in records.items():
         abstract = packet[key][2] if key in packet else ""
-        if not all(word in f"{key} {record.title} {record.venue or ''} {abstract}".casefold() for word in words):
+        heading = f"{key} {record.title}"
+        body = f"{record.venue or ''} {abstract}"
+        freq = Counter(_lit_tokens(heading) * 2 + _lit_tokens(body))
+        haystack = f"{heading} {body}".casefold()
+        exact = all(word in haystack for word in legacy_words)
+        docs[key] = (freq, abstract, exact)
+    size = len(docs)
+    lengths = [sum(freq.values()) for freq, _, _ in docs.values()]
+    average = sum(lengths) / max(1, size) or 1
+    df = Counter(t for freq, _, _ in docs.values() for t in terms.intersection(freq))
+    idf = {t: log1p((size - count + 0.5) / (count + 0.5)) for t, count in df.items()}
+    ranked = {}
+    for key, (freq, _, exact) in docs.items():
+        if exact:
+            ranked[key] = (0, 0.0, "")
             continue
+        hits = sorted(terms.intersection(freq))
+        if not hits:
+            continue
+        norm = 1.2 * (0.25 + 0.75 * sum(freq.values()) / average)
+        score = sum(idf[t] * (2.2 * freq[t]) / (freq[t] + norm) for t in hits)
+        ranked[key] = (1, -score, key)
+    for key in sorted(ranked, key=ranked.__getitem__)[: params.limit]:
+        record = records[key]
+        abstract = docs[key][1]
         item = record.model_dump(include=metadata, exclude_none=True)
         for field in ("year", "pmid"):
             if re.fullmatch(r"[0-9]{1,12}", item.get(field, "")):
                 item[field] = int(item[field])
         snippets = (part[:600].strip() for part in re.split(r"\r?\n|(?<=[.!?])\s+", abstract))
-        if snippet := max((part for part in snippets if part and not _unsafe_text(part)),
-                          key=lambda part: sum(word in part.casefold() for word in words), default=""):
+        safe = (part for part in snippets if part and not _unsafe_text(part))
+        # Stable sorting breaks token-overlap ties by legacy substring overlap.
+        safe = sorted(safe, key=lambda s: -sum(word in s.casefold() for word in legacy_words))
+        if snippet := max(safe, key=lambda s: len(terms & set(_lit_tokens(s))), default=""):
             item["abstract"] = snippet
         matches[key] = item
-        if len(matches) == params.limit:
-            break
     return ToolResult(status="ok", summary="Searched the offline literature sources.", data={"citations": matches})
 
 
