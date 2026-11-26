@@ -31,6 +31,8 @@ Per-file pytest results:
 - `tests/pi_engine/test_g5_cohort_record.py`: `pytest exit 0, 19 passed, 0 failed` (`checks/tests_pi_engine_test_g5_cohort_record.py.log`).
 - `tests/pi_engine/test_g6a2_skill_pointer.py`: `pytest exit 0, 24 passed, 0 failed` (`checks/tests_pi_engine_test_g6a2_skill_pointer.py.log`).
 - `tests/pi_engine/test_im2_safeguards.py`: `pytest exit 0, 33 passed, 0 failed` (`checks/tests_pi_engine_test_im2_safeguards.py.log`).
+- `tests/pi_engine/test_m4_copilot.py`: `pytest exit 0, 1 passed, 0 failed` (`checks/tests_pi_engine_test_m4_copilot.py.log`).
+- `tests/pi_engine/test_pm1a_data.py`: `pytest exit 0, 19 passed, 0 failed` (`checks/tests_pi_engine_test_pm1a_data.py.log`).
 - `tests/pi_engine/test_s732_m3win_window_guard.py`: `pytest exit 0, 8 passed, 0 failed` (`checks/tests_pi_engine_test_s732_m3win_window_guard.py.log`).
 - `tests/pi_engine/test_s732_rvx3_replay_definitions.py`: `pytest exit 0, 9 passed, 0 failed` (`checks/tests_pi_engine_test_s732_rvx3_replay_definitions.py.log`).
 - `tests/pi_engine/test_xr_replicate.py`: `pytest exit 0, 24 passed, 0 failed` (`checks/tests_pi_engine_test_xr_replicate.py.log`).
