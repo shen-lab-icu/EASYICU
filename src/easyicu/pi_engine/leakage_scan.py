@@ -28,6 +28,12 @@ def _seq(v: object) -> Iterable[object]:
     return (v,) if isinstance(v, str) else v
 
 
+def _post(node: ast.AST) -> Iterable[ast.AST]:
+    for child in ast.iter_child_nodes(node):
+        yield from _post(child)
+    yield node
+
+
 def scan_analysis_code(
     code: str,
     *,
@@ -50,20 +56,24 @@ def scan_analysis_code(
         return al.get(n.id, n.id) if isinstance(n, ast.Name) else getattr(n, "attr", "")
 
     def _cols(n: ast.AST) -> list[str]:
+        if isinstance(n, ast.Constant):
+            return [n.value] if isinstance(n.value, str) else []
         if isinstance(n, (ast.List, ast.Tuple, ast.Set)):
-            return [e.value for e in n.elts if isinstance(getattr(e, "value", None), str)]
+            return [s for e in n.elts for s in _cols(e)]
         if isinstance(n, ast.Name):
             return list(lists.get(n.id, ()))
         if isinstance(n, ast.Subscript):
             if _name(getattr(n.value, "func", None)) == "drop":
                 return []
             s = n.slice.elts[-1] if isinstance(n.slice, ast.Tuple) else n.slice
-            return [s.value] if isinstance(s, ast.Constant) and isinstance(s.value, str) else _cols(s)
+            return _cols(s)
         return []
 
     try:
-        for n in sorted(ast.walk(ast.parse(code)), key=lambda x: getattr(x, "lineno", 0)):
-            if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
+        for seq, n in enumerate(_post(ast.parse(code))):
+            if isinstance(n, (ast.Import, ast.ImportFrom)):
+                al |= {a.asname: a.name.split(".")[-1] for a in n.names if a.asname}
+            elif isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
                 tid, val = n.targets[0].id, n.value
                 if isinstance(val, (ast.List, ast.Tuple, ast.Set)):
                     lists[tid] = _cols(val)
@@ -76,25 +86,25 @@ def scan_analysis_code(
                 rc = _name(getattr(rv, "func", None)) or _name(rv)
                 a0 = n.args[0] if n.args else None
                 if nm in _SPLITS or (nm == "split" and rc.endswith(("KFold", "Split"))):
-                    splits.append(n.lineno)
+                    splits.append(seq)
                     if nm == "train_test_split" and isinstance(a0, ast.Name):
                         unsplit.add(a0.id)
                 elif nm in ("fit", "fit_transform") and rv is not None:
-                    fits.append((n.lineno, rc, getattr(a0, "id", "")))
+                    fits.append((seq, n.lineno, rc, getattr(a0, "id", "")))
                     if isinstance(a0, (ast.Subscript, ast.List, ast.Tuple)):
                         preds.extend((c, n.lineno) for c in _cols(a0))
-            elif isinstance(n, ast.Constant) and type(n.value) is str and "~" in n.value:
-                lhs, rhs = n.value.split("~", 1)
-                if "\n" not in n.value and re.search(r"[A-Za-z_]", lhs):
-                    toks = re.findall(r"\b[A-Za-z_]\w*\b", rhs)
-                    preds.extend((t, n.lineno) for t in toks if t not in _SKIP)
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+                if "~" in n.value and "\n" not in n.value:
+                    lhs, rhs = n.value.split("~", 1)
+                    if re.search(r"[A-Za-z_]", lhs):
+                        toks = re.findall(r"\b[A-Za-z_]\w*\b", rhs)
+                        preds.extend((t, n.lineno) for t in toks if t not in _SKIP)
     except (SyntaxError, TypeError, ValueError, RecursionError, MemoryError):
         return ()
-    first = min(splits, default=None)
     out = {
         LeakageFinding("pre_split_fit", ln, sym if _IDENT.fullmatch(sym) else None)
-        for ln, sym, a0_id in fits
-        if first is not None and (ln < first or a0_id in unsplit)
+        for pos, ln, sym, a0_id in fits
+        if splits and (pos < splits[0] or a0_id in unsplit)
     }
     for col, ln in preds:
         norm = col.strip().casefold()
