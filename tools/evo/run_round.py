@@ -60,6 +60,7 @@ def parser():
         cli.add_argument(f"--{name}", type=Path, required=True)
     for name in ("score", "classify", "propose", "decide"):
         cli.add_argument(f"--{name}-cmd", required=True)
+    cli.add_argument("--max-rounds", type=int, required=True)
     return cli
 
 
@@ -74,6 +75,7 @@ def command(text, *keys, rows=None):
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    (rounds := args.max_rounds) > 0 or parser().error("--max-rounds must be positive")
     work, root, pack = args.work.resolve(), args.skills_root, args.pack.absolute()
     roots = (work, root, pack, work / "runs", Path.cwd())
     oracle_dir = decide.private_path(args.oracle_dir.absolute(), roots)
@@ -91,7 +93,7 @@ def main(argv=None):
     ledger.parent.mkdir(parents=True, exist_ok=True)
     state = git, budgeted, work, runner.Ledger(ledger)
     opts = dict(tasks=tasks, audit=locks.run_audit, signed_manifest=git.manifest(root))
-    return runner.run_rounds(root, items, *hooks, *state, **opts)
+    return runner.run_rounds(root, items, *hooks, *state, max_rounds=rounds, **opts)
 
 
 if __name__ == "__main__":
