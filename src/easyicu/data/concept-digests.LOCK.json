@@ -1696,7 +1696,7 @@
     "definition_id": "vancomycin_iv@v1"
   },
   "vancomycin_piperacillin_tazobactam": {
-    "concept_definition_digest": "85afeee97331",
+    "concept_definition_digest": "8af437da38f5",
     "definition_id": "vancomycin_piperacillin_tazobactam@v1"
   },
   "vaso_ind": {
@@ -1720,7 +1720,7 @@
     "definition_id": "vent_end@v1"
   },
   "vent_ind": {
-    "concept_definition_digest": "c6bb794acef5",
+    "concept_definition_digest": "da6580fd4004",
     "definition_id": "vent_ind@v1"
   },
   "vent_mode": {
