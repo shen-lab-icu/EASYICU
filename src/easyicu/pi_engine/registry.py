@@ -86,10 +86,43 @@ class _CatalogSchema(GenerateJsonSchema):
         return False
 
 
+def _outline(schema: dict, defs: dict, depth: int = 0) -> dict | None:
+    opts = list(_schema_at(schema, defs))
+    live = [s for s in opts if s.get("type") != "null"]
+    if len(live) != 1:
+        return None
+    leaf, null = live[0], len(live) < len(opts)
+    out = None
+    if leaf.get("type") == "object" and (req := leaf.get("required")):
+        if depth or len(json.dumps(leaf)) <= 1_650:
+            out = {"type": "object", "required": req}
+            for k in req if depth < 2 else ():
+                p = _outline(leaf["properties"][k], defs, depth + 1)
+                if p and (len(p) > 1 or p.get("type") != "string"):
+                    out.setdefault("properties", {})[k] = p
+    elif not depth and isinstance(leaf.get("items"), dict):
+        item = _outline(leaf["items"], defs, 1)
+        out = {"type": "array", "items": item} if item and "required" in item else None
+    elif depth and "enum" in leaf:
+        return {"enum": [*leaf["enum"], None] if null else leaf["enum"]}
+    elif depth:
+        out = {k: leaf[k] for k in ("const", "pattern", "type") if k in leaf}
+    if not out or (not depth and len(json.dumps(out)) > 550):
+        return None
+    if null and isinstance(out.get("type"), str):
+        out["type"] = [out["type"], "null"]
+    if not depth and (desc := schema.get("description")):
+        out["description"] = desc
+    return out
+
+
 def _published_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
     if (defs := parameters.get("$defs")) and len(json.dumps(parameters, separators=(",", ":"))) > _SCHEMA_BUDGET:
         for name, field in parameters.get("properties", {}).items():
             if '"$ref":' in json.dumps(field, separators=(",", ":")):
+                if out := _outline(field, defs):
+                    parameters["properties"][name] = out
+                    continue
                 types = list(dict.fromkeys(s.get("type") for s in _schema_at(field, defs)))
                 descriptions = (field.get("description"), _SHALLOW_FIELD_HINT)
                 shallow = {"description": "\n".join(filter(None, descriptions))}

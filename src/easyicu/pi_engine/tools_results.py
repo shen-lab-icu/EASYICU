@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO, Literal
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices as Aliases, BaseModel, ConfigDict, Field
 
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
 from easyicu.research_agent.bibliographic_metadata import (
@@ -94,7 +94,7 @@ class ManuscriptSections(BaseModel):
     results: str
     discussion: str
     limitations: str
-    conclusion: str = ""
+    conclusion: str = Field("", validation_alias=Aliases("conclusion", "conclusions"))
 
 
 class WriteManuscriptParams(BaseModel):
