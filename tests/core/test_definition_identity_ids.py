@@ -10,20 +10,19 @@ from tests.support.urine_raw_source import _load, _source, _stays
 
 
 @pytest.mark.parametrize(
-    ("key", "version"),
-    [
-        ("hr", "v1"),
-        ("norepi_equiv", "v1"),
-        ("kdigo_creat", "2012"),
-        ("sofa2_cardio", "2025"),
-    ],
+    "key",
+    (
+        "hr norepi_equiv ecmo ecmo_indication mech_circ_support rrt "
+        "rrt_criteria uo_12h uo_24h uo_6h vaso_ind kdigo_creat sofa2_cardio"
+    ).split(),
 )
-def test_resolves_current_definition(key, version):
+def test_resolves_current_definition(key):
+    version = {"kdigo_creat": "2012", "sofa2_cardio": "2025"}.get(key, "v1")
     assert identity.resolve_definition_id(key) == f"{key}@{version}"
     assert identity.resolve_definition_id(key, version=version) == f"{key}@{version}"
 
 
-def test_overlapping_key_uses_the_default_dictionary(monkeypatch):
+def test_overlapping_key_digest_tracks_effective_sofa2_coverage(monkeypatch):
     key = "ecmo"
     entries = identity._definition_entries
     assert entries()[key] == asdict(resources.load_dictionary(include_sofa2=True)[key])
@@ -55,7 +54,9 @@ def test_unknown_concept_key():
 
 @pytest.mark.parametrize("key", ["hr", "kdigo_creat"])
 @pytest.mark.parametrize("field", ["aggregate", "unit"])
-def test_digest_tracks_definition_and_ignores_identity_metadata(monkeypatch, key, field):
+def test_digest_tracks_definition_and_ignores_identity_metadata(
+    monkeypatch, key, field
+):
     original = identity.concept_definition_digest(key)
     assert len(original) == 12
     int(original, 16)

@@ -212,7 +212,7 @@ def _definition_entries() -> dict:
 
 def resolve_definition_id(concept_key: str, *, version: str | None = None) -> str:
     entry = _definition_entries()[concept_key]
-    current = entry.get("definition_version", DEFAULT_DEFINITION_VERSION)
+    current = entry.get("definition_version") or DEFAULT_DEFINITION_VERSION
     if version is not None and version != current:
         raise ValueError(f"{concept_key}: selectable versions: {current!r}")
     return f"{concept_key}@{current}"
