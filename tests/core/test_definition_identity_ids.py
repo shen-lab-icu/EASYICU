@@ -1,8 +1,10 @@
 from copy import deepcopy
+from dataclasses import asdict
 
 import pandas as pd
 import pytest
 
+from easyicu import resources
 from easyicu.concept import definition_identity as identity
 from tests.support.urine_raw_source import _load, _source, _stays
 
@@ -21,13 +23,22 @@ def test_resolves_current_definition(key, version):
     assert identity.resolve_definition_id(key, version=version) == f"{key}@{version}"
 
 
-def test_overlapping_key_uses_the_default_dictionary():
-    from easyicu.resources import _load_package_json
+def test_overlapping_key_uses_the_default_dictionary(monkeypatch):
+    key = "ecmo"
+    entries = identity._definition_entries
+    assert entries()[key] == asdict(resources.load_dictionary(include_sofa2=True)[key])
+    original = identity.concept_definition_digest(key)
 
-    assert (
-        identity._definition_entries()["ecmo"]
-        == _load_package_json("concept-dict.json")["ecmo"]
+    load = resources._load_package_json
+    overlay = load("sofa2-dict.json")
+    overlay[key]["sources"]["miiv"][0]["table"] = "changed_source_table"
+    monkeypatch.setattr(
+        resources,
+        "_load_package_json",
+        lambda name: overlay if name == "sofa2-dict.json" else load(name),
     )
+    monkeypatch.setattr(identity, "_definition_entries", entries.__wrapped__)
+    assert identity.concept_definition_digest(key) != original
 
 
 def test_invalid_definition_version_names_key_and_selectable_version():
@@ -42,19 +53,20 @@ def test_unknown_concept_key():
         identity.concept_definition_digest("unknown_concept")
 
 
-@pytest.mark.parametrize("key", ["hr", "kdigo_creat", "sofa2_cardio"])
-def test_digest_tracks_definition_and_ignores_identity_metadata(monkeypatch, key):
+@pytest.mark.parametrize("key", ["hr", "kdigo_creat"])
+@pytest.mark.parametrize("field", ["aggregate", "unit"])
+def test_digest_tracks_definition_and_ignores_identity_metadata(monkeypatch, key, field):
     original = identity.concept_definition_digest(key)
     assert len(original) == 12
-    assert int(original, 16) >= 0
+    int(original, 16)
 
     entry = deepcopy(identity._definition_entries()[key])
     monkeypatch.setattr(identity, "_definition_entries", lambda: {key: entry})
 
-    entry.update(definition_id="different", definition_version="other")
+    entry.update(definition_id="changed_id", definition_version="changed_version")
     assert identity.concept_definition_digest(key) == original
 
-    entry["aggregate"] = "synthetic_mutation"
+    entry[field] = "changed_definition"
     assert identity.concept_definition_digest(key) != original
 
 

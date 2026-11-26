@@ -200,11 +200,14 @@ def _canonical(value: object) -> object:
 
 
 @lru_cache(maxsize=1)
-def _definition_entries() -> dict[str, dict]:
-    from ..resources import _load_package_json
+def _definition_entries() -> dict:
+    from ..resources import _load_package_json, load_dictionary
 
     primary = _load_package_json("concept-dict.json")
-    return _load_package_json("sofa2-dict.json") | primary
+    sofa2 = _load_package_json("sofa2-dict.json")
+    effective = load_dictionary(include_sofa2=True)
+    shared = {key: asdict(effective[key]) for key in primary.keys() & sofa2.keys()}
+    return primary | sofa2 | shared
 
 
 def resolve_definition_id(concept_key: str, *, version: str | None = None) -> str:
