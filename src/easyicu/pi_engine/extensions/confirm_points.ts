@@ -12,38 +12,83 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 
 const CONFIRM_POINTS = ["data_source", "study_design", "export"] as const;
 type ConfirmPoint = (typeof CONFIRM_POINTS)[number];
 
 const OptionSchema = Type.Object({
-	value: Type.String({ description: "Value returned when selected" }),
-	label: Type.String({ description: "Display label for the option" }),
-	description: Type.Optional(Type.String({ description: "Optional short explanation" })),
+	value: Type.String(),
+	label: Type.String(),
+	description: Type.Optional(Type.String()),
 });
 
 const QuestionSchema = Type.Object({
-	id: Type.String({ description: "Question identifier" }),
-	label: Type.Optional(Type.String({ description: "Short label" })),
-	prompt: Type.String({ description: "Question text shown to the user" }),
-	options: Type.Array(OptionSchema, { minItems: 1, description: "Choices; put recommended choice first" }),
-	recommended: Type.Optional(Type.String({ description: "Recommended option value (defaults to options[0].value)" })),
+	id: Type.String(),
+	label: Type.Optional(Type.String()),
+	prompt: Type.String(),
+	options: Type.Array(OptionSchema, { minItems: 1, description: "Recommended first" }),
+	recommended: Type.Optional(Type.String({ description: "Default: options[0].value" })),
 });
 
+const PayloadSchema = Type.Object({
+	databases: Type.Optional(Type.Array(Type.String(), { description: "data_source IDs" })),
+	eligibility_scope: Type.Optional(Type.String({ description: "study_design scope" })),
+	eligibility_options: Type.Optional(Type.Array(Type.String())),
+	deliverables: Type.Optional(Type.Array(Type.String(), { description: "export deliverables" })),
+}, { description: "Typed checkpoint payload" });
+
 const QuestionnaireParams = Type.Object({
-	confirm_point: Type.Optional(
-		StringEnum(CONFIRM_POINTS, { description: "Optional workflow confirmation point (max 3 per run)" }),
-	),
-	questions: Type.Array(QuestionSchema, { minItems: 1, description: "Questions to confirm" }),
+	confirm_point: Type.Optional(StringEnum(CONFIRM_POINTS, { description: "Checkpoint (max 3)" })),
+	questions: Type.Array(QuestionSchema, { minItems: 1 }),
+	payload: Type.Optional(PayloadSchema),
 });
+
+type QuestionnaireInput = Static<typeof QuestionnaireParams>;
+type ConfirmPayload =
+	| { databases: string[] }
+	| { eligibility_scope: string | null; eligibility_options: string[] }
+	| { deliverables: string[] };
 
 interface ConfirmationRecord {
 	point: ConfirmPoint | "custom";
 	confirmed_by: "user" | "system";
+	auto_accepted: boolean;
 	mode: string;
 	ts: number;
 	answers: Array<{ id: string; value: string; label: string }>;
+	payload?: ConfirmPayload;
+}
+
+const cleanList = (items?: readonly string[]): string[] => (items ?? []).map((s) => s.trim()).filter(Boolean);
+const splitValues = (raw?: string): string[] => (raw ? cleanList(raw.split(",")) : []);
+
+function resolveListField(
+	questions: QuestionnaireInput["questions"], answers: Array<{ id: string; value: string }>,
+	ids: string[], explicit?: string[],
+): string[] {
+	const q = questions.find((item) => ids.includes(item.id));
+	const ans = q ? answers.find((a) => a.id === q.id) : undefined;
+	const clean = explicit !== undefined ? cleanList(explicit) : undefined;
+	const matched = !!(q && clean?.length && q.options.some((o) => splitValues(o.value).join("\0") === clean.join("\0")));
+	return clean !== undefined && !matched ? clean : splitValues(ans?.value);
+}
+
+function buildTypedPayload(
+	point: ConfirmPoint | "custom", params: QuestionnaireInput, answers: Array<{ id: string; value: string }>,
+): ConfirmPayload | undefined {
+	const p = params.payload;
+	if (point === "data_source") return { databases: resolveListField(params.questions, answers, ["databases", "data_source"], p?.databases) };
+	if (point === "study_design") {
+		const q = params.questions.find((item) => item.id === "eligibility_scope");
+		const ans = q ? answers.find((a) => a.id === q.id) : undefined;
+		const eligibility_options = q ? cleanList(q.options.map((o) => o.value)) : cleanList(p?.eligibility_options);
+		const explicit = p?.eligibility_scope?.trim() || null;
+		const eligibility_scope = ans && (!explicit || eligibility_options.includes(explicit)) ? ans.value.trim() || null : explicit;
+		return { eligibility_scope, eligibility_options };
+	}
+	if (point === "export") return { deliverables: resolveListField(params.questions, answers, ["deliverables"], p?.deliverables) };
+	return undefined;
 }
 
 function isHeadless(hasUI: boolean): boolean {
@@ -83,7 +128,7 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 		name: "questionnaire",
 		label: "Questionnaire",
 		description:
-			"Ask the user to confirm at most 3 workflow checkpoints (data_source, study_design, export). Auto-accepts the recommended choice in headless/eval mode.",
+			"Confirm up to 3 checkpoints (data_source, study_design, export); headless auto-accepts recommended.",
 		parameters: QuestionnaireParams,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -118,12 +163,15 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 			}
 
 			if (params.confirm_point) seenPoints.add(params.confirm_point);
+			const payload = buildTypedPayload(point, params, answers);
 			const record: ConfirmationRecord = {
 				point,
 				confirmed_by: headless ? "system" : "user",
+				auto_accepted: headless,
 				mode: headless ? "headless_auto_accept" : ctx.mode,
 				ts: Date.now() / 1000,
 				answers,
+				...(payload ? { payload } : {}),
 			};
 			pi.appendEntry("research-confirm", record);
 			recordInRunReceipt(record);
