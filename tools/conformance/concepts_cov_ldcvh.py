@@ -45,6 +45,10 @@ OWNERS = {
     "additional_easyicu_items": "concept-dict",
     "stock_end_boundary": "choice:window",
 }
+HEMATOLOGY_OWNER = "definition:lane-d-hematology"
+DIFFERENTIAL_OWNERS = OWNERS | dict.fromkeys(
+    (RI, "additional_easyicu_items", "stock_end_boundary"), HEMATOLOGY_OWNER
+)
 L_VAL = "CASE WHEN itemid=52769 THEN valuenum/1000.0 ELSE valuenum END"
 
 
@@ -100,6 +104,8 @@ def _alternates(ctx, spec):
         xsql = f"SELECT s.stay_id, CAST(e.valuenum AS DOUBLE) AS value FROM stays s JOIN {xtbl} e ON e.{jk}=s.{jk} AND {win} WHERE e.valuenum IS NOT NULL AND e.itemid IN ({xids}){ufilt}"
         u = f"SELECT stay_id, value FROM ({ev}) UNION ALL {xsql}"
         df["additional_easyicu_items"] = _reduce(ctx, u, agg)
+        if spec.key == "d_dimer":
+            df["d_dimer_extra_only"] = _reduce(ctx, xsql, agg)
     return df
 
 
@@ -111,10 +117,19 @@ def _diagnose(ctx, spec, ref, easy):
         alt = ctx.scratch["ldcvh_alt"][spec.name] = _alternates(ctx, spec)
     r, e = ref.reindex(ctx.stays), easy.reindex(ctx.stays)
     neq = ~equal(r, e, spec)
-    return {
-        c: (OWNERS[c], neq & ~equal(r, alt[c], spec) & equal(alt[c], e, spec))
+    owners = DIFFERENTIAL_OWNERS if spec.key in {"lymph_abs", "neut_abs"} else OWNERS
+    masks = {
+        c: (owners[c], neq & ~equal(r, alt[c], spec) & equal(alt[c], e, spec))
         for c in alt.columns
+        if c in owners
     }
+    if spec.key == "d_dimer" and "d_dimer_extra_only" in alt:
+        _, added = masks["additional_easyicu_items"]
+        masks["d_dimer_additional_items"] = (
+            HEMATOLOGY_OWNER,
+            added & r.isna() & e.notna() & equal(alt["d_dimer_extra_only"], e, spec),
+        )
+    return masks
 
 
 def _specs():
@@ -125,7 +140,15 @@ def _specs():
         out.append(b)
         if scol:
             sd = f"firstday/first_day_lab.sql {scol}_{ag} [-6,24] vs EasyICU [-6,24)."
-            out += [replace(b, name=f"{k}_{ag}_stock", window=(-6, 24), closed_end=True, definition=sd)]
+            out += [
+                replace(
+                    b,
+                    name=f"{k}_{ag}_stock",
+                    window=(-6, 24),
+                    closed_end=True,
+                    definition=sd,
+                )
+            ]
     return out
 
 
