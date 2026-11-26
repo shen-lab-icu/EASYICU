@@ -180,6 +180,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         left = definition_digests(pinned, cross_db=True)
         diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
         spec = latest_protocol(ctx, p, call)
+        if spec is None and (call.get("idea_id") or call.get("spec_hash")):
+            return _DatabaseResult(status="not_estimable", reason="primary_protocol_unavailable", concept_gaps=gaps)
         if spec:
             if not left:
                 return _DatabaseResult(

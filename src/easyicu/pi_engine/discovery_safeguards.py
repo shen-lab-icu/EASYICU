@@ -359,10 +359,13 @@ def latest_protocol(ctx: ToolContext, path: str | None = None, call: dict | None
     receipts = _events(ctx, _BINDINGS)
     call = call or {}
     refs = {item["id"] for item in call.get("estimates", ())}
-    attempts = _events(ctx, _LEDGER) if refs else ()
+    idea, digest = call.get("idea_id"), call.get("spec_hash")
+    attempts = _events(ctx, _LEDGER) if refs and not (idea or digest) else ()
     attempt = next((row for row in attempts if row.get("estimate_ref") in refs), None)
     for row in reversed(receipts):
-        if row["event"] != "freeze" or (attempt is not None and row["sha256"] != attempt["spec_hash"]):
+        if row["event"] != "freeze" or (idea and row["idea_id"] != idea):
+            continue
+        if (digest and row["sha256"] != digest) or (attempt is not None and row["sha256"] != attempt["spec_hash"]):
             continue
         if row.get("timestamp", "") <= call.get("recorded_at", row.get("timestamp", "")):
             spec = _registered_spec(ctx, row["idea_id"], receipts)[0]

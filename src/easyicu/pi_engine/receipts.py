@@ -153,8 +153,10 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
             journal["analyses"].append({"tool": name})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
+            protocol = {}
             if spec.group == "methods" and "safeguards" not in ctx.config.disabled_tool_groups:
-                arguments = {key: value for key, value in arguments.items() if key not in {"idea_id", "spec_hash"}}
+                protocol = {key: arguments[key] for key in ("idea_id", "spec_hash") if key in arguments}
+                arguments = {key: value for key, value in arguments.items() if key not in protocol}
             arguments = {
                 key: value for key, value in arguments.items() if key not in ENDPOINT_LABELS
             }
@@ -200,6 +202,7 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                         "database": ctx.source.get("database"),
                         "table": table,
                 "builder_definition_count": len(journal.get("builder_definitions", ())),
+                **protocol,
                 "recorded_at": _utc_now(),
                         **(
                             labels
