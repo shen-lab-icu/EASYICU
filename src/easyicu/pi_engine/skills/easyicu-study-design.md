@@ -5,7 +5,7 @@ triggers:
   tools: ["pe_methods_*", "pe_spec_*", "pe_replicate_*"]
   families: [outcome]
   methods:
-    causal: [doubly_robust, gformula, iptw, psm, target_trial, time_varying_panel]
+    causal: [clone_censor_weight, doubly_robust, gformula, iptw, psm, target_trial, time_varying_panel]
     descriptive: [describe, ordered_trends, trajectory]
     missing: [ipw_missing, missing_data]
     multiplicity: [multiple_testing]

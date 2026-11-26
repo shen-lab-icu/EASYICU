@@ -87,5 +87,146 @@
   "pe_validators_typed_requirement": {"additionalProperties":false,"mutating":false,"properties":{"authority":{"default":null,"type":"object"},"dictionary":{"default":null,"type":"object"},"facts":{"default":[],"items":{"type":"object"},"type":"array"},"from_records":{"default":false,"type":"boolean"},"gaps":{"default":[],"items":{"type":"object"},"type":"array"},"requirement":{"properties":{"bindings":{"type":"array"}},"required":["bindings","facet","time"],"type":["null","object"]}},"type":"object"},
   "pe_validators_validity": {"$defs":{"_PredictionSplit":{"additionalProperties":false,"properties":{"patient_overlap":{"anyOf":[{"type":"boolean"},{"type":"null"}],"default":null},"unit":{"enum":["other","patient","row","stay"],"type":"string"}},"required":["unit"],"type":"object"}},"additionalProperties":false,"mutating":false,"properties":{"prediction_split":{"anyOf":[{"$ref":"#/$defs/_PredictionSplit"},{"type":"null"}],"default":null}},"type":"object"},
   "pe_validators_viability": {"additionalProperties":false,"mutating":false,"properties":{"exposure_levels":{"anyOf":[{"minimum":0,"type":"integer"},{"type":"null"}],"default":null},"outcome_levels":{"anyOf":[{"minimum":0,"type":"integer"},{"type":"null"}],"default":null},"predictor_coverage":{"anyOf":[{"additionalProperties":{"type":"number"},"type":"object"},{"type":"null"}],"default":null},"primary_estimate_id":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null}},"type":"object"},
-  "pe_validators_visual_qa": {"additionalProperties":false,"mutating":false,"properties":{"expected_numeric":{"additionalProperties":{"type":"number"},"type":"object"},"figure_path":{"type":"string"}},"required":["figure_path"],"type":"object"}
+  "pe_validators_visual_qa": {"additionalProperties":false,"mutating":false,"properties":{"expected_numeric":{"additionalProperties":{"type":"number"},"type":"object"},"figure_path":{"type":"string"}},"required":["figure_path"],"type":"object"},
+  "pe_methods_clone_censor_weight": {
+    "mutating": true,
+    "$defs": {
+      "CloneCensorWeightSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "stay_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "onset_hours": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "death_hours": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "icu_exit_hours": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "endpoint_observed": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "covariates": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "type": "array"
+          },
+          "inclusions": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "exclusions": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "time_zero_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "grace_period_hours": {
+            "type": "integer"
+          },
+          "horizon_hours": {
+            "type": "integer"
+          },
+          "bootstrap_resamples": {
+            "default": 0,
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seed": {
+            "default": 0,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "covariates",
+          "death_hours",
+          "endpoint_observed",
+          "grace_period_hours",
+          "horizon_hours",
+          "icu_exit_hours",
+          "onset_hours",
+          "stay_id"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "table_path": {
+        "type": "string"
+      },
+      "model": {
+        "$ref": "#/$defs/CloneCensorWeightSpec"
+      },
+      "endpoint_id": {
+        "type": "string"
+      },
+      "variant_id": {
+        "type": "string"
+      },
+      "idea_id": {
+        "type": "string"
+      },
+      "spec_hash": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "table_path"
+    ],
+    "type": "object"
+  }
 }
