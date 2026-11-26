@@ -11,6 +11,11 @@
   eICU `ventilator` with a `ValueError`. The default module selection includes both.
   See `docs/extraction_resource_strategy.md`, item 12.
 
+### Definition changes
+
+- `fluid_balance@v1 → @v2`: preserves eligible intake and other-output intervals when the mapped urine source was evaluated with no qualifying events, S2941 D4. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `fluid_balance_cumulative@v1 → @v2`: inherits `fluid_balance@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
