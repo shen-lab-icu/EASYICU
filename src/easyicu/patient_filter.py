@@ -244,7 +244,7 @@ class PatientFilter:
         except KeyError:
             profile = None
         if profile is None:
-            raise ValueError(f"unsupported_database:{database}")
+            raise ValueError(f"unsupported_database:{database} (不支持的数据库: {database})")
         self.database = profile.key
         self._database_family = profile.parent_key or profile.key
         self.data_path = Path(data_path) if data_path else None
