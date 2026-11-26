@@ -37,6 +37,7 @@ class ConceptSpec:
     name: str
     key: str
     window: tuple[float, float] | None
+    closed_end: bool = field(default=False, kw_only=True)
     aggregation: str
     reference: Callable
     definition: str
@@ -52,7 +53,6 @@ class ConceptSpec:
     fixes: dict[str, str] = field(default_factory=dict)
     grid_hour: float | None = None
     assessable: Callable | None = None
-    closed_end: bool = False
 
 @dataclass
 class Context:
