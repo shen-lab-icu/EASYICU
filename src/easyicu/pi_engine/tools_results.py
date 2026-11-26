@@ -26,6 +26,7 @@ from easyicu.research_agent.literature import _CURATED, LiteratureBundle, manusc
 from easyicu.research_agent.planning.method_literature import method_literature_citations
 from easyicu.research_agent.reporting.bibtex import render_bibtex
 from easyicu.research_agent.reporting.latex import _LITERATURE_CITATION_PATTERN, scaffold_to_latex
+from easyicu.research_agent.reporting.manuscript_literature import verify_literature_reference_completeness
 from easyicu.research_agent.reporting.manuscript_sections import (
     _assemble_scientific_sections,
     _ensure_section_heading,
@@ -548,6 +549,18 @@ def _with_table_one(document: ResultsDocument, ctx: ToolContext) -> ResultsDocum
     return document
 
 
+def _reporting_advice(bibliography: LiteratureBundle) -> dict[str, Any]:
+    items: dict[str, Any] = {}
+    try:
+        findings = verify_literature_reference_completeness(bibliography)
+        items["incomplete_literature_references"] = {
+            key: list(reasons) for key, reasons in findings.items() if not _unsafe_text(key)
+        }
+    except Exception:
+        items["literature_completeness"] = "unavailable"
+    return items
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -601,8 +614,9 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
+    advisory = _reporting_advice(bibliography)
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
-                      data={**coverage}, files=list(_MANUSCRIPT))
+                      data={**coverage, "advisory": advisory}, files=list(_MANUSCRIPT))
 
 
 def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ctx: ToolContext) -> dict:
