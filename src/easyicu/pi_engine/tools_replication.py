@@ -20,7 +20,7 @@ from easyicu.research_agent.methods.sensitivity import compute_meta_analysis
 from easyicu.webserver import demo_source_storage as storage
 
 from .contracts import ToolContext, ToolResult, ToolSpec
-from .discovery_safeguards import latest_protocol
+from .discovery_safeguards import protocol_for_estimate
 from .guard import guard_output
 from .receipts import read_analysis, read_builder_definitions
 from .replication_artifacts import ReplicationReport, _Concordance, _DatabaseResult, _DIRECTORY, _Effect, _Pooled, _RATIOS
@@ -174,21 +174,28 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         if built["data"].get("path") != call["arguments"]["table_path"]:
             return _DatabaseResult(status="not_estimable", reason="table_receipt_mismatch", concept_gaps=gaps)
         p = built["data"]["path"]
-        base = [b for b in read_builder_definitions(ctx) if b.get("path") == p]
-        left = definition_digests(base[-1], cross_db=True) if base else {}
+        cutoff = call.get("builder_definition_count")
+        base = [b for b in read_builder_definitions(ctx)[:cutoff] if b.get("path") == p]
+        pinned = base[-1] if base and (cutoff is not None or len(base) == 1) else None
+        left = definition_digests(pinned, cross_db=True)
         diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
-        spec = latest_protocol(ctx) if diffs else None
-        if spec and spec.method.arguments.get("table_path") == p:
+        spec = protocol_for_estimate(ctx, p, call)
+        if spec:
+            records = {r["key"]: r for r in built["data"].get("definitions", ())}
             cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
             for c in cols:
-                for r in diffs.get(c.key, ()):
-                    if getattr(c, _ALIAS.get(r[:-9], r[:-9]), None):
-                        return _DatabaseResult(
-                            status="not_estimable",
-                            reason="frozen_definition_mismatch",
-                            concept_gaps=gaps,
-                            definition_differences=diffs,
-                        )
+                definition = records.get(c.key, {})
+                aggregation_drift = c.aggregation is not None and c.aggregation != definition.get("aggregation")
+                other_drift = any(
+                    getattr(c, _ALIAS.get(r[:-9], r[:-9]), None) for r in diffs.get(c.key, ())
+                )
+                if aggregation_drift or other_drift:
+                    return _DatabaseResult(
+                        status="not_estimable",
+                        reason="frozen_aggregation_mismatch" if aggregation_drift else "frozen_definition_mismatch",
+                        concept_gaps=gaps,
+                        definition_differences=diffs,
+                    )
         fitted = dispatch(call["tool"], call["arguments"], target)
 
     if fitted["status"] != "ok":

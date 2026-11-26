@@ -355,11 +355,17 @@ def _registered_spec(ctx, idea, receipts):
     return Spec.model_validate_json(content), digest, frozen
 
 
-def latest_protocol(ctx: ToolContext) -> Spec | None:
+def protocol_for_estimate(ctx: ToolContext, path: str, call: dict) -> Spec | None:
     receipts = _events(ctx, _BINDINGS)
-    last = next((row for row in reversed(receipts) if row["event"] == "freeze"), None)
-    if last is not None:
-        return _registered_spec(ctx, last["idea_id"], receipts)[0]
+    refs = {item["id"] for item in call.get("estimates", ())}
+    attempt = next((row for row in _events(ctx, _LEDGER) if row["estimate_ref"] in refs), None)
+    for row in reversed(receipts):
+        if row["event"] != "freeze" or (attempt is not None and row["sha256"] != attempt["spec_hash"]):
+            continue
+        if row["timestamp"] <= call.get("recorded_at", row["timestamp"]):
+            spec = _registered_spec(ctx, row["idea_id"], receipts)[0]
+            if spec.method.arguments.get("table_path") == path:
+                return spec
     return None
 
 

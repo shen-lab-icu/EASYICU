@@ -199,6 +199,8 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
             "effective_arguments": typed,
                         "database": ctx.source.get("database"),
                         "table": table,
+                "builder_definition_count": len(journal.get("builder_definitions", ())),
+                "recorded_at": _utc_now(),
                         **(
                             labels
                         ),
