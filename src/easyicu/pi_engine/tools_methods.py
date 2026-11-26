@@ -148,7 +148,7 @@ class PropensitySpec(RegressionSpec):
 
 
 class PsmSpec(PropensitySpec):
-    caliper: Annotated[float, Field(gt=0, le=1)] | Literal["auto"] | None = None
+    caliper: Annotated[StrictFloat, Field(gt=0, le=1)] | Literal["auto"] | None = None
 
 
 class IptwSpec(PropensitySpec):
@@ -805,6 +805,7 @@ def _propensity(params, ctx, *, kind):
         _check_binary_terms(analysis, spec.covariates, ctx)
         details["matching"] = {
             "method": matching.method, "caliper": matching.caliper, "seed": matching.random_state,
+            **({"caliper_scale": matching.scale or "probability"} if options else {}),
         }
         if spec.caliper == "auto":
             details["matching"]["caliper_rule"] = "0.2 × SD(logit(PS)), Austin (2011)"
@@ -821,6 +822,8 @@ def _propensity(params, ctx, *, kind):
         weights = np.asarray(weighting.weights)
         fields = ("method", "stabilized", "ess", "ess_treated", "ess_control")
         details["weighting"] = {key: getattr(weighting, key) for key in fields}
+        for key in ("ess", "ess_treated", "ess_control"):
+            details["weighting"][key] = _count(round(getattr(weighting, key)), ctx)
         low, high = weighting.truncate_quantiles or (None, None)
         details["weighting"].update(
             truncate_low=low, truncate_high=high, ess_formula="Kish (1992) (Σw)²/Σw²"
@@ -939,7 +942,7 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[LandmarkSpec], _landmark),
     _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
-    _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
+    _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
     _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates.",
           TableParams[TrajectorySpec], _trajectory),

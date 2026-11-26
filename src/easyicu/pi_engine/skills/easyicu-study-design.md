@@ -36,6 +36,8 @@ When to use: before `pe_methods_*`, setting `T0` or landmark risk set `[0, L]`, 
 - **Prevalent-exposure exclusion:** Distinguish from incident exposures. Exclude pre-`T0` prevalent users in initiation studies; report lookback and number excluded. <!-- carry: src/easyicu/research_agent/icu_rules.py:1062 -->
 - **Delayed treatment:** Distinguish baseline assignment (PSM/IPTW) from delayed initiation. Route delayed assignments or `[0, L]` exposures to landmark (starting follow-up at `L`, excluding prior events/censoring), time-varying, or target-trial designs. <!-- carry: src/easyicu/research_agent/planning/primary_result_contract.py:55 -->
 - **Confounding:** Adjust only for pre-`T0` confounders (multivariable regression, IPTW/PSM, stratification); distinguish post-exposure treatments (mediators) from baseline confounders; never condition on post-baseline treatments or colliders. <!-- carry: src/easyicu/research_agent/icu_rules.py:1963 -->
+
+For PSM, `model.caliper="auto"` uses 0.2 * SD(logit PS) and requires variation.
 - **Confounder selection:** Use only baseline/pre-`T0` variables (`<= 50%` missingness) covering severity/comorbidity as confounders; exclude ID/time/outcome/companion columns and exposure constituents. <!-- carry: src/easyicu/research_agent/planning/confounder_menu.py:54 -->
 - **Competing risks:** For terminal events precluding the outcome (ICU death vs discharge alive, AKI vs death), use Fine–Gray subdistribution or cause-specific Cox + Aalen–Johansen CIF. Avoid naive Kaplan–Meier censoring.
 - **First stay vs all stays:** Default to one eligible stay/patient; if stays can repeat, model patient clustering (cluster-robust sandwich SE or mixed effects). <!-- carry: src/easyicu/research_agent/icu_rules.py:806 -->

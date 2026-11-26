@@ -483,6 +483,7 @@ class MatchingResult:
     method: str = "nearest_neighbor_1to1_without_replacement"
     analysis_only: bool = True
     note: str = ANALYSIS_ONLY_NOTE
+    scale: str | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -493,6 +494,7 @@ class MatchingResult:
             "n_unmatched_treated": self.n_unmatched_treated,
             "n_unmatched_control": self.n_unmatched_control,
             "caliper": self.caliper,
+            **({"caliper_scale": self.scale} if self.scale else {}),
             "random_state": self.random_state,
             "balance": [row.to_dict() for row in self.balance],
             "digest": self.digest,
@@ -641,12 +643,12 @@ def match_nearest_neighbor(
     """
     treated = _coerce_treatment(treatment)
     matrix, names = _coerce_covariates(covariates, treated.shape[0], covariate_names)
-    scores = _coerce_propensity_scores(propensity_scores, treated.shape[0])
+    scores = raw_scores = _coerce_propensity_scores(propensity_scores, len(treated))
     limit = _check_caliper(None if caliper == "auto" else caliper)
     if caliper == "auto":
         clipped = np.clip(scores, _PS_EPS, 1 - _PS_EPS)
         scores = np.log(clipped / (1 - clipped))
-        limit = 0.2 * float(np.std(scores, ddof=1))
+        limit = _check_caliper(0.2 * float(np.std(scores - scores[0], ddof=1)))
     seed = _check_random_state(random_state)
 
     treated_idx = np.where(treated == 1)[0]
@@ -687,7 +689,8 @@ def match_nearest_neighbor(
             "treatment": treated.tolist(),
             "covariates": matrix.tolist(),
             "covariate_names": names,
-            "propensity_scores": [float(v) for v in scores.tolist()],
+            "propensity_scores": raw_scores.tolist(),
+            **({"caliper_scale": "logit"} if caliper == "auto" else {}),
             "caliper": limit,
             "random_state": seed,
             "pairs": [[int(a), int(b)] for a, b in pairs],
@@ -704,6 +707,7 @@ def match_nearest_neighbor(
         n_unmatched_treated=int(treated_idx.shape[0] - len(pairs)),
         n_unmatched_control=int(control_idx.shape[0] - len(pairs)),
         caliper=limit,
+        scale="logit" if caliper == "auto" else None,
         random_state=seed,
         balance=rows,
         digest=digest,
