@@ -483,6 +483,18 @@ def test_kdigo_seven_day_boundary_and_baseline_provenance():
     assert admission["aki_stage_creat"] == 1
 
 
+def test_creatinine_baselines_exclude_same_time_peers():
+    creatinine = pd.DataFrame(
+        {"stay_id": ["synthetic"] * 3, "charttime": [0, 1, 1], "crea": [3.0, 1.0, 2.0]}
+    )
+    result = kdigo_aki.kdigo_creatinine(
+        creatinine, id_col="stay_id", time_col="charttime", time_unit="hours"
+    )
+    peers = result.loc[result["charttime"].eq(1)]
+    assert peers["creat_low_past_48hr"].tolist() == [3.0, 3.0]
+    assert peers["creat_low_past_7day"].tolist() == [3.0, 3.0]
+
+
 def test_hirid_like_series_keeps_first_creatinine_unknown_then_uses_icu_history():
     creatinine = pd.DataFrame(
         {
