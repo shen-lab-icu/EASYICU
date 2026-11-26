@@ -12,7 +12,9 @@ from fnmatch import fnmatchcase
 from functools import lru_cache
 from importlib import import_module
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
+
+from easyicu.runtime.platform_compat import SecureDirectory
 
 import yaml
 from pydantic import ValidationError
@@ -33,6 +35,37 @@ _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "
 _TOOL_EXTENSIONS = {
     "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
 }
+
+_MANUSCRIPT_ONLY = {
+    "pe_numeric_audit_manuscript": True, "pe_validators_causal_language": True,
+    "pe_validators_replication": True, "pe_validators_method_definitions": False,
+    "pe_validators_calibration_direction": False, "pe_validators_sensitivity_counts": False,
+    "pe_validators_manuscript_completeness": False, "pe_validators_reporting_checklist": False,
+    "pe_validators_replication_claims": False,
+}
+
+
+def _manuscript_state(ctx: ToolContext, pdf: bool) -> Literal["present", "no_manuscript", "unreadable"]:
+    try:
+        with SecureDirectory(ctx.workspace) as workspace:
+            try:
+                workspace.stat("manuscript")
+            except FileNotFoundError:
+                workspace.assert_still_selected()
+                return "no_manuscript"
+            with SecureDirectory(ctx.workspace / "manuscript") as directory:
+                for path in (("manuscript.md", "manuscript.pdf") if pdf else ("manuscript.md",)):
+                    try:
+                        directory.stat(path)
+                    except FileNotFoundError:
+                        continue
+                    return "present"
+                directory.assert_still_selected()
+                workspace.assert_still_selected()
+                return "no_manuscript"
+    except OSError:
+        return "unreadable"
+
 
 _SCHEMA_BUDGET = 6_000
 _SHALLOW_FIELD_HINT = "Engine checks; invalid_fields has error path."
@@ -349,11 +382,20 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             tool, advisory = spec.name, spec.group == "validators" or name == "pe_validators_discovery"
             try:
                 params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
+                pdf = _MANUSCRIPT_ONLY.get(name)
+                absent = pdf is not None and _manuscript_state(ctx, pdf) == "no_manuscript"
                 token = _RUNNING_TOOL.set(True)
                 try:
                     res = spec.run(params, ctx)
                 finally:
                     _RUNNING_TOOL.reset(token)
+                findings = res.data.get("findings")
+                if (absent and _manuscript_state(ctx, pdf) == "no_manuscript" and res.status == "ok"
+                    and isinstance(findings, list) and all(f.get("code") == "manuscript_missing" for f in findings)
+                    and not res.data.get("more_findings") and set(res.data) <= {"findings", "more_findings"}):
+                    res.summary = "Manuscript check not applicable."
+                    res.data = {"not_applicable": "no_manuscript", "findings": [], "more_findings": False}
+                    advisory = True
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
                 if name == "pe_concepts_get" and res.status == "ok":
                     from ..api.concepts import registered_definition_versions
