@@ -543,6 +543,27 @@ def _with_table_one(document: ResultsDocument, ctx: ToolContext) -> ResultsDocum
     return document
 
 
+def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[str, list[str]]:
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    if not protocol or not protocol.endpoints:
+        return {}
+    primary = [item for item in protocol.endpoints if item.priority == "primary"]
+    names = [item.outcome.key.removeprefix("custom:") for item in primary]
+    labels = [item.id if names.count(name) > 1 else name for item, name in zip(primary, names, strict=True)]
+
+    def words(text: str) -> str:
+        return " " + re.sub(r"[\W_]+", " ", text.casefold()).strip() + " "
+
+    missing = {}
+    for section in ("abstract", "results"):
+        body = words(prose[section])
+        if gaps := [label for label in labels if words(label) not in body]:
+            missing[section] = gaps
+    return missing
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -551,6 +572,12 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             return _error("invalid_results_document", "Record a valid aggregate results document before rendering.")
         try:
             prose = params.sections.model_dump()
+            if not ctx.config.subagents and (missing := _missing_primary_endpoints(prose, ctx)):
+                return ToolResult(
+                    status="error", error_code="primary_endpoint_missing",
+                    summary="Cover each primary endpoint in both Abstract and Results.",
+                    data={"gaps": missing},
+                )
             sections = {
                 spec.key: _ensure_section_heading(spec, prose[spec.key])
                 for spec in manuscript_section_specs()

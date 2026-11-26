@@ -363,3 +363,30 @@ def test_g2b_declared_sandbox_binding(ctx, monkeypatch):
     assert read_analysis(ctx)["analyses"][0]["roles"] == args["roles"]
     assert record(ctx, row)["status"] == "ok"
     assert export(ctx)["endpoints"]["delivered"] == ["primary"]
+
+
+def test_g2b_primary_endpoint_sections(ctx, monkeypatch):
+    from types import SimpleNamespace
+
+    from easyicu.pi_engine import tools_results
+
+    freeze(
+        ctx, monkeypatch, {"id": "primary"},
+        {"id": "follow-up", "outcome": {"key": "follow_up"}},
+        {"id": "secondary", "priority": "secondary", "outcome": {"key": "secondary"}},
+    )
+    assert record(ctx, estimate(endpoint_id="primary"))["status"] == "ok"
+    pdf = ctx.workspace / "synthetic.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(tools_results, "render_pdf_for_run", lambda **_: SimpleNamespace(success=True, pdf_path=pdf))
+    sections = dict.fromkeys(
+        ("title", "abstract", "introduction", "methods", "results", "discussion", "limitations", "conclusion"),
+        "Synthetic response and follow-up outcomes.",
+    )
+    tool = "pe_results_write_manuscript"
+    for section in ("abstract", "results"):
+        incomplete = sections | {section: "Synthetic response and follow-upstream outcomes."}
+        result = dispatch(tool, {"sections": incomplete}, ctx)
+        assert result["error_code"] == "primary_endpoint_missing"
+        assert result["data"]["gaps"] == {section: ["follow_up"]}
+    assert dispatch(tool, {"sections": sections}, ctx)["status"] == "ok"
