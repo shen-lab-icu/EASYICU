@@ -1327,8 +1327,18 @@ def load_concepts(
     }
     # Microbiology culture-positivity (microbiology.py).
     _MICRO_OUTPUTS = {"culture_positive", "bld_culture_positive"}
+    from ..scores.kdigo_aki import _is_stock
+
     _requested = set(concepts_list)
-    _need_kdigo = _requested & _KDIGO_OUTPUTS
+    stock_concepts = {}
+    history, urine = "stay_attributed_v1", "collection_trimmed_v1"
+    if _is_stock(kwargs.get("history_definition", history), history):
+        stock_concepts = {c: c for c in _KDIGO_BUNDLE_OUTPUTS if c.startswith("creat_")}
+        stock_concepts.update(kdigo_creat="aki_stage_creat", kdigo_aki="aki_stage")
+    if _is_stock(kwargs.get("uo_definition", urine), urine):
+        stock_concepts.update(kdigo_uo="aki_stage_uo", kdigo_aki="aki_stage")
+    stock_requested = _requested & stock_concepts.keys()
+    _need_kdigo = (_requested & _KDIGO_OUTPUTS) | stock_requested
     _need_circ = _requested & _CIRC_OUTPUTS
     _need_comorb = _requested & _COMORB_OUTPUTS
     _need_outcome = _requested & _OUTCOME_OUTPUTS
@@ -1975,8 +1985,8 @@ def load_concepts(
         special_dict: Dict[Union[str, tuple[str, ...]], pd.DataFrame] = {}
         if _need_kdigo:
             try:
-                current_requested = _need_kdigo & _KDIGO_BUNDLE_OUTPUTS
-                legacy_requested = _need_kdigo & _KDIGO_LEGACY_OUTPUTS
+                current_requested = (_need_kdigo & _KDIGO_BUNDLE_OUTPUTS) - stock_requested
+                legacy_requested = (_need_kdigo & _KDIGO_LEGACY_OUTPUTS) | stock_requested
                 aki_frames = []
                 if current_requested:
                     from ..scores.aki_profiles import load_renal_aki_bundle
@@ -2001,8 +2011,15 @@ def load_concepts(
                         max_patients=effective_max_patients,
                         verbose=verbose,
                         preloaded_data=_pre or None,
+                                     **{
+                                         k: kwargs[k]
+                                         for k in ("history_definition", "uo_definition")
+                                         if k in kwargs
+                                     },
                     )
                     if isinstance(legacy_aki, pd.DataFrame) and not legacy_aki.empty:
+                        for key in stock_requested:
+                            legacy_aki[key] = legacy_aki[stock_concepts[key]]
                         aki_frames.append((legacy_aki, legacy_requested))
                 for aki_df, requested_outputs in aki_frames:
                     from ..scores.kdigo_aki import detect_time_col
