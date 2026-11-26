@@ -21,15 +21,23 @@ def results(path):
 @pytest.mark.parametrize("payload", [b"", b"\xff", b"x" * 2_000_001], ids=["empty", "invalid", "oversized"])
 def test_definitions_rechecks_appearing_unreadable_snapshot(tmp_path, monkeypatch, payload):
     results(tmp_path)
-    original = validators._read_results
+    original, original_read = validators._read_results, validators._read
+    observed = False
+
+    def read(workspace, relative, *args):
+        nonlocal observed
+        observed |= relative == validators._MANUSCRIPT
+        return original_read(workspace, relative, *args)
 
     def appear(ctx):
+        assert observed
         document = original(ctx)
         (tmp_path / "manuscript").mkdir()
         (tmp_path / "manuscript/manuscript.md").write_bytes(payload)
         return document
 
     monkeypatch.setattr(validators, "_read_results", appear)
+    monkeypatch.setattr(validators, "_read", read)
     result = dispatch("pe_validators_definitions", {}, context(tmp_path))
     codes = {item["code"] for item in result["data"]["findings"]}
     assert "manuscript_unreadable" in codes
