@@ -914,7 +914,10 @@ def _run_recorded(name, legacy, run, params, ctx):
         try:
             recorded = _record_inputs(name, ctx, notes)
             if name == "typed_requirement":
-                parts = map(typing_contract.PartResult.model_validate, recorded["typed"])
+                try:
+                    parts = [typing_contract.PartResult.model_validate(part) for part in recorded["typed"]]
+                except ValidationError:
+                    raise _MissingRecord(_QUESTION_PRODUCER) from None
                 return _typed_findings(part.decision for part in parts)
             replay_status = recorded.pop("_replay_status", None)
             args.update(recorded)
