@@ -18,7 +18,7 @@ CREATE TABLE mimiciv_derived.gcs(stay_id INT, charttime TIMESTAMP, gcs_eyes DOUB
 CREATE TABLE mimiciv_derived.first_day_gcs(stay_id INT, gcs_min DOUBLE, gcs_eyes DOUBLE, gcs_motor DOUBLE, gcs_verbal DOUBLE); INSERT INTO mimiciv_derived.first_day_gcs VALUES (1,11,3,4,4);
 CREATE TABLE mimiciv_derived.icp(stay_id INT, charttime TIMESTAMP, icp DOUBLE); INSERT INTO mimiciv_derived.icp VALUES (1,TIMESTAMP '2020-01-02 04:00:00',18),(1,TIMESTAMP '2020-01-03 01:00:00',30);
 CREATE TABLE mimiciv_derived.oxygen_delivery(stay_id INT, charttime TIMESTAMP, o2_flow DOUBLE); INSERT INTO mimiciv_derived.oxygen_delivery VALUES (1,TIMESTAMP '2020-01-02 05:00:00',6),(1,TIMESTAMP '2020-01-02 10:00:00',12);
-CREATE TABLE mimiciv_derived.rrt(stay_id INT, charttime TIMESTAMP, dialysis_active INT); INSERT INTO mimiciv_derived.rrt VALUES (1,TIMESTAMP '2020-01-02 08:00:00',1);
+CREATE TABLE mimiciv_derived.rrt(stay_id INT, charttime TIMESTAMP, dialysis_active INT); INSERT INTO mimiciv_derived.rrt VALUES (1,TIMESTAMP '2020-01-02 00:00:00',1);
 CREATE TABLE mimiciv_derived.first_day_rrt(stay_id INT, dialysis_active INT); INSERT INTO mimiciv_derived.first_day_rrt VALUES (1,1),(2,NULL);
 CREATE TABLE mimiciv_derived.crrt(stay_id INT, charttime TIMESTAMP, crrt_mode VARCHAR); INSERT INTO mimiciv_derived.crrt VALUES (1,TIMESTAMP '2020-01-02 01:00:00','UNKNOWN'),(1,TIMESTAMP '2020-01-02 02:00:00','SCUF'),(1,TIMESTAMP '2020-01-02 02:00:00','CVVHDF');
 CREATE TABLE mimiciv_derived.ventilation(stay_id INT, starttime TIMESTAMP, endtime TIMESTAMP, ventilation_status VARCHAR); INSERT INTO mimiciv_derived.ventilation VALUES (1,TIMESTAMP '2020-01-02 02:00:00',TIMESTAMP '2020-01-02 14:00:00','InvasiveVent'),(1,TIMESTAMP '2020-01-02 16:00:00',TIMESTAMP '2020-01-03 06:00:00','InvasiveVent'),(1,TIMESTAMP '2020-01-04 00:00:00',TIMESTAMP '2020-01-04 06:00:00','InvasiveVent'),(2,TIMESTAMP '2020-01-02 01:00:00',TIMESTAMP '2020-01-02 05:00:00','None'),(2,TIMESTAMP '2020-01-02 06:00:00',TIMESTAMP '2020-01-02 10:00:00','HFNC');
@@ -52,8 +52,10 @@ def test_inventory_and_markers():
     assert len(names) == len(set(names)) == 24
     want = "rrt rrt_modality vent_start vent_end egcs mgcs vgcs icp o2_flow supp_o2 height sex los_hosp weight_admit_strict sirs"
     assert {s.key for s in mod.CONCEPTS} == set(want.split())
-    dd = "rrt_24h rrt_stock supp_o2_24h icp_max o2_flow_max egcs_min_stock mgcs_min_stock vgcs_min_stock height height_stock weight_admit_strict weight_admit_strict_stock"
-    assert set(mod.DEFINITION_DIFFERENCE) == set(dd.split())
+    assert set(mod.DEFINITION_DIFFERENCE) == set(names) - {"sex"}
+    assert all(_sp(n).definition.startswith(mod._P) == (n != "sex") for n in names)
+    chk = "rrt_modality_24h:MAX(crrt_mode) los_hosp:reversed sirs_24h:carry-forward sirs_stock:carry-forward vent_start_24h:procedureevents vent_start_stay:procedureevents vent_end_24h:procedureevents vent_end_stay:procedureevents egcs_min:carry-forward mgcs_min:carry-forward vgcs_min:carry-forward"
+    assert all(t in _sp(n).definition for n, t in (x.split(":") for x in chk.split()))
 
 
 def test_all_reference_queries(ctx: Context):
@@ -71,28 +73,27 @@ def test_all_reference_queries(ctx: Context):
 
 def test_custom_kernels(ctx: Context, monkeypatch):
     def mk(rows, cols):
-        return pd.DataFrame(rows, columns=cols.split())
+        return pd.DataFrame(rows, columns=f"stay_id charttime {cols}".split())
 
-    sc = "stay_id charttime"
     m_rows = [(1, 1.0, "unknown"), (1, 2.0, "scuf"), (1, 2.0, "cvvhdf")]
-    vs_rows = [(1, 5.0, True), (1, 2.0, True), (1, 40.0, True)]
-    ve_rows = [(1, 14.0, True), (1, 30.0, True), (1, 48.0, True)]
     eg_rows = [(1, 6.0, 4.0), (1, 24.0, 1.0), (2, -7.0, 1.0), (2, -6.0, 3.0)]
+    rr = [(1, -2.0, 3.0, True), (2, 24.0, 26.0, True), (3, 0.0, 1.0, True)]
+    vs = [(1, 5.0, True), (1, 2.0, True), (1, 40.0, True)]
     f = {
-        "rrt": mk([(1, -2.0, 3.0, True), (2, 24.0, 26.0, True)], f"{sc} endtime rrt"),
-        "supp_o2": mk([(2, 5.0, True)], f"{sc} supp_o2"),
-        "rrt_modality": mk(m_rows, f"{sc} rrt_modality"),
-        "sex": mk([(1, "Female"), (2, "Male")], "stay_id sex"),
-        "vent_start": mk(vs_rows, f"{sc} vent_start"),
-        "vent_end": mk(ve_rows, f"{sc} vent_end"),
-        "egcs": mk(eg_rows, f"{sc} egcs"),
-        "sirs": mk([(1, 3.0, 2.0), (1, 24.0, 4.0), (2, 25.0, 3.0)], f"{sc} sirs"),
+        "rrt": mk(rr, "endtime rrt"),
+        "supp_o2": mk([(2, 5.0, True)], "supp_o2"),
+        "rrt_modality": mk(m_rows, "rrt_modality"),
+        "sex": pd.DataFrame([(1, "Female"), (2, "Male")], columns=["stay_id", "sex"]),
+        "vent_start": mk(vs, "vent_start"),
+        "vent_end": mk([(1, 14.0, True), (1, 30.0, True), (1, 48.0, True)], "vent_end"),
+        "egcs": mk(eg_rows, "egcs"),
+        "sirs": mk([(1, 3.0, 2.0), (1, 24.0, 4.0), (2, 25.0, 3.0)], "sirs"),
     }
     monkeypatch.setattr(ctx, "load", lambda ks, st, tables=False: {k: f[k] for k in ks})
-    k1 = "rrt_24h rrt_stock supp_o2_24h rrt_modality_24h sex egcs_min_stock sirs_stock"
-    v1 = [{}, {1: 1, 2: 1}, {2: 1}, {1: 3}, {1: 0, 2: 1}, {1: 1, 2: 3}, {1: 4}]
-    k2 = "vent_start_24h vent_start_stay vent_end_24h vent_end_stay"
-    v2 = [{1: 2}, {1: 2}, {1: 14}, {1: 30}]
+    k1 = "rrt_24h rrt_stock supp_o2_24h rrt_modality_24h sex egcs_min_stock"
+    v1 = [{3: 1}, {1: 1, 2: 1, 3: 1}, {2: 1}, {1: 3}, {1: 0, 2: 1}, {1: 1, 2: 3}]
+    k2 = "sirs_stock vent_start_24h vent_start_stay vent_end_24h vent_end_stay"
+    v2 = [{1: 4}, {1: 2}, {1: 2}, {1: 14}, {1: 30}]
     for n, w in zip(k1.split() + k2.split(), v1 + v2, strict=True):
         got = mod._kernel(ctx, _sp(n), [1, 2]).to_dict()
         assert got == {k: float(v) for k, v in w.items()}, n
