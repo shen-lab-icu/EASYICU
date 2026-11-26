@@ -60,6 +60,7 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None,
     return identity
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
+_QUESTIONNAIRE_TOOL = '{"name":"questionnaire","description":"Confirm data_source, study_design, or export checkpoint.","parameters":{"type":"object","required":["questions"],"properties":{"confirm_point":{"type":"string","enum":["data_source","study_design","export"]},"questions":{"type":"array","items":{"type":"object","required":["id","prompt","options"],"properties":{"id":{"type":"string"},"prompt":{"type":"string"},"options":{"type":"array","items":{"type":"object","required":["value","label"],"properties":{"value":{"type":"string"},"label":{"type":"string"}}}},"recommended":{"type":"string"}}}},"payload":{"type":"object","properties":{}}}}}'
 
 
 def normalize_cpus_spec(spec: str | None) -> str | None:
@@ -139,6 +140,8 @@ def prepare_pi_config_bundle(
     bundle = root / "pi_config"
     bundle.mkdir(mode=0o700, exist_ok=True)
     catalog_entries = list(registry.catalog(config))
+    if "questionnaire" not in config.disabled_tools:
+        catalog_entries.append(json.loads(_QUESTIONNAIRE_TOOL))
     catalog_path, prompt_path, skills_dst = bundle / "tool_catalog.json", bundle / "system_prompt.md", bundle / "pi_skills"
     catalog_bytes = json.dumps(catalog_entries, separators=(",", ":")).encode("utf-8")
     if not stub and len(catalog_bytes) > 120_000:
@@ -205,7 +208,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
         for name in ("runtime", "runtime/home", "runtime/tmp", "bridge", "private"):
             (root / name).mkdir(mode=0o700)
         bridge = root / "bridge"
-        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8, subagents=config.subagents)
+        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8, subagents=config.subagents, bound_db=stage.get("db"), questionnaire_enabled="questionnaire" not in config.disabled_tools)
         agent_hidden, compute_hidden = leak_probe(cmd[: cmd.index("--")], target_paths()), compute_leak_probe(root, stage, config)
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
