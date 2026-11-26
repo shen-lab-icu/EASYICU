@@ -597,7 +597,7 @@ def _boundaries(params: _Boundaries, _ctx: ToolContext) -> ToolResult:
     sources = {figure.boundary_source for figure in report.figures}
     if (
         expected_source is not None and report.boundary_ready == (report.status == "complete")
-        and not report.errors and max(sources, default=None) == expected_source
+        and not report.errors and (sources == {expected_source} if report.boundary_ready else bool(sources))
         and all(
             figure.supports.strip()
             and figure.cannot_prove.strip() and figure.panels

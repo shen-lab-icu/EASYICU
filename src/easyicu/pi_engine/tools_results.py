@@ -209,13 +209,14 @@ def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
 
 
 def _write_figure_boundaries(document: ResultsDocument, ctx: ToolContext) -> None:
-    from .discovery_safeguards import _spec_path, latest_protocol
+    from .discovery_safeguards import _BINDINGS, _events, _registered_spec
     from .validators import _read
 
     root = ctx.workspace
-    protocol = latest_protocol(ctx)
-    ref = _spec_path(protocol.idea_id) if protocol else None
-    digest = hashlib.sha256(_read(root, ref)).hexdigest() if ref else None
+    receipts = _events(ctx, _BINDINGS)
+    ideas = (row["idea_id"] for row in receipts if row["event"] == "freeze")
+    specs = (_registered_spec(ctx, idea, receipts) for idea in ideas)
+    protocols = {digest: spec for spec, digest, _ in specs}
     methods = {}
     for call in read_analysis(ctx)["analyses"]:
         if call["tool"].startswith("pe_methods_"):
@@ -225,13 +226,17 @@ def _write_figure_boundaries(document: ResultsDocument, ctx: ToolContext) -> Non
         relative = _figure_path(path.relative_to(root).as_posix())
         call = methods.get(str(relative))
         artifact = relative if call else relative.with_suffix(".figure_contract.json")
-        raw = _read(root, str(artifact))
+        with _open_artifact(root, str(relative)):
+            raw = _read(root, str(artifact))
         if not call:
             return raw, json.loads(raw), False, root / artifact
-        bound = bool(digest and call.get("figure_spec_hash") == digest)
+        bound = (protocol := protocols.get(call.get("figure_spec_hash"))) is not None
         args = call["effective_arguments"]
         role = (protocol.kind or "frozen") if bound else "exploratory"
-        adjust = "adjusted" if args.get("model", {}).get("covariates") else "unadjusted"
+        model = args.get("model", {})
+        threshold = 0 if model.get("treatment") or model.get("group_by") else 1
+        adjusted = len(model.get("covariates") or ()) > threshold or model.get("strata")
+        adjust = "adjusted" if adjusted else "unadjusted"
         ids = [estimate["id"] for estimate in call["estimates"]]
         claim = f"{role} {adjust} {call['tool']} on {args['table_path']}: {ids}."
         if bound and protocol.estimand:
@@ -289,12 +294,15 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
-        _write_artifact(ctx.workspace, _RESULTS, payload)
         if document.figures:
-            _write_figure_boundaries(document, ctx)
+            try:
+                _write_figure_boundaries(document, ctx)
+            except (OSError, ValueError, AuthorityFilesystemError):
+                return _error("figure_boundary_write_failed", "Figure audit failed.")
         elif prior.get("figures"):
             (ctx.workspace / _FIGURE_AUDIT).unlink(missing_ok=True)
-    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
+        _write_artifact(ctx.workspace, _RESULTS, payload)
+    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS, _FIGURE_AUDIT] if document.figures else [_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
 
 
 def _curated_citations() -> dict[str, CitationRecord]:

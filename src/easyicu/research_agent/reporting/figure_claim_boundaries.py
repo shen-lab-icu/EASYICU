@@ -72,7 +72,8 @@ def build_figure_claim_boundary_audit(
 ) -> FigureClaimBoundaryAudit:
     """Bind every current FigureContract to an explicit claim ceiling."""
 
-    paths = paths or figure_contract_paths(run_dir, per_step_records=per_step_records)
+    if paths is None:
+        paths = figure_contract_paths(run_dir, per_step_records=per_step_records)
     if not paths:
         return FigureClaimBoundaryAudit(
             status="no_figures",
@@ -161,7 +162,7 @@ def build_figure_claim_boundary_audit(
     sources = {entry.boundary_source for entry in entries}
     status = (
         "complete"
-        if complete and "selected_research_design" in sources
+        if complete and sources == {"selected_research_design"}
         else "legacy_analysis_only"
         if complete
         else "incomplete"
