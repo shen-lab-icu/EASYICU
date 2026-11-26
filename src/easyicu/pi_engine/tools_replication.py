@@ -184,6 +184,14 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
             cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
             for c in cols:
+                if c.key in {"los_icu", "los_hosp"} and c in spec.table().concepts:
+                    rules = records.get(c.key, {}).get("rule_elements") or {}
+                    censoring = rules.get("censoring") or {}
+                    if censoring.get("value") != c.los_death or censoring.get("applied") is not True:
+                        return _DatabaseResult(
+                            status="not_estimable", reason="frozen_definition_mismatch",
+                            concept_gaps=gaps, definition_differences=diffs,
+                        )
                 reasons = diffs.get(c.key, ())
                 if c.aggregation is not None and c.aggregation != records.get(c.key, {}).get("aggregation"):
                     reasons = ("aggregation_mismatch", *reasons)
