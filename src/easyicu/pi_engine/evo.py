@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -349,9 +350,10 @@ def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
                 stream.seek(0, os.SEEK_END)
                 start = max(0, stream.tell() - 65536)
                 stream.seek(start)
+                raw = stream.read(65536).decode("utf-8", errors="replace")
                 if start:
-                    stream.readline()
-                masked = mask(stream.read().decode("utf-8", errors="replace"), limit=65536)
+                    raw = raw.partition("\n")[2]
+                masked = mask(raw, limit=6 * len(raw))
                 if len(masked) > 2048:
                     cut = len(masked) - 2048
                     masked = masked[cut:] if masked[cut - 1].isspace() else masked[cut:].partition(" ")[2]
@@ -359,6 +361,10 @@ def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
     except OSError:
         pass
     return cause
+
+
+def _private_dir(info) -> bool:
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o7777 == 0o700
 
 
 def _custody_copy(scratch: Path, keep: Path, original) -> None:
@@ -375,12 +381,14 @@ def _custody_copy(scratch: Path, keep: Path, original) -> None:
             fd = child
         if original is None:
             os.mkdir(keep.name, 0o700, dir_fd=fd)
+        current = os.lstat(keep.name, dir_fd=fd)
         child = os.open(keep.name, flags, dir_fd=fd)
         os.close(fd)
         fd = child
-        current = os.fstat(fd)
-        if (original is not None and (current.st_dev, current.st_ino) != original
-                or current.st_uid != os.getuid() or current.st_mode & 0o7777 != 0o700 or os.listdir(fd)):
+        opened = os.fstat(fd)
+        identity = (current.st_dev, current.st_ino)
+        if (not _private_dir(current) or identity != (opened.st_dev, opened.st_ino)
+                or original is not None and identity != original or not _private_dir(opened) or os.listdir(fd)):
             raise OSError("custody changed")
         os.mkdir("attempt", 0o700, dir_fd=fd)
         child = os.open("attempt", flags, dir_fd=fd)
@@ -398,7 +406,7 @@ def _run(args) -> int:
     selected = args.keep_failed_dir or (Path(value) if (value := os.environ.get("EASYICU_EVO_KEEP_FAILED_DIR")) else None)
     keep = Path(os.path.abspath(selected)) if selected else None
     if keep and (any(path.is_symlink() for path in (keep, *keep.parents)) or not launch.private_root(keep) or (keep.exists() and
-                 (not keep.is_dir() or keep.stat().st_uid != os.getuid() or keep.stat().st_mode & 0o7777 != 0o700 or any(keep.iterdir()))) or out.is_relative_to(keep) or keep.is_relative_to(out)
+                 (not _private_dir(keep.lstat()) or any(keep.iterdir()))) or out.is_relative_to(keep) or keep.is_relative_to(out)
                  or any(keep.is_relative_to(source) for source in (root, skills))):
         return 1
     original = (keep.stat().st_dev, keep.stat().st_ino) if keep and keep.exists() else None
@@ -483,7 +491,7 @@ def _run(args) -> int:
             try:
                 _custody_copy(scratch, keep, original)
                 status["kept_path"] = str(keep)
-            except (OSError, shutil.Error):
+            except Exception:
                 status["custody_error"] = "copy_failed"
         _write(out / "status.json", status)
         return 1

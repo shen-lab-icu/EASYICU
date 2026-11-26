@@ -41,7 +41,7 @@ def test_failure_cause_and_custody(task, tmp_path, monkeypatch):
     assert status["reason"] == "engine_run_failed"
     assert status["cause"] == {"exit_code": 7, "launch_error": "wall_clock", "last_phase": "finish", "stderr_tail": "failure <path> #"}
     assert status["kept_path"] == str(kept)
-    assert all((kept / f"0/{name}").is_file() for name in ("meter.json", "events.jsonl"))
+    assert all((kept / f"attempt/data/0/{name}").is_file() for name in ("meter.json", "events.jsonl"))
     assert not (kept / "skills").exists() and kept.stat().st_mode & 0o777 == 0o700
     out2 = tmp_path / "out2"
     assert evo.main(args(task, out2)) == 1
@@ -64,10 +64,10 @@ def test_generic_failure_custody(task, tmp_path, monkeypatch):
     out, kept = tmp_path / "out", tmp_path / "kept"
     assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
     assert json.loads((out / "status.json").read_text())["reason"] == "engine_infrastructure_failed"
-    assert (kept / "0/marker").exists()
+    assert (kept / "attempt/data/0/marker").exists()
     original_copy = evo.shutil.copytree
     def broken_copy(src, dst, **kwargs):
-        if dst == tmp_path / "failed-copy":
+        if str(dst).endswith("/data"):
             raise evo.shutil.Error("synthetic")
         return original_copy(src, dst, **kwargs)
     monkeypatch.setattr(evo.shutil, "copytree", broken_copy)
@@ -99,7 +99,7 @@ def test_capture_stderr(task, tmp_path, monkeypatch):
     monkeypatch.setattr(launch.subprocess, "Popen", injected)
     out, kept = tmp_path / "out", tmp_path / "kept"
     assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
-    assert (kept / "0/codex.stderr.log").read_text() == "synthetic diagnostic\n"
+    assert (kept / "attempt/data/0/codex.stderr.log").read_text() == "synthetic diagnostic\n"
     assert json.loads((out / "status.json").read_text())["cause"]["stderr_tail"] == "synthetic diagnostic"
 
 
@@ -153,3 +153,32 @@ def test_custody_rejects_overlaps_and_symlink_ancestors(task, tmp_path, kind):
     kept = out / "child" if kind == "nested_out" else link / "child"
     assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
     assert not out.exists()
+
+
+def test_custody_lstat_immediately_before_copy(task, tmp_path, monkeypatch):
+    kept = tmp_path / "kept"
+    kept.mkdir(mode=0o700)
+    original = evo.os.lstat
+    seen = []
+    def checked(path, *a, **kw):
+        if path == kept.name and kw.get("dir_fd") is not None:
+            seen.append(True)
+            (kept / "intruder").touch()
+        return original(path, *a, **kw)
+    monkeypatch.setattr(evo.os, "lstat", checked)
+    monkeypatch.setattr(evo.launcher(), "run_engine_pi", fail_attempt)
+    out = tmp_path / "out"
+    assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
+    status = json.loads((out / "status.json").read_text())
+    assert seen and status["custody_error"] == "copy_failed"
+    assert status["reason"] == "engine_run_failed" and status["cause"]["exit_code"] == 7
+
+
+def test_custody_unexpected_copy_exception_preserves_cause(task, tmp_path, monkeypatch):
+    monkeypatch.setattr(evo.launcher(), "run_engine_pi", fail_attempt)
+    monkeypatch.setattr(evo, "_custody_copy", lambda *a: (_ for _ in ()).throw(RuntimeError("synthetic")))
+    out, kept = tmp_path / "out", tmp_path / "kept"
+    assert evo.main(args(task, out) + ["--keep-failed-dir", str(kept)]) == 1
+    status = json.loads((out / "status.json").read_text())
+    assert status["reason"] == "engine_run_failed" and status["cause"]["exit_code"] == 7
+    assert status["custody_error"] == "copy_failed"

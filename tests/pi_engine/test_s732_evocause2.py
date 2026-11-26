@@ -43,6 +43,7 @@ def test_keep_source(run, tmp_path, monkeypatch, selection):
             def fail_copy(*args, **kwargs):
                 raise OSError("synthetic")
             monkeypatch.setattr(evo.shutil, "copytree", fail_copy)
+            monkeypatch.setenv("EASYICU_EVO_KEEP_FAILED_DIR", str(tmp_path / "failed"))
             failed = run()[1]
             assert failed["custody_error"] == "copy_failed"
             assert failed["keep_source"] == "env"
@@ -110,3 +111,9 @@ def test_mask_before_tail_cut(tmp_path, token):
 def test_partial_events_preserve_last_phase(tmp_path):
     (tmp_path / "events.jsonl").write_text('{"type":"start"}\n{"type":"tool.call"}\n\n{"type":"partial')
     assert evo._failure_cause(tmp_path, 1, None)["last_phase"] == "tool.call"
+
+
+def test_mask_expansion_preserves_end_of_tail(tmp_path):
+    (tmp_path / "codex.stderr.log").write_text("/a " * 18000 + "final_marker")
+    tail = evo._failure_cause(tmp_path, 1, None)["stderr_tail"]
+    assert tail.endswith("final_marker") and len(tail.encode()) <= 2048
