@@ -56,6 +56,10 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             raise ValueError(msg)
 
+    def _locked(p: Path) -> bytes | None:
+        with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+            return None if os.fstat(f.fileno()).st_nlink != 1 else f.read(2048)
+
     ap = ArgumentParser()
     ap.add_argument("--skills-root", type=Path, required=True)
     ap.add_argument("--pack", type=Path)
@@ -64,9 +68,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stub", action="store_true")
     a = ap.parse_args(argv)
     for i, p in enumerate([a.skills_root, *([a.pack] if a.pack else []), *a.snapshot]):
-        rt, st = Path(os.path.realpath(p)), i > 0
-        w = () if _bad(p) or not p.is_dir() else os.walk(rt)
-        if _bad(p) or any(_unsafe(Path(r, n), rt, st) for r, d, f in w for n in d + f):
+        st, bad = i > 0, (i > 0 and (".." in p.parts or p.is_symlink())) or _bad(p)
+        rt = Path() if bad else Path(os.path.realpath(p))
+        w = () if bad or not rt.is_dir() else os.walk(rt)
+        if bad or any(_unsafe(Path(r, n), rt, st) for r, d, f in w for n in d + f):
             return print("read_scope_denied", file=sys.stderr) or print("[]") or 0
     raw = loads(sys.stdin.read() or "{}").get("evidence")
     xs = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
@@ -81,11 +86,12 @@ def main(argv: list[str] | None = None) -> int:
         run(["git", "clone", "-q", str(a.skills_root), str(c)], check=True)
         ps = [p for p in sorted(c.rglob("*")) if p.is_file()]
         files = {r: p.read_text() for p in ps if _ok(r := str(p.relative_to(c)))}
-        for p in sorted(a.pack.glob("*/engine/prompt.md"))[:4] if a.pack else ():
-            if _unsafe(p, a.pack):
+        pr = Path(os.path.realpath(a.pack)) if a.pack else None
+        for p in sorted(pr.glob("*/engine/prompt.md"))[:4] if pr else ():
+            if _unsafe(p, pr) or (p.is_file() and (bs := _locked(p)) is None):
                 return print("read_scope_denied", file=sys.stderr) or print("[]") or 0
             if p.is_file():
-                pk[p.parents[1].name] = p.read_text(errors="replace")[:500]
+                pk[p.parents[1].name] = bs.decode(errors="replace")[:500]
         for _ in range(1 if a.stub else max(0, min(a.max, 6))):
             try:
                 if a.stub:

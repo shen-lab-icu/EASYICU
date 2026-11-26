@@ -104,9 +104,19 @@ def test_refuse_cases(base_skills, tmp_path, monkeypatch, capsys, mode, reason):
 DENY_MODES = ["pack", "snapshot", "symlink", "sealed", "sealed_bare", "reg"]
 
 
+def _deny_run(base_skills, tmp_path, monkeypatch, capsys, *extra):
+    skills = Path(shutil.copytree(base_skills, tmp_path / "skills"))
+    calls = []
+    monkeypatch.setattr(propose_pi, "_call_model", lambda *a: calls.append(a))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"evidence": [EV]})))
+    rc = propose_pi.main(["--skills-root", str(skills), *extra, "--max=1"])
+    out = capsys.readouterr()
+    assert rc == 0 and json.loads(out.out) == []
+    assert out.err.strip() == "read_scope_denied" and not calls
+
+
 @pytest.mark.parametrize("mode", DENY_MODES)
 def test_read_scope_denied(base_skills, tmp_path, monkeypatch, capsys, mode):
-    skills = Path(shutil.copytree(base_skills, tmp_path / "skills"))
     pack = tmp_path / "pack"
     if mode == "symlink":
         pack.mkdir()
@@ -119,11 +129,7 @@ def test_read_scope_denied(base_skills, tmp_path, monkeypatch, capsys, mode):
         "sealed_bare": ["--pack", str(tmp_path / "sealed_ref_bare")],
         "reg": ["--snapshot", f"{BASE}/eval_registry/x"],
     }[mode]
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"evidence": [EV]})))
-    rc = propose_pi.main(["--skills-root", str(skills), *args, "--stub"])
-    out = capsys.readouterr()
-    assert rc == 0 and json.loads(out.out) == []
-    assert out.err.strip() == "read_scope_denied"
+    _deny_run(base_skills, tmp_path, monkeypatch, capsys, *args)
 
 
 @pytest.mark.parametrize("kind", ["repro", "in_root", "snapshot"])
@@ -166,3 +172,28 @@ def test_nested_dir_symlink_denied(base_skills, tmp_path, monkeypatch, capsys, k
 def test_p_sys_exact_verbatim_old() -> None:
     low = propose_pi.P_SYS.lower()
     assert "exact" in low and "verbatim" in low and "substring" in low
+
+
+def test_hardlink_pack_denied(base_skills, tmp_path, monkeypatch, capsys) -> None:
+    src, pack = tmp_path / "build_ref_syn/secret.md", tmp_path / "pack_hl"
+    [d.mkdir(parents=True) for d in (src.parent, pack / "SYN1/engine")]
+    src.write_text("SYNTHETIC_HARDLINK_SECRET_99\n")
+    os.link(src, pack / "SYN1/engine/prompt.md")
+    _deny_run(base_skills, tmp_path, monkeypatch, capsys, "--pack", str(pack))
+
+
+@pytest.mark.parametrize("kind", ["new1a", "new1b", "new1d", "new2d"])
+def test_root_link_or_dotdot_denied(base_skills, tmp_path, monkeypatch, capsys, kind):
+    pk, sn = tmp_path / "pack_ok", tmp_path / "snap_ok"
+    (pk / "SYN1/engine").mkdir(parents=True)
+    (pk / "SYN1/engine/prompt.md").write_text("Synthetic.\n")
+    [d.mkdir() for d in (sn, tmp_path / "sealed_ref_bare")]
+    for k, t in (("p", pk), ("sealed_ref_s", pk), ("s", sn)):
+        os.symlink(t, tmp_path / k)
+    flag, rel = {
+        "new1a": ("--pack", "p"),
+        "new1b": ("--pack", "sealed_ref_s"),
+        "new1d": ("--snapshot", "s"),
+        "new2d": ("--pack", "sealed_ref_bare/../pack_ok"),
+    }[kind]
+    _deny_run(base_skills, tmp_path, monkeypatch, capsys, flag, f"{tmp_path}/{rel}")
