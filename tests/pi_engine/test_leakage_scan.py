@@ -128,3 +128,12 @@ def test_advisory_safety_syntax_error_and_short_identifier_only() -> None:
         LeakageFinding("outcome_predictor_leakage", 1, None),
         LeakageFinding("outcome_predictor_leakage", 2, None),
     )
+
+
+def test_never_raises_on_deep_recursion_and_malformed_metadata() -> None:
+    assert scan_analysis_code("1+" * 2000 + "1") == ()
+    assert scan_analysis_code("(" * 2000 + "1" + ")" * 2000) == ()
+    assert scan_analysis_code("x = 1\x00") == ()
+    assert scan_analysis_code("model.fit(X, y)", spec={"outcome": True}) == ()
+    assert scan_analysis_code("model.fit(X, y)", spec={"definitions": True}) == ()
+    assert scan_analysis_code("model.fit(X, y)", outcome_columns=True) == ()  # type: ignore[arg-type]

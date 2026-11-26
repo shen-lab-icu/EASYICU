@@ -22,6 +22,12 @@ class LeakageFinding:
     symbol: str | None = None
 
 
+def _seq(v: object) -> Iterable[object]:
+    if isinstance(v, (bytes, bytearray, Mapping)) or not isinstance(v, Iterable):
+        return ()
+    return (v,) if isinstance(v, str) else v
+
+
 def scan_analysis_code(
     code: str,
     *,
@@ -30,27 +36,19 @@ def scan_analysis_code(
     spec: Mapping[str, object] | None = None,
 ) -> tuple[LeakageFinding, ...]:
     """Return advisory leakage findings (code, line, short AST identifier)."""
-    try:
-        tree = ast.parse(code)
-    except (SyntaxError, TypeError):
-        return ()
-    vals: list[object] = [*outcome_columns, *post_outcome_columns]
-    if isinstance(spec, Mapping):
-        for k in _KEYS:
-            v = spec.get(k)
-            vals.extend((v,) if isinstance(v, str) else v or ())
-        for d in spec.get("definitions") or ():
-            if isinstance(d, Mapping) and d.get("role") in ("outcome", "post_outcome"):
-                vals.extend((d.get("key"), d.get("column")))
+    sp = spec if isinstance(spec, Mapping) else {}
+    vals = [*_seq(outcome_columns), *_seq(post_outcome_columns)]
+    vals.extend(x for k in _KEYS for x in _seq(sp.get(k)))
+    for d in _seq(sp.get("definitions")):
+        if isinstance(d, Mapping) and d.get("role") in ("outcome", "post_outcome"):
+            vals.extend((d.get("key"), d.get("column")))
     outcomes = {s.strip().casefold() for s in vals if isinstance(s, str)} - {""}
-    al: dict[str, str] = {}
-    lists: dict[str, list[str]] = {}
-    unsplit: set[str] = set()
-    splits: list[int] = []
-    fits: list[tuple[int, str, str]] = []
-    preds: list[tuple[str, int]] = []
+    al, lists, unsplit = {}, {}, set()
+    splits, fits, preds = [], [], []
+
     def _name(n: ast.AST | None) -> str:
         return al.get(n.id, n.id) if isinstance(n, ast.Name) else getattr(n, "attr", "")
+
     def _cols(n: ast.AST) -> list[str]:
         if isinstance(n, (ast.List, ast.Tuple, ast.Set)):
             return [e.value for e in n.elts if isinstance(getattr(e, "value", None), str)]
@@ -60,36 +58,38 @@ def scan_analysis_code(
             if _name(getattr(n.value, "func", None)) == "drop":
                 return []
             s = n.slice.elts[-1] if isinstance(n.slice, ast.Tuple) else n.slice
-            if isinstance(s, ast.Constant):
-                return [s.value] if isinstance(s.value, str) else []
-            return _cols(s)
+            return [s.value] if isinstance(s, ast.Constant) and isinstance(s.value, str) else _cols(s)
         return []
-    for n in sorted(ast.walk(tree), key=lambda x: getattr(x, "lineno", 0)):
-        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
-            tid, val = n.targets[0].id, n.value
-            if isinstance(val, (ast.List, ast.Tuple, ast.Set)):
-                lists[tid] = _cols(val)
-            elif _name(getattr(val, "func", None)).endswith(("KFold", "Split")):
-                al[tid] = "KFold"
-            if _FEAT.fullmatch(tid):
-                preds.extend((c, n.lineno) for c in _cols(val))
-        elif isinstance(n, ast.Call):
-            nm, rv = _name(n.func), getattr(n.func, "value", None)
-            rc = _name(getattr(rv, "func", None)) or _name(rv)
-            a0 = n.args[0] if n.args else None
-            if nm in _SPLITS or (nm == "split" and rc.endswith(("KFold", "Split"))):
-                splits.append(n.lineno)
-                if nm == "train_test_split" and isinstance(a0, ast.Name):
-                    unsplit.add(a0.id)
-            elif nm in ("fit", "fit_transform") and rv is not None:
-                fits.append((n.lineno, rc, a0.id if isinstance(a0, ast.Name) else ""))
-                if isinstance(a0, (ast.Subscript, ast.List, ast.Tuple)):
-                    preds.extend((c, n.lineno) for c in _cols(a0))
-        elif isinstance(n, ast.Constant) and type(n.value) is str and "~" in n.value:
-            lhs, rhs = n.value.split("~", 1)
-            if "\n" not in n.value and re.search(r"[A-Za-z_]", lhs):
-                toks = re.findall(r"\b[A-Za-z_]\w*\b", rhs)
-                preds.extend((t, n.lineno) for t in toks if t not in _SKIP)
+
+    try:
+        for n in sorted(ast.walk(ast.parse(code)), key=lambda x: getattr(x, "lineno", 0)):
+            if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
+                tid, val = n.targets[0].id, n.value
+                if isinstance(val, (ast.List, ast.Tuple, ast.Set)):
+                    lists[tid] = _cols(val)
+                elif _name(getattr(val, "func", None)).endswith(("KFold", "Split")):
+                    al[tid] = "KFold"
+                if _FEAT.fullmatch(tid):
+                    preds.extend((c, n.lineno) for c in _cols(val))
+            elif isinstance(n, ast.Call):
+                nm, rv = _name(n.func), getattr(n.func, "value", None)
+                rc = _name(getattr(rv, "func", None)) or _name(rv)
+                a0 = n.args[0] if n.args else None
+                if nm in _SPLITS or (nm == "split" and rc.endswith(("KFold", "Split"))):
+                    splits.append(n.lineno)
+                    if nm == "train_test_split" and isinstance(a0, ast.Name):
+                        unsplit.add(a0.id)
+                elif nm in ("fit", "fit_transform") and rv is not None:
+                    fits.append((n.lineno, rc, getattr(a0, "id", "")))
+                    if isinstance(a0, (ast.Subscript, ast.List, ast.Tuple)):
+                        preds.extend((c, n.lineno) for c in _cols(a0))
+            elif isinstance(n, ast.Constant) and type(n.value) is str and "~" in n.value:
+                lhs, rhs = n.value.split("~", 1)
+                if "\n" not in n.value and re.search(r"[A-Za-z_]", lhs):
+                    toks = re.findall(r"\b[A-Za-z_]\w*\b", rhs)
+                    preds.extend((t, n.lineno) for t in toks if t not in _SKIP)
+    except (SyntaxError, TypeError, ValueError, RecursionError, MemoryError):
+        return ()
     first = min(splits, default=None)
     out = {
         LeakageFinding("pre_split_fit", ln, sym if _IDENT.fullmatch(sym) else None)
