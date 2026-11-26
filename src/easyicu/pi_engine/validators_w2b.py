@@ -389,13 +389,22 @@ def _trajectory_outcome(
     clusters = {_trajectory_token(r["cluster"]) for r in rows}
     if not clusters or "" in clusters or len(clusters) != len(table.rows):
         return mismatch
-    if sizes:
+    size_by_cluster = {}
+    if sizes is not None:
         key = "cluster" if "cluster" in sizes.columns else "group"
-        if clusters != {_trajectory_token(r.get(key)) for r in _trajectory_rows(sizes)}:
+        size_rows = _trajectory_rows(sizes)
+        for row in size_rows:
+            cluster, n = _trajectory_token(row.get(key)), row.get("n")
+            if not cluster or cluster in size_by_cluster or type(n) is not int:
+                return mismatch
+            size_by_cluster[cluster] = n
+        if len(size_rows) != len(sizes.rows) or size_by_cluster.keys() != clusters:
             return mismatch
     for row in rows:
         n, observed = row["n"], row["outcome_n"]
-        if type(n) is not int or type(observed) is not int or not 0 <= observed <= n:
+        if type(n) is not int or type(observed) is not int or not 0 < observed <= n:
+            return mismatch
+        if sizes is not None and n != size_by_cluster[_trajectory_token(row["cluster"])]:
             return mismatch
         if not binary:
             statistic = str(row["summary_statistic"]).strip().lower()
@@ -408,25 +417,41 @@ def _trajectory_outcome(
             return mismatch
         lo = max(0.0, events - half_step) / max(1.0, observed + half_step)
         hi = min(1.0, (events + half_step) / max(1.0, observed - half_step))
-        if observed and not lo - 1e-6 <= rate <= hi + 1e-6:
+        if not lo - 1e-6 <= rate <= hi + 1e-6:
             return mismatch
     return None
 
 
 def _trajectory_tool(params: _ContextScript, ctx: ToolContext) -> ToolResult:
-    script, doc = _script(_trajectory, params, ctx), _optional_results(ctx)
+    script = _script(_trajectory, params, ctx)
+    try:
+        doc = _optional_results(ctx)
+    except (OSError, ValueError):
+        return _feedback([_results_unreadable(), *script.data["findings"]])
     tables = {t.id: t for t in doc.tables} if doc else {}
     stab = tables.get("cluster_stability") or tables.get("trajectory_stability")
     outcome = tables.get("outcome_by_cluster") or tables.get("cluster_outcomes")
-    estimates = doc and any(e.id.startswith("trajectory_") for e in doc.estimates)
+    estimates = doc and any(e.method == "observed_data_diagonal_gmm_profile" for e in doc.estimates)
     if not (estimates or stab or outcome):
-        calls = read_analysis(ctx).get("analyses") or []
+        try:
+            receipt = read_analysis(ctx)
+            calls = receipt.get("analyses", []) if isinstance(receipt, dict) else None
+            if not isinstance(calls, list):
+                raise ValueError
+        except (OSError, ValueError):
+            issue = _finding(
+                "analysis_receipts_unreadable",
+                "The analysis call receipt could not be read.",
+                "Regenerate the analysis call receipt.",
+                "receipts/analysis_calls.json",
+            )
+            return _feedback([issue, *script.data["findings"]])
         tool = "pe_methods_trajectory"
         if not any(isinstance(a, dict) and a.get("tool") == tool for a in calls):
             return script
     codes = list(_trajectory_stability(stab)) if stab else ["cluster_stability_missing"]
     if outcome:
-        sizes = tables.get("cluster_sizes") or tables.get("groups")
+        sizes = tables.get("analysis_groups") or tables.get("cluster_sizes") or tables.get("groups")
         step = ctx.config.round_to
         code = _trajectory_outcome(outcome, sizes, step / 2 if step > 1 else 0)
         if code:
