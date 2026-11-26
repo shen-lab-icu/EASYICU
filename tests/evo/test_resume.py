@@ -74,7 +74,9 @@ def test_refusals(state, case, tmp_path, monkeypatch):
             run_round.edits.GitApplier, "manifest", lambda *_: append("stop", round=1)
         )
     paths = {key: tmp_path / key for key in "work skills_root pack oracle_dir".split()}
-    monkeypatch.setattr("argparse.ArgumentParser.parse_args", lambda *_: Mock(**paths, max_rounds=1))
+    monkeypatch.setattr(
+        "argparse.ArgumentParser.parse_args", lambda *_: Mock(**paths, max_rounds=1)
+    )
     monkeypatch.setattr(run_round.locks, "load_evolve_manifest", lambda _: ([ITEM], 3))
     with pytest.raises(SystemExit, match=reason):
         run_path(run_round.__file__, run_name="__main__")
