@@ -106,6 +106,7 @@ def test_manuscript_smoke_renders_aggregate_table_pdf_and_bibliography(ctx):
                   citation_keys=["strobe_2007"])
     assert result.status == "ok", result.summary
     assert result.files == list(MANUSCRIPT)
+    assert result.data["advisory"]["unresolved_literature_references"] == []
     md, pdf, bib = [ctx.workspace / name for name in MANUSCRIPT]
     assert "## Limitations" in md.read_text() and "Synthetic summary table" in md.read_text()
     assert "../figures/synthetic_trace.png" in md.read_text()

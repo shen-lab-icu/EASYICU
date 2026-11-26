@@ -26,11 +26,13 @@ from easyicu.research_agent.literature import _CURATED, LiteratureBundle, manusc
 from easyicu.research_agent.planning.method_literature import method_literature_citations
 from easyicu.research_agent.reporting.bibtex import render_bibtex
 from easyicu.research_agent.reporting.latex import _LITERATURE_CITATION_PATTERN, scaffold_to_latex
+from easyicu.research_agent.reporting.manuscript_literature import verify_literature_reference_completeness
 from easyicu.research_agent.reporting.manuscript_sections import (
     _assemble_scientific_sections,
     _ensure_section_heading,
     manuscript_section_specs,
 )
+from easyicu.research_agent.reporting.reporting_checklist import build_record_checklist, build_strobe_checklist
 from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
@@ -38,7 +40,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
-from .guard import _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
 from .validators_w2 import _measure
@@ -474,12 +476,14 @@ def _analysis_status(document, ctx):
         status = "not_completed"
     return {"analysis_status": status, "endpoints": states}
 
-def _render_design(protocol, coverage, document: ToolContext) -> str:
+def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) -> str:
+    from .discovery_safeguards import _LEDGER, _events
+
     if protocol is None:
         return "Design not recorded." + ("\n\nprotocol: missing" if coverage.get("protocol") == "missing" else "")
     lines = []
     design = protocol.model_dump(mode="json", exclude_none=True)
-    for label in ("kind", "estimand", "index_time", "sensitivity_variants"):
+    for label in ("kind", "question", "estimand", "index_time", "sensitivity_variants"):
         value = design.get(label)
         if value is not None:
             lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
@@ -493,8 +497,15 @@ def _render_design(protocol, coverage, document: ToolContext) -> str:
                                     if e.endpoint_id == endpoint.id and e.not_estimable_reason)
             lines.extend(f"  - Reason: {reason}" for reason in reasons)
     idea, parent = protocol.idea_id, protocol.amends
-    if parent:
+    amendments = {
+        event["idea_id"]: event["amends"]
+        for event in _events(ctx, _LEDGER)
+        if event.get("event") == "deviation" and event.get("idea_id") and event.get("amends")
+    }
+    amendments.pop(idea, None)
+    while parent:
         lines.append(f"- Protocol deviation: **{idea}** amends **{parent}**.")
+        idea, parent = parent, amendments.pop(parent, None)
     return "\n".join(lines) or "Design not recorded."
 
 
@@ -518,7 +529,7 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
     sections = {
-        "Design": _render_design(latest_protocol(ctx), coverage, document),
+        "Design": _render_design(latest_protocol(ctx), coverage, document, ctx),
         "Cohort": render_cohort(builds) or "Cohort not recorded.",
         "Definitions": render_definitions(builds) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
@@ -542,6 +553,35 @@ def _with_table_one(document: ResultsDocument, ctx: ToolContext) -> ResultsDocum
     return document
 
 
+def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str, Any]:
+    items: dict[str, Any] = {}
+    for name, build in (("RECORD", build_record_checklist), ("STROBE", build_strobe_checklist)):
+        try:
+            checklist = build(evidence_records=(), bound_manuscript=markdown)
+            # Label checklist numbers so the output guard keeps them as keys.
+            items[name] = {
+                f"item_{item.item_id}": {"status": item.status, "message": item.statement}
+                for item in checklist.items
+                if item.status in {"open", "partial", "researcher_to_complete"}
+            }
+        except ValueError:
+            items[name] = {"status": "unavailable"}
+    try:
+        findings = verify_literature_reference_completeness(bibliography)
+        incomplete = {}
+        for key, reasons in findings.items():
+            if _identifier(key) or _unsafe_text(key):
+                continue
+            label = f"{key} (citation)" if _is_count(_normalize(key)) or key.endswith(" (citation)") else key
+            if _is_count(_normalize(label)):
+                label = f"ref {label}"
+            incomplete[label] = list(reasons)
+        items["incomplete_literature_references"] = incomplete
+    except ValueError:
+        items["literature_completeness"] = {"status": "unavailable"}
+    return items
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -563,7 +603,10 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             tables = _table_exhibits(_with_table_one(document, ctx))
             figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
             exhibits = _markdown_exhibits(tables, figure_paths)
-            bibliography, bibtex = _literature_bundle(params, document, ctx)
+            unresolved: list[str] = []
+            bibliography, bibtex = _literature_bundle(params, document, ctx, unresolved=unresolved)
+            requested = {*params.citation_keys, *document.citation_keys}
+            unresolved.extend(requested - {key for key, *_ in _bib_entries(bibtex)})
             with secure_directory_tree(ctx.workspace, ("manuscript",), create=True) as directory:
                 with TemporaryDirectory(prefix=".render-", dir=directory.path) as temporary:
                     stage = Path(temporary)
@@ -595,8 +638,10 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
+    advisory = _reporting_advice(markdown_payload, bibliography)
+    advisory["unresolved_literature_references"] = sorted({key for key in unresolved if not _unsafe_text(key)})
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
-                      data={**coverage}, files=list(_MANUSCRIPT))
+                      data={**coverage, "advisory": advisory}, files=list(_MANUSCRIPT))
 
 
 def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ctx: ToolContext) -> dict:

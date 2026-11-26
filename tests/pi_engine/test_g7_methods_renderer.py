@@ -134,7 +134,7 @@ def test_landmark_build_to_method_to_endpoint_status(source, monkeypatch, render
     assert f"**{_PENDING}** (icu_death): open" in design
     assert "narrower observation window" in design
     assert "**active_protocol** amends **revised_protocol**" in design
-    assert "**revised_protocol** amends **original_protocol**" not in design
+    assert "**revised_protocol** amends **original_protocol**" in design
     assert result["endpoints"]["open"] == [_PENDING]
 
     cohort = section(text, "Cohort")
@@ -281,3 +281,94 @@ def test_matching_settings_follow_the_executed_method(source, frame, render):
     assert f"method = {matching['method']}" in stats
     assert f"caliper = {matching['caliper']}" in stats
     assert f"seed = {matching['seed']}" in stats
+
+
+@pytest.mark.parametrize("item", ["question", "lineage"])
+def test_frozen_design_disclosure(source, render, monkeypatch, item):
+    ctx, *_ = source
+    freeze(ctx, monkeypatch, "initial")
+    freeze(ctx, monkeypatch, "revised", amends="initial")
+    freeze(ctx, monkeypatch, "current", amends="revised")
+    record(ctx)
+    text, _ = render(ctx)
+    design = section(text, "Design")
+    if item == "question":
+        assert discovery_safeguards.latest_protocol(ctx).question in design
+    else:
+        design = design.replace('`', "").replace("*", "")
+        earlier = "revised amends initial"
+        latest = "current amends revised"
+        assert earlier in design and latest in design
+        assert design.index(latest) < design.index(earlier)
+
+
+@pytest.mark.parametrize("item", ["completeness", "checklists", "unresolved"])
+def test_reporting_advisories_leave_export_available(source, render, item):
+    ctx, *_ = source
+    record(ctx)
+    citation = "synthetic_reference"
+    literature = {
+        "research_question": "Is a synthetic reference complete?",
+        "citations": [
+            {"key": citation, "title": "Synthetic reference", "year": "2024"},
+            {"key": "synthetic_count", "title": "Synthetic count reference", "year": "2024"},
+        ],
+    }
+    citation_keys = [citation]
+    if item == "unresolved":
+        citation_keys.append("unlisted_reference")
+    _, result = render(ctx, citation_keys=citation_keys, literature=literature)
+    call(ctx, "pe_export_package", {})
+    assert (ctx.workspace / tools_results._EXPORT_RECEIPT).is_file()
+    advice = result.get("advisory", {})
+    if item == "completeness":
+        incomplete = advice.get("incomplete_literature_references", {})
+        assert incomplete.get(citation) and incomplete.get("synthetic_count (citation)")
+    elif item == "checklists":
+        for name in ("RECORD", "STROBE"):
+            assert any(
+                finding["status"] in {"open", "partial", "researcher_to_complete"}
+                for finding in advice.get(name, {}).values()
+            )
+    else:
+        assert "unlisted_reference" in advice.get("unresolved_literature_references", [])
+
+
+@pytest.mark.parametrize("key", ["N.Smith2024", "n_total", "n"])
+def test_count_shaped_citations_remain_advisory(source, render, key):
+    ctx, *_ = source
+    record(ctx)
+    literature = dict(research_question="Synthetic", citations=[dict(key=key, title="Synthetic", year="2024")])
+    result = dispatch_recorded("pe_results_write_manuscript", dict(sections=_SECTIONS, literature=literature), ctx)
+    assert result["status"] == "ok" and result["guard"] != "blocked"
+    assert result["data"]["advisory"]["incomplete_literature_references"][f"ref {key} (citation)"]
+
+
+@pytest.mark.parametrize("parents", [{}, {"current": "current"}, {"current": "prior", "prior": "current"}])
+def test_amendment_history_handles_incomplete_events_and_cycles(source, monkeypatch, parents):
+    ctx, *_ = source
+    freeze(ctx, monkeypatch, "current")
+    protocol = discovery_safeguards.latest_protocol(ctx).model_copy(update={"amends": parents.get("current")})
+    ledger = [dict(event="deviation", idea_id=idea, amends=parent) for idea, parent in parents.items()]
+    malformed = [dict(event="deviation", **{key: "current"}) for key in ("idea_id", "amends")]
+    monkeypatch.setattr(discovery_safeguards, "_events", lambda *_: ledger or malformed)
+    design = tools_results._render_design(protocol, {}, SimpleNamespace(estimates=()), ctx)
+    assert all(design.count(f"**{idea}** amends **{parent}**") == 1 for idea, parent in parents.items())
+
+
+def test_advisory_error_boundary(monkeypatch):
+    def invalid(*args, **kwargs):
+        raise ValueError
+    bibliography = tools_results.LiteratureBundle(research_question="Synthetic question", citations=[])
+    monkeypatch.setattr(tools_results, "verify_literature_reference_completeness", invalid)
+    assert tools_results._reporting_advice("", bibliography)["literature_completeness"] == {"status": "unavailable"}
+    monkeypatch.setattr(tools_results, "build_record_checklist", lambda: None)
+    with pytest.raises(TypeError):
+        tools_results._reporting_advice("", bibliography)
+
+
+def test_checklist_receives_markdown_exhibits(source, render, monkeypatch):
+    record(source[0])
+    monkeypatch.setattr(tools_results, "_markdown_exhibits", lambda *_: "## Tables\nSynthetic exhibit")
+    monkeypatch.setattr(tools_results, "_reporting_advice", lambda text, _: {"exhibits_checked": "## Tables" in text})
+    assert render(source[0])[1]["advisory"]["exhibits_checked"]
