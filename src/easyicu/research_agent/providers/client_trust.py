@@ -1496,7 +1496,7 @@ def _register_provider_wrapper(
         )
     return wrapper
 
-ACCEPTANCE_PROFILE_REF = "public_demo_acceptance_dev/20261119-desktop-m1"
+ACCEPTANCE_PROFILE_REF = "public_demo_acceptance_dev/20261126-desktop-m1"
 TEST_PROFILE_REF = "public_demo_replay_test/1"
 
 
