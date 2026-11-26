@@ -508,9 +508,13 @@ def _observed_rate_disagrees(
     )
 
 
+_PCT_S = re.compile(r"^\s*(\d+(?:\.\d+)?)%$")
+
+
 def _rate_scale(name: str) -> str | None:
     k = _normalized(name)
-    if k in _MEASURES or re.search(r"^(?:attributable|excess|fractional) |at risk", k):
+    ex = r"\b(?:attributable|excess|fractional|at risk|relative risk)\b"
+    if k in _MEASURES or re.search(ex, k):
         return None
     if "%" in name or set(k.split()) & {"pct", "percent", "percentage"}:
         return "percent"
@@ -539,23 +543,27 @@ def _scale_coherence(doc: ResultsDocument) -> Iterator[_Finding]:
                     rr += [(float(v), st)] if 0 <= v <= 1 else []
                 elif sc == "percent" and type(v) in (int, float) and isfinite(v):
                     rr.append((v / 100, st))
-                elif isinstance(v, str) and re.match(r"^\s*\d+(?:\.\d+)?%$", v):
-                    rr.append((float(v.strip()[:-1]) / 100, st))
+                elif isinstance(v, str) and (m := _PCT_S.match(v)):
+                    rr.append((float(m[1]) / 100, st))
             rates += [(n, (rk or {_normalized(t.id)}) | {s}) for n, s in rr]
             for i, (a, sa) in enumerate(rr):
                 for b, sb in rr[i + 1 :]:
-                    bad_s |= (sa == sb or not (sa and sb)) and _x100(a, b)
+                    bad_s |= sa == sb and _x100(a, b)
         if bad_f:
             yield _issue("invalid_proportion", "Bad fraction.", fix, f"/tables/{ti}")
         if bad_s:
             yield _issue(c_sc, "Sibling rates 100x apart.", fix, f"/tables/{ti}")
+    seen: list[tuple[float, str, set[str]]] = []
     for i, e in _reported(doc):
         if (sc := _rate_scale(e.measure)) and e.estimate is not None:
             n = e.estimate / 100 if sc == "percent" else e.estimate
+            el = _normalized(e.label)
             ks = {_normalized(k) for k in (e.label, e.id, e.endpoint_id) if k}
             ms = [tn for tn, rk in rates if ks & rk]
+            ms += [v for v, rl, rk in seen if ks & rk and (el == rl or not (el and rl))]
             if any(_x100(n, t) for t in ms) and all(abs(n - t) > 0.05 * n for t in ms):
                 yield _issue(c_sc, "Rate 100x mismatch.", fix, f"/estimates/{i}")
+            seen.append((n, el, ks))
 
 
 def _plausibility(
@@ -679,22 +687,33 @@ def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
             if m in ks and not ok:
                 yield _issue(c, f"{m} out of range.", "Check scale.", f"/estimates/{i}")
     sz_c = {"n", "count", "size", "pct", "percent", "percentage", "proportion"}
+    cc, num = {"n", "count", "size"}, (int, float)
     for ti, t in enumerate(doc.tables):
         cols = [_normalized(c) for c in t.columns]
-        sz = next((j for j, c in enumerate(cols) if c in sz_c), None)
-        g = next((j for j, c in enumerate(cols) if c in {"cluster", "group"}), None)
+        cs = [j for j, c in enumerate(cols) if c in sz_c]
         rs = [r for r in t.rows if len(r) == len(cols)]
-        lbl = "" if g is None else " ".join(str(r[g]) for r in rs)
-        blob = _normalized(f"{t.id} {t.title} {' '.join(cols)} {lbl}")
-        cl = re.search(r"\b(?:cluster|phenotype|trajectory)", blob)
-        if sz is None or "variable" in cols or not cl:
+        if not cs or "variable" in cols:
             continue
-        vs = [r[sz] for r in rs if g is None or _normalized(f"{r[g]}") not in _OVERALL]
-        ns = [float(v) for v in vs if type(v) in (int, float) and 0 <= v < inf]
+        ok_n = [(sum(type(r[j]) in num for r in rs), cols[j] in cc, -j) for j in cs]
+        sz = -max(ok_n)[2]
+        gs = [j for j, c in enumerate(cols) if c not in sz_c]
+        lbl = " ".join(r[j] for r in rs for j in gs if isinstance(r[j], str))
+        blob = _normalized(f"{t.id} {t.title} {' '.join(cols)} {lbl}")
+        if not re.search(r"\b(?:cluster|phenotype|trajectory)", blob):
+            continue
+        vs = []
+        for r in rs:
+            if not {_normalized(r[j]) for j in gs if isinstance(r[j], str)} & _OVERALL:
+                vs.append(r[sz])
+        if not vs and len(rs) == len(t.rows):
+            continue
+        ns = [float(v) for v in vs if type(v) in num and 0 <= v < inf]
+        ns += [float(m[1]) for v in vs if isinstance(v, str) and (m := _PCT_S.match(v))]
         bad = len(ns) != len(vs) or len(rs) != len(t.rows) or sum(ns) <= 0
         if bad or len(ns) < 2 or min(ns) / sum(ns) < 0.01:
-            c = "degenerate_cluster_partition"
-            yield _issue(c, "Degenerate cluster.", "Check k.", f"/tables/{ti}")
+            msg = "Degenerate cluster partition (<2 groups or <1% cluster)."
+            fix = "Disclose cluster size imbalance rather than claiming separated subphenotypes."
+            yield _issue("degenerate_cluster_partition", msg, fix, f"/tables/{ti}")
 
 
 def _column_rows(table: ResultTable, *columns: str) -> Iterator[list[Any]]:
@@ -998,25 +1017,43 @@ _FATAL = re.compile(r"\b(?:mortality|death|dead|died|vital status|all cause)\b|�
 _NF = re.compile(r"\b(?:los|stay|discharge|aki|rrt|dialysis|delirium|sepsis)\b|出院")
 
 
+def _ot(s: str) -> set[str]:
+    return set(_FATAL.findall(s) + _NF.findall(s))
+
+
 def _competing_risks(doc: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
     od = [d for d in doc.definitions if d.role == "outcome"]
-    ods = [_normalized(f"{d.key} {d.variant or ''}") for d in od]
-    outs = [t for t in ods if _FATAL.search(t) or _NF.search(t)]
-    outs = outs or [_normalized(doc.question)]
+    ods = [(d.key, _normalized(f"{d.key} {d.variant or ''}")) for d in od]
+    outs = [(k, t) for k, t in ods if _ot(t)]
+    q = _normalized(doc.question)
+    qm = None if _FATAL.search(q) else _NF.search(q)
+    single = outs or ([(qm[0], q)] if qm else [])
     for i, e in _reported(doc):
         m = _normalized(f"{e.method} {e.measure}")
-        ep = _normalized(e.endpoint_id or "")
-        ts = [ep] if (_FATAL.search(ep) or _NF.search(ep)) else outs
-        if (_is_cox(e) or _SURV.search(m)) and not _COMP.search(m):
-            if any(_NF.search(t) and not _FATAL.search(t) for t in ts):
-                bs = [*doc.limitations, *(d.note or "" for d in od)]
-                bs += [f"{x.method} {x.measure}" for _, x in _reported(doc)]
-                bs += [f"{t.id} {t.title}" for t in doc.tables]
-                bs += [c for _, c in _manuscript_sources(ctx) if c]
-                if not any(_COMP.search(_normalized(t)) for t in bs):
-                    c = "competing_risks_disclosure_missing"
-                    yield _issue(c, "Missing.", "Add note.", f"/estimates/{i}/method")
-                return
+        if not ((_is_cox(e) or _SURV.search(m)) and not _COMP.search(m)):
+            continue
+        ep, ms = _normalized(e.endpoint_id or ""), _normalized(e.measure)
+        el = _normalized(f"{e.label} {e.id}")
+        if _ot(ep):
+            ts = [(e.endpoint_id or "", ep)]
+        elif _ot(ms):
+            ts = [(e.measure, ms)]
+        else:
+            ts = [(k, t) for k, t in outs if _ot(el) & _ot(t)]
+            ts = ts or (single if len(od) <= 1 else [])
+        if any(_FATAL.search(t) for _, t in ts):
+            continue
+        if nf := next((k for k, t in ts if _NF.search(t)), None):
+            bs = [*doc.limitations, *(d.note or "" for d in od)]
+            bs += [f"{x.method} {x.measure}" for _, x in _reported(doc)]
+            bs += [f"{t.id} {t.title}" for t in doc.tables]
+            bs += [c for _, c in _manuscript_sources(ctx) if c]
+            if not any(_COMP.search(_normalized(t)) for t in bs):
+                c = "competing_risks_disclosure_missing"
+                msg = f"Survival analysis for '{nf}' lacks competing-risks disclosure."
+                fix = f"Fit a competing-risk model (Fine-Gray / cause-specific) for {nf} or state why death is not competing."
+                yield _issue(c, msg, fix, f"/estimates/{i}/method")
+            return
 
 
 def _cox_ph(
