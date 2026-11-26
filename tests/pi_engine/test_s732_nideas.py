@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jsonschema
@@ -9,6 +10,7 @@ import jsonschema
 from easyicu.pi_engine import tools_ideas
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent.discovery.idea_mining_feasibility_tier import SourceItemIndex
 from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "fixtures" / "evidence.schema.json"
@@ -36,7 +38,7 @@ def _validator() -> jsonschema.Draft202012Validator:
     return jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8")))
 
 
-def _run(tmp_path: Path, quote: str, *, avail_probe: Any = None, feas_probe: Any = None, dbs: list[str] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def _run(tmp_path: Path, quote: str, *, avail_probe: Any = None, feas_probe: Any = None, dbs: list[str] | None = None, extra_src: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     payload = [{
         "citation_key": "syn_1", "population": SYN_SIGNAL["population"], "exposure_or_predictor": "biomarker_alpha",
         "outcome": "event_beta", "rationale": "Synthetic rationale.", "source_quote": quote,
@@ -51,6 +53,7 @@ def _run(tmp_path: Path, quote: str, *, avail_probe: Any = None, feas_probe: Any
         src["availability_probe"] = avail_probe
     if feas_probe is not None:
         src["feasibility_probe"] = feas_probe
+    src.update(extra_src or {})
     (tmp_path / "results").mkdir(parents=True, exist_ok=True)
     ctx = ToolContext(workspace=tmp_path, session_id="s1", run_id="r1", guard_log=tmp_path / "guard.jsonl", config=EngineConfig(engine="pi"), source=src)
     res = dispatch("pe_ideas_generate", {"topic": SYN_TOPIC, "seed": 7, "arm": "full", "databases": dbs or ["MIMIC-IV", "eICU-CRD"]}, ctx)
@@ -117,3 +120,51 @@ def test_row100_workflow_checks_target_db_and_feasibility_probe(tmp_path: Path) 
     wf_bad = res_bad["data"]["idea_checks"][ev_bad["ideas"][0]["idea_id"]]
     assert len(ev_bad["ideas"]) == 1 and wf_bad["target_databases"] == [] and wf_bad["feasibility_probed"] is False
     assert wf_bad["workflow_ok"] is False and wf_bad["workflow_issues"] == ["missing_target_db", "missing_feasibility_probe"]
+
+
+def test_fix1_attributable_text_and_excerpt_boundaries(tmp_path: Path) -> None:
+    blank = [{"key": "syn_1", "pmid": "801", "title": "Synthetic Widget Study", "venue": "SynJ", "year": "2026", "abstract": "", "relevance": "Meta note"}]
+    for tag, q in (("blank_title", "Synthetic Widget Study"), ("meta_seam", "Synthetic Widget Study SynJ"), ("meta_note", "Meta note")):
+        res, ev = _run(tmp_path / tag, q, extra_src={"search_client": lambda *_a, **_kw: blank})
+        assert len(ev["ideas"]) == 1 and res["data"]["idea_checks"][ev["ideas"][0]["idea_id"]]["quote_reason"] == "missing_source"
+    res_dj, ev_dj = _run(tmp_path / "disjoint", "gap. Second", extra_src={"text_client": lambda *_a, **_kw: "First limitation gap.\n\nSecond limitation gap."})
+    assert res_dj["data"]["idea_checks"][ev_dj["ideas"][0]["idea_id"]]["quote_reason"] == "quote_not_found"
+    res_ok, ev_ok = _run(tmp_path / "contig", "First limitation gap.", extra_src={"text_client": lambda *_a, **_kw: "First limitation gap.\n\nSecond limitation gap."})
+    assert res_ok["data"]["idea_checks"][ev_ok["ideas"][0]["idea_id"]]["quote_reason"] == "ok"
+
+
+def test_fix2_bound_source_wins_over_inline_source_text(tmp_path: Path) -> None:
+    rows = [
+        {"database": "MIMIC-IV", "construct": "exposure", "status": "available", "evidence": "a", "citation_key": "syn_1", "source_quote": "inline lie", "source_text": "inline lie"},
+        {"database": "MIMIC-IV", "construct": "outcome", "status": "available", "evidence": "b", "citation_key": "unbound", "source_quote": "inline lie", "source_text": "inline lie"},
+        {"database": "eICU-CRD", "construct": "eligibility", "status": "available", "evidence": "c", "source_quote": "inline lie", "source_text": "inline lie"},
+    ]
+    res, ev = _run(tmp_path / "inline", "Biomarker Alpha Elevation", avail_probe=lambda **kw: rows)
+    assert len(ev["ideas"][0]["availability_claims"]) == 3
+    cc = res["data"]["idea_checks"][ev["ideas"][0]["idea_id"]]["claim_quote_checks"]
+    assert cc["MIMIC-IV:exposure"] == {"quote_verified": False, "quote_reason": "quote_not_found"}
+    assert cc["MIMIC-IV:outcome"] == {"quote_verified": False, "quote_reason": "missing_source"}
+    assert cc["eICU-CRD:eligibility"] == {"quote_verified": False, "quote_reason": "missing_source"}
+
+
+def test_fix3_per_citation_text_read_error_continues(tmp_path: Path) -> None:
+    recs = [{"key": "syn_1", "pmid": "801", "title": "Study One", "venue": "SynJ", "year": "2026", "abstract": SYN_ABSTRACT}, {"key": "syn_2", "pmid": "802", "title": "Study Two", "venue": "SynJ", "year": "2026", "abstract": "Other."}]
+    def _tc(cit: Any, **kw: Any) -> str:
+        if cit.key == "syn_1":
+            raise OSError("unreadable synthetic text")
+        return "Second limitation gap excerpt."
+    items = [{"citation_key": k, "population": SYN_SIGNAL["population"], "exposure_or_predictor": p, "outcome": "event_beta", "rationale": "R.", "source_quote": q, "analysis_family": "association", "exposure_core_concept": "biomarker_alpha", "outcome_core_concept": "event_beta"} for k, p, q in (("syn_1", "biomarker_alpha", "Biomarker Alpha Elevation"), ("syn_2", "biomarker_alpha_two", "Second limitation gap excerpt."))]
+    res, ev = _run(tmp_path / "oserr", "unused", extra_src={"search_client": lambda q, **kw: recs, "text_client": _tc, "llm": ScriptedMockLLMClient([json.dumps(items)], repeat_last=True)})
+    assert len(ev["ideas"]) == 2
+    by_pmid = {i["cited_pmids"][0]: res["data"]["idea_checks"][i["idea_id"]]["quote_reason"] for i in ev["ideas"]}
+    assert by_pmid == {"801": "missing_source", "802": "ok"}
+
+
+def test_fix4_probe_provenance_rejects_tier_catalog_and_false(tmp_path: Path) -> None:
+    res, ev = _run(tmp_path / "tier_only", "Biomarker Alpha Elevation", avail_probe=lambda **kw: [{"database": "MIMIC-IV", "construct": "exposure", "status": "available", "evidence": "ok"}], extra_src={"source_item_index": SourceItemIndex([])})
+    wf = res["data"]["idea_checks"][ev["ideas"][0]["idea_id"]]
+    assert ev["ideas"][0]["feasibility_tier"] == "executable" and wf["feasibility_probed"] is False and wf["feasibility_tier_only"] is True
+    assert wf["workflow_ok"] is False and wf["workflow_issues"] == ["missing_feasibility_probe", "tier_only_feasibility"]
+    for df in ({"coverage_source": False, "n_joint_complete": False, "denominator_n": False}, {"coverage_source": "variable_missingness"}):
+        c = tools_ideas._check_workflow([{"database": "MIMIC-IV"}], {"MIMIC-IV"}, SimpleNamespace(database_feasibility=df, feasibility_tier=None))
+        assert c["feasibility_probed"] is False and c["workflow_ok"] is False
