@@ -181,6 +181,10 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
         spec = latest_protocol(ctx, p, call)
         if spec:
+            if not left:
+                return _DatabaseResult(
+                    status="not_estimable", reason="primary_definitions_unavailable", concept_gaps=gaps,
+                )
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
             cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
             for c in cols:
