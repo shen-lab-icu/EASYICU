@@ -115,3 +115,7 @@ def compute_leak_probe(run: Path, stage: dict, config: EngineConfig) -> bool:
 
 def private_root(root: Path) -> bool:
     return not any(root.is_relative_to(Path(p)) for p in ("/tmp", "/dev/shm", "/var/tmp", "/run/shm"))
+
+def read_scope_deny() -> tuple[str, ...]:
+    globs = tuple(Path(p).name for p in target_paths() if p.endswith("_ref*"))
+    return (str(PROJECT / "eval_design_s2432/EVO"), *globs)
