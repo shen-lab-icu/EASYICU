@@ -195,3 +195,5 @@ def test_fold_comprehension_and_unrelated_split_method():
     code = "kf = KFold(n_splits=5)\n[model.fit(X[tr], y[tr]).score(X[te], y[te]) for tr, te in kf.split(X, y)]"
     assert scan_analysis_code(code) == ()
     assert scan_analysis_code("customSplit = Tokenizer()\nscaler.fit(X)\ncustomSplit.split(tokens)") == ()
+    code = "a, b = train_test_split(A)\ntransformed = scaler.fit_transform(X)\ncross_val_score(model, transformed, y)"
+    assert scan_analysis_code(code) == (LeakageFinding("pre_split_fit", 2, "scaler"),)

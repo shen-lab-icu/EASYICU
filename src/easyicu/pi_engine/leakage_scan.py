@@ -33,6 +33,7 @@ def scan_analysis_code(
     """Return advisory leakage findings (code, line, short AST identifier)."""
     al, binds, unsplit = {}, {}, set()
     splits, fits, preds = [], [], []
+    assignments, cv_inputs = {}, set()
 
     def _seq(v: object, explicit=False) -> Iterable[object]:
         if explicit and isinstance(v, Mapping):
@@ -90,6 +91,7 @@ def scan_analysis_code(
             elif isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
                 tid, val = n.targets[0].id, n.value
                 binds[tid] = cols = _cols(val)
+                assignments[tid] = assignments.get(_name(val), val)
                 if _name(getattr(val, "func", None)).endswith(("KFold", "Split")):
                     al[tid] = "KFold"
                 if _FEAT.fullmatch(tid) and isinstance(val, (ast.Subscript, ast.Call)):
@@ -101,6 +103,7 @@ def scan_analysis_code(
                 pos = int(nm in _SPLITS and nm != "train_test_split")
                 a0 = n.args[pos] if len(n.args) > pos else kw.get("X", kw.get("x"))
                 if pos:
+                    cv_inputs.add(assignments.get(_name(a0), a0))
                     preds.extend((c, n.lineno) for c in _cols(a0))
                 inline = isinstance(rv, ast.Call) and rc.endswith(("KFold", "Split"))
                 if nm in _SPLITS or (nm == "split" and (inline or rc == "KFold")):
@@ -108,7 +111,7 @@ def scan_analysis_code(
                     if nm == "train_test_split" and isinstance(a0, ast.Name):
                         unsplit.add(a0.id)
                 elif nm in ("fit", "fit_transform") and rv is not None:
-                    fits.append((seq, n.lineno, rc, getattr(a0, "id", "")))
+                    fits.append((seq, n.lineno, rc, getattr(a0, "id", ""), n))
                     preds.extend((c, n.lineno) for c in _cols(a0))
                 f = kw.get("formula") or (a0 if nm in _FCALLS else None)
                 for s in _cols(f):
@@ -119,8 +122,8 @@ def scan_analysis_code(
         return ()
     out = {
         LeakageFinding("pre_split_fit", ln, sym if _IDENT.fullmatch(sym) else None)
-        for pos, ln, sym, a0_id in fits
-        if splits and (pos < splits[0] or a0_id in unsplit)
+        for pos, ln, sym, a0_id, fit in fits
+        if splits and (pos < splits[0] or a0_id in unsplit or fit in cv_inputs)
     }
     for col, ln in preds:
         norm = col.strip().casefold()
