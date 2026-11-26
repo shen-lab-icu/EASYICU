@@ -10,9 +10,10 @@ from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, StrictBool, StrictFloat, StrictInt, model_validator
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, StringConstraints, ValidationError, WithJsonSchema
 
 from easyicu.databases.profiles import get_database_profile
+from easyicu.research_agent.planning import question_requirements as questions
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
 from easyicu.research_agent.methods.multiple_testing import _benjamini_hochberg
@@ -66,6 +67,7 @@ ProtocolText = Annotated[
     StringConstraints(min_length=1, strip_whitespace=True, max_length=2000),
     AfterValidator(_protocol_text),
 ]
+_Requirement = Annotated[questions.QuestionRequirement, WithJsonSchema({"type": "object"})]
 StrictFiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 ProtocolLevel = ProtocolText | StrictBool | StrictInt | StrictFiniteFloat
 
@@ -130,6 +132,10 @@ class Spec(Idea):
     negative_control: NegativeControl | None = None
     kind: Literal["confirmatory", "discovery", "descriptive"] | None = None
     question: ProtocolText | None = None
+    requirements: list[_Requirement] | None = Field(
+        None, description="Each request needs id (r1-r6), kind, verbatim quote, coverage (plan), concepts?, clauses?.",
+    )
+    _question_record: dict[str, JsonValue] | None = PrivateAttr(default=None)
     estimand: Estimand | None = None
     index_time: IndexTime | None = None
     endpoints: list[Endpoint] | None = None
@@ -272,6 +278,58 @@ def _describe_variables(tool: str, model: dict) -> list[dict] | None:
     return model["variables"] if tool == "pe_methods_describe" else None
 
 
+def _build_question_record(
+    spec: Spec, payload: dict[str, JsonValue], inputs: set[str]
+) -> dict:
+    from easyicu.research_agent.planning.requirement_typing import shadow
+    from easyicu.research_agent.schema import AnalysisPlan, AnalysisStep
+
+    question, requirements = spec.question, spec.requirements
+    if question is None or not requirements:
+        raise ValueError("Requirements need a protocol question.")
+    roster = registered_variant_ids() | registered_derived_outcome_ids()
+    if questions.question_requirement_problems(
+        requirements, question=question, roster=roster, named=()
+    ):
+        raise ValueError("Invalid question requirements.")
+    for item in requirements:
+        notes = [item.note, item.note_full]
+        if gap := item.gap:
+            notes.extend([gap.concept, gap.detail, gap.detail_full])
+        if any(_unsafe_text(text) for text in notes if text is not None):
+            raise ValueError("Requirement descriptions must be safe protocol text.")
+    method = spec.method.tool.removeprefix("pe_methods_")
+    step = AnalysisStep(
+        step_id="discovery", intent=method, method=method, inputs=sorted(inputs)
+    )
+    plan = AnalysisPlan(research_question=question, steps=[step])
+    judged = questions.judge_question_requirements(
+        requirements,
+        plan=plan,
+        question=question,
+        family_template=False,
+        relatives=lambda concept: {concept},
+        check_gap=lambda _: ("unverified", "No verified gap in the frozen protocol."),
+    )
+    context_sha256 = sha256_bytes(canonical_json(payload).encode())
+    coverage = questions._coverage(judged, context_sha256=context_sha256, plan=plan)
+    record = questions.question_requirements_record(
+        route="outline",
+        plan=plan,
+        requirements=requirements,
+        named=(),
+        judged=judged,
+        unstated=(),
+        coverage=coverage,
+        denoted={
+            concept: {concept} for item in requirements for concept in item.concepts
+        },
+        sealed=(),
+    )
+    typed = shadow.record_requirement_parts(judged, plan=plan, source_name=spec.discovery_db)
+    return {"plan": plan.model_dump(mode="json"), "record": record, "typed": typed}
+
+
 def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
     from .workspace import atomic_write
 
@@ -303,7 +361,14 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             raise ValueError("Invalid model covariates")
         if not (_registered(spec, table) and bound and exposure == exposure_key):
             raise ValueError("Bind the registered exposure and outcome to the method roles.")
-        canonical = canonical_json(spec._frozen_payload())
+        payload = spec._frozen_payload()
+        if spec.requirements is not None:
+            inputs = {spec.outcome.key, *model_covariates}
+            inputs.update((exposure_key,) if exposure_key else ())
+            payload["_question_record"] = _build_question_record(
+                spec, payload, described if variables is not None else inputs
+            )
+        canonical = canonical_json(payload)
     except (KeyError, TypeError, ValueError):
         return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
     with _workspace_lock(ctx.workspace):
@@ -352,7 +417,11 @@ def _registered_spec(ctx, idea, receipts):
     digest = sha256_bytes(content)
     if digest != receipts[frozen]["sha256"]:
         raise ValueError("The frozen spec no longer matches its receipt.")
-    return Spec.model_validate_json(content), digest, frozen
+    payload = json.loads(content)
+    record = payload.pop("_question_record", None)
+    spec = Spec.model_validate(payload)
+    spec._question_record = record
+    return spec, digest, frozen
 
 
 def latest_protocol(ctx: ToolContext) -> Spec | None:
@@ -665,17 +734,13 @@ TOOLS = (
     ToolSpec(
         "pe_spec_freeze",
         "safeguards",
-        "Freeze a discovery spec before building its outcome table. Pass the returned "
-        "SHA-256 as spec_hash and the idea_id to the methods call. Copy the requested "
-        "endpoints from the user's question.",
+        "Freeze a protocol. Copy the requested endpoints from the user's question. Amend with a new idea_id.",
         Spec,
         _freeze,
         True,
     ),
     ToolSpec("pe_spec_confirm", "safeguards", "Run the declared negative control and confirm the frozen spec "
              "on independent databases.", Idea, _confirm, True),
-    ToolSpec("pe_ledger_summary", "safeguards", "Count discovery attempts and report Benjamini–Hochberg "
-             "q-values and independently confirmed discoveries.", _Params, _report),
-    ToolSpec("pe_validators_discovery", "safeguards", "Check manuscript disclosure of discovery attempts, "
-             "multiplicity adjustment and confirmation status.", Disclosure, _validate),
+    ToolSpec("pe_ledger_summary", "safeguards", "Summarize discovery attempts and deviations.", _Params, _report),
+    ToolSpec("pe_validators_discovery", "safeguards", "Check disclosure against the discovery ledger.", Disclosure, _validate),
 )

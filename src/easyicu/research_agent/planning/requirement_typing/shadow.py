@@ -182,6 +182,7 @@ def _observe(
     observations: Sequence[_Observation], *,
     plan: AnalysisPlan, context: ResearchContext | None, question: str | None,
     proposals: object,
+    source_name: str | None = None,
 ) -> _Comparison:
     from ...schema import AnalysisPlan
     from ..family_spec.plan_language import plan_language
@@ -192,7 +193,7 @@ def _observe(
     from .registry import registered_dictionary
     from .source import source_supports
 
-    dictionary = registered_dictionary(context.cohort.database if context else None)
+    dictionary = registered_dictionary(context.cohort.database if context else source_name)
     projected = (
         project_facts(plan, context=context, dictionary=dictionary)
         if isinstance(plan, AnalysisPlan) else None
@@ -253,6 +254,17 @@ def _observe(
     if intake is not None:
         intake.record(tuple(row.result for row in rows if row.result is not None))
     return _Comparison(tuple(rows), tuple(intake.repair) if intake is not None else ())
+
+
+def record_requirement_parts(judged, *, plan, source_name):
+    observed = _observe(
+        tuple(_requirements(judged)), plan=plan, question=None,
+        context=None, proposals=[], source_name=source_name,
+    )
+    parts = [row.result for row in observed.parts]
+    if any(part is None for part in parts):
+        raise ValueError("Typed requirement clauses must bind to the question.")
+    return [part.model_dump(mode="json") for part in parts]
 
 
 def _aggregate(comparison: _Comparison, proposals: object) -> ShadowSummary:

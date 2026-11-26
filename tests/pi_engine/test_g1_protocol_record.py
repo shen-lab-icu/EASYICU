@@ -317,3 +317,36 @@ def test_unbound_analysis_is_identical_after_freeze_and_amendment(ctx, monkeypat
         for result in (before, frozen, amended)
     ]
     assert canonical_json(envelopes[0]) == canonical_json(envelopes[1]) == canonical_json(envelopes[2])
+
+
+def _requirement_findings(ctx, adapter):
+    result = registry.dispatch(f"pe_validators_{adapter}", {"from_records": True}, ctx)
+    assert result["status"] == "ok"
+    return [finding["code"] for finding in result["data"]["findings"]]
+
+
+def test_frozen_requirements_feed_both_record_validators(ctx):
+    quote = "Provide figures and report a sensitivity analysis"
+    spec = _legacy() | {
+        "question": f"{quote}.",
+        "requirements": [
+            {
+                "id": "r1",
+                "kind": "analysis",
+                "quote": quote,
+                "clauses": ["Provide figures", "report a sensitivity analysis"],
+                "coverage": "plan",
+            }
+        ],
+    }
+    assert _freeze(ctx, _legacy())["status"] == "ok"
+    for adapter in ("question_requirements", "typed_requirement"):
+        assert _requirement_findings(ctx, adapter) == ["validator_input_missing"]
+
+    spec["idea_id"] = "requirements"
+    assert _freeze(ctx, spec)["status"] == "ok"
+    assert _freeze(ctx, spec)["status"] == "ok"
+    assert "question_requirement_unanswered" in _requirement_findings(ctx, "question_requirements")
+    assert _requirement_findings(ctx, "typed_requirement") == ["typed_requirement_unknown"]
+    result = _freeze(ctx, spec | {"idea_id": "unbound", "question": "Report the primary result."})
+    assert result["status"] == "error"
