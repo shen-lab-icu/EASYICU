@@ -219,7 +219,7 @@ def _display(value):
         return ", ".join(_display(item) for item in value) or "none"
     if value is None:
         return "unspecified"
-    return str(value).replace("<", "below ")
+    return re.sub(r"<(?!=)", "below ", str(value))
 
 
 def render_cohort(builds: list[dict]) -> str:
@@ -235,19 +235,41 @@ def render_cohort(builds: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def render_definitions(builds: list[dict]) -> str:
-    lines = []
+def _window_row(record, role, rule, source_tables) -> str:
+    window, clip = record.get("window"), None
+    if isinstance(window, dict):
+        start, end, basis = (window.get(k) for k in ("start_hours", "end_hours", "basis"))
+        window = window.copy()
+        clip = window.pop("clip", None)
+        if None not in (start, end) and window.get("bounds") == "half-open":
+            window = f"[{start}, {end})" + (f" ({basis})" if basis else "")
+    cells = [record["key"], role, window, clip, record.get("aggregation")]
+    cells.extend((rule or None, source_tables))
+    values = ["—" if v is None else _display(v).replace("|", r"\|") for v in cells]
+    return f"| {' | '.join(' '.join(value.splitlines()) for value in values)} |"
+
+
+
+def render_definitions(builds: list[dict], roles: dict[str, str] | None = None) -> str:
+    lines, windows = [], []
     for build in builds:
         for record in build["definitions"]:
+            if not isinstance(record, dict):
+                record = record.model_dump(mode="json")
             if record.get("key") == "population":
                 continue
-            reasons = record["null_reasons"]
+            role = record.get("role") or (roles or {}).get(record["key"])
+            keys = ("threshold", "dose_rule", "dose", "groups")
+            rule = {key: record[key] for key in keys if record.get(key) is not None}
+            windows.append((record, role, rule, record.get("source_tables")))
+            reasons = record.get("null_reasons") or {}
             fields = (
                 f"{key.replace('_', ' ').capitalize()} = "
                 f"{reasons[key] if value is None else _display(value)}"
-                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements"}
+                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements", "role"} and (value is not None or key in reasons)
             )
-            lines.append(f"- **{record['key']}** ({build['path']}). " + " | ".join(fields))
+            label = f"{record['key']} [{role}]" if role else record["key"]
+            lines.append(f"- **{label}** ({build['path']}). " + " | ".join(fields))
             if record["key"] != "population" and (rules := record.get("rule_elements")):
                 slots = []
                 for slot, rule in rules.items():
@@ -256,4 +278,8 @@ def render_definitions(builds: list[dict]) -> str:
                         detail += f"; {rule['disclosure']}"
                     slots.append(f"{slot}: {_display(rule['value'])} [{rule['origin']}{detail}]")
                 lines.append("  - " + " | ".join(slots))
+    if any(role or rule or sources for _, role, rule, sources in windows):
+        cols = "| Concept | Role | Window | Clip | Aggregation | Rule | Source tables |"
+        lines += ["", "#### Observation windows", "", cols, "| --- " * 7 + "|"]
+        lines.extend(_window_row(*row) for row in windows)
     return "\n".join(lines)

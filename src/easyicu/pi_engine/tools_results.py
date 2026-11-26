@@ -488,6 +488,12 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
         value = design.get(label)
         if value is not None:
             lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
+    if spec := protocol.exposure:
+        fields = spec.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        lines.append(f"- Exposure: {_display(fields)}")
+    if trial := design.get("target_trial"):
+        keys = ("treatment", "strategies", "time_zero", "grace_period")
+        lines.append(f"- Target trial: {_display({key: trial[key] for key in keys})}")
     states = {key: state for state, keys in coverage.get("endpoints", {}).items() for key in keys}
     for endpoint in protocol.endpoints or ():
         fields = endpoint.model_dump(mode="json", exclude={"id", "outcome"}, exclude_none=True)
@@ -532,10 +538,22 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             identity = json.load(handle)
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
+    protocol = latest_protocol(ctx)
+    roles = {definition.key: definition.role for definition in document.definitions}
+    if protocol:
+        endpoints = protocol.endpoints or []
+        roles.update((col.key, "covariate") for col in protocol.covariates)
+        roles.update((ep.outcome.key, "outcome") for ep in endpoints)
+        roles.update((ep.exposure, "exposure") for ep in endpoints if ep.exposure)
+        roles[protocol.outcome.key] = "outcome"
+        if trial := protocol.target_trial:
+            roles.update(dict.fromkeys(trial.treatment.concepts, "exposure"))
+        if exposure := protocol.exposure:
+            roles[exposure.key] = "exposure"
     sections = {
-        "Design": _render_design(latest_protocol(ctx), coverage, document, ctx),
+        "Design": _render_design(protocol, coverage, document, ctx),
         "Cohort": render_cohort(builds) or "Cohort not recorded.",
-        "Definitions": render_definitions(builds) or "Definitions not recorded.",
+        "Definitions": render_definitions(builds, roles) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
     }
     sections["Statistical analysis"] += (

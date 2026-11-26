@@ -84,14 +84,18 @@ WHERE outtime IS NOT NULL AND starttime < outtime::TIMESTAMP
 """
 
 
-def ventilation_episodes(data_source, *, vent_definition="procedure_v1"):
-    """Return absolute chart intervals, or None to select the existing procedure producer."""
-    if vent_definition == "procedure_v1":
-        return None
+def validate_chart_vent_definition(data_source, vent_definition):
     if vent_definition != CHART_VENT_DEFINITION:
         raise ValueError("Unknown ventilation definition")
     if data_source.config.name != "miiv":
         raise ValueError("Chart ventilation requires a MIMIC-IV source")
+
+
+def ventilation_episodes(data_source, *, vent_definition="procedure_v1"):
+    """Return absolute chart intervals, or None to select the existing procedure producer."""
+    if vent_definition == "procedure_v1":
+        return None
+    validate_chart_vent_definition(data_source, vent_definition)
     columns = "subject_id stay_id charttime storetime itemid value valuenum".split()
     item_filter = ("itemid", _SETTING_ITEMS + _MODE_ITEMS + _OXYGEN_ITEMS)
     read_raw = data_source._load_raw_frame
