@@ -44,6 +44,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours
+from .tools_methods_msm import LongitudinalMSMSpec, msm
 
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
@@ -907,6 +908,7 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
     _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
           TableParams[LandmarkSpec], _landmark),
+    _tool("msm", "Fit a longitudinal MSM on a person-period panel aligned to eligibility and assignment.", TableParams[LongitudinalMSMSpec], msm),
     _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
           TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
     _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
