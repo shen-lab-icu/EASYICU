@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
@@ -14,6 +14,8 @@ _SCHEMA = "easyicu.pi_engine.replication/1"
 _RATIOS = {"or", "hr", "rr", "irr", "odds_ratio", "hazard_ratio", "risk_ratio", "rate_ratio",
            "incidence_rate_ratio", "prevalence_ratio"}
 _DIFFERENCES = {"coefficient", "rd", "risk_difference", "mean_difference"}
+_DIFF_RE = r"^(?:definitions|units|absence_semantics|rule_elements|missing_components|window)_mismatch$"
+_DEF_DIFF = Annotated[str, Field(pattern=_DIFF_RE)]
 
 class _Effect(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -50,6 +52,7 @@ class _DatabaseResult(BaseModel):
     ci_high: FiniteFloat | None = None
     measure: str | None = None
     concept_gaps: dict[str, Literal["absent", "missing_is_unknown"]] = Field(default_factory=dict)
+    definition_differences: dict[str, list[_DEF_DIFF]] = Field(default_factory=dict)
     direction: Literal[-1, 0, 1] | None = None
     direction_agreement: bool | None = None
     ci_overlap: bool | None = None

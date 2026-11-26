@@ -43,7 +43,7 @@ from pathlib import Path
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
-from easyicu.pi_engine.tools_replication import bind_demo_source, definition_digests, diff_definitions
+from easyicu.pi_engine.tools_replication import bind_demo_source, diff_definitions
 from easyicu.pi_engine.tools_results import _EXPORT_RESULTS, _open_artifact
 from easyicu.pi_engine.validators import _finite_float
 from easyicu.pi_engine.workspace import atomic_write
@@ -146,9 +146,7 @@ def main(workspace, source_path=None):
         row = {{"tool": tool, "passed": passed}}
         if not passed:
             row["error"] = "replay_estimate_mismatch"
-        if "definition_digests" in call and (
-            mismatched := sorted({{r.removesuffix("_mismatch") for rs in diff_definitions(call["definition_digests"], definition_digests(result.get("data"))).values() for r in rs}})
-        ):
+        if "definition_digests" in call and (mismatched := sorted({{r[:-9] for rs in diff_definitions(call["definition_digests"], result.get("data")).values() for r in rs}})):
             row.update(passed=False, error="replay_definition_mismatch", mismatched_fields=mismatched)
         rows.append(row)
     summary = {{
@@ -192,8 +190,7 @@ def _finish_replay(root, refs):
             report["calls"].append(row)
             atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
     reason = row["error"]
-    detail = f" ({{', '.join(row['mismatched_fields'])}})" if row.get("mismatched_fields") else ""
-    sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}{{detail}}')
+    sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}' + (f" ({{', '.join(row['mismatched_fields'])}})" if row.get("mismatched_fields") else ""))
 
 
 if __name__ == "__main__":
@@ -279,7 +276,6 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
                     call["estimates"] = estimates
                 elif name == "pe_data_build_table":
                     from easyicu.pi_engine.tools_replication import definition_digests
-
                     if digests := definition_digests(result.get("data")):
                         call["definition_digests"] = digests
                 self.call_log.append(call)

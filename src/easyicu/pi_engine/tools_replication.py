@@ -20,8 +20,9 @@ from easyicu.research_agent.methods.sensitivity import compute_meta_analysis
 from easyicu.webserver import demo_source_storage as storage
 
 from .contracts import ToolContext, ToolResult, ToolSpec
+from .discovery_safeguards import latest_protocol
 from .guard import guard_output
-from .receipts import read_analysis
+from .receipts import read_analysis, read_builder_definitions
 from .replication_artifacts import ReplicationReport, _Concordance, _DatabaseResult, _DIRECTORY, _Effect, _Pooled, _RATIOS
 from .workspace import atomic_write
 
@@ -29,33 +30,31 @@ _CRITICAL = NormalDist().inv_cdf(.975)
 _Database = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_. -]{0,39}$")]
 _FIELDS = "units absence_semantics rule_elements missing_components window".split()
 _COUNTS = {"absence_assessment", "criterion_combinations", "availability"}
+_ALIAS = {"absence_semantics": "absence", "rule_elements": "declare"}
 
 
-def definition_digests(data: dict | None, *, drop_counts: bool = False) -> dict:
-    if not isinstance(data, dict) or not isinstance(data.get("definitions"), list):
-        return {}
-    top = None if drop_counts else data.get("absence_semantics")
-    skip = _COUNTS if drop_counts else ()
-    out = {}
-    for r in data["definitions"]:
+def definition_digests(data: dict | None, *, cross_db: bool = False) -> dict:
+    defs = data.get("definitions") if isinstance(data, dict) else None
+    top = (data.get("absence_semantics") or {}) if not cross_db and defs else {}
+    out, skip = {}, _COUNTS if cross_db else ()
+    for r in defs if isinstance(defs, list) else ():
         if isinstance(r, dict) and isinstance(k := r.get("key"), str):
-            sem = r.get("absence_semantics")
-            t = top.get(k) if isinstance(top, dict) else sem
-            vals = {f: r.get(f) for f in _FIELDS}
-            vals["absence_semantics"] = (sem, r.get("absence"), t)
-            vals["definitions"] = {x: v for x, v in r.items() if x not in skip}
-            out[k] = {f: canonical_sha256(v) for f, v in vals.items()}
+            abs_v = (r.get("absence_semantics"), r.get("absence"), top.get(k))
+            v = {f: r.get(f) for f in _FIELDS} | {"absence_semantics": abs_v}
+            v["definitions"] = {x: y for x, y in r.items() if x not in skip}
+            out[k] = {f: canonical_sha256(y) for f, y in v.items()}
     return out
 
 
-def diff_definitions(left: dict, right: dict) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for k in sorted(left | right):
-        a, b = left.get(k, {}), right.get(k, {})
-        bad = [f"{f}_mismatch" for f in _FIELDS if a.get(f) != b.get(f)]
-        if bad or a.get("definitions") != b.get("definitions"):
-            out[k] = bad or ["definitions_mismatch"]
-    return out
+def diff_definitions(left: dict, data: dict | None, *, cross_db: bool = False) -> dict:
+    right = definition_digests(data, cross_db=cross_db)
+    return {
+        k: bad or ["definitions_mismatch"]
+        for k in sorted(left | right)
+        for a, b in [(left.get(k, {}), right.get(k, {}))]
+        for bad in [[f"{f}_mismatch" for f in _FIELDS if a.get(f) != b.get(f)]]
+        if bad or a.get("definitions") != b.get("definitions")
+    }
 
 
 class _Params(BaseModel):
@@ -174,6 +173,22 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             return _DatabaseResult(status="not_estimable", reason="small_cell", concept_gaps=gaps)
         if built["data"].get("path") != call["arguments"]["table_path"]:
             return _DatabaseResult(status="not_estimable", reason="table_receipt_mismatch", concept_gaps=gaps)
+        p = built["data"]["path"]
+        base = [b for b in read_builder_definitions(ctx) if b.get("path") == p]
+        left = definition_digests(base[-1], cross_db=True) if base else {}
+        diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
+        spec = latest_protocol(ctx) if diffs else None
+        if spec and spec.method.arguments.get("table_path") == p:
+            cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
+            for c in cols:
+                for r in diffs.get(c.key, ()):
+                    if getattr(c, _ALIAS.get(r[:-9], r[:-9]), None):
+                        return _DatabaseResult(
+                            status="not_estimable",
+                            reason="frozen_definition_mismatch",
+                            concept_gaps=gaps,
+                            definition_differences=diffs,
+                        )
         fitted = dispatch(call["tool"], call["arguments"], target)
 
     if fitted["status"] != "ok":
@@ -190,6 +205,7 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         return _DatabaseResult(status="not_estimable", reason=reason, concept_gaps=gaps)
     return _DatabaseResult(
         status="replicated_estimate", **effect.model_dump(), concept_gaps=gaps,
+        definition_differences=diffs,
         direction=effect.direction,
         direction_agreement=effect.direction == primary.direction if primary.direction is not None else None,
         ci_overlap=effect.ci_low <= primary.ci_high and primary.ci_low <= effect.ci_high,
