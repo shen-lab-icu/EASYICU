@@ -829,8 +829,19 @@ def _record_inputs(name, ctx, notes):
     from .tools_results import WriteManuscriptParams, _literature_bundle
 
     if name in ("question_requirements", "typed_requirement"):
-        protocol = _need(latest_protocol(ctx), _QUESTION_PRODUCER)
-        bundle = _need(protocol._question_record, _QUESTION_PRODUCER)
+        try:
+            protocol = latest_protocol(ctx)
+        except FileNotFoundError:
+            raise _MissingRecord(_QUESTION_PRODUCER) from None
+        bundle = protocol._question_record if protocol is not None else None
+        if (
+            not isinstance(bundle, Mapping)
+            or not isinstance(bundle.get("typed"), list)
+            or not bundle["typed"]
+            or not isinstance(bundle.get("plan"), Mapping)
+            or not isinstance(bundle.get("record"), Mapping)
+        ):
+            raise _MissingRecord(_QUESTION_PRODUCER)
         if name == "typed_requirement":
             return {"typed": bundle["typed"]}
         return {"plan": bundle["plan"], "record": bundle["record"]}
