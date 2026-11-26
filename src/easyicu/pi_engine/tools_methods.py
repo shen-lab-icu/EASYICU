@@ -43,6 +43,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
+from .receipts import read_builder_definitions
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours
 
 
@@ -170,6 +171,10 @@ class _SmallCellError(_MethodError):
 
 class _RiskSetMismatch(_MethodError):
     """The caller's risk set disagrees with the table metadata."""
+
+
+class _TrajectoryInputError(_MethodError):
+    """Raised when trajectory clustering receives single-timepoint input."""
 
 
 def _minimum(ctx):
@@ -825,12 +830,47 @@ def _propensity(params, ctx, *, kind):
     )
 
 
+_TRAJECTORY_REASONS = {
+    "fewer_than_two_features": "Trajectory clustering needs at least two distinct time-point features.",
+    "single_time_window": "Trajectory features share a single time window or stay-level summary.",
+    "insufficient_longitudinal_stays": "Too few stays have at least two observed time points.",
+}
+
+
+def _refuse_trajectory(reason: str):
+    action = "Supply repeated windowed features per stay or declare a cross-sectional substitution and limitation."
+    raise _TrajectoryInputError(f"{_TRAJECTORY_REASONS[reason]} {action}", reason=reason)
+
+
+def _check_trajectory_windows(table_path, features, ctx):
+    try:
+        builds = read_builder_definitions(ctx)
+        build = next((b for b in reversed(builds) if b.get("path") == table_path), None)
+        by_key = {d["key"]: d.get("window") for d in build.get("definitions", ())} if build else {}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return
+    if not by_key or not all(c in by_key for c in features):
+        return
+    windows = {
+        (w.get("basis"), w["start_hours"], w["end_hours"])
+        for c in features
+        if isinstance((w := by_key[c]), dict) and "start_hours" in w and "end_hours" in w
+    }
+    if len(windows) < 2:
+        _refuse_trajectory("single_time_window")
+
+
 def _trajectory(params, ctx):
     spec = params.model
+    if len(set(spec.features)) < 2:
+        _refuse_trajectory("fewer_than_two_features")
     frame = _read(params, ctx, spec.features)
+    _check_trajectory_windows(params.table_path, spec.features, ctx)
     matrix = frame.apply(pd.to_numeric).to_numpy(dtype=float, na_value=np.nan)
     if np.isinf(matrix).any():
         raise _MethodError("Trajectory coordinates must be finite when observed.")
+    if int((np.isfinite(matrix).sum(axis=1) >= 2).sum()) < _minimum(ctx):
+        _refuse_trajectory("insufficient_longitudinal_stays")
     scaled, _ = _scale_coordinates(matrix, columns=spec.features)
     labels, _, _ = _fit_with_engine(
         scaled, engine=DIAG_GMM_BEST_OF_10_ENGINE, n_components=spec.clusters,
@@ -873,6 +913,8 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_risk_set_mismatch")
+    except _TrajectoryInputError as exc:
+        return ToolResult(status="error", summary=str(exc), error_code="method_trajectory_single_timepoint", data=exc.detail)
     except _AbsenceError as exc:
         return ToolResult(
             status="error",

@@ -363,3 +363,103 @@ def test_method_summaries_survive_the_guard(methods):
     source = Path(methods.__file__).read_text()
     summaries = re.findall(r'_MethodError\(\s*"([^"]*)"', source)
     assert summaries and not [text for text in summaries if re.search(r"\d", text)]
+
+
+@pytest.mark.parametrize(
+    "features",
+    [["marker_early"], ["marker_early", "marker_early"]],
+    ids=["single_feature", "duplicated_single_feature"],
+)
+def test_trajectory_refuses_single_feature_and_survives_guard(ctx, frame, features):
+    from easyicu.pi_engine.registry import dispatch
+
+    frame.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    result = dispatch(
+        "pe_methods_trajectory",
+        {"table_path": "tables/synthetic.parquet", "model": {"features": features, "clusters": 2}},
+        ctx,
+    )
+    assert result["status"] == "error"
+    assert result["error_code"] == "method_trajectory_single_timepoint"
+    assert result["guard"] == "passed"
+    assert result["data"] == {"reason": "fewer_than_two_features"}
+    assert not result["files"]
+    assert "at least two" in result["summary"] and "substitution" in result["summary"]
+
+
+def test_trajectory_refuses_single_time_window_from_builder_definitions(ctx, frame):
+    from easyicu.pi_engine.registry import dispatch
+
+    frame.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    (ctx.workspace / "receipts").mkdir(exist_ok=True)
+    (ctx.workspace / "receipts/analysis_calls.json").write_text(
+        json.dumps(
+            {
+                "tables": {},
+                "analyses": [],
+                "builder_definitions": [
+                    {
+                        "path": "tables/synthetic.parquet",
+                        "definitions": [
+                            {"key": "population", "window": "stay-level"},
+                            {
+                                "key": "marker_early",
+                                "window": {"start_hours": 0.0, "end_hours": 24.0, "basis": "hours_from_icu_admission"},
+                            },
+                            {
+                                "key": "marker_late",
+                                "window": {"start_hours": 0.0, "end_hours": 24.0, "basis": "hours_from_icu_admission"},
+                            },
+                            {"key": "score", "window": "stay-level"},
+                            {
+                                "key": "response",
+                                "window": {"start_hours": 24.0, "end_hours": 48.0, "basis": "hours_from_icu_admission"},
+                            },
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for bad_features in (["marker_early", "marker_late"], ["marker_early", "score"]):
+        refused = dispatch(
+            "pe_methods_trajectory",
+            {"table_path": "tables/synthetic.parquet", "model": {"features": bad_features, "clusters": 2}},
+            ctx,
+        )
+        assert refused["status"] == "error"
+        assert refused["error_code"] == "method_trajectory_single_timepoint"
+        assert refused["guard"] == "passed"
+        assert refused["data"] == {"reason": "single_time_window"}
+        assert not refused["files"]
+
+    ok = dispatch(
+        "pe_methods_trajectory",
+        {"table_path": "tables/synthetic.parquet", "model": {"features": ["marker_early", "response"], "clusters": 2}},
+        ctx,
+    )
+    assert ok["status"] == "ok" and ok["guard"] == "passed"
+
+
+@pytest.mark.parametrize("overlap", [0, 5], ids=["disjoint_stays", "below_min_cell"])
+def test_trajectory_refuses_insufficient_longitudinal_stays(ctx, frame, overlap):
+    from easyicu.pi_engine.registry import dispatch
+
+    sparse = frame.copy()
+    half = len(sparse) // 2
+    sparse.loc[sparse.index[overlap:half], "marker_late"] = np.nan
+    sparse.loc[sparse.index[half:], "marker_early"] = np.nan
+    sparse.to_parquet(ctx.workspace / "tables/sparse.parquet", index=False)
+
+    result = dispatch(
+        "pe_methods_trajectory",
+        {"table_path": "tables/sparse.parquet", "model": {"features": ["marker_early", "marker_late"], "clusters": 2}},
+        ctx,
+    )
+    assert result["status"] == "error"
+    assert result["error_code"] == "method_trajectory_single_timepoint"
+    assert result["guard"] == "passed"
+    assert result["data"] == {"reason": "insufficient_longitudinal_stays"}
+    assert not result["files"]
