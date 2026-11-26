@@ -951,7 +951,7 @@ def _terminal_clip(column, *, outcome, hospital_unit, terminal):
         bounds[anchor] = values.where(np.isfinite(values)) * (24 if key == "los_icu" else 1)
     record = {
         "start": clip.start, "end": end, "bounds": "half-open",
-        "origin": "declared" if clip.model_fields_set else "engine_default",
+        "origin": "declared" if clip.end is not None else "engine_default",
     }
     if keys:
         record["missing_bound"] = "use_available_or_scheduled_end"
@@ -1465,7 +1465,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     window["pre_icu_info"] = _pre_icu_info(column, pre, database, ctx)
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
-                    semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted,
+                    semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted, empty_cohort=not stays,
                 ))
             if hours is not None:
                 try:

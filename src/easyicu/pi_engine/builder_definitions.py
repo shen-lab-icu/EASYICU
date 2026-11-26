@@ -191,10 +191,10 @@ def _entry(value: str | None, reason: Literal["engine_default", "no_producer_dec
     return {"value": value, "reason": reason, "code": code}
 
 
-def _defaults(record: dict, defaulted: Collection[str]) -> dict[str, DefaultEntry]:
+def _defaults(record: dict, defaulted: Collection[str], *, empty_cohort: bool) -> dict[str, DefaultEntry]:
     out: dict[str, DefaultEntry] = {}
     for field, code in (("units", "missing_units"), ("unit_validation", "missing_unit_validation")):
-        if record[field] is None:
+        if record[field] is None and not empty_cohort:
             out[field] = _entry(None, "no_producer_declaration", code)
     clip = record["window"].get("clip") if isinstance(record["window"], dict) else None
     if isinstance(clip, dict) and clip.get("origin") == "engine_default":
@@ -209,7 +209,7 @@ def _defaults(record: dict, defaulted: Collection[str]) -> dict[str, DefaultEntr
 
 
 def definition_record(key, population_rules, *, window="stay-level", aggregation="none",
-                      semantics=None, owner=None, availability=None, declare=None, executed=(), defaulted=()):
+                      semantics=None, owner=None, availability=None, declare=None, executed=(), defaulted=(), empty_cohort=False):
     producer = owner or {}
     population = key == "population"
     value_key = "aki_stage_reference" if key == "kdigo_aki" else key
@@ -256,7 +256,7 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
             record["definition_id"] = definition_id
         registered = registered or registered_definition(record["source_concept"])
         record["rule_elements"] = _rule_elements(record, producer, registered, declare or {}, executed)
-        if defaults := _defaults(record, defaulted):
+        if defaults := _defaults(record, defaulted, empty_cohort=empty_cohort):
             record["defaults"] = defaults
     return record
 
