@@ -10,6 +10,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
+from easyicu.concept.availability_signal import ConceptAvailabilityRecord
 from easyicu.pi_engine import builder_aki, tools_data, tools_methods
 from easyicu.pi_engine.builder_definitions import render_definitions
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
@@ -72,11 +73,15 @@ def synthetic(tmp_path, monkeypatch):
             }
         )
 
-    def load(concepts, *, patient_ids, **_kwargs):
+    def load(concepts, *, patient_ids, availability_sink=None, **_kwargs):
         concepts = [concepts] if isinstance(concepts, str) else concepts
         patient_ids = patient_ids["stay_id"]
         tables = {}
         for concept in concepts:
+            if settings.missing_capture and concept in {"sep3", "susp_inf"} and availability_sink is not None:
+                availability_sink[concept] = ConceptAvailabilityRecord(
+                    concept, "miiv", "data_missing", missing_tables=("microbiologyevents",)
+                )
             rows = []
             for index, key in enumerate(patient_ids):
                 group = stream_groups[key]
@@ -190,6 +195,19 @@ def test_capture_once_and_uncaptured_database(synthetic):
     assert not isinstance(
         definition(data, "sep3")["absence_assessment"]["assessable_n"], int
     )
+
+
+def test_model_refuses_uncaptured_infection(synthetic):
+    ctx, _, settings = synthetic
+    settings.missing_capture = True
+    data, _ = build(ctx, "uncaptured_model", "sep3", "age")
+    result = dispatch_recorded(
+        "pe_methods_logistic",
+        {"table_path": data["path"], "model": {"outcome": "sep3", "covariates": ["age"]}},
+        ctx,
+    )
+    assert result["error_code"] == "method_absence_undeclared"
+    assert result["data"]["column"] == "sep3"
 
 
 @pytest.mark.parametrize("key", ("sep3", "susp_inf"))

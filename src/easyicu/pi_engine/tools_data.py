@@ -376,7 +376,7 @@ class BuildTableParams(EmptyParams):
     def outcome_columns(self) -> list[ConceptColumn]:
         return [ConceptColumn(key=item) if isinstance(item, str) else item for item in self.outcomes]
     landmark_hours: LandmarkHours | None = Field(
-        default=None, description="ICU-admission hours. Windows must end by entry."
+        default=None, description="Risk-set entry (ICU-admit h); windows<=entry."
     )
 
     @model_validator(mode="after")
@@ -1253,11 +1253,12 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                             at_risk &= table[id_col].isin(
                                 sofa_observed
                             )
-                        semantics = "positive_only_event"
                         values = values.convert_dtypes()
                         zero = False if pd.api.types.is_bool_dtype(values) else 0
                         table[column.key] = values.where(values.notna() | ~at_risk, zero)
                         assessed = at_risk
+                    if infection:
+                        semantics = "positive_only_event"
                     owner["absence_rule"] = (
                         "Antibiotics and cultures captured for the ICU stay unit and at least one observed "
                         "SOFA component; whole window before ICU exit or death."
@@ -1382,7 +1383,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),
     ToolSpec(
         "pe_data_build_table", "data",
-        "ICU-stay Parquet. Timed AKI needs windowed objects. AKI-only missing_components: coalesced (legacy). "
+        "ICU-stay Parquet. Timed AKI needs windows. AKI-only missing_components: coalesced (legacy). "
         "Dialysis flag overrides AKI default.",
         BuildTableParams, _build_table, mutating=True,
     ),
