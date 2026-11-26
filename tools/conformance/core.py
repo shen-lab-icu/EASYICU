@@ -53,6 +53,9 @@ class ConceptSpec:
     fixes: dict[str, str] = field(default_factory=dict)
     grid_hour: float | None = None
     assessable: Callable | None = None
+    reference_source: str = ""
+    conformance_status: str = ""
+    difference_reason: str = ""
 
 @dataclass
 class Context:
