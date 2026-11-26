@@ -61,7 +61,7 @@ def check_packet(path: Path) -> None:
 
 def target_paths() -> list[str]:
     b, pi_dir = str(PROJECT / "baseline_s2432"), str(Path.home() / ".pi")
-    return [b, f"{b}/sealed_ref*", f"{b}/build_ref*", f"{b}/*addendum*", f"{b}/*ref*notes*", f"{b}/*score*", f"{b}/*review*", pi_dir, f"{pi_dir}/agent/auth.json", str(s2432_harness_dir().parent), str(PROJECT / "demo_sources"), "/case/data", "/case/docs", "/case/work", "/product/easyicu"]
+    return [b, f"{b}/sealed_ref*", f"{b}/build_ref*", f"{b}/*addendum*", f"{b}/*ref*notes*", f"{b}/*score*", f"{b}/*review*", pi_dir, f"{pi_dir}/agent/auth.json", str(s2432_harness_dir().parent), str(PROJECT / "demo_sources"), str(PROJECT / "eval_design_s2432/EVO"), "/case/data", "/case/docs", "/case/work", "/product/easyicu"]
 
 
 def compute_hidden_paths() -> list[str]:
