@@ -1203,15 +1203,15 @@ def _source(
 
 
 def _weighting_family(value: str) -> str | None:
-    if re.search(r"\b(psm|matching|matched)\b", _normalized(value)):
+    text = _normalized(value)
+    if re.search(r"\b(psm|matching|matched)\b", text):
         return "psm"
-    match = re.search(
-        r"\b(iptw|ipw|psm|matching|matched|propensity|aipw|aiptw|doubly robust|ps weight|weighting)\b",
-        _normalized(value),
-    )
-    if match is None:
-        return None
-    return "psm" if match[0] in {"psm", "matched", "matching"} else "iptw"
+    if re.search(
+        r"\b(iptw|ipw|propensity|aipw|aiptw|doubly robust|ps weight|weighting)\b",
+        text,
+    ):
+        return "iptw"
+    return None
 
 
 def _adjusted_balance(
@@ -1382,12 +1382,14 @@ def _prediction_validation(
             malformed = len(row) != len(columns)
             values = dict(zip(columns, row))
             for short, full in zip(
-                ("tp", "fp", "tn", "fn"),
+                ("tp", "fp", "tn", "fn", "min prob", "max prob"),
                 (
                     "true positive n",
                     "false positive n",
                     "true negative n",
                     "false negative n",
+                    "minimum predicted probability",
+                    "maximum predicted probability",
                 ),
             ):
                 if full in values:
@@ -1448,13 +1450,13 @@ def _validity(
                 r"positivity|overlap|decision|verdict|status", _normalized(column)
             ):
                 continue
+            neg = r"\bno\s+(?:positivity\s+)?(?:violat\w*|fail\w*)"
             if any(
-                isinstance(value, str)
-                and re.search(r"violat|fail|no.overlap|poor", value, re.I)
-                and not re.search(
-                    r"\bno\s+(?:positivity\s+)?(?:violat|fail)", value, re.I
+                isinstance(v, str)
+                and re.search(
+                    r"violat|fail|no.overlap|poor", re.sub(neg, "", v, flags=re.I), re.I
                 )
-                for (value,) in _column_rows(table, _normalized(column))
+                for (v,) in _column_rows(table, _normalized(column))
             ):
                 yield _issue(
                     "positivity_violation",
@@ -1580,7 +1582,14 @@ def _robustness(
 
     protocol = latest_protocol(ctx)
     claimed = {claim.estimate_id for claim in params.variants}
-    variants = [item for _, item in _reported(document) if item.variant_id is not None]
+    primary = _primary(document, params.primary_estimate_id)
+    endpoint = primary[1].endpoint_id if primary else None
+    variants = [
+        item
+        for _, item in _reported(document)
+        if item.variant_id is not None
+        and (not endpoint or not item.endpoint_id or item.endpoint_id == endpoint)
+    ]
     claimed_variants = {item.variant_id for item in variants if item.id in claimed}
     declared = (
         {item.id for item in (protocol.sensitivity_variants or [])}
@@ -1596,7 +1605,6 @@ def _robustness(
         )
     if not params.variants:
         return
-    primary = _primary(document, params.primary_estimate_id)
     reference = _robustness_row(primary[1], "primary") if primary else None
     null = (
         describe_effect_scale(reference.effect_scale).null_value if reference else None
