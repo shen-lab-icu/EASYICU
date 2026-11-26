@@ -1,17 +1,15 @@
 import pytest
 from test_im2_safeguards import _spec, engine, xr_engine  # noqa: F401
 
-from easyicu.pi_engine import receipts, registry, tools_methods, tools_replication
-from easyicu.pi_engine.builder_definitions import definition_record
+from easyicu.pi_engine import receipts, registry, tools_data, tools_methods, tools_replication
 from easyicu.pi_engine.discovery_safeguards import Spec
 
-@pytest.mark.parametrize("case", ["los", "endpoint", "legacy", "shared"])
-def test_frozen_replication_review_cases(xr_engine, monkeypatch, case):  # noqa: F811
+@pytest.mark.parametrize("case,reason", [("los", "frozen_definition_mismatch"), ("endpoint", None), ("legacy", "primary_definitions_unavailable"), ("shared", "frozen_definition_mismatch")])
+def test_frozen_replication_review_cases(xr_engine, monkeypatch, case, reason):  # noqa: F811
     (ctx, _), (primary, target) = xr_engine
     spec = _spec("idea_one") | {"discovery_db": primary}
     args = spec["method"]["arguments"]
-    window = {"start_hours": 0, "end_hours": 24}
-    hr = {"key": "hr", "window": window, "aggregation": "mean"}
+    hr = {"key": "hr", "window": {"start_hours": 0, "end_hours": 24}, "aggregation": "mean"}
     if case == "los":
         spec["outcome"], args["model"]["outcome"] = {"key": "los_icu", "los_death": "survivors_only"}, "los_icu"
     if case == "endpoint":
@@ -27,9 +25,9 @@ def test_frozen_replication_review_cases(xr_engine, monkeypatch, case):  # noqa:
     def build_result(tool, arguments, owner, dispatch=registry.dispatch):
         result = dispatch(tool, arguments, owner)
         if tool == "pe_data_build_table" and result["status"] == "ok":
-            drift = {} if owner.workspace == ctx.workspace else {"los_icu": {"los_death": "include"}, "hr": {"window": window | {"end_hours": 12}}}
+            drift = {} if owner.workspace == ctx.workspace else {"los_icu": {"los_death": "include"}, "hr": {"window": hr["window"] | {"end_hours": 12}}}
             columns = [column | drift.get(column["key"], {}) for column in arguments["concepts"]]
-            result["data"]["definitions"] = [definition_record(c["key"], arguments["population"], owner=c, window=c.get("window"), aggregation=c.get("aggregation")) for c in columns]
+            result["data"]["definitions"] = [tools_data.definition_record(c["key"], arguments["population"], owner=c, window=c.get("window"), aggregation=c.get("aggregation")) for c in columns]
         return result
     monkeypatch.setattr(registry, "dispatch", build_result)
     frozen = registry.dispatch("pe_spec_freeze", spec, ctx)
@@ -46,5 +44,4 @@ def test_frozen_replication_review_cases(xr_engine, monkeypatch, case):  # noqa:
         del journal["analyses"][-1]["builder_definition_count"]
         monkeypatch.setattr(tools_replication, "read_analysis", lambda _: journal)
     result = registry.dispatch("pe_replicate_across_dbs", {"estimate_ref": fit["data"]["estimates"][0]["id"], "databases": [target]}, ctx)["data"]
-    reason = {"endpoint": None, "legacy": "primary_definitions_unavailable"}.get(case, "frozen_definition_mismatch")
     assert (result["databases"][target]["status"], result["databases"][target]["reason"]) == ("not_estimable" if reason else "replicated_estimate", reason)
