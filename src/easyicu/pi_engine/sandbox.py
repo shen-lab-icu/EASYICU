@@ -206,10 +206,10 @@ class SandboxPublishBlockedError(ValueError): ...
 
 
 def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
-    if type(min_cell) is not int or min_cell < 10 or path.stat().st_size > 32 * 1024**2:
-        return ["unsafe_artifact"]
-    if area in {"code", "figures"}:
+    if (ok := type(min_cell) is int and min_cell >= 10) and area in {"code", "figures"}:
         return guard.scan_figure_file(path, min_cell=min_cell)
+    if not ok or path.stat().st_size > 32 * 1024**2:
+        return ["unsafe_artifact"]
     return _scan_text(path.read_text("utf-8-sig"), path.suffix.lower(), min_cell)
 
 

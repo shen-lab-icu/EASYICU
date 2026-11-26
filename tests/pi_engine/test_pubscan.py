@@ -173,3 +173,17 @@ def test_publish_rejects_invalid_min_cell(tmp_path, floor, count):
     with pytest.raises(SandboxPublishBlockedError, match=r"results/floor\.csv: unsafe_artifact"):
         list(_publish(stage, workspace, "synthetic", [("results", Path(path.name))], min_cell=floor))
     assert not workspace.exists()
+
+
+def test_publish_preserves_figure_size_limit(tmp_path):
+    stage = tmp_path / "stage"
+    path = stage / "figures" / "large.svg"
+    path.parent.mkdir(parents=True)
+    with path.open("wb") as target:
+        target.write(b'<svg xmlns="http://www.w3.org/2000/svg"><text>Summary</text>')
+        for _ in range(33):
+            target.write(b" " * (1024**2))
+        target.write(b"</svg>")
+
+    files = [("figures", Path(path.name))]
+    assert list(_publish(stage, tmp_path / "workspace", "synthetic", files, min_cell=10))
