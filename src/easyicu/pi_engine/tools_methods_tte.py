@@ -216,10 +216,7 @@ def _msm(params, ctx):
     terms = ["treatment", *(f"treatment_lag_{lag}" for lag in model.treatment_lags)]
     effects = fit.estimates.set_index("term").rename(columns={"odds_ratio": "estimate"})
     stats = dict(n=count(n), events=count(events), measure="OR", method=MSM)
-    estimates = []
-    for term in terms:
-        values = effects.loc[term, ["estimate", "ci_low", "ci_high"]].to_dict()
-        estimates.append(Estimate(id=term, label=term, **stats, **values))
+    estimates = [Estimate(id=term, label=term, **stats, **effects.loc[term, ['estimate', 'ci_low', 'ci_high']].to_dict()) for term in terms]
     columns = "period n weight_mean weight_min weight_max weight_ess raw_weight_ess censor_model"
     truncation = model.truncation_quantiles
     if truncation:

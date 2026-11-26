@@ -203,7 +203,7 @@ def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
             hours = float(raw_hours)
         except ValueError:
             hours = math.nan
-        matches = (math.isfinite(hours) and hours > 0 and hours > 0 and spec.risk_set != "admission"
+        matches = (math.isfinite(hours) and hours > 0 and spec.risk_set != "admission"
                    and (spec.landmark_hours is None or spec.landmark_hours == hours))
     if not matches:
         raise _RiskSetMismatch("Match risk_set and landmark_hours to the table, or rebuild it for the intended risk set.")
