@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -11,7 +12,7 @@ from easyicu.pi_engine.contracts import (
     ResultTable,
     ToolContext,
 )
-from easyicu.pi_engine.validators import TOOLS
+from easyicu.pi_engine.validators import _AUX_COL, TOOLS
 
 
 def _audit(tmp_path: Path, tables: list[ResultTable], text: str) -> list[str]:
@@ -63,6 +64,9 @@ def _bound_table(lo_col: str, hi_col: str) -> list[ResultTable]:
         ("97.5% low", "97.5% high"),
         ("2.5% low", "97.5% hi"),
         ("95.0 % low", "95.0 % high"),
+        ("0.5%low", "99.5%high"),
+        ("95% low bound", "97.5% high limit"),
+        ("95% bound low", "97.5% limit high"),
     ],
 )
 def test_aux_col_non_integer_percent_prefix(
@@ -85,12 +89,31 @@ def test_aux_col_non_integer_percent_prefix(
         "metric_claim_mismatch",
         "metric_claim_mismatch",
     ]
+    assert _audit(tmp_path, tables, "AUROC was 0.79%.\nAUROC was 0.89%.") == [
+        "metric_claim_mismatch",
+        "metric_claim_mismatch",
+    ]
 
 
 @pytest.mark.parametrize(
-    ("lo_col", "hi_col"), [("est_low", "est_high"), ("val_low", "val_hi")]
+    ("lo_col", "hi_col"),
+    [
+        ("est_low", "est_high"),
+        ("val_low", "val_hi"),
+        ("Low bound", "High bound"),
+        ("low-bound", "high-bound"),
+        ("low limit", "high limit"),
+        ("bound low", "bound high"),
+        ("limit-low", "limit-high"),
+        ("est low bound", "conf high limit"),
+        ("est-low", "est-high"),
+        ("val-low", "val-hi"),
+        ("cri-low", "conf-high"),
+        ("pred-low", "boot-high"),
+        ("q2.5-low", "quant-high"),
+    ],
 )
-def test_aux_col_underscore_suffix_unique(
+def test_aux_col_unambiguous_bound_and_suffix_headers(
     tmp_path: Path, lo_col: str, hi_col: str
 ) -> None:
     tables = _bound_table(lo_col, hi_col)
@@ -101,47 +124,70 @@ def test_aux_col_underscore_suffix_unique(
     assert _audit(tmp_path, tables, "Adjusted HR was 1.85.") == ["number_role_mismatch"]
 
 
-@pytest.mark.parametrize(
-    ("lo_col", "hi_col"),
-    [
-        ("Low bound", "High bound"),
-        ("low-bound", "high-bound"),
-        ("low limit", "high limit"),
-        ("bound low", "bound high"),
-        ("est-low", "est-high"),
-        ("val-low", "val-hi"),
-    ],
-)
-def test_aux_col_non_ci_bound_phrases(tmp_path: Path, lo_col: str, hi_col: str) -> None:
-    tables = _bound_table(lo_col, hi_col)
-    assert _audit(tmp_path, tables, "AUROC was 0.84 and HR was 1.44.") == []
-    assert _audit(tmp_path, tables, "Model achieved AUROC 0.79.") == [
-        "metric_claim_mismatch"
-    ]
-    assert _audit(tmp_path, tables, "Adjusted HR was 1.85.") == ["number_role_mismatch"]
+_NON_AUX_RESULT_COLS = [
+    "low limit of detection",
+    "High limit of quantification",
+    "low-limit assay",
+    "below low limit",
+    "high bound cohort",
+    "low bound lactate",
+    "dose-low",
+    "dose-high",
+    "Dose-high",
+    "risk-low",
+    "Risk-low",
+    "risk-high",
+    "group-low",
+    "group-high",
+    "arm-low",
+    "arm-high",
+    "flow-low",
+    "flow-high",
+    "peep-low",
+    "PEEP-low",
+    "peep-high",
+    "sofa-high",
+    "lactate-high",
+    "stratum-low",
+    "tertile-high",
+    "quartile-low",
+    "severity-high",
+    "Low-dose",
+    "High-dose",
+    "High-risk",
+    "Low-flow",
+    "Highest marker",
+    "low_dose",
+    "hi_flow",
+]
 
 
-def test_aux_col_preserves_clinical_arm_headers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("col", _NON_AUX_RESULT_COLS)
+def test_aux_col_preserves_non_aux_result_headers(tmp_path: Path, col: str) -> None:
+    assert re.search(_AUX_COL, col) is None
     tables = [
         ResultTable(
             id="t2",
-            title="Table 2. Synthetic arm performance",
-            columns=[
-                "Metric",
-                "Low-dose",
-                "High-dose",
-                "High-risk",
-                "Low-flow",
-                "Highest marker",
-            ],
-            rows=[["AUROC", 0.84, 0.83, 0.82, 0.81, 0.80]],
+            title="Table 2. Synthetic subgroup performance",
+            columns=["Metric", "Overall", col],
+            rows=[["AUROC", 0.81, 0.84], ["Hazard ratio", 1.20, 1.44]],
         )
     ]
-    prose = (
-        "Low-dose AUROC 0.84, High-dose AUROC 0.83, High-risk AUROC 0.82, "
-        "Low-flow AUROC 0.81, and Highest marker AUROC 0.80."
-    )
-    assert _audit(tmp_path, tables, prose) == []
+    assert _audit(tmp_path, tables, "AUROC was 0.84 and HR was 1.44.") == []
+
+
+def test_aux_col_preserves_percent_low_and_count_headers(tmp_path: Path) -> None:
+    for col in ("percent-low", "high_risk_n", "est_low_count"):
+        assert re.search(_AUX_COL, col) is None
+    tables = [
+        ResultTable(
+            id="t2",
+            title="Table 2. Synthetic percent subgroup",
+            columns=["Metric", "Overall", "percent-low"],
+            rows=[["AUROC", 0.81, 0.84]],
+        )
+    ]
+    assert _audit(tmp_path, tables, "AUROC was 0.84%.") == []
 
 
 def test_vital_exemption_stat_a_guard_with_table_value(tmp_path: Path) -> None:
