@@ -18,13 +18,14 @@ FIELDS = (
     "definition_id",
     "conformance_status",
     "reference_source",
+    "candidate_reference",
     "difference_reason",
     "verified_sha",
 )
 
 
 def definition_id(key, entry):
-    return f"{key}@{entry.get('definition_version', 'v1')}"
+    return f"{key}@{entry.get('definition_version') or 'v1'}"
 
 
 def render():
