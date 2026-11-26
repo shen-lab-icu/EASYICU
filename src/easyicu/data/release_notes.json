@@ -2,6 +2,27 @@
   "schema_version": "easyicu.release-notes/1",
   "entries": [
     {
+      "version": "0.1.5",
+      "date": "2026-11-26",
+      "changes": [
+        {
+          "code": "selected_module_export_dependencies",
+          "zh": "已知问题：导出所选模块时，纵向模块需要在同一次导出中包含 outcome；eICU 的 ventilator 还需要 demographics。缺少这些模块会在提取完成后的发布阶段报错；默认模块选择包含两者。详见 docs/extraction_resource_strategy.md 第 12 项。",
+          "en": "Known issue: when exporting selected modules, longitudinal modules require outcome in the same export, and eICU ventilator also requires demographics. Missing dependencies cause publication to fail after extraction; the default module selection includes both. See item 12 of docs/extraction_resource_strategy.md."
+        },
+        {
+          "code": "python_api_main_guard",
+          "zh": "使用 Python API 的脚本须将 API 调用放在 if __name__ == \"__main__\": 下，因为提取工作进程会重新导入主脚本。",
+          "en": "Python API scripts must put API calls under if __name__ == \"__main__\": because extraction workers re-import the main script."
+        },
+        {
+          "code": "use_for_exploration",
+          "zh": "使用 v0.1.5 探索研究问题，每个结果都需要您自己核对；不要用于发表或临床决策。",
+          "en": "Use v0.1.5 to explore questions and check every result yourself; do not use it for publication or clinical decisions."
+        }
+      ]
+    },
+    {
       "version": "0.1.4",
       "date": "2026-11-21",
       "changes": [
