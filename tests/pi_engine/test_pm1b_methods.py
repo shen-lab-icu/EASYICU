@@ -267,6 +267,7 @@ def test_method_results_reach_the_agent_through_guarded_dispatch(ctx, frame, met
     from easyicu.pi_engine.registry import dispatch
 
     frame.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    _record_trajectory_windows(ctx, "tables/synthetic.parquet")
     result = dispatch(f"pe_methods_{method}", {"table_path": "tables/synthetic.parquet", "model": model}, ctx)
     assert result["status"] == "ok" and result["guard"] != "blocked", result.get("error_code")
     assert result["data"]["estimates"] or result["data"]["tables"]

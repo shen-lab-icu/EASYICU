@@ -830,6 +830,7 @@ def _propensity(params, ctx, *, kind):
     )
 
 
+_TRAJECTORY_MIN_FRACTION = 0.5
 _TRAJECTORY_REASONS = {
     "fewer_than_two_features": "Trajectory clustering needs at least two distinct time-point features.",
     "single_time_window": "Trajectory features share a single time window or stay-level summary.",
@@ -839,32 +840,31 @@ _TRAJECTORY_REASONS = {
 
 
 def _refuse_trajectory(reason: str):
-    action = "Use one build, the same concept requested in ≥2 distinct windows."
+    action = "Use one build, with the same concept requested in at least two distinct windows, or declare a substitution."
     raise _TrajectoryInputError(f"{_TRAJECTORY_REASONS[reason]} {action}", reason=reason)
 
 
-def _check_trajectory_windows(
-    table_path: str, features: list[str], ctx: ToolContext
-) -> dict[tuple[str, float, float], list[int]]:
+def _check_trajectory_windows(table_path: str, features: list[str], ctx: ToolContext) -> list[list[int]]:
     path = Path(table_path).as_posix()
     window_columns = {}
     try:
         builds = read_builder_definitions(ctx)
         build = next(b for b in reversed(builds) if b.get("path") == path)
-        by_key = {d["key"]: d for d in build["definitions"]}
+        by_key = {d["key"]: d["window"] for d in build["definitions"]}
         for index, feature in enumerate(features):
-            window = by_key[feature]["window"]
+            window = by_key[feature]
             if window is None:
                 continue
-            basis, start, end = window["basis"], window["start_hours"], window["end_hours"]
-            if not isinstance(basis, str) or not basis or not (math.isfinite(start) and math.isfinite(end) and start <= end):
+            basis = window["basis"]
+            start, end = window["start_hours"], window["end_hours"]
+            if not basis.strip() or not 0 <= end - start < math.inf:
                 raise ValueError
             window_columns.setdefault((basis, start, end), []).append(index)
     except Exception:
         _refuse_trajectory("missing_builder_record")
     if len(window_columns) < 2:
         _refuse_trajectory("single_time_window")
-    return window_columns
+    return list(window_columns.values())
 
 
 def _trajectory(params, ctx):
@@ -872,11 +872,13 @@ def _trajectory(params, ctx):
     if len(set(spec.features)) < 2:
         _refuse_trajectory("fewer_than_two_features")
     frame = _read(params, ctx, spec.features)
-    _check_trajectory_windows(params.table_path, spec.features, ctx)
+    window_columns = _check_trajectory_windows(params.table_path, spec.features, ctx)
     matrix = frame.apply(pd.to_numeric).to_numpy(dtype=float, na_value=np.nan)
     if np.isinf(matrix).any():
         raise _MethodError("Trajectory coordinates must be finite when observed.")
-    if int((np.isfinite(matrix).sum(axis=1) >= 2).sum()) < _minimum(ctx):
+    observed = np.isfinite(matrix)
+    longitudinal = sum(observed[:, columns].any(axis=1) for columns in window_columns) >= 2
+    if longitudinal.sum() < max(_minimum(ctx), len(matrix) * _TRAJECTORY_MIN_FRACTION):
         _refuse_trajectory("insufficient_longitudinal_stays")
     scaled, _ = _scale_coordinates(matrix, columns=spec.features)
     labels, _, _ = _fit_with_engine(
@@ -960,6 +962,6 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
     _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
           TableParams[PropensitySpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates.",
+    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture across ≥2 time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )
