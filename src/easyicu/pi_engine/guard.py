@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable, get_args
 
 from easyicu.concept.export_metadata import AbsenceSemantics
+from easyicu.research_agent.authority import secret_redaction as redact
 
 from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
@@ -76,7 +77,7 @@ _SANDBOX_REJECTIONS = frozenset({
 })
 _REASONS = frozenset({
     "small_cell", "rounded_count", "identifier_key", "row_like", "unsafe_text",
-    "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted", "timestamp_blocked",
+    "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted", "timestamp_blocked", "secret_blocked",
 })
 
 
@@ -105,11 +106,21 @@ def _time_val(v: Any, name: str = "") -> bool:
     return False
 
 
+def _secret_key(key: str) -> bool:
+    return redact.is_sensitive_key(_normalize(key), include_generic_key=False)
+
+
+def _secret_text(text: str) -> bool:
+    if redact.string_contains_secret(text) or redact.redact_text_secrets(text) != text:
+        return True
+    return any(map(_secret_key, re.findall(r"""[\w.-]+(?=["']?\s*[:=])""", text)))
+
+
 def _artifact_id(key: str, value: Any) -> bool:
     return (
         _normalize(key) in _ARTIFACT_ID_KEYS and isinstance(value, str)
         and _ARTIFACT_ID_VALUE.fullmatch(value) is not None
-        and not (_blob(value) or _time_val(value)) and re.search(r"\d{5,}", value) is None
+        and not (_blob(value) or _time_val(value) or _secret_text(value)) and re.search(r"\d{5,}", value) is None
     )
 
 
@@ -130,6 +141,7 @@ def _unsafe_text(value: str) -> bool:
         or "traceback" in value.lower()
         or _NUMERIC_FIELDS.fullmatch(value) is not None
         or _INLINE_COUNT.search(value) is not None
+        or _secret_text(value)
         or _blob(value)
         or any(_identifier(key) for key in re.findall(r"[\w.-]+(?=\s*[:=,;|])", value))
     )
@@ -141,8 +153,9 @@ def safe_text(value: str) -> bool:
 
 def safe_file_part(part: str) -> bool:
     """Check an artifact path component before disclosing its name."""
+    stem = part.split(".", 1)[0]
     return bool(_FILE_PART.fullmatch(part)) and not (
-        _identifier(part.split(".", 1)[0]) or _blob(part) or re.search(r"\d{5,}", part)
+        _identifier(stem) or _secret_key(stem) or _secret_text(part) or _blob(part) or re.search(r"\d{5,}", part)
     )
 
 
@@ -242,6 +255,8 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None) -> list[dict]:
 def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
     if any(_time_key(c) or _time_val(c) for c in columns):
         raise ValueError("timestamp_blocked")
+    if any(_secret_key(c) or _secret_text(c) for c in columns):
+        raise ValueError("secret_blocked")
     raw_rows, proj = [], []
     for row in rows:
         metrics = dict(zip(columns, row, strict=True))
@@ -283,6 +298,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None) 
         builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         child_p = {**(pc or {}), **_raw_counts(value)} or None
         for key, item in value.items():
+            if isinstance(key, str) and (_secret_key(key) or _secret_text(key)):
+                raise ValueError("secret_blocked")
             if isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
                 continue
@@ -340,6 +357,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None) 
         return value
     if value is None or type(value) is bool or _number(value):
         return value
+    if isinstance(value, str) and _secret_text(value):
+        raise ValueError("secret_blocked")
     raise ValueError("unsafe_text")
 
 
@@ -431,8 +450,10 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
             projected = _project(data, minimum, step)
             redacted = projected != data
     except (ValueError, RecursionError, TypeError, AttributeError) as exc:
-        is_ts = str(exc) == "timestamp_blocked"
-        return _blocked("timestamp_blocked" if is_ts else "privacy_blocked")
+        reason = str(exc) if isinstance(exc, ValueError) else ""
+        if reason in {"timestamp_blocked", "secret_blocked"}:
+            return _blocked(reason)
+        return _blocked()
 
     summary = payload.get("summary", "")
     if (not isinstance(summary, str) or _unsafe_text(summary) or re.search(r"\d", summary)
@@ -440,7 +461,7 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         summary = "Tool results were privacy-filtered." if status == "ok" else "Tool execution failed."
         redacted = True
     output = {"status": status, "summary": summary, "data": projected, "files": files}
-    if status == "error" and isinstance(code, str) and _ERROR_CODE.fullmatch(code) and not _blob(code):
+    if status == "error" and isinstance(code, str) and _ERROR_CODE.fullmatch(code) and not _unsafe_text(code):
         output["error_code"] = code
     return output, "redacted" if redacted else "passed"
 
