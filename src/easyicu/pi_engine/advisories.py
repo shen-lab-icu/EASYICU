@@ -56,12 +56,12 @@ def _footer(path, ctx):
                 return pq.read_metadata(handle)
 
 
-def _null_counts(meta):
+def _null_counts(meta, masked):
     tags = json.loads((meta.metadata or {}).get(ABSENCE_SEMANTICS_METADATA, b"{}"))
     groups = range(meta.num_row_groups)
     for i in range(meta.num_columns):
         key = meta.schema.column(i).path
-        if _identifier(key) or tags.get(key) in _EVENT:
+        if key in masked or _identifier(key) or tags.get(key) in _EVENT:
             continue
         stats = [meta.row_group(j).column(i).statistics for j in groups]
         if all(s is not None and s.has_null_count for s in stats):
@@ -93,10 +93,23 @@ def study_advisories(params, ctx, rows=0, counts=None, tags=None, *, verb=None):
                     _add(out, "unadjusted_regression", f"methods_{verb}", msg)
         if build and primary:
             _design(out, build, seen, verb, cluster)
+        masked = (
+            {
+                col.key
+                for col in build.outcome_columns()
+                if col.los_death == "survivors_only"
+            }
+            if build
+            else set()
+        )
         if counts is not None:
-            nulls = (rows - n for k, n in counts.items() if tags.get(k) not in _EVENT)
+            nulls = (
+                rows - n
+                for k, n in counts.items()
+                if k not in masked and tags.get(k) not in _EVENT
+            )
         elif path and not seen & _MISSING and (meta := _footer(Path(path), ctx)):
-            rows, nulls = meta.num_rows, _null_counts(meta)
+            rows, nulls = meta.num_rows, _null_counts(meta, masked)
         assess = not seen & _MISSING and rows >= ctx.config.min_cell
         if assess and any(n * 10 > rows for n in nulls):
             _add(out, "high_missingness", "methods_missing_data", "Assess missingness.")
