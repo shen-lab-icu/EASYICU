@@ -20,7 +20,7 @@ from easyicu.research_agent.methods.sensitivity import compute_meta_analysis
 from easyicu.webserver import demo_source_storage as storage
 
 from .contracts import ToolContext, ToolResult, ToolSpec
-from .discovery_safeguards import protocol_for_estimate
+from .discovery_safeguards import latest_protocol
 from .guard import guard_output
 from .receipts import read_analysis, read_builder_definitions
 from .replication_artifacts import ReplicationReport, _Concordance, _DatabaseResult, _DIRECTORY, _Effect, _Pooled, _RATIOS
@@ -179,7 +179,7 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         pinned = base[-1] if base and (cutoff is not None or len(base) == 1) else None
         left = definition_digests(pinned, cross_db=True)
         diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
-        spec = protocol_for_estimate(ctx, p, call)
+        spec = latest_protocol(ctx, p, call)
         if spec:
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
             cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
