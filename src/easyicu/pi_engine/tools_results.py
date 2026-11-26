@@ -479,7 +479,7 @@ def _render_design(protocol, coverage, document: ToolContext) -> str:
         return "Design not recorded." + ("\n\nprotocol: missing" if coverage.get("protocol") == "missing" else "")
     lines = []
     design = protocol.model_dump(mode="json", exclude_none=True)
-    for label in ("kind", "estimand", "index_time", "sensitivity_variants"):
+    for label in ("kind", "question", "estimand", "index_time", "sensitivity_variants"):
         value = design.get(label)
         if value is not None:
             lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
