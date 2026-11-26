@@ -300,13 +300,19 @@ def test_packaged_discovery_sha_version(ctx, database):
         assert result["data"]["concepts"][key]["definition_version"] == version
 
 
-@pytest.mark.parametrize("shape", ["results", "extra", "table", "arbitrary", "raw_key", "get"])
-def test_discovery_version_requires_root_and_exact_key(ctx, shape):
+@pytest.mark.parametrize(
+    "shape", ["results", "extra", "table", "arbitrary", "raw_key", "get", "native_search", "native_sha"]
+)
+def test_discovery_version_requires_registered_discovery_source(ctx, shape):
     ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
     key = "kdigo_creatinine_input"
     record = tools_data._definition_row(tools_data._profile(ctx), key)
     assert record["definition_version"] == "2026-08-20"
+    sha_key = "crrt_mode_input"
+    sha_record = tools_data._definition_row(tools_data._profile(ctx), sha_key)
     payloads = {
+        "native_search": {"estimates": [], "tables": [], "database": "mimic_iv", "concepts": {key: record}},
+        "native_sha": {"estimates": [], "tables": [], "key": sha_key, "database": "mimic_iv", "variants": [], **sha_record},
         "results": {"n": 100, "p_value": 0.01, "results": {key: record}},
         "extra": {"estimates": [], "tables": [], "extra": {key: record}},
         "table": {"columns": ["group", "n"], "rows": [["A", 50]], key: record},
@@ -316,4 +322,42 @@ def test_discovery_version_requires_root_and_exact_key(ctx, shape):
     }
     result, decision = guard.guard_output({"status": "ok", "data": payloads[shape]}, ctx)
     assert decision == "blocked"
-    assert result["error_code"] == "timestamp_blocked"
+    assert result["error_code"] == ("privacy_blocked" if shape == "native_sha" else "timestamp_blocked")
+
+
+@pytest.mark.parametrize("database", ["mimic_iv", "eicu", "hirid", "aumc", "sic"])
+def test_discovery_outcomes_dispatch(ctx, database):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": database})
+    result = dispatch("pe_data_outcomes", {}, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert result["data"]["outcomes"]
+
+
+@pytest.mark.parametrize("poison", ["2142-05-14", 5, "stay_30000001"])
+def test_discovery_outcomes_blocks_unregistered_versions(ctx, monkeypatch, poison):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    definition_row = tools_data._definition_row
+    monkeypatch.setattr(
+        tools_data, "_definition_row",
+        lambda profile, key: definition_row(profile, key) | {"definition_version": poison},
+    )
+    result = dispatch("pe_data_outcomes", {}, ctx)
+    assert (result["status"], result["guard"], result["error_code"]) == ("error", "blocked", "privacy_blocked")
+
+
+@pytest.mark.parametrize("overrides", [{}, {"sofa2": 5}, {"unregistered": None}])
+def test_discovery_versions_mapping_is_checked_per_entry(ctx, monkeypatch, overrides):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    key = "crrt_mode_input"
+    definition_row = tools_data._definition_row
+    versions = {key: resources.registered_definition(key).definition_version, "sofa2": 2025, **overrides}
+    monkeypatch.setattr(
+        tools_data, "_definition_row",
+        lambda profile, key: definition_row(profile, key) | {"definition_versions": versions},
+    )
+    result = dispatch("pe_concepts_get", {"key": key}, ctx)
+    if overrides:
+        assert result["guard"] == "blocked"
+    else:
+        assert result["guard"] == "passed"
+        assert result["data"]["definition_versions"] == versions

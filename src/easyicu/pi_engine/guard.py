@@ -271,27 +271,13 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
     return {**base, "columns": columns, "rows": projected_rows}
 
 
-_DISCOVERY_FIELDS = frozenset(
-    {"definition", "units", "source_tables", "available", "availability", "reason", "definition_version"}
-)
-
-
-def _is_registered_discovery_version(record: dict, name: str, version: Any, depth: int) -> bool:
-    if depth == 0 and record.keys() == _DISCOVERY_FIELDS | {"key", "database", "variants"}:
-        database, variants = record["database"], record["variants"]
-        if not isinstance(database, str) or not isinstance(variants, list):
-            return False
-        name = record["key"]
-    elif depth != 2 or record.keys() != _DISCOVERY_FIELDS or not name.startswith(":"):
-        return False
-    else:
-        name = name[1:]
+def _version(name, version, key):
     if not isinstance(name, str):
         return False
     from easyicu.resources import registered_definition
 
     definition = registered_definition(name)
-    expected = definition.definition_version if definition is not None else None
+    expected = getattr(definition, "definition_version", (None, ...)[key.endswith("s")])
     if isinstance(expected, str) and expected.isdigit():
         expected = int(expected)
     return type(version) is type(expected) and version == expected
@@ -329,16 +315,14 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None) 
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
                     raw_c[key] = item
-            elif key == "definition_version" and _is_registered_discovery_version(value, name, item, depth):
+            elif key in {"definition_version", "definition_versions"}:
+                refs = item if key.endswith("s") else {value.get("key", name[1:]): item}
+                if name[:1] != ":" or not all(_version(*r, key) for r in refs.items()):
+                    raise ValueError("timestamp_blocked" if _time_val(item) else None)
                 result[key] = item
             else:
-                if key == "definition_version" and not _time_val(item):
-                    raise ValueError("unsafe_text")
-                if name == ":":
+                if name.startswith(":") and isinstance(item, (dict, list)):
                     normalized = ":" + key
-                elif depth == 0 and value.keys() == {"database", "concepts"}:
-                    if isinstance(item, dict) and isinstance(value["database"], str):
-                        normalized = ":"  # Mark the search map with a colon absent from normalized keys.
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=child_p)
         aggs = [k for k, v in value.items() if _aggregate_record(v) and k in result]
         if len(aggs) > 1:
@@ -463,7 +447,7 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:
-            projected = _project(data, minimum, step)
+            projected = _project(data, minimum, step, name=payload.get(b"pi", ""))
             redacted = projected != data
     except (ValueError, RecursionError, TypeError, AttributeError) as exc:
         is_ts = str(exc) == "timestamp_blocked"
