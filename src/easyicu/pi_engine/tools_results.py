@@ -568,11 +568,15 @@ def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str
             items[name] = {"status": "unavailable"}
     try:
         findings = verify_literature_reference_completeness(bibliography)
-        items["incomplete_literature_references"] = {
-            (f"ref {key} (citation)" if _is_count(_normalize(key)) or key.endswith(" (citation)") else key): list(reasons)
-            for key, reasons in findings.items()
-            if not (_identifier(key) or _unsafe_text(key))
-        }
+        incomplete = {}
+        for key, reasons in findings.items():
+            if _identifier(key) or _unsafe_text(key):
+                continue
+            label = f"{key} (citation)" if _is_count(_normalize(key)) or key.endswith(" (citation)") else key
+            if _is_count(_normalize(label)):
+                label = f"ref {label}"
+            incomplete[label] = list(reasons)
+        items["incomplete_literature_references"] = incomplete
     except ValueError:
         items["literature_completeness"] = {"status": "unavailable"}
     return items
