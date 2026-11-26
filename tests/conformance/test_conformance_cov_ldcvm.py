@@ -98,3 +98,8 @@ def test_abx_and_nsaid_edges_and_short_stay(ctx):
     assert _ref(ctx, "abx_stay").tolist() == [1, 0, 1, 0]
     _load(ctx, "abx", [(i, float(h), True) for i, h in hrs])
     assert _bk(ctx, "abx_24h") == e and _bk(ctx, "abx_stay") == [1, 0, 1, 0]
+
+
+def test_binary_kernel_treats_columnless_empty_stream_as_no_events(ctx):
+    ctx.load = lambda *args, **kwargs: {"cisatracurium": pd.DataFrame()}
+    assert _bk(ctx, "cisatracurium_24h") == [0] * len(S)

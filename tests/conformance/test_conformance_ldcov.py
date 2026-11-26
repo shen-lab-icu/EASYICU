@@ -47,6 +47,7 @@ def test_reference_columns_and_windows():
     """
     specs = {spec.name: spec for spec in extra.CONCEPTS}
     names = [spec.name for spec in core.discover()]
+    assert len(names) == len(set(names))
     assert set(spec.key for spec in specs.values()) == {
         line.split()[0] for line in expected.strip().splitlines()
     }
@@ -56,7 +57,11 @@ def test_reference_columns_and_windows():
         for agg in ("min", "max"):
             for stock in (False, True):
                 name = f"{key}_{agg}" + ("_stock" if stock else "")
+                if name in {"lymph_min", "neut_max"}:
+                    assert name not in specs
+                    continue
                 spec = specs[name]
+                assert spec.closed_end == stock
                 assert names.count(name) == 1
                 assert (spec.key, spec.aggregation) == (key, agg)
                 assert spec.window == ((-6, 24) if stock else (0, 24))

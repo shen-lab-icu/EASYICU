@@ -125,7 +125,7 @@ def _specs():
         out.append(b)
         if scol:
             sd = f"firstday/first_day_lab.sql {scol}_{ag} [-6,24] vs EasyICU [-6,24)."
-            out += [replace(b, name=f"{k}_{ag}_stock", window=(-6, 24), definition=sd)]
+            out += [replace(b, name=f"{k}_{ag}_stock", window=(-6, 24), closed_end=True, definition=sd)]
     return out
 
 

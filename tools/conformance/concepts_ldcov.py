@@ -98,12 +98,14 @@ def make_specs():
                 "concept/builder",
                 l1=False,
             )
-            specs.append(spec)
+            if name not in {"lymph_min", "neut_max"}:
+                specs.append(spec)
             specs.append(
                 replace(
                     spec,
                     name=f"{name}_stock",
                     window=(-6, 24),
+                    closed_end=True,
                     definition=f"{stock}: stock first-day bounds.",
                 )
             )

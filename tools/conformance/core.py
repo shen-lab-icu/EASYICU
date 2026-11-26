@@ -52,6 +52,7 @@ class ConceptSpec:
     fixes: dict[str, str] = field(default_factory=dict)
     grid_hour: float | None = None
     assessable: Callable | None = None
+    closed_end: bool = False
 
 @dataclass
 class Context:
@@ -157,16 +158,39 @@ def reduce_window(item, key, window, aggregation, time_col=None):
 
 def run_layers(ctx, spec, batch, results, errors):
     from easyicu.pi_engine.tools_data import AKI_REFERENCE_VALUES, ConceptColumn, Window, _ColumnError, _load_column
+    window = spec.window
+    if window is not None and spec.closed_end:
+        # Both generic reducers use a half-open interval over float hours.
+        window = (window[0], np.nextafter(window[1], np.inf))
     for layer in results:
         try:
             if layer == "L1":
                 if not spec.l1:
                     raise _ColumnError("Unavailable", code="harness_definition")
-                w = Window(start_hours=spec.window[0], end_hours=spec.window[1]) if spec.window else None
+                w = Window(start_hours=window[0], end_hours=window[1]) if window else None
+                if w is not None and spec.closed_end:
+                    # Preserve the float64 comparison bound for float32 time columns.
+                    w = w.model_copy(update={"end_hours": window[1]})
                 mode = spec.missing_components if spec.key in AKI_REFERENCE_VALUES else None
                 column = ConceptColumn(key=spec.key, window=w, aggregation=spec.aggregation if w else None, missing_components=mode)
-                frame, _ = _load_column(column, DATABASE, ctx.source, ID, batch)
-                values = frame.set_index(ID, verify_integrity=True)[spec.key]
+                try:
+                    frame, _ = _load_column(column, DATABASE, ctx.source, ID, batch)
+                except TypeError:
+                    if spec.key != "ggt" or w is None:
+                        raise
+                    item = ctx.load([spec.key], batch, tables=True)[spec.key]
+                    frame = unwrap(item)
+                    time_col = getattr(item, "index_column", None)
+                    # The L1 adapter casts empty times to float, which pandas rejects for timedeltas.
+                    if (
+                        not frame.empty
+                        or time_col not in frame
+                        or not pd.api.types.is_timedelta64_dtype(frame[time_col])
+                    ):
+                        raise
+                    values = reduce_window(item, spec.key, window, spec.aggregation)
+                else:
+                    values = frame.set_index(ID, verify_integrity=True)[spec.key]
             elif spec.kernel:
                 values = spec.kernel(ctx, spec, batch)
             else:
@@ -175,7 +199,7 @@ def run_layers(ctx, spec, batch, results, errors):
                 value_col = spec.key if spec.key in frame else getattr(item, "value_column", None)
                 if value_col is None or value_col == getattr(item, "index_column", None):
                     raise KeyError
-                values = reduce_window(item, value_col, spec.window, spec.aggregation)
+                values = reduce_window(item, value_col, window, spec.aggregation)
             results[layer].append(pd.Series(values.array, index=values.index, name=values.name))
         except Exception as exc:
             reason = type(exc).__name__
@@ -317,7 +341,7 @@ def write(out, notes, rows):
         writer = csv.writer(handle, delimiter="\t")
         writer.writerow(header)
         for spec, layer, row in rows:
-            window = f"[{spec.window[0]},{spec.window[1]}) h" if spec.window else "stay"
+            window = f"[{spec.window[0]},{spec.window[1]}{']' if spec.closed_end else ')'} h" if spec.window else "stay"
             counts = row["counts"]
             main = sorted((k for k, n in counts.items() if n >= 10), key=counts.get, reverse=True)[:4]
             summary = ", ".join(f"{k} ({r10(counts[k])})" for k in main) or "<10 per category"

@@ -98,3 +98,31 @@ def test_inbox_gate_whole_line_only(monkeypatch):
             assert want == 0
         except SystemExit as exc:
             assert exc.code == want
+
+
+def test_ggt_l1_empty_timedelta_window(monkeypatch):
+    from types import SimpleNamespace
+
+    from easyicu.pi_engine import tools_data
+    from tools.conformance import core
+
+    spec = next(spec for spec in core.discover() if spec.name == "ggt_max")
+    batch = pd.Index([1], name=core.ID)
+    frame = pd.DataFrame({
+        core.ID: pd.Series(dtype="int64"),
+        "charttime": pd.Series(dtype="timedelta64[ns]"),
+        "ggt": pd.Series(dtype="float64"),
+    })
+    item = SimpleNamespace(data=frame, index_column="charttime", value_column="ggt")
+    def load(*args, **kwargs):
+        return {"ggt": item}
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    ctx = SimpleNamespace(source=None, load=load)
+
+    results, errors = {"L1": []}, {}
+    core.run_layers(ctx, spec, batch, results, errors)
+
+    assert errors == {}
+    assert len(results["L1"]) == 1
+    assert results["L1"][0].empty
+    assert results["L1"][0].name == "ggt"
