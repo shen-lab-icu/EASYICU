@@ -89,6 +89,8 @@ SICdb propofol replaces the opaque 3057 hourly summary with verified continuous
 medication 1499/1549 rate intervals, excluding single-dose rows. This necessary
 source/weight change uses the existing SIC case-weight kg-rate owner.
 
+Correction: SICdb `propofol_rate` retains the `data_float_h` DataID 3057 hourly summary; 1499/1549 are not used.
+
 Nine hidden maximum companions preserve the worst active doses separately.
 SOFA-1/2 cardiovascular use the four standard maxima with their existing
 `*60` duration gates. Hourly `norepi_equiv` inherits the component means;
@@ -1592,6 +1594,8 @@ length(x)`, so an uncharted hour counts as 0 and there is no gap limit. Round
 SOFA-2 by RU-01/02/09): an uncharted hour is missing, a record is spread back
 to the previous one over at most 12 h, and `urine24` needs 18 covered hours,
 scaled by 24 / covered hours. v0.1.x and v6 predate this rule.
+
+Correction (R5 urine chain below): `urine24` requires 24 h coverage; `urine24_est` covers 18 to <24 h, scaled by 24/covered, and is the `sofa_renal` fallback; 12 h is the maximum record gap.
 
 `ade4802d7` compared the gap in whole hour cells. `1f7e11164` (2026-11-04, in
 `2786ea872` and r12) added the raw record gap in float hours, so that a
