@@ -7,7 +7,25 @@ on:
   # Pull requests prove one supported Python/OS path. The exhaustive matrix is
   # a declared checkpoint, never an automatic side effect of each merge to
   # main. Batch all known in-scope merges first, then dispatch it once.
+  push:
+    paths:
+      - "src/easyicu/callbacks.py"
+      - "src/easyicu/concept/callbacks.py"
+      - "src/easyicu/concept/nephrotoxin_coexposure.py"
+      - "src/easyicu/scores/sofa2.py"
+      - "src/easyicu/data/*dict*.json"
+      - "src/easyicu/concept/definition_identity.py"
+      - "tools/reseal_concept_dict.py"
+      - "tests/governance/test_concept_definition_digests.py"
+      - "CHANGELOG.md"
+      - ".github/workflows/ci.yml"
   pull_request:
+    paths:
+      - "src/easyicu/callbacks.py"
+      - "src/easyicu/concept/callbacks.py"
+      - "src/easyicu/concept/nephrotoxin_coexposure.py"
+      - "src/easyicu/scores/sofa2.py"
+      - "**"
   workflow_dispatch:
     inputs:
       checkpoint_reason:
@@ -156,12 +174,15 @@ jobs:
           tail -n 1 ci-receipts/collected-tests.txt
 
       - name: Run serial runner-selection tests
+        env:
+          CONCEPT_DIGEST_BASE: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || format('origin/{0}', github.event.repository.default_branch) }}
         if: ${{ matrix.shard == 1 }}
         run: |
           # Exercise fail-closed backend selection without development overrides.
           # Kept serial and unfiltered: it asserts on runner selection itself.
           mkdir -p ci-receipts
           pytest tests/research_agent/execution/test_runner.py -q -rs -m "" --junitxml=ci-receipts/runner-results.xml
+          pytest tests/governance/test_concept_definition_digests.py -q -rs -m "" --junitxml=ci-receipts/definition-governance-results.xml
 
       - name: Run test suite shard
         run: |
