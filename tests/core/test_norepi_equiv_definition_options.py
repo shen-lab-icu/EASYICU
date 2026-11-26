@@ -61,6 +61,12 @@ def test_dopamine_uses_the_easyicu_divisor():
     }
 
 
+@pytest.mark.parametrize(("unit", "rate"), [("units/hour", 60), ("units/min", 1)])
+def test_vasopressin_equivalents_match_for_hourly_and_minute_units(unit, rate):
+    stay = "synthetic"
+    assert peaks([(stay, 222315, 0, 1, rate, unit, 70)]) == {stay: pytest.approx(2.5)}
+
+
 @pytest.mark.parametrize("item", [229630, 229632])
 def test_extra_phenylephrine_code_participates_in_its_drug_group(item):
     assert peaks(
