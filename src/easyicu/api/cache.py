@@ -116,6 +116,12 @@ def load_concept_cached_impl(
     if use_pickle:
         hmac_key = _require_hmac_key()
     concept_list = [concepts] if isinstance(concepts, str) else list(concepts)
+    if (versions := kwargs.pop("definition_versions", None)) is not None:
+        from .concepts import resolve_definition_versions
+
+        if pins := resolve_definition_versions(versions, kwargs):
+            kwargs["_definition_version_pins"] = pins
+
     cache_params = {
         "merge": merge,
         "align_time": align_time,

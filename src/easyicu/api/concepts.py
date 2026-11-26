@@ -43,6 +43,8 @@ import logging
 from ..base import BaseICULoader
 from ..concept.catalog import C565_RENAL_HISTORY_CONCEPTS, VENT_SETTINGS_CONCEPTS
 from ..concept.data_source_contract import ConceptDataSourceStorage
+from ..concept.definition_identity import resolve_definition_id
+from ..concept.interval_nee import KEY as INTERVAL_NEE_KEY
 from ..concept.stay_tables import selected_stay_ids
 from ..storage_layout import StorageIntegrityError
 from ..value_failures import TYPED_VALUE_FAILURES
@@ -1094,6 +1096,43 @@ def _memory_policy_isolates_batches(total_patients: Optional[int]) -> bool:
     return total_patients > 120000
 
 
+_KDIGO_HISTORY = ("stay_attributed_v1", ("history_definition",))
+_KDIGO_URINE = ("collection_trimmed_v1", ("uo_definition",))
+_KDIGO_DEFINITION_OPTIONS = {
+    "kdigo_creat": _KDIGO_HISTORY,
+    "kdigo_creatinine_input": _KDIGO_HISTORY,
+    "kdigo_uo": _KDIGO_URINE,
+    "kdigo_urine_input": _KDIGO_URINE,
+    "kdigo_aki": (None, ("history_definition", "uo_definition")),
+}
+
+
+def resolve_definition_versions(definition_versions, kwargs=None):
+    """Validate definition pins and route selectable versions to loader options."""
+    if definition_versions is None:
+        return ()
+    if not isinstance(definition_versions, Mapping):
+        raise TypeError("definition_versions must be a mapping")
+    pins = []
+    options_kwargs = {} if kwargs is None else kwargs
+    for key, version in definition_versions.items():
+        default_id = resolve_definition_id(key)
+        option_default, options = _KDIGO_DEFINITION_OPTIONS.get(key, (None, ()))
+        if version is None or version == option_default:
+            continue
+        if key == "norepi_equiv" and version == INTERVAL_NEE_KEY:
+            options = ("norepi_equiv_definition",)
+        elif not (options and version == "mimic_code_v3_0_1"):
+            options = ()
+            if resolve_definition_id(key, version=version) == default_id:
+                continue
+        for option in options:
+            if options_kwargs.setdefault(option, version) != version:
+                raise ValueError(f"Pin {key} conflicts with {option}")
+        pins.append((key, f"{key}@{version}"))
+    return tuple(sorted(pins))
+
+
 @_one_resolver_per_call
 def load_concepts(
     concepts: Union[str, List[str]],
@@ -1126,6 +1165,7 @@ def load_concepts(
     memory_efficient: bool = False,  # 🆕 内存优化模式（压缩数据类型）
     require_bounded_sample: bool = False,
     allow_unbounded_fallback: bool = False,
+    definition_versions: Mapping[str, str | None] | None = None,
     **kwargs,
 ) -> Union[pd.DataFrame, Dict[str, pd.DataFrame]]:
     """
@@ -1264,6 +1304,9 @@ def load_concepts(
     requested_concepts = list(concepts_list)
     if _concepts_need_sofa2(concepts_list):
         use_sofa2 = True
+    if pins := resolve_definition_versions(definition_versions, kwargs):
+        kwargs["_definition_version_pins"] = pins
+
 
     # 2026-05-20: SPECIAL_CONCEPTS dispatch — these concepts are NOT in
     # concept-dict.json. The webapp routes them through dedicated loader
