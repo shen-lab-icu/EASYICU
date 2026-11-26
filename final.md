@@ -1,9 +1,9 @@
 STATUS: DONE
-Code commit: `a9c54492029a0b981512ece672be209db94a0ea0` (`release.log`: `release patch apply check: passed`).
+Code commits: `933b700ece286ca099b7977aab5a82c678a14343`, `a9c54492029a0b981512ece672be209db94a0ea0`, and `011d5ddb83125bfcc2377ec88df53048f4053df8` (`release.log`: `release patch apply check: passed`).
 Changed `src/easyicu/patient_filter.py` and `tests/core/test_demo_profile_dispatch.py`. PatientFilter owns schema dispatch because it also owns schema-specific reads; its public database identity and demo storage config stay intact.
 Unsupported-source errors use an ASCII reason without changing the mask. MIMIC demo CSV filenames and identity columns follow their registered format; non-demo lookup is preserved.
 All logs below are in `/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/codex_demoprof/`; pytest logs include the guard self-check.
-Failing first: `base.log` (`pytest exit 1`): demo cohort cases, parent dispatch, and masked reason failed; non-demo cases passed. Final test: `checks/tests_core_test_demo_profile_dispatch.py.log` (`pytest exit 0, 6 passed, 0 failed`).
+Failing first: `base.log` (`pytest exit 1`): both demo cohort cases, parent dispatch, and masked reason failed; every new case fails on base. Final test: `checks/tests_core_test_demo_profile_dispatch.py.log` (`pytest exit 0, 4 passed, 0 failed`).
 Mutations, scratch copies only: `dispatch.log` (`pytest exit 1`): removing parent resolution breaks both demo cohort cases and the parent-loader assertion; `error.log` (`pytest exit 1`): removing ASCII reason fails the masked-cause assertion.
 Additional adversarial mutations: `filenames.log` and `identity.log` (each `pytest exit 1`): removing uppercase CSV lookup or identity normalization breaks the MIMIC demo cohort test. No unresolved adversarial findings.
 Release-line answer: yes. In `api/cohort.py:206`, the API preserves the explicit key, passed at `api/cohort.py:235` and `api/cohort.py:352`; `cohort_visualization.py:92` and `cohort_visualization.py:108` also pass it through. `webserver/dataio.py:1719` adapts the shipped demo keys before `webserver/dataio.py:2282`. Synthetic probe and clean patch application: `release.log` (`release patch apply check: passed`).
@@ -16,7 +16,7 @@ NOTES | result
 | (iii) Off-limits | No schema titles, Turn-1 surface, or concept catalog changed. |
 | (iv) Broad suite | Each file is reported below; final-commit logs are HEAD-first. |
 Per-file pytest results:
-- `tests/core/test_demo_profile_dispatch.py`: `pytest exit 0, 6 passed, 0 failed` (`checks/tests_core_test_demo_profile_dispatch.py.log`).
+- `tests/core/test_demo_profile_dispatch.py`: `pytest exit 0, 4 passed, 0 failed` (`checks/tests_core_test_demo_profile_dispatch.py.log`).
 - `tests/pi_engine/test_b3_replay_e2e.py`: `pytest exit 0, 10 passed, 0 failed` (`checks/tests_pi_engine_test_b3_replay_e2e.py.log`).
 - `tests/pi_engine/test_c187_absence_semantics.py`: `pytest exit 0, 19 passed, 0 failed` (`checks/tests_pi_engine_test_c187_absence_semantics.py.log`).
 - `tests/pi_engine/test_c195_definitions.py`: `pytest exit 0, 17 passed, 0 failed` (`checks/tests_pi_engine_test_c195_definitions.py.log`).
@@ -35,7 +35,7 @@ Per-file pytest results:
 - `tests/pi_engine/test_s732_rvx3_replay_definitions.py`: `pytest exit 0, 9 passed, 0 failed` (`checks/tests_pi_engine_test_s732_rvx3_replay_definitions.py.log`).
 - `tests/pi_engine/test_xr_replicate.py`: `pytest exit 0, 24 passed, 0 failed` (`checks/tests_pi_engine_test_xr_replicate.py.log`).
 - `tests/core/test_api_cohort.py`: `pytest exit 0, 11 passed, 0 failed` (`checks/tests_core_test_api_cohort.py.log`).
-- `tests/core/test_d2_storage_owner_decides_missing.py`: `pytest exit 0, 6 passed, 0 failed` (`checks/tests_core_test_d2_storage_owner_decides_missing.py.log`).
+- `tests/core/test_d2_storage_owner_decides_missing.py`: `pytest exit 0, 4 passed, 0 failed` (`checks/tests_core_test_d2_storage_owner_decides_missing.py.log`).
 - `tests/core/test_patient_filter_correctness.py`: `pytest exit 0, 59 passed, 0 failed` (`checks/tests_core_test_patient_filter_correctness.py.log`).
 - `tests/core/test_review_source_integrity.py`: `pytest exit 0, 19 passed, 0 failed` (`checks/tests_core_test_review_source_integrity.py.log`).
 - `tests/core/test_storage_readers_validated.py`: `pytest exit 0, 14 passed, 0 failed` (`checks/tests_core_test_storage_readers_validated.py.log`).
