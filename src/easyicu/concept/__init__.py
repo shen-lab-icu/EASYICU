@@ -36,6 +36,7 @@ from ..storage_layout import StorageIntegrityError
 from ..utils.declared_units import UndeclaredUnitError
 from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
+from .mimic_ventilation import validate_chart_vent_definition, ventilation_episodes
 from .callbacks import ConceptCallbackContext, execute_concept_callback
 from .availability_signal import (
     ConceptAvailabilityRecord,
@@ -1472,6 +1473,10 @@ class ConceptResolver:
     def _raw_cache_scope(cls, kwargs: Optional[Mapping[str, object]]) -> object:
         hours = cls._pre_admission_hours_from_kwargs(kwargs)
         scope = None if hours is None else ("pre_admission_hours", hours)
+        if kwargs and "vent_definition" in kwargs:
+            scope = (scope, kwargs["vent_definition"])
+        if kwargs and (pins := kwargs.get("_definition_version_pins")):
+            scope = (scope, pins)
         if kwargs and kwargs.get('_preserve_sofa_score_grid', False):
             # A full-score respiratory table includes null time anchors that
             # must not be reused by a standalone respiratory request (or vice versa).
@@ -1874,6 +1879,12 @@ class ConceptResolver:
         _typed_absence_sink: Optional[TypedAbsenceSink] = None,
         **kwargs,  # Additional parameters for callbacks (e.g., win_length, worst_val_fun)
     ):
+        if "vent_definition" in kwargs:
+            if kwargs["vent_definition"] == "procedure_v1":
+                del kwargs["vent_definition"]
+            else:
+                validate_chart_vent_definition(data_source, kwargs["vent_definition"])
+
         names = [name for name in concept_names]
         defer_empty_columns_to_arrow = bool(
             kwargs.pop("_defer_empty_columns_to_arrow", False)
@@ -2974,6 +2985,13 @@ class ConceptResolver:
             verbose = False  # 批量加载时抑制verbose输出
         from .sicdb_sources import source_definition
 
+        # BEGIN NEE OPTION
+        option = kwargs.get("norepi_equiv_definition")
+        if concept_name == "norepi_equiv" and option is not None:
+            from .interval_nee import load_interval_nee
+
+            return load_interval_nee(data_source, patient_ids, option)
+        # END NEE OPTION
         definition = source_definition(self.dictionary[concept_name], data_source.config.name)
 
         _icu_window_memo: list = []
@@ -2992,6 +3010,25 @@ class ConceptResolver:
 
         # 🔧 FIX 2025-02-14: vent_ind 是特殊的 rec_cncpt - 它有 callback 且需要正确的 win_tbl 格式
         # 其他有 callback 的概念（如 gcs, sofa_*）可能有直接的数据源，应该优先使用直接加载
+        if concept_name in {"mech_vent", "vent_ind"} and "vent_definition" in kwargs:
+            frame = ventilation_episodes(data_source, vent_definition=kwargs["vent_definition"])
+            if patient_ids is not None:
+                stay_ids = self._expand_patient_ids(patient_ids, "stay_id", data_source, False)
+                frame = frame.loc[frame["stay_id"].isin(stay_ids)]
+            levels = {"InvasiveVent": "invasive", "NonInvasiveVent": "noninvasive"}
+            frame = frame.loc[frame["ventilation_status"].isin(levels)].copy()
+            frame["mech_vent"] = frame.pop("ventilation_status").map(levels)
+            frame["dur_var"] = (frame.pop("endtime") - frame["starttime"]).dt.total_seconds() / 3600
+            if concept_name == "vent_ind":
+                frame = frame.loc[frame.pop("mech_vent").eq("invasive")].assign(vent_ind=True)
+            _declare_dur_var_hours(frame)
+            if align_to_admission:
+                frame = self._align_time_to_admission(
+                    frame, data_source, ["stay_id"], "starttime",
+                    pre_admission_hours=self._pre_admission_hours_from_kwargs(kwargs),
+                )
+            return WinTbl(frame, ["stay_id"], "starttime", "dur_var", interval)
+
         use_recursive = False
         has_direct_source = False  # 标记是否有直接的表 source
         # 只有 vent_ind 必须使用 callback（R ricu 的行为）
@@ -6859,7 +6896,6 @@ class ConceptResolver:
         # so _ensure_concept_loaded can expand it with proper clamping.
         _any_win_tbl = getattr(definition, 'target', 'ts_tbl') == 'win_tbl'
         if _any_win_tbl and 'dur_var' in combined.columns and index_column:
-            from ..table import WinTbl
             # 🔧 FIX: Ensure dur_var is numeric (can become object after pd.concat with NaN)
             # pd.to_numeric on a timedelta column yields NANOSECONDS, which any
             # downstream unit reading would misread by ~10 orders of magnitude —
@@ -10300,6 +10336,15 @@ class ConceptResolver:
     ) -> ICUTable:
         # 🚀 优化：增强概念数据缓存（避免重复加载相同概念，如urine、vaso_ind、pafi）
         # 🔧 使用统一的 hash 函数，确保 list 和 dict 形式得到相同的 hash
+        # BEGIN NEE OPTION
+        option = kwargs.pop("norepi_equiv_definition", None)
+        kwargs.pop("norepi_option_digest", None)
+        if concept_name == "norepi_equiv" and option is not None:
+            from .definition_identity import norepi_option_digest
+
+            kwargs["norepi_equiv_definition"] = option
+            kwargs["norepi_option_digest"] = norepi_option_digest()
+        # END NEE OPTION
         patient_ids_hash = _compute_patient_ids_hash(patient_ids)
         agg_value = aggregators.get(concept_name, "auto")
         if agg_value in (None, "auto"):

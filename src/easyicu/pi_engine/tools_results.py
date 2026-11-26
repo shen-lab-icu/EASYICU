@@ -25,6 +25,7 @@ from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
 from easyicu.research_agent.literature import _CURATED, LiteratureBundle, manuscript_citable_keys
 from easyicu.research_agent.planning.method_literature import method_literature_citations
 from easyicu.research_agent.reporting.bibtex import render_bibtex
+from easyicu.research_agent.reporting import figure_claim_boundaries
 from easyicu.research_agent.reporting.latex import _LITERATURE_CITATION_PATTERN, scaffold_to_latex
 from easyicu.research_agent.reporting.manuscript_literature import verify_literature_reference_completeness
 from easyicu.research_agent.reporting.manuscript_sections import (
@@ -46,6 +47,7 @@ from .replication_artifacts import replication_artifacts
 from .validators_w2 import _measure
 
 _RESULTS = "results/result_tables.json"
+_FIGURE_AUDIT = "results/figure_claim_boundaries.json"
 _MARKDOWN = "manuscript/manuscript.md"
 _PDF = "manuscript/manuscript.pdf"
 _BIB = "manuscript/references.bib"
@@ -178,7 +180,7 @@ def _json_bytes(value: Any) -> bytes:
 
 def _read_results(ctx: ToolContext) -> ResultsDocument:
     with _open_artifact(ctx.workspace, _RESULTS) as handle:
-        return ResultsDocument.model_validate(json.load(handle))
+        return ResultsDocument.model_validate(json.load(handle), context={"min_cell": ctx.config.min_cell})
 
 
 def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
@@ -204,6 +206,53 @@ def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
             reason = f"{rule['action']} {rule['key']} (missing_policy={rule['missing_policy']})"
         flow.append(FlowStep(step=step, reason=reason, **counts))
     return flow
+
+
+def _write_figure_boundaries(document: ResultsDocument, ctx: ToolContext) -> None:
+    from .discovery_safeguards import _BINDINGS, _events, _registered_spec
+    from .validators import _read
+
+    root = ctx.workspace
+    receipts = _events(ctx, _BINDINGS)
+    ideas = (row["idea_id"] for row in receipts if row["event"] == "freeze")
+    specs = (_registered_spec(ctx, idea, receipts) for idea in ideas)
+    protocols = {digest: spec for spec, digest, _ in specs}
+    methods = {}
+    for call in read_analysis(ctx)["analyses"]:
+        if call["tool"].startswith("pe_methods_"):
+            methods.update(dict.fromkeys(call.get("files", []), call))
+
+    def load(path: Path) -> tuple[bytes, Any, bool, Path]:
+        relative = _figure_path(path.relative_to(root).as_posix())
+        call = methods.get(str(relative))
+        artifact = relative if call else relative.with_suffix(".figure_contract.json")
+        with _open_artifact(root, str(relative)):
+            raw = _read(root, str(artifact))
+        if not call:
+            return raw, json.loads(raw), False, root / artifact
+        bound = (protocol := protocols.get(call.get("figure_spec_hash"))) is not None
+        args = call["effective_arguments"]
+        role = (protocol.kind or "frozen") if bound else "exploratory"
+        model = args.get("model", {})
+        threshold = 0 if model.get("treatment") or model.get("group_by") else 1
+        adjusted = len(model.get("covariates") or ()) > threshold or model.get("strata")
+        adjust = "adjusted" if adjusted else "unadjusted"
+        ids = [estimate["id"] for estimate in call["estimates"]]
+        claim = f"{role} {adjust} {call['tool']} on {args['table_path']}: {ids}."
+        if bound and protocol.estimand:
+            claim += f" Estimand: {protocol.estimand}."
+        fields = {
+            "core_claim": claim,
+            "panels": [{"panel_id": "A", "claim": claim}],
+            "cannot_prove": "The recorded analysis alone cannot establish causality or transportability.",
+        }
+        return raw, fields, bound, path
+
+    paths = [root / p for p in dict.fromkeys(document.figures)]
+    audit = figure_claim_boundaries.build_figure_claim_boundary_audit(
+        plan=None, run_dir=root, paths=paths, read_contract=load
+    )
+    _write_artifact(root, _FIGURE_AUDIT, audit.model_dump_json().encode())
 
 
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
@@ -240,12 +289,20 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         try:
             merged = prior | updates
             merged["cohort_flow"] = merged.get("cohort_flow") or _builder_flow(ctx)
-            document = ResultsDocument.model_validate(merged)
+            merged["min_cell"] = max(prior.get("min_cell", 10), ctx.config.min_cell)
+            document = ResultsDocument.model_validate(merged, context={"min_cell": ctx.config.min_cell})
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
+        if document.figures:
+            try:
+                _write_figure_boundaries(document, ctx)
+            except (OSError, ValueError, AuthorityFilesystemError):
+                return _error("figure_boundary_write_failed", "Figure audit failed.")
+        elif prior.get("figures"):
+            (ctx.workspace / _FIGURE_AUDIT).unlink(missing_ok=True)
         _write_artifact(ctx.workspace, _RESULTS, payload)
-    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
+    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS, _FIGURE_AUDIT] if document.figures else [_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
 
 
 def _curated_citations() -> dict[str, CitationRecord]:
@@ -310,29 +367,91 @@ def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, 
     return records
 
 
+_CJK_TERMS = {
+    "重症监护": "intensive care icu",
+    "脓毒症 败血症 敗血症 패혈증": "sepsis",
+    "感染性休克": "septic shock",
+    "机械通气 人工呼吸 인공호흡": "mechanical ventilation",
+    "呼吸衰竭": "respiratory failure",
+    "急性呼吸窘迫综合征": "acute respiratory distress syndrome ards",
+    "呼气末正压": "positive end expiratory pressure peep",
+    "潮气量": "tidal volume",
+    "拔管": "extubation",
+    "急性肾损伤": "acute kidney injury aki",
+    "肾脏替代": "renal replacement",
+    "透析": "dialysis",
+    "升压药": "vasopressor vasopressors",
+    "去甲肾上腺素": "norepinephrine",
+    "乳酸": "lactate",
+    "血流动力学": "hemodynamic hemodynamics",
+    "死亡率": "mortality",
+    "生存": "survival",
+    "预后": "prognosis",
+}
+_LIT_STOPWORDS = frozenset("a an and are as at by for from in is of on or the to with".split())
+_CJK_TEXT = r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+_LIT_WORD = re.compile(rf"[{_CJK_TEXT}]+|[^\W_{_CJK_TEXT}]+")
+
+
+def _lit_tokens(text: str) -> list[str]:
+    tokens = _LIT_WORD.findall(text.casefold())
+    for aliases, english in _CJK_TERMS.items():
+        if any(term in text for term in aliases.split()):
+            tokens.extend(english.split())
+    return [token for token in tokens if token not in _LIT_STOPWORDS]
+
+
 def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> ToolResult:
-    words = params.query.casefold().split()
+    from collections import Counter
+    from math import log1p
+
+    legacy_words = params.query.casefold().split()
+    terms = set(_lit_tokens(params.query))
     packet = _packet_citations(ctx)
     records = {key: record for key, (record, _, _) in packet.items()}
     for key, record in _curated_citations().items():
         records.setdefault(key, record)
     metadata = {"title", "year", "authors", "venue", "doi", "pmid", "url"}
     matches = {}
+    docs = {}
     for key, record in records.items():
         abstract = packet[key][2] if key in packet else ""
-        if not all(word in f"{key} {record.title} {record.venue or ''} {abstract}".casefold() for word in words):
+        heading = f"{key} {record.title}"
+        body = f"{record.venue or ''} {abstract}"
+        freq = Counter(_lit_tokens(heading) * 2 + _lit_tokens(body))
+        haystack = f"{heading} {body}".casefold()
+        exact = all(word in haystack for word in legacy_words)
+        docs[key] = (freq, abstract, exact)
+    size = len(docs)
+    lengths = [sum(freq.values()) for freq, _, _ in docs.values()]
+    average = sum(lengths) / max(1, size) or 1
+    df = Counter(t for freq, _, _ in docs.values() for t in terms.intersection(freq))
+    idf = {t: log1p((size - count + 0.5) / (count + 0.5)) for t, count in df.items()}
+    ranked = {}
+    for key, (freq, _, exact) in docs.items():
+        if exact:
+            ranked[key] = (0, 0.0, "")
             continue
+        hits = sorted(terms.intersection(freq))
+        if not hits:
+            continue
+        norm = 1.2 * (0.25 + 0.75 * sum(freq.values()) / average)
+        score = sum(idf[t] * (2.2 * freq[t]) / (freq[t] + norm) for t in hits)
+        ranked[key] = (1, -score, key)
+    for key in sorted(ranked, key=ranked.__getitem__)[: params.limit]:
+        record = records[key]
+        abstract = docs[key][1]
         item = record.model_dump(include=metadata, exclude_none=True)
         for field in ("year", "pmid"):
             if re.fullmatch(r"[0-9]{1,12}", item.get(field, "")):
                 item[field] = int(item[field])
         snippets = (part[:600].strip() for part in re.split(r"\r?\n|(?<=[.!?])\s+", abstract))
-        if snippet := max((part for part in snippets if part and not _unsafe_text(part)),
-                          key=lambda part: sum(word in part.casefold() for word in words), default=""):
+        safe = (part for part in snippets if part and not _unsafe_text(part))
+        # Stable sorting breaks token-overlap ties by legacy substring overlap.
+        safe = sorted(safe, key=lambda s: -sum(word in s.casefold() for word in legacy_words))
+        if snippet := max(safe, key=lambda s: len(terms & set(_lit_tokens(s))), default=""):
             item["abstract"] = snippet
         matches[key] = item
-        if len(matches) == params.limit:
-            break
     return ToolResult(status="ok", summary="Searched the offline literature sources.", data={"citations": matches})
 
 
@@ -457,7 +576,7 @@ def _analysis_status(document, ctx):
     for endpoint in protocol.endpoints:
         candidates = {"open"}
         for estimate in (item for item in document.estimates if item.endpoint_id == endpoint.id):
-            status = estimate.completion_status(ctx.config.min_cell).replace(
+            status = estimate.status.replace(
                 "completed_with_suppression", "suppressed"
             )
             if status == "not_estimable":
@@ -489,6 +608,12 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
         value = design.get(label)
         if value is not None:
             lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
+    if spec := protocol.exposure:
+        fields = spec.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        lines.append(f"- Exposure: {_display(fields)}")
+    if trial := design.get("target_trial"):
+        keys = ("treatment", "strategies", "time_zero", "grace_period")
+        lines.append(f"- Target trial: {_display({key: trial[key] for key in keys})}")
     states = {key: state for state, keys in coverage.get("endpoints", {}).items() for key in keys}
     for endpoint in protocol.endpoints or ():
         fields = endpoint.model_dump(mode="json", exclude={"id", "outcome"}, exclude_none=True)
@@ -520,22 +645,38 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     for call in journal.get("analyses", ()):
         arguments = {**(call.get("arguments") or {}), **(call.get("effective_arguments") or {})}
         table = arguments.pop("table_path", None)
-        if "matching" in call:
-            arguments["matching"] = call["matching"]
-        if "tte_methods" in call:
-            arguments["tte_methods"] = call["tte_methods"]
+        for key in ("matching", "weighting", "balance_summary", "tte_methods"):
+            if key in call:
+                arguments[key] = call[key]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
+        if call["tool"] == "pe_methods_describe" and arguments.get("model", {}).get("p_values_required"):
+            names = {r[-1] for t in call.get("tables", ()) for r in t["rows"]}
+            refs = {"welch_t": "Welch (1947)", "chi_square": "Pearson chi-square"}
+            for name in sorted(n for n in names if n and not n.startswith("not_")):
+                calls.append(f"- Table 1: {refs.get(name, name)}.".replace("_", " "))
     identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
     if not identity:
         with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:
             identity = json.load(handle)
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
+    protocol = latest_protocol(ctx)
+    roles = {definition.key: definition.role for definition in document.definitions}
+    if protocol:
+        endpoints = protocol.endpoints or []
+        roles.update((col.key, "covariate") for col in protocol.covariates)
+        roles.update((ep.outcome.key, "outcome") for ep in endpoints)
+        roles.update((ep.exposure, "exposure") for ep in endpoints if ep.exposure)
+        roles[protocol.outcome.key] = "outcome"
+        if trial := protocol.target_trial:
+            roles.update(dict.fromkeys(trial.treatment.concepts, "exposure"))
+        if exposure := protocol.exposure:
+            roles[exposure.key] = "exposure"
     sections = {
-        "Design": _render_design(latest_protocol(ctx), coverage, document, ctx),
+        "Design": _render_design(protocol, coverage, document, ctx),
         "Cohort": render_cohort(builds) or "Cohort not recorded.",
-        "Definitions": render_definitions(builds) or "Definitions not recorded.",
+        "Definitions": render_definitions(builds, roles) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
     }
     sections["Statistical analysis"] += (
@@ -586,6 +727,31 @@ def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str
     return items
 
 
+def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[str, list[str]]:
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    if not protocol or not protocol.endpoints:
+        return {}
+    primary = [item for item in protocol.endpoints if item.priority == "primary"]
+    names = [item.outcome.key.removeprefix("custom:") for item in primary]
+    labels = [(item.id, name if names.count(name) == 1 else item.id) for item, name in zip(primary, names, strict=True)]
+
+    def words(text: str) -> str:
+        return " " + re.sub(r"[\W_]+", " ", text.casefold()).strip() + " "
+
+    def mentions(body: str, *labels: str) -> bool:
+        aliases = "|".join(words(label).strip() or r"(?!)" for label in labels)
+        return bool(re.search(rf"(?<![a-z0-9])(?:{aliases})(?![a-z0-9])", body))
+
+    missing = {}
+    for section in ("abstract", "results"):
+        body = words(prose[section])
+        if gaps := [pair[0] for pair in labels if not mentions(body, *pair)]:
+            missing[section] = gaps
+    return missing
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -599,6 +765,8 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 for spec in manuscript_section_specs()
             }
             coverage = _analysis_status(document, ctx)
+            if gaps := _missing_primary_endpoints(prose, ctx):
+                coverage["missing_primary_endpoints"] = gaps
             sections["methods"] += _recorded_methods(document, ctx, coverage)
             markdown = _assemble_scientific_sections(sections)
             completed = coverage["analysis_status"] != "not_completed"
@@ -655,7 +823,7 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         missing[path] = {"code": code, "explanation": explanation}
 
     def suppressed(value: int | None) -> bool:
-        return value is not None and value < ctx.config.min_cell
+        return value is not None and value < max(document.min_cell, ctx.config.min_cell)
 
     def count(value: int | None, path: str, reason: str = "The count was not reported.") -> int | None:
         if suppressed(value):
@@ -703,8 +871,6 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
     for estimate in document.estimates:
         path = f"estimates.{estimate.id}"
         row = estimate.model_dump(exclude={"ci_low", "ci_high"}, exclude_none=True)
-        if "status" in row:
-            row["status"] = estimate.completion_status(ctx.config.min_cell)
         hide = (
             suppressed(estimate.n)
             or suppressed(estimate.events)
@@ -748,7 +914,15 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         "estimates": estimates,
         "intervals": intervals,
         "missing_reasons": missing,
+        **_landmark_metadata(ctx),
     }
+
+
+def _landmark_metadata(ctx: ToolContext) -> dict[str, Any]:
+    from .validators_w2 import _timing_records
+
+    *_, hours = _timing_records(ctx)
+    return {"landmark_hours": hours, "time_origin": "icu_landmark"} if hours else {}
 
 
 def _file_entry(relative: str, payload: bytes) -> dict[str, str | int]:

@@ -60,6 +60,7 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None,
     return identity
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
+_QUESTIONNAIRE_TOOL = '{"name":"questionnaire","description":"Confirm data_source, study_design, or export checkpoint.","parameters":{"type":"object","required":["questions"],"properties":{"confirm_point":{"type":"string","enum":["data_source","study_design","export"]},"questions":{"type":"array","items":{"type":"object","required":["id","prompt","options"],"properties":{"id":{"type":"string"},"prompt":{"type":"string"},"options":{"type":"array","items":{"type":"object","required":["value","label"],"properties":{"value":{"type":"string"},"label":{"type":"string"}}}},"recommended":{"type":"string"}}}},"payload":{"type":"object","properties":{}}}}}'
 
 
 def normalize_cpus_spec(spec: str | None) -> str | None:
@@ -139,6 +140,8 @@ def prepare_pi_config_bundle(
     bundle = root / "pi_config"
     bundle.mkdir(mode=0o700, exist_ok=True)
     catalog_entries = list(registry.catalog(config))
+    if "questionnaire" not in config.disabled_tools:
+        catalog_entries.append(json.loads(_QUESTIONNAIRE_TOOL))
     catalog_path, prompt_path, skills_dst = bundle / "tool_catalog.json", bundle / "system_prompt.md", bundle / "pi_skills"
     catalog_bytes = json.dumps(catalog_entries, separators=(",", ":")).encode("utf-8")
     if not stub and len(catalog_bytes) > 120_000:
@@ -205,7 +208,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
         for name in ("runtime", "runtime/home", "runtime/tmp", "bridge", "private"):
             (root / name).mkdir(mode=0o700)
         bridge = root / "bridge"
-        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8, subagents=config.subagents)
+        cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8, subagents=config.subagents, bound_db=stage.get("db"), questionnaire_enabled="questionnaire" not in config.disabled_tools)
         agent_hidden, compute_hidden = leak_probe(cmd[: cmd.index("--")], target_paths()), compute_leak_probe(root, stage, config)
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
@@ -223,7 +226,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             gateway.stamp("event_msg", "task_started")
             gateway.audit(events_sink, {"type": "task.started", "timestamp": event_time() if locked else started_utc, "qid": qid, "arm": arm})
             try:
-                with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                with (root / "codex.stderr.log").open("wb") as stderr, subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr) as proc:
                     expected = pi_sandbox._cmdline(proc.pid)
                     try:
                         proc.wait(timeout=wall_seconds)
@@ -240,8 +243,18 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             gateway.write_replay(root / "work/code/pe_tool_replay.py")
             if not locked:
                 gateway.write_failed_calls(root / "failed_tool_calls.json")
-            failure = failure or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
-            exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
+            rt_path = root / "runtime/receipts/run_receipt.json"
+            try:
+                rt_data = json.loads(rt_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                rt_data = {}
+            if not isinstance(rt_data, dict):
+                rt_data = {}
+            rt_stop = rt_data.get("stop_reason")
+            rt_stop = rt_stop if rt_stop in {"budget_exhausted", "wall_clock"} else None
+            failure = failure or rt_stop or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
+            cap_hit = failure in {"wall_clock", "budget_exhausted"}
+            exit_code = 124 if cap_hit else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
             kind = "synthetic" if stage.get("source_version") == "synthetic" else "public_demo"
@@ -263,14 +276,15 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 "elapsed_seconds": elapsed,
                 "timing": timing_data,
             }
-            if config.subagents and (rt_receipt := root / "runtime/receipts/run_receipt.json").is_file():
-                rt_data = json.loads(rt_receipt.read_text(encoding="utf-8"))
+            if config.subagents and rt_data:
                 for key in ("review_rounds", "review_cap_hits"):
                     if key in rt_data:
                         receipt[key] = rt_data[key]
+            if rt_stop:
+                receipt["stop_reason"] = rt_stop
             write_run_receipt(root, receipt)
             bridge_deliverables(root, stage, receipt)
-            meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": failure == "wall_clock", "cap_kind": "wall_clock" if failure == "wall_clock" else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
+            meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": cap_hit, "cap_kind": failure if cap_hit else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
     if not skip_collect:
         collect_mod.collect_run(root)
     return exit_code

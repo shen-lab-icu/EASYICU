@@ -264,6 +264,17 @@ def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any
 def write_run_receipt(run: Path, receipt: dict[str, Any]) -> Path:
     dest = run / "work/receipts/run_receipt.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if "confirmations" not in receipt:
+        carried: list[Any] = []
+        for p in (dest, run / "runtime/receipts/run_receipt.json"):
+            try:
+                raw = json.loads(p.read_text("utf-8")) if _has_file(p) else {}
+            except (OSError, ValueError):
+                raw = {}
+            if isinstance(raw, dict) and isinstance(raw.get("confirmations"), list):
+                carried.extend(raw["confirmations"])
+        if carried:
+            receipt = {**receipt, "confirmations": carried}
     import_s2432("meter").write_json(dest, receipt)
     return dest
 

@@ -336,3 +336,90 @@ def test_native_methods_reject_invalid_labels(ctx, monkeypatch, label, value):
     assert direct["error_code"] == "pe_invalid_arguments"
     assert not read_analysis(ctx)["analyses"]
     assert [json.loads(line)["status"] for line in ctx.guard_log.read_text().splitlines()] == ["blocked"] * 2
+
+
+@pytest.mark.parametrize("value", [9, True, None, 10.0, "10"])
+def test_estimate_rejects_invalid_context_min_cell(value):
+    from easyicu.pi_engine.contracts import Estimate
+    with pytest.raises(ValueError, match="privacy: min_cell"):
+        Estimate.model_validate(estimate(), context={"min_cell": value})
+
+
+def test_first_results_read_rejects_copied_config_below_floor(ctx):
+    from easyicu.pi_engine.validators import _read_results
+    assert record(ctx, estimate())["status"] == "ok"
+    weakened = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 9}))
+    with pytest.raises(ValueError, match="privacy: min_cell"):
+        _read_results(weakened)
+    from easyicu.pi_engine.contracts import Estimate
+    from easyicu.pi_engine.guard import guard_output
+
+    with pytest.raises(ValueError):
+        Estimate.model_validate(estimate(n=9, estimate=1.2)).completion_status(weakened.config.min_cell)
+    assert guard_output({"status": "ok", "data": {"n": 9, "estimate": 1.2}}, weakened)[0]["status"] == "error"
+
+
+def test_g2b_configured_cell_status(ctx):
+    ctx = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 30}))
+    row = estimate(endpoint_id="primary", n=40, events=20, status="completed_with_suppression")
+    assert record(ctx, row)["status"] == "ok"
+    assert record(ctx, estimate("another"))["status"] == "ok"
+    path = ctx.workspace / "results/result_tables.json"
+    assert json.loads(path.read_text())["estimates"][0]["status"] == "completed_with_suppression"
+    assert dispatch("pe_validators_flow", {}, ctx)["status"] == "ok"
+    assert export(ctx)
+
+
+@pytest.mark.parametrize("endpoint", ({}, {"endpoint_id": "primary"}))
+def test_g2b_recorded_cell_survives_default_export(ctx, endpoint):
+    high = replace(ctx, config=EngineConfig(engine="pi", min_cell=20))
+    assert record(high, estimate(n=40, events=15, estimate=1.5, **endpoint))["status"] == "ok"
+    assert dispatch("pe_export_package", {}, ctx)["status"] == "ok"
+    row = json.loads((ctx.workspace / "deliverables/result_tables.json").read_text())["estimates"][0]
+    assert row["estimate"] is None and row["events"] is None
+    assert json.loads((ctx.workspace / "results/result_tables.json").read_text())["min_cell"] == 20
+
+
+def test_g2b_sandbox_receipt_keeps_published_contract(ctx, monkeypatch):
+    name = "pe_sandbox_run_python"
+    schema = next(tool["parameters"] for tool in registry.catalog(ctx.config) if tool["name"] == name)
+    assert schema["required"] == ["code"] and not schema["additionalProperties"]
+    assert set(schema["properties"]) == {"code"}
+    stub_tool(monkeypatch, name, ToolResult(status="ok", summary="Synthetic", data={"aggregates": {"e1": {"n": "<10"}}}))
+    args = {"code": "pass"}
+    assert dispatch_recorded(name, {**args, "endpoint_id": "e1", "roles": {"outcome": "icu_death"}}, ctx)["status"] == "error"
+    assert dispatch_recorded(name, args, ctx)["status"] == "ok"
+    assert read_analysis(ctx)["analyses"] == [{"tool": name}]
+
+
+def test_g2b_primary_endpoint_sections(ctx, monkeypatch):
+    from types import SimpleNamespace
+
+    from easyicu.pi_engine import tools_results
+
+    freeze(
+        ctx, monkeypatch, {"id": "28-day mortality", "outcome": {"key": "mort_28d"}},
+        {"id": "follow-up", "outcome": {"key": "icu_death"}},
+        {"id": "duplicate A", "outcome": {"key": "shared"}},
+        {"id": "duplicate B", "outcome": {"key": "shared"}},
+        {"id": "secondary", "priority": "secondary", "outcome": {"key": "secondary"}},
+    )
+    assert record(ctx, estimate(endpoint_id="primary"))["status"] == "ok"
+    pdf = ctx.workspace / "synthetic.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(tools_results, "render_pdf_for_run", lambda **_: SimpleNamespace(success=True, pdf_path=pdf))
+    sections = dict.fromkeys(
+        ("title", "abstract", "introduction", "methods", "results", "discussion", "limitations", "conclusion"),
+        "Synthetic 28-day mortality. 主要终点icu_death如下。Duplicate A and duplicate B.",
+    )
+    tool = "pe_results_write_manuscript"
+    for section in ("abstract", "results"):
+        result = dispatch(tool, {"sections": {**sections, section: "Synthetic prose."}}, ctx)
+        assert result["status"] == "ok"
+        assert result["data"]["missing_primary_endpoints"] == {
+            section: ["28-day mortality", "follow-up", "duplicate A", "duplicate B"],
+        }
+    result = dispatch(tool, {"sections": {**sections, "results": "Mort 28d, follow-upstream and shared."}}, ctx)
+    assert result["data"]["missing_primary_endpoints"] == {"results": ["follow-up", "duplicate A", "duplicate B"]}
+    covered = dispatch(tool, {"sections": sections}, ctx)
+    assert covered["status"] == "ok" and "missing_primary_endpoints" not in covered["data"]

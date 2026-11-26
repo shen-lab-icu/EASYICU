@@ -2,6 +2,8 @@
 
 ## 0.1.5 — unreleased
 
+- Figure 2 canonical9 benchmark retired from the live suite (not used by the current manuscript); v3/v4 verified from their seals only.
+
 - Default change — positive-only concepts in windowed builds now assessable-negative.
 
 - Known issue: in an export of selected modules, longitudinal modules need `outcome`
@@ -10,6 +12,10 @@
   `native_export_time_bounds_dependency_missing`, and a missing `demographics` stops
   eICU `ventilator` with a `ValueError`. The default module selection includes both.
   See `docs/extraction_resource_strategy.md`, item 12.
+
+### Fixes
+
+- Nephrotoxin co-exposure (`vancomycin_piperacillin_tazobactam`) returns a typed `not_evaluable` result when a required component is missing. Valid results are unchanged (S2968).
 
 ## 0.1.4 — 2026-11-21 — pre-release
 

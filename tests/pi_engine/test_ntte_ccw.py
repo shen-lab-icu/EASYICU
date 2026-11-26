@@ -6,7 +6,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ResultsDocument
 from easyicu.pi_engine.discovery_safeguards import _primary
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.registry import catalog
@@ -99,7 +99,11 @@ def test_ccw_eligibility_and_aggregate_receipt(trial):
         "analysis_positions",
     ):
         assert marker not in payload
-    methods = _recorded_methods(None, ctx, {"analysis_status": "ok"})
+    document = ResultsDocument(
+        question="Synthetic study", database="synthetic",
+        cohort_flow=[], definitions=[], estimates=[],
+    )
+    methods = _recorded_methods(document, ctx, {"analysis_status": "ok"})
     assert "tte_ccw_initiate_vs_defer@1" in methods
     assert "untruncated IPC weights" in methods
     assert "k182" in methods and "kwv254" in methods

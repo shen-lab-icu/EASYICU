@@ -1,0 +1,1770 @@
+{
+  "abdominal_circumference": {
+    "concept_definition_digest": "9b4eb68a70e3",
+    "definition_id": "abdominal_circumference@v1"
+  },
+  "abx": {
+    "concept_definition_digest": "b3b8b5346559",
+    "definition_id": "abx@v1"
+  },
+  "acetazolamide": {
+    "concept_definition_digest": "68af1e5dbf70",
+    "definition_id": "acetazolamide@v1"
+  },
+  "acute_rrt_input": {
+    "concept_definition_digest": "0ed4d6835c2b",
+    "definition_id": "acute_rrt_input@2026-08-19"
+  },
+  "adh_rate": {
+    "concept_definition_digest": "eab301857c5b",
+    "definition_id": "adh_rate@v1"
+  },
+  "adh_rate_max": {
+    "concept_definition_digest": "8fd4e3a3f8f3",
+    "definition_id": "adh_rate_max@v1"
+  },
+  "adm": {
+    "concept_definition_digest": "cb05c0e00ee4",
+    "definition_id": "adm@v1"
+  },
+  "adv_resp": {
+    "concept_definition_digest": "69c046218795",
+    "definition_id": "adv_resp@v1"
+  },
+  "age": {
+    "concept_definition_digest": "b735c008e3d1",
+    "definition_id": "age@v1"
+  },
+  "alb": {
+    "concept_definition_digest": "5588a407c61b",
+    "definition_id": "alb@v1"
+  },
+  "albumin_iv": {
+    "concept_definition_digest": "20e707b361ce",
+    "definition_id": "albumin_iv@v1"
+  },
+  "alp": {
+    "concept_definition_digest": "2096187ccd3b",
+    "definition_id": "alp@v1"
+  },
+  "alt": {
+    "concept_definition_digest": "3649ced1ab68",
+    "definition_id": "alt@v1"
+  },
+  "amiodarone": {
+    "concept_definition_digest": "296cae8c1ffc",
+    "definition_id": "amiodarone@v1"
+  },
+  "ammonia": {
+    "concept_definition_digest": "4c9d831ec674",
+    "definition_id": "ammonia@v1"
+  },
+  "amylase": {
+    "concept_definition_digest": "3ae30c6674e6",
+    "definition_id": "amylase@v1"
+  },
+  "angiotensin_ii_rate": {
+    "concept_definition_digest": "54348bb638e0",
+    "definition_id": "angiotensin_ii_rate@v1"
+  },
+  "angiotensin_ii_rate_max": {
+    "concept_definition_digest": "09030139cdaf",
+    "definition_id": "angiotensin_ii_rate_max@v1"
+  },
+  "anion_gap": {
+    "concept_definition_digest": "8893d752217f",
+    "definition_id": "anion_gap@v1"
+  },
+  "apache_iv": {
+    "concept_definition_digest": "abc7e05db659",
+    "definition_id": "apache_iv@v1"
+  },
+  "apache_iv_pred_hosp_mort": {
+    "concept_definition_digest": "35876338c4b2",
+    "definition_id": "apache_iv_pred_hosp_mort@v1"
+  },
+  "apixaban": {
+    "concept_definition_digest": "900f92b7e37b",
+    "definition_id": "apixaban@v1"
+  },
+  "aspirin": {
+    "concept_definition_digest": "af241e417c7a",
+    "definition_id": "aspirin@v1"
+  },
+  "ast": {
+    "concept_definition_digest": "edf98ea237a4",
+    "definition_id": "ast@v1"
+  },
+  "avpu": {
+    "concept_definition_digest": "17f5fa94f2b8",
+    "definition_id": "avpu@v1"
+  },
+  "basos": {
+    "concept_definition_digest": "6a3dbdfd5f7d",
+    "definition_id": "basos@v1"
+  },
+  "be": {
+    "concept_definition_digest": "b728368c2310",
+    "definition_id": "be@v1"
+  },
+  "be_venous": {
+    "concept_definition_digest": "8f111cf3d5e1",
+    "definition_id": "be_venous@v1"
+  },
+  "beta2_microglobulin_urine": {
+    "concept_definition_digest": "8be0c1824253",
+    "definition_id": "beta2_microglobulin_urine@v1"
+  },
+  "bicar": {
+    "concept_definition_digest": "31440a6355d3",
+    "definition_id": "bicar@v1"
+  },
+  "bicarb": {
+    "concept_definition_digest": "d0ec305680e3",
+    "definition_id": "bicarb@v1"
+  },
+  "bicarbonate": {
+    "concept_definition_digest": "c4d612ca298d",
+    "definition_id": "bicarbonate@v1"
+  },
+  "bili": {
+    "concept_definition_digest": "761a7db62ef5",
+    "definition_id": "bili@v1"
+  },
+  "bili_dir": {
+    "concept_definition_digest": "d621bca57f24",
+    "definition_id": "bili_dir@v1"
+  },
+  "bmi": {
+    "concept_definition_digest": "f0f0851f9016",
+    "definition_id": "bmi@v1"
+  },
+  "bnd": {
+    "concept_definition_digest": "c8ce6226c7e8",
+    "definition_id": "bnd@v1"
+  },
+  "bnp": {
+    "concept_definition_digest": "0acb277eb536",
+    "definition_id": "bnp@v1"
+  },
+  "bps": {
+    "concept_definition_digest": "849fd64e05c3",
+    "definition_id": "bps@v1"
+  },
+  "bun": {
+    "concept_definition_digest": "a8a3b4f544b4",
+    "definition_id": "bun@v1"
+  },
+  "bun_creatinine_ratio": {
+    "concept_definition_digest": "5d17e0f8a5f6",
+    "definition_id": "bun_creatinine_ratio@v1"
+  },
+  "bun_qc": {
+    "concept_definition_digest": "783a1ab9ad0a",
+    "definition_id": "bun_qc@v1"
+  },
+  "bun_raw": {
+    "concept_definition_digest": "bfe7e02851ec",
+    "definition_id": "bun_raw@v1"
+  },
+  "ca": {
+    "concept_definition_digest": "0b90ebfde99a",
+    "definition_id": "ca@v1"
+  },
+  "cai": {
+    "concept_definition_digest": "e8d99302314d",
+    "definition_id": "cai@v1"
+  },
+  "cai_ph74": {
+    "concept_definition_digest": "a0190c129b75",
+    "definition_id": "cai_ph74@v1"
+  },
+  "calcium_iv": {
+    "concept_definition_digest": "2aae7851ee2c",
+    "definition_id": "calcium_iv@v1"
+  },
+  "cam_icu": {
+    "concept_definition_digest": "5f785f72a92f",
+    "definition_id": "cam_icu@v1"
+  },
+  "cholesterol": {
+    "concept_definition_digest": "b29ca1d9cebe",
+    "definition_id": "cholesterol@v1"
+  },
+  "ci": {
+    "concept_definition_digest": "27435ca8c365",
+    "definition_id": "ci@v1"
+  },
+  "cisatracurium": {
+    "concept_definition_digest": "1c03f9b6a5f0",
+    "definition_id": "cisatracurium@v1"
+  },
+  "ck": {
+    "concept_definition_digest": "df25be2dc888",
+    "definition_id": "ck@v1"
+  },
+  "ckmb": {
+    "concept_definition_digest": "ada645b5595b",
+    "definition_id": "ckmb@v1"
+  },
+  "ckmb_activity": {
+    "concept_definition_digest": "dda3b4ec4a2d",
+    "definition_id": "ckmb_activity@v1"
+  },
+  "ckmb_hirid_raw": {
+    "concept_definition_digest": "f813790104b4",
+    "definition_id": "ckmb_hirid_raw@v1"
+  },
+  "cl": {
+    "concept_definition_digest": "122ca1a8f64d",
+    "definition_id": "cl@v1"
+  },
+  "co": {
+    "concept_definition_digest": "b7858e7c88d5",
+    "definition_id": "co@v1"
+  },
+  "co2_tidal": {
+    "concept_definition_digest": "892753262d7f",
+    "definition_id": "co2_tidal@v1"
+  },
+  "colloid_input_ml": {
+    "concept_definition_digest": "48be8b58f071",
+    "definition_id": "colloid_input_ml@v1"
+  },
+  "compliance": {
+    "concept_definition_digest": "452713c73150",
+    "definition_id": "compliance@v1"
+  },
+  "corrected_calcium": {
+    "concept_definition_digest": "230938741757",
+    "definition_id": "corrected_calcium@v1"
+  },
+  "cort": {
+    "concept_definition_digest": "77d87d486c8e",
+    "definition_id": "cort@v1"
+  },
+  "cortisol": {
+    "concept_definition_digest": "1121c42120f1",
+    "definition_id": "cortisol@v1"
+  },
+  "crea": {
+    "concept_definition_digest": "c8a733854b7f",
+    "definition_id": "crea@v1"
+  },
+  "crea_clearance_measured": {
+    "concept_definition_digest": "6ca1dd0c529c",
+    "definition_id": "crea_clearance_measured@v1"
+  },
+  "crea_qc": {
+    "concept_definition_digest": "e00809ecdadf",
+    "definition_id": "crea_qc@v1"
+  },
+  "crea_raw": {
+    "concept_definition_digest": "8d39b611ac3c",
+    "definition_id": "crea_raw@v1"
+  },
+  "crp": {
+    "concept_definition_digest": "b259b8cd7a59",
+    "definition_id": "crp@v1"
+  },
+  "crrt_blood_flow": {
+    "concept_definition_digest": "7701bfdf5c56",
+    "definition_id": "crrt_blood_flow@v1"
+  },
+  "crrt_blood_flow_set": {
+    "concept_definition_digest": "6dfe5a51b1e4",
+    "definition_id": "crrt_blood_flow_set@v1"
+  },
+  "crrt_citrate_flow": {
+    "concept_definition_digest": "79f98d0a9d46",
+    "definition_id": "crrt_citrate_flow@v1"
+  },
+  "crrt_dialysate_flow": {
+    "concept_definition_digest": "1e3b4b589bf9",
+    "definition_id": "crrt_dialysate_flow@v1"
+  },
+  "crrt_dilution_mode_set": {
+    "concept_definition_digest": "7be3ae544006",
+    "definition_id": "crrt_dilution_mode_set@v1"
+  },
+  "crrt_mode_input": {
+    "concept_definition_digest": "bce15871123b",
+    "definition_id": "crrt_mode_input@d20b49a71ebb8cafc6febb0821432778592192d5"
+  },
+  "crrt_replacement_flow": {
+    "concept_definition_digest": "2d26a54f0a78",
+    "definition_id": "crrt_replacement_flow@v1"
+  },
+  "crrt_replacement_flow_set": {
+    "concept_definition_digest": "3ab638094515",
+    "definition_id": "crrt_replacement_flow_set@v1"
+  },
+  "crrt_replacement_post_flow": {
+    "concept_definition_digest": "ef699ff3aaf0",
+    "definition_id": "crrt_replacement_post_flow@v1"
+  },
+  "crrt_replacement_post_flow_set": {
+    "concept_definition_digest": "9aa8c571bd9f",
+    "definition_id": "crrt_replacement_post_flow_set@v1"
+  },
+  "crrt_replacement_pre_flow": {
+    "concept_definition_digest": "98a3b4fade75",
+    "definition_id": "crrt_replacement_pre_flow@v1"
+  },
+  "crrt_replacement_pre_flow_set": {
+    "concept_definition_digest": "a8036e76165c",
+    "definition_id": "crrt_replacement_pre_flow_set@v1"
+  },
+  "crystalloid_input_ml": {
+    "concept_definition_digest": "43adc18edfcd",
+    "definition_id": "crystalloid_input_ml@v1"
+  },
+  "cvp": {
+    "concept_definition_digest": "6e90ae58d0a3",
+    "definition_id": "cvp@v1"
+  },
+  "cvp_qc": {
+    "concept_definition_digest": "370ef028efcc",
+    "definition_id": "cvp_qc@v1"
+  },
+  "cvp_raw": {
+    "concept_definition_digest": "6a07d3d535bb",
+    "definition_id": "cvp_raw@v1"
+  },
+  "d_dimer": {
+    "concept_definition_digest": "99fa07f5fbb9",
+    "definition_id": "d_dimer@v1"
+  },
+  "dbp": {
+    "concept_definition_digest": "3053ec005e04",
+    "definition_id": "dbp@v1"
+  },
+  "dbp_invasive": {
+    "concept_definition_digest": "405099dbc7d2",
+    "definition_id": "dbp_invasive@v1"
+  },
+  "dbp_nibp": {
+    "concept_definition_digest": "de2b6936473a",
+    "definition_id": "dbp_nibp@v1"
+  },
+  "death": {
+    "concept_definition_digest": "2592e3728e85",
+    "definition_id": "death@v1"
+  },
+  "delirium_positive": {
+    "concept_definition_digest": "0eea9fda726c",
+    "definition_id": "delirium_positive@v1"
+  },
+  "delirium_tx": {
+    "concept_definition_digest": "22b311528ee3",
+    "definition_id": "delirium_tx@v1"
+  },
+  "delirium_tx_evidence": {
+    "concept_definition_digest": "5c6970878bff",
+    "definition_id": "delirium_tx_evidence@v1"
+  },
+  "delirium_tx_proxy": {
+    "concept_definition_digest": "0dcfcfceff7f",
+    "definition_id": "delirium_tx_proxy@v1"
+  },
+  "dex": {
+    "concept_definition_digest": "b537115d28d0",
+    "definition_id": "dex@v1"
+  },
+  "dexamethasone": {
+    "concept_definition_digest": "76df5856e61d",
+    "definition_id": "dexamethasone@v1"
+  },
+  "dexmedetomidine": {
+    "concept_definition_digest": "96fb420df6b8",
+    "definition_id": "dexmedetomidine@v1"
+  },
+  "dextrose50": {
+    "concept_definition_digest": "c8df61762ce6",
+    "definition_id": "dextrose50@v1"
+  },
+  "diastolic_shock_index": {
+    "concept_definition_digest": "669d5288747f",
+    "definition_id": "diastolic_shock_index@v1"
+  },
+  "diltiazem": {
+    "concept_definition_digest": "91f8495a2ce4",
+    "definition_id": "diltiazem@v1"
+  },
+  "dobu60": {
+    "concept_definition_digest": "08e03468f764",
+    "definition_id": "dobu60@v1"
+  },
+  "dobu_dur": {
+    "concept_definition_digest": "bdfb5ccec860",
+    "definition_id": "dobu_dur@v1"
+  },
+  "dobu_rate": {
+    "concept_definition_digest": "b5defef270d8",
+    "definition_id": "dobu_rate@v1"
+  },
+  "dobu_rate_max": {
+    "concept_definition_digest": "5c74a63644b8",
+    "definition_id": "dobu_rate_max@v1"
+  },
+  "dopa60": {
+    "concept_definition_digest": "8a443485ead7",
+    "definition_id": "dopa60@v1"
+  },
+  "dopa_dur": {
+    "concept_definition_digest": "79b6c5bfb943",
+    "definition_id": "dopa_dur@v1"
+  },
+  "dopa_rate": {
+    "concept_definition_digest": "75b379cb98e5",
+    "definition_id": "dopa_rate@v1"
+  },
+  "dopa_rate_max": {
+    "concept_definition_digest": "e4c1dee8592e",
+    "definition_id": "dopa_rate_max@v1"
+  },
+  "driving_pres": {
+    "concept_definition_digest": "8ceb3c9406d8",
+    "definition_id": "driving_pres@v1"
+  },
+  "driving_pres_controlled": {
+    "concept_definition_digest": "6ac3f23f7bc7",
+    "definition_id": "driving_pres_controlled@v1"
+  },
+  "ecmo": {
+    "concept_definition_digest": "251ec88f28de",
+    "definition_id": "ecmo@v1"
+  },
+  "ecmo_blood_flow": {
+    "concept_definition_digest": "4c6f6b62042f",
+    "definition_id": "ecmo_blood_flow@v1"
+  },
+  "ecmo_fio2": {
+    "concept_definition_digest": "7d407d66b32c",
+    "definition_id": "ecmo_fio2@v1"
+  },
+  "ecmo_indication": {
+    "concept_definition_digest": "f499a3aa9d84",
+    "definition_id": "ecmo_indication@v1"
+  },
+  "ecmo_pump_speed": {
+    "concept_definition_digest": "81d84607e4ea",
+    "definition_id": "ecmo_pump_speed@v1"
+  },
+  "ecmo_sweep_flow": {
+    "concept_definition_digest": "9e82c48c5e68",
+    "definition_id": "ecmo_sweep_flow@v1"
+  },
+  "ecmo_type": {
+    "concept_definition_digest": "f09683c3d54c",
+    "definition_id": "ecmo_type@v1"
+  },
+  "egcs": {
+    "concept_definition_digest": "a08cf656be64",
+    "definition_id": "egcs@v1"
+  },
+  "egfr": {
+    "concept_definition_digest": "3eaed40cdb4e",
+    "definition_id": "egfr@v1"
+  },
+  "enoxaparin": {
+    "concept_definition_digest": "fba015b4acb2",
+    "definition_id": "enoxaparin@v1"
+  },
+  "enoximone_rate": {
+    "concept_definition_digest": "008c4a1bb326",
+    "definition_id": "enoximone_rate@v1"
+  },
+  "enoximone_rate_max": {
+    "concept_definition_digest": "e231b970469c",
+    "definition_id": "enoximone_rate_max@v1"
+  },
+  "eos": {
+    "concept_definition_digest": "a15fe7249ff7",
+    "definition_id": "eos@v1"
+  },
+  "epi60": {
+    "concept_definition_digest": "ed765547c45e",
+    "definition_id": "epi60@v1"
+  },
+  "epi_dur": {
+    "concept_definition_digest": "9bd38bedfcf5",
+    "definition_id": "epi_dur@v1"
+  },
+  "epi_rate": {
+    "concept_definition_digest": "cf4dcbcbd029",
+    "definition_id": "epi_rate@v1"
+  },
+  "epi_rate_max": {
+    "concept_definition_digest": "0f67f65b2ae5",
+    "definition_id": "epi_rate_max@v1"
+  },
+  "esketamine": {
+    "concept_definition_digest": "83be9bc7b60e",
+    "definition_id": "esketamine@v1"
+  },
+  "esmolol": {
+    "concept_definition_digest": "ac421f0393a0",
+    "definition_id": "esmolol@v1"
+  },
+  "esr": {
+    "concept_definition_digest": "4f7d0b656f01",
+    "definition_id": "esr@v1"
+  },
+  "esrd_dialysis": {
+    "concept_definition_digest": "566e5f9c96de",
+    "definition_id": "esrd_dialysis@v1"
+  },
+  "etco2": {
+    "concept_definition_digest": "4f472017b177",
+    "definition_id": "etco2@v1"
+  },
+  "etco2_qc": {
+    "concept_definition_digest": "4e64b08c6645",
+    "definition_id": "etco2_qc@v1"
+  },
+  "etco2_raw": {
+    "concept_definition_digest": "9a446af4a53c",
+    "definition_id": "etco2_raw@v1"
+  },
+  "ett_gcs": {
+    "concept_definition_digest": "d8d57e9989ab",
+    "definition_id": "ett_gcs@v1"
+  },
+  "evlwi": {
+    "concept_definition_digest": "6461eec05bbd",
+    "definition_id": "evlwi@v1"
+  },
+  "fena": {
+    "concept_definition_digest": "8b1c9e35127a",
+    "definition_id": "fena@v1"
+  },
+  "fentanyl": {
+    "concept_definition_digest": "d8a408053bde",
+    "definition_id": "fentanyl@v1"
+  },
+  "fentanyl_rate": {
+    "concept_definition_digest": "0cb11d573bbf",
+    "definition_id": "fentanyl_rate@v1"
+  },
+  "ferritin": {
+    "concept_definition_digest": "2d375701789e",
+    "definition_id": "ferritin@v1"
+  },
+  "feurea": {
+    "concept_definition_digest": "d560f76f2d82",
+    "definition_id": "feurea@v1"
+  },
+  "ffp": {
+    "concept_definition_digest": "6eb73ccb3c0e",
+    "definition_id": "ffp@v1"
+  },
+  "ffp_input_ml": {
+    "concept_definition_digest": "a605c5cc4448",
+    "definition_id": "ffp_input_ml@v1"
+  },
+  "fgn": {
+    "concept_definition_digest": "528bd01e7fd3",
+    "definition_id": "fgn@v1"
+  },
+  "fio2": {
+    "concept_definition_digest": "7618c4cd0afa",
+    "definition_id": "fio2@v1"
+  },
+  "fio2_chart": {
+    "concept_definition_digest": "c1cfd33e45df",
+    "definition_id": "fio2_chart@v1"
+  },
+  "fio2_lab": {
+    "concept_definition_digest": "7e5c4afd9ba6",
+    "definition_id": "fio2_lab@v1"
+  },
+  "fio2_set": {
+    "concept_definition_digest": "ed52d8c052a0",
+    "definition_id": "fio2_set@v1"
+  },
+  "fluid_balance": {
+    "concept_definition_digest": "814036aeb668",
+    "definition_id": "fluid_balance@v1"
+  },
+  "fluid_balance_cumulative": {
+    "concept_definition_digest": "f783549d1c01",
+    "definition_id": "fluid_balance_cumulative@v1"
+  },
+  "ft4": {
+    "concept_definition_digest": "57c47ac621b0",
+    "definition_id": "ft4@v1"
+  },
+  "furosemide": {
+    "concept_definition_digest": "54c6f9a0ca5f",
+    "definition_id": "furosemide@v1"
+  },
+  "furosemide_active": {
+    "concept_definition_digest": "60b8a4e5c9d0",
+    "definition_id": "furosemide_active@v1"
+  },
+  "gcs": {
+    "concept_definition_digest": "c3b55037f588",
+    "definition_id": "gcs@v1"
+  },
+  "gedvi": {
+    "concept_definition_digest": "a3f45061181b",
+    "definition_id": "gedvi@v1"
+  },
+  "gef": {
+    "concept_definition_digest": "b4590172bcde",
+    "definition_id": "gef@v1"
+  },
+  "ggt": {
+    "concept_definition_digest": "8f6a1d4ef997",
+    "definition_id": "ggt@v1"
+  },
+  "glu": {
+    "concept_definition_digest": "27f8d1c689a4",
+    "definition_id": "glu@v1"
+  },
+  "hba1c": {
+    "concept_definition_digest": "6e21b72f5cfa",
+    "definition_id": "hba1c@v1"
+  },
+  "hbco": {
+    "concept_definition_digest": "cd267dd705d3",
+    "definition_id": "hbco@v1"
+  },
+  "hct": {
+    "concept_definition_digest": "c02f527997b0",
+    "definition_id": "hct@v1"
+  },
+  "hct_qc": {
+    "concept_definition_digest": "432d560a9d69",
+    "definition_id": "hct_qc@v1"
+  },
+  "hct_raw": {
+    "concept_definition_digest": "691707281aab",
+    "definition_id": "hct_raw@v1"
+  },
+  "hdl": {
+    "concept_definition_digest": "a1e666c1efb0",
+    "definition_id": "hdl@v1"
+  },
+  "height": {
+    "concept_definition_digest": "b55ceff14d0a",
+    "definition_id": "height@v1"
+  },
+  "heparin": {
+    "concept_definition_digest": "fbf9625a5dfa",
+    "definition_id": "heparin@v1"
+  },
+  "hgb": {
+    "concept_definition_digest": "48cbd6cb0877",
+    "definition_id": "hgb@v1"
+  },
+  "hgb_qc": {
+    "concept_definition_digest": "b9591b695a3b",
+    "definition_id": "hgb_qc@v1"
+  },
+  "hgb_raw": {
+    "concept_definition_digest": "4859b3799289",
+    "definition_id": "hgb_raw@v1"
+  },
+  "hr": {
+    "concept_definition_digest": "7423d4722a37",
+    "definition_id": "hr@v1"
+  },
+  "hydromorphone": {
+    "concept_definition_digest": "103d2b070d36",
+    "definition_id": "hydromorphone@v1"
+  },
+  "icp": {
+    "concept_definition_digest": "2ca53aedeace",
+    "definition_id": "icp@v1"
+  },
+  "icu_unit_type": {
+    "concept_definition_digest": "2366b39cd096",
+    "definition_id": "icu_unit_type@v1"
+  },
+  "il6": {
+    "concept_definition_digest": "c86d22b3a419",
+    "definition_id": "il6@v1"
+  },
+  "infection_icd": {
+    "concept_definition_digest": "601174029faa",
+    "definition_id": "infection_icd@v1"
+  },
+  "inr_pt": {
+    "concept_definition_digest": "f7d72049c9a9",
+    "definition_id": "inr_pt@v1"
+  },
+  "ins": {
+    "concept_definition_digest": "8c1ff5c846c4",
+    "definition_id": "ins@v1"
+  },
+  "insp_time": {
+    "concept_definition_digest": "0304b09b5c30",
+    "definition_id": "insp_time@v1"
+  },
+  "insulin": {
+    "concept_definition_digest": "66af791ebb15",
+    "definition_id": "insulin@v1"
+  },
+  "intra_abdominal_pres": {
+    "concept_definition_digest": "2bccded1f834",
+    "definition_id": "intra_abdominal_pres@v1"
+  },
+  "iron": {
+    "concept_definition_digest": "46e6342982f6",
+    "definition_id": "iron@v1"
+  },
+  "k": {
+    "concept_definition_digest": "afcced8e6e8e",
+    "definition_id": "k@v1"
+  },
+  "kdigo_aki": {
+    "concept_definition_digest": "6154b98d7f67",
+    "definition_id": "kdigo_aki@reference_and_source_native_v2"
+  },
+  "kdigo_creat": {
+    "concept_definition_digest": "a487c09a0856",
+    "definition_id": "kdigo_creat@2012"
+  },
+  "kdigo_creatinine_input": {
+    "concept_definition_digest": "29785058bbe3",
+    "definition_id": "kdigo_creatinine_input@2026-08-20"
+  },
+  "kdigo_uo": {
+    "concept_definition_digest": "112655c310ab",
+    "definition_id": "kdigo_uo@2012"
+  },
+  "kdigo_urine_input": {
+    "concept_definition_digest": "effeecbd6e65",
+    "definition_id": "kdigo_urine_input@2026-08-19"
+  },
+  "ketamine": {
+    "concept_definition_digest": "4051882ae672",
+    "definition_id": "ketamine@v1"
+  },
+  "kidney_tx": {
+    "concept_definition_digest": "db6d671b7b02",
+    "definition_id": "kidney_tx@v1"
+  },
+  "labetalol": {
+    "concept_definition_digest": "24023902025d",
+    "definition_id": "labetalol@v1"
+  },
+  "lact": {
+    "concept_definition_digest": "d3dc1e97edb3",
+    "definition_id": "lact@v1"
+  },
+  "lact_venous": {
+    "concept_definition_digest": "bea6c33bf5a0",
+    "definition_id": "lact_venous@v1"
+  },
+  "ldh": {
+    "concept_definition_digest": "f372a735790a",
+    "definition_id": "ldh@v1"
+  },
+  "ldl": {
+    "concept_definition_digest": "ae46b57e0842",
+    "definition_id": "ldl@v1"
+  },
+  "levetiracetam": {
+    "concept_definition_digest": "ea0ac45f69ef",
+    "definition_id": "levetiracetam@v1"
+  },
+  "levosimendan": {
+    "concept_definition_digest": "d6489d493260",
+    "definition_id": "levosimendan@v1"
+  },
+  "lipase": {
+    "concept_definition_digest": "c8a2d1664b16",
+    "definition_id": "lipase@v1"
+  },
+  "loop_diuretic": {
+    "concept_definition_digest": "c0cdc672e54f",
+    "definition_id": "loop_diuretic@v1"
+  },
+  "loop_diuretic_furosemide_eq": {
+    "concept_definition_digest": "f552fcdc6102",
+    "definition_id": "loop_diuretic_furosemide_eq@v1"
+  },
+  "lorazepam": {
+    "concept_definition_digest": "b2cceda2dc7f",
+    "definition_id": "lorazepam@v1"
+  },
+  "los_hosp": {
+    "concept_definition_digest": "417fe914e739",
+    "definition_id": "los_hosp@v1"
+  },
+  "los_icu": {
+    "concept_definition_digest": "c506ee705a14",
+    "definition_id": "los_icu@v1"
+  },
+  "lymph": {
+    "concept_definition_digest": "6d6a679e9c8b",
+    "definition_id": "lymph@v1"
+  },
+  "lymph_abs": {
+    "concept_definition_digest": "6a908b0d548c",
+    "definition_id": "lymph_abs@v1"
+  },
+  "magnesium_iv": {
+    "concept_definition_digest": "52584a00a291",
+    "definition_id": "magnesium_iv@v1"
+  },
+  "mannitol": {
+    "concept_definition_digest": "8ff10d4007ca",
+    "definition_id": "mannitol@v1"
+  },
+  "map": {
+    "concept_definition_digest": "776c3e1a58d7",
+    "definition_id": "map@v1"
+  },
+  "map_invasive": {
+    "concept_definition_digest": "85f63ee285c1",
+    "definition_id": "map_invasive@v1"
+  },
+  "map_nibp": {
+    "concept_definition_digest": "502c8df2a063",
+    "definition_id": "map_nibp@v1"
+  },
+  "mch": {
+    "concept_definition_digest": "75417b5bb83b",
+    "definition_id": "mch@v1"
+  },
+  "mchc": {
+    "concept_definition_digest": "788ae65788dc",
+    "definition_id": "mchc@v1"
+  },
+  "mcv": {
+    "concept_definition_digest": "3d6fa1f5f845",
+    "definition_id": "mcv@v1"
+  },
+  "mean_airway_pres": {
+    "concept_definition_digest": "e1c0a9a40712",
+    "definition_id": "mean_airway_pres@v1"
+  },
+  "mech_circ_support": {
+    "concept_definition_digest": "0ac9ef93bb79",
+    "definition_id": "mech_circ_support@v1"
+  },
+  "mech_vent": {
+    "concept_definition_digest": "2fe79404d851",
+    "definition_id": "mech_vent@v1"
+  },
+  "mech_vent_opioid_sensitivity": {
+    "concept_definition_digest": "4f5e1151246b",
+    "definition_id": "mech_vent_opioid_sensitivity@v1"
+  },
+  "mech_vent_rule": {
+    "concept_definition_digest": "6ab475d724a1",
+    "definition_id": "mech_vent_rule@v1"
+  },
+  "meropenem": {
+    "concept_definition_digest": "c7b338bd8d7c",
+    "definition_id": "meropenem@v1"
+  },
+  "methadone": {
+    "concept_definition_digest": "b6ab0010c2b4",
+    "definition_id": "methadone@v1"
+  },
+  "methb": {
+    "concept_definition_digest": "e79b44df59f7",
+    "definition_id": "methb@v1"
+  },
+  "mews": {
+    "concept_definition_digest": "415478f52c04",
+    "definition_id": "mews@v1"
+  },
+  "mg": {
+    "concept_definition_digest": "a1cdf7b1edb8",
+    "definition_id": "mg@v1"
+  },
+  "mgcs": {
+    "concept_definition_digest": "f9978b8612d0",
+    "definition_id": "mgcs@v1"
+  },
+  "midazolam": {
+    "concept_definition_digest": "4638112de6a6",
+    "definition_id": "midazolam@v1"
+  },
+  "midazolam_rate": {
+    "concept_definition_digest": "295a597f221b",
+    "definition_id": "midazolam_rate@v1"
+  },
+  "milrinone": {
+    "concept_definition_digest": "ec4077ef38f1",
+    "definition_id": "milrinone@v1"
+  },
+  "milrinone_rate": {
+    "concept_definition_digest": "104761a3c446",
+    "definition_id": "milrinone_rate@v1"
+  },
+  "milrinone_rate_max": {
+    "concept_definition_digest": "406f45fab261",
+    "definition_id": "milrinone_rate_max@v1"
+  },
+  "minute_vol": {
+    "concept_definition_digest": "7370eafacdb5",
+    "definition_id": "minute_vol@v1"
+  },
+  "minute_vol_qc": {
+    "concept_definition_digest": "e75daef51722",
+    "definition_id": "minute_vol_qc@v1"
+  },
+  "minute_vol_raw": {
+    "concept_definition_digest": "59ad54235d68",
+    "definition_id": "minute_vol_raw@v1"
+  },
+  "minute_vol_spont": {
+    "concept_definition_digest": "aaa7ec8ab063",
+    "definition_id": "minute_vol_spont@v1"
+  },
+  "modified_shock_index": {
+    "concept_definition_digest": "b11f25525837",
+    "definition_id": "modified_shock_index@v1"
+  },
+  "monos": {
+    "concept_definition_digest": "f75746a6066a",
+    "definition_id": "monos@v1"
+  },
+  "morphine": {
+    "concept_definition_digest": "3b28a74ac370",
+    "definition_id": "morphine@v1"
+  },
+  "motor_response": {
+    "concept_definition_digest": "469379d298e7",
+    "definition_id": "motor_response@v1"
+  },
+  "mpv": {
+    "concept_definition_digest": "30ab931da133",
+    "definition_id": "mpv@v1"
+  },
+  "myoglobin": {
+    "concept_definition_digest": "f915a9967ddb",
+    "definition_id": "myoglobin@v1"
+  },
+  "myoglobin_qc": {
+    "concept_definition_digest": "86f1ee073732",
+    "definition_id": "myoglobin_qc@v1"
+  },
+  "myoglobin_raw": {
+    "concept_definition_digest": "0206e7252f12",
+    "definition_id": "myoglobin_raw@v1"
+  },
+  "na": {
+    "concept_definition_digest": "c71aef2ad24e",
+    "definition_id": "na@v1"
+  },
+  "na_qc": {
+    "concept_definition_digest": "304e741a9fec",
+    "definition_id": "na_qc@v1"
+  },
+  "na_raw": {
+    "concept_definition_digest": "fc11563e49da",
+    "definition_id": "na_raw@v1"
+  },
+  "neostigmine": {
+    "concept_definition_digest": "bff7021985d4",
+    "definition_id": "neostigmine@v1"
+  },
+  "neut": {
+    "concept_definition_digest": "abdbc78ad3aa",
+    "definition_id": "neut@v1"
+  },
+  "neut_abs": {
+    "concept_definition_digest": "9ded781b6887",
+    "definition_id": "neut_abs@v1"
+  },
+  "news": {
+    "concept_definition_digest": "9953f8624af3",
+    "definition_id": "news@v1"
+  },
+  "nicardipine": {
+    "concept_definition_digest": "37193f26d499",
+    "definition_id": "nicardipine@v1"
+  },
+  "nitroglycerin": {
+    "concept_definition_digest": "6228fd9cbc9b",
+    "definition_id": "nitroglycerin@v1"
+  },
+  "nlr": {
+    "concept_definition_digest": "309bb816e662",
+    "definition_id": "nlr@v1"
+  },
+  "norepi60": {
+    "concept_definition_digest": "be18b7e2c73f",
+    "definition_id": "norepi60@v1"
+  },
+  "norepi_dur": {
+    "concept_definition_digest": "d5286a2a0839",
+    "definition_id": "norepi_dur@v1"
+  },
+  "norepi_equiv": {
+    "concept_definition_digest": "6817d0ab7c66",
+    "definition_id": "norepi_equiv@v1"
+  },
+  "norepi_order_dur": {
+    "concept_definition_digest": "5114b2d7e608",
+    "definition_id": "norepi_order_dur@v1"
+  },
+  "norepi_rate": {
+    "concept_definition_digest": "e2485c2b51a8",
+    "definition_id": "norepi_rate@v1"
+  },
+  "norepi_rate_max": {
+    "concept_definition_digest": "3241c703273c",
+    "definition_id": "norepi_rate_max@v1"
+  },
+  "nsaid": {
+    "concept_definition_digest": "93843683b11e",
+    "definition_id": "nsaid@v1"
+  },
+  "ntprobnp": {
+    "concept_definition_digest": "9b9ac7fb70eb",
+    "definition_id": "ntprobnp@v1"
+  },
+  "o2_flow": {
+    "concept_definition_digest": "42969e185060",
+    "definition_id": "o2_flow@v1"
+  },
+  "o2sat": {
+    "concept_definition_digest": "9df085043f86",
+    "definition_id": "o2sat@v1"
+  },
+  "octreotide": {
+    "concept_definition_digest": "2d7789d34ba0",
+    "definition_id": "octreotide@v1"
+  },
+  "osmolality": {
+    "concept_definition_digest": "89aaba7d3fea",
+    "definition_id": "osmolality@v1"
+  },
+  "other_output_ml": {
+    "concept_definition_digest": "1fa5279f5708",
+    "definition_id": "other_output_ml@v1"
+  },
+  "other_vaso": {
+    "concept_definition_digest": "9a81c5e0a872",
+    "definition_id": "other_vaso@v1"
+  },
+  "oxycodone": {
+    "concept_definition_digest": "1122b2fe0e32",
+    "definition_id": "oxycodone@v1"
+  },
+  "oxygenation_index": {
+    "concept_definition_digest": "85f19ddf2895",
+    "definition_id": "oxygenation_index@v1"
+  },
+  "packed_rbc": {
+    "concept_definition_digest": "5c3601e8f4ba",
+    "definition_id": "packed_rbc@v1"
+  },
+  "packed_rbc_input_ml": {
+    "concept_definition_digest": "3c904f4c6f57",
+    "definition_id": "packed_rbc_input_ml@v1"
+  },
+  "pafi": {
+    "concept_definition_digest": "d57ea38a20ad",
+    "definition_id": "pafi@v1"
+  },
+  "pantoprazole": {
+    "concept_definition_digest": "a410ca7c6b70",
+    "definition_id": "pantoprazole@v1"
+  },
+  "pap_dia": {
+    "concept_definition_digest": "94d804b698e8",
+    "definition_id": "pap_dia@v1"
+  },
+  "pap_mean": {
+    "concept_definition_digest": "da1b8b03e917",
+    "definition_id": "pap_mean@v1"
+  },
+  "pap_sys": {
+    "concept_definition_digest": "7bde1939b45a",
+    "definition_id": "pap_sys@v1"
+  },
+  "parenteral_input_ml": {
+    "concept_definition_digest": "5e840466700e",
+    "definition_id": "parenteral_input_ml@v1"
+  },
+  "pawp": {
+    "concept_definition_digest": "8e6c0edd8ed1",
+    "definition_id": "pawp@v1"
+  },
+  "pc_above_peep_set": {
+    "concept_definition_digest": "a4f52087923f",
+    "definition_id": "pc_above_peep_set@v1"
+  },
+  "pco2": {
+    "concept_definition_digest": "a73e0a329048",
+    "definition_id": "pco2@v1"
+  },
+  "pco2_mixed_venous": {
+    "concept_definition_digest": "eebdf624025b",
+    "definition_id": "pco2_mixed_venous@v1"
+  },
+  "pco2_venous": {
+    "concept_definition_digest": "f36b3136101f",
+    "definition_id": "pco2_venous@v1"
+  },
+  "pct": {
+    "concept_definition_digest": "a7bc1d874662",
+    "definition_id": "pct@v1"
+  },
+  "peep": {
+    "concept_definition_digest": "b05782b347d3",
+    "definition_id": "peep@v1"
+  },
+  "peep_intrinsic": {
+    "concept_definition_digest": "e4f33880b856",
+    "definition_id": "peep_intrinsic@v1"
+  },
+  "peep_set": {
+    "concept_definition_digest": "cb086a0672c9",
+    "definition_id": "peep_set@v1"
+  },
+  "peep_total": {
+    "concept_definition_digest": "03fcff3b0671",
+    "definition_id": "peep_total@v1"
+  },
+  "persistent_critical_illness": {
+    "concept_definition_digest": "99f38e76b3ec",
+    "definition_id": "persistent_critical_illness@v1"
+  },
+  "ph": {
+    "concept_definition_digest": "eb75eea545db",
+    "definition_id": "ph@v1"
+  },
+  "ph_dialysis": {
+    "concept_definition_digest": "b0779ffee507",
+    "definition_id": "ph_dialysis@v1"
+  },
+  "ph_kidney_tx": {
+    "concept_definition_digest": "ee055a16ccb3",
+    "definition_id": "ph_kidney_tx@v1"
+  },
+  "ph_mixed_venous": {
+    "concept_definition_digest": "3cdf632d413e",
+    "definition_id": "ph_mixed_venous@v1"
+  },
+  "ph_qc": {
+    "concept_definition_digest": "4aafe36b4ed8",
+    "definition_id": "ph_qc@v1"
+  },
+  "ph_raw": {
+    "concept_definition_digest": "0491e9e19f69",
+    "definition_id": "ph_raw@v1"
+  },
+  "ph_venous": {
+    "concept_definition_digest": "9e6e53eee8ab",
+    "definition_id": "ph_venous@v1"
+  },
+  "phenytoin": {
+    "concept_definition_digest": "7535721b036e",
+    "definition_id": "phenytoin@v1"
+  },
+  "phn_rate": {
+    "concept_definition_digest": "59c6cb2c6959",
+    "definition_id": "phn_rate@v1"
+  },
+  "phn_rate_max": {
+    "concept_definition_digest": "34b15d5242a6",
+    "definition_id": "phn_rate_max@v1"
+  },
+  "phos": {
+    "concept_definition_digest": "26e9ccaa7ee0",
+    "definition_id": "phos@v1"
+  },
+  "pip": {
+    "concept_definition_digest": "c5f7e1bab2eb",
+    "definition_id": "pip@v1"
+  },
+  "piperacillin_tazobactam": {
+    "concept_definition_digest": "2af9522b3c99",
+    "definition_id": "piperacillin_tazobactam@v1"
+  },
+  "piritramide": {
+    "concept_definition_digest": "7919a83d4e00",
+    "definition_id": "piritramide@v1"
+  },
+  "plateau_pres": {
+    "concept_definition_digest": "75ae79e893d8",
+    "definition_id": "plateau_pres@v1"
+  },
+  "plateau_pres_raw": {
+    "concept_definition_digest": "9c8a1acbc2a1",
+    "definition_id": "plateau_pres_raw@v1"
+  },
+  "platelet_input_ml": {
+    "concept_definition_digest": "8b7e324c69c1",
+    "definition_id": "platelet_input_ml@v1"
+  },
+  "platelets": {
+    "concept_definition_digest": "264558674c74",
+    "definition_id": "platelets@v1"
+  },
+  "plr": {
+    "concept_definition_digest": "33828bd3204c",
+    "definition_id": "plr@v1"
+  },
+  "plt": {
+    "concept_definition_digest": "1715f71ed5b7",
+    "definition_id": "plt@v1"
+  },
+  "po2": {
+    "concept_definition_digest": "603f80ccd1ae",
+    "definition_id": "po2@v1"
+  },
+  "po2_mixed_venous": {
+    "concept_definition_digest": "d46ed2f809d5",
+    "definition_id": "po2_mixed_venous@v1"
+  },
+  "po2_venous": {
+    "concept_definition_digest": "38bbc0f808cb",
+    "definition_id": "po2_venous@v1"
+  },
+  "potassium": {
+    "concept_definition_digest": "17c32b746dbc",
+    "definition_id": "potassium@v1"
+  },
+  "potassium_iv": {
+    "concept_definition_digest": "06e8f0612c97",
+    "definition_id": "potassium_iv@v1"
+  },
+  "potassium_sparing_diuretic": {
+    "concept_definition_digest": "9578e32b2847",
+    "definition_id": "potassium_sparing_diuretic@v1"
+  },
+  "ppv": {
+    "concept_definition_digest": "a5e1a6c3be81",
+    "definition_id": "ppv@v1"
+  },
+  "prealbumin": {
+    "concept_definition_digest": "92b8acf21ff8",
+    "definition_id": "prealbumin@v1"
+  },
+  "prone": {
+    "concept_definition_digest": "68ec89d1f35f",
+    "definition_id": "prone@v1"
+  },
+  "propofol": {
+    "concept_definition_digest": "d42581f9fa51",
+    "definition_id": "propofol@v1"
+  },
+  "propofol_rate": {
+    "concept_definition_digest": "228716fdf790",
+    "definition_id": "propofol_rate@v1"
+  },
+  "ps": {
+    "concept_definition_digest": "730a5ba56a94",
+    "definition_id": "ps@v1"
+  },
+  "pt": {
+    "concept_definition_digest": "141886029131",
+    "definition_id": "pt@v1"
+  },
+  "ptt": {
+    "concept_definition_digest": "ab8359995620",
+    "definition_id": "ptt@v1"
+  },
+  "pulse_pressure": {
+    "concept_definition_digest": "c53d6016d5fb",
+    "definition_id": "pulse_pressure@v1"
+  },
+  "qsofa": {
+    "concept_definition_digest": "f822fe19af98",
+    "definition_id": "qsofa@v1"
+  },
+  "ramsay": {
+    "concept_definition_digest": "00c6beb2d79e",
+    "definition_id": "ramsay@v1"
+  },
+  "rass": {
+    "concept_definition_digest": "85a7ae5a2193",
+    "definition_id": "rass@v1"
+  },
+  "rbc": {
+    "concept_definition_digest": "4e20eba31eff",
+    "definition_id": "rbc@v1"
+  },
+  "rdw": {
+    "concept_definition_digest": "5a20c4a5a19e",
+    "definition_id": "rdw@v1"
+  },
+  "remifentanil": {
+    "concept_definition_digest": "89281420ecff",
+    "definition_id": "remifentanil@v1"
+  },
+  "remifentanil_rate": {
+    "concept_definition_digest": "b558c2b614f9",
+    "definition_id": "remifentanil_rate@v1"
+  },
+  "renal_excl": {
+    "concept_definition_digest": "5cde66462b75",
+    "definition_id": "renal_excl@v1"
+  },
+  "renal_resistive_index": {
+    "concept_definition_digest": "7f011fb5fa69",
+    "definition_id": "renal_resistive_index@v1"
+  },
+  "resp": {
+    "concept_definition_digest": "9e2b1d9e01e9",
+    "definition_id": "resp@v1"
+  },
+  "resp_spont": {
+    "concept_definition_digest": "a4fa4c0e8290",
+    "definition_id": "resp_spont@v1"
+  },
+  "retic": {
+    "concept_definition_digest": "3077e3db2052",
+    "definition_id": "retic@v1"
+  },
+  "rocuronium": {
+    "concept_definition_digest": "f7ece95ea2c4",
+    "definition_id": "rocuronium@v1"
+  },
+  "rrt": {
+    "concept_definition_digest": "73d589e3ef93",
+    "definition_id": "rrt@v1"
+  },
+  "rrt_criteria": {
+    "concept_definition_digest": "49026fdce46b",
+    "definition_id": "rrt_criteria@v1"
+  },
+  "rrt_modality": {
+    "concept_definition_digest": "46e3a7833ea7",
+    "definition_id": "rrt_modality@v1"
+  },
+  "safi": {
+    "concept_definition_digest": "359b65308bca",
+    "definition_id": "safi@v1"
+  },
+  "samp": {
+    "concept_definition_digest": "2a85c3f76881",
+    "definition_id": "samp@v1"
+  },
+  "sao2": {
+    "concept_definition_digest": "93023c6665e3",
+    "definition_id": "sao2@v1"
+  },
+  "saps3": {
+    "concept_definition_digest": "549546c3f9a4",
+    "definition_id": "saps3@v1"
+  },
+  "sas": {
+    "concept_definition_digest": "61413ece0f28",
+    "definition_id": "sas@v1"
+  },
+  "sbp": {
+    "concept_definition_digest": "0d9141508438",
+    "definition_id": "sbp@v1"
+  },
+  "sbp_invasive": {
+    "concept_definition_digest": "810e1b08de52",
+    "definition_id": "sbp_invasive@v1"
+  },
+  "sbp_nibp": {
+    "concept_definition_digest": "ddb22ded9171",
+    "definition_id": "sbp_nibp@v1"
+  },
+  "scvo2": {
+    "concept_definition_digest": "67b05cff5398",
+    "definition_id": "scvo2@v1"
+  },
+  "sedated_gcs": {
+    "concept_definition_digest": "1ca5ff982df1",
+    "definition_id": "sedated_gcs@v1"
+  },
+  "sep3": {
+    "concept_definition_digest": "4a337ed66153",
+    "definition_id": "sep3@2016"
+  },
+  "sep3_sofa2": {
+    "concept_definition_digest": "cd2881c2225b",
+    "definition_id": "sep3_sofa2@2025-sensitivity-v1"
+  },
+  "sex": {
+    "concept_definition_digest": "7fe10384c094",
+    "definition_id": "sex@v1"
+  },
+  "shock_index": {
+    "concept_definition_digest": "957f6d99595b",
+    "definition_id": "shock_index@v1"
+  },
+  "sic_precondition_renal_dysfunction": {
+    "concept_definition_digest": "7625d45272b1",
+    "definition_id": "sic_precondition_renal_dysfunction@v1"
+  },
+  "sirs": {
+    "concept_definition_digest": "872f6af0ec58",
+    "definition_id": "sirs@v1"
+  },
+  "sofa": {
+    "concept_definition_digest": "920e0fd20bc8",
+    "definition_id": "sofa@v1"
+  },
+  "sofa2": {
+    "concept_definition_digest": "1e8c68abbddb",
+    "definition_id": "sofa2@2025"
+  },
+  "sofa2_cardio": {
+    "concept_definition_digest": "7bf381caa127",
+    "definition_id": "sofa2_cardio@2025"
+  },
+  "sofa2_cns": {
+    "concept_definition_digest": "87be06425619",
+    "definition_id": "sofa2_cns@2025"
+  },
+  "sofa2_cns_ascertainment": {
+    "concept_definition_digest": "1e4ea069b2f2",
+    "definition_id": "sofa2_cns_ascertainment@2025-ascertainment-alias-v2"
+  },
+  "sofa2_cns_delirium_tx_ascertainment": {
+    "concept_definition_digest": "87ef250d7191",
+    "definition_id": "sofa2_cns_delirium_tx_ascertainment@2025-delirium-tx-ascertainment-v2"
+  },
+  "sofa2_cns_proxy_sensitivity": {
+    "concept_definition_digest": "eecdee8369ac",
+    "definition_id": "sofa2_cns_proxy_sensitivity@2025-proxy-sensitivity-v1"
+  },
+  "sofa2_coag": {
+    "concept_definition_digest": "038d8b705da9",
+    "definition_id": "sofa2_coag@2025"
+  },
+  "sofa2_liver": {
+    "concept_definition_digest": "ce2cbff79f60",
+    "definition_id": "sofa2_liver@2025"
+  },
+  "sofa2_renal": {
+    "concept_definition_digest": "13eee7f94a0b",
+    "definition_id": "sofa2_renal@2025"
+  },
+  "sofa2_resp": {
+    "concept_definition_digest": "5e50db4e738d",
+    "definition_id": "sofa2_resp@2025"
+  },
+  "sofa_cardio": {
+    "concept_definition_digest": "5f4586c83788",
+    "definition_id": "sofa_cardio@v1"
+  },
+  "sofa_cns": {
+    "concept_definition_digest": "33483096f339",
+    "definition_id": "sofa_cns@v1"
+  },
+  "sofa_coag": {
+    "concept_definition_digest": "684f790dace6",
+    "definition_id": "sofa_coag@v1"
+  },
+  "sofa_liver": {
+    "concept_definition_digest": "d986ec82ea80",
+    "definition_id": "sofa_liver@v1"
+  },
+  "sofa_renal": {
+    "concept_definition_digest": "ee95efda9824",
+    "definition_id": "sofa_renal@v1"
+  },
+  "sofa_resp": {
+    "concept_definition_digest": "87c4e25ef9f0",
+    "definition_id": "sofa_resp@v1"
+  },
+  "spo2": {
+    "concept_definition_digest": "35dc4bb49cc8",
+    "definition_id": "spo2@v1"
+  },
+  "sufentanil": {
+    "concept_definition_digest": "b76f88e4b972",
+    "definition_id": "sufentanil@v1"
+  },
+  "supp_o2": {
+    "concept_definition_digest": "2b5b92726ee1",
+    "definition_id": "supp_o2@v1"
+  },
+  "susp_inf": {
+    "concept_definition_digest": "d5a15c69e119",
+    "definition_id": "susp_inf@v1"
+  },
+  "svo2": {
+    "concept_definition_digest": "2248ebcdf8d3",
+    "definition_id": "svo2@v1"
+  },
+  "svr": {
+    "concept_definition_digest": "a09fb89a7352",
+    "definition_id": "svr@v1"
+  },
+  "svv": {
+    "concept_definition_digest": "fe172ce13231",
+    "definition_id": "svv@v1"
+  },
+  "t4": {
+    "concept_definition_digest": "e07dfeb3c9c8",
+    "definition_id": "t4@v1"
+  },
+  "tco2": {
+    "concept_definition_digest": "4ede69664f75",
+    "definition_id": "tco2@v1"
+  },
+  "temp": {
+    "concept_definition_digest": "5bc771bbf8cf",
+    "definition_id": "temp@v1"
+  },
+  "temp_qc": {
+    "concept_definition_digest": "aeec19a384b8",
+    "definition_id": "temp_qc@v1"
+  },
+  "temp_raw": {
+    "concept_definition_digest": "be0dd4a99c5c",
+    "definition_id": "temp_raw@v1"
+  },
+  "terlipressin": {
+    "concept_definition_digest": "57d02afa5f49",
+    "definition_id": "terlipressin@v1"
+  },
+  "tgcs": {
+    "concept_definition_digest": "97c061608f56",
+    "definition_id": "tgcs@v1"
+  },
+  "thiazide_diuretic": {
+    "concept_definition_digest": "67de10a798aa",
+    "definition_id": "thiazide_diuretic@v1"
+  },
+  "tibc": {
+    "concept_definition_digest": "a64a762894ab",
+    "definition_id": "tibc@v1"
+  },
+  "tidal_vol": {
+    "concept_definition_digest": "deb9b82f0fe0",
+    "definition_id": "tidal_vol@v1"
+  },
+  "tidal_vol_set": {
+    "concept_definition_digest": "f08de7b3bb8d",
+    "definition_id": "tidal_vol_set@v1"
+  },
+  "tidal_vol_spont": {
+    "concept_definition_digest": "9dd46c0664db",
+    "definition_id": "tidal_vol_spont@v1"
+  },
+  "tnt": {
+    "concept_definition_digest": "1c6c4bde3380",
+    "definition_id": "tnt@v1"
+  },
+  "tnt_hs": {
+    "concept_definition_digest": "65ebf6046c28",
+    "definition_id": "tnt_hs@v1"
+  },
+  "torasemide": {
+    "concept_definition_digest": "452f9437e196",
+    "definition_id": "torasemide@v1"
+  },
+  "total_input_ml": {
+    "concept_definition_digest": "1e4e3d3d1d4b",
+    "definition_id": "total_input_ml@v1"
+  },
+  "total_protein": {
+    "concept_definition_digest": "9644492300ee",
+    "definition_id": "total_protein@v1"
+  },
+  "tramadol": {
+    "concept_definition_digest": "6d003a09c27b",
+    "definition_id": "tramadol@v1"
+  },
+  "transferrin": {
+    "concept_definition_digest": "c95bd28ef444",
+    "definition_id": "transferrin@v1"
+  },
+  "transpulm_pres_exp": {
+    "concept_definition_digest": "c1cf9f6587ce",
+    "definition_id": "transpulm_pres_exp@v1"
+  },
+  "transpulm_pres_insp": {
+    "concept_definition_digest": "2d1dca7cb6de",
+    "definition_id": "transpulm_pres_insp@v1"
+  },
+  "tri": {
+    "concept_definition_digest": "2482ce78ab62",
+    "definition_id": "tri@v1"
+  },
+  "trig": {
+    "concept_definition_digest": "8e7a44554eaa",
+    "definition_id": "trig@v1"
+  },
+  "tsh": {
+    "concept_definition_digest": "b708669e2e71",
+    "definition_id": "tsh@v1"
+  },
+  "uo_12h": {
+    "concept_definition_digest": "7c8d0bd8e5b8",
+    "definition_id": "uo_12h@v1"
+  },
+  "uo_12h_covered_h": {
+    "concept_definition_digest": "14d25c8e6dfa",
+    "definition_id": "uo_12h_covered_h@v1"
+  },
+  "uo_12h_partial_window": {
+    "concept_definition_digest": "79ac9653eb99",
+    "definition_id": "uo_12h_partial_window@v1"
+  },
+  "uo_24h": {
+    "concept_definition_digest": "2c23f770c309",
+    "definition_id": "uo_24h@v1"
+  },
+  "uo_24h_covered_h": {
+    "concept_definition_digest": "d33571b8ea1d",
+    "definition_id": "uo_24h_covered_h@v1"
+  },
+  "uo_24h_partial_window": {
+    "concept_definition_digest": "1257fb5e526e",
+    "definition_id": "uo_24h_partial_window@v1"
+  },
+  "uo_6h": {
+    "concept_definition_digest": "a23d28c53cc7",
+    "definition_id": "uo_6h@v1"
+  },
+  "uo_6h_covered_h": {
+    "concept_definition_digest": "b64c8d48f694",
+    "definition_id": "uo_6h_covered_h@v1"
+  },
+  "uo_6h_partial_window": {
+    "concept_definition_digest": "b4c536d192ac",
+    "definition_id": "uo_6h_partial_window@v1"
+  },
+  "uric_acid": {
+    "concept_definition_digest": "5c3764f475e4",
+    "definition_id": "uric_acid@v1"
+  },
+  "urine": {
+    "concept_definition_digest": "6191f58027e0",
+    "definition_id": "urine@v1"
+  },
+  "urine24": {
+    "concept_definition_digest": "0c32bd34bdf9",
+    "definition_id": "urine24@v1"
+  },
+  "urine24_available_at": {
+    "concept_definition_digest": "6fa09389c3d9",
+    "definition_id": "urine24_available_at@v1"
+  },
+  "urine24_covered_h": {
+    "concept_definition_digest": "b47b22616a79",
+    "definition_id": "urine24_covered_h@v1"
+  },
+  "urine24_est": {
+    "concept_definition_digest": "5c45bf1e6d8f",
+    "definition_id": "urine24_est@v1"
+  },
+  "urine24_est_available_at": {
+    "concept_definition_digest": "af0d9a5b4cbb",
+    "definition_id": "urine24_est_available_at@v1"
+  },
+  "urine24_observed_ml": {
+    "concept_definition_digest": "fcffe0f43ed2",
+    "definition_id": "urine24_observed_ml@v1"
+  },
+  "urine24_uses_future": {
+    "concept_definition_digest": "33779890fc30",
+    "definition_id": "urine24_uses_future@v1"
+  },
+  "urine_cl": {
+    "concept_definition_digest": "367f94e3e115",
+    "definition_id": "urine_cl@v1"
+  },
+  "urine_crea": {
+    "concept_definition_digest": "25fa06b796fa",
+    "definition_id": "urine_crea@v1"
+  },
+  "urine_k": {
+    "concept_definition_digest": "a0bdaf160963",
+    "definition_id": "urine_k@v1"
+  },
+  "urine_na": {
+    "concept_definition_digest": "75263eca3fa5",
+    "definition_id": "urine_na@v1"
+  },
+  "urine_osm": {
+    "concept_definition_digest": "fe1c28d3c611",
+    "definition_id": "urine_osm@v1"
+  },
+  "urine_urea": {
+    "concept_definition_digest": "875eccc7e903",
+    "definition_id": "urine_urea@v1"
+  },
+  "vancomycin": {
+    "concept_definition_digest": "b57503e3449e",
+    "definition_id": "vancomycin@v1"
+  },
+  "vancomycin_iv": {
+    "concept_definition_digest": "04cc939578e0",
+    "definition_id": "vancomycin_iv@v1"
+  },
+  "vancomycin_piperacillin_tazobactam": {
+    "classification": {
+      "class": "robustness_output_identical",
+      "references": "S2968, VPT_TIP_CLASSIFY.md, VPT_DEMO_CHECK.md"
+    },
+    "concept_definition_digest": "8af437da38f5",
+    "definition_id": "vancomycin_piperacillin_tazobactam@v1"
+  },
+  "vaso_ind": {
+    "concept_definition_digest": "bd69048b3bad",
+    "definition_id": "vaso_ind@v1"
+  },
+  "vco2": {
+    "concept_definition_digest": "722f210d9417",
+    "definition_id": "vco2@v1"
+  },
+  "vecuronium": {
+    "concept_definition_digest": "a00224c6d64a",
+    "definition_id": "vecuronium@v1"
+  },
+  "vent_breath_seq": {
+    "concept_definition_digest": "ef716835cbda",
+    "definition_id": "vent_breath_seq@v1"
+  },
+  "vent_end": {
+    "concept_definition_digest": "694569764db8",
+    "definition_id": "vent_end@v1"
+  },
+  "vent_ind": {
+    "concept_definition_digest": "da6580fd4004",
+    "definition_id": "vent_ind@v1"
+  },
+  "vent_mode": {
+    "concept_definition_digest": "7549bcf0dd25",
+    "definition_id": "vent_mode@v1"
+  },
+  "vent_rate": {
+    "concept_definition_digest": "0e452a9e553d",
+    "definition_id": "vent_rate@v1"
+  },
+  "vent_start": {
+    "concept_definition_digest": "b890f4fd346a",
+    "definition_id": "vent_start@v1"
+  },
+  "vgcs": {
+    "concept_definition_digest": "4e8ffb6c6fa4",
+    "definition_id": "vgcs@v1"
+  },
+  "warfarin": {
+    "concept_definition_digest": "d0c6e76aab2b",
+    "definition_id": "warfarin@v1"
+  },
+  "wbc": {
+    "concept_definition_digest": "dca345224e2e",
+    "definition_id": "wbc@v1"
+  },
+  "weight": {
+    "concept_definition_digest": "7aa3840199e2",
+    "definition_id": "weight@v1"
+  },
+  "weight_admit_strict": {
+    "concept_definition_digest": "db8c29985de3",
+    "definition_id": "weight_admit_strict@v1"
+  },
+  "weight_admit_strict_source": {
+    "concept_definition_digest": "9626525170b9",
+    "definition_id": "weight_admit_strict_source@v1"
+  },
+  "weight_admit_strict_time_h": {
+    "concept_definition_digest": "5f91dd865662",
+    "definition_id": "weight_admit_strict_time_h@v1"
+  }
+}

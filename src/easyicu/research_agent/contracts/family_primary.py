@@ -47,9 +47,9 @@ class TargetTrialMethodSwitch(BaseModel):
     """The selected method and the proposal the researcher confirmed."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    actor: Literal["user"]
+    actor: Literal["user"] = "user"
     requested_methods: tuple[Literal["iptw", "psm"], ...] = Field(min_length=1, max_length=2)
-    selected_method: Literal["clone_censor_weight"]
+    selected_method: Literal["clone_censor_weight"] = "clone_censor_weight"
     basis: str = Field(min_length=1)
     proposal_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     compile_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

@@ -165,6 +165,14 @@ def load_dictionary(
             raise ValueError("sic_case_overlay_concept_collision")
         payload = {**payload, **overlay}
     dictionary = ConceptDictionary.from_payload(payload)
+    if is_packaged_default and "norepi_equiv" in payload:
+        dictionary["norepi_equiv"].description += (
+            " Opt-in norepi_equiv_definition=norepi_equiv_interval_v1 uses the interval-peak method with "
+            "dopamine/150 (mimic-code v3.0.1 uses /100) and extra phenylephrine 229630/229632."
+        )
+    vent = payload.get("vent_ind", {})
+    if "vent_definition" in vent:
+        dictionary["vent_ind"].description += " " + " ".join(vent["vent_definition"]["description"])
     # Computed outputs have no raw-source mapping in the sealed dictionary.
     # Declare their domains before applying caller-supplied overlays.
     if is_packaged_default:
