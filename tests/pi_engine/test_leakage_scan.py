@@ -147,3 +147,51 @@ def test_unused_feature_list_and_incidental_tilde_ignored() -> None:
     assert scan_analysis_code('note = "summary ~ subject_id"') == ()
     used = 'features = ["subject_id"]\nmodel.fit(df[features], y)'
     assert scan_analysis_code(used) == (LeakageFinding("identifier_feature_leakage", 2, None),)
+
+
+def test_cv_predictors_from_feature_list():
+    code = 'features = ["subject_id"]\ncross_val_score(model, df[features], y)'
+    for call in ("cross_val_score", "cross_validate"):
+        assert scan_analysis_code(code.replace("cross_val_score", call)) == (
+            LeakageFinding("identifier_feature_leakage", 2),
+        )
+
+
+def test_positional_formula_apis_ignore_unrelated_data_keyword():
+    assert scan_analysis_code('smf.quantreg("y ~ subject_id", frame)') == (
+        LeakageFinding("identifier_feature_leakage", 1),
+    )
+    assert scan_analysis_code('log_note("y ~ subject_id", data=meta)') == ()
+
+
+def test_explicit_outcome_mapping_and_failing_iterator():
+    code = 'model.fit(df[["synthetic_outcome"]], y)\nmodel.fit(df[["post_score"]], y)'
+    assert scan_analysis_code(
+        code, outcome_columns={"synthetic_outcome": {}}, post_outcome_columns={"post_score": {}}
+    ) == tuple(LeakageFinding("outcome_predictor_leakage", line) for line in (1, 2))
+
+    def broken_iter():
+        raise RuntimeError
+        yield
+
+    assert scan_analysis_code("model.fit(X, y)", outcome_columns=broken_iter()) == ()
+
+
+def test_drop_uses_exact_column_labels_and_column_axis():
+    fit = 'model.fit(df[["subject_id", "SUBJECT_ID"]].drop(columns=["SUBJECT_ID"]), y)'
+    assert scan_analysis_code(fit) == (LeakageFinding("identifier_feature_leakage", 1),)
+    for axis in ("1", '"columns"'):
+        assert scan_analysis_code(f'model.fit(df[["subject_id", "signal"]].drop(["subject_id"], axis={axis}), y)') == ()
+
+
+def test_predicate_filters_do_not_select_the_predicate_column():
+    code = 'df = df[df["synth_event"].notna()]\nX = df.drop(columns=["stay_id"])'
+    assert scan_analysis_code(code, outcome_columns=["synth_event"]) == ()
+    code = 'model.fit(X[df["stay_id"].isin(train_ids)], y[df["stay_id"].isin(train_ids)])'
+    assert scan_analysis_code(code) == ()
+
+
+def test_fold_comprehension_and_unrelated_split_method():
+    code = "kf = KFold(n_splits=5)\n[model.fit(X[tr], y[tr]).score(X[te], y[te]) for tr, te in kf.split(X, y)]"
+    assert scan_analysis_code(code) == ()
+    assert scan_analysis_code("customSplit = Tokenizer()\nscaler.fit(X)\ncustomSplit.split(tokens)") == ()
