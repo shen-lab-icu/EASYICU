@@ -419,8 +419,18 @@ def _error(summary: str) -> ToolResult:
     return ToolResult(status="error", summary=summary)
 
 
+def bound_source_info(source: dict) -> tuple[str, str | None]:
+    database = str(source.get("database") or "")
+    binding = source.get("binding")
+    if binding not in {"public_demo", "synthetic", "evaluator_snapshot"}:
+        return database, None
+    label = source.get("label") or f"{database} {'synthetic demo' if binding == 'synthetic' else 'demo' if binding == 'public_demo' else 'full'}{(' ' + str(source['release'])) if source.get('release') else ''}"
+    return (f"{database}_demo" if binding in {"public_demo", "synthetic"} and not database.endswith("_demo") else database), label
+
+
 def _profile(ctx: ToolContext) -> ResearchCapabilityProfile:
-    return research_capability_profile(str(ctx.source.get("database") or ""))
+    database, _ = bound_source_info(ctx.source)
+    return research_capability_profile(str(ctx.source.get("database") or "")).model_copy(update={"database": database})
 
 
 def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
@@ -431,7 +441,7 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
         status="ok",
         summary="Bound source and databases in the packaged configuration.",
         data={
-            "bound_source": {"database": profile.database, "format": source_format},
+            "bound_source": {"database": profile.database, "format": source_format, **({"label": bound_source_info(ctx.source)[1], **{k: ctx.source[k] for k in ("binding", "release", "source_id") if ctx.source.get(k)}} if bound_source_info(ctx.source)[1] else {})},
             "available_databases": sorted(config.name for config in get_packaged_registry()),
         },
     )

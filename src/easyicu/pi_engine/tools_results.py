@@ -44,6 +44,7 @@ from .flow_projection import flow_with_denominators
 from .guard import _identifier, _is_count, _normalize, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
+from .tools_data import bound_source_info
 from .validators_w2 import _measure
 
 _RESULTS = "results/result_tables.json"
@@ -676,6 +677,8 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
         "Definitions": render_definitions(builds, roles) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
     }
+    if label := bound_source_info(ctx.source)[1]:
+        sections["Cohort"] += f"\n\nData source: {label}."
     sections["Statistical analysis"] += (
         f"\n\nAnalysis status: {coverage['analysis_status']}.\n\n"
         f"Engine provenance: {_display(provenance) or 'not recorded'}."
@@ -769,6 +772,8 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             if gaps := _missing_primary_endpoints(prose, ctx):
                 coverage["missing_primary_endpoints"] = gaps
             sections["methods"] += _recorded_methods(document, ctx, coverage)
+            if label := bound_source_info(ctx.source)[1]:
+                sections["limitations"] += f"\n\nBound data source: {label}; generalizability is limited to this source."
             markdown = _assemble_scientific_sections(sections)
             completed = coverage["analysis_status"] != "not_completed"
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
@@ -794,7 +799,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     tex_path.write_text(scaffold_to_latex(
                         markdown=markdown, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
-                        figure_paths=pdf_figures, language=params.language, source_database=document.database,
+                        figure_paths=pdf_figures, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
                     ), encoding="utf-8")
                     rendered = render_pdf_for_run(tex_path=tex_path)
                     if not rendered.success:

@@ -216,7 +216,8 @@ def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     database = stage.get("library_database", stage.get("db", "miiv"))
     if (digest := stage.get("archive_sha256")) and (source := bind_demo_source(database, archive_sha256=digest)):
         return source
-    return {"database": database, "path": str(run / "data" / stage["raw_directory"]), "format": "csv.gz"}
+    metadata = {"binding": "synthetic" if stage.get("source_version") == "synthetic" else "public_demo", "release": stage.get("source_version"), "source_id": stage.get("source_id")} if stage.get("source_id") else {}
+    return {"database": database, "path": str(run / "data" / stage["raw_directory"]), "format": "csv.gz", **{k: v for k, v in metadata.items() if v}}
 
 
 def project_tools(request: dict[str, Any], allowed_names: set[str], *, allow_subset: bool = False) -> set[str] | None:

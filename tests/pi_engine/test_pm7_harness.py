@@ -503,7 +503,7 @@ def test_gateway_binds_verified_demo_cache_only(monkeypatch, tmp_path: Path, arc
     stage = {"db": "miiv", "raw_directory": "demo-release", "archive_sha256": archive}
     source = gateway_pi.bound_source(tmp_path / "run", stage)
     if expected == "cache":
-        assert source == {"database": "miiv", "path": str(cache), "format": "parquet"}
+        assert source == {"database": "miiv", "path": str(cache), "format": "parquet", "binding": "public_demo"}
     else:
         assert source == {"database": "miiv", "path": str(tmp_path / "run/data/demo-release"), "format": "csv.gz"}
 

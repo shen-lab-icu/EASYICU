@@ -1366,10 +1366,12 @@ def _viability(
 def _source(
     document: ResultsDocument, params: _SourceParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
+    from .tools_data import bound_source_info
+
     expected = ctx.source.get("database")
-    if isinstance(expected, str) and normalize_database_name(
-        document.database
-    ) != normalize_database_name(expected):
+    bound, label = bound_source_info(ctx.source)
+    accepted = {normalize_database_name(str(expected)), normalize_database_name(bound), normalize_database_name(label or bound)}
+    if isinstance(expected, str) and normalize_database_name(document.database) not in accepted:
         yield _issue(
             "results_source_mismatch",
             "Results name a different database from the session's bound source.",

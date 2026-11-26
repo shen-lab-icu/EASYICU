@@ -56,7 +56,7 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None,
     if len(distinct) > 1:
         identity["sent_system_distinct"] = distinct
     if source is not None:
-        identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id")}
+        identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id"), **{k: source[k] for k in ("release", "source_id", "label") if source.get(k)}}
     return identity
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
@@ -213,12 +213,12 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
             raise LaunchError("leak_self_test_failed")
-        meter_mod.write_json(root / "work/engine_identity.json", engine_identity())
         fd = os.open(bridge, os.O_DIRECTORY)
         try:
             gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=event_time, source_override=source_override, skills_dir=root / "skills/pi_skills" if locked else None)
         finally:
             os.close(fd)
+        meter_mod.write_json(root / "work/engine_identity.json", engine_identity(source=gateway.source))
         with gateway:
             service = Thread(target=gateway.serve_forever, daemon=True)
             service.start()
@@ -257,8 +257,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             exit_code = 124 if cap_hit else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
-            kind = "synthetic" if stage.get("source_version") == "synthetic" else "public_demo"
-            source = source_override or {"binding": kind}
+            source = gateway.source
             receipt = {
                 "engine": "pi",
                 "engine_identity": engine_identity(gateway=gateway, source=source),
