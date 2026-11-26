@@ -1,24 +1,23 @@
-STATUS: STOP product LOC stop threshold reached
+STATUS: STOP — plain v4 collection requires changes outside the authorized file scope
 
-Implementation commit: cb698218f545fa6108ed3b3d504d192b2b9ca878 (report commit is recorded by the first line of the logs).
+HEAD: first line of `v3offline_final.log` in the private directory.
 
-- `tools/run_figure2_sealed_v4_ci.py`: share extraction with the historical v3 seal, and verify its archived digest, manifest bytes, suite projection and safety protocol offline.
-- `tests/governance/test_figure2_sealed_v3_offline.py`: cover archive binding, wrong coordinates, and scorer-byte mutation.
-- `tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py`: replace the live-tree binding assertion with the archive assertion.
-- Seal commit: `19838db1fdd262e11b9bf7fe0b52a1b2afc0e5fc`.
-- Seal tree: `a8d9052f95176810bd853eb8546fcc8dbbab4ca2`.
-- Seal digest: `8d146e10dfa02f43af1540dd4a018df5e6b6bf05838e1f55db30806884593911`.
-- Failing first: `failing_first.log` is intentionally from the base commit; its last line is `pytest exit 1` and its summary is `4 failed in 0.04s`. It predates the implementation.
-- Final-commit test results: not established. The scheduled checks were still running when the LOC stop was reached; logs from before this report commit are stale for final verification.
-- Mutation proof, archived manuscript corpus replay, final-commit pytest checks, base comparison for v4 failures, and final lint/format checks remain outstanding. The report must not be treated as merge-ready.
-- The existing v3 test has an unrelated pre-existing formatting issue; preliminary `ruff format --check` flags it. No other v3 test was changed to address that issue.
-- tag archive/figure2-v3-seal: pending user yes.
+No routing change was made. Plain pytest does not load `tests/support/figure2_versioned_ci.py`, so changing that plugin and the policy node mapping alone cannot alter ordinary collection. Before routing, the v4 module's projector rejects the modified live v3 test against the existing policy source hash. Resolving this without rebinding a digest needs authorization to update the projector and ordinary pytest hook, plus any necessary governance assertions, while preserving the seal checks.
 
-| Standing rule | Note |
+Failing-first: `failing_first_v4.log` in the private directory records the base commit; its last line is `pytest exit 2`, caused by `Figure2 original contract source changed; mapping must be reviewed`. The requested v4 failure list therefore predates the current collection failure.
+
+Final-commit checks, logs in the private directory:
+- `v3offline_final.log`: `pytest exit 0`.
+- `v3rubric_final.log`: `pytest exit 0`.
+- `v4plain_final.log`: `pytest exit 2`.
+
+The remaining checks, routed run, final sealed-runner verification, mutation proofs and lint are incomplete. No gates were added, so corpus replay was not applicable. The retirement changelog line was not added because retirement is incomplete.
+
+Guard audit: `guard_audit_final.log` records the prior audit's unresolved `PYTHONPATH` launch expression. The audit does not identify an unguarded process. The sealed runner invokes isolated Python with `-I`, and its replay child environment omits `PYTHONPATH`; those archive subprocesses therefore do not inherit the Python-path guard. The guard was not changed.
+
+| NOTES | Result |
 | --- | --- |
 | (i) Plan | `PLAN_LOC.md` is in the private directory. |
-| (ii) Stop | `loc.log`: `product nonblank formatted lines: added 52, removed 5, net 47`; the stop threshold was reached. |
-| (iii) Scope | No off-limits surface was intentionally edited. |
-| (iv) Broad suite | Pending final-commit results. |
-
-Test LOC: `loc.log` reports `changed existing test: added 13, removed 7, net 6` and `new test nonblank formatted lines: 39`. These are nonblank formatted-line counts; no dedicated fmtloc executable was available.
+| (ii) Stop | No product or test code changed; product and test fmtloc are both zero. |
+| (iii) Scope | No off-limits source or seal was changed. |
+| (iv) Broad suite | Incomplete because plain collection is blocked. |
