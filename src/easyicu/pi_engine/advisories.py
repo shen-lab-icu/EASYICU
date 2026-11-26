@@ -69,6 +69,8 @@ def _null_counts(meta):
 
 
 def study_advisories(params, ctx, rows=0, counts=None, tags=None, *, verb=None):
+    if verb is None and rows < ctx.config.min_cell:
+        return {}
     out = {}
     try:
         journal = read_analysis(ctx)
