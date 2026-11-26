@@ -330,15 +330,7 @@ class Window(EmptyParams):
         return self
 
 
-class _Deviatable(BaseModel):
-    deviation: SkipJsonSchema[DeclaredText | None] = None
-
-    @model_serializer(mode="wrap")
-    def _omit_deviation(self, handler):
-        return {k: v for k, v in handler(self).items() if k != "deviation" or v is not None}
-
-
-class CohortCriterion(_Deviatable):
+class CohortCriterion(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["include", "exclude"]
     key: str
@@ -356,7 +348,7 @@ DeclaredText = Annotated[str, Field(max_length=300, strict=True), AfterValidator
 AssessableNegative = Literal["assessable_negative"]
 
 
-class ConceptColumn(GetParams, _Deviatable):
+class ConceptColumn(GetParams):
     absence: Literal["as_recorded"] | SkipJsonSchema[AssessableNegative] | None = None
     window: Window | None = Field(default=None, description="Half-open hours from ICU admission.")
     aggregation: Literal["mean", "median", "min", "max", "first", "last", "sum", "count", "any"] | None = None
@@ -1051,16 +1043,16 @@ def _check_window_guards(params: BuildTableParams, items: list, ctx: ToolContext
         for k, w in prev.get("windows", {}).items()
     }
     for item in items:
-        if item.window is None or item.deviation is not None:
+        if item.window is None:
             continue
         cur = _win_dict(item.window)
         if (hit := prior_map.get(item.key)) and hit[0] != cur:
             prior, missing, err = hit
-            msg = f"Window changed for {item.key} after {err} on {missing}; declare deviation."
+            msg = "Window changed after a prior build error; reuse the original window or drop the criterion."
             return ToolResult(status="error", error_code="pe_window_fallback", summary=msg, data={"column": item.key, "failed_column": missing, "prior_error_code": err, "prior_window": prior, "window": cur})
     for c in params.population.criteria:
-        if c.key in _SEPSIS_CRITERIA and c.window.end_hours <= 0 and c.deviation is None:
-            msg = f"Pre-ICU window for {c.key} ends at or before 0h; set landmark_hours or declare deviation."
+        if c.key in _SEPSIS_CRITERIA and c.window.end_hours <= 0:
+            msg = "Pre-ICU sepsis criterion window ends at or before ICU admission; set landmark_hours for an ICU window."
             return ToolResult(status="error", error_code="pe_criterion_window", summary=msg, data={"column": c.key, "reason": "pre_icu_sepsis_criterion", "window": _win_dict(c.window)})
     return None
 
@@ -1355,8 +1347,6 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     "clip": clip_record,
                     "builder_terminal_clipping": clip is not None,
                 } if column.window else "stay-level"
-                if isinstance(window, dict) and column.deviation:
-                    window["deviation"] = column.deviation
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed,
