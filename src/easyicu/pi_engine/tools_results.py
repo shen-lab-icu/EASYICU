@@ -593,7 +593,10 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             tables = _table_exhibits(_with_table_one(document, ctx))
             figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
             exhibits = _markdown_exhibits(tables, figure_paths)
-            bibliography, bibtex = _literature_bundle(params, document, ctx)
+            unresolved: list[str] = []
+            bibliography, bibtex = _literature_bundle(params, document, ctx, unresolved=unresolved)
+            requested = {*params.citation_keys, *document.citation_keys}
+            unresolved.extend(requested - {key for key, _ in _bib_entries(bibtex)})
             with secure_directory_tree(ctx.workspace, ("manuscript",), create=True) as directory:
                 with TemporaryDirectory(prefix=".render-", dir=directory.path) as temporary:
                     stage = Path(temporary)
@@ -626,6 +629,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
     advisory = _reporting_advice(markdown, bibliography)
+    advisory["unresolved_literature_references"] = sorted({key for key in unresolved if not _unsafe_text(key)})
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
                       data={**coverage, "advisory": advisory}, files=list(_MANUSCRIPT))
 
