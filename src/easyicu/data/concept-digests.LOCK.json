@@ -1696,6 +1696,10 @@
     "definition_id": "vancomycin_iv@v1"
   },
   "vancomycin_piperacillin_tazobactam": {
+    "classification": {
+      "class": "robustness_output_identical",
+      "references": "S2968, VPT_TIP_CLASSIFY.md, VPT_DEMO_CHECK.md"
+    },
     "concept_definition_digest": "8af437da38f5",
     "definition_id": "vancomycin_piperacillin_tazobactam@v1"
   },

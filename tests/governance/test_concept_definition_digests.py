@@ -66,7 +66,7 @@ def test_concept_digests_lock_matches_live_definitions():
     locked = json.loads(candidate)
     assert list(locked) == sorted(locked)
     for key, entry in locked.items():
-        assert set(entry) == {DEFINITION, DIGEST}
+        assert set(entry) - {"classification"} == {DEFINITION, DIGEST}
         assert re.fullmatch(re.escape(key) + r"@[\w.-]+", entry[DEFINITION])
         assert re.fullmatch(r"[0-9a-f]{12}", entry[DIGEST])
     rendered = render_concept_digests(ROOT).encode()

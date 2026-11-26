@@ -301,6 +301,12 @@ print(json.dumps(entries))
     entries = _source_json(root, script)
     if isinstance(entries.get("problems"), list):
         raise ResealError("concept digest rendering failed")
+    vpt = entries.get("vancomycin_piperacillin_tazobactam", {})
+    if vpt.get("concept_definition_digest") == "8af437da38f5":
+        vpt["classification"] = {
+            "class": "robustness_output_identical",
+            "references": "S2968, VPT_TIP_CLASSIFY.md, VPT_DEMO_CHECK.md",
+        }
     return json.dumps(entries, indent=2, sort_keys=True) + "\n"
 
 

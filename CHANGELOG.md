@@ -11,6 +11,10 @@
   eICU `ventilator` with a `ValueError`. The default module selection includes both.
   See `docs/extraction_resource_strategy.md`, item 12.
 
+### Fixes
+
+- Nephrotoxin co-exposure (`vancomycin_piperacillin_tazobactam`) returns a typed `not_evaluable` result when a required component is missing. Valid results are unchanged (S2968).
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
