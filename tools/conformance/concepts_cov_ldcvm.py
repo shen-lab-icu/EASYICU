@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .core import ConceptSpec, ID, hours, reduce_window, unwrap
+from easyicu.concept.dose_rate import collapse_spans, interval_rates, source_rate_scope
+from easyicu.concept.eicu_medication_evidence import _positive_dose
+from easyicu.concept.loader import load_concept_dict_cached
+from easyicu.utils.callback_utils import normalize_mv_rate
+
+from .core import ConceptSpec, ID, equal, hours, reduce_window, unwrap
 
 NO_REFERENCE = {"rocuronium": "Absent from mimic-code neuroblock.sql and pinned SQL."}
 _DRUGS = (
@@ -103,6 +108,197 @@ def binary_kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
     return pos.reindex(stays).fillna(0).gt(0).astype("int64")
 
 
+def _source(key, table):
+    return next(
+        s
+        for s in load_concept_dict_cached()[key]["sources"]["miiv"]
+        if s["table"] == table
+    )
+
+
+def _item_codes(source):
+    ids = source["ids"]
+    return ids if isinstance(ids, list) else [ids]
+
+
+def _rate_hourly(frame, spec):
+    definition = load_concept_dict_cached()[spec.key]
+    frame = normalize_mv_rate(frame, spec.key, "rate", "rateuom")
+    with source_rate_scope(spec.key, None, capture=True):
+        spans = interval_rates(
+            frame,
+            ids=[ID],
+            index="hour",
+            value="rate",
+            starts=frame["hour"],
+            ends=frame["stop"],
+            channel="orderid",
+        )
+    return collapse_spans(
+        spans,
+        ids=[ID],
+        index="hour",
+        value="rate",
+        minimum=definition["min"],
+        maximum=definition["max"],
+        maximum_rate=spec.key.endswith("_max"),
+    )
+
+
+def _rate_alt(ctx, spec):
+    stock = spec.name.endswith("_stock")
+    lo, hi = spec.window
+    frame = ctx.sql(
+        """
+        SELECT e.stay_id, e.orderid, e.rate, e.rateuom, e.patientweight,
+               epoch(e.starttime-i.intime)/3600 AS hour, epoch(e.endtime-i.intime)/3600 AS stop
+        FROM mimiciv_icu.inputevents e JOIN mimiciv_icu.icustays i USING (stay_id)
+        WHERE e.itemid = ANY(?) AND lower(trim(coalesce(e.statusdescription, ''))) <> 'rewritten'
+          AND (e.endtime > i.intime + ? * INTERVAL '1 hour'
+               OR e.starttime >= i.intime + ? * INTERVAL '1 hour')
+          AND e.starttime < i.intime + ? * INTERVAL '1 hour'
+        """,
+        [_item_codes(_source(spec.key, "inputevents")), lo, lo, hi + int(stock)],
+    )
+    frame["stop"] = frame["stop"].clip(upper=hi + int(stock))
+    hourly = _rate_hourly(frame, spec)
+    t = hourly["hour"]
+    inside = t.between(lo, hi, inclusive="both" if stock else "left")
+    return hourly.loc[inside].groupby(ID)["rate"].max()
+
+
+def _duration_alt(ctx, spec):
+    return ctx.sql(
+        """
+        WITH clipped AS (
+          SELECT e.stay_id, e.linkorderid, i.intime, e.starttime,
+                 least(e.endtime, coalesce(i.outtime, i.intime + i.los * INTERVAL '1 day')) AS stop
+          FROM mimiciv_icu.inputevents e JOIN mimiciv_icu.icustays i USING (stay_id)
+          WHERE e.itemid = ANY(?) AND e.endtime IS NOT NULL
+            AND coalesce(i.outtime, i.intime + i.los * INTERVAL '1 day') IS NOT NULL
+            AND lower(trim(coalesce(e.statusdescription, ''))) NOT IN
+                ('rewritten', 'cancelled', 'canceled', 'flushed', 'bolus')
+        ), segments AS (
+          SELECT *, max(stop) OVER (
+            PARTITION BY stay_id, linkorderid ORDER BY starttime, stop
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+          ) AS previous_end
+          FROM clipped WHERE stop > starttime
+        ), numbered AS (
+          SELECT *, count(*) FILTER (
+            WHERE previous_end IS NULL OR starttime > previous_end + INTERVAL '5 minutes'
+          ) OVER (PARTITION BY stay_id, linkorderid ORDER BY starttime, stop) AS episode
+          FROM segments
+        ), episodes AS (
+          SELECT stay_id, min(starttime) AS episode_start, max(stop) AS episode_end, intime
+          FROM numbered GROUP BY stay_id, linkorderid, episode, intime
+        )
+        SELECT stay_id, max(epoch(episode_end-episode_start)/3600) AS value
+        FROM episodes WHERE episode_start >= intime AND episode_start < intime + INTERVAL '24 hours'
+        GROUP BY stay_id
+        """,
+        [_item_codes(_source(spec.key, "inputevents"))],
+    ).set_index(ID)["value"]
+
+
+def _abx_prescriptions(ctx):
+    source = _source("abx", "prescriptions")
+    rx = ctx.sql(
+        """
+        SELECT i.stay_id, p.drug, p.route, p.dose_val_rx,
+               floor(epoch(p.starttime-i.intime)/3600) AS hour
+        FROM mimiciv_icu.icustays i JOIN mimiciv_hosp.prescriptions p USING (hadm_id)
+        WHERE p.stoptime > greatest(p.starttime, i.intime) AND p.starttime < i.outtime
+        """
+    )
+    valid = (
+        rx["drug"]
+        .astype("string")
+        .str.contains(source["regex"], case=False, regex=True, na=False)
+    )
+    for column, pattern in source["exclude_regex"].items():
+        valid &= ~rx[column].astype("string").str.contains(
+            pattern, regex=True, na=False
+        )
+    valid &= _positive_dose(rx["dose_val_rx"]).fillna(False)
+    return rx.loc[valid, [ID, "hour"]].assign(hour=lambda x: x["hour"].clip(lower=0))
+
+
+def _abx_inputs(ctx):
+    source = _source("abx", "inputevents")
+    frame = ctx.sql(
+        """
+        SELECT e.stay_id, d.label, epoch(e.starttime-i.intime)/3600 AS hour
+        FROM mimiciv_icu.inputevents e JOIN mimiciv_icu.icustays i USING (stay_id)
+        JOIN mimiciv_icu.d_items d USING (itemid)
+        WHERE e.itemid = ANY(?) AND lower(trim(coalesce(e.statusdescription, ''))) <> 'rewritten'
+          AND (e.amount > 0 OR e.rate > 0)
+        """,
+        [_item_codes(source)],
+    )
+    selected = (
+        frame["label"]
+        .astype("string")
+        .str.contains(source["antibacterial_regex"], case=False, regex=True, na=False)
+    )
+    return frame.loc[selected, [ID, "hour"]]
+
+
+def _abx_alt(ctx, spec):
+    if "ldcvm_abx_first" not in ctx.scratch:
+        events = pd.concat(
+            [_abx_prescriptions(ctx), _abx_inputs(ctx)], ignore_index=True
+        )
+        ctx.scratch["ldcvm_abx_first"] = (
+            events.loc[events["hour"].ge(0)].groupby(ID)["hour"].min()
+        )
+    if "ldcvm_los" not in ctx.scratch:
+        ctx.scratch["ldcvm_los"] = _series(ctx, _LOS_SQL)
+    hi = ctx.scratch["ldcvm_los"].clip(upper=24 if spec.window else None)
+    return ctx.scratch["ldcvm_abx_first"].reindex(ctx.stays).lt(hi).astype(float)
+
+
+def _diagnose(ctx, spec, ref, easy):
+    if ctx.layer not in ("L1", "L2") or (ctx.layer == "L1" and not spec.l1):
+        return {}
+    ref, easy = (s.reindex(ctx.stays).astype(float) for s in (ref, easy))
+    mismatch = ~equal(ref, easy, spec)
+    if not mismatch.any():
+        return {}
+    if spec.key == "abx":
+        alt = _abx_alt(ctx, spec)
+        l1 = ctx.layer == "L1"
+        observed = alt.mask(alt.eq(0)) if l1 else alt
+        owner = "definition:lane-d-antimicrobial-exposure"
+        return {
+            "abx_source_evidence": (
+                owner,
+                mismatch & ~equal(ref, alt, spec) & equal(observed, easy, spec),
+            ),
+            "abx_unavailable_negative": (
+                owner,
+                mismatch & l1 & ref.eq(0) & alt.eq(0) & easy.isna(),
+            ),
+        }
+    duration = spec.key in DURS
+    project = _duration_alt if duration else _rate_alt
+    rule, owner = (
+        ("infusion_episode", "infusion-durations")
+        if duration
+        else ("hourly_rate", "medication-rates")
+    )
+    alternates = ctx.scratch.setdefault("ldcvm_alt", {})
+    if spec.name not in alternates:
+        alternates[spec.name] = project(ctx, spec).reindex(ctx.stays)
+    alt = alternates[spec.name]
+    return {
+        rule: (
+            f"definition:lane-d-{owner}",
+            mismatch & ~equal(ref, alt, spec) & equal(alt, easy, spec),
+        )
+    }
+
+
 def _mk(name, key, ref, defn, owner="utils/callback_utils.py", win=(0, 24), **kw):
     return ConceptSpec(name, key, win, "max", ref, defn, owner, **kw)
 
@@ -116,19 +312,51 @@ def _build_specs() -> list[ConceptSpec]:
     specs = []
     for k, (t, _, sf) in RATES.items():
         d = f"{dd}: [0,24)h overlap max vs active-time mean/filters; medication/{t}.sql."
-        specs.append(_mk(f"{k}_24h", k, rate_ref, d, **rk))
+        specs.append(
+            _mk(
+                f"{k}_24h",
+                k,
+                rate_ref,
+                d,
+                diagnose=_diagnose
+                if not k.endswith("_max") or k in ("epi_rate_max", "phn_rate_max")
+                else None,
+                **rk,
+            )
+        )
         if sf:
             sd = f"{dd}: closed [-6,24]h starts (first_day_sofa) vs filters; {t}.sql."
-            specs.append(_mk(f"{k}_stock", k, rate_ref, sd, **sk))
+            specs.append(
+                _mk(
+                    f"{k}_stock",
+                    k,
+                    rate_ref,
+                    sd,
+                    diagnose=_diagnose if k != "dobu_rate_max" else None,
+                    **sk,
+                )
+            )
     for k, t in DURS.items():
         d = f"{dd}: constructed linkorderid sum vs merged episodes; medication/{t}.sql."
-        specs.append(_mk(f"{k}_24h", k, dur_ref, d, **dk))
+        specs.append(_mk(f"{k}_24h", k, dur_ref, d, diagnose=_diagnose, **dk))
     for k, i in NEUROBLOCK.items():
         d = f"{dd}: stock rate IS NOT NULL vs EasyICU amount>0|rate>0; l1=False (empty-frame TypeError) ({i}); neuroblock.sql."
         specs.append(_mk(f"{k}_24h", k, neuroblock_ref, d, l1=False, **bk))
     for n, (k, t, _, w, o) in _RX.items():
         d = f"{dd}: stock {t} vs EasyICU source; medication/{t}.sql."
-        specs.append(_mk(n, k, rx_ref, d, ro, w, l1=not o, **bk))
+        specs.append(
+            _mk(
+                n,
+                k,
+                rx_ref,
+                d,
+                ro,
+                w,
+                diagnose=_diagnose if k == "abx" else None,
+                l1=not o,
+                **bk,
+            )
+        )
     return specs
 
 
