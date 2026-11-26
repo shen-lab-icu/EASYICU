@@ -111,6 +111,16 @@ def vpt_coexposure_callback(tables, ctx):
         out.data.attrs["easyicu_availability"]["reason"] = record.reason
         return out
     index = next((t.index_column for t in present.values() if t.index_column), None)
+    if index is None and all(t is not None and t.data.empty for t in parts):
+        columns = set(vanco.data.columns) & set(piptazo.data.columns)
+        columns -= set(vanco.id_columns) | {
+            VANCOMYCIN,
+            PIPTAZO,
+            vanco.value_column,
+            piptazo.value_column,
+        }
+        if len(columns) == 1:
+            index = columns.pop()
     if any(
         t is None or (t.data.empty and (not (t.index_column or index in t.data)))
         for t in parts
