@@ -9,6 +9,7 @@ well enough for the packaged concept dictionary.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import wraps
 from typing import Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..scores.urine_windows import assess_urine_windows, urine_evidence_columns
@@ -2895,7 +2896,7 @@ def _callback_avpu(
         value_column="avpu",
     )
 
-def _callback_norepi_equiv(
+def _compute_hourly_norepi_equiv(
     tables: Dict[str, ICUTable],
     ctx: ConceptCallbackContext,
 ) -> ICUTable:
@@ -2981,6 +2982,22 @@ def _callback_norepi_equiv(
         index_column=index_column,
         value_column="norepi_equiv",
     )
+
+# ricu conversion factors on hourly means (docs/mimiccode_deviations.md:25).
+NOREPI_EQUIV_DEFINITIONS = ("ricu_hourly_mean",)
+
+
+@wraps(_compute_hourly_norepi_equiv, assigned=())
+def _callback_norepi_equiv(
+    tables: Dict[str, ICUTable],
+    ctx: ConceptCallbackContext,
+    *,
+    norepi_equiv_definition: str = NOREPI_EQUIV_DEFINITIONS[0],
+) -> ICUTable:
+    if norepi_equiv_definition not in NOREPI_EQUIV_DEFINITIONS:
+        raise ValueError(f"norepi_equiv_definition must be one of {NOREPI_EQUIV_DEFINITIONS!r}")
+    return _compute_hourly_norepi_equiv(tables, ctx)
+
 
 def _callback_sofa_component(
     func: Callable[..., pd.Series],
