@@ -107,9 +107,9 @@ export default function (pi: ExtensionAPI) {
 \t\t\t\tif (mode === "confirm_headless") {
 \t\t\t\t\tconst toolResults = messages.filter((m: any) => m.role === "toolResult");
 \t\t\t\t\tconst steps = [
-\t\t\t\t\t\t{ point: "data_source", id: "db", prompt: "Confirm data source?", rec: "mimic_demo", alt: "eicu_demo" },
-\t\t\t\t\t\t{ point: "study_design", id: "design", prompt: "Confirm study design?", rec: "proceed", alt: "revise" },
-\t\t\t\t\t\t{ point: "export", id: "export", prompt: "Confirm export?", rec: "export_now", alt: "skip" },
+\t\t\t\t\t\t{ point: "data_source", id: "data_source", prompt: "Confirm data source?", rec: "mimic_demo", alt: "eicu_demo" },
+\t\t\t\t\t\t{ point: "study_design", id: "eligibility_scope", prompt: "Confirm study design?", rec: "proceed", alt: "revise" },
+\t\t\t\t\t\t{ point: "export", id: "deliverables", prompt: "Confirm export?", rec: "export_now", alt: "skip" },
 \t\t\t\t\t];
 \t\t\t\t\tif (toolResults.length < steps.length) {
 \t\t\t\t\t\tconst step = steps[toolResults.length];
