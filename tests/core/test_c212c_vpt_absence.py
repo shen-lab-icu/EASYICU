@@ -18,7 +18,11 @@ def test_absence_and_identity_mismatch(schema_less):
         vpt.CoexposureDerivationError, match="concept_identity_mismatch"
     ):
         vpt.vpt_coexposure_callback({vpt.VANCOMYCIN: left, vpt.PIPTAZO: right}, ctx)
-    missing = ICUTable(frame.iloc[:0], ["id"]) if schema_less else None
+    missing = (
+        ICUTable(pd.DataFrame(columns=["id", vpt.PIPTAZO]), ["id"])
+        if schema_less
+        else None
+    )
     result = vpt.vpt_coexposure_callback(
         {vpt.VANCOMYCIN: left, vpt.PIPTAZO: missing}, ctx
     )
