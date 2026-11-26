@@ -132,7 +132,7 @@ json.dump(hooks[sys.argv[1]](), sys.stdout)
     entries = list(map(json.loads, ledger.read_text().splitlines()))
     assert [row["kind"] for row in entries].count("baseline") == 1
     rows = {row["kind"]: row for row in entries}
-    kinds = "run baseline failure_selected candidate reject probe bundle oracle_query promote stop"
+    kinds = "run_started run baseline failure_selected candidate reject probe bundle oracle_query promote stop"
     assert set(rows) == set(kinds.split())
     assert receipt.items() <= rows["run"].items()
     for studies in (entry["studies"] for entry in entries if entry["kind"] == "run"):

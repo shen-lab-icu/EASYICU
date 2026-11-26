@@ -77,6 +77,7 @@ def test_stub_round_receipts_and_budget(tmp_path, rounds, reason, monkeypatch, c
 
     for number in range(1, rounds + 1):
         kinds = [row["kind"] for row in rows if row["round"] == number]
+        kinds = [kind for kind in kinds if kind != "run_started"]
         assert kinds[:2] == ["baseline", "failure_selected"]
         assert kinds.count("probe") >= 2
         assert (
