@@ -45,7 +45,7 @@ def _pending_copy(copy: Path) -> Path:
     path = copy / "src/easyicu/data/concept-dict.json"
     if _lock_matches_files(copy):
         data = json.loads(path.read_text())
-        data["_comment_reseal_test"] = "changed by the test"
+        data["abdominal_circumference"]["definition_id"] = "changed by the test"
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
     return copy
 

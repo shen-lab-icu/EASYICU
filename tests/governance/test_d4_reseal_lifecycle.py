@@ -85,7 +85,7 @@ def root(tmp_path):
                     ignore=shutil.ignore_patterns("__pycache__", "static", "*.pyc"))
     path = tmp_path / "src/easyicu/data/concept-dict.json"
     data = json.loads(path.read_text())
-    data["_comment_reseal_test"] = "changed by the test"
+    data["abdominal_circumference"]["definition_id"] = "changed by the test"
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
     return tmp_path
 

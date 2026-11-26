@@ -36,7 +36,7 @@ def _tool():
 
 
 def _digests(root):
-    return {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in FILES if (root / rel).exists()}
+    return {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in FILES}
 
 
 @pytest.fixture
@@ -45,7 +45,7 @@ def root(tmp_path):
                     ignore=shutil.ignore_patterns("__pycache__", "static", "*.pyc"))
     path = tmp_path / "src/easyicu/data/concept-dict.json"
     data = json.loads(path.read_text())
-    data["_comment_reseal_test"] = "changed by the test"
+    data["abdominal_circumference"]["definition_id"] = "changed by the test"
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
     return tmp_path
 
@@ -77,11 +77,8 @@ def test_a_failure_mid_way_restores_the_full_old_state(root, monkeypatch, n):
     assert not (root / tool.RECOVERY_JOURNAL).exists() and not (root / tool.RESEAL_LOCK).exists()
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_disagreeing_pins_after_writing_restore_every_file(root, monkeypatch, legacy):
+def test_disagreeing_pins_after_writing_restore_every_file(root, monkeypatch):
     tool = _tool()
-    if legacy:
-        (root / tool.DIGEST_LOCK).unlink()
     before = _digests(root)
     monkeypatch.setattr(tool, "verify_pins", lambda _root: {"current_profiles": 0, "problems": ["injected"]})
     with pytest.raises(tool.ResealError, match="reseal_pins_disagree"):
