@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+
+from easyicu.pi_engine import tools_ideas
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
+
+SCHEMA_PATH = Path(__file__).resolve().parent / "fixtures" / "evidence.schema.json"
+SYN_ABSTRACT = "Early Biomarker Alpha Elevation predicts Event Beta in synthetic cohort."
+SYN_SIGNAL: dict[str, Any] = {
+    "population": "Synthetic adult widget cohort",
+    "exposure": "Elevated biomarker alpha in first 24h",
+    "comparator_or_unit": "Elevated versus normal biomarker alpha",
+    "outcome": "Binary event beta between hours 24 and 48",
+    "time_zero": "Cohort entry (hour 0)",
+    "exposure_window_hours": [0, 24],
+    "outcome_window_hours": [24, 48],
+    "direction": "higher",
+    "estimand": "age_sex_adjusted_logistic_or",
+}
+SYN_TOPIC = f"Synthetic widget question. {json.dumps(SYN_SIGNAL)}"
+
+
+class _SynSearch:
+    def search(self, query: str, *, max_results: int = 10, **kwargs: Any) -> list[dict[str, Any]]:
+        return [{"key": "syn_1", "pmid": "801", "title": "Synthetic Widget Study", "venue": "SynJ", "year": "2026", "abstract": SYN_ABSTRACT}]
+
+
+def _validator() -> jsonschema.Draft202012Validator:
+    return jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8")))
+
+
+def _run(tmp_path: Path, quote: str, *, avail_probe: Any = None, feas_probe: Any = None, dbs: list[str] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    payload = [{
+        "citation_key": "syn_1", "population": SYN_SIGNAL["population"], "exposure_or_predictor": "biomarker_alpha",
+        "outcome": "event_beta", "rationale": "Synthetic rationale.", "source_quote": quote,
+        "analysis_family": "association", "exposure_core_concept": "biomarker_alpha", "outcome_core_concept": "event_beta",
+    }]
+    src: dict[str, Any] = {
+        "llm": ScriptedMockLLMClient([json.dumps(payload)], repeat_last=True), "search_client": _SynSearch(),
+        "available_concepts": ["biomarker_alpha", "event_beta", "age", "sex"],
+        "outcome_determinability": {"event_beta": "known_0_1"}, "engine_commit_sha": "abcdef12",
+    }
+    if avail_probe is not None:
+        src["availability_probe"] = avail_probe
+    if feas_probe is not None:
+        src["feasibility_probe"] = feas_probe
+    (tmp_path / "results").mkdir(parents=True, exist_ok=True)
+    ctx = ToolContext(workspace=tmp_path, session_id="s1", run_id="r1", guard_log=tmp_path / "guard.jsonl", config=EngineConfig(engine="pi"), source=src)
+    res = dispatch("pe_ideas_generate", {"topic": SYN_TOPIC, "seed": 7, "arm": "full", "databases": dbs or ["MIMIC-IV", "eICU-CRD"]}, ctx)
+    assert res["status"] == "ok" and res["guard"] == "passed"
+    ev = json.loads((tmp_path / res["data"]["evidence_path"]).read_text(encoding="utf-8"))
+    _validator().validate(ev)
+    return res, ev
+
+
+def test_row101_verbatim_quote_case_and_whitespace(tmp_path: Path) -> None:
+    res_ok, ev_ok = _run(tmp_path / "ok", "Early   Biomarker\nAlpha Elevation")
+    assert len(ev_ok["ideas"]) == 1
+    chk_ok = res_ok["data"]["idea_checks"][ev_ok["ideas"][0]["idea_id"]]
+    assert chk_ok["quote_verified"] is True and chk_ok["quote_reason"] == "ok"
+
+    res_case, ev_case = _run(tmp_path / "case", "early biomarker alpha elevation")
+    assert len(ev_case["ideas"]) == 1
+    chk_case = res_case["data"]["idea_checks"][ev_case["ideas"][0]["idea_id"]]
+    assert chk_case["quote_verified"] is False and chk_case["quote_reason"] == "case_mismatch"
+
+
+def test_row101_claim_quote_check_keeps_unverified_claim(tmp_path: Path) -> None:
+    def _avail(**kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {"database": "MIMIC-IV", "construct": "exposure", "status": "available", "evidence": "ok", "citation_key": "syn_1", "source_quote": "Biomarker Alpha Elevation"},
+            {"database": "MIMIC-IV", "construct": "outcome", "status": "available", "evidence": "bad", "citation_key": "syn_1", "source_quote": "fabricated phrase absent"},
+        ]
+
+    res, ev = _run(tmp_path / "claims", "Biomarker Alpha Elevation", avail_probe=_avail)
+    assert len(ev["ideas"][0]["availability_claims"]) == 2
+    c_chks = res["data"]["idea_checks"][ev["ideas"][0]["idea_id"]]["claim_quote_checks"]
+    assert c_chks["MIMIC-IV:exposure"] == {"quote_verified": True, "quote_reason": "ok"}
+    assert c_chks["MIMIC-IV:outcome"] == {"quote_verified": False, "quote_reason": "quote_not_found"}
+
+    direct: dict[str, dict[str, Any]] = {}
+    kept = tools_ideas._clean_claims(
+        [
+            {"database": "MIMIC-IV", "construct": "eligibility", "status": "available", "evidence": "x", "citation_key": "syn_1", "source_quote": ""},
+            {"database": "eICU-CRD", "construct": "adjustment", "status": "available", "evidence": "y", "citation_key": "missing_key", "source_quote": "any"},
+        ],
+        {"MIMIC-IV", "eICU-CRD"}, {"syn_1": SYN_ABSTRACT}, direct,
+    )
+    assert len(kept) == 2
+    assert direct["MIMIC-IV:eligibility"]["quote_reason"] == "missing_quote"
+    assert direct["eICU-CRD:adjustment"]["quote_reason"] == "missing_source"
+
+
+def test_row100_workflow_checks_target_db_and_feasibility_probe(tmp_path: Path) -> None:
+    def _avail_ok(**kwargs: Any) -> list[dict[str, Any]]:
+        return [{"database": "MIMIC-IV", "construct": "exposure", "status": "available", "evidence": "ok"}]
+
+    def _feas_ok(**kwargs: Any) -> dict[Any, Any]:
+        return {"biomarker_alpha": {"joint_fraction_complete": 0.9, "n_joint_complete": 120, "denominator_n": 140, "source": "syn_probe"}}
+
+    res_ok, ev_ok = _run(tmp_path / "wf_ok", "Biomarker Alpha Elevation", avail_probe=_avail_ok, feas_probe=_feas_ok)
+    wf_ok = res_ok["data"]["idea_checks"][ev_ok["ideas"][0]["idea_id"]]
+    assert len(ev_ok["ideas"]) == 1 and wf_ok["target_databases"] == ["MIMIC-IV"]
+    assert wf_ok["feasibility_probed"] is True and wf_ok["workflow_ok"] is True and wf_ok["workflow_issues"] == []
+
+    def _avail_bad(**kwargs: Any) -> list[dict[str, Any]]:
+        return [{"database": "OTHER-DB", "construct": "exposure", "status": "available", "evidence": "x"}]
+
+    res_bad, ev_bad = _run(tmp_path / "wf_bad", "Biomarker Alpha Elevation", avail_probe=_avail_bad, dbs=["MIMIC-IV"])
+    wf_bad = res_bad["data"]["idea_checks"][ev_bad["ideas"][0]["idea_id"]]
+    assert len(ev_bad["ideas"]) == 1 and wf_bad["target_databases"] == [] and wf_bad["feasibility_probed"] is False
+    assert wf_bad["workflow_ok"] is False and wf_bad["workflow_issues"] == ["missing_target_db", "missing_feasibility_probe"]
