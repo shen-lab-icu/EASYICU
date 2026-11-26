@@ -11,7 +11,7 @@ from easyicu.research_agent.schema import ResearchContext
 
 
 _VALIDATOR = "pe_validators_robustness_independence"
-_REPAIR_HINT = "Validated by the engine; an invalid value returns invalid_fields with the failing path."
+_REPAIR_HINT = "Engine checks; invalid_fields has error path."
 
 
 def _compact(value):
@@ -82,8 +82,8 @@ def test_catalog_only_shallows_oversized_schemas():
             properties.update({key: label for key in ENDPOINT_LABELS})
         if spec.group == "methods" and "table_path" in properties:
             properties.update(
-                idea_id={"type": "string", "description": "Discovery idea name."},
-                spec_hash={"type": "string", "description": "SHA-256 returned by pe_spec_freeze."},
+                idea_id={"type": "string", "description": "Idea name."},
+                spec_hash={"type": "string", "description": "pe_spec_freeze SHA-256."},
             )
         assert _compact(published[spec.name]) == _compact(full), spec.name
     assert small and large

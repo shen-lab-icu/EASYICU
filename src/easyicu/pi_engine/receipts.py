@@ -1,4 +1,5 @@
 """Per-run receipt writer and reader for pi_engine."""
+
 from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
@@ -18,11 +19,13 @@ from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
 
 RECEIPT_FILE = "receipts/run_receipt.json"
-_FINDING_FIELDS = ("severity", "code", "message", "fix_hint", "location")
+_FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
 
 def read_receipt(run: Path) -> dict[str, Any] | None:
     path = public_file(run, RECEIPT_FILE)
@@ -59,29 +62,74 @@ def write_cohort_flow(
     return f"results/{filename}"
 
 
+def _record_concept_definitions(receipt: dict[str, Any], definitions: Any) -> None:
+    concepts = {
+        row["key"]: definition_id
+        for row in (definitions if isinstance(definitions, list) else ())
+        if is_definition_record(row)
+        and row["key"] != "population"
+        and isinstance(definition_id := row.get("definition_id"), str)
+        and definition_id
+    }
+    if concepts:
+        receipt["concept_definitions"] = dict(
+            sorted({**receipt.get("concept_definitions", {}), **concepts}.items())
+        )
+
+
 class RunReceipt:
-    def __init__(self, run: ToolContext, model: Mapping[str, str], allowed_tools: Collection[str], validator_tools: Collection[str] = ()) -> None:
-        self.run, self.allowed_tools, self._validators = run, frozenset(allowed_tools), frozenset(validator_tools)
-        self._path, self._lock, self._last_tool_failed = run.workspace / RECEIPT_FILE, Lock(), False
+    def __init__(
+        self,
+        run: ToolContext,
+        model: Mapping[str, str],
+        allowed_tools: Collection[str],
+        validator_tools: Collection[str] = (),
+    ) -> None:
+        self.run, self.allowed_tools, self._validators = (
+            run,
+            frozenset(allowed_tools),
+            frozenset(validator_tools),
+        )
+        self._path, self._lock, self._last_tool_failed = (
+            run.workspace / RECEIPT_FILE,
+            Lock(),
+            False,
+        )
         self._tools: list[dict[str, Any]] = []
         self._deliverables: dict[str, dict[str, Any]] = {}
         self._findings: dict[str, list[dict[str, str]]] = {}
         self._receipt: dict[str, Any] = {
-            "run_id": run.run_id, "job_id": run.run_id, "engine_config": run.config.model_dump(mode="json"),
+            "run_id": run.run_id,
+            "job_id": run.run_id,
+            "engine_config": run.config.model_dump(mode="json"),
             "model": {k: model[k] for k in ("provider", "id") if model.get(k)},
-            "started": _utc_now(), "ended": None, "status": "running", "tools_called": self._tools,
+            "started": _utc_now(),
+            "ended": None,
+            "status": "running",
+            "tools_called": self._tools,
         }
         self._write()
+
     def _write(self) -> None:
         self._receipt["deliverables"] = list(self._deliverables.values())
-        self._receipt["validator_findings"] = [item for rows in self._findings.values() for item in rows]
+        self._receipt["validator_findings"] = [
+            item for rows in self._findings.values() for item in rows
+        ]
         atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
         with self._lock:
-            guard = result.get("guard") if result.get("guard") in ("passed", "redacted", "blocked") else "blocked"
+            guard = (
+                result.get("guard")
+                if result.get("guard") in ("passed", "redacted", "blocked")
+                else "blocked"
+            )
             self._last_tool_failed = guard == "blocked" or result.get("status") != "ok"
-            call = {"tool": name if name in self.allowed_tools else "unknown_tool", "ts": _utc_now(), "guard_status": guard}
+            call = {
+                "tool": name if name in self.allowed_tools else "unknown_tool",
+                "ts": _utc_now(),
+                "guard_status": guard,
+            }
             self._tools.append(call)
             if not self._last_tool_failed:
                 if call["tool"] == "pe_data_build_table":
@@ -89,22 +137,50 @@ class RunReceipt:
                     semantics = data.get("absence_semantics")
                     if isinstance(semantics, dict):
                         call["absence_semantics"] = {
-                            key: kind for key, kind in semantics.items()
+                            key: kind
+                            for key, kind in semantics.items()
                             if isinstance(key, str) and kind in _ABSENCE_TYPES
                         }
-                    if isinstance(data.get("definitions"), list) and all(map(is_definition_record, data["definitions"])):
-                        call.update(definitions=data["definitions"], path=data.get("path"))
+                    if isinstance(data.get("definitions"), list) and all(
+                        map(is_definition_record, data["definitions"])
+                    ):
+                        call.update(
+                            definitions=data["definitions"], path=data.get("path")
+                        )
+                        _record_concept_definitions(self._receipt, data["definitions"])
                 for rel in result.get("files", []):
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
-                        self._deliverables[rel] = {"path": rel, "sha256": sha256_file(path), "bytes": path.stat().st_size}
+                        self._deliverables[rel] = {
+                            "path": rel,
+                            "sha256": sha256_file(path),
+                            "bytes": path.stat().st_size,
+                        }
             if guard != "blocked" and name in self._validators:
                 findings = result.get("data", {}).get("findings")
-                self._findings[name] = [{k: item[k] for k in _FINDING_FIELDS if isinstance(item.get(k), str)} for item in findings if isinstance(item, dict)] if isinstance(findings, list) else []
+                self._findings[name] = (
+                    [
+                        {
+                            k: item[k]
+                            for k in _FINDING_FIELDS
+                            if isinstance(item.get(k), str)
+                        }
+                        for item in findings
+                        if isinstance(item, dict)
+                    ]
+                    if isinstance(findings, list)
+                    else []
+                )
             self._write()
+
     def finish(self, status: str) -> None:
         with self._lock:
-            self._receipt.update(ended=_utc_now(), status="failed" if status == "done" and self._last_tool_failed else status)
+            self._receipt.update(
+                ended=_utc_now(),
+                status="failed"
+                if status == "done" and self._last_tool_failed
+                else status,
+            )
             self._write()
 
 
@@ -119,29 +195,75 @@ def read_analysis(ctx: ToolContext) -> dict[str, Any]:
     return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
 
 
+def update_failed_builds(ctx: ToolContext, add=None, drop=None) -> None:
+    with _ANALYSIS_LOCK:
+        j = read_analysis(ctx)
+        fb = [x for x in j.get("failed_builds", []) if not (drop and drop(x))]
+        fb.extend([add] if add is not None else ())
+        j.update(failed_builds=fb) if fb else j.pop("failed_builds", None)
+        raw = json.dumps(j, allow_nan=False) + "\n"
+        atomic_write(ctx.workspace / _ANALYSIS_FILE, raw)
+
+
 def read_builder_definitions(ctx: ToolContext) -> list[dict]:
     journal = read_analysis(ctx)
     if "builder_definitions" in journal:
         return journal["builder_definitions"]
-    return [call for call in (read_receipt(ctx.workspace) or {}).get("tools_called", [])
-            if isinstance(call, dict) and call.get("tool") == "pe_data_build_table" and "definitions" in call]
+    return [
+        call
+        for call in (read_receipt(ctx.workspace) or {}).get("tools_called", [])
+        if isinstance(call, dict)
+        and call.get("tool") == "pe_data_build_table"
+        and "definitions" in call
+    ]
 
 
 def endpoint_labels(arguments: Mapping[str, Any]) -> dict[str, str]:
     from .discovery_safeguards import ProtocolText
 
     text = TypeAdapter(ProtocolText)
-    return {key: text.validate_python(arguments[key], strict=True) for key in ENDPOINT_LABELS if arguments.get(key) is not None}
+    return {
+        key: text.validate_python(arguments[key], strict=True)
+        for key in ENDPOINT_LABELS
+        if arguments.get(key) is not None
+    }
 
 
-def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> None:
-    if result.get("status") != "ok" or result.get("guard") not in {"passed", "redacted"}:
+def record_analysis(
+    ctx: ToolContext, name: str, arguments: Mapping[str, Any], result: Mapping[str, Any]
+) -> None:
+    if result.get("status") != "ok" or result.get("guard") not in {
+        "passed",
+        "redacted",
+    }:
         return
     is_table = name == "pe_data_build_table"
     is_sandbox = name == "pe_sandbox_run_python"
-    estimates = result.get("data", {}).get("estimates", []) if name.startswith("pe_methods_") else []
+    estimates = (
+        result.get("data", {}).get("estimates", [])
+        if name.startswith("pe_methods_")
+        else []
+    )
+    figures = [path for path in result.get("files", []) if path.startswith("figures/")]
+    figure_fields = {"files": figures} if figures else {}
+    discovery = result.get("data", {}).get("discovery", {})
+    if figures and discovery.get("status") == "frozen":
+        figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
     is_describe = name == "pe_methods_describe"
-    if not (is_table or is_sandbox or estimates or is_describe):
+    advisory_method = not estimates and name in {
+        "pe_methods_competing_risks",
+        "pe_methods_missing_data",
+        "pe_methods_ipw_missing",
+    }
+    if not figures and not (
+        is_table
+        or is_sandbox
+        or estimates
+        or is_describe
+        or advisory_method
+        or name
+        in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
+    ):
         return
     from .registry import all_tools
 
@@ -149,8 +271,10 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
 
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
-        if is_sandbox:
-            journal["analyses"].append({"tool": name})
+        if advisory_method:
+            journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
+        elif is_sandbox:
+            journal["analyses"].append({"tool": name, **figure_fields})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
             protocol = {}
@@ -158,9 +282,17 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                 protocol = {key: arguments.get(key) for key in ("idea_id", "spec_hash")}
                 arguments = {key: value for key, value in arguments.items() if key not in {"idea_id", "spec_hash"}}
             arguments = {
-                key: value for key, value in arguments.items() if key not in ENDPOINT_LABELS
+                key: value
+                for key, value in arguments.items()
+                if key not in ENDPOINT_LABELS
             }
-            typed = spec.params.model_validate(arguments).model_dump(mode="json", exclude_unset=is_table)
+            typed = spec.params.model_validate(arguments).model_dump(
+                mode="json", exclude_unset=is_table or name in {'pe_methods_psm', 'pe_methods_iptw'}
+            )
+            if is_describe and not typed["model"]["p_values_required"]:
+                typed["model"].pop("p_values_required")
+                for variable in typed["model"]["variables"]:
+                    variable.pop("test")
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
                 if path not in result["files"]:
@@ -168,6 +300,7 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                 journal["tables"][path] = typed
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
+                    _record_concept_definitions(journal, definitions)
                     try:
                         fingerprint = {
                             "concept_dict_fingerprint": compute_concept_dict_fingerprint().to_dict()
@@ -180,7 +313,15 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
-                            **{key: data[key] for key in ("population_rules", "index_stay", "criteria") if key in data},
+                            **{
+                                key: data[key]
+                                for key in (
+                                    "population_rules",
+                                    "index_stay",
+                                    "criteria",
+                                )
+                                if key in data
+                            },
                             **fingerprint,
                             **{
                                 key: data[key]
@@ -198,22 +339,35 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
                     {
                         "tool": name,
                         "arguments": arguments,
-            "effective_arguments": typed,
+                        "effective_arguments": typed,
+                **figure_fields,
                         "database": ctx.source.get("database"),
                         "table": table,
                 "builder_definition_count": len(journal.get("builder_definitions", ())),
                 **protocol,
                 "recorded_at": _utc_now(),
+                        **(labels),
                         **(
-                            labels
+                            {
+                                "tables": [
+                                    table
+                                    for table in result["data"]["tables"]
+                                    if table["id"] == "table_one"
+                                ]
+                            }
+                            if is_describe
+                            else {}
                         ),
                         **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
                            if is_describe else {}),
                         **{key: result["data"][key] for key in ("matching",) if key in result["data"]},
+                        **({"tte_methods": result["data"]["tte_methods"]} if "tte_methods" in result.get("data", {}) else {}),
                         "estimates": [dict(item, **labels) for item in estimates],
                     }
                 )
-        atomic_write(ctx.workspace / _ANALYSIS_FILE, json.dumps(journal, allow_nan=False) + "\n")
+        atomic_write(
+            ctx.workspace / _ANALYSIS_FILE, json.dumps(journal, allow_nan=False) + "\n"
+        )
 
 
 # Bind each method receipt to the build that supplied its table even when a client
@@ -221,17 +375,27 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
 _DISPATCH_LOCKS = tuple(Lock() for _ in range(64))
 
 
-def dispatch_recorded(name: str, arguments: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
+def dispatch_recorded(
+    name: str, arguments: Mapping[str, Any], ctx: ToolContext
+) -> dict[str, Any]:
     from .registry import dispatch
 
-    if not (name in {"pe_data_build_table", "pe_sandbox_run_python"} or name.startswith("pe_methods_")):
+    if not (
+        name in {"pe_data_build_table", "pe_sandbox_run_python"}
+        or name.startswith("pe_methods_")
+    ):
         return dispatch(name, arguments, ctx)
     with _DISPATCH_LOCKS[hash(ctx.workspace) % len(_DISPATCH_LOCKS)]:
         result = dispatch(name, arguments, ctx)
         try:
             record_analysis(ctx, name, arguments, result)
         except (OSError, ValueError, KeyError, StopIteration):
-            return {"status": "error", "error_code": "pe_analysis_receipt_failed",
-                    "summary": "The guarded analysis receipt could not be recorded.",
-                    "data": {}, "files": [], "guard": "blocked"}
+            return {
+                "status": "error",
+                "error_code": "pe_analysis_receipt_failed",
+                "summary": "The guarded analysis receipt could not be recorded.",
+                "data": {},
+                "files": [],
+                "guard": "blocked",
+            }
         return result

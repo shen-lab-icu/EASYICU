@@ -189,7 +189,7 @@ def test_web_catalog_groups_are_unique_and_complete() -> None:
     assert len(CONCEPT_DICTIONARY) == 375
     assert set(CONCEPT_GROUP_NAMES) >= set(CONCEPT_GROUPS_INTERNAL)
     assert len(grouped) == len(set(grouped))
-    assert set(CONCEPT_DICTIONARY) - set(grouped) == {"sep3", "vancomycin_piperacillin_tazobactam"}
+    assert set(CONCEPT_DICTIONARY) - set(grouped) == set()
     assert set(grouped) <= set(CONCEPT_DICTIONARY)
 
 

@@ -6,10 +6,13 @@ them to findings with fixed text and artifact coordinates before dispatch.
 
 from __future__ import annotations
 
+import re
 import json
 import ast
+from math import isfinite
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from functools import partial
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -33,6 +36,7 @@ from easyicu.research_agent.audits.publication import PublicationClaimAuditor, R
 from easyicu.research_agent.schema import PaperProfile
 from easyicu.research_agent.audits.validators import ConceptUsageAuditor
 from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
+from easyicu.research_agent.canonical_json import canonical_json
 from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
 from easyicu.research_agent.contracts.product_files import DeliveryRequest, HostDeliveryKind, delivery_requests
 from easyicu.research_agent.gates import figure_privacy, interval_method, method_compatibility, preflight, visual_qa
@@ -43,13 +47,18 @@ from easyicu.research_agent.planning.population_spec import PopulationSpec
 from easyicu.research_agent.planning.question_requirements import QuestionRequirementsError, judge_recorded_requirements
 from easyicu.research_agent.planning.requirement_typing import contract as typing_contract, matcher
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
-from easyicu.research_agent.planning.robustness_independence import robustness_spec_is_independent
+from easyicu.research_agent.planning.robustness_independence import (
+    panel_row_duplicates_primary,
+    robustness_spec_is_independent,
+)
 from easyicu.research_agent.planning.target_trial_compile import compile_target_trial
 from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
 from easyicu.research_agent.reporting import (
     manuscript_labels, manuscript_literature, manuscript_quality, reporting_checklist, robustness_consistency,
 )
-from easyicu.research_agent.reporting.figure_claim_boundaries import FigureClaimBoundaryAudit
+from easyicu.research_agent.reporting.figure_claim_boundaries import (
+    FigureClaimBoundaryAudit, build_figure_claim_boundary_audit,
+)
 from easyicu.research_agent.reporting.manuscript_sentence_context import sentence_spans
 from easyicu.research_agent.research_context.typed import ResearchContextAuthority, parse_research_context
 from easyicu.research_agent.review.step_semantics import summarize_step_scientific_semantics
@@ -67,8 +76,9 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
-from .receipts import read_builder_definitions
+from .receipts import read_analysis, read_builder_definitions
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
+from .discovery_safeguards import _db
 from .guard import safe_file_part
 from .validator_rules import read_rule
 from .validators import (
@@ -145,6 +155,7 @@ class _Labels(_NoParams):
 
 
 class _Calibration(_NoParams):
+    _from_records: bool = False
     claims: list[NumericClaim] = Field(default_factory=list, description="Verified numeric claim coordinates for a bound manuscript.")
     evidence_by_path: dict[str, str] = Field(default_factory=dict)
 
@@ -337,6 +348,130 @@ def _zeros(params: _Context, _ctx: ToolContext) -> ToolResult:
     )
 
 
+def _tnum(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and isfinite(v)
+
+
+def _trajectory_rows(table: ResultTable) -> list[dict[str, Any]]:
+    cols = table.columns
+    return [dict(zip(cols, r)) for r in table.rows if len(r) == len(cols)]
+
+
+def _trajectory_token(value: object) -> str:
+    return str(value).strip() if type(value) in (int, str) else ""
+
+
+def _trajectory_stability(table: ResultTable) -> Iterator[str]:
+    rows, columns = _trajectory_rows(table), set(table.columns)
+    ids = {_trajectory_token(r.get("resample_id")) for r in rows}
+    if "" in ids or len(ids) < 2 or len(ids) != len(table.rows):
+        yield "cluster_stability_resamples_invalid"
+    fields = ("seed", "refit_model_id", "sample_id_hash", "sampling_method")
+    for key in columns.intersection(fields):
+        tokens = {_trajectory_token(r[key]) for r in rows}
+        if "" in tokens or (key != "sampling_method" and len(tokens) != len(rows)):
+            yield "cluster_stability_provenance_invalid"
+            break
+    ari_key = "adjusted_rand_index" if "adjusted_rand_index" in columns else "ari"
+    for row in rows:
+        ari = row.get(ari_key)
+        counts = [row[key] for key in ("sample_n", "n_overlap") if key in columns]
+        bad_counts = (
+            any(type(n) is not int or n < 2 for n in counts) or len(set(counts)) > 1
+        )
+        if not _tnum(ari) or not -1 <= ari <= 1 or bad_counts:
+            yield "cluster_stability_replay_mismatch"
+            break
+
+
+def _trajectory_outcome(
+    table: ResultTable, sizes: ResultTable | None, half_step: float
+) -> str | None:
+    cols, rows = set(table.columns), _trajectory_rows(table)
+    binary = {"event_n", "outcome_rate"} <= cols
+    continuous = {"summary_statistic", "value"} <= cols
+    if not {"cluster", "n", "outcome_n"} <= cols or not (binary or continuous):
+        return "outcome_by_cluster_schema_missing"
+    mismatch = "outcome_by_cluster_replay_mismatch"
+    clusters = {_trajectory_token(r["cluster"]) for r in rows}
+    if not clusters or "" in clusters or len(clusters) != len(table.rows):
+        return mismatch
+    size_by_cluster = {}
+    if sizes is not None:
+        key = "cluster" if "cluster" in sizes.columns else "group"
+        size_rows = _trajectory_rows(sizes)
+        for row in size_rows:
+            cluster, n = _trajectory_token(row.get(key)), row.get("n")
+            if not cluster or cluster in size_by_cluster or type(n) is not int:
+                return mismatch
+            size_by_cluster[cluster] = n
+        if len(size_rows) != len(sizes.rows) or size_by_cluster.keys() != clusters:
+            return mismatch
+    for row in rows:
+        n, observed = row["n"], row["outcome_n"]
+        if type(n) is not int or type(observed) is not int or not 0 < observed <= n:
+            return mismatch
+        if sizes is not None and n != size_by_cluster[_trajectory_token(row["cluster"])]:
+            return mismatch
+        if not binary:
+            statistic = str(row["summary_statistic"]).strip().lower()
+            if statistic not in {"mean", "median"} or not _tnum(row["value"]):
+                return mismatch
+            continue
+        events, rate = row["event_n"], row["outcome_rate"]
+        counts_ok = type(events) is int and 0 <= events <= observed
+        if not counts_ok or not _tnum(rate) or not 0 <= rate <= 1:
+            return mismatch
+        lo = max(0.0, events - half_step) / max(1.0, observed + half_step)
+        hi = min(1.0, (events + half_step) / max(1.0, observed - half_step))
+        if not lo - 1e-6 <= rate <= hi + 1e-6:
+            return mismatch
+    return None
+
+
+def _trajectory_tool(params: _ContextScript, ctx: ToolContext) -> ToolResult:
+    script = _script(_trajectory, params, ctx)
+    try:
+        doc = _optional_results(ctx)
+    except (OSError, ValueError):
+        return _feedback([_results_unreadable(), *script.data["findings"]])
+    tables = {t.id: t for t in doc.tables} if doc else {}
+    stab = tables.get("cluster_stability") or tables.get("trajectory_stability")
+    outcome = tables.get("outcome_by_cluster") or tables.get("cluster_outcomes")
+    estimates = doc and any(e.method == "observed_data_diagonal_gmm_profile" for e in doc.estimates)
+    if not (estimates or stab or outcome):
+        try:
+            receipt = read_analysis(ctx)
+            calls = receipt.get("analyses", []) if isinstance(receipt, dict) else None
+            if not isinstance(calls, list):
+                raise ValueError
+        except (OSError, ValueError):
+            issue = _finding(
+                "analysis_receipts_unreadable",
+                "The analysis call receipt could not be read.",
+                "Regenerate the analysis call receipt.",
+                "receipts/analysis_calls.json",
+            )
+            return _feedback([issue, *script.data["findings"]])
+        tool = "pe_methods_trajectory"
+        if not any(isinstance(a, dict) and a.get("tool") == tool for a in calls):
+            return script
+    codes = list(_trajectory_stability(stab)) if stab else ["cluster_stability_missing"]
+    if outcome:
+        sizes = tables.get("analysis_groups") or tables.get("cluster_sizes") or tables.get("groups")
+        step = ctx.config.round_to
+        code = _trajectory_outcome(outcome, sizes, step / 2 if step > 1 else 0)
+        if code:
+            codes.append(code)
+    findings = script.data["findings"]
+    for code in codes:
+        msg = code.replace("_", " ").capitalize()
+        findings.append(_finding(code, msg, "Review trajectory tables.", "/tables"))
+    result = _feedback(findings)
+    result.data["more_findings"] |= script.data["more_findings"]
+    return result
+
+
 def _trajectory(text: str, _tree: ast.Module, params: _ContextScript) -> Iterator[_Finding]:
     for finding in trajectory_script_findings(context=params.context, step=params.step, script_text=text):
         if (finding.detail or {}).get("kind") == "trajectory_future_imputation":
@@ -406,12 +541,15 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
     except (OSError, ValueError, RecursionError):
         yield _results_unreadable()
         return
-    values: dict[manuscript_claims.PredictionMetricId, list[float]] = {}
+    values: dict[manuscript_claims.PredictionMetricId, dict[str, float]] = {}
     for estimate in document.estimates:
         metric = manuscript_claims.registered_prediction_metric_id(estimate.measure)
         if metric in manuscript_claims.CALIBRATION_IDEALS and estimate.supported and estimate.estimate is not None:
-            values.setdefault(metric, []).append(estimate.estimate)
-    for match, _sentence in manuscript_claims._calibration_direction_claims(text):
+            values.setdefault(metric, {})[estimate.id] = estimate.estimate
+    prose = re.sub(r"(?<=\d)\)(\[\^[^]\n]+\])", r"\1)", text)
+    prose = re.sub(r"(?i)(slope|intercept)\s*(\[\^[^]\n]+\])", r"\1 0\2", prose)
+    footnotes = dict(manuscript_claims._FOOTNOTE_DEFINITION_RE.findall(text))
+    for match, _sentence in manuscript_claims._calibration_direction_claims(prose):
         metric = manuscript_claims.PredictionMetricId(f"calibration_{match['metric'].casefold()}")
         accepted = {"1", "one"} if metric.value == "calibration_slope" else {"0", "zero"}
         reference = match["reference"]
@@ -419,11 +557,15 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
             continue
         # PI has no evidence-footnote coordinate for an individual estimate.
         # Use a result only when the typed document supplies one candidate.
-        candidates = values.get(metric, ())
-        if len(candidates) != 1 or match["footnote"]:
-            continue
+        registered = values.get(metric, {})
+        note = footnotes.get(match["footnote"], "")
+        evidence = note.partition("evidence=")[2].split(";")[0].strip()
+        candidates = [v for k, v in registered.items() if not evidence or k == evidence]
+        expected = {manuscript_claims.calibration_direction(metric, v) for v in candidates}
         direction = manuscript_claims._CALIBRATION_DIRECTIONS[match["direction"].casefold()]
-        if direction != manuscript_claims.calibration_direction(metric, candidates[0]):
+        if not expected:
+            yield _missing(_MISSING_PRODUCERS["calibration_direction"])
+        elif len(expected) == 1 and direction not in expected:
             yield _calibration_finding()
 
 
@@ -437,9 +579,8 @@ def _sensitivity(text: str, params: _Panel, _ctx: ToolContext) -> Iterator[_Find
         for count in robustness_consistency.sensitivity_sentence_counts(
             text[span.start:span.end], registered_totals=() if expected is None else (expected,),
         ):
-            if (expected is None and count.is_grid_total) or (
-                expected is not None and (count.value > expected or (count.is_grid_total and count.value != expected))
-            ):
+            total_mismatch = count.is_grid_total and count.value != expected
+            if total_mismatch or (expected is not None and count.value > expected):
                 yield _finding("sensitivity_count_mismatch", "A claimed sensitivity count is unsupported by the recorded fits.",
                                "Count independent, estimated variants and label subsets explicitly.", _MANUSCRIPT)
 
@@ -585,11 +726,12 @@ def _figure_source(params: _FigureSource, ctx: ToolContext) -> ToolResult:
 def _boundaries(params: _Boundaries, _ctx: ToolContext) -> ToolResult:
     report = params.audit
     expected_source = {"complete": "selected_research_design", "legacy_analysis_only": "legacy_analysis_only"}.get(report.status)
+    sources = {figure.boundary_source for figure in report.figures}
     if (
         expected_source is not None and report.boundary_ready == (report.status == "complete")
-        and not report.errors and report.figures
+        and not report.errors and (sources == {expected_source} if report.boundary_ready else bool(sources))
         and all(
-            figure.boundary_source == expected_source and figure.supports.strip()
+            figure.supports.strip()
             and figure.cannot_prove.strip() and figure.panels
             and all(panel.supports.strip() and panel.cannot_prove == figure.cannot_prove for panel in figure.panels)
             for figure in report.figures
@@ -641,11 +783,17 @@ def _question(params: _Question, _ctx: ToolContext) -> ToolResult:
 def _typed_requirement(params: _TypedRequirement, _ctx: ToolContext) -> ToolResult:
     decision = matcher.match(params.requirement, authority=params.authority, dictionary=params.dictionary,
                              facts=params.facts, gaps=params.gaps)
-    if decision.state == "covered":
-        return _feedback(())
-    return _feedback([_finding(f"typed_requirement_{decision.state}", "The typed question part has unresolved coverage.",
-                               "Bind the exact concept, time and method to applicable recorded facts, or record the verified gap.",
-                               _PLAN, severity="error" if decision.state == "not_covered" else "warning")])
+    return _typed_findings((decision,))
+
+
+def _typed_findings(decisions):
+    return _feedback(_typed_finding(decision) for decision in decisions if decision.state != "covered")
+
+
+def _typed_finding(decision):
+    return _finding(f"typed_requirement_{decision.state}", "The typed question part has unresolved coverage.",
+             "Bind the exact concept, time and method to applicable recorded facts, or record the verified gap.",
+             _PLAN, severity="error" if decision.state == "not_covered" else "warning")
 
 
 def _is_delivered(ctx: ToolContext, relative: str) -> bool:
@@ -708,21 +856,22 @@ _MISSING_PRODUCERS = {
     "event_semantics": "R3 aggregate audit (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
-    "typed_requirement": "typed question/requirement record (G2/G7)",
-    "question_requirements": "typed question/requirement record (G2/G7)",
-    "figure_boundaries": "figure claim-boundary record (BK-val)",
     "target_trial": "typed population/context record (G4b)",
     "sensitivity_counts": "sensitivity producer model/call matching (G5)",
     "robustness_independence": "sensitivity producer model/call matching (G5)",
     "calibration_direction": "typed estimate-direction record (G5)",
 }
+_QUESTION_PRODUCER = "typed question/requirement record (G2/G7)"
 _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
+    "question_requirements",
+    "typed_requirement",
     "aggregations",
     "nominal_groups",
     "method_compatibility",
     "method_definitions",
     "dictionary_drift",
     "literature_completeness",
+    "figure_boundaries",
 }
 
 
@@ -819,8 +968,39 @@ class _ReplayError(Exception):
 
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
-    from .tools_results import WriteManuscriptParams, _literature_bundle
+    from .tools_results import _FIGURE_AUDIT, WriteManuscriptParams, _literature_bundle
 
+    if name in ("question_requirements", "typed_requirement"):
+        try:
+            protocol = latest_protocol(ctx)
+        except FileNotFoundError:
+            raise _MissingRecord(_QUESTION_PRODUCER) from None
+        bundle = protocol._question_record if protocol is not None else None
+        if (
+            not isinstance(bundle, Mapping)
+            or not isinstance(bundle.get("typed"), list)
+            or not bundle["typed"]
+            or not isinstance(bundle.get("plan"), Mapping)
+            or not isinstance(bundle.get("record"), Mapping)
+        ):
+            raise _MissingRecord(_QUESTION_PRODUCER)
+        if name == "typed_requirement":
+            return {"typed": bundle["typed"]}
+        return {"plan": bundle["plan"], "record": bundle["record"]}
+
+    if name == "figure_boundaries":
+        try:
+            raw = _read(ctx.workspace, _FIGURE_AUDIT)
+            audit = FigureClaimBoundaryAudit.model_validate_json(raw)
+        except FileNotFoundError:
+            audit = build_figure_claim_boundary_audit(plan=None, run_dir=ctx.workspace)
+            if audit.status == "no_figures":
+                raise _MissingRecord("figure claim-boundary record (BK-val)")
+        except (OSError, ValueError, RecursionError) as exc:
+            audit = dict(
+                status="incomplete", boundary_ready=False, figures=[], errors=[type(exc).__name__]
+            )
+        return {"audit": audit}
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:
@@ -846,7 +1026,11 @@ def _record_inputs(name, ctx, notes):
             "deviations": {"items": items},
             "_replay_status": "no_estimates" if not deltas else None,
         }
-    if producer:
+    if name == "calibration_direction":
+        _need(_optional_results(ctx), producer)
+        return {"claims": [], "evidence_by_path": {}}
+    sensitivity = name in {"sensitivity_counts", "robustness_independence"}
+    if producer and not sensitivity:
         raise _MissingRecord(producer)
     if name == "literature_completeness":
         document = _need(_optional_results(ctx), _RESULTS)
@@ -878,7 +1062,158 @@ def _record_inputs(name, ctx, notes):
     )
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
     context = _record_context(build, question, protocol)
+    if sensitivity:
+        _need(protocol.sensitivity_variants, producer)
+        columns = {variable["name"] for variable in context["variables"]}
+        variants = [
+            RobustnessSpec(variant.id, "outcome", variant.change, outcome_override={"column": variant.change})
+            for variant in protocol.sensitivity_variants
+            if variant.axis == "outcome_definition" and variant.change in columns
+        ]
+        parsed = _parse_context(context)
+        recorded = _tagged_rows(ctx, protocol, parsed, build, variants)
+        counts = name == "sensitivity_counts"
+        rows = {r["spec_id"]: r for r in recorded if counts or r["converged"]}
+        variants = [v for v in variants if v.spec_id not in rows]
+        if len(rows) + len(variants) < len(protocol.sensitivity_variants):
+            notes.append(_missing(producer))
+        if name == "sensitivity_counts":
+            return {"panel": {"rows": list(rows.values())}}
+        code = "robustness_variant_repeats_primary"
+        for _ in (r for r in rows.values() if not r["independent_variant"]):
+            notes.append(_finding(code, "Variant repeats primary.", "Vary it.", _PLAN))
+        return {"context": context, "plan": None, "variants": [v.to_dict() for v in variants]}
     return {"context": context}
+
+
+def _cohort_repeats(base, raw):
+    def rules(pop):
+        return vars(pop) | dict(adult=False, age_min=pop.effective_age_min())
+    return rules(base) == rules(type(base).model_validate(raw))
+
+
+def _tagged_rows(ctx, protocol, context, build, variants):
+    journal = read_analysis(ctx)
+    tagged, paths, primary = {}, {}, {}
+    frozen = protocol.method.arguments.get("model") or {}
+    base_path = protocol.method.arguments.get("table_path")
+    exposure = context.primary_exposure
+    for call in journal["analyses"]:
+        db = call.get("database")
+        with suppress(KeyError):
+            db = _db(db) if isinstance(db, str) else db
+        if db != protocol.discovery_db:
+            continue
+        args = call.get("effective_arguments") or call.get("arguments") or {}
+        model = args.get("model")
+        primary_call = call.get("tool") == protocol.method.tool
+        estimates = call.get("estimates", ())
+        path = args.get("table_path")
+        matches = [r for r in estimates if exposure and r.get("label") == exposure]
+        for row in matches or estimates:
+            if not row.get("supported", True):
+                continue
+            tag = row.get("variant_id") or call.get("variant_id")
+            if tag:
+                tagged[tag] = row
+                paths[tag] = path
+            elif primary_call and path == base_path and model and model == frozen:
+                key = row.get("measure"), row.get("endpoint_id")
+                primary[key] = dict(row, point_estimate=row.get("estimate"))
+    if document := _optional_results(ctx):
+        for item in document.estimates:
+            if item.supported:
+                row = dict(item.model_dump(), point_estimate=item.estimate)
+                if item.variant_id:
+                    tagged.setdefault(item.variant_id, row)
+                else:
+                    primary.setdefault((item.measure, item.endpoint_id), row)
+    columns = (protocol.exposure, protocol.outcome, *protocol.covariates)
+    exact = {}
+    axes = {v.axis for v in protocol.sensitivity_variants}
+    if ctx.private_dir and "missingness" in axes:
+        from .receipts import private_flow
+
+        with suppress(OSError, ValueError):
+            exact = private_flow(ctx.private_dir, Path(build["path"]).stem)
+    n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})
+    counts = [non_missing.get(c.key) for c in columns if c]
+    tables = journal["tables"]
+    base_landmark = tables.get(base_path, {}).get("landmark_hours")
+    for variant in protocol.sensitivity_variants:
+        tag, axis = variant.id, variant.axis
+        if (effect := tagged.get(tag, {}).get("estimate")) is None:
+            continue
+        row = dict(tagged[tag], point_estimate=effect, converged=True)
+        path = paths.get(tag)
+        bounds = tables.get(path, {}).get("population", {})
+        key = (row.get("measure"), row.get("endpoint_id"))
+        repeats = panel_row_duplicates_primary(row, primary.get(key))
+        if axis == "cohort" and path == base_path:
+            repeats = True
+        elif axis == "cohort" and path in tables:
+            if tables[path].get("landmark_hours") == base_landmark:
+                repeats |= _cohort_repeats(protocol.population, bounds)
+        if axis == "missingness" and type(n) is int:
+            repeats |= all(type(count) is int and count == n for count in counts)
+        if axis == "outcome_definition":
+            repeats |= variant.change == context.target_outcome
+        yield dict(row, spec_id=tag, axis=axis, independent_variant=not repeats)
+    if untagged := [v for v in variants if v.spec_id not in tagged]:
+        yield from _recorded_variant_rows(ctx, protocol, context, untagged, primary)
+
+
+def _recorded_variant_rows(ctx, protocol, context, variants, base):
+    from .registry import all_tools
+
+    method = _need(
+        next((tool.params for tool in all_tools(ctx.config) if tool.name == protocol.method.tool), None),
+        protocol.method.tool,
+    )
+    primary = method.model_validate(protocol.method.arguments).model_dump(mode="json")
+    model = _need(primary.get("model"), protocol.method.tool)
+    roles = [role for role in ("outcome", "event", "event_time") if isinstance(model.get(role), str)]
+    _need(roles or None, protocol.method.tool)
+    calls = {}
+    for call in read_analysis(ctx)["analyses"]:
+        database = call.get("database")
+        with suppress(KeyError):
+            database = _db(database) if isinstance(database, str) else database
+        if call.get("tool") != protocol.method.tool or database != protocol.discovery_db:
+            continue
+        try:
+            arguments = call.get("effective_arguments") or call.get("arguments")
+            normalized = method.model_validate(arguments).model_dump(mode="json")
+        except ValidationError:
+            continue
+        calls[canonical_json(normalized)] = call.get("estimates", ())
+
+    for variant in variants:
+        change = variant.outcome_override["column"]
+        independent = robustness_spec_is_independent(variant, context=context)
+        effect = None
+        for role in roles:
+            if not independent or model[role] == change:
+                continue
+            try:
+                arguments = method.model_validate(primary | {"model": model | {role: change}}).model_dump(mode="json")
+            except ValidationError:
+                continue
+            estimates = calls.get(canonical_json(arguments), ())
+            matches = [estimate for estimate in estimates if estimate.get("label") == context.primary_exposure]
+            if not matches and len(estimates) == 1 and estimates[0].get("label") not in (model.get("covariates") or ()):
+                matches = estimates
+            if len(matches) == 1 and matches[0].get("supported", True):
+                effect = matches[0].get("estimate")
+                if effect is not None:
+                    row = dict(matches[0], point_estimate=effect)
+                    key = row.get("measure"), row.get("endpoint_id")
+                    independent = not panel_row_duplicates_primary(row, base.get(key))
+                    break
+        yield {
+            "spec_id": variant.spec_id, "axis": variant.axis, "point_estimate": effect,
+            "converged": effect is not None, "independent_variant": independent,
+        }
 
 
 def _run_recorded(name, legacy, run, params, ctx):
@@ -888,6 +1223,12 @@ def _run_recorded(name, legacy, run, params, ctx):
     if params.from_records:
         try:
             recorded = _record_inputs(name, ctx, notes)
+            if name == "typed_requirement":
+                try:
+                    parts = [typing_contract.PartResult.model_validate(part) for part in recorded["typed"]]
+                except ValidationError:
+                    raise _MissingRecord(_QUESTION_PRODUCER) from None
+                return _typed_findings(part.decision for part in parts)
             replay_status = recorded.pop("_replay_status", None)
             args.update(recorded)
         except _ReplayError as error:
@@ -900,8 +1241,12 @@ def _run_recorded(name, legacy, run, params, ctx):
             )
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
+        except (OSError, ValueError, RecursionError):
+            if name == "calibration_direction":
+                return _feedback([_results_unreadable()])
+            raise
     typed = legacy.model_validate(args)
-    if isinstance(typed, _Panel):
+    if isinstance(typed, (_Panel, _Calibration)):
         typed._from_records = params.from_records
     result = run(typed, ctx)
     if notes and result.status == "ok":
@@ -946,7 +1291,7 @@ TOOLS = (
     _tool("interval_method", "Review interval labeling against the calculation in a script.", _Script, partial(_script, _interval)),
     _tool("event_semantics", "Review aggregate event presence and timing receipts.", _Summary, _events),
     _tool("physiologic_zeros", "Review the recorded physiological zero disclosure.", _Context, _zeros),
-    _tool("trajectory", "Review fixed-window trajectory imputation and future leakage in a script.", _ContextScript, partial(_script, _trajectory)),
+    _tool("trajectory", "Review fixed-window trajectory imputation and future leakage in a script.", _ContextScript, _trajectory_tool),
     _tool("target_trial", "Review a trial protocol against population and source bindings.", _Trial, _trial),
     _tool("robustness_independence", "Review whether sensitivity variants can differ from the primary specification.", _Variants, _independence),
     _tool("method_definitions", "Compare manuscript definitions with recorded thresholds and windows.", _Context, partial(_manuscript, _definitions)),

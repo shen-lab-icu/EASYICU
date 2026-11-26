@@ -17,6 +17,8 @@ from easyicu.research_agent.discovery.idea_mining import run_idea_mining_dry_run
 from easyicu.research_agent.discovery.idea_mining_data_first import generate_data_first_candidates
 from easyicu.research_agent.discovery.idea_mining_funnel import (
     LiteratureFunnelSpec,
+    _call_text_client,
+    _coerce_citation,
     fetch_literature_funnel_source_materials,
 )
 from easyicu.research_agent.discovery.idea_scope import LiteratureScopeSpec
@@ -39,6 +41,7 @@ _SHORT_DB = {"mimic-iv": "miiv", "miiv": "miiv", "eicu-crd": "eicu", "eicu": "ei
 _CONSTRUCTS = frozenset({"eligibility", "exposure", "outcome", "adjustment"})
 _STATUSES = frozenset({"available", "derivable", "absent", "unknown"})
 _SIG_KEYS = ("population", "exposure", "comparator_or_unit", "outcome", "time_zero")
+_QUOTE_KEYS = ("citation_key", "source_text", "source_quote", "quote")
 
 
 class IdeasGenerateParams(BaseModel):
@@ -100,7 +103,56 @@ def _clean_signal(raw: Any, fallback: dict[str, Any] | None) -> dict[str, Any] |
     return {**out, "direction": src["direction"], "estimand": src["estimand"]}
 
 
-def _clean_claims(raw: Any, allowed_dbs: set[str]) -> list[dict[str, Any]]:
+def _verify_quote(quote: Any, source: Any) -> dict[str, Any]:
+    if not isinstance(source, str) or not source.strip():
+        return {"quote_verified": False, "quote_reason": "missing_source"}
+    if not isinstance(quote, str) or not quote.strip():
+        return {"quote_verified": False, "quote_reason": "missing_quote"}
+    q = " ".join(quote.split())
+    segs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", source) if p.strip()]
+    if any(q in s for s in segs):
+        return {"quote_verified": True, "quote_reason": "ok"}
+    ql = q.lower()
+    why = "case_mismatch" if any(ql in s.lower() for s in segs) else "quote_not_found"
+    return {"quote_verified": False, "quote_reason": why}
+
+
+def _src_text(m: Any, abstracts: Mapping[str, str] | None = None) -> str:
+    if getattr(m, "source_text_role", None) == "fulltext_hash_only":
+        return ""
+    txt = str(getattr(m, "source_text", None) or "").strip()
+    return txt or (abstracts or {}).get(m.citation.key, "")
+
+
+def _check_workflow(claims: Sequence[Any], dbs: set[str], rec: Any) -> dict[str, Any]:
+    tdbs = sorted({c["database"] for c in claims if c["database"] in dbs})
+    raw_df = rec.database_feasibility
+    df = raw_df if isinstance(raw_df, Mapping) else {}
+    cs = df.get("coverage_source")
+    nj, dn = df.get("n_joint_complete"), df.get("denominator_n")
+    ok_n = type(nj) is int and type(dn) is int and nj >= 0 and dn > 0
+    probed = cs == "pair_joint_feasibility" or (cs in (None, "") and ok_n)
+    tier_only = not probed and rec.feasibility_tier in (_TIERS - {"unresolved"})
+    issues = [] if tdbs else ["missing_target_db"]
+    if not probed:
+        issues.append("missing_feasibility_probe")
+    if tier_only:
+        issues.append("tier_only_feasibility")
+    return {
+        "target_databases": tdbs,
+        "feasibility_probed": probed,
+        "feasibility_tier_only": tier_only,
+        "workflow_ok": not issues,
+        "workflow_issues": issues,
+    }
+
+
+def _clean_claims(
+    raw: Any,
+    allowed_dbs: set[str],
+    src_texts: Mapping[str, str] | None = None,
+    checks: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
         return []
     claims, seen = [], set()
@@ -113,6 +165,11 @@ def _clean_claims(raw: Any, allowed_dbs: set[str]) -> list[dict[str, Any]]:
         if db and db in allowed_dbs and c in _CONSTRUCTS and st in _STATUSES and (db, c) not in seen:
             seen.add((db, c))
             claims.append({"database": db, "construct": c, "status": st, "evidence": ev_clean})
+            if checks is not None and any(k in item for k in _QUOTE_KEYS):
+                ck = str(item.get("citation_key") or "").strip()
+                q = item.get("source_quote") or item.get("quote")
+                txt = (src_texts or {}).get(ck) if ck else None
+                checks[f"{db}:{c}"] = _verify_quote(q, txt)
     return claims
 
 
@@ -162,7 +219,7 @@ def _run_topic_only(params: IdeasGenerateParams, llm: Any) -> list[dict[str, Any
     return ideas
 
 
-def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[dict[str, Any]]:
+def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_out: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     src = ctx.source
     embedded = _extract_signal(params.topic) or src.get("primary_signal")
     raw_dbs = params.databases or list(src.get("databases") or ("MIMIC-IV", "eICU-CRD"))
@@ -170,7 +227,38 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[d
     pilot_dbs = {_PILOT_DB[d.strip().lower()] for d in raw_dbs if d.strip().lower() in _PILOT_DB}
     search = src.get("search_client") or PubMedLiteratureClient()
     terms = [t.strip() for t in re.split(r"[.;\n]", params.topic) if t.strip()][:2] or [params.topic[:80]]
-    materials = fetch_literature_funnel_source_materials(LiteratureFunnelSpec(base_scope=LiteratureScopeSpec(topic_terms=terms)), search, text_client=src.get("text_client"), retmax_per_route=int(src.get("retmax_per_route", 10)))
+    raw_tc = src.get("text_client")
+    candidate_text: dict[int, str] = {}
+    failed_text: set[str] = set()
+
+    def _search(q, **kw):
+        recs = (search.search if hasattr(search, "search") else search)(q, **kw)
+        prefix = "Study-design excerpt: "
+        citations = []
+        for r in recs:
+            citation = _coerce_citation(r)
+            if isinstance(r, Mapping):
+                ab = r.get("abstract")
+            else:
+                text = citation.relevance or ""
+                ab = text.removeprefix(prefix) if text.startswith(prefix) else ""
+            # Each candidate replaces any prior entry with the same object identity.
+            candidate_text[id(citation)] = " ".join(ab.split()) if isinstance(ab, str) else ""
+            citations.append(citation)
+        return citations
+
+    def _read_text(cit: Any, route: Any = None):
+        try:
+            return _call_text_client(raw_tc, cit, route)
+        except Exception:
+            failed_text.add(cit.key)
+            return ""
+    materials = fetch_literature_funnel_source_materials(LiteratureFunnelSpec(base_scope=LiteratureScopeSpec(topic_terms=terms)), _search, text_client=_read_text if raw_tc is not None else None, retmax_per_route=int(src.get("retmax_per_route", 10)))
+    abstracts = {
+        m.citation.key: candidate_text[id(m.citation)]
+        for m in materials
+        if m.citation.key not in failed_text
+    }
     if not materials:
         return []
     concepts = list(load_concept_catalog().keys()) if src.get("available_concepts") is None else src["available_concepts"]
@@ -189,6 +277,7 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[d
         )
     lit_map = {i.literature_idea_id: i for i in dry.literature_ideas}
     src_pmid = {m.citation.key: m.citation.pmid for m in materials if m.citation.pmid}
+    src_texts = {k: _src_text(m, abstracts) for m in materials if (k := m.citation.key)}
     avail_probe, ideas = src.get("availability_probe"), []
     for rec in dry.discovery_records[:3]:
         if (sig := _clean_signal(None, embedded)) is None:
@@ -204,11 +293,18 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[d
                 raw_claims = list(gmap.values()) if st != "blocked" else []
         pair = (lit.exposure_or_predictor, lit.outcome) if lit else ("", "")
         diff = (rec.prior_art.differentiators[0] if rec.prior_art.differentiators else None) or df_notes.get(pair) or rec.go_no_go_reason or rec.candidate_topic
+        c_chk: dict[str, dict[str, Any]] = {}
+        claims = _clean_claims(raw_claims, pilot_dbs, src_texts, c_chk)
+        if checks_out is not None:
+            q = (lit.source_quote if lit else None) or rec.gap_evidence_quote
+            chk = _verify_quote(q, src_texts.get(rec.citation_key))
+            chk.update(_check_workflow(claims, pilot_dbs, rec), claim_quote_checks=c_chk)
+            checks_out[rec.literature_idea_id] = chk
         ideas.append({
             "idea_id": rec.literature_idea_id, "title": rec.candidate_topic,
             "rationale": (lit.rationale if lit else rec.go_no_go_reason) or rec.candidate_topic,
             "material_differentiator": str(diff).strip(), "cited_pmids": pmids,
-            "availability_claims": _clean_claims(raw_claims, pilot_dbs),
+            "availability_claims": claims,
             "go_no_go": rec.go_no_go if rec.go_no_go in _GO_NO_GO else None,
             "feasibility_tier": rec.feasibility_tier if rec.feasibility_tier in _TIERS else None,
             "primary_signal": sig,
@@ -219,7 +315,8 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[d
 def _generate_ideas(params: IdeasGenerateParams, ctx: ToolContext) -> ToolResult:
     llm, backbone = _resolve_model(ctx.source)
     sha = re.sub(r"[^A-Za-z0-9._-]+", "", str(ctx.source.get("engine_commit_sha") or "").strip() or _git_sha())[:16] or "unknown"
-    ideas = _run_topic_only(params, llm) if params.arm == "topic_only" else _run_full(params, ctx, llm)
+    idea_checks: dict[str, dict[str, Any]] = {}
+    ideas = _run_topic_only(params, llm) if params.arm == "topic_only" else _run_full(params, ctx, llm, idea_checks)
     mv = next((v.strip() for v in (getattr(llm, "last_model_version", None), getattr(llm, "model_version", None), getattr(llm, "model", None), ctx.source.get("model_version"), backbone) if isinstance(v, str) and v.strip()), backbone)
     base_mv = _VER_RE.sub("-", mv).strip("/") or DEFAULT_BACKBONE
     ev_mv = base_mv[:100] if base_mv.endswith(f"/{sha}") else f"{base_mv[: max(1, 100 - len(sha) - 1)]}/{sha}"
@@ -229,7 +326,7 @@ def _generate_ideas(params: IdeasGenerateParams, ctx: ToolContext) -> ToolResult
     atomic_write(ctx.workspace / rel_path, json.dumps(evidence, indent=2) + "\n")
     return ToolResult(
         status="ok", summary=f"Generated ideas evidence for {params.arm} arm.",
-        data={"request_id": req_id, "arm": params.arm, "backbone": backbone, "model_version": mv, "engine_commit_sha": sha, "evidence_path": rel_path},
+        data={"request_id": req_id, "arm": params.arm, "backbone": backbone, "model_version": mv, "engine_commit_sha": sha, "evidence_path": rel_path, "idea_checks": idea_checks},
         files=[rel_path],
     )
 

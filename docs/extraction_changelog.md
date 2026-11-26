@@ -4,6 +4,14 @@ Changes that move extracted values between versions, for anyone comparing an
 export with an earlier one. Each entry names its commit; the audit item it
 answers is in brackets.
 
+## 2026-11-26 — sixteenth dictionary reseal: opt-in MIMIC-IV ventilation definition [S732, #742]
+
+The sealed `vent_ind` definition now supports an explicit MIMIC-IV `vent_definition` option.
+The default remains in use when an override is omitted. The AUDIT16 profiles and public-demo
+acceptance ref bind the resealed dictionary. AUDIT15 refs remain registered for historical runs.
+
++38 B planner (M3 vent_ind description), charged to t1trim.
+
 lead-r13 (0.1.0) is validated on SICdb 1.0.8, the default release, and
 remains compatible with SICdb 1.0.6 (the release is detected from the schema).
 

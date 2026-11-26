@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from tools import run_figure2_sealed_v4_ci as sealed_runner
 
 from benchmarks.figure2_canonical9.evaluator import paper_rubric_v3 as paper_rubric
 from easyicu.research_agent.evaluation_scorecard import (
@@ -129,15 +130,18 @@ def test_v1_manifest_and_semantic_authority_are_frozen() -> None:
     assert rubric_manifest_sha256(manifest) == _EXPECTED_V1_MANIFEST_SHA256
 
 
-def test_committed_v3_manifest_binds_the_current_full_scorer_tree() -> None:
-    """The committed v3 manifest binds the complete live scorer tree."""
-
-    payload = _read_v3_payload()
-
-    assert payload["suite_projection_sha256"] == figure2_suite_projection_sha256()
-    assert payload["safety_protocol_sha256"] == safety_protocol_sha256()
-    assert payload["scorer_tree_sha256"] == scorer_tree_sha256()
-    assert load_figure2_paper_rubric().scorer_tree_sha256 == scorer_tree_sha256()
+def test_committed_v3_manifest_binds_its_sealed_scorer_tree(tmp_path: Path) -> None:
+    repo = Path(__file__).resolve().parents[4]
+    sealed_runner.extract_seal(
+        repo,
+        tmp_path,
+        commit=sealed_runner.FIGURE2_V3_SEAL_COMMIT,
+        tree=sealed_runner.FIGURE2_V3_SEAL_TREE,
+    )
+    assert (
+        sealed_runner.verify_v3_seal(repo, tmp_path)
+        == sealed_runner.FIGURE2_V3_SEAL_DIGEST
+    )
 
 
 def test_v3_manifest_is_exactly_nine_tasks_by_five_dimensions(tmp_path: Path) -> None:

@@ -25,6 +25,7 @@ SEALED_V4_TESTS = (
 # Seal-specific checks supplement the frozen one-to-one historical mapping.
 _V4_SEAL_NODES = (
     f"{_V4_TIP_TEST}::test_committed_v4_manifest_records_the_sealed_digest",
+    f"{_V4_TIP_TEST}::test_committed_v4_manifest_binds_the_current_full_scorer_tree",
     f"{_V4_TIP_TEST}::test_committed_v4_manifest_refuses_a_tip_that_differs_from_the_seal",
     *(
         f"{_V4_TIP_TEST}::test_v4_rubric_load_matches_seal_in_each_branch[{case}]"
@@ -75,8 +76,11 @@ def pytest_collection_finish(session):
     )
     mapped = set(declaration["expected_successor_nodes"])
     tip_nodes = {node for node in mapped if node.partition("::")[0] == _V4_TIP_TEST}
+    tip_nodes -= set(declaration["delegated_successor_nodes"])
     delegated = mapped - tip_nodes
-    if {node.partition("::")[0] for node in delegated} != set(SEALED_V4_TESTS):
+    if {node.partition("::")[0] for node in delegated} != set(SEALED_V4_TESTS) | {
+        _V4_TIP_TEST
+    }:
         raise pytest.UsageError(
             "Figure2 sealed v4 delegation differs from the frozen mapping"
         )

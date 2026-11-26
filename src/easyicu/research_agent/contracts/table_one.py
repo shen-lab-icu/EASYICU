@@ -52,6 +52,7 @@ _TESTS = {
     "none_descriptive_smd_only": {"not_reported_repeated_units", "not_reported_data_derived_groups"},
 }
 _NOT_TESTABLE = {"not_testable_empty_group", "not_testable_no_variation"}
+_NOT_TESTABLE.add("not_testable_insufficient_group_values")
 
 
 def _error(
@@ -439,6 +440,10 @@ def table_one_output_findings(
                 f"The grouped Table 1 is unreadable: {exc}",
             )
         ]
+    return table_one_frame_findings(step, spec, table)
+
+
+def table_one_frame_findings(step: AnalysisStep, spec: Any, table: pd.DataFrame):
     missing_columns = sorted(_REQUIRED_COLUMNS - set(table.columns))
     if missing_columns:
         return [
@@ -508,9 +513,8 @@ def table_one_output_findings(
         active_overall_categories = (
             pd.to_numeric(overall_rows["count"], errors="coerce").gt(0).sum()
         )
-        proven_no_variation = (
-            variable.summary == "count_percent" and active_overall_categories < 2
-        )
+        proven_no_variation = (active_overall_categories < 2 if variable.summary == "count_percent"
+                               else comparison_rows["sd"].fillna(0).abs().le(1e-12).any())
         if not spec.p_values_required:
             valid_p_value = (
                 rows["p_value"].isna().all()
@@ -520,6 +524,8 @@ def table_one_output_findings(
                     else "not_reported_repeated_units"
                 }
             )
+        elif test_names == {"not_testable_insufficient_group_values"}:
+            valid_p_value = rows["p_value"].isna().all() and group_nonmissing.min() == 1
         elif declared_empty_group:
             valid_p_value = len(p_values) == 0 and empty_comparison_group
         elif declared_no_variation:

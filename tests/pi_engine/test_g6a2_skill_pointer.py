@@ -395,3 +395,39 @@ def test_gateway_reads_front_matter_and_excerpt_from_locked_skills(workspace, mo
         second = gateway.dispatch_tool(SOURCES, {})["skills"]
     assert first == [{"skill": "guidance", "section": SOURCES, "excerpt": "Locked snapshot guidance."}]
     assert second == [{"skill": "guidance", "section": SOURCES}]
+
+
+def test_all_emitted_real_skill_pointers_resolve_non_empty(workspace, monkeypatch):
+    _, ctx = workspace
+    monkeypatch.setattr(config, "_SKILLS_DIR", SKILLS)
+    emitted, idx = {}, 0
+
+    def collect(name, params):
+        nonlocal idx
+        idx += 1
+        ctx_i = replace(ctx, run_id=f"rt-{idx}")
+        for p in registry._skill_pointers(name, params, ctx_i).get("skills", []):
+            if (sec := p.get("section")) is not None:
+                k = (p["skill"], sec)
+                emitted[k] = max(emitted.get(k, 0), len(p.get("excerpt", "")))
+
+    for spec in INSTALLED_TOOLS(ctx.config):
+        if spec.name != BUILD:
+            collect(spec.name, EmptyParams())
+    win = {"start_hours": 0, "end_hours": 24}
+    bt = BuildTableParams.model_validate
+    for keys in _families().values():
+        k0 = keys[0]
+        collect(BUILD, bt({"name": "s", "concepts": [{"key": k0}]}))
+        wcol = {"key": k0, "window": win, "aggregation": "mean"}
+        collect(BUILD, bt({"name": "s", "concepts": [wcol]}))
+    collect(BUILD, bt({"name": "s", "outcomes": [{"key": "death"}]}))
+    data_s = "cardiovascular demographics medications microbiology".split()
+    data_s += "neurological renal respiratory severity".split()
+    def_s = "aki labs outcome output sepsis vasopressors ventilation vitals".split()
+    design_s = "causal descriptive missing multiplicity prediction survival".split()
+    expected = {("easyicu-definitions", "windowed_default")}
+    expected |= {("easyicu-data", f"family_{f}") for f in data_s}
+    expected |= {("easyicu-definitions", f"family_{f}") for f in def_s}
+    expected |= {("easyicu-study-design", s) for s in design_s}
+    assert set(emitted) == expected and all(v > 0 for v in emitted.values())

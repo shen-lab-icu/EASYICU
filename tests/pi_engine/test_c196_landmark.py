@@ -1,62 +1,15 @@
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from easyicu.pi_engine import tools_data
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
-from easyicu.scores import icu_mortality
-from easyicu.table import ICUTable
+from support_g7_fixtures import _EXPOSURE, _HOURS, source as source
 
 
 _BUILD = "pe_data_build_table"
-_HOURS = 24
-_EXPOSURE = "synthetic_marker"
 
 
-@pytest.fixture
-def source(tmp_path, monkeypatch):
-    rng = np.random.default_rng(196)
-    ids = pd.RangeIndex(112, name="stay_id")
-    los = pd.Series(rng.uniform(2, 5, len(ids)), index=ids)
-    death = pd.Series(ids % 2 == 0, index=ids, dtype="boolean")
-    death_time = (los * 24 - 6).where(death)
-    los.iloc[:13] = 1  # ICU exit exactly at the landmark.
-    death.iloc[:13] = False
-    death_time.iloc[:13] = np.nan
-    death.iloc[13:26] = True
-    death_time.iloc[13:26] = _HOURS  # Death at entry, with a longer owner LOS.
-    death.iloc[26:29] = pd.NA
-    death_time.iloc[26:29] = np.nan
-
-    ctx = ToolContext("session", "run", tmp_path, {"database": "miiv", "path": str(tmp_path)},
-                      EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
-    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: SimpleNamespace(database="miiv"))
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (ids.to_list(), {"source_icu_stays": {"n": len(ids)}}))
-    definition = tools_data.registered_definition
-    monkeypatch.setattr(tools_data, "registered_definition", lambda key: (
-        SimpleNamespace(sub_concepts=(), depends_on=()) if key == _EXPOSURE else definition(key)
-    ))
-
-    def extract(key, **kwargs):
-        selected = kwargs["patient_ids"]["stay_id"]
-        if key == _EXPOSURE:
-            frame = pd.DataFrame({"stay_id": selected, "charttime": 0.5, key: rng.normal(size=len(selected))})
-            return {key: ICUTable(frame, id_columns=["stay_id"], index_column="charttime")}
-        columns = {"los_icu": los, "followup_days_28d": (death_time / 24).where(death, 28).where(death.notna())}
-        return {key: columns[key].loc[selected].rename(key).reset_index()}
-
-    def icu_deaths(*_, patient_ids):
-        frame = pd.DataFrame({"icu_death": death, "icu_death_time_hours": death_time})
-        frame = frame.loc[patient_ids["stay_id"]].reset_index()
-        frame.attrs["event_time_kind"] = "recorded"
-        return frame
-
-    monkeypatch.setattr(tools_data.api, "load_concepts", extract)
-    monkeypatch.setattr(icu_mortality, "load_icu_death", icu_deaths)
-    return ctx, los, death, death_time
 
 
 def _build(ctx, *, hours=_HOURS, end=_HOURS, outcomes=("icu_death",)):
