@@ -169,6 +169,31 @@ def test_sealed_v4_scorer_manifest_and_delegated_tests_are_byte_identical(tmp_pa
     assert not changed, f"Figure 2 frozen bytes differ from the seal: {changed}"
 
 
+def test_versioned_policy_has_only_reviewed_retirement_changes(tmp_path):
+    relative = "benchmarks/figure2_canonical9/figure2_versioned_ci_v4.json"
+    frozen = json.loads(
+        subprocess.check_output(
+            ["git", "show", f"{FIGURE2_V4_SEAL_COMMIT}:{relative}"],
+            cwd=ROOT,
+            env=git_env(tmp_path),
+        )
+    )
+    source = "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py"
+    frozen["test_sources"][source]["sha256"] = (
+        "b2e69e4287d036a643a589bca3ca3fc968bd55ad6aa26eb77978d0df530aace7"
+    )
+    nodes = frozen["expected_successor_nodes"]
+    frozen["delegated_successor_nodes"] = [
+        nodes[index] for index in (142, 140, 139, 123, 143, 135, 134, 137, 136, 114)
+    ]
+    # The projected v4-named check verifies the v3 seal; another checks v4.
+    for key in ("expected_original_nodes", "expected_successor_nodes"):
+        frozen[key][113] = frozen[key][113].replace(
+            "binds_the_current_full_scorer_tree", "binds_its_sealed_scorer_tree"
+        )
+    assert policy() == frozen
+
+
 @pytest.fixture
 def source_tree(tmp_path, monkeypatch):
     root = tmp_path / "source"

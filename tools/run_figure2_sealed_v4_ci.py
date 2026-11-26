@@ -134,7 +134,7 @@ def extract_seal(repo: Path, archive: Path, *, commit=None, tree=None) -> None:
         text=True,
     ).splitlines()
     if coordinates != [commit, tree]:
-        raise RuntimeError("Figure 2 v4 seal commit or tree pin changed")
+        raise RuntimeError("Figure 2 seal commit or tree pin changed")
 
     paths = _ARCHIVE_PATHS[:3] if commit == FIGURE2_V3_SEAL_COMMIT else _ARCHIVE_PATHS
     with tempfile.TemporaryFile(dir=archive.parent) as payload:
