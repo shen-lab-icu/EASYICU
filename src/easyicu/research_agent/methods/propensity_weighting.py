@@ -627,7 +627,7 @@ def match_nearest_neighbor(
     propensity_scores: Any,
     *,
     covariate_names: Optional[Sequence[str]] = None,
-    caliper: Optional[float] = DEFAULT_CALIPER,
+    caliper: float | str | None = DEFAULT_CALIPER,
     random_state: int = DEFAULT_RANDOM_STATE,
 ) -> MatchingResult:
     """Greedy 1:1 nearest-neighbour matching without replacement.
@@ -642,7 +642,11 @@ def match_nearest_neighbor(
     treated = _coerce_treatment(treatment)
     matrix, names = _coerce_covariates(covariates, treated.shape[0], covariate_names)
     scores = _coerce_propensity_scores(propensity_scores, treated.shape[0])
-    limit = _check_caliper(caliper)
+    limit = _check_caliper(None if caliper == "auto" else caliper)
+    if caliper == "auto":
+        clipped = np.clip(scores, _PS_EPS, 1 - _PS_EPS)
+        scores = np.log(clipped / (1 - clipped))
+        limit = 0.2 * float(np.std(scores, ddof=1))
     seed = _check_random_state(random_state)
 
     treated_idx = np.where(treated == 1)[0]

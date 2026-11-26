@@ -283,9 +283,7 @@ def record_analysis(
                 for key, value in arguments.items()
                 if key not in ENDPOINT_LABELS
             }
-            typed = spec.params.model_validate(arguments).model_dump(
-                mode="json", exclude_unset=is_table
-            )
+            typed = spec.params.model_validate(arguments).model_dump(mode="json", exclude_unset=is_table or name in {"pe_methods_psm", "pe_methods_iptw"})
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
                 if path not in result["files"]:
@@ -350,7 +348,7 @@ def record_analysis(
                         ),
                         **{
                             key: result["data"][key]
-                            for key in ("matching",)
+                            for key in ("matching", "weighting", "balance_summary")
                             if key in result["data"]
                         },
                         "estimates": [dict(item, **labels) for item in estimates],

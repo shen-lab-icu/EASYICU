@@ -147,6 +147,20 @@ class PropensitySpec(RegressionSpec):
     effect: Literal["mean_difference", "risk_difference", "risk_ratio", "odds_ratio"]
 
 
+class PsmSpec(PropensitySpec):
+    caliper: Annotated[float, Field(gt=0, le=1)] | Literal["auto"] | None = None
+
+
+class IptwSpec(PropensitySpec):
+    truncate_quantiles: list[float] | None = Field(None, min_length=2, max_length=2)
+
+    @model_validator(mode="after")
+    def _ordered_quantiles(self) -> IptwSpec:
+        if (bounds := self.truncate_quantiles) and not 0 < bounds[0] < bounds[1] < 1:
+            raise ValueError("truncation quantiles must satisfy 0 < low < high < 1")
+        return self
+
+
 class TrajectorySpec(_Spec):
     features: Covariates = Field(description="Wide table of prespecified continuous trajectory coordinates")
     clusters: int = Field(ge=2, le=10)
@@ -780,26 +794,37 @@ def _propensity(params, ctx, *, kind):
     if limits["min"].max() > limits["max"].min():
         raise _MethodError("The propensity score ranges do not overlap.")
 
-    matching_details = {}
+    details = {}
     if kind == "psm":
-        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity)
+        options = {"caliper": spec.caliper} if spec.caliper is not None else {}
+        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity, **options)
         positions = np.asarray(matching.pairs, dtype=int).ravel()
         analysis = rows.iloc[positions]
         pairs = np.repeat(np.arange(matching.n_pairs), 2)
         _require_arm_support(analysis, spec, ctx)
         _check_binary_terms(analysis, spec.covariates, ctx)
-        matching_details["matching"] = {
+        details["matching"] = {
             "method": matching.method, "caliper": matching.caliper, "seed": matching.random_state,
         }
+        if spec.caliper == "auto":
+            details["matching"]["caliper_rule"] = "0.2 × SD(logit(PS)), Austin (2011)"
         weights = np.zeros(len(rows))
         weights[positions] = 1
         fit_args = {"variance_estimator": "cluster_robust", "cluster_groups": pairs}
     else:
-        weighting = compute_iptw_weights(rows[spec.treatment], propensity)
+        weighting = compute_iptw_weights(
+            rows[spec.treatment], propensity, truncate_quantiles=spec.truncate_quantiles
+        )
         if min(weighting.ess_treated, weighting.ess_control) < _minimum(ctx):
             raise _small_cell()
         analysis = rows
         weights = np.asarray(weighting.weights)
+        fields = ("method", "stabilized", "ess", "ess_treated", "ess_control")
+        details["weighting"] = {key: getattr(weighting, key) for key in fields}
+        low, high = weighting.truncate_quantiles or (None, None)
+        details["weighting"].update(
+            truncate_low=low, truncate_high=high, ess_formula="Kish (1992) (Σw)²/Σw²"
+        )
         fit_args = {"sample_weights": weights}
 
     fit = fit_estimator(
@@ -816,11 +841,16 @@ def _propensity(params, ctx, *, kind):
         n=_count(len(analysis), ctx), events=_count(int(event.sum()), ctx) if event is not None else None,
     )]
     balance = _balance_table(rows, kind, spec, weights, ctx)
+    before, after = zip(*(row[1:] for row in balance.rows))
+    details["balance_summary"] = {
+        "max_abs_smd_before": None if None in before else max(map(abs, before)),
+        "max_abs_smd_after": None if None in after else max(map(abs, after)),
+    }
     return _result(
         "Propensity adjustment computed. Group 1 is control and group 2 is treated.",
         estimates, [_group_table(_group_rows(groups, ctx, event), events=event is not None), balance],
         files=[_effect_plot(ctx, kind, estimates)],
-        **matching_details,
+        **details,
         estimand="matched_treated_population" if kind == "psm" else "average_treatment_effect",
     )
 
@@ -908,9 +938,9 @@ TOOLS: tuple[ToolSpec, ...] = (
     _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
           TableParams[LandmarkSpec], _landmark),
     _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
-          TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
+          TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
-          TableParams[PropensitySpec], partial(_propensity, kind="psm")),
+          TableParams[PsmSpec], partial(_propensity, kind="psm")),
     _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates.",
           TableParams[TrajectorySpec], _trajectory),
 )

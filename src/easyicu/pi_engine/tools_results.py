@@ -643,8 +643,9 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     for call in journal.get("analyses", ()):
         arguments = {**(call.get("arguments") or {}), **(call.get("effective_arguments") or {})}
         table = arguments.pop("table_path", None)
-        if "matching" in call:
-            arguments["matching"] = call["matching"]
+        for key in ("matching", "weighting", "balance_summary"):
+            if key in call:
+                arguments[key] = call[key]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
     identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
