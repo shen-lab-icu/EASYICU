@@ -20,6 +20,7 @@ from easyicu.research_agent.canonical_json import canonical_sha256
 
 from .config import skill_files, validate_privacy
 from .contracts import EngineConfig, ResultsDocument
+from .errors import mask
 from .guard import _unsafe_text
 from .tools_data import Refused, bind_snapshot, input_hashes as _files
 from .validator_rules import RULES, read_rule
@@ -303,9 +304,44 @@ def _variable(row: dict, check_ids: list[str]) -> dict:
     return {"kind": "unresolved", "reason": "definition_unresolved"}
 
 
+def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
+    cause = {"exit_code": code, "last_phase": None, "stderr_tail": ""}
+    if name is not None:
+        cause["study"] = name
+    for filename, field in (("meter.json", "launch_error"), ("events.jsonl", "last_phase")):
+        path = attempt / filename
+        try:
+            if path.is_symlink():
+                continue
+            if field == "launch_error":
+                value = json.loads(path.read_text()).get(field)
+            else:
+                value = None
+                for line in path.read_text().splitlines():
+                    value = json.loads(line).get("type")
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", value):
+                cause[field] = value
+        except (OSError, ValueError, AttributeError):
+            pass
+    try:
+        path = attempt / "codex.stderr.log"
+        if not path.is_symlink():
+            with path.open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - 2048))
+                cause["stderr_tail"] = mask(stream.read().decode("utf-8", errors="replace"), limit=2048)
+    except OSError:
+        pass
+    return cause
+
+
 def _run(args) -> int:
     root, out, skills = args.task_dir.resolve(), args.out_dir.resolve(), args.skills_dir.resolve()
     launch = launcher()
+    keep = args.keep_failed_dir.resolve() if args.keep_failed_dir else None
+    if keep and (args.keep_failed_dir.is_symlink() or not launch.private_root(keep) or keep.exists() or keep == out
+                 or any(keep.is_relative_to(source) for source in (root, skills))):
+        return 1
     if not launch.private_root(out) or any(out.is_relative_to(source) for source in (root, skills)):
         return 1
     try:
@@ -313,7 +349,10 @@ def _run(args) -> int:
     except OSError:
         return 1
     affinity = os.sched_getaffinity(0)
+    temp, cause = None, None
     try:
+        temp = TemporaryDirectory(prefix="evo-", dir=os.environ.get("TMPDIR") or out.parent)
+        scratch = Path(temp.name)
         task = read_task(root, stub=args.stub)
         files = _files(root, task=True)
         if "prompt.md" not in files or task != read_task(root, stub=args.stub):
@@ -325,62 +364,70 @@ def _run(args) -> int:
         config = config.model_copy(update={
             "disabled_tool_groups": tuple(sorted(set(config.disabled_tool_groups) | {"ideas", "replicate"})),
         })
-        with TemporaryDirectory(prefix="evo-", dir=os.environ.get("TMPDIR") or out.parent) as temp:
-            scratch = Path(temp)
-            snapshot = scratch / "skills"
-            model = task.model or launch.DEFAULT_MODEL
-            identity = snapshot_skills(skills, snapshot)
-            attempts, locks = {}, {}
-            for index, (name, study) in enumerate(sorted(task.studies.items())):
-                attempt = scratch / str(index)
-                source = stage_study(attempt, args.item, root, study, snapshot, stub=args.stub,
-                                     seed=task.seed, excluded=(skills, out))
-                attempts[name] = attempt, source
-                locks[name] = {key: source.get(key) for key in _LOCK_FIELDS}
-            _write(out / "pre.lock", {
-                "skills": identity, "engine": launch.engine_identity(), "item": args.item, "model": model,
-                "config": config.model_dump(mode="json"), "task_files": files, "provider": "stub" if args.stub else "model",
-                "seed": {"requested": task.seed, "honored": False},
-                "studies": locks,
-            })
-            results = {}
-            for name, (attempt, source) in attempts.items():
-                if _files(root, task=True) != files:
-                    raise Refused("task_changed")
-                if launch.run_engine_pi(args.item, attempt, seed=task.seed, model=model, stub=args.stub,
-                                        config_json=config.model_dump_json(), skip_collect=True, source_override=source):
-                    raise Refused("engine_run_failed")
-                if _files(root, task=True) != files:
-                    raise Refused("task_changed")
-                results[name] = _study_result(
-                    attempt, task.studies[name], source, stub=args.stub, minimum=config.min_cell
-                )
-                deliverables = attempt / "work/deliverables"
-                script = deliverables / "analysis.py"
-                if not script.is_file() or script.is_symlink():
-                    raise Refused("analysis_script_missing")
-                script_dir = out if len(task.studies) == 1 else out / name
-                script_dir.mkdir(exist_ok=True, mode=0o700)
-                shutil.copyfile(script, script_dir / "analysis.py")
-                if not args.stub:
-                    receipt = attempt / "work/receipts/run_receipt.json"
-                    if not receipt.is_file() or receipt.is_symlink():
-                        raise Refused("run_receipt_missing")
-                    shutil.copyfile(receipt, script_dir / "run_receipt.json")
-                for name, path in (("events.jsonl", attempt / "events.jsonl"),
-                                   ("lineage.jsonl", deliverables / "lineage.jsonl")):
-                    with (out / name).open("ab") as sink:
-                        sink.write(path.read_bytes() if path.is_file() else b"")
-            _write(out / "result.json", results)
-            _write(out / "post.lock", {"sha256": _files(out)})
-            shutil.copytree(scratch, out / "runs", symlinks=True, ignore=shutil.ignore_patterns("skills", "gateway.sock"))
-    except Refused as exc:
-        _write(out / "status.json", {"status": "failed", "reason": str(exc)})
-        return 1
-    except Exception:
-        _write(out / "status.json", {"status": "failed", "reason": "engine_infrastructure_failed"})
+        snapshot = scratch / "skills"
+        model = task.model or launch.DEFAULT_MODEL
+        identity = snapshot_skills(skills, snapshot)
+        attempts, locks = {}, {}
+        for index, (name, study) in enumerate(sorted(task.studies.items())):
+            attempt = scratch / str(index)
+            source = stage_study(attempt, args.item, root, study, snapshot, stub=args.stub,
+                                 seed=task.seed, excluded=(skills, out))
+            attempts[name] = attempt, source
+            locks[name] = {key: source.get(key) for key in _LOCK_FIELDS}
+        _write(out / "pre.lock", {
+            "skills": identity, "engine": launch.engine_identity(), "item": args.item, "model": model,
+            "config": config.model_dump(mode="json"), "task_files": files, "provider": "stub" if args.stub else "model",
+            "seed": {"requested": task.seed, "honored": False},
+            "studies": locks,
+        })
+        results = {}
+        for name, (attempt, source) in attempts.items():
+            if _files(root, task=True) != files:
+                raise Refused("task_changed")
+            code = launch.run_engine_pi(args.item, attempt, seed=task.seed, model=model, stub=args.stub,
+                                        config_json=config.model_dump_json(), skip_collect=True, source_override=source)
+            if code:
+                cause = _failure_cause(attempt, code, name if len(task.studies) > 1 else None)
+                raise Refused("engine_run_failed")
+            if _files(root, task=True) != files:
+                raise Refused("task_changed")
+            results[name] = _study_result(
+                attempt, task.studies[name], source, stub=args.stub, minimum=config.min_cell
+            )
+            deliverables = attempt / "work/deliverables"
+            script = deliverables / "analysis.py"
+            if not script.is_file() or script.is_symlink():
+                raise Refused("analysis_script_missing")
+            script_dir = out if len(task.studies) == 1 else out / name
+            script_dir.mkdir(exist_ok=True, mode=0o700)
+            shutil.copyfile(script, script_dir / "analysis.py")
+            if not args.stub:
+                receipt = attempt / "work/receipts/run_receipt.json"
+                if not receipt.is_file() or receipt.is_symlink():
+                    raise Refused("run_receipt_missing")
+                shutil.copyfile(receipt, script_dir / "run_receipt.json")
+            for name, path in (("events.jsonl", attempt / "events.jsonl"),
+                               ("lineage.jsonl", deliverables / "lineage.jsonl")):
+                with (out / name).open("ab") as sink:
+                    sink.write(path.read_bytes() if path.is_file() else b"")
+        _write(out / "result.json", results)
+        _write(out / "post.lock", {"sha256": _files(out)})
+        shutil.copytree(scratch, out / "runs", symlinks=True, ignore=shutil.ignore_patterns("skills", "gateway.sock"))
+    except Exception as exc:
+        status = {"status": "failed", "reason": str(exc) if isinstance(exc, Refused) else "engine_infrastructure_failed"}
+        if cause is not None:
+            status["cause"] = cause
+        if keep is not None and temp is not None:
+            try:
+                shutil.copytree(scratch, keep, symlinks=True, ignore=shutil.ignore_patterns("skills", "gateway.sock"))
+                status["kept_path"] = str(keep)
+            except (OSError, shutil.Error):
+                status["custody_error"] = "copy_failed"
+        _write(out / "status.json", status)
         return 1
     finally:
+        if temp is not None:
+            temp.cleanup()
         os.sched_setaffinity(0, affinity)
     return 0
 
@@ -393,6 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     for directory in ("skills", "task", "out"):
         run.add_argument(f"--{directory}-dir", type=Path, required=True)
     run.add_argument("--stub", action="store_true")
+    run.add_argument("--keep-failed-dir", type=Path)
     seed = commands.add_parser("init-skills")
     seed.add_argument("--skills-dir", type=Path, required=True)
     args = parser.parse_args(argv)

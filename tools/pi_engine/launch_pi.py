@@ -226,7 +226,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             gateway.stamp("event_msg", "task_started")
             gateway.audit(events_sink, {"type": "task.started", "timestamp": event_time() if locked else started_utc, "qid": qid, "arm": arm})
             try:
-                with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                with (root / "codex.stderr.log").open("wb") as stderr, subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr) as proc:
                     expected = pi_sandbox._cmdline(proc.pid)
                     try:
                         proc.wait(timeout=wall_seconds)
