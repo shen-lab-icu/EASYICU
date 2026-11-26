@@ -60,10 +60,11 @@ from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay
 
 from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition, apply_aki_mode, criterion_combinations, is_aki
+from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
-from .guard import safe_text
+from .guard import _count, safe_text
 from .receipts import write_cohort_flow
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
@@ -543,10 +544,7 @@ def _outcomes(params: EmptyParams, ctx: ToolContext) -> ToolResult:
 
 
 def _public_count(n: int, ctx: ToolContext) -> int | str:
-    if n < max(10, ctx.config.min_cell):
-        return f"<{max(10, ctx.config.min_cell)}"
-    multiple = lcm(10, max(10, ctx.config.round_to))
-    return (n + multiple // 2) // multiple * multiple
+    return _count(n, ctx.config.min_cell, lcm(10, ctx.config.round_to))
 
 
 def _first_per_hospitalization(cohort, database):
@@ -1038,11 +1036,16 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
+    if hours is not None and not 1 <= hours <= 72:
+        return _error("Use a landmark between 1 and 72 hours.")
     if any(criterion.window.end_hours > (hours or 0) for criterion in params.population.criteria):
         return ToolResult(
             status="error", error_code="pe_criterion_window",
             summary="Eligibility criterion windows must end at or before the cohort index.",
         )
+    los_min, los_max = params.population.los_min_hours, params.population.los_max_hours
+    if (hours is not None or params.population.criteria) and (los_min is not None or los_max is not None):
+        return _error("Completed ICU LOS cannot determine eligibility at time zero.")
     if hours is not None:
         if any(column.window is not None and column.window.end_hours > hours for column in columns):
             return ToolResult(status="error", error_code="pe_landmark_window", summary=(
@@ -1356,7 +1359,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
     for column in columns:
         absence_semantics.pop(column.key + "\0", None)
-    return ToolResult(
+    result = ToolResult(
         status="ok",
         summary="Private ICU-stay analysis table written. Counts are rounded or suppressed.",
         files=[relative.as_posix(), flow_path],
@@ -1379,6 +1382,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             },
         },
     )
+    result.data.update(builder_context_fields(ctx.source["database"], params, result.data))
+    return result
 
 
 TOOLS: tuple[ToolSpec, ...] = (

@@ -10,6 +10,7 @@ from typing import Any, get_args
 
 from easyicu.concept.export_metadata import AbsenceSemantics
 
+from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
 
@@ -208,6 +209,18 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
                 if not isinstance(item, list) or not item or not all(map(is_definition_record, item)):
                     raise ValueError("row_like")
                 result[key] = [_project(row, minimum, step, depth=depth + 1) for row in item]
+            elif builder and key == "population_context":
+                if (context := population_context_from_build(value)) is None:
+                    raise ValueError("invalid_population_context")
+                pop = context["population"]
+                rules = {f"rule_{i}": row for i, row in enumerate(pop["criteria"])}
+                projected = _project(context | {"population": pop | {"criteria": rules}}, minimum, step)
+                for row, cells in zip(pop["criteria"], projected["population"]["criteria"].values()):
+                    row.update(cells)
+                if isinstance((size := projected["cohort_size"])["rounded_n"], str):
+                    size.update(rounded_n=None, suppressed=True)
+                context["cohort_size"] = size
+                result[key] = context
             elif _is_count(normalized):
                 counts[key] = _count(item, minimum, step)
             else:
@@ -220,6 +233,7 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
                 if (_normalize(key) in _LABELS and isinstance(item, str))
                 or (depth == 0 and key == "absence_semantics")
                 or (builder and key in {"definitions", "columns", "cohort_flow", "path"})
+                or (builder and key == "population_context")
                 or key in landmark_fields
             }
         return {**result, **counts}

@@ -225,15 +225,13 @@ def _display(value):
 
 def render_cohort(builds: list[dict]) -> str:
     lines = []
-    for build in builds:
+    for version, build in enumerate(builds, 1):
         context = population_context_from_build(build)
         criteria = context["population"]["criteria"] if context else ()
         if context is not None:
             t0 = context["time_zero"]
-            lines.append(
-                f"- Time zero ({t0['anchor']}, {t0['time_zero_hours']:g} h) is the first eligible protocol time "
-                "with strategy assignment. Criterion windows end by time zero."
-            )
+            lines.append(f"**{build.get('path')}** (build {version}, context v{context['schema_version']}) "
+                         f"Time zero {t0['anchor']} ({t0['time_zero_hours']} h), {t0['binding_policy']}.")
             lines.append("- " + ", ".join(context["definitions"]) + f" ({REFERENCE})")
             for rule in criteria:
                 lines.append(

@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from easyicu.pi_engine import receipts, tools_data, tools_results
+from easyicu.pi_engine import guard, registry
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
 
 BUILD = "pe_data_build_table"
@@ -97,13 +98,13 @@ def test_time_zero_bounds_eligibility_and_is_rendered(synthetic):
     assert record["time_zero"] == {
         "anchor": "icu_landmark",
         "time_zero_hours": 6.0,
-        "binding_policy": "first_time_all_criteria_hold",
+        "binding_policy": "candidate",
     }
     assert record["variables"]["age"] == {"dtype": "bool", "role": "concept"}
     assert set(record["definitions"]) == {"tte_eligibility_order@1", "tte_time_zero@1"}
     text = methods(synthetic)
     assert "tte_time_zero@1" in text and "Hernán" in text
-    assert "strategy assignment" in text
+    assert "candidate" in text and "with strategy assignment" not in text
 
 
 def test_protocol_order_and_suppression(synthetic, monkeypatch):
@@ -170,3 +171,88 @@ def test_default_build_keeps_legacy_layout(synthetic):
     assert result["status"] == "ok", result
     assert "population_context" not in result["data"]
     assert "population_context" not in receipts.read_builder_definitions(synthetic)[0]
+
+
+
+def test_native_guard_and_shared_rounding(synthetic, monkeypatch):
+    from dataclasses import replace
+
+    ctx = replace(synthetic, config=EngineConfig(engine="pi", round_to=8))
+    stays = list(range(57))
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {"source_icu_stays": {"n": len(stays)}}))
+    args = {"name": "direct", "concepts": [{"key": "age"}], "landmark_hours": 6}
+    result = registry.dispatch(BUILD, args, ctx)
+    assert result["status"] == "ok"
+    assert result["data"]["n_rows"] == result["data"]["population_context"]["cohort_size"]["rounded_n"] == 40
+    assert guard.guard_output(result, ctx)[0]["data"]["population_context"] == result["data"]["population_context"]
+    recorded = build(synthetic)
+    assert guard.guard_output(recorded, synthetic)[0]["data"]["population_context"] == recorded["data"]["population_context"]
+
+
+@pytest.mark.parametrize(
+    ("path", "field", "value"),
+    [
+        ((), "schema_version", True),
+        (("population", "criteria", 0, "window"), "end_hours", 48.0),
+        (("population", "criteria", 0), "n_excluded", 3),
+        (("population", "criteria", 0), "n_before", 13),
+        (("population", "criteria", 0), "n_remaining", "raw_text_leak"),
+        (("cohort_size",), "rounded_n", 3),
+        (("cohort_size",), "suppressed", True),
+        (("dialysis",), "status", "unknown_status"),
+        (("dialysis",), "status", "unavailable"),
+        (("time_zero",), "anchor", "icu_admission"),
+        (("time_zero",), "time_zero_hours", -5.0),
+    ],
+)
+def test_context_rejects_invalid_cells_and_anchors(synthetic, path, field, value):
+    from easyicu.pi_engine.builder_context import population_context_from_build
+
+    data = build(synthetic)["data"]
+    target = data["population_context"]
+    for key in path:
+        target = target[key]
+    target[field] = value
+    assert population_context_from_build(data) is None
+
+
+def test_landmark_eligibility_caps(synthetic, monkeypatch):
+    def unexpected_filter(*_):
+        pytest.fail("Time-zero validation must happen before extraction")
+
+    monkeypatch.setattr(tools_data, "_select_stays", unexpected_filter)
+    args = {"name": "future", "concepts": [{"key": "age"}], "landmark_hours": 6, "population": {"los_max_hours": 48}}
+    assert registry.dispatch(BUILD, args, synthetic)["status"] == "error"
+    assert registry.dispatch(BUILD, dict(args, population={}, landmark_hours=73), synthetic)["status"] == "error"
+
+
+def test_population_coverage_and_methods_provenance(synthetic, monkeypatch):
+    def followup(table, *_):
+        table["icu_followup_hours"] = 1.0
+        return {"icu_followup_hours": "hours"}
+
+    monkeypatch.setattr(tools_data, "_landmark_followup", followup)
+    args = {"name": "indexed", "concepts": [{"key": "age"}], "population": {"adult": True, "los_min_hours": 24}}
+    admission = receipts.dispatch_recorded(BUILD, args, synthetic)["data"]["population_context"]
+    assert admission["time_zero"]["anchor"] == "icu_admission"
+    landmark = receipts.dispatch_recorded(BUILD, dict(args, name="trial", outcomes=["icu_death"], population={}, landmark_hours=6), synthetic)
+    assert landmark["data"]["population_context"]["variables"]["icu_followup_hours"]["role"] == "outcome"
+    rendered = methods(synthetic)
+    assert "tables/indexed.parquet** (build 1" in rendered
+    assert "tables/trial.parquet** (build 2" in rendered
+    monkeypatch.setattr(receipts, "read_analysis", lambda _: {"builder_definitions": None})
+    assert receipts.read_population_context(synthetic, "tables/trial.parquet") is None
+
+
+
+def test_results_reads_criteria_without_legacy_flow(synthetic, monkeypatch):
+    result = build(synthetic)
+    path = result["data"]["path"]
+    journal = receipts.read_analysis(synthetic)
+    row = journal["builder_definitions"][-1]
+    row.update(cohort_flow={}, definitions=[])
+    monkeypatch.setattr(receipts, "read_analysis", lambda _: journal)
+    assert receipts.read_population_context(synthetic, path) == row["population_context"]
+    flow = tools_results._builder_flow(synthetic)
+    assert [stage.step for stage in flow] == ["criterion_1", "criterion_2"]
+    assert all(stage.reason for stage in flow)

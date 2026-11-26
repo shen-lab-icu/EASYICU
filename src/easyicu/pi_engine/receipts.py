@@ -14,7 +14,7 @@ from pydantic import TypeAdapter
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.runtime.platform_compat import secure_directory_tree
-from .builder_context import PopulationContextRecord, builder_context_fields, population_context_from_build
+from .builder_context import PopulationContextRecord, population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
@@ -133,6 +133,8 @@ class RunReceipt:
                         call.update(
                             definitions=data["definitions"], path=data.get("path")
                         )
+                        if population := data.get("population_context"):
+                            call["population_context"] = population
                 for rel in result.get("files", []):
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
@@ -183,7 +185,7 @@ def read_analysis(ctx: ToolContext) -> dict[str, Any]:
 def read_builder_definitions(ctx: ToolContext) -> list[dict]:
     journal = read_analysis(ctx)
     if "builder_definitions" in journal:
-        return journal["builder_definitions"]
+        return journal["builder_definitions"] or []
     return [
         call
         for call in (read_receipt(ctx.workspace) or {}).get("tools_called", [])
@@ -276,15 +278,13 @@ def record_analysis(
                         }
                     except (OSError, ValueError):
                         fingerprint = {}
-                    context = builder_context_fields(ctx.source["database"], typed, data)
-                    data.update(context)
                     journal.setdefault("builder_definitions", []).append(
                         {
                             "path": path,
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
-                            **context,
+                            **{k: data[k] for k in ("population_context",) if k in data},
                             **{
                                 key: data[key]
                                 for key in (
