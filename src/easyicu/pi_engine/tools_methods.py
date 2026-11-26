@@ -845,7 +845,7 @@ def _refuse_trajectory(reason: str):
 def _check_trajectory_windows(table_path, features, ctx):
     try:
         builds = read_builder_definitions(ctx)
-        build = next((b for b in reversed(builds) if b.get("path") == table_path), None)
+        build = next((b for b in reversed(builds) if b.get("path") == Path(table_path).as_posix()), None)
         by_key = {d["key"]: d.get("window") for d in build.get("definitions", ())} if build else {}
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return
