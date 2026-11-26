@@ -387,6 +387,9 @@ def test_table_one_test_references(source, frame, render):
     record(ctx)
     text, _ = render(ctx)
     assert "Welch (1947)" in text and "welch_t" in text
+    assert [line for line in text.splitlines() if line.startswith("- Table 1:")] == [
+        "- Table 1: Welch (1947)."
+    ]
     result_path = ctx.workspace / tools_results._RESULTS
     document = json.loads(result_path.read_text())
     table = next(item for item in described["tables"] if item["id"] == "table_one")
@@ -399,6 +402,11 @@ def test_table_one_test_references(source, frame, render):
     result_path.write_text(json.dumps(document))
     findings = call(ctx, "pe_validators_table_one", {})["findings"]
     assert not [item["message"] for item in findings if item["severity"] == "error"]
+    columns = [name for name in table["columns"] if name != "missing_n"]
+    rows = [[0.0001 if name == "p_value" else row[table["columns"].index(name)] for name in columns] for row in table["rows"]]
+    result_path.write_text(json.dumps(dict(document, tables=[dict(table, columns=columns, rows=rows)])))
+    findings = call(ctx, "pe_validators_table_one", {})["findings"]
+    assert any(item["code"] == "table_one_contract" for item in findings)
     table["rows"][0][table["columns"].index("smd")] = 9.9
     result_path.write_text(json.dumps(document))
     findings = call(ctx, "pe_validators_table_one", {})["findings"]

@@ -445,7 +445,8 @@ def _describe_result(spec, table, ctx, missing_group=0):
         variable = spec.variables[variable_order - 1]
         prefix = [variable.column, f"group_{order}", _count(subset.nonmissing_n.iloc[0], ctx)]
         missing_n = int(subset.missing_n.iloc[0])
-        missing = _count(missing_n, ctx) if missing_n or not spec.p_values_required else None
+        obscure_missing = spec.p_values_required and missing_n < 10
+        missing = None if obscure_missing else _count(missing_n, ctx)
         all_groups = grouped.loc[grouped.variable_order.eq(variable_order)]
         inference = []
         if spec.p_values_required:

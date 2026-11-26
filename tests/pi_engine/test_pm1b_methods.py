@@ -363,6 +363,7 @@ def test_method_summaries_survive_the_guard(methods):
         (2, "constant", "mann_whitney_or_kruskal", "not_testable_no_variation"),
         (2, "empty", "welch_t_or_anova", "not_reported_small_cell"),
         (2, "singleton", "welch_t_or_anova", "not_reported_small_cell"),
+        (2, "missing_one", "welch_t_or_anova", "welch_t"),
         (2, "small_group", "welch_t_or_anova", "not_reported_small_cell"),
         (2, "distinct_constants", "welch_t_or_anova", "not_testable_no_variation"),
         (2, "fisher", "chi_square_with_fisher_exact_for_sparse_2x2", "fisher_exact"),
@@ -377,6 +378,8 @@ def test_grouped_table_one_inference(ctx, groups, kind, test, expected, monkeypa
     if kind in {"category", "sparse"}:
         data["score"] = np.where(rank < (1 if kind == "sparse" else 15 + arm * 5), "low", "high")
         variable.update(summary="count_percent", levels=["low", "high"])
+    if kind == "missing_one":
+        data.loc[(data.arm == 1) & (rank == 39), "score"] = np.nan
     if kind == "singleton":
         data.loc[(data.arm == 1) & (rank > 0), "score"] = np.nan
     if kind == "small_group":
@@ -415,6 +418,9 @@ def test_grouped_table_one_inference(ctx, groups, kind, test, expected, monkeypa
     table = _tables(result)["table_one"]
     assert {row[-1] for row in table.rows} == {expected}
     assert all(row[-2] is None if expected.startswith("not_") else 0 <= row[-2] <= 1 for row in table.rows)
+    if kind == "missing_one":
+        assert payload["guard"] == "passed"
+        assert all(row[table.columns.index("missing_n")] is None for row in table.rows)
     if groups > 2:
         assert all(row[table.columns.index("smd")] is None for row in table.rows)
 

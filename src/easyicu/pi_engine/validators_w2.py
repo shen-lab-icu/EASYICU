@@ -791,12 +791,18 @@ def _table_one_projection_issues(table, counts, ctx):
         n, missing = rows[0].get("n"), rows[0].get("missing_n")
         if any((row.get("n"), row.get("missing_n")) != (n, missing) for row in rows):
             yield "Table 1 group denominators are inconsistent."
+        missing = 0 if missing is None and "missing_n" in table.columns else missing
+        rows.sort(key=lambda row: str(row.get("category", "")))
         for total, parts in ((counts.get(group), [n, missing]), (n, [row.get("count") for row in rows])):
             if any(type(x) is int and x < 0 for x in parts):
                 yield "Table 1 counts must be non-negative."
             if all(type(x) is int for x in (total, *parts)) and not _totals_agree(total, parts, ctx.config.round_to):
                 yield "Table 1 denominators do not reconcile."
     groups = dict.fromkeys(g for _, g in grouped if g not in _OVERALL)
+    multi = {"welch_anova", "kruskal_wallis"}
+    allowed = {2: tests - multi, 3: multi | {"chi_square"}}.get(min(len(groups), 3), ())
+    if any(p is not None and name not in allowed for p, name in inference.values()):
+        yield "Table 1 test name does not match the group count."
     if len(groups) * len(inference) != sum(g in groups for _, g in grouped):
         yield "Table 1 variables must contain all groups."
     for value, in _column_rows(table, "smd"):
@@ -808,15 +814,19 @@ def _table_one_projection_issues(table, counts, ctx):
     for call in read_analysis(ctx).get("analyses", []):
         if call.get("tool") == "pe_methods_describe":
             recorded.extend(t for t in call.get("tables", []) if t["id"] == "table_one")
-    if recorded and "missing_n" in table.columns:
+    if recorded:
         signature = table.columns, table.rows
         if signature not in [(t["columns"], t["rows"]) for t in recorded]:
             yield "Table 1 does not match a guarded describe result."
     elif len(groups) == 2:
-        for variable in inference:
-            rows = [grouped.get((variable, group), [{}])[0] for group in groups]
+        pairs = [zip(*(grouped.get((v, g), ()) for g in groups)) for v in inference]
+        for rows in (pair for variable_pairs in pairs for pair in variable_pairs):
             (m1, s1), (m2, s2) = [(r.get("mean"), r.get("sd")) for r in rows]
-            if None in (m1, s1, m2, s2):
+            if all(type(r.get("percentage")) in (int, float) for r in rows):
+                m1, m2 = (r["percentage"] / 100 for r in rows)
+                s1, s2 = (m1 * (1 - m1)) ** 0.5, (m2 * (1 - m2)) ** 0.5
+            level_1, level_2 = (row.get("category") for row in rows)
+            if None in (m1, s1, m2, s2) or level_1 != level_2:
                 continue
             try:
                 smd = standardized_difference_from_moments(m1, s1 * s1, m2, s2 * s2).value

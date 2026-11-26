@@ -395,3 +395,22 @@ def test_table_one_variable_contract(review, change):
         rows.append(["other", *rows[0][1:]])
     table = dict(id="table_one", title="Table 1", columns=columns, rows=rows)
     assert "table_one_contract" in review("table_one", patch={"tables": [table]}, severity="error")
+
+
+@pytest.mark.parametrize("groups,test", [(3, "welch_t"), (2, "welch_anova"), (2, "welch_t")])
+def test_table_one_arity_and_null_denominator(review, groups, test):
+    columns = ["variable", "group", "n", "missing_n", "p_value", "test_name"]
+    rows = [["score", f"group_{i + 1}", 120 // groups, 0, 0.04, test] for i in range(groups)]
+    tables = [dict(id="table_one", title="Table 1", columns=columns, rows=rows)]
+    if groups == 2 and test == "welch_t":
+        rows[0][2:4], rows[1][2:4] = [20, None], [100, None]
+        tables.append(dict(id="analysis_groups", title="Groups", columns=["group", "n"],
+                           rows=[["group_1", 100], ["group_2", 100]]))
+    assert "table_one_contract" in review("table_one", patch={"tables": tables})
+
+
+def test_table_one_categorical_smd_without_receipt(review):
+    columns = ["variable", "group", "n", "category", "count", "percentage", "smd"]
+    rows = [["sex", f"group_{g}", 60, f"level_{c}", 30, 50.0, 9.9] for g, c in [(1, 1), (1, 2), (2, 1), (2, 2)]]
+    table = dict(id="table_one", title="Table 1", columns=columns, rows=rows)
+    assert "table_one_contract" in review("table_one", patch={"tables": [table]})
