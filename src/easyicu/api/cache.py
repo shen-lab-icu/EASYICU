@@ -134,6 +134,12 @@ def load_concept_cached_impl(
         # has no file identity: an upgrade must recompute (11-11 review P1-2).
         "computation_identity": concept_computation_identity(),
     }
+    # BEGIN NEE OPTION
+    if kwargs.get("norepi_equiv_definition") and "norepi_equiv" in concept_list:
+        from ..concept.definition_identity import norepi_option_digest
+
+        cache_params["norepi_option_digest"] = norepi_option_digest()
+    # END NEE OPTION
     cache_key = get_cache_key_fn(concept_list, source, **cache_params)
     cache_file = resolved_cache_dir / (
         f"{cache_key}.trusted.pkl" if use_pickle else f"{cache_key}.parquet"
