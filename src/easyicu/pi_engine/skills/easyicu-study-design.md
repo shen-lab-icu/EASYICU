@@ -6,6 +6,7 @@ triggers:
   families: [outcome]
   methods:
     causal: [clone_censor_weight, doubly_robust, gformula, iptw, psm, target_trial, time_varying_panel]
+    causal: [doubly_robust, gformula, iptw, psm, target_trial, time_varying_panel, msm]
     descriptive: [describe, ordered_trends, trajectory]
     missing: [ipw_missing, missing_data]
     multiplicity: [multiple_testing]
