@@ -145,23 +145,12 @@ def record_analysis(ctx: ToolContext, name: str, arguments: Mapping[str, Any], r
         return
     from .registry import all_tools
 
-    labels = endpoint_labels(arguments) if estimates or is_sandbox else {}
+    labels = endpoint_labels(arguments) if estimates else {}
 
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
         if is_sandbox:
-            call = {"tool": name}
-            if roles := arguments.get("roles"):
-                from pydantic import TypeAdapter
-
-                from .sandbox import SandboxRoles
-
-                aggregates = result.get("data", {}).get("aggregates", {})
-                call.update(
-                    **labels, roles=TypeAdapter(SandboxRoles).validate_python(roles),
-                    estimates=[{"id": key} for key, row in aggregates.items() if row.get("estimate") is not None],
-                )
-            journal["analyses"].append(call)
+            journal["analyses"].append({"tool": name})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
             if spec.group == "methods" and "safeguards" not in ctx.config.disabled_tool_groups:
