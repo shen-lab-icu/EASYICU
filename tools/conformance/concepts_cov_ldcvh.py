@@ -7,7 +7,12 @@ import pandas as pd
 from .core import ConceptSpec, equal
 
 CBC, DIF, COG = "complete_blood_count", "blood_differential", "coagulation"
-LA = "abs_lymphocytes"
+LA, RI = "abs_lymphocytes", "reference_imputation"
+PANELS = {
+    CBC: "51221,51222,51248,51249,51250,51265,51279,51277,52159,51301",
+    DIF: "51146,52069,51199,51200,52073,51244,51245,51133,52769,51253,51254,52074,51256,52075,51143,51144,51218,52135,51251,51257,51300,51301,51755",
+}
+RAW = {"lymph": "reference_only_items", "lymph_abs": RI, "neut_abs": RI}
 ITEMS = {
     "rbc": (CBC, "rbc", "min", "51279", 0, 20, None),
     "mch": (CBC, "mch", "max", "51248", 0, None, None),
@@ -36,7 +41,7 @@ OWNERS = {
     "easyicu_plausibility": "kernel:concept/builder",
     "reference_plausibility": "choice:concept/builder",
     "reference_only_items": "concept-dict",
-    "reference_imputation": "choice:mimic-code",
+    RI: "choice:mimic-code",
     "additional_easyicu_items": "concept-dict",
     "stock_end_boundary": "choice:window",
 }
@@ -83,17 +88,12 @@ def _alternates(ctx, spec):
     df = _query(ctx, q).set_index("stay_id").reindex(ctx.stays)
     if stock:
         df["stock_end_boundary"] = _reduce(ctx, _events(spec.key, -6, False)[0], agg)
-    raw_map = {
-        "lymph": "reference_only_items",
-        "lymph_abs": "reference_imputation",
-        "neut_abs": "reference_imputation",
-    }
-    tag = "reference_plausibility" if tbl == CBC else raw_map.get(spec.key)
+    tag = "reference_plausibility" if tbl == CBC else RAW.get(spec.key)
     if tag:
         val = L_VAL if spec.key == "lymph_abs" else "valuenum"
-        nf = " AND valuenum >= 0" if tbl == DIF else ""
-        sp = f"SELECT MAX(subject_id) AS subject_id, MAX(charttime) AS charttime, MAX(CAST({val} AS DOUBLE)) AS v FROM mimiciv_hosp.labevents WHERE itemid IN ({ids}) AND valuenum IS NOT NULL{nf} GROUP BY specimen_id"
-        raw = f"SELECT s.stay_id, e.v AS value FROM stays s JOIN ({sp}) e ON e.subject_id=s.subject_id AND {win}"
+        nf = "valuenum >= 0" if tbl == DIF else f"(valuenum > 0 OR itemid IN ({ids}))"
+        sp = f"SELECT MAX(subject_id) AS subject_id, MAX(charttime) AS charttime, MAX(CASE WHEN itemid IN ({ids}) THEN CAST({val} AS DOUBLE) END) AS v FROM mimiciv_hosp.labevents WHERE itemid IN ({PANELS[tbl]}) AND valuenum IS NOT NULL AND {nf} GROUP BY specimen_id"
+        raw = f"SELECT s.stay_id, e.v AS value FROM stays s JOIN ({sp}) e ON e.subject_id=s.subject_id AND {win} WHERE e.v IS NOT NULL"
         df[tag] = _reduce(ctx, raw, agg)
     if spec.key in EXTRA:
         xtbl, jk, xids, ufilt = EXTRA[spec.key]
@@ -106,10 +106,9 @@ def _alternates(ctx, spec):
 def _diagnose(ctx, spec, ref, easy):
     if ctx.layer not in {"L1", "L2"}:
         return {}
-    cache = ctx.scratch.setdefault("ldcvh_alt", {})
-    alt = cache.get(spec.name)
+    alt = ctx.scratch.setdefault("ldcvh_alt", {}).get(spec.name)
     if alt is None:
-        alt = cache[spec.name] = _alternates(ctx, spec)
+        alt = ctx.scratch["ldcvh_alt"][spec.name] = _alternates(ctx, spec)
     r, e = ref.reindex(ctx.stays), easy.reindex(ctx.stays)
     neq = ~equal(r, e, spec)
     return {
