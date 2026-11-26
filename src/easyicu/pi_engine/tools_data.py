@@ -727,7 +727,8 @@ def _load_column(
             f"through {ICU_TIME_POST_DISCHARGE_HOURS:g} hours after ICU discharge, with inclusive bounds."
         ))
     if column.window is None:
-        if time_col is not None:
+        stay_ok = _is_stay_outcome(key) and not frame[id_col].duplicated().any()
+        if time_col is not None and not stay_ok:
             raise _ColumnError("A timed concept requires a window and aggregation.",
                                **_window_example(key, frame[key]))
         values = frame[[id_col, key]].copy()
