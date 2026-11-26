@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
+from . import guard
 from .guard import _unsafe_text, parse_sandbox_streams, safe_file_part
 
 _TIMEOUT = 60
@@ -199,7 +202,46 @@ def _artifacts(stage: Path) -> list[tuple[str, Path]]:
     return sorted(artifacts)
 
 
-def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path]]) -> Iterator[str]:
+class SandboxPublishBlockedError(ValueError): ...
+
+
+def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
+    if area == "figures":
+        return guard.scan_figure_file(path, min_cell=min_cell)
+    ext = path.suffix.lower()
+    if path.stat().st_size > 32 * 1024**2:
+        return ["unsafe_artifact"]
+    text = path.read_text(encoding="utf-8-sig")
+    lines = text.splitlines(True)
+    if ext == ".json":
+        data = json.loads(text, object_pairs_hook=guard._unique_pairs)
+        if guard._project(data, min_cell, 1) != data:
+            return ["small_cell"]
+    elif ext in {".csv", ".tsv"}:
+        delimiter = "\t" if ext == ".tsv" else ","
+        rows = list(csv.reader(lines, delimiter=delimiter, strict=True))
+        headers = map(guard._normalize, rows[0])
+        keys = ["n" if guard._is_count(name) else name for name in headers]
+        cells = (cell for row in rows[1:] for cell in zip(keys, row, strict=True))
+        if "n" not in keys or any(k == "n" and not v.isdecimal() for k, v in cells):
+            return ["row_like"]
+        lines = (f"{k}={v}" for row in rows for k, v in zip(keys, row, strict=True))
+    elif ext not in {".txt", ".md"} or "\0" in text:
+        return ["unsafe_artifact"]
+    elif sum(map(bool, map(guard._NUMERIC_FIELDS.fullmatch, lines))) > 1:
+        return ["row_like"]
+    return guard.scan_text_lines(lines, min_cell=min_cell)
+
+
+def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path]], min_cell: int) -> Iterator[str]:
+    for area, relative in files:
+        if area != "code":
+            try:
+                hits = _scan_published_file(stage / area / relative, area, min_cell)
+            except (OSError, ValueError, csv.Error, IndexError, RecursionError):
+                hits = ["unsafe_artifact"]
+            if hits:
+                raise SandboxPublishBlockedError(f"{area}/{relative}: {hits[0]}")
     for area, relative in files:
         destination = workspace / area / run
         if area == "code":
@@ -264,9 +306,9 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
                 return _failure("sandbox_output_rejected", files, reason=str(exc))
             try:
                 artifacts = _artifacts(stage)
+                files += _publish(stage, workspace, run, artifacts, ctx.config.min_cell)
             except (OSError, ValueError):
                 return _failure("sandbox_artifact_blocked", files)
-            files.extend(_publish(stage, workspace, run, artifacts))
     except (OSError, ValueError, TypeError, KeyError):
         return _failure("sandbox_unavailable", files)
     return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
