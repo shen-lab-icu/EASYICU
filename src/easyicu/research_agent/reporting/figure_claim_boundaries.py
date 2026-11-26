@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Callable, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -67,10 +67,12 @@ def build_figure_claim_boundary_audit(
     plan: AnalysisPlan | None,
     run_dir: Path,
     per_step_records: Sequence[Mapping[str, Any]] | None = None,
+    paths: Sequence[Path] | None = None,
+    read_contract: Callable[[Path], tuple[bytes, Any, bool, Path]] | None = None,
 ) -> FigureClaimBoundaryAudit:
     """Bind every current FigureContract to an explicit claim ceiling."""
 
-    paths = figure_contract_paths(run_dir, per_step_records=per_step_records)
+    paths = paths or figure_contract_paths(run_dir, per_step_records=per_step_records)
     if not paths:
         return FigureClaimBoundaryAudit(
             status="no_figures",
@@ -87,23 +89,28 @@ def build_figure_claim_boundary_audit(
         "This legacy analysis-only figure cannot authorize a manuscript claim "
         "beyond the exact registered evidence and source data."
     )
-    cannot_prove = _text(selected.cannot_prove) if selected is not None else fallback
+    fallback = _text(selected.cannot_prove) if selected is not None else fallback
     figure_role = _text(selected.figure_role) if selected is not None else None
     entries: list[FigureClaimBoundary] = []
     errors: list[str] = []
     for path in paths:
         try:
-            raw_bytes = path.read_bytes()
-            raw = json.loads(raw_bytes)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            if read_contract:
+                raw_bytes, raw, bound, path = read_contract(path)
+            else:
+                raw_bytes = path.read_bytes()
+                raw = json.loads(raw_bytes)
+                bound = selected is not None
+        except (OSError, ValueError, RecursionError) as exc:
             errors.append(f"Unreadable FigureContract {path.name}: {type(exc).__name__}")
             continue
         if not isinstance(raw, Mapping):
             errors.append(f"FigureContract {path.name} is not a JSON object.")
             continue
+        cannot_prove = _text(raw.get("cannot_prove")) if read_contract else fallback
         supports = _text(raw.get("core_claim"))
-        if not supports:
-            errors.append(f"FigureContract {path.name} has no core_claim.")
+        if not supports or (read_contract and not cannot_prove):
+            errors.append(f"{path.name}: requires core_claim and cannot_prove")
             continue
         raw_panels = raw.get("panels")
         if not isinstance(raw_panels, list) or not raw_panels:
@@ -144,16 +151,17 @@ def build_figure_claim_boundary_audit(
                 figure_role=figure_role,
                 boundary_source=(
                     "selected_research_design"
-                    if selected is not None
+                    if bound
                     else "legacy_analysis_only"
                 ),
                 panels=panels,
             )
         )
     complete = not errors and len(entries) == len(paths)
+    sources = {entry.boundary_source for entry in entries}
     status = (
         "complete"
-        if complete and selected is not None
+        if complete and "selected_research_design" in sources
         else "legacy_analysis_only"
         if complete
         else "incomplete"

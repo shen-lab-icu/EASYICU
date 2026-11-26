@@ -25,6 +25,7 @@ from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
 from easyicu.research_agent.literature import _CURATED, LiteratureBundle, manuscript_citable_keys
 from easyicu.research_agent.planning.method_literature import method_literature_citations
 from easyicu.research_agent.reporting.bibtex import render_bibtex
+from easyicu.research_agent.reporting import figure_claim_boundaries
 from easyicu.research_agent.reporting.latex import _LITERATURE_CITATION_PATTERN, scaffold_to_latex
 from easyicu.research_agent.reporting.manuscript_literature import verify_literature_reference_completeness
 from easyicu.research_agent.reporting.manuscript_sections import (
@@ -46,6 +47,7 @@ from .replication_artifacts import replication_artifacts
 from .validators_w2 import _measure
 
 _RESULTS = "results/result_tables.json"
+_FIGURE_AUDIT = "results/figure_claim_boundaries.json"
 _MARKDOWN = "manuscript/manuscript.md"
 _PDF = "manuscript/manuscript.pdf"
 _BIB = "manuscript/references.bib"
@@ -206,6 +208,48 @@ def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
     return flow
 
 
+def _write_figure_boundaries(document: ResultsDocument, ctx: ToolContext) -> None:
+    from .discovery_safeguards import _spec_path, latest_protocol
+    from .validators import _read
+
+    root = ctx.workspace
+    protocol = latest_protocol(ctx)
+    ref = _spec_path(protocol.idea_id) if protocol else None
+    digest = hashlib.sha256(_read(root, ref)).hexdigest() if ref else None
+    methods = {}
+    for call in read_analysis(ctx)["analyses"]:
+        if call["tool"].startswith("pe_methods_"):
+            methods.update(dict.fromkeys(call.get("files", []), call))
+
+    def load(path: Path) -> tuple[bytes, Any, bool, Path]:
+        relative = _figure_path(path.relative_to(root).as_posix())
+        call = methods.get(str(relative))
+        artifact = relative if call else relative.with_suffix(".figure_contract.json")
+        raw = _read(root, str(artifact))
+        if not call:
+            return raw, json.loads(raw), False, root / artifact
+        bound = bool(digest and call.get("figure_spec_hash") == digest)
+        args = call["effective_arguments"]
+        role = (protocol.kind or "frozen") if bound else "exploratory"
+        adjust = "adjusted" if args.get("model", {}).get("covariates") else "unadjusted"
+        ids = [estimate["id"] for estimate in call["estimates"]]
+        claim = f"{role} {adjust} {call['tool']} on {args['table_path']}: {ids}."
+        if bound and protocol.estimand:
+            claim += f" Estimand: {protocol.estimand}."
+        fields = {
+            "core_claim": claim,
+            "panels": [{"panel_id": "A", "claim": claim}],
+            "cannot_prove": "The recorded analysis alone cannot establish causality or transportability.",
+        }
+        return raw, fields, bound, path
+
+    paths = [root / p for p in dict.fromkeys(document.figures)]
+    audit = figure_claim_boundaries.build_figure_claim_boundary_audit(
+        plan=None, run_dir=root, paths=paths, read_contract=load
+    )
+    _write_artifact(root, _FIGURE_AUDIT, audit.model_dump_json().encode())
+
+
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -246,6 +290,10 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
         _write_artifact(ctx.workspace, _RESULTS, payload)
+        if document.figures:
+            _write_figure_boundaries(document, ctx)
+        elif prior.get("figures"):
+            (ctx.workspace / _FIGURE_AUDIT).unlink(missing_ok=True)
     return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
 
 

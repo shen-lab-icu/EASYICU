@@ -51,7 +51,9 @@ from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
 from easyicu.research_agent.reporting import (
     manuscript_labels, manuscript_literature, manuscript_quality, reporting_checklist, robustness_consistency,
 )
-from easyicu.research_agent.reporting.figure_claim_boundaries import FigureClaimBoundaryAudit
+from easyicu.research_agent.reporting.figure_claim_boundaries import (
+    FigureClaimBoundaryAudit, build_figure_claim_boundary_audit,
+)
 from easyicu.research_agent.reporting.manuscript_sentence_context import sentence_spans
 from easyicu.research_agent.research_context.typed import ResearchContextAuthority, parse_research_context
 from easyicu.research_agent.review.step_semantics import summarize_step_scientific_semantics
@@ -592,11 +594,12 @@ def _figure_source(params: _FigureSource, ctx: ToolContext) -> ToolResult:
 def _boundaries(params: _Boundaries, _ctx: ToolContext) -> ToolResult:
     report = params.audit
     expected_source = {"complete": "selected_research_design", "legacy_analysis_only": "legacy_analysis_only"}.get(report.status)
+    sources = {figure.boundary_source for figure in report.figures}
     if (
         expected_source is not None and report.boundary_ready == (report.status == "complete")
-        and not report.errors and report.figures
+        and not report.errors and max(sources, default=None) == expected_source
         and all(
-            figure.boundary_source == expected_source and figure.supports.strip()
+            figure.supports.strip()
             and figure.cannot_prove.strip() and figure.panels
             and all(panel.supports.strip() and panel.cannot_prove == figure.cannot_prove for panel in figure.panels)
             for figure in report.figures
@@ -721,7 +724,6 @@ _MISSING_PRODUCERS = {
     "event_semantics": "R3 aggregate audit (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
-    "figure_boundaries": "figure claim-boundary record (BK-val)",
     "target_trial": "typed population/context record (G4b)",
     "sensitivity_counts": "sensitivity producer model/call matching (G5)",
     "robustness_independence": "sensitivity producer model/call matching (G5)",
@@ -737,6 +739,7 @@ _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
     "method_definitions",
     "dictionary_drift",
     "literature_completeness",
+    "figure_boundaries",
 }
 
 
@@ -833,7 +836,7 @@ class _ReplayError(Exception):
 
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
-    from .tools_results import WriteManuscriptParams, _literature_bundle
+    from .tools_results import _FIGURE_AUDIT, WriteManuscriptParams, _literature_bundle
 
     if name in ("question_requirements", "typed_requirement"):
         try:
@@ -853,6 +856,19 @@ def _record_inputs(name, ctx, notes):
             return {"typed": bundle["typed"]}
         return {"plan": bundle["plan"], "record": bundle["record"]}
 
+    if name == "figure_boundaries":
+        try:
+            raw = _read(ctx.workspace, _FIGURE_AUDIT)
+            audit = FigureClaimBoundaryAudit.model_validate_json(raw)
+        except FileNotFoundError:
+            audit = build_figure_claim_boundary_audit(plan=None, run_dir=ctx.workspace)
+            if audit.status == "no_figures":
+                raise _MissingRecord("figure claim-boundary record (BK-val)")
+        except (OSError, ValueError, RecursionError) as exc:
+            audit = dict(
+                status="incomplete", boundary_ready=False, figures=[], errors=[type(exc).__name__]
+            )
+        return {"audit": audit}
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:
