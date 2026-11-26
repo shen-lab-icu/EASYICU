@@ -819,7 +819,10 @@ def _run(audit: _Audit, _params: BaseModel, ctx: ToolContext) -> ToolResult:
     try:
         document = _read_results(ctx)
     except (OSError, ValueError, RecursionError):
-        return _feedback([_results_unreadable()])
+        result = _feedback([_results_unreadable()])
+        if audit is _definition_issues and _no_manuscript(ctx, False) and _no_manuscript(ctx, False):
+            result.data["not_applicable"] = "no_manuscript"
+        return result
     absent = audit is _definition_issues and _no_manuscript(ctx, False)
     if audit is _definition_issues and not absent:
         try:
