@@ -97,7 +97,7 @@ class RunReceipt:
 
     def _write(self) -> None:
         try:
-            saved = json.loads(self._path.read_bytes())
+            saved = read_receipt(self.run.workspace)
         except (OSError, ValueError):
             saved = None
         if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):

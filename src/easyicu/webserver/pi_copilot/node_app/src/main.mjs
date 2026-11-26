@@ -1461,6 +1461,7 @@ async function createSession(params) {
     for (const extension of loadedExts?.extensions || []) {
       const tool = extension.tools.get("questionnaire");
       if (!tool) continue;
+      tool.definition.executionMode = "sequential";
       const execute = tool.definition.execute;
       tool.definition.execute = (...args) => {
         const receipt = sessions.get(externalId)?.runReceiptPath;
