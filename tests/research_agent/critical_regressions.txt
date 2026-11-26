@@ -18,3 +18,4 @@ tests/research_agent/figures/test_figure_plan_surface_binding.py
 tests/research_agent/execution/test_deterministic_missingness_runner.py
 tests/governance/test_current_foundation_lock.py
 tests/governance/test_research_agent_resource_baseline.py
+tests/governance/test_concept_definition_digests.py
