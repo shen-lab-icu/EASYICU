@@ -1,3 +1,6 @@
+import easyicu.api as api
+from easyicu.api.concepts import load_concepts
+from easyicu.scores import kdigo_aki as score
 import pandas as pd
 import pytest
 
@@ -26,6 +29,7 @@ def creatinine(history):
         pytest.param([(-1, 50912, 150.0), (-2, 50912, 151.0)], 150.0, id="cap"),
         pytest.param([(-1, 50912, 1.0), (-1, 50912, 3.0)], 2.0, id="mean"),
         pytest.param([(-1, 50912, 2.0), (-2, 50912, 0.0)], 2.0, id="positive"),
+        pytest.param([(-1, 50912, 149.0), (-1, 50912, 151.0)], 149.0, id="same-time-cap"),
     ],
 )
 def test_stock_creatinine_history(history, expected):
@@ -92,3 +96,37 @@ def test_unknown_definition():
     for name in ("history_definition", "uo_definition"):
         with pytest.raises(ValueError, match="Unknown KDIGO definition"):
             load_concepts("kdigo_aki", **{name: "unknown"})
+
+
+def test_stock_overlapping_weights():
+    with pytest.raises(ValueError):
+        urine(range(7), [50.0] * 7, [(0.0, 6.0, 80.0), (5.0, 8.0, 70.0)])
+
+
+def test_concept_options(monkeypatch, tmp_path):
+    stays = pd.DataFrame({"stay_id": [STAY], "subject_id": [SUBJECT], "hadm_id": ["synthetic-admit"],
+                          "intime": [ENTRY], "outtime": [ENTRY + pd.Timedelta(days=1)]})
+    stays.to_parquet(tmp_path / "icustays.parquet")
+    labs = pd.DataFrame({"subject_id": SUBJECT, "itemid": 50912, "valuenum": [1., 3., 3.],
+                         "charttime": ENTRY + pd.to_timedelta([-1, -1, 0], unit="h")})
+    weight = pd.DataFrame({"stay_id": [STAY], "weight": [80.]})
+    durations = weight.assign(starttime=0., endtime=24.)
+    uo = pd.DataFrame({"stay_id": STAY, "charttime": range(8), "kdigo_urine_input": 1.})
+
+    def inputs(scope, history, urine):
+        assert history and urine
+        return None, dict(history_inputs=dict(icu_stays=stays, patient_labs=labs),
+                          weight_durations=durations, pounds=pd.Series(dtype=str))
+
+    def components(*, concepts, **kwargs):
+        return {"kdigo_urine_input": uo, "weight": weight}.get(concepts[0], pd.DataFrame())
+
+    monkeypatch.setattr(score, "stock_inputs_for_path", inputs)
+    monkeypatch.setattr(score, "kdigo_component_sources_for_path", lambda *args: None)
+    monkeypatch.setattr(api, "load_concepts", components)
+    keys = ["kdigo_aki", "kdigo_creat", "kdigo_uo", "creat_low_past_48hr"]
+    result = load_concepts(keys, database="miiv", data_path=tmp_path, merge=False,
+                           history_definition=STOCK, uo_definition=STOCK, r_compatible=False)
+    assert result["creat_low_past_48hr"]["creat_low_past_48hr"].dropna().eq(2).any()
+    assert result["kdigo_uo"]["kdigo_uo"].eq(1).any()
+    assert result["kdigo_aki"]["kdigo_aki"].eq(1).any()
