@@ -275,15 +275,16 @@ def _timing_records(ctx: ToolContext):
     args = [c.get("effective_arguments") or c.get("arguments", {}) for c in calls]
     paths = (a.get("table_path") for a in reversed(args))
     target = protocol.method.arguments.get("table_path") if protocol else None
-    path = target or next(filter(None, paths), None)
+    path = next(filter(None, paths), target)
     builds = read_builder_definitions(ctx)
     build = next((b for b in reversed(builds) if path in (None, b.get("path"))), {})
+    build = build or (builds[-1] if builds else {})
     rows = [build, *build.get("definitions", ())]
     rules = next(filter(None, (d.get("population_rules") for d in rows)), {})
     index = protocol.index_time if protocol else None
     planned_hours = index.landmark_hours if index else None
     hours = (rules.get("landmark") or {}).get("hours") if build else planned_hours
-    return index, build, rules, args, hours
+    return index, build, rules, zip(calls, args), hours
 
 
 def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolContext):
@@ -297,8 +298,13 @@ def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolConte
     if index and index.landmark_hours != hours:
         yield issue("time_anchor_mismatch", "Protocol and build time origins differ.")
     path = build.get("path")
-    models = (a.get("model") for a in args if a.get("table_path") == path)
-    for model in filter(None, models):
+    models = {c.get("tool"): a for c, a in args if a.get("table_path") == path}
+    for tool, arguments in models.items():
+        model = arguments.get("model") or {}
+        if tool == "pe_methods_landmark":
+            model = {"risk_set": "admission"}
+        elif tool not in ("pe_methods_cox", "pe_methods_logistic"):
+            continue
         anchor, landmark = model.get("risk_set"), model.get("landmark_hours")
         if anchor not in (None, risk_set) or landmark not in (None, hours):
             yield issue("time_anchor_mismatch", "Method and build time origins differ.")
@@ -306,7 +312,8 @@ def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolConte
     cutoff = hours or 0
     criteria = (rules.get("criteria") or {}).values()
     ends = [(c.get("window") or {}).get("end_hours", 0) for c in criteria]
-    if max([rules.get("los_min_hours") or 0, *ends]) > cutoff:
+    los_min = rules.get("los_min_hours") or 0
+    if rules.get("los_max_hours") is not None or max(los_min, *ends, 0) > cutoff:
         yield issue("post_time_zero_eligibility", "Eligibility extends past entry.")
     outcomes = _definition_keys(doc, "outcome")
     if any(c.get("key") in outcomes for c in criteria):
@@ -327,7 +334,10 @@ def _timing(
     document: ResultsDocument, params: _TimingCheckParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
     if params.from_records or not params.time_zero:
-        yield from _recorded_timing(document, params, ctx)
+        try:
+            yield from _recorded_timing(document, params, ctx)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            yield _issue("invalid_timing_records", "Invalid receipts.", "Verify.", "")
         return
     outcome_keys = _definition_keys(document, "outcome")
     if not _definition_keys(document, "exposure") and not outcome_keys:
