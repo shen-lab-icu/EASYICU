@@ -9,7 +9,7 @@ from tools.evo.oracle import BudgetedOracle
 
 
 @pytest.mark.parametrize("fault", "none receipt signoff cause audit EVX01 R1A".split())
-def test_round(tmp_path, monkeypatch, fault):
+def test_round(tmp_path, fault):
     root, work = tmp_path / "skills", tmp_path / "work"
     paths = ("skills/a.md", "skills/b.md")
     for path in paths:
@@ -18,7 +18,14 @@ def test_round(tmp_path, monkeypatch, fault):
     applier = edits.GitApplier(paths)
     log, item = tmp_path / "ledger", "EVX01"
     task = (work / "tasks" / item, "target")
-    (tmp_path / "pre.lock").write_text("pre")
+    study = dict(
+        snapshot_id="synthetic",
+        role="evolve",
+        registry_entry_sha256="r",
+        manifest_sha256="m",
+    )
+    pre = json.dumps({"studies": {"synthetic": study}})
+    (tmp_path / "pre.lock").write_text(pre)
     (tmp_path / "post.lock").write_text("post")
     for number in () if fault == "receipt" else (10, 2):
         receipt = tmp_path / f"runs/{number}/work/receipts/run_receipt.json"
@@ -42,7 +49,6 @@ def test_round(tmp_path, monkeypatch, fault):
     probes = (lambda _: runner.ProbeSet(task, task, task, task), propose)
     oracle = BudgetedOracle(lambda *_: False, 1, tmp_path / "oracle")
     case = (root, [item], *hooks, *probes, applier, oracle, work, runner.Ledger(log))
-    monkeypatch.setattr(runner, "snapshot_allowed", lambda *_: True)
     options = dict(signed_manifest=applier.manifest(root), audit=locks.run_audit)
     if fault == "none":
         with pytest.raises(locks.IntegrityError):
@@ -64,7 +70,10 @@ def test_round(tmp_path, monkeypatch, fault):
         assert entry["sent_system_bytes"] == [2, 10]
         assert entry["sent_system_sha256"] == ["a" * 64] * 2
         for kind in ("pre", "post"):
-            assert entry[f"{kind}_lock_sha256"] == sha256(kind.encode()).hexdigest()
+            assert (
+                entry[f"{kind}_lock_sha256"]
+                == sha256((pre if kind == "pre" else kind).encode()).hexdigest()
+            )
 
 
 @pytest.mark.parametrize("fault", ["inside", "empty", "link", "bool"])

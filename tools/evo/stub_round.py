@@ -2,33 +2,53 @@ import argparse
 import json
 import subprocess
 import sys
+from contextlib import suppress
+from os import killpg
 from pathlib import Path
+from signal import SIGKILL
+from subprocess import DEVNULL
 
 from . import edits
+from .locks import _Stop
 from .oracle import BudgetedOracle
 from .runner import Candidate, Ledger, ProbeSet, _git, run_rounds
 
 
+RUN_TIMEOUT = 14_400
+
+
 def write_task(task_dir, item_id, *, snapshot_id, stub=False, data_root=None):
+    """Stub-only task writer. The ev7b pack builder writes non-stub task.json."""
     if data_root is not None and not stub:
         raise ValueError("data_root requires stub mode")
     task = {"item_id": item_id, "snapshot_id": snapshot_id}
     if data_root is not None:
         task["data_root"] = str(data_root)
+    task_dir /= "engine"
     task_dir.mkdir(parents=True, exist_ok=True)
     (task_dir / "task.json").write_text(json.dumps(task))
 
 
-def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False):
+def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False, timeout=RUN_TIMEOUT):
     tree = _git(skills_dir, "rev-parse", "HEAD^{tree}")
     cmd = [sys.executable, "-m", "easyicu.pi_engine.evo", "run", "--item", item]
     dirs = dict(skills=skills_dir, task=task_dir / "engine", out=out_dir)
     for name, path in dirs.items():
         cmd.extend((f"--{name}-dir", str(path)))
+    cmd += ["--stub"] if stub else []
     try:
-        subprocess.run(
-            [*cmd, "--stub"] if stub else cmd, check=True, capture_output=True
-        )
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        with subprocess.Popen(
+            cmd, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True
+        ) as proc:
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    killpg(proc.pid, SIGKILL)
+                raise _Stop("engine_timeout") from None
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, cmd)
         pre = json.loads((out_dir / "pre.lock").read_text())
         post = json.loads((out_dir / "post.lock").read_text())
         if pre["skills"]["tree"] == tree and post["sha256"]:
@@ -60,7 +80,6 @@ def _synthetic(work, regress_scope):
     def run(item, skills, _task, out):
         tree = _git(skills, "rev-parse", "HEAD^{tree}")
         if tree not in cache:
-            out.parent.mkdir(parents=True, exist_ok=True)
             cache[tree] = run_engine(item, skills, task, out, stub=True)
         files = (skills / "skills").glob("*.md")
         fixed = sum(p.read_text().count("fixed") for p in files)
