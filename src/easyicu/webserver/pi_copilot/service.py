@@ -1607,6 +1607,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             return {}
         ext = Path(pi_engine_config.__file__).with_name("extensions") / "subagent" / "index.ts"
         exts = [str(ext)] if ext.is_file() and "subagent" not in config.disabled_tools else []
+        confirm_points = ext.parent.parent / "confirm_points.ts"
+        if "questionnaire" not in config.disabled_tools and confirm_points.is_file():
+            exts.append(str(confirm_points))
         return {"pi_engine": {"tools": pi_engine_registry.catalog(config), "skills": pi_engine_config.load_skills(config), "extensions": exts}}
     def _start_engine_run(self, record: PiSessionRecord, run_id: str, config: EngineConfig, model: Mapping[str, str]) -> RunReceipt:
         workspace = EngineWorkspace(self.workspace_root, str(record.project_id), record.binding.study_context_id or "")
@@ -3228,6 +3231,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     engine_receipt = self._start_engine_run(active_tool_context.session, job.id, engine_config, model if isinstance(model, Mapping) else {})
                     active_tool_context.pi_engine_receipt = engine_receipt
                     params["run_pids_file"] = str(pi_engine_cancel.pids_file(engine_receipt.run.workspace))
+                    params["run_receipt_path"] = str(engine_receipt.run.workspace / RECEIPT_FILE)
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
                         def _abort() -> None:
