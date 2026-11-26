@@ -62,6 +62,21 @@ def write_cohort_flow(
     return f"results/{filename}"
 
 
+def _record_concept_definitions(receipt: dict[str, Any], definitions: Any) -> None:
+    concepts = {
+        row["key"]: definition_id
+        for row in (definitions if isinstance(definitions, list) else ())
+        if is_definition_record(row)
+        and row["key"] != "population"
+        and isinstance(definition_id := row.get("definition_id"), str)
+        and definition_id
+    }
+    if concepts:
+        receipt["concept_definitions"] = dict(
+            sorted({**receipt.get("concept_definitions", {}), **concepts}.items())
+        )
+
+
 class RunReceipt:
     def __init__(
         self,
@@ -132,6 +147,7 @@ class RunReceipt:
                         call.update(
                             definitions=data["definitions"], path=data.get("path")
                         )
+                        _record_concept_definitions(self._receipt, data["definitions"])
                 for rel in result.get("files", []):
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
@@ -228,8 +244,13 @@ def record_analysis(
         if name.startswith("pe_methods_")
         else []
     )
+    figures = [path for path in result.get("files", []) if path.startswith("figures/")]
+    figure_fields = {"files": figures} if figures else {}
+    discovery = result.get("data", {}).get("discovery", {})
+    if figures and discovery.get("status") == "frozen":
+        figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
     is_describe = name == "pe_methods_describe"
-    if not (
+    if not figures and not (
         is_table
         or is_sandbox
         or estimates
@@ -245,7 +266,7 @@ def record_analysis(
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
         if is_sandbox:
-            journal["analyses"].append({"tool": name})
+            journal["analyses"].append({"tool": name, **figure_fields})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
             if (
@@ -276,6 +297,7 @@ def record_analysis(
                 journal["tables"][path] = typed
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
+                    _record_concept_definitions(journal, definitions)
                     try:
                         fingerprint = {
                             "concept_dict_fingerprint": compute_concept_dict_fingerprint().to_dict()
@@ -315,6 +337,7 @@ def record_analysis(
                         "tool": name,
                         "arguments": arguments,
                         "effective_arguments": typed,
+                **figure_fields,
                         "database": ctx.source.get("database"),
                         "table": table,
                         **(labels),

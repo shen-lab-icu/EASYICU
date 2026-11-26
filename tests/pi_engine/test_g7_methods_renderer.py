@@ -411,3 +411,13 @@ def test_table_one_test_references(source, frame, render):
     result_path.write_text(json.dumps(document))
     findings = call(ctx, "pe_validators_table_one", {})["findings"]
     assert any(item["severity"] == "error" and item["code"] == "table_one_contract" for item in findings)
+
+
+def test_legacy_methods_preserve_heading():
+    from easyicu.pi_engine.builder_definitions import render_definitions
+
+    path = "tables/synthetic.parquet"
+    assert (
+        render_definitions([{"path": path, "definitions": [{"key": "lact"}]}])
+        == f"- **lact** ({path}). "
+    )

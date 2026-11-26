@@ -36,7 +36,7 @@
       "successor_module": "successor_v4.test_bench_sealer"
     },
     "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py": {
-      "sha256": "a71aae8aa9c83c5457a74e13ab9c431f8be284c6ac699571ad5a56b021f316a6",
+      "sha256": "b2e69e4287d036a643a589bca3ca3fc968bd55ad6aa26eb77978d0df530aace7",
       "successor_test": "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py",
       "successor_module": "successor_v4.test_paper_rubric_v4"
     }
@@ -155,7 +155,7 @@
     "tests/benchmarks/figure2_canonical9/evaluator/test_bench_sealer.py::test_newer_partial_selector_blocks_posthoc_final_seal",
     "tests/benchmarks/figure2_canonical9/evaluator/test_bench_sealer.py::test_none_authority_field_is_absent_from_legacy_serialization",
     "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py::test_v1_manifest_and_semantic_authority_are_frozen",
-    "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py::test_committed_v3_manifest_binds_the_current_full_scorer_tree",
+    "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py::test_committed_v3_manifest_binds_its_sealed_scorer_tree",
     "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py::test_v3_manifest_is_exactly_nine_tasks_by_five_dimensions",
     "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py::test_validity_binding_rejects_missing_or_contradictory_coordinates[payload0]",
     "tests/benchmarks/figure2_canonical9/evaluator/test_paper_rubric_v3.py::test_validity_binding_rejects_missing_or_contradictory_coordinates[payload1]",
@@ -306,7 +306,7 @@
     "tests/benchmarks/figure2_canonical9/successor_v4/test_bench_sealer.py::test_newer_partial_selector_blocks_posthoc_final_seal",
     "tests/benchmarks/figure2_canonical9/successor_v4/test_bench_sealer.py::test_none_authority_field_is_absent_from_legacy_serialization",
     "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_v1_manifest_and_semantic_authority_are_frozen",
-    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_committed_v4_manifest_binds_the_current_full_scorer_tree",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_committed_v4_manifest_binds_its_sealed_scorer_tree",
     "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_v4_manifest_is_exactly_nine_tasks_by_five_dimensions",
     "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_validity_binding_rejects_missing_or_contradictory_coordinates[payload0]",
     "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_validity_binding_rejects_missing_or_contradictory_coordinates[payload1]",
@@ -343,5 +343,17 @@
     "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_manifest_rejects_extra_json_fields[<lambda>1]",
     "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_exact_five_scorecard_rejects_extended_dimension_fields"
   ],
-  "legacy_rubric_file_sha256": "caa62092fabf61939667ad6be6545d78eb9bf92c3e8b8d94ad59f8e1efb51332"
+  "legacy_rubric_file_sha256": "caa62092fabf61939667ad6be6545d78eb9bf92c3e8b8d94ad59f8e1efb51332",
+  "delegated_successor_nodes": [
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_manifest_rejects_direct_authority_field_tampering[safety_protocol_sha256-0000000000000000000000000000000000000000000000000000000000000000-safety protocol digest mismatch]",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_manifest_rejects_direct_authority_field_tampering[scorer_tree_sha256-0000000000000000000000000000000000000000000000000000000000000000-scorer tree digest mismatch]",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_manifest_rejects_direct_authority_field_tampering[suite_projection_sha256-0000000000000000000000000000000000000000000000000000000000000000-suite projection digest mismatch]",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_paper_scorecard_is_exact_five_and_drops_extended_dimensions",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_safety_protocol_ref_and_digest_are_frozen",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_scorecard_rejects_direct_authority_field_tampering[rubric_manifest_sha256-0000000000000000000000000000000000000000000000000000000000000000-rubric authority mismatch]",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_scorecard_rejects_direct_authority_field_tampering[rubric_ref-easyicu.figure2_paper_rubric/tampered-None]",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_scorecard_rejects_direct_authority_field_tampering[scorer_tree_sha256-0000000000000000000000000000000000000000000000000000000000000000-scorer-tree authority mismatch]",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_scorecard_rejects_direct_authority_field_tampering[suite_projection_sha256-0000000000000000000000000000000000000000000000000000000000000000-suite authority mismatch]",
+    "tests/benchmarks/figure2_canonical9/successor_v4/test_paper_rubric_v4.py::test_v4_manifest_is_exactly_nine_tasks_by_five_dimensions"
+  ]
 }
