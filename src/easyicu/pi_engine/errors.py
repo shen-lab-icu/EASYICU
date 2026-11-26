@@ -16,11 +16,14 @@ def mask(text: str, limit: int = 160) -> str:
     reason = re.match(r"^([a-z][a-z0-9_]*):", text)
     if reason:
         text = reason.group(1)
-    elif sum(not char.isascii() for char in text) > sum(
-        char.isascii() and char.isalpha() for char in text
+    text = _NUMBER.sub("#", _HEX_TOKEN.sub("<id>", _PATH.sub("<path>", text)))
+    remainder = re.sub(r"<path>|<id>|#", "", text)
+    ascii_letters = sum(char.isascii() and char.isalpha() for char in remainder)
+    if (
+        not ascii_letters
+        or sum(not char.isascii() for char in remainder) > ascii_letters
     ):
         return "<message not ASCII; reason unavailable>"[:limit]
-    text = _NUMBER.sub("#", _HEX_TOKEN.sub("<id>", _PATH.sub("<path>", text)))
     return re.sub(r"[^A-Za-z0-9_ <>#'.:,()=-]", "", text).strip()[:limit]
 
 

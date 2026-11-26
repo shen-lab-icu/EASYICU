@@ -26,6 +26,17 @@ def test_exception_reason_precedes_message():
     assert masked_cause(exc) == "ValueError: unsupported_feature"
 
 
-def test_path_number_and_hex_remain_masked():
-    result = mask("failed at /private/secret with 12345 and abcdef0123456789")
-    assert result == "failed at <path> with # and <id>"
+def test_redacted_message_requires_informative_text():
+    fallback = "<message not ASCII; reason unavailable>"
+    assert (
+        masked_cause(ValueError("无法读取文件 /data/x/y.parquet"))
+        == f"ValueError: {fallback}"
+    )
+    assert mask("错误: 12345 abcdef0123456789") == fallback
+    assert mask("... /private/file 12345 abcdef0123456789") == fallback
+    exc = ValueError("无法读取文件 /data/x/y.parquet")
+    exc.reason = "missing_source"
+    assert masked_cause(exc) == "ValueError: missing_source"
+    assert mask("failed at /private/secret with 12345 and abcdef0123456789") == (
+        "failed at <path> with # and <id>"
+    )
