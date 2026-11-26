@@ -508,7 +508,7 @@ def _observed_rate_disagrees(
     )
 
 
-_PCT_S = re.compile(r"^\s*(\d+(?:\.\d+)?)%$")
+_PCT_S = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$")
 
 
 def _rate_scale(name: str) -> str | None:
@@ -678,6 +678,12 @@ _DOMAINS = (
 )
 
 
+def _gcell(v: Any, allow_int: bool) -> str:
+    if isinstance(v, str):
+        return _normalized(v)
+    return str(v) if allow_int and type(v) is int else ""
+
+
 def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
     for i, e in _reported(doc):
         m, pt = _measure(e), e.estimate
@@ -688,6 +694,7 @@ def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
                 yield _issue(c, f"{m} out of range.", "Check scale.", f"/estimates/{i}")
     sz_c = {"n", "count", "size", "pct", "percent", "percentage", "proportion"}
     cc, num = {"n", "count", "size"}, (int, float)
+    part = re.compile(r"\b(?:cluster|phenotype|trajectory)")
     for ti, t in enumerate(doc.tables):
         cols = [_normalized(c) for c in t.columns]
         cs = [j for j, c in enumerate(cols) if c in sz_c]
@@ -699,18 +706,30 @@ def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
         gs = [j for j, c in enumerate(cols) if c not in sz_c]
         lbl = " ".join(r[j] for r in rs for j in gs if isinstance(r[j], str))
         blob = _normalized(f"{t.id} {t.title} {' '.join(cols)} {lbl}")
-        if not re.search(r"\b(?:cluster|phenotype|trajectory)", blob):
+        if not part.search(blob):
             continue
-        vs = []
+        sv = {j: {s for r in rs if (s := _gcell(r[j], False))} for j in gs}
+        pc = {
+            j for j in gs if part.search(cols[j]) or any(part.search(s) for s in sv[j])
+        }
+        cv = {j: {s for r in rs if (s := _gcell(r[j], j in pc))} for j in gs}
+        p_ov = any(cv[j] for j in pc) and not any(cv[j] - _OVERALL for j in pc)
+        if rs and len(rs) == len(t.rows) and p_ov:
+            continue
+        vgs = [j for j in gs if len(cv[j]) > 1 and cv[j] - _OVERALL]
+        kept = []
         for r in rs:
-            if not {_normalized(r[j]) for j in gs if isinstance(r[j], str)} & _OVERALL:
-                vs.append(r[sz])
+            ls = {s for j in (vgs or gs) if (s := _gcell(r[j], j in pc))}
+            if not (ls & _OVERALL if vgs else ls and ls <= _OVERALL):
+                kept.append(r)
+        vs = [r[sz] for r in kept]
         if not vs and len(rs) == len(t.rows):
             continue
         ns = [float(v) for v in vs if type(v) in num and 0 <= v < inf]
         ns += [float(m[1]) for v in vs if isinstance(v, str) and (m := _PCT_S.match(v))]
+        pl = [len({s for r in kept if (s := _gcell(r[j], True))}) for j in pc]
         bad = len(ns) != len(vs) or len(rs) != len(t.rows) or sum(ns) <= 0
-        if bad or len(ns) < 2 or min(ns) / sum(ns) < 0.01:
+        if bad or (pl and max(pl) < 2) or len(ns) < 2 or min(ns) / sum(ns) < 0.01:
             msg = "Degenerate cluster partition (<2 groups or <1% cluster)."
             fix = "Disclose cluster size imbalance rather than claiming separated subphenotypes."
             yield _issue("degenerate_cluster_partition", msg, fix, f"/tables/{ti}")
@@ -1025,6 +1044,7 @@ def _competing_risks(doc: ResultsDocument, ctx: ToolContext) -> Iterator[_Findin
     od = [d for d in doc.definitions if d.role == "outcome"]
     ods = [(d.key, _normalized(f"{d.key} {d.variant or ''}")) for d in od]
     outs = [(k, t) for k, t in ods if _ot(t)]
+    all_nf = all(_NF.search(t) and not _FATAL.search(t) for _, t in ods)
     q = _normalized(doc.question)
     qm = None if _FATAL.search(q) else _NF.search(q)
     single = outs or ([(qm[0], q)] if qm else [])
@@ -1040,7 +1060,7 @@ def _competing_risks(doc: ResultsDocument, ctx: ToolContext) -> Iterator[_Findin
             ts = [(e.measure, ms)]
         else:
             ts = [(k, t) for k, t in outs if _ot(el) & _ot(t)]
-            ts = ts or (single if len(od) <= 1 else [])
+            ts = ts or (single if len(od) <= 1 or all_nf else [])
         if any(_FATAL.search(t) for _, t in ts):
             continue
         if nf := next((k for k, t in ts if _NF.search(t)), None):
