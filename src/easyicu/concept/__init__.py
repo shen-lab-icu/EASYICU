@@ -36,6 +36,8 @@ from ..storage_layout import StorageIntegrityError
 from ..utils.declared_units import UndeclaredUnitError
 from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
+from .lab_family_c import GAP_CALLBACKS as _FAMILY_C_GAP_CALLBACKS
+from .lab_family_c import prepare_gap as _prepare_family_c_gap
 from .mimic_ventilation import validate_chart_vent_definition, ventilation_episodes
 from .callbacks import ConceptCallbackContext, execute_concept_callback
 from .availability_signal import (
@@ -4532,6 +4534,10 @@ class ConceptResolver:
                     if DEBUG_MODE:
                         logger.warning(f"patients table join failed: {e}")
             
+            family_c_gap = source.callback in _FAMILY_C_GAP_CALLBACKS
+            if family_c_gap:
+                frame = _prepare_family_c_gap(frame, source.callback)
+
             if (data_source.config.name == 'miiv' and source.table == 'labevents'
                     and 'stay_id' not in frame.columns):
                 from ..datasource import attribute_miiv_labs
@@ -5187,7 +5193,7 @@ class ConceptResolver:
             
             # 标记回调是否已被应用，避免重复调用
             # 🚀 如果 convert_unit 已在 DuckDB 后置处理中应用，标记为已完成
-            callback_applied = _convert_unit_callback_for_duckdb
+            callback_applied = _convert_unit_callback_for_duckdb or family_c_gap
             
             if value_column not in frame.columns:
                 # 对于某些概念（如lgl_cncpt），value_column可能通过callback创建
@@ -6325,6 +6331,9 @@ class ConceptResolver:
                 
                 # 🔧 FIX 2025-02: When callback is aggregate_fun('sum', ...), use 'sum' aggregation
                 # in change_interval to preserve the sum semantics
+                if agg_method is None and any(src.callback in _FAMILY_C_GAP_CALLBACKS for src in sources):
+                    agg_method = "max"
+
                 if agg_method is None and sources:
                     for src in sources:
                         if src.callback:
