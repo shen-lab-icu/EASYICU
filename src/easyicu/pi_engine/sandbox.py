@@ -211,25 +211,51 @@ def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
     ext = path.suffix.lower()
     if path.stat().st_size > 32 * 1024**2:
         return ["unsafe_artifact"]
-    text = path.read_text(encoding="utf-8-sig")
+    return _scan_text(path.read_text(encoding="utf-8-sig"), ext, min_cell)
+
+
+def _json(pairs):
+    obj = guard._unique_pairs(pairs)
+    rows = [r for r in obj.values() if type(r) is dict and not guard._table(r, 0, 1, 0)]
+    if isinstance(cols := obj.get("columns"), list) and "rows" in obj:
+        rows.append(guard._project({k: 0 for k in cols if type(k) is str}, 0, 1))
+    if any(map(guard._identifier, obj)) or not all(map(guard._raw_counts, rows)):
+        raise ValueError("row_like")
+    return obj
+
+
+def _scan_text(text, ext, min_cell):
     lines = text.splitlines(True)
     if ext == ".json":
-        data = json.loads(text, object_pairs_hook=guard._unique_pairs)
+        reject = guard._reject_constant
+        data = json.loads(text, object_pairs_hook=_json, parse_constant=reject)
         if guard._project(data, min_cell, 1) != data:
             return ["small_cell"]
-    elif ext in {".csv", ".tsv"}:
-        delimiter = "\t" if ext == ".tsv" else ","
+    elif (delimiter := {".csv": ",", ".tsv": "\t"}.get(ext, ext)) in (",", "\t", "|"):
+        if delimiter == "|":
+            lines = [s.strip().strip("|") for s in lines if re.search(r"\w", s)]
         rows = list(csv.reader(lines, delimiter=delimiter, strict=True))
-        headers = map(guard._normalize, rows[0])
+        headers = list(map(guard._normalize, rows[0]))
+        if r := guard.scan_text_lines(re.sub("(_n|_count)?$", "=", k) for k in headers):
+            return r
         keys = ["n" if guard._is_count(name) else name for name in headers]
         cells = (cell for row in rows[1:] for cell in zip(keys, row, strict=True))
-        if "n" not in keys or any(k == "n" and not v.isdecimal() for k, v in cells):
+        counts = [v.strip() for k, v in cells if k == "n"]
+        if "n" not in keys or not all(map(str.isdecimal, counts)):
             return ["row_like"]
+        if min(map(int, counts), default=min_cell) < min_cell:
+            return ["small_cell"]
         lines = (f"{k}={v}" for row in rows for k, v in zip(keys, row, strict=True))
+        lines = [*counts, *lines]
     elif ext not in {".txt", ".md"} or "\0" in text:
         return ["unsafe_artifact"]
     elif sum(map(bool, map(guard._NUMERIC_FIELDS.fullmatch, lines))) > 1:
         return ["row_like"]
+    elif ext in {".txt", ".md"}:
+        for table in re.finditer(r"(?m)^[^,\t|\n]*([,\t|]).*\n(?:.*\1.*$\n?)+", text):
+            if hits := _scan_text(table[0], table[1], min_cell):
+                return hits
+        lines = [re.sub(r"""['"]""", "", line) for line in lines]
     return guard.scan_text_lines(lines, min_cell=min_cell)
 
 
