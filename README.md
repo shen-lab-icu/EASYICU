@@ -411,6 +411,13 @@ Before calling any extraction API, make sure your database has already been prep
 Raw CSV / CSV.GZ / tar.gz dumps are not the expected input for feature extraction APIs.
 Use either the Web UI **Validate Data Path** -> **Convert & Setup** flow or the programmatic conversion step below first, then pass the prepared directory to `data_path`.
 
+> **Scripts must use a main guard.** EasyICU starts extraction workers with `spawn`, which re-imports
+> your main script inside every worker. Put API calls under `if __name__ == "__main__":`, as in the
+> examples below. Without the guard, each worker re-runs your script and exits before writing its
+> results (the error reads `worker produced no manifest`). For `native_export_v2` exports, request
+> `outcome` together with any longitudinal module such as `sofa2_score`: publication takes each
+> stay's ICU time bounds from `outcome.los_icu`.
+
 ### API Prerequisite: Convert Data First
 
 The web application can prepare the data for you automatically. You can also convert it in code:
@@ -418,8 +425,9 @@ The web application can prepare the data for you automatically. You can also con
 ```python
 from easyicu import DataConverter
 
-converter = DataConverter('/path/to/raw/data', database='miiv')
-converter.convert_all()
+if __name__ == "__main__":
+    converter = DataConverter('/path/to/raw/data', database='miiv')
+    converter.convert_all()
 ```
 
 After conversion, use the prepared directory in all API examples below.
@@ -444,27 +452,28 @@ The example below shows the full workflow for API users: start from raw data, co
 from easyicu import DataConverter
 from easyicu import load_concepts
 
-database = 'miiv'
-raw_data_path = '/path/to/mimic-iv-raw'
+if __name__ == "__main__":
+    database = 'miiv'
+    raw_data_path = '/path/to/mimic-iv-raw'
 
-# Step 1: Convert raw files into the prepared format expected by EasyICU
-converter = DataConverter(raw_data_path, database=database)
-converter.convert_all()
+    # Step 1: Convert raw files into the prepared format expected by EasyICU
+    converter = DataConverter(raw_data_path, database=database)
+    converter.convert_all()
 
-# Step 2: Extract standardized concepts from the prepared dataset
-vitals = load_concepts(
-    concepts=['hr', 'map', 'resp', 'spo2'],
-    database=database,
-    data_path=raw_data_path,
-    patient_ids=[30000123, 30000456],
-    interval='1h',
-    aggregate='mean',
-)
+    # Step 2: Extract standardized concepts from the prepared dataset
+    vitals = load_concepts(
+        concepts=['hr', 'map', 'resp', 'spo2'],
+        database=database,
+        data_path=raw_data_path,
+        patient_ids=[30000123, 30000456],
+        interval='1h',
+        aggregate='mean',
+    )
 
-print(vitals.head())
+    print(vitals.head())
 
-# Optional: save the extracted feature table
-vitals.to_parquet('miiv_vitals_1h.parquet', index=False)
+    # Optional: save the extracted feature table
+    vitals.to_parquet('miiv_vitals_1h.parquet', index=False)
 ```
 
 What this example assumes:
@@ -479,26 +488,27 @@ What this example assumes:
 ```python
 from easyicu import load_sofa, load_sofa2, load_vitals, load_labs
 
-# Load SOFA scores
-sofa = load_sofa(
-    database='miiv',
-    data_path='/path/to/mimic-iv',
-    patient_ids=[30000123, 30000456]
-)
+if __name__ == "__main__":
+    # Load SOFA scores
+    sofa = load_sofa(
+        database='miiv',
+        data_path='/path/to/mimic-iv',
+        patient_ids=[30000123, 30000456]
+    )
 
-# Load SOFA-2 (2025 revised criteria)
-sofa2 = load_sofa2(
-    database='miiv',
-    data_path='/path/to/mimic-iv',
-    patient_ids=[30000123],
-    keep_components=True  # retain organ sub-scores
-)
+    # Load SOFA-2 (2025 revised criteria)
+    sofa2 = load_sofa2(
+        database='miiv',
+        data_path='/path/to/mimic-iv',
+        patient_ids=[30000123],
+        keep_components=True  # retain organ sub-scores
+    )
 
-# Load vital signs
-vitals = load_vitals(database='miiv', data_path='/path/to/data')
+    # Load vital signs
+    vitals = load_vitals(database='miiv', data_path='/path/to/data')
 
-# Load laboratory results
-labs = load_labs(database='miiv', data_path='/path/to/data')
+    # Load laboratory results
+    labs = load_labs(database='miiv', data_path='/path/to/data')
 ```
 
 ### Concept API — Flexible & Customizable
@@ -508,56 +518,57 @@ labs = load_labs(database='miiv', data_path='/path/to/data')
 ```python
 from easyicu import load_concepts
 
-# Batch-load multiple concepts
-data = load_concepts(
-    concepts=['hr', 'sbp', 'dbp', 'temp', 'resp', 'spo2'],
-    database='miiv',
-    data_path='/path/to/mimic-iv',
-    patient_ids=[30000123],
-    interval='1h',       # align to 1-hour bins
-    aggregate='mean',    # aggregate with mean
-    verbose=True
-)
+if __name__ == "__main__":
+    # Batch-load multiple concepts
+    data = load_concepts(
+        concepts=['hr', 'sbp', 'dbp', 'temp', 'resp', 'spo2'],
+        database='miiv',
+        data_path='/path/to/mimic-iv',
+        patient_ids=[30000123],
+        interval='1h',       # align to 1-hour bins
+        aggregate='mean',    # aggregate with mean
+        verbose=True
+    )
 
-# Load Sepsis-3 diagnosis
-sepsis = load_concepts(
-    'sep3',
-    database='miiv',
-    data_path='/path/to/data'
-)
+    # Load Sepsis-3 diagnosis
+    sepsis = load_concepts(
+        'sep3',
+        database='miiv',
+        data_path='/path/to/data'
+    )
 
-# Special concepts — KDIGO AKI staging and circulatory failure are
-# computed by dedicated callbacks, but you can request them through the
-# same `load_concepts(...)` call. The API will route to the right
-# loader transparently.
-aki_and_circ = load_concepts(
-    concepts=['aki', 'aki_stage', 'aki_stage_creat', 'aki_stage_uo',
-              'aki_stage_rrt', 'aki_severe', 'aki_severe_creat',
-              'aki_severe_uo', 'aki_severe_rrt',
-              'aki_severe_assessable', 'aki_severe_ascertainment',
-              'aki_assessable', 'aki_ascertainment',
-              'observation_window_coverage',
-              'uo_rt_6hr', 'uo_rt_12hr', 'uo_rt_24hr',
-              'creat_low_past_48hr', 'creat_low_past_7day',
-              'circ_failure', 'circ_event'],
-    database='miiv',
-    data_path='/path/to/data',
-)
+    # Special concepts — KDIGO AKI staging and circulatory failure are
+    # computed by dedicated callbacks, but you can request them through the
+    # same `load_concepts(...)` call. The API will route to the right
+    # loader transparently.
+    aki_and_circ = load_concepts(
+        concepts=['aki', 'aki_stage', 'aki_stage_creat', 'aki_stage_uo',
+                  'aki_stage_rrt', 'aki_severe', 'aki_severe_creat',
+                  'aki_severe_uo', 'aki_severe_rrt',
+                  'aki_severe_assessable', 'aki_severe_ascertainment',
+                  'aki_assessable', 'aki_ascertainment',
+                  'observation_window_coverage',
+                  'uo_rt_6hr', 'uo_rt_12hr', 'uo_rt_24hr',
+                  'creat_low_past_48hr', 'creat_low_past_7day',
+                  'circ_failure', 'circ_event'],
+        database='miiv',
+        data_path='/path/to/data',
+    )
 
-# Whole-DB / module-style batch extraction (fastest path)
-# Pass the full list of concepts in one call so the resolver can share
-# base-table reads (chartevents / labevents / inputevents bucket scans)
-# across all of them. `merge=False` returns a `dict[concept -> DataFrame]`
-# so the result stays small even on huge cohorts.
-all_features = load_concepts(
-    concepts=['hr', 'sbp', 'map', 'temp', 'spo2',
-              'bili', 'crea', 'lact', 'plt', 'wbc',
-              'sofa', 'sofa2', 'sep3',
-              'aki', 'circ_failure'],
-    database='miiv',
-    data_path='/path/to/data',
-    merge=False,           # return dict instead of one giant merged DataFrame
-)
+    # Whole-DB / module-style batch extraction (fastest path)
+    # Pass the full list of concepts in one call so the resolver can share
+    # base-table reads (chartevents / labevents / inputevents bucket scans)
+    # across all of them. `merge=False` returns a `dict[concept -> DataFrame]`
+    # so the result stays small even on huge cohorts.
+    all_features = load_concepts(
+        concepts=['hr', 'sbp', 'map', 'temp', 'spo2',
+                  'bili', 'crea', 'lact', 'plt', 'wbc',
+                  'sofa', 'sofa2', 'sep3',
+                  'aki', 'circ_failure'],
+        database='miiv',
+        data_path='/path/to/data',
+        merge=False,           # return dict instead of one giant merged DataFrame
+    )
 ```
 
 `aki_stage == 0` is a definitive absence of AKI only when
@@ -619,12 +630,13 @@ from easyicu import (
     load_medications,       # Medications
 )
 
-# Example: load demographics
-demo = load_demographics(
-    database='miiv',
-    data_path='/path/to/data',
-    patient_ids=[30000123]
-)
+if __name__ == "__main__":
+    # Example: load demographics
+    demo = load_demographics(
+        database='miiv',
+        data_path='/path/to/data',
+        patient_ids=[30000123]
+    )
 ```
 
 ---
