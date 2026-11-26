@@ -132,12 +132,17 @@ _RECORD_TEXT = re.compile(
 _Scale = Literal["count", "percent", "proportion", "p_value", "statistic", "unknown"]
 
 
+FindingClass = Literal["integrity", "editorial"]
+_EDITORIAL = frozenset("reader_display_label_issue manuscript_section_incomplete reporting_checklist_item_open reporting_checklist_item_unavailable figure_svg_layout_issue".split())
+
+
 class _Finding(TypedDict):
     severity: Literal["error", "warning"]
     code: str
     message: str
     fix_hint: str
     location: str
+    finding_class: FindingClass
 
 
 class _Number(NamedTuple):
@@ -150,9 +155,9 @@ class _NoParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-def _finding(code: str, message: str, fix_hint: str, location: str, *,
-             severity: Literal["error", "warning"] = "error") -> _Finding:
-    return {"severity": severity, "code": code, "message": message, "fix_hint": fix_hint, "location": location}
+def _finding(code: str, message: str, fix_hint: str, location: str, *, severity: Literal["error", "warning"] = "error", finding_class: FindingClass | None = None) -> _Finding:
+    cls: FindingClass = finding_class or ("editorial" if code in _EDITORIAL else "integrity")
+    return {"severity": severity, "code": code, "message": message, "fix_hint": fix_hint, "location": location, "finding_class": cls}
 
 
 def _feedback(issues: Iterable[_Finding]) -> ToolResult:

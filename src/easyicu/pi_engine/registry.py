@@ -208,17 +208,21 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
 
 def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
     findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
+    keys = set("severity code message fix_hint location finding_class".split())
     if not isinstance(findings, list) or not all(
-        isinstance(item, dict) and item.keys() == {"severity", "code", "message", "fix_hint", "location"}
-        and all(isinstance(value, str) for value in item.values()) for item in findings
+        isinstance(item, dict) and item.keys() == keys
+        and item["finding_class"] in {"integrity", "editorial"}
+        and all(isinstance(value, str) for value in item.values())
+        for item in findings
     ):
         return guard.guard_output(public, ctx)
-    # Findings describe artifact locations: guard their fields as metadata, since a list of
-    # records without denominators is otherwise withheld.
     data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
     guarded, status = guard.guard_output(public | {"data": data}, ctx)
     if status in {"passed", "redacted"}:
-        guarded["data"]["findings"] = list(guarded["data"]["findings"].values())
+        rows = list(guarded["data"]["findings"].values())
+        guarded["data"]["findings"] = rows
+        if rows:
+            guarded["data"]["finding_summary"] = {k: sum(i["finding_class"] == k for i in rows) for k in ("integrity", "editorial")}
     return guarded, status
 
 
@@ -379,7 +383,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
         if spec is None or ctx.config.engine != "pi":
             public = _err("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
-            tool, advisory = spec.name, spec.group == "validators" or name == "pe_validators_discovery"
+            tool, advisory = spec.name, spec.group in {"validators", "numeric_audit"} or name == "pe_validators_discovery"
             try:
                 params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
                 pdf = _MANUSCRIPT_ONLY.get(name)

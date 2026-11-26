@@ -19,7 +19,7 @@ from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
 
 RECEIPT_FILE = "receipts/run_receipt.json"
-_FINDING_FIELDS = ("severity", "code", "message", "fix_hint", "location")
+_FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
 
 
