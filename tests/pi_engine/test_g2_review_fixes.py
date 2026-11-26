@@ -338,6 +338,21 @@ def test_native_methods_reject_invalid_labels(ctx, monkeypatch, label, value):
     assert [json.loads(line)["status"] for line in ctx.guard_log.read_text().splitlines()] == ["blocked"] * 2
 
 
+@pytest.mark.parametrize("value", [9, True, None, 10.0, "10"])
+def test_estimate_rejects_invalid_context_min_cell(value):
+    from easyicu.pi_engine.contracts import Estimate
+    with pytest.raises(ValueError, match="privacy: min_cell"):
+        Estimate.model_validate(estimate(), context={"min_cell": value})
+
+
+def test_first_results_read_rejects_copied_config_below_floor(ctx):
+    from easyicu.pi_engine.validators import _read_results
+    assert record(ctx, estimate())["status"] == "ok"
+    weakened = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 9}))
+    with pytest.raises(ValueError, match="privacy: min_cell"):
+        _read_results(weakened)
+
+
 def test_g2b_configured_cell_status(ctx):
     ctx = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 30}))
     row = estimate(endpoint_id="primary", n=40, events=20, status="completed_with_suppression")

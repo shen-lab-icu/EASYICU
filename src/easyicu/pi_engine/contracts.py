@@ -169,6 +169,8 @@ class Estimate(BaseModel):
     @model_validator(mode="after")
     def _validate_status(self, info: ValidationInfo):
         self._min_cell = (info.context or {}).get("min_cell", self._min_cell)
+        if type(self._min_cell) is not int or self._min_cell < 10:
+            raise ValueError("privacy: min_cell must be an integer of at least 10")
         if self.declared_status is not None and self.declared_status != self.status:
             raise ValueError("estimate status disagrees with support or suppression")
         if self.not_estimable_reason is not None and (
