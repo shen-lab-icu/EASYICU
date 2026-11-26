@@ -58,7 +58,20 @@ PROPENSITY = {"treatment": "arm", "covariates": ["score", "adjustment"],
 TRAJECTORY = {"features": ["marker_early", "marker_late"], "clusters": 2}
 
 
+def _record_trajectory_windows(ctx, table_path):
+    definitions = [
+        {"key": feature, "window": {"basis": "hours_from_icu_admission", "start_hours": start, "end_hours": start + 24}}
+        for feature, start in (("marker_early", 0), ("marker_late", 24))
+    ]
+    receipts = ctx.workspace / "receipts"
+    receipts.mkdir(exist_ok=True)
+    journal = {"tables": {}, "analyses": [], "builder_definitions": [{"path": table_path, "definitions": definitions}]}
+    (receipts / "analysis_calls.json").write_text(json.dumps(journal), encoding="utf-8")
+
+
 def _run(methods, ctx, frame, method, model, *, table_path="tables/synthetic.parquet"):
+    if method == "trajectory":
+        _record_trajectory_windows(ctx, "tables/synthetic.parquet")
     frame.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
     tool = next(item for item in methods.TOOLS if item.name == f"pe_methods_{method}")
     assert tool.group == "methods" and tool.mutating
@@ -452,6 +465,7 @@ def test_trajectory_refuses_insufficient_longitudinal_stays(ctx, frame, overlap)
     sparse.loc[sparse.index[overlap:half], "marker_late"] = np.nan
     sparse.loc[sparse.index[half:], "marker_early"] = np.nan
     sparse.to_parquet(ctx.workspace / "tables/sparse.parquet", index=False)
+    _record_trajectory_windows(ctx, "tables/sparse.parquet")
 
     result = dispatch(
         "pe_methods_trajectory",

@@ -834,30 +834,37 @@ _TRAJECTORY_REASONS = {
     "fewer_than_two_features": "Trajectory clustering needs at least two distinct time-point features.",
     "single_time_window": "Trajectory features share a single time window or stay-level summary.",
     "insufficient_longitudinal_stays": "Too few stays have at least two observed time points.",
+    "missing_builder_record": "Missing builder record.",
 }
 
 
 def _refuse_trajectory(reason: str):
-    action = "Supply repeated windowed features per stay or declare a cross-sectional substitution and limitation."
+    action = "Use one build, the same concept requested in ≥2 distinct windows."
     raise _TrajectoryInputError(f"{_TRAJECTORY_REASONS[reason]} {action}", reason=reason)
 
 
-def _check_trajectory_windows(table_path, features, ctx):
+def _check_trajectory_windows(
+    table_path: str, features: list[str], ctx: ToolContext
+) -> dict[tuple[str, float, float], list[int]]:
+    path = Path(table_path).as_posix()
+    window_columns = {}
     try:
         builds = read_builder_definitions(ctx)
-        build = next((b for b in reversed(builds) if b.get("path") == Path(table_path).as_posix()), None)
-        by_key = {d["key"]: d.get("window") for d in build.get("definitions", ())} if build else {}
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
-        return
-    if not by_key or not all(c in by_key for c in features):
-        return
-    windows = {
-        (w.get("basis"), w["start_hours"], w["end_hours"])
-        for c in features
-        if isinstance((w := by_key[c]), dict) and "start_hours" in w and "end_hours" in w
-    }
-    if len(windows) < 2:
+        build = next(b for b in reversed(builds) if b.get("path") == path)
+        by_key = {d["key"]: d for d in build["definitions"]}
+        for index, feature in enumerate(features):
+            window = by_key[feature]["window"]
+            if window is None:
+                continue
+            basis, start, end = window["basis"], window["start_hours"], window["end_hours"]
+            if not isinstance(basis, str) or not basis or not (math.isfinite(start) and math.isfinite(end) and start <= end):
+                raise ValueError
+            window_columns.setdefault((basis, start, end), []).append(index)
+    except Exception:
+        _refuse_trajectory("missing_builder_record")
+    if len(window_columns) < 2:
         _refuse_trajectory("single_time_window")
+    return window_columns
 
 
 def _trajectory(params, ctx):
