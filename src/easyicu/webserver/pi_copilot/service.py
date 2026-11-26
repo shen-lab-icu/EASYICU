@@ -3233,6 +3233,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     active_tool_context.pi_engine_receipt = engine_receipt
                     params["run_pids_file"] = str(pi_engine_cancel.pids_file(engine_receipt.run.workspace))
                     params["run_receipt_path"] = str(engine_receipt.run.workspace / RECEIPT_FILE)
+                    params["bound_db"] = engine_receipt.run.source.get("database", "")
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
                         def _abort() -> None:

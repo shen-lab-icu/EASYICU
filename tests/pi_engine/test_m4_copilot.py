@@ -44,10 +44,41 @@ def offline_sidecar(tmp_path, monkeypatch):
         """
         import { writeFileSync } from "node:fs";
         import { setTimeout as wait } from "node:timers/promises";
-        globalThis.fetch = async (input, init) => {
+
+function questionnaireResponse(body, prompt) {
+  const receipt = new URL("./ambient.json", import.meta.url).pathname;
+  const ambient = {
+    EASYICU_RUN_RECEIPT_PATH: prompt.includes("ambient_workspace") ? undefined : receipt,
+    EASYICU_WORKSPACE: new URL(".", import.meta.url).pathname,
+    EASYICU_BOUND_DATABASES: "eicu",
+  };
+  const followup = body.messages.at(-1).role === "tool";
+  for (const [key, value] of Object.entries(ambient)) {
+    if (followup && process.env[key] !== value) throw new Error("Questionnaire environment leaked.");
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  if (followup) writeFileSync(new URL("./env-restored", import.meta.url), "ok");
+  const untracked = prompt.includes("ambient_");
+  const id = untracked ? "deliverables" : "databases";
+  const value = untracked ? "figure" : prompt.includes("authorized") ? "miiv_demo" : "eicu";
+  const args = {confirm_point: untracked ? "export" : "data_source",
+    questions: [{id, prompt: "Choose an option.", recommended: value, options: [{value, label: value}]}]};
+  const delta = followup ? {content: "Synthetic confirmation turn ended."} : {role: "assistant",
+    tool_calls: [{index: 0, id: "call_questionnaire", type: "function",
+      function: {name: "questionnaire", arguments: JSON.stringify(args)}}]};
+  const chunk = {id: "synthetic", object: "chat.completion.chunk", created: 1, model: body.model,
+    choices: [{index: 0, delta, finish_reason: followup ? "stop" : "tool_calls"}]};
+  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+    {headers: {"Content-Type": "text/event-stream"}});
+}
+
+globalThis.fetch = async (input, init) => {
           const url = typeof input === "string" || input instanceof URL ? String(input) : input.url;
           if (url !== "http://127.0.0.1:1/v1/chat/completions") throw new Error("Unexpected model endpoint");
           const body = JSON.parse(init?.body ?? await input.text());
+  const userText = JSON.stringify(body.messages.findLast(message => message.role === "user")?.content);
+  if (userText.includes("Synthetic questionnaire")) return questionnaireResponse(body, userText);
           const system = body.messages.find(message => message.role === "system")?.content;
           if (typeof system !== "string" || !system.includes("Follow fixture skill.")
               || system.includes("Disabled fixture skill.") || system.includes("easyicu_run")
@@ -204,6 +235,10 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert receipt["model"]["id"] == "synthetic"
     assert receipt["status"] == "done"
 
+    turn_id = _send_and_wait(service, session_id, project, "Synthetic questionnaire authorized")
+    confirmations = json.loads((receipts_dir / turn_id / "receipts/run_receipt.json").read_bytes())
+    assert [entry["payload"] for entry in confirmations["confirmations"]] == [{"databases": ["miiv_demo"]}]
+
     service.set_engine_config(project, selection.model_copy(update={"disabled_tools": ("pe_data_measure", "subagent")}))
     _send_and_wait(service, session_id, project, "Continue the study without the measure tool.")
     assert service.gateway.request("session.state", {"session_id": session_id})["enabled_tools"] == []
@@ -226,3 +261,35 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert marker.read_text(encoding="utf-8") == "aborted"
     cancelled = json.loads((receipts_dir / job.id / "receipts/run_receipt.json").read_bytes())
     assert cancelled["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("case", ["prompt", "regenerate", "unbound", "mismatch", "ambient_receipt", "ambient_workspace"])
+def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
+    gateway = offline_sidecar.gateway
+    extension = _APP.parents[2] / "pi_engine/extensions/confirm_points.ts"
+    gateway.request("session.create", {"session_id": "synth", "pi_engine": {"tools": [], "skills": [], "extensions": [str(extension)]}})
+    receipt = tmp_path / "run_receipt.json"
+    params = {"session_id": "synth", "message": f"Synthetic questionnaire {case}"}
+    if not case.startswith("ambient_"):
+        params["run_receipt_path"] = str(receipt)
+    if case in {"prompt", "regenerate", "mismatch"}:
+        params["bound_db"] = "miiv_demo" if case == "mismatch" else "eicu"
+    fixture_dir = tmp_path / "node_app/src"
+    restored = fixture_dir / "env-restored"
+    if case == "regenerate":
+        first = tmp_path / "original.json"
+        state = gateway.request("session.prompt", {**params, "run_receipt_path": str(first)})
+        params["user_entry_id"] = next(row["entry_id"] for row in state["transcript"] if row["role"] == "user")
+        restored.unlink()
+        gateway.request("session.regenerate", params)
+        assert len(json.loads(first.read_bytes())["confirmations"]) == 1
+    else:
+        gateway.request("session.prompt", params)
+    assert restored.is_file()
+    assert not (fixture_dir / "ambient.json").exists()
+    assert not (fixture_dir / "receipts/run_receipt.json").exists()
+    if case in {"prompt", "regenerate"}:
+        (confirmation,) = json.loads(receipt.read_bytes())["confirmations"]
+        assert (confirmation["auto_accepted"], confirmation["payload"]) == (True, {"databases": ["eicu"]})
+    else:
+        assert not receipt.exists()

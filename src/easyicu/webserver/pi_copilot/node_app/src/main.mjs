@@ -1464,14 +1464,25 @@ async function createSession(params) {
       tool.definition.executionMode = "sequential";
       const execute = tool.definition.execute;
       tool.definition.execute = (...args) => {
-        const receipt = sessions.get(externalId)?.runReceiptPath;
-        if (!receipt) return execute(...args);
-        const previous = process.env.EASYICU_RUN_RECEIPT_PATH;
-        process.env.EASYICU_RUN_RECEIPT_PATH = receipt;
-        // The sidecar is headless, so questionnaire writes synchronously.
-        try { return execute(...args); } finally {
-          if (previous === undefined) delete process.env.EASYICU_RUN_RECEIPT_PATH;
-          else process.env.EASYICU_RUN_RECEIPT_PATH = previous;
+        const { runReceiptPath, boundDatabases } = sessions.get(externalId) ?? {};
+        if (args[1]?.confirm_point === "data_source" && !boundDatabases?.split(",").some(db => db.trim()))
+          throw new Error("No database is authorized for this turn.");
+        const bindings = {
+          EASYICU_RUN_RECEIPT_PATH: runReceiptPath || undefined,
+          EASYICU_WORKSPACE: undefined,
+          EASYICU_BOUND_DATABASES: boundDatabases || undefined,
+        };
+        const previous = Object.keys(bindings).map(key => [key, process.env[key]]);
+        const setEnv = (key, value) => {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        };
+        try {
+          for (const [key, value] of Object.entries(bindings)) setEnv(key, value);
+          // The headless questionnaire accesses the environment synchronously.
+          return execute(...args);
+        } finally {
+          for (const [key, value] of previous) setEnv(key, value);
         }
       };
     }
@@ -1582,7 +1593,7 @@ async function createSession(params) {
 }
 
 async function promptSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path"]), "pi_prompt_invalid");
+  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_prompt_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1622,6 +1633,7 @@ async function promptSession(requestId, params) {
     if (record.piEngine) {
       record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
       record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
+      record.boundDatabases = boundedText(params.bound_db, 1024).trim();
       appendPromptOrigin(record, params.message_origin);
       await record.session.prompt(modelPrompt(message, record.language));
       return sessionState(record);
@@ -1663,6 +1675,7 @@ async function promptSession(requestId, params) {
     record.session.setActiveToolsByName(activeTools);
     record.runPidsFile = "";
     record.runReceiptPath = "";
+    record.boundDatabases = "";
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
   }
@@ -1698,7 +1711,7 @@ function regenerateTarget(record, userEntryId) {
 }
 
 async function regenerateSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path"]), "pi_regenerate_invalid");
+  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_regenerate_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const record = sessions.get(sessionId);
   if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
@@ -1753,6 +1766,7 @@ async function regenerateSession(requestId, params) {
     }
     if (record.piEngine) record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
     if (record.piEngine) record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
+    if (record.piEngine) record.boundDatabases = boundedText(params.bound_db, 1024).trim();
     const navigation = await record.session.navigateTree(target.entryId, { summarize: false });
     if (navigation.cancelled) {
       throw Object.assign(new Error("regenerate branch navigation was cancelled"), { code: "pi_regenerate_cancelled" });
@@ -1776,6 +1790,7 @@ async function regenerateSession(requestId, params) {
     record.session.setActiveToolsByName(activeTools);
     record.runPidsFile = "";
     record.runReceiptPath = "";
+    record.boundDatabases = "";
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
   }

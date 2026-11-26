@@ -13,8 +13,10 @@ CONFIRMATIONS = legacy.test_explicit_prepared_source_choice_is_recognized.pytest
     legacy.test_prepared_source_confirmation_survives_unrelated_clause_negation.pytestmark[0].args[1]
 )
 GRANTS = legacy.test_explicit_extraction_confirmation_grants_one_turn.pytestmark[0].args[1]
+REPLAN = legacy.test_explicit_regenerate_research_plan_grants_provider_run.pytestmark[0].args[1][0]
+REPORT = "请修改报告中的结论。"
 
-@pytest.mark.parametrize("mode,message", [*(("prompt", s) for s in CONFIRMATIONS),
+@pytest.mark.parametrize("mode,message", [*(("prompt", s) for s in (*CONFIRMATIONS, GRANTS[0], REPLAN, REPORT)),
     ("busy", GRANTS[0]), ("regenerate", GRANTS[-1]), ("path", ""),
     ("question", "How does lactate predict mortality in eICU?")])
 def test_pi_text_has_no_authority(host, monkeypatch, tmp_path, mode, message):  # noqa: F811
@@ -25,6 +27,14 @@ def test_pi_text_has_no_authority(host, monkeypatch, tmp_path, mode, message):  
     monkeypatch.setattr(copilot, "infer_explicit_turn_actions", infer)
     monkeypatch.setattr(service, "_confirm_registered_source_selected_in_turn", confirm)
     record = service._get_record(SESSION)
+    if mode == "prompt":
+        source = registry["sources"][0]
+        source["path"] = str(tmp_path / "synth")
+        context = copilot.study_contexts.upsert_context(
+            {"id": record.binding.study_context_id, "data_source": {"path": source["path"], "database": source["database"]}},
+        )
+        record.binding = service._binding_for_context(context)
+        assert service._registered_source_reference(context) is not None
     service._save_record(record.model_copy(update={"external_llm_opt_in": True}))
     options = {"queue_if_busy": mode == "busy", "message_origin": "typed"}
     if mode == "busy":
@@ -34,7 +44,7 @@ def test_pi_text_has_no_authority(host, monkeypatch, tmp_path, mode, message):  
         options.update(regenerate_user_entry_id="entry-user-1", regeneration_intent="replace_plan_response_preserve_study")
     if mode == "path":
         message = registry["sources"][0]["path"] = str(tmp_path / "synth")
-    reply = service.send_message(SESSION, project_id=PROJECT, message=message, **options)
+    reply = service.send_message(SESSION, project_id=PROJECT, message=message, allowed_actions=() if mode == "busy" else ("configure",), **options)
     if mode != "busy":
         job = copilot.jobs.MANAGER.get(reply["job_id"])
         wait_until(lambda: job.status != "running")
