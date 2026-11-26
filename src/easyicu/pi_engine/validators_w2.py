@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, FiniteFloat, PositiveInt
 
+from easyicu.research_agent import icu_rules
 from easyicu.research_agent.concept_availability import normalize_database_name
 from easyicu.research_agent.audits.manuscript_claims import (
     registered_prediction_metric_id,
@@ -352,6 +353,19 @@ def _adjustment(
             "Supply the terms, their scientific roles and measurement windows.",
             "/definitions",
         )
+    covs, parts = [t.key for t in covariates or ()], set()
+    for i, item in enumerate(document.definitions):
+        if item.role != "exposure":
+            continue
+        exps = [k for k in dict.fromkeys((item.key, item.variant)) if k]
+        hits = {c for k in exps for c in icu_rules.detect_overadjustment(k, covs)}
+        if hits:
+            parts.update(hits)
+        elif not params.exposure_components and any(
+            icu_rules.overadjustment_caution(k, covs) for k in exps
+        ):
+            msg = "Composite exposure constituents could not be verified."
+            yield _issue("composite_exposure_unverified", msg, msg, f"/definitions/{i}")
     for term in covariates or ():
         pointer = definitions.get(term.key, "/definitions")
         if term.key in outcome_keys:
@@ -382,7 +396,7 @@ def _adjustment(
                 "Remove the collider from the adjustment set.",
                 pointer,
             )
-        if term.key in params.exposure_components:
+        if term.key in params.exposure_components or term.key in parts:
             yield _issue(
                 "exposure_component_adjustment",
                 "Adjustment includes part of the exposure definition.",
