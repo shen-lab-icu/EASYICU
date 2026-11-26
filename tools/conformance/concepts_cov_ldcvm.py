@@ -67,7 +67,7 @@ def neuroblock_ref(ctx, spec: ConceptSpec) -> pd.Series:
     iid = NEUROBLOCK[spec.key]
     q = (
         f"SELECT i.stay_id, CASE WHEN COUNT(t.orderid)>0 THEN 1 ELSE 0 END AS value {_FROM}neuroblock t "
-        f"ON t.stay_id=i.stay_id AND {_ST24} AND EXISTS (SELECT 1 FROM mimiciv_icu.inputevents e "
+        f"ON t.stay_id=i.stay_id AND {_ST24} AND t.drug_rate IS NOT NULL AND EXISTS (SELECT 1 FROM mimiciv_icu.inputevents e "
         f"WHERE e.stay_id=t.stay_id AND e.orderid=t.orderid AND e.itemid={iid}) GROUP BY i.stay_id"
     )
     return _series(ctx, q)
@@ -124,8 +124,8 @@ def _build_specs() -> list[ConceptSpec]:
         d = f"{dd}: constructed linkorderid sum vs merged episodes; medication/{t}.sql."
         specs.append(_mk(f"{k}_24h", k, dur_ref, d, **dk))
     for k, i in NEUROBLOCK.items():
-        d = f"shared [0,24)h start-time binary ({i}); medication/neuroblock.sql."
-        specs.append(_mk(f"{k}_24h", k, neuroblock_ref, d, **bk))
+        d = f"{dd}: stock rate IS NOT NULL vs EasyICU amount>0|rate>0; l1=False (empty-frame TypeError) ({i}); neuroblock.sql."
+        specs.append(_mk(f"{k}_24h", k, neuroblock_ref, d, l1=False, **bk))
     for n, (k, t, _, w, o) in _RX.items():
         d = f"{dd}: stock {t} vs EasyICU source; medication/{t}.sql."
         specs.append(_mk(n, k, rx_ref, d, ro, w, l1=not o, **bk))

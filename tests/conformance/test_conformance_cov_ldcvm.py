@@ -1,13 +1,12 @@
 """Synthetic conformance tests for medication coverage rows (ldcvm)."""
 
-from __future__ import annotations
-
 import duckdb
 import pandas as pd
 import pytest
 
+from easyicu.concept.callback_apply import _apply_callback
 from tools.conformance import concepts_cov_ldcvm as unit
-from tools.conformance.core import Context, ID
+from tools.conformance.core import Context, ID, run_layers
 
 SPECS = {spec.name: spec for spec in unit.CONCEPTS}
 REQ = "dobu_rate dobu_rate_max dobu_dur dopa_rate dopa_rate_max dopa_dur epi_rate epi_rate_max epi_dur phn_rate phn_rate_max adh_rate adh_rate_max milrinone_rate milrinone_rate_max norepi_dur cisatracurium rocuronium vecuronium abx nsaid".split()
@@ -16,35 +15,30 @@ S, T0, H = [1, 2, 3, 4], pd.Timestamp("2020-01-01"), pd.Timedelta(hours=1)
 _ref = lambda c, n: SPECS[n].reference(c, SPECS[n])  # noqa: E731
 _bk = lambda c, n: unit.binary_kernel(c, SPECS[n], S).tolist()  # noqa: E731
 _ts = lambda h: T0 + h * H  # noqa: E731
+_SRC = type("S", (), dict(callback="mimic_positive_dose", val_var="rate"))
+_DDL = "CREATE SCHEMA mimiciv_icu; CREATE SCHEMA mimiciv_derived; CREATE TABLE mimiciv_icu.icustays (stay_id BIGINT,hadm_id BIGINT,intime TIMESTAMP,outtime TIMESTAMP); CREATE TABLE mimiciv_icu.inputevents (stay_id BIGINT,orderid BIGINT,itemid BIGINT); CREATE TABLE mimiciv_derived.neuroblock (stay_id BIGINT,orderid BIGINT,drug_rate DOUBLE,drug_amount DOUBLE,starttime TIMESTAMP,endtime TIMESTAMP); CREATE TABLE mimiciv_derived.antibiotic (stay_id BIGINT,hadm_id BIGINT,starttime TIMESTAMP,stoptime TIMESTAMP); CREATE TABLE mimiciv_derived.nsaid (hadm_id BIGINT,starttime TIMESTAMP,stoptime TIMESTAMP); INSERT INTO mimiciv_icu.icustays VALUES (1,10,'2020-01-01','2020-01-03'),(2,20,'2020-01-01','2020-01-01 12:00:00'),(3,30,'2020-01-01','2020-01-03'),(4,40,'2020-01-01','2020-01-03');"
+_V = "(stay_id BIGINT,linkorderid BIGINT,vaso_rate DOUBLE,vaso_amount DOUBLE,starttime TIMESTAMP,endtime TIMESTAMP)"
 
 
-def _load(ctx, key, rows):
-    df = pd.DataFrame(rows, columns=[ID, "charttime", key])
-    ctx.load = lambda *a, **kw: {key: df}
+def _load(ctx, k, r):
+    ctx.load = lambda *a, **kw: {k: pd.DataFrame(r, None, [ID, "charttime", k])}
 
 
 def _vput(ctx, tbl, rows):
-    data = [(s, o, r, 1.0, _ts(a), _ts(b)) for s, o, r, a, b in rows]
+    data = [(s, o, r, 0.0 if r == 0 else 1.0, _ts(a), _ts(b)) for s, o, r, a, b in rows]
     ctx.db.executemany(f"INSERT INTO mimiciv_derived.{tbl} VALUES (?,?,?,?,?,?)", data)
 
 
 @pytest.fixture
 def ctx():
-    db = duckdb.connect(":memory:")
-    db.execute(
-        "CREATE SCHEMA mimiciv_icu; CREATE SCHEMA mimiciv_derived; CREATE TABLE mimiciv_icu.icustays (stay_id BIGINT,hadm_id BIGINT,intime TIMESTAMP,outtime TIMESTAMP); CREATE TABLE mimiciv_icu.inputevents (stay_id BIGINT,orderid BIGINT,itemid BIGINT); CREATE TABLE mimiciv_derived.neuroblock (stay_id BIGINT,orderid BIGINT,drug_rate DOUBLE,drug_amount DOUBLE,starttime TIMESTAMP,endtime TIMESTAMP); CREATE TABLE mimiciv_derived.antibiotic (stay_id BIGINT,hadm_id BIGINT,starttime TIMESTAMP,stoptime TIMESTAMP); CREATE TABLE mimiciv_derived.nsaid (hadm_id BIGINT,starttime TIMESTAMP,stoptime TIMESTAMP);"
-    )
-    cols = "(stay_id BIGINT,linkorderid BIGINT,vaso_rate DOUBLE,vaso_amount DOUBLE,starttime TIMESTAMP,endtime TIMESTAMP)"
-    db.execute("".join(f"CREATE TABLE mimiciv_derived.{t} {cols};" for t in VASO))
-    stays = [(i, i * 10, _ts(0), _ts(12 if i == 2 else 48)) for i in S]
-    db.executemany("INSERT INTO mimiciv_icu.icustays VALUES (?,?,?,?)", stays)
-    return Context(db, None, pd.Index(S, name=ID))
+    sql = _DDL + "".join(f"CREATE TABLE mimiciv_derived.{t}{_V};" for t in VASO)
+    return Context(duckdb.connect(":memory:").execute(sql), None, pd.Index(S, name=ID))
 
 
 def test_registry_covers_all_21_and_rocuronium_no_reference():
-    covered = {spec.key for spec in unit.CONCEPTS}
-    assert covered | set(unit.NO_REFERENCE) == set(REQ) and len(SPECS) == 27
-    assert "rocuronium" in unit.NO_REFERENCE and "rocuronium" not in covered
+    cov = {spec.key for spec in unit.CONCEPTS}
+    assert cov | set(unit.NO_REFERENCE) == set(REQ) and len(SPECS) == 27
+    assert "rocuronium" in unit.NO_REFERENCE and "rocuronium" not in cov
 
 
 def test_vaso_rates_24h_overlap_and_stock_closed_edges(ctx):
@@ -73,28 +67,34 @@ def test_vaso_durations_segment_sum_and_edges(ctx):
         assert out.loc[1] == pytest.approx(6.0) and out.loc[[2, 3, 4]].isna().all()
 
 
-def test_neuroblock_shared_start_policy_and_empty_kernel(ctx):
-    iev = [(1, 501, 221555), (2, 502, 222062), (3, 503, 221555), (4, 504, 221555)]
-    nb = [(1, 501, 1, 0, 0), (2, 502, 1, 4, 5), (3, 503, 1, -1, 3), (4, 504, 1, 24, 26)]
+def test_neuroblock_dose_filter_policy_and_l1_unavailable(ctx):
+    iev = [(s, 50 + s, 222062 if s == 2 else 221555) for s in S] + [(2, 55, 221555)]
     ctx.db.executemany("INSERT INTO mimiciv_icu.inputevents VALUES (?,?,?)", iev)
-    _vput(ctx, "neuroblock", nb)
+    nb = [(1, 51, 0.0, 0, 0), (2, 55, None, 2, 3), (2, 52, 1.0, 4, 5)]
+    _vput(ctx, "neuroblock", [*nb, (3, 53, 1.0, -1, 3), (4, 54, 1.0, 24, 26)])
     assert _ref(ctx, "cisatracurium_24h").tolist() == [1, 0, 0, 0]
     assert _ref(ctx, "vecuronium_24h").tolist() == [0, 1, 0, 0]
-    _load(ctx, "cisatracurium", [(1, 0.0, 1), (3, -1.0, 1), (4, 24.0, 1)])
-    assert _bk(ctx, "cisatracurium_24h") == [1, 0, 0, 0]
-    _load(ctx, "cisatracurium", [])
-    assert _bk(ctx, "cisatracurium_24h") == [0, 0, 0, 0]
+    r = [(1, 0, 0.0, 0.0), (2, 2, None, 1.0), (3, -1, 1.0, 1.0), (4, 24, 1.0, 1.0)]
+    k, df = "cisatracurium", pd.DataFrame(r, None, [ID, "charttime", "rate", "amount"])
+    ctx.load = lambda *a, **kw: {k: _apply_callback(df, _SRC, k)}
+    assert _bk(ctx, f"{k}_24h") == [0, 1, 0, 0]
+    toks = ("DEFINITION_DIFFERENCE", "rate IS NOT NULL", "amount>0")
+    for n in ("cisatracurium_24h", "vecuronium_24h"):
+        sp, res, err = SPECS[n], {"L1": [], "L2": []}, {}
+        assert not sp.l1 and all(t in sp.definition for t in toks)
+        _load(ctx, sp.key, [])
+        run_layers(ctx, sp, S, res, err)
+        assert "l1_unavailable:harness_definition" in err["L1"]
+        assert res["L2"][0].tolist() == [0, 0, 0, 0]
 
 
 def test_abx_and_nsaid_edges_and_short_stay(ctx):
-    hrs = ((1, 0), (2, 18), (3, 24), (4, -1))
+    hrs, e = ((1, 0), (2, 18), (3, 24), (4, -1)), [1, 0, 0, 0]
     abx = [(i, i * 10, _ts(h), _ts(h + 4)) for i, h in hrs]
-    ns = [(i * 10, _ts(h), _ts(h + 4)) for i, h in hrs]
+    ns = [x[1:] for x in abx]
     ctx.db.executemany("INSERT INTO mimiciv_derived.antibiotic VALUES (?,?,?,?)", abx)
     ctx.db.executemany("INSERT INTO mimiciv_derived.nsaid VALUES (?,?,?)", ns)
-    assert (
-        _ref(ctx, "abx_24h").tolist() == _ref(ctx, "nsaid_24h").tolist() == [1, 0, 0, 0]
-    )
+    assert _ref(ctx, "abx_24h").tolist() == e == _ref(ctx, "nsaid_24h").tolist()
     assert _ref(ctx, "abx_stay").tolist() == [1, 0, 1, 0]
     _load(ctx, "abx", [(i, float(h), True) for i, h in hrs])
-    assert _bk(ctx, "abx_24h") == [1, 0, 0, 0] and _bk(ctx, "abx_stay") == [1, 0, 1, 0]
+    assert _bk(ctx, "abx_24h") == e and _bk(ctx, "abx_stay") == [1, 0, 1, 0]
