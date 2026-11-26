@@ -184,18 +184,17 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
             cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
             for c in cols:
-                definition = records.get(c.key, {})
-                aggregation_drift = c.aggregation is not None and c.aggregation != definition.get("aggregation")
-                other_drift = any(
-                    getattr(c, _ALIAS.get(r[:-9], r[:-9]), None) for r in diffs.get(c.key, ())
-                )
-                if aggregation_drift or other_drift:
-                    return _DatabaseResult(
-                        status="not_estimable",
-                        reason="frozen_aggregation_mismatch" if aggregation_drift else "frozen_definition_mismatch",
-                        concept_gaps=gaps,
-                        definition_differences=diffs,
-                    )
+                reasons = diffs.get(c.key, ())
+                if c.aggregation is not None and c.aggregation != records.get(c.key, {}).get("aggregation"):
+                    reasons = ("aggregation_mismatch", *reasons)
+                for r in reasons:
+                    if getattr(c, _ALIAS.get(r[:-9], r[:-9]), None):
+                        return _DatabaseResult(
+                            status="not_estimable",
+                            reason="frozen_aggregation_mismatch" if r == "aggregation_mismatch" else "frozen_definition_mismatch",
+                            concept_gaps=gaps,
+                            definition_differences=diffs,
+                        )
         fitted = dispatch(call["tool"], call["arguments"], target)
 
     if fitted["status"] != "ok":
