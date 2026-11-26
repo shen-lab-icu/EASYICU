@@ -15,6 +15,7 @@ from easyicu.table import ICUTable
 _WF, _CU, _PI = "pe_window_fallback", "pe_column_unavailable", "pe_pre_icu_undeclared"
 _PU, _ND, _AGE = "pe_population_unavailable", "pe_pre_icu_no_data", [{"key": "age"}]
 _SKEY = {"sep3", "sep3_sofa1", "sep3_sofa2", "susp_inf", "vent_ind"}
+_EVIDENCE = {"sofa", "sofa2", "abx", "samp", "vent_ind"}
 _PRE = [("sep3", -24, 24, 24), ("sep3_sofa2", -12, 12, 24), ("susp_inf", -24, 0, None)]
 
 
@@ -56,9 +57,9 @@ def synthetic(tmp_path, monkeypatch):
                 out[k] = pd.DataFrame({"stay_id": sel, "age": 60.0})
             else:
                 sub = [i for i in sel if i < 34] if k in _SKEY else sel
-                t = [-6.0 if i < st["pre_n"] else 6.0 for i in sub]
-                v = True if k in _SKEY else np.linspace(1, 4, len(sel))
-                df = pd.DataFrame({"stay_id": sub, "t": t if k in _SKEY else 4.0, k: v})
+                t = [-6.0 if k in _EVIDENCE and i < st["pre_n"] else 6.0 for i in sub]
+                v = True if k in _SKEY | _EVIDENCE else np.linspace(1, 4, len(sel))
+                df = pd.DataFrame({"stay_id": sub, "t": t, k: v})
                 out[k] = ICUTable(df, id_columns=["stay_id"], index_column="t")
         return out
 
@@ -140,10 +141,10 @@ def test_pre_icu_declared_coverage_and_zero(synthetic, pre_n, exp_n, exp_p):
     info = pop["criteria"]["criterion_1"]["pre_icu_info"]
     assert info["pre_icu_coverage"] == "partial" and info["pre_icu_proportion"] == exp_p
     assert info["coverage_counts"]["pre_icu_n"] == exp_n
-    assert info["assumption"] == "baseline_sofa_zero_if_unknown"
+    assert info["assumption"] == "baseline_sofa_cummin"
     txt = bd.render_cohort(b) + bd.render_definitions(b)
     assert "includes pre-ICU evidence (sepsis3_standard)" in txt and "partial" in txt
-    assert "baseline_sofa_zero_if_unknown" in txt and "sensitivity" in txt
+    assert "baseline_sofa_cummin" in txt and "sensitivity" in txt
     st["pre_n"] = 0
     z = go("p0z", _AGE, cr, lm=24)
     assert z["error_code"] == _ND and z["guard"] == "passed"

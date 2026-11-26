@@ -662,6 +662,10 @@ def _load_column(
     definition = registered_definition(load_key)
     # Composite callbacks, including scores, retain the product's regular grid.
     interval = "1h" if definition and (definition.sub_concepts or definition.depends_on) else None
+    w = column.window
+    if w and w.start_hours < 0 and key in _SEPSIS_CRITERIA and w.clip.start == "none":
+        si = ["abx", "samp"] if suspected_infection_mode(database) == "and" else ["abx"]
+        sofa_inputs = (*si, *(set(definition.sub_concepts) & {"sofa", "sofa2"}))
     availability = {}
     try:
         tables = api.load_concepts(
@@ -739,13 +743,6 @@ def _load_column(
     if (frame[key].notna() & ~np.isfinite(hours).fillna(False)).any():
         raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
     start, end = column.window.start_hours, column.window.end_hours
-    if key in _SEPSIS_CRITERIA and start < 0 and stays:
-        pre = frame[key].notna() & hours.ge(start) & hours.lt(min(end, 0))
-        n_pre = len(set(frame.loc[pre, id_col]) & set(stays))
-        if not n_pre:
-            msg = "No pre-ICU rows available; use a within-ICU window with landmark_hours."
-            raise _ColumnError(msg, error_code="pe_pre_icu_no_data", column=key)
-        owner["pre_icu_n"] = (n_pre, len(stays))
     if column.window.clip.start == "icu_admission":
         start = max(start, 0)
     if clip is not None:
@@ -761,10 +758,16 @@ def _load_column(
             if pd.api.types.is_timedelta64_dtype(times):
                 times = times.dt.total_seconds() / 3600
             ids, stop = stream.data[id_col], column.window.end_hours
+            stop = min(stop, 0) if start < 0 else stop
             limit = stop if clip is None else ids.map(clip).clip(upper=stop).fillna(stop)
             measured = stream.data[component].notna() & times.ge(start) & times.lt(limit)
             observed_ids.update(ids.loc[measured])
         owner["sofa_observed"] = observed_ids
+    if key in _SEPSIS_CRITERIA and start < 0 and stays:
+        if not (n_pre := len(owner.pop("sofa_observed").intersection(stays))):
+            msg = "No pre-ICU rows available; use a within-ICU window with landmark_hours."
+            raise _ColumnError(msg, error_code="pe_pre_icu_no_data", column=key)
+        owner["pre_icu_n"] = (n_pre, len(stays))
     if column.missing_components is not None:
         stage, observed = apply_aki_mode(frame.assign(**{time_col: hours}), key, id_col, time_col,
                                         column.missing_components)
@@ -801,7 +804,7 @@ def _apply_criteria(criteria, table, flow, database, source, id_col):
             pre = values.attrs.get("pi_definition", {}).get("pre_icu_n")
             observed = table[id_col].map(values.set_index(id_col, verify_integrity=True)[criterion.key])
             if not observed.dropna().isin([False, True]).all():
-                raise _ColumnError("Eligibility criteria require a binary concept.", column=criterion.key)
+                raise _ColumnError("Expected Boolean.", column=criterion.key, criterion_index=index - 1)
             met = observed.eq(True).fillna(False)
             keep = met if criterion.action == "include" else ~met
             if criterion.missing_policy != "treat_as_not_met":
@@ -1056,7 +1059,7 @@ def _slot_win(p: BuildTableParams, e: dict) -> tuple[bool, dict | None]:
     cols = (*p.concepts, *p.outcome_columns())
     src = p.population.criteria[idx : idx + 1] if idx is not None else cols
     for c in src:
-        if c.key == col:
+        if c.key == col and e.get("landmark", p.landmark_hours) == p.landmark_hours:
             return True, c.window.model_dump(mode="json") if c.window else None
     return False, None
 
@@ -1075,7 +1078,7 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
         "pre_icu_coverage": "full" if n_pre >= tot else "partial",
         "coverage_counts": {"pre_icu_n": p, "stays_n": t},
         "pre_icu_proportion": prop,
-        "assumption": "baseline_sofa_zero_if_unknown",
+        "assumption": None if item.key == "susp_inf" else "baseline_sofa_cummin",
         "ricu_diffs": diffs or "none",
         "sensitivity_hint": "Consider a within-ICU-window sensitivity analysis.",
     }
@@ -1108,7 +1111,7 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             idx = None
         e = {"error_code": res.error_code, "column": res.data.get("column")}
         e.update(index=idx, cohort=_cohort_sig(params.population, idx))
-        e["window"] = _slot_win(params, e)[1]
+        e.update(window=_slot_win(params, e)[1], landmark=params.landmark_hours)
         update_failed_builds(ctx, add=e)
     return res
 
