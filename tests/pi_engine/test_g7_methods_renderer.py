@@ -283,3 +283,50 @@ def test_matching_settings_follow_the_executed_method(source, frame, render):
     assert f"method = {matching['method']}" in stats
     assert f"caliper = {matching['caliper']}" in stats
     assert f"seed = {matching['seed']}" in stats
+
+
+@pytest.mark.parametrize("item", ["question", "lineage"])
+def test_frozen_design_disclosure(source, render, monkeypatch, item):
+    ctx, *_ = source
+    freeze(ctx, monkeypatch, "initial")
+    freeze(ctx, monkeypatch, "revised", amends="initial")
+    freeze(ctx, monkeypatch, "current", amends="revised")
+    record(ctx)
+    text, _ = render(ctx)
+    design = section(text, "Design")
+    if item == "question":
+        assert discovery_safeguards.latest_protocol(ctx).question in design
+    else:
+        design = design.replace('`', "").replace("*", "")
+        earlier = "revised amends initial"
+        latest = "current amends revised"
+        assert earlier in design and latest in design
+        assert design.index(latest) < design.index(earlier)
+
+
+@pytest.mark.parametrize("item", ["completeness", "checklists", "unresolved"])
+def test_reporting_advisories_leave_export_available(source, render, item):
+    ctx, *_ = source
+    record(ctx)
+    citation = "synthetic_reference"
+    literature = {
+        "research_question": "Is a synthetic reference complete?",
+        "citations": [{"key": citation, "title": "Synthetic reference", "year": "2024"}],
+    }
+    citation_keys = [citation]
+    if item == "unresolved":
+        citation_keys.append("unlisted_reference")
+    _, result = render(ctx, citation_keys=citation_keys, literature=literature)
+    call(ctx, "pe_export_package", {})
+    assert (ctx.workspace / tools_results._EXPORT_RECEIPT).is_file()
+    advice = result.get("advisory", {})
+    if item == "completeness":
+        assert advice.get("incomplete_literature_references", {}).get(citation)
+    elif item == "checklists":
+        for name in ("RECORD", "STROBE"):
+            assert any(
+                finding["status"] in {"open", "partial", "researcher_to_complete"}
+                for finding in advice.get(name, {}).values()
+            )
+    else:
+        assert "unlisted_reference" in advice.get("unresolved_literature_references", [])

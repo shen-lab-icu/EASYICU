@@ -40,7 +40,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
-from .guard import _unsafe_text
+from .guard import _identifier, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
 from .validators_w2 import _measure
@@ -555,8 +555,9 @@ def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str
     for name, build in (("RECORD", build_record_checklist), ("STROBE", build_strobe_checklist)):
         try:
             checklist = build(evidence_records=(), bound_manuscript=markdown)
+            # Label checklist numbers so the output guard keeps them as keys.
             items[name] = {
-                item.item_id: {"status": item.status, "message": item.statement}
+                f"item_{item.item_id}": {"status": item.status, "message": item.statement}
                 for item in checklist.items
                 if item.status in {"open", "partial", "researcher_to_complete"}
             }
@@ -565,7 +566,7 @@ def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str
     try:
         findings = verify_literature_reference_completeness(bibliography)
         items["incomplete_literature_references"] = {
-            key: list(reasons) for key, reasons in findings.items() if not _unsafe_text(key)
+            key: list(reasons) for key, reasons in findings.items() if not (_identifier(key) or _unsafe_text(key))
         }
     except Exception:
         items["literature_completeness"] = "unavailable"
@@ -596,7 +597,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             unresolved: list[str] = []
             bibliography, bibtex = _literature_bundle(params, document, ctx, unresolved=unresolved)
             requested = {*params.citation_keys, *document.citation_keys}
-            unresolved.extend(requested - {key for key, _ in _bib_entries(bibtex)})
+            unresolved.extend(requested - {key for key, *_ in _bib_entries(bibtex)})
             with secure_directory_tree(ctx.workspace, ("manuscript",), create=True) as directory:
                 with TemporaryDirectory(prefix=".render-", dir=directory.path) as temporary:
                     stage = Path(temporary)
