@@ -65,6 +65,18 @@ def test_review_rejects_unsafe_metadata(ctx, data, files):
     pytest.param("Authorization: Basic demovalue", "blocked", id="authorization-header"),
     pytest.param("Auth failed: Bearer tok_demo_1234", "blocked", id="embedded-bearer"),
     pytest.param("Sent Basic dXNlcjpwYXNz", "blocked", id="embedded-basic"),
+        pytest.param("client_secret: super-secret-1234", "blocked", id="dashed-compound-secret"),
+        pytest.param("refresh_token: rt-abcde-12345", "blocked", id="dashed-refresh-token"),
+        pytest.param('{"client_secret": "tok.demo.1234"}', "blocked", id="dotted-quoted-secret"),
+        pytest.param("Auth failed: token tok-demo-1234", "blocked", id="dashed-embedded-token"),
+        pytest.param("Sent api-key live-key-1234", "blocked", id="dashed-embedded-key"),
+        pytest.param("db_password:pw.demo.1234", "blocked", id="dotted-unspaced-secret"),
+        pytest.param("Sent Basic tok.DemoValue", "blocked", id="dotted-mixed-case-token"),
+        pytest.param("Authorization: myscheme tok_12345678", "blocked", id="custom-scheme-header"),
+        pytest.param("Authorization: mysecrettoken failed", "blocked", id="lowercase-header-token"),
+        pytest.param("Authorization: x abcdefgh_foo", "blocked", id="short-scheme-header"),
+        pytest.param("Prior authorization: Transfer required", "passed", id="capitalized-approval-prose"),
+        pytest.param("Prior authorization: approved", "passed", id="single-word-approval-prose"),
 ])
 def test_review_scans_messages(ctx, message, decision):
     payload = {"status": "ok", "data": {"msg": message}}

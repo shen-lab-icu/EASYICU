@@ -111,7 +111,7 @@ def _secret_key(key: str) -> bool:
 
 
 def _secret_text(text: str) -> bool:
-    prose = r"(?i:(?<![\w-])authorization)(?=[ \t]*:[ \t]+(?!bearer\b|basic\b|token\b)[a-z]+[ \t]+[a-z])"
+    prose = r"(?i:\bprior[ \t]+authorization)(?=[ \t]*:[ \t]+(?!(?i:bearer|basic|token|api[-_]?key)\b)[A-Z]?[a-z]+(?:[ \t]+[A-Z]?[a-z]+)*[.!?]?[ \t]*(?:$|[\r\n]))"
     text = re.sub(prose, "approval", text)
     if redact.string_contains_secret(text) or redact.redact_text_secrets(text) != text:
         return True
@@ -119,11 +119,12 @@ def _secret_text(text: str) -> bool:
         r"(?<![A-Za-z0-9])(?:sk-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16}|"
         r"eyJ[\w-]{8,}(?:\.[\w-]{8,}){2})(?![A-Za-z0-9])"
     )
-    marked = r"(?=[\w+/=]*[\d_+/=]|[A-Za-z]*[a-z][A-Za-z]*[A-Z])[\w.+/=-]{8,}"
+    marked = r"(?=[\w.+/=-]*[\d_+/=]|[A-Za-z.-]*[a-z][A-Za-z.-]*[A-Z])[\w.+/=-]{8,}"
     auth = rf"\b(?i:bearer)[ \t]+[\w.+/=-]{{8,}}|\b(?i:basic|token|api[-_]?key)[ \t]+{marked}"
+    auth += rf"|\b(?i:authorization|proxy[-_]authorization)[ \t]*:[ \t]*[A-Za-z][\w.-]*[ \t]+{marked}"
     if re.search(provider, text, re.ASCII) or re.search(auth, text):
         return True
-    assignment = rf"""[\w.-]+(?=["']?[ \t]*(?:=|:[\w+/=-]{{8,}}|:[ \t]*(?:["'][\w+/=-]{{8,}}|{marked})))"""
+    assignment = rf"""[\w.-]+(?=["']?[ \t]*(?:=|:[\w.+/=-]{{8,}}|:[ \t]*(?:["'][\w.+/=-]{{8,}}|{marked})))"""
     return any(map(_secret_key, re.findall(assignment, text)))
 
 
