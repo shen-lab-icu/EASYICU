@@ -138,5 +138,11 @@ def test_discover_skips_module_without_concepts(temporary_concepts_module):
 def test_empty_window_frame_with_untyped_time_column():
     frame = pd.DataFrame(columns=[core.ID, "charttime", "ggt"])
     result = core.reduce_window(frame, "ggt", (0, 24), "min")
-    assert result.empty
-    assert (result.index.name, result.name) == (core.ID, "ggt")
+    assert result.empty and (result.index.name, result.name) == (core.ID, "ggt")
+
+
+@pytest.mark.parametrize("missing", [core.ID, "charttime", "ggt"])
+def test_empty_window_frame_with_missing_column(missing):
+    frame = pd.DataFrame(columns=[core.ID, "charttime", "ggt"]).drop(columns=missing)
+    with pytest.raises(KeyError, match=missing):
+        core.reduce_window(frame, "ggt", (0, 24), "min")
