@@ -135,6 +135,8 @@ def hours(series):
     return series
 def reduce_window(item, key, window, aggregation, time_col=None):
     frame = unwrap(item)
+    if frame.empty:
+        return pd.Series(dtype=float, name=key, index=pd.Index([], name=ID))
     if window is not None:
         time_col = time_col or getattr(item, "index_column", None)
         time_col = time_col or next(c for c in ("charttime", "time", "starttime", "datetime") if c in frame)

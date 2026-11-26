@@ -1,11 +1,16 @@
+import sys
 from importlib.util import module_from_spec
 from unittest.mock import patch
 
 import duckdb
+import pandas as pd
+import pytest
+
+from tools import conformance
 
 from tools.conformance import concepts_labs_vitals as base
 from tools.conformance import concepts_ldcov as extra
-from tools.conformance.core import discover
+from tools.conformance import core
 
 
 def test_reference_columns_and_windows():
@@ -41,7 +46,7 @@ def test_reference_columns_and_windows():
         fio2_set ventilator_setting fio2 -
     """
     specs = {spec.name: spec for spec in extra.CONCEPTS}
-    names = [spec.name for spec in discover()]
+    names = [spec.name for spec in core.discover()]
     assert set(spec.key for spec in specs.values()) == {
         line.split()[0] for line in expected.strip().splitlines()
     }
@@ -107,3 +112,31 @@ def test_import_preserves_base_lab_and_vital_configuration(monkeypatch):
     extra.__spec__.loader.exec_module(module)
     assert base.LABS == labs
     assert base.VITALS == vitals
+
+
+@pytest.fixture
+def temporary_concepts_module(tmp_path, monkeypatch):
+    module = tmp_path / "concepts_ldcov_probe.py"
+    monkeypatch.setattr(core, "__file__", str(tmp_path / "core.py"))
+    monkeypatch.setattr(conformance, "__path__", [str(tmp_path)])
+    yield module
+    module.unlink(missing_ok=True)
+    sys.modules.pop(f"{conformance.__name__}.{module.stem}", None)
+
+
+def test_discover_propagates_attribute_error_from_import(temporary_concepts_module):
+    temporary_concepts_module.write_text('raise AttributeError("inside import")\n')
+    with pytest.raises(AttributeError, match="inside import"):
+        core.discover()
+
+
+def test_discover_skips_module_without_concepts(temporary_concepts_module):
+    temporary_concepts_module.write_text("SENTINEL = None\n")
+    assert core.discover() == []
+
+
+def test_empty_window_frame_with_untyped_time_column():
+    frame = pd.DataFrame(columns=[core.ID, "charttime", "ggt"])
+    result = core.reduce_window(frame, "ggt", (0, 24), "min")
+    assert result.empty
+    assert (result.index.name, result.name) == (core.ID, "ggt")
