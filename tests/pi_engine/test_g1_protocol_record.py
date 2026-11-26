@@ -350,3 +350,47 @@ def test_frozen_requirements_feed_both_record_validators(ctx):
     assert _requirement_findings(ctx, "typed_requirement") == ["typed_requirement_unknown"]
     result = _freeze(ctx, spec | {"idea_id": "unbound", "question": "Report the primary result."})
     assert result["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "case", "empty missing_typed missing_plan missing_record nonmapping deleted tampered malformed".split()
+)
+def test_partial_frozen_question_record(ctx, case):
+    spec = _legacy()
+    assert _freeze(ctx, spec)["status"] == "ok"
+    path = ctx.workspace / safeguards._spec_path(spec["idea_id"])
+    if case == "deleted":
+        path.unlink()
+    else:
+        payload = json.loads(path.read_bytes())
+        bundle = {"typed": [{}], "plan": {}, "record": {}}
+        if case == "empty":
+            bundle["typed"] = []
+        elif case.startswith("missing_"):
+            del bundle[case.removeprefix("missing_")]
+        payload["_question_record"] = [] if case == "nonmapping" else bundle
+        raw = canonical_json(payload).encode()
+        path.write_bytes(raw)
+        if case == "tampered":
+            result = registry.dispatch("pe_validators_typed_requirement", {"from_records": True}, ctx)
+            assert (result["status"], result["error_code"]) == ("error", "pe_tool_failed")
+            return
+        receipts = ctx.workspace / safeguards._BINDINGS
+        receipt = json.loads(receipts.read_bytes())
+        receipt["sha256"] = safeguards.sha256_bytes(raw)
+        receipts.write_text(canonical_json(receipt) + "\n")
+    assert _requirement_findings(ctx, "typed_requirement") == ["validator_input_missing"]
+
+
+def test_describe_requirements_keep_group_by(ctx):
+    spec = _legacy()
+    spec["method"]["tool"] = "pe_methods_describe"
+    spec["method"]["arguments"]["model"] = dict(
+        group_by="feature_value", group_levels=["reference", "comparator"], variables=[{"column": "response_flag"}]
+    )
+    quote = "Describe feature_value."
+    spec["question"] = quote
+    spec["requirements"] = [{"id": "r1", "kind": "data_description", "quote": quote, "coverage": "plan"}]
+    assert _freeze(ctx, spec)["status"] == "ok"
+    assert "question_requirement_unanswered" not in _requirement_findings(ctx, "question_requirements")
+    assert "feature_value" in safeguards.latest_protocol(ctx)._question_record["plan"]["steps"][0]["inputs"]
