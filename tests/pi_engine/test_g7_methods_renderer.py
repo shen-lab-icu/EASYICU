@@ -39,7 +39,8 @@ def render(monkeypatch):
     monkeypatch.setattr(tools_results, "render_pdf_for_run", pdf)
 
     def write(ctx, **extra):
-        result = call(ctx, "pe_results_write_manuscript", {"sections": _SECTIONS, **extra})
+        sections = _SECTIONS | dict.fromkeys(("abstract", "results"), "ICU death was the primary endpoint.")
+        result = call(ctx, "pe_results_write_manuscript", {"sections": sections, **extra})
         return (ctx.workspace / _MANUSCRIPT).read_text(), result
 
     return write
