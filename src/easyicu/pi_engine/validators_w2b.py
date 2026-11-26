@@ -10,6 +10,7 @@ import json
 import ast
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from functools import partial
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -33,6 +34,7 @@ from easyicu.research_agent.audits.publication import PublicationClaimAuditor, R
 from easyicu.research_agent.schema import PaperProfile
 from easyicu.research_agent.audits.validators import ConceptUsageAuditor
 from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
+from easyicu.research_agent.canonical_json import canonical_json
 from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
 from easyicu.research_agent.contracts.product_files import DeliveryRequest, HostDeliveryKind, delivery_requests
 from easyicu.research_agent.gates import figure_privacy, interval_method, method_compatibility, preflight, visual_qa
@@ -67,7 +69,7 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
-from .receipts import read_builder_definitions
+from .receipts import read_analysis, read_builder_definitions
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .guard import safe_file_part
 from .validator_rules import read_rule
@@ -145,6 +147,7 @@ class _Labels(_NoParams):
 
 
 class _Calibration(_NoParams):
+    _from_records: bool = False
     claims: list[NumericClaim] = Field(default_factory=list, description="Verified numeric claim coordinates for a bound manuscript.")
     evidence_by_path: dict[str, str] = Field(default_factory=dict)
 
@@ -421,6 +424,8 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
         # Use a result only when the typed document supplies one candidate.
         candidates = values.get(metric, ())
         if len(candidates) != 1 or match["footnote"]:
+            if params._from_records and not match["footnote"]:
+                yield _missing(_MISSING_PRODUCERS["calibration_direction"])
             continue
         direction = manuscript_claims._CALIBRATION_DIRECTIONS[match["direction"].casefold()]
         if direction != manuscript_claims.calibration_direction(metric, candidates[0]):
@@ -431,6 +436,7 @@ def _sensitivity(text: str, params: _Panel, _ctx: ToolContext) -> Iterator[_Find
     panel = RobustnessPanel.from_dict(params.panel)
     rows = robustness_consistency.independent_panel_rows(panel)
     expected = sum(row_was_estimated(row) for row in rows) if rows is not None else None
+    unresolved = params.panel.get("unresolved_variants", 0) if params._from_records else 0
     for span in sentence_spans(text):
         if span.section not in {"abstract", "methods", "results"}:
             continue
@@ -438,7 +444,8 @@ def _sensitivity(text: str, params: _Panel, _ctx: ToolContext) -> Iterator[_Find
             text[span.start:span.end], registered_totals=() if expected is None else (expected,),
         ):
             if (expected is None and count.is_grid_total) or (
-                expected is not None and (count.value > expected or (count.is_grid_total and count.value != expected))
+                expected is not None
+                and (count.value > expected + unresolved or (count.is_grid_total and count.value < expected))
             ):
                 yield _finding("sensitivity_count_mismatch", "A claimed sensitivity count is unsupported by the recorded fits.",
                                "Count independent, estimated variants and label subsets explicitly.", _MANUSCRIPT)
@@ -846,7 +853,11 @@ def _record_inputs(name, ctx, notes):
             "deviations": {"items": items},
             "_replay_status": "no_estimates" if not deltas else None,
         }
-    if producer:
+    if name == "calibration_direction":
+        _need(_optional_results(ctx), producer)
+        return {"claims": [], "evidence_by_path": {}}
+    sensitivity = name in {"sensitivity_counts", "robustness_independence"}
+    if producer and not sensitivity:
         raise _MissingRecord(producer)
     if name == "literature_completeness":
         document = _need(_optional_results(ctx), _RESULTS)
@@ -878,7 +889,74 @@ def _record_inputs(name, ctx, notes):
     )
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
     context = _record_context(build, question, protocol)
+    if sensitivity:
+        declared = _need(protocol.sensitivity_variants or None, producer)
+        columns = {variable["name"] for variable in context["variables"]}
+        variants = [
+            RobustnessSpec(variant.id, "outcome", variant.change, outcome_override={"column": variant.change})
+            for variant in declared
+            if variant.axis == "outcome_definition" and variant.change in columns
+        ]
+        _need(variants or None, producer)
+        unresolved = len(declared) - len(variants)
+        if unresolved:
+            notes.append(_missing(producer))
+        if name == "sensitivity_counts":
+            rows = list(_recorded_variant_rows(ctx, protocol, _parse_context(context), variants))
+            return {"panel": {"rows": rows, "unresolved_variants": unresolved}}
+        return {"context": context, "plan": None, "variants": [variant.to_dict() for variant in variants]}
     return {"context": context}
+
+
+def _recorded_variant_rows(ctx, protocol, context, variants):
+    from .discovery_safeguards import _db
+    from .registry import all_tools
+
+    method = _need(
+        next((tool.params for tool in all_tools(ctx.config) if tool.name == protocol.method.tool), None),
+        protocol.method.tool,
+    )
+    primary = method.model_validate(protocol.method.arguments).model_dump(mode="json")
+    model = _need(primary.get("model"), protocol.method.tool)
+    roles = [role for role in ("outcome", "event", "event_time") if isinstance(model.get(role), str)]
+    _need(roles or None, protocol.method.tool)
+    calls = {}
+    for call in read_analysis(ctx)["analyses"]:
+        database = call.get("database")
+        with suppress(KeyError):
+            database = _db(database) if isinstance(database, str) else database
+        if call.get("tool") != protocol.method.tool or database != protocol.discovery_db:
+            continue
+        try:
+            arguments = call.get("effective_arguments") or call.get("arguments")
+            normalized = method.model_validate(arguments).model_dump(mode="json")
+        except ValidationError:
+            continue
+        calls[canonical_json(normalized)] = call.get("estimates", ())
+
+    for variant in variants:
+        change = variant.outcome_override["column"]
+        independent = robustness_spec_is_independent(variant, context=context)
+        effect = None
+        for role in roles:
+            if not independent or model[role] == change:
+                continue
+            try:
+                arguments = method.model_validate(primary | {"model": model | {role: change}}).model_dump(mode="json")
+            except ValidationError:
+                continue
+            estimates = calls.get(canonical_json(arguments), ())
+            matches = [estimate for estimate in estimates if estimate.get("label") == context.primary_exposure]
+            if not matches and len(estimates) == 1 and estimates[0].get("label") not in (model.get("covariates") or ()):
+                matches = estimates
+            if len(matches) == 1 and matches[0].get("supported", True):
+                effect = matches[0].get("estimate")
+                if effect is not None:
+                    break
+        yield {
+            "spec_id": variant.spec_id, "axis": variant.axis, "point_estimate": effect,
+            "converged": effect is not None, "independent_variant": independent,
+        }
 
 
 def _run_recorded(name, legacy, run, params, ctx):
@@ -900,8 +978,12 @@ def _run_recorded(name, legacy, run, params, ctx):
             )
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
+        except (OSError, ValueError, RecursionError):
+            if name == "calibration_direction":
+                return _feedback([_results_unreadable()])
+            raise
     typed = legacy.model_validate(args)
-    if isinstance(typed, _Panel):
+    if isinstance(typed, (_Panel, _Calibration)):
         typed._from_records = params.from_records
     result = run(typed, ctx)
     if notes and result.status == "ok":

@@ -184,15 +184,15 @@ Rows per gap unit: BK-W6b 10, BK-agents 5, BK-guard 8, BK-val 12, G1 8, G2 6, G3
 | 64 | `prediction_validation.py:31` | prediction validation checks | A | pe_validators_validity | PARTIAL | PARTIAL | BK-val |
 | 65 | `table_one.py:80` | Table 1 groups/SMD/tests | W | pe_validators_table_one | PARTIAL | PARTIAL | G7 |
 | 66 | `exposure_group_rules.py:169` | exhaustive exposure partition | D | pe_validators_exposure_groups | IMPL | IMPL | — |
-| 67 | `robustness_independence.py:51` | variant ≠ primary | P | pe_validators_robustness_independence (w2b:689) | MISSING | IMPL† | G9 |
+| 67 | `robustness_independence.py:51` | variant ≠ primary | P | pe_validators_robustness_independence (w2b:689) | MISSING | IMPL | G9 |
 | 68 | `trajectory/contract.py:421` | trajectory leakage/stability | A | pe_validators_trajectory (w2b:687), script-only | MISSING | PARTIAL | BK-val |
 | 69 | `step_semantics.py:246` | event/time receipt contradictions | D | pe_validators_event_semantics (w2b:685) | MISSING | IMPL† | G9 |
 | 70 | `audits/clinical.py:54` | causal disclosures, competing risks | A | pe_validators_* (partial) | PARTIAL | PARTIAL | BK-val |
 | 71 | `reported_numbers.py:142` | prose numbers bound to results | W | pe_numeric_audit_manuscript | PARTIAL | PARTIAL | BK-val |
 | 72 | `numeric_claim_identity.py:567` | quantity-kind identity | W | pe_numeric_audit_manuscript | PARTIAL | PARTIAL | BK-val |
 | 73 | `manuscript_claims.py:119` | AUROC/Brier/CI claims bound | W | pe_numeric_audit_manuscript | PARTIAL | PARTIAL | BK-val |
-| 74 | `manuscript_claims.py:714` | calibration direction prose | W | pe_validators_calibration_direction (w2b:691) | MISSING | IMPL† | G9 |
-| 75 | `robustness_consistency.py:40` | sensitivity count claims | W | pe_validators_sensitivity_counts (w2b:692) | MISSING | IMPL† | G9 |
+| 74 | `manuscript_claims.py:714` | calibration direction prose | W | pe_validators_calibration_direction (w2b:691) | MISSING | IMPL | G9 |
+| 75 | `robustness_consistency.py:40` | sensitivity count claims | W | pe_validators_sensitivity_counts (w2b:692) | MISSING | IMPL | G9 |
 | 76 | `robustness_consistency.py:273` | variant consistency tiers | A | pe_validators_robustness | PARTIAL | PARTIAL | G9 |
 | 77 | `causal_audit.py:72` | causal overclaim scan | W | pe_validators_causal_language | IMPL | IMPL | — |
 | 78 | `manuscript_labels.py:773` | raw codes / labels leak | W | pe_validators_reader_labels (w2b:693) | MISSING | IMPL | — |

@@ -201,6 +201,44 @@ def test_projection_works_without_results_question_or_exact_count(
     assert context.variable("score").ordinal_levels == [0, 1, 2]
 
 
+def test_record_calibration_uses_native_metrics(ctx):
+    results(ctx, estimates=[dict(id="slope", label="Calibration", measure="calibration_slope", estimate=0.8, method="validation")])
+    write(ctx, MANUSCRIPT, "## Results\n\nThe calibration slope was above 1.\n")
+    assert codes(ctx, "calibration_direction") == ["calibration_direction_mismatch"]
+    assert codes(ctx, "calibration_direction", from_records=True) == ["calibration_direction_mismatch"]
+
+
+def test_record_independence_checks_declared_outcome(ctx, records):
+    protocol, _ = records
+    protocol["sensitivity_variants"][0]["change"] = "endpoint"
+    freeze(ctx, protocol)
+    assert set(codes(ctx, "robustness_independence", from_records=True)) == {
+        "robustness_variant_repeats_primary", "validator_input_missing",
+    }
+
+
+def test_record_counts_match_latest_survival_call(ctx, records):
+    protocol, journal = records
+    args = protocol["method"]["arguments"]
+    call = dict(
+        tool=protocol["method"]["tool"], database="miiv",
+        arguments=args | {"model": args["model"] | {"event": "alternative"}},
+    )
+    covariate = dict(label="score", estimate=1.3, supported=True)
+    primary = dict(label="signal", estimate=0.8, supported=True)
+    latest = call | {"arguments": None, "effective_arguments": call["arguments"], "estimates": [covariate, primary]}
+    journal["analyses"] = [call | {"estimates": [covariate]}, latest]
+    write(ctx, JOURNAL, journal)
+    write(ctx, MANUSCRIPT, "## Results\n\nWe ran three independent sensitivity analyses.\n")
+    expected = {"sensitivity_count_mismatch", "validator_input_missing"}
+    assert set(codes(ctx, "sensitivity_counts", from_records=True)) == expected
+    write(ctx, MANUSCRIPT, "## Results\n\nWe ran two independent sensitivity analyses.\n")
+    assert codes(ctx, "sensitivity_counts", from_records=True) == ["validator_input_missing"]
+    journal["analyses"].reverse()
+    write(ctx, JOURNAL, journal)
+    assert set(codes(ctx, "sensitivity_counts", from_records=True)) == expected
+
+
 def test_missing_producer_advisories(ctx):
     for names, producer in [
         (("event_semantics", "physiologic_zeros"), "R3 aggregate audit (G4b)"),
