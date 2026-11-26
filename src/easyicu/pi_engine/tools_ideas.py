@@ -39,6 +39,7 @@ _SHORT_DB = {"mimic-iv": "miiv", "miiv": "miiv", "eicu-crd": "eicu", "eicu": "ei
 _CONSTRUCTS = frozenset({"eligibility", "exposure", "outcome", "adjustment"})
 _STATUSES = frozenset({"available", "derivable", "absent", "unknown"})
 _SIG_KEYS = ("population", "exposure", "comparator_or_unit", "outcome", "time_zero")
+_QUOTE_KEYS = ("citation_key", "source_text", "source_quote", "quote")
 
 
 class IdeasGenerateParams(BaseModel):
@@ -100,7 +101,29 @@ def _clean_signal(raw: Any, fallback: dict[str, Any] | None) -> dict[str, Any] |
     return {**out, "direction": src["direction"], "estimand": src["estimand"]}
 
 
-def _clean_claims(raw: Any, allowed_dbs: set[str]) -> list[dict[str, Any]]:
+def _verify_quote(quote: Any, source: Any) -> dict[str, Any]:
+    if not isinstance(source, str) or not source.strip():
+        return {"quote_verified": False, "quote_reason": "missing_source"}
+    if not isinstance(quote, str) or not quote.strip():
+        return {"quote_verified": False, "quote_reason": "missing_quote"}
+    q, s = " ".join(quote.split()), " ".join(source.split())
+    if q in s:
+        return {"quote_verified": True, "quote_reason": "ok"}
+    why = "case_mismatch" if q.lower() in s.lower() else "quote_not_found"
+    return {"quote_verified": False, "quote_reason": why}
+
+
+def _src_text(m: Any) -> str:
+    parts = (m.citation.title, m.citation.venue, m.citation.relevance, m.source_text)
+    return " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+
+
+def _clean_claims(
+    raw: Any,
+    allowed_dbs: set[str],
+    src_texts: Mapping[str, str] | None = None,
+    checks: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
         return []
     claims, seen = [], set()
@@ -113,6 +136,11 @@ def _clean_claims(raw: Any, allowed_dbs: set[str]) -> list[dict[str, Any]]:
         if db and db in allowed_dbs and c in _CONSTRUCTS and st in _STATUSES and (db, c) not in seen:
             seen.add((db, c))
             claims.append({"database": db, "construct": c, "status": st, "evidence": ev_clean})
+            if checks is not None and any(k in item for k in _QUOTE_KEYS):
+                ck = str(item.get("citation_key") or "").strip()
+                q = item.get("source_quote") or item.get("quote")
+                txt = item.get("source_text") or (src_texts or {}).get(ck)
+                checks[f"{db}:{c}"] = _verify_quote(q, txt)
     return claims
 
 
@@ -162,7 +190,7 @@ def _run_topic_only(params: IdeasGenerateParams, llm: Any) -> list[dict[str, Any
     return ideas
 
 
-def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[dict[str, Any]]:
+def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_out: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     src = ctx.source
     embedded = _extract_signal(params.topic) or src.get("primary_signal")
     raw_dbs = params.databases or list(src.get("databases") or ("MIMIC-IV", "eICU-CRD"))
@@ -189,6 +217,7 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[d
         )
     lit_map = {i.literature_idea_id: i for i in dry.literature_ideas}
     src_pmid = {m.citation.key: m.citation.pmid for m in materials if m.citation.pmid}
+    src_texts = {m.citation.key: _src_text(m) for m in materials if m.citation.key}
     avail_probe, ideas = src.get("availability_probe"), []
     for rec in dry.discovery_records[:3]:
         if (sig := _clean_signal(None, embedded)) is None:
@@ -204,11 +233,17 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[d
                 raw_claims = list(gmap.values()) if st != "blocked" else []
         pair = (lit.exposure_or_predictor, lit.outcome) if lit else ("", "")
         diff = (rec.prior_art.differentiators[0] if rec.prior_art.differentiators else None) or df_notes.get(pair) or rec.go_no_go_reason or rec.candidate_topic
+        c_chk: dict[str, dict[str, Any]] = {}
+        claims = _clean_claims(raw_claims, pilot_dbs, src_texts, c_chk)
+        if checks_out is not None:
+            quote = (lit.source_quote if lit else None) or rec.gap_evidence_quote
+            q_chk = _verify_quote(quote, src_texts.get(rec.citation_key))
+            checks_out[rec.literature_idea_id] = {**q_chk, "claim_quote_checks": c_chk}
         ideas.append({
             "idea_id": rec.literature_idea_id, "title": rec.candidate_topic,
             "rationale": (lit.rationale if lit else rec.go_no_go_reason) or rec.candidate_topic,
             "material_differentiator": str(diff).strip(), "cited_pmids": pmids,
-            "availability_claims": _clean_claims(raw_claims, pilot_dbs),
+            "availability_claims": claims,
             "go_no_go": rec.go_no_go if rec.go_no_go in _GO_NO_GO else None,
             "feasibility_tier": rec.feasibility_tier if rec.feasibility_tier in _TIERS else None,
             "primary_signal": sig,
@@ -219,7 +254,8 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any) -> list[d
 def _generate_ideas(params: IdeasGenerateParams, ctx: ToolContext) -> ToolResult:
     llm, backbone = _resolve_model(ctx.source)
     sha = re.sub(r"[^A-Za-z0-9._-]+", "", str(ctx.source.get("engine_commit_sha") or "").strip() or _git_sha())[:16] or "unknown"
-    ideas = _run_topic_only(params, llm) if params.arm == "topic_only" else _run_full(params, ctx, llm)
+    idea_checks: dict[str, dict[str, Any]] = {}
+    ideas = _run_topic_only(params, llm) if params.arm == "topic_only" else _run_full(params, ctx, llm, idea_checks)
     mv = next((v.strip() for v in (getattr(llm, "last_model_version", None), getattr(llm, "model_version", None), getattr(llm, "model", None), ctx.source.get("model_version"), backbone) if isinstance(v, str) and v.strip()), backbone)
     base_mv = _VER_RE.sub("-", mv).strip("/") or DEFAULT_BACKBONE
     ev_mv = base_mv[:100] if base_mv.endswith(f"/{sha}") else f"{base_mv[: max(1, 100 - len(sha) - 1)]}/{sha}"
@@ -229,7 +265,7 @@ def _generate_ideas(params: IdeasGenerateParams, ctx: ToolContext) -> ToolResult
     atomic_write(ctx.workspace / rel_path, json.dumps(evidence, indent=2) + "\n")
     return ToolResult(
         status="ok", summary=f"Generated ideas evidence for {params.arm} arm.",
-        data={"request_id": req_id, "arm": params.arm, "backbone": backbone, "model_version": mv, "engine_commit_sha": sha, "evidence_path": rel_path},
+        data={"request_id": req_id, "arm": params.arm, "backbone": backbone, "model_version": mv, "engine_commit_sha": sha, "evidence_path": rel_path, "idea_checks": idea_checks},
         files=[rel_path],
     )
 
