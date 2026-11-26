@@ -1311,7 +1311,9 @@ def _prediction_validation(
         try:
             calls = read_analysis(ctx)["analyses"]
             if not isinstance(calls, list) or not all(
-                isinstance(call, dict) for call in calls
+                isinstance(call, dict)
+                and (call.get("tool") is None or isinstance(call.get("tool"), str))
+                for call in calls
             ):
                 raise ValueError("Malformed analysis receipt")
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -1361,8 +1363,8 @@ def _prediction_validation(
             and item.n is not None
             and (
                 item.events <= 0
-                or item.events >= item.n
-                and "binary" in _normalized(item.method)
+                or item.events > item.n
+                or (item.events == item.n and "binary" in _normalized(item.method))
             )
         ):
             yield _issue(
