@@ -111,9 +111,20 @@ def _secret_key(key: str) -> bool:
 
 
 def _secret_text(text: str) -> bool:
+    prose = r"(?i:(?<![\w-])authorization)(?=[ \t]*:[ \t]+(?!bearer\b|basic\b|token\b)[a-z]+[ \t]+[a-z])"
+    text = re.sub(prose, "approval", text)
     if redact.string_contains_secret(text) or redact.redact_text_secrets(text) != text:
         return True
-    return any(map(_secret_key, re.findall(r"""[\w.-]+(?=["']?\s*[:=])""", text)))
+    provider = (
+        r"(?<![A-Za-z0-9])(?:sk-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16}|"
+        r"eyJ[\w-]{8,}(?:\.[\w-]{8,}){2})(?![A-Za-z0-9])"
+    )
+    marked = r"(?=[\w+/=]*[\d_+/=]|[A-Za-z]*[a-z][A-Za-z]*[A-Z])[\w.+/=-]{8,}"
+    auth = rf"\b(?i:bearer)[ \t]+[\w.+/=-]{{8,}}|\b(?i:basic|token|api[-_]?key)[ \t]+{marked}"
+    if re.search(provider, text, re.ASCII) or re.search(auth, text):
+        return True
+    assignment = rf"""[\w.-]+(?=["']?[ \t]*(?:=|:[\w+/=-]{{8,}}|:[ \t]*(?:["'][\w+/=-]{{8,}}|{marked})))"""
+    return any(map(_secret_key, re.findall(assignment, text)))
 
 
 def _artifact_id(key: str, value: Any) -> bool:
@@ -155,7 +166,7 @@ def safe_file_part(part: str) -> bool:
     """Check an artifact path component before disclosing its name."""
     stem = part.split(".", 1)[0]
     return bool(_FILE_PART.fullmatch(part)) and not (
-        _identifier(stem) or _secret_key(stem) or _secret_text(part) or _blob(part) or re.search(r"\d{5,}", part)
+        _identifier(stem) or any(map(_secret_key, part.split("."))) or _secret_text(part) or _blob(part) or re.search(r"\d{5,}", part)
     )
 
 
@@ -399,6 +410,8 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     changed, ids, raw_e, proj_e = False, [], [], []
     for item in estimates:
         mid, eid = item.get("model_id", ""), item.get("id", "")
+        if isinstance(eid, str) and _secret_text(eid):
+            raise ValueError("secret_blocked")
         if not _artifact_id("model_id", mid) or not re.fullmatch(f"{re.escape(mid)}_[a-z][a-z0-9_]{{0,63}}", eid):
             raise ValueError("identifier_key")
         m = {k: v for k, v in item.items() if k not in {"id", "model_id"}}
@@ -463,6 +476,8 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
     output = {"status": status, "summary": summary, "data": projected, "files": files}
     if status == "error" and isinstance(code, str) and _ERROR_CODE.fullmatch(code) and not _unsafe_text(code):
         output["error_code"] = code
+    elif status == "error" and "error_code" in payload:
+        redacted = True
     return output, "redacted" if redacted else "passed"
 
 

@@ -36,3 +36,47 @@ def test_keeps_benign_payload(ctx):
     data = {"key": "PEEP", "citation_key": "Demo", "mean": 8.1, "adjusted": True, "median": None}
     payload = {"status": "ok", "summary": "Adjusted respiratory model", "data": data, "files": ["results/model.json"]}
     assert guard_output(payload, ctx) == (payload, "passed")
+
+
+@pytest.mark.parametrize(("data", "files"), [
+    pytest.param({}, ["results/cohort_flow_AKIAFAKEFAKEFAKEFAKE.json"], id="provider-file"),
+    pytest.param({"id": "m1_AKIAFAKEFAKEFAKEFAKE"}, [], id="provider-artifact"),
+    pytest.param({"id": "AKIAFAKEFAKEFAKEFAKE"}, [], id="bare-provider-artifact"),
+    pytest.param({"estimates": [{"id": "m1_ghp_fakefakefakefakefake", "model_id": "m1", "n": 20}],
+                  "tables": []}, [], id="provider-estimate"),
+    pytest.param({}, ["results/run_sk-fakefakefakefakefake.json"], id="provider-sk"),
+    pytest.param({}, ["results/run_ghp_fakefakefakefakefake.json"], id="provider-github"),
+    pytest.param({}, ["results/my.api_key.json"], id="dotted-file"),
+    pytest.param({"estimates": [], "tables": [{"id": "my.api_key", "title": "Summary",
+                                               "columns": ["group"], "rows": []}]}, [], id="dotted-table"),
+])
+def test_review_rejects_unsafe_metadata(ctx, data, files):
+    _, decision = guard_output({"status": "ok", "data": data, "files": files}, ctx)
+    assert decision == "blocked"
+
+
+@pytest.mark.parametrize(("message", "decision"), [
+    pytest.param("First dialysis session: lactate fell", "passed", id="session-prose"),
+    pytest.param("Prior authorization: required for transfer", "passed", id="authorization-prose"),
+    pytest.param("Dialysis session: completed", "passed", id="single-word-prose"),
+    pytest.param("Patient received basic monitoring", "passed", id="basic-prose"),
+    pytest.param("session: mock_cookie", "blocked", id="colon-assignment"),
+    pytest.param("authorization=mock", "blocked", id="equals-assignment"),
+    pytest.param("Authorization: Basic demovalue", "blocked", id="authorization-header"),
+    pytest.param("Auth failed: Bearer tok_demo_1234", "blocked", id="embedded-bearer"),
+    pytest.param("Sent Basic dXNlcjpwYXNz", "blocked", id="embedded-basic"),
+])
+def test_review_scans_messages(ctx, message, decision):
+    payload = {"status": "ok", "data": {"msg": message}}
+    result, actual = guard_output(payload, ctx)
+    assert actual == decision
+    if decision == "passed":
+        assert result["data"] == payload["data"]
+
+
+def test_review_marks_dropped_error_code(ctx):
+    payload = {"status": "error", "error_code": "ghp_fakefakefakefakefake",
+               "summary": "Tool failed", "data": {}, "files": []}
+    result, decision = guard_output(payload, ctx)
+    assert decision == "redacted"
+    assert "error_code" not in result and result["summary"] == payload["summary"]
