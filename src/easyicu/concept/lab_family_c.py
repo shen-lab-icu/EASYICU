@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from pyarrow import ArrowInvalid
 
 MEASURED_GAP = "family_c_measured_gap"
 PANEL_GAP = "family_c_panel_gap"
@@ -11,6 +12,40 @@ _EICU = {"sodium": "na", "chloride": "cl", "bicarbonate": "bicar", "HCO3": "bica
 _MIMIC = {50983: "na", 50902: "cl", 50882: "bicar"}
 _SIC = {469: "na", 450: "cl", 456: "bicar"}
 _BOUNDS = {"na": (110, 165), "cl": (80, 130), "bicar": (5, 50)}
+_OPTIONAL_COLUMNS = {
+    "labmeasurenamesystem",
+    "specimen_id",
+    "labevent_id",
+    "laboratorytype",
+}
+
+
+def source_table_loader(load_table, callback):
+    """Retry missing optional projections in older extracts for family C recipes."""
+    if callback not in GAP_CALLBACKS and callback != "family_c_eicu_calcium":
+        return load_table
+
+    def read(table, *, columns, filters, verbose):
+        while True:
+            try:
+                return load_table(
+                    table, columns=columns, filters=filters, verbose=verbose
+                )
+            except ArrowInvalid as error:
+                missing = next(
+                    (
+                        col
+                        for col in columns or ()
+                        if col.casefold() in _OPTIONAL_COLUMNS
+                        and f"FieldRef.Name({col})".casefold() in str(error).casefold()
+                    ),
+                    None,
+                )
+                if missing is None:
+                    raise
+                columns = [col for col in columns if col != missing]
+
+    return read
 
 
 def _unit(frame, column):

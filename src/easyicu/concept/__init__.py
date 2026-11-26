@@ -38,6 +38,7 @@ from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
 from .lab_family_c import GAP_CALLBACKS as _FAMILY_C_GAP_CALLBACKS
 from .lab_family_c import prepare_gap as _prepare_family_c_gap
+from .lab_family_c import source_table_loader as _family_c_source_loader
 from .mimic_ventilation import validate_chart_vent_definition, ventilation_episodes
 from .callbacks import ConceptCallbackContext, execute_concept_callback
 from .availability_signal import (
@@ -3776,6 +3777,7 @@ class ConceptResolver:
                             ) and use_duckdb_aggregation:
                                 _convert_unit_callback_for_duckdb = True
                     
+                    load_source_table = _family_c_source_loader(data_source.load_table, source.callback)
                     if use_duckdb_aggregation:
                         # 使用DuckDB层聚合
                         from ..datasource import load_bucketed_table_aggregated
@@ -4308,14 +4310,14 @@ class ConceptResolver:
                                 # No top-level Parquet set (a bucket root or a CSV):
                                 # this table is routed to the raw path, which
                                 # applies the same bounds and window.
-                                table = data_source.load_table(
+                                table = load_source_table(
                                     source.table,
                                     columns=extra_columns if extra_columns else None,
                                     filters=filters, verbose=verbose
                                 )
                                 frame = table.data.copy()
                         else:
-                            table = data_source.load_table(
+                            table = load_source_table(
                                 source.table,
                                 columns=extra_columns if extra_columns else None,
                                 filters=filters, verbose=verbose
@@ -4323,7 +4325,7 @@ class ConceptResolver:
                             frame = table.data.copy()
                     else:
                         # 原始加载路径
-                        table = data_source.load_table(
+                        table = load_source_table(
                             source.table, 
                             columns=extra_columns if extra_columns else None,
                             filters=filters, 

@@ -187,3 +187,11 @@ def test_calcium_normalizes_before_bounds_and_correction(tmp_path, db):
     out = _load(tmp_path, db, "corrected_calcium", "ca", "alb")
     assert _values(out, "ca") == pytest.approx([8.508, 8.016, 10.02, 10, 8])
     assert _values(out, "corrected_calcium") == pytest.approx([8.816, 8.816])
+
+
+def test_eicu_calcium_without_system_unit_column(tmp_path):
+    _write_eicu(tmp_path, [(1, 10, "calcium", 9, 1, 10, "", None)])
+    path = tmp_path / "lab.parquet"
+    lab = pd.read_parquet(path).drop(columns="labmeasurenamesystem")
+    lab.to_parquet(path, index=False)
+    assert _values(_load(tmp_path, "eicu", "ca", native=True), "ca") == [9]
