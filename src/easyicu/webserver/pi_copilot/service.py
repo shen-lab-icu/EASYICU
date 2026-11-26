@@ -2813,7 +2813,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # binds another one ends an abandoned folder selection.
         source_before_turn = self._registered_source_identity(record)
         resolve_question_source = (
-            record.agent_mode == "research"
+            not engine_pi
+            and record.agent_mode == "research"
             and record.data_source_authorization.status == "pending"
             and message_origin == "typed"
             and not regenerate_user_entry_id
@@ -2822,7 +2823,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             and message_intent in {None, "implement_scientific_question"}
             and infer_research_entry_intent(provider_text) in {"implement_scientific_question", "data_first_entry"}
         )
-        if prepared_input.registered_source is not None:
+        if not engine_pi and prepared_input.registered_source is not None:
             record = self._bind_registered_source_from_message(
                 record,
                 source=prepared_input.registered_source,
@@ -2833,7 +2834,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # action, instead of forcing a second identical confirmation click.
         # The helper still requires an exact validated registry-path match.
         prior_authorization = record.data_source_authorization.model_dump(mode="json")
-        if not resolve_question_source:
+        if not engine_pi and not resolve_question_source:
             self._confirm_registered_source_selected_in_turn(record, user_message=provider_text)
         self._end_selection_superseded_in_turn(
             record,
@@ -3267,7 +3268,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 refreshed.pi_session_file = (
                     str(state.get("session_file") or "") or refreshed.pi_session_file
                 )
-                if not resolve_question_source:
+                if not engine_pi and not resolve_question_source:
                     self._confirm_registered_source_selected_in_turn(refreshed, user_message=provider_text)
                 self._end_selection_superseded_in_turn(
                     refreshed,
