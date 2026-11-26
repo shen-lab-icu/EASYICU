@@ -450,6 +450,8 @@ async function runSingleAgent(
 		"guard_hook.ts",
 	);
 	const guardExt = Object.prototype.hasOwnProperty.call(process.env, "EASYICU_PI_GUARD_HOOK")
+		? String(process.env.EASYICU_PI_GUARD_HOOK ?? "").trim()
+		: defaultGuardExt;
 	let guardVerified = false;
 	try {
 		guardVerified = fs.statSync(guardExt).isFile() && createHash("sha256").update(fs.readFileSync(guardExt)).digest("hex") === "6c1881d5d6168db319e7aec0277950e1de4bdefcd6fa01d7ab0f92e36764c2d6";
