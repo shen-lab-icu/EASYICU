@@ -361,19 +361,22 @@ def test_cohort_failure_carries_a_masked_cause(tools_data, context, demo_stub, m
     assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError: cohort # unreadable at <path>"}
 
 
-@pytest.mark.parametrize("source", ["miiv", "miiv_demo", "eicu"])
+@pytest.mark.parametrize("source", ["miiv", "miiv_demo", "eicu", "hirid"])
 def test_concept_pin_discovery_matches_bound_source(context, source):
     from easyicu.concept.interval_nee import KEY as interval_nee
     from easyicu.pi_engine.registry import dispatch
 
     context.source["database"] = source
     kdigo = "mimic_code_v3_0_1" if source == "miiv" else None
-    nee = interval_nee if source != "eicu" else None
+    nee = interval_nee if source in ("miiv", "miiv_demo") else None
     keys = "kdigo_aki kdigo_creat kdigo_uo kdigo_creatinine_input kdigo_urine_input"
     expected = dict.fromkeys(keys.split(), kdigo)
-    expected.update(sep3="zero_baseline", age=None, norepi_equiv=nee)
+    sep3 = None if source == "hirid" else "zero_baseline"
+    expected.update(sep3=sep3, age=None, norepi_equiv=nee)
     for key, variant in expected.items():
         data = dispatch("pe_concepts_get", {"key": key}, context)["data"]
+        if source == "hirid" and key == "sep3":
+            assert data["available"] is False
         versions = data.get("definition_versions", {})
         param = data.get("definition_versions_parameter")
         if variant:

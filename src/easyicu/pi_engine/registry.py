@@ -359,7 +359,8 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                     from ..api.concepts import registered_definition_versions
 
                     data = public["data"]
-                    if versions := registered_definition_versions(data["key"], data["database"]):
+                    versions = registered_definition_versions(data["key"], data["database"])
+                    if versions and data.get("available"):
                         data["definition_versions"] = versions
                         data["definition_versions_parameter"] = (
                             "ConceptColumn.definition_versions"
