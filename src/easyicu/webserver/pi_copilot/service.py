@@ -2791,7 +2791,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if record.session_id in self._busy_sessions:
                     # Admission records text only, before any source mutation or
                     # inference. A queued approval cannot acquire future scope.
-                    if (prepared_input.registered_source is not None
+                    if not engine_pi and (prepared_input.registered_source is not None
                         or explicitly_confirms_easyicu_registered_source(provider_text)
                         or is_analyse_both_reply(provider_text)
                         or infer_explicit_turn_actions(provider_text)):
@@ -2845,10 +2845,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             != prior_authorization
         ):
             self._save_record(record)
-        requested_actions = frozenset(
+        requested_actions = frozenset() if engine_pi else frozenset(
             str(item).strip() for item in allowed_actions if str(item).strip()
         )
-        inferred_actions = infer_explicit_turn_actions(provider_text)
+        inferred_actions = frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
         if message_origin == MODEL_OPTION_MESSAGE_ORIGIN:
             # The host marked this text as a clicked option the model wrote.
             # Text inference only proves what the model composed, not what
@@ -3004,7 +3004,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 # Read the original host metadata, not the retry request's
                 # claim about who wrote the text. Legacy turns have no proof.
                 message_origin = str(regenerate_target.get("message_origin") or "unknown")
-            inferred_actions = infer_explicit_turn_actions(provider_text)
+            inferred_actions = frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
             if message_origin != "typed":
                 inferred_actions = inferred_actions - PRIVILEGED_ONE_SHOT_TURN_ACTIONS
             requested_actions = (requested_actions - PRIVILEGED_ONE_SHOT_TURN_ACTIONS) | (
