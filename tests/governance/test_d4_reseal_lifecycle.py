@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools/reseal_concept_dict.py"
 FILES = (
     "src/easyicu/data/concept-dict.LOCK.json",
+    "src/easyicu/data/concept-digests.LOCK.json",
     "src/easyicu/research_agent/orchestration/profiles.py",
     "src/easyicu/research_agent/providers/client_trust.py",
 )

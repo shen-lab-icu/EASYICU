@@ -69,6 +69,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LOCK = "src/easyicu/data/concept-dict.LOCK.json"
+DIGEST_LOCK = "src/easyicu/data/concept-digests.LOCK.json"
 PROFILES = "src/easyicu/research_agent/orchestration/profiles.py"
 CLIENT_TRUST = "src/easyicu/research_agent/providers/client_trust.py"
 CONCEPT_DICT = "src/easyicu/data/concept-dict.json"
@@ -270,17 +271,37 @@ print(json.dumps({"current_profiles": len(current), "problems": problems}))
 """
 
 
-def verify_pins(root: Path) -> dict:
+def _source_json(root: Path, script: str) -> dict:
     """Check every current pin against the LOCK in a fresh interpreter (no module cache)."""
-    env = {**os.environ, "PYTHONPATH": str(root / "src")}
-    proc = subprocess.run([sys.executable, "-c", VERIFY, str(root)], capture_output=True, text=True, env=env, cwd=root)
+    paths = [str(root / "src"), os.environ.get("PYTHONPATH", "")]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
+    proc = subprocess.run([sys.executable, "-c", script, str(root)], capture_output=True, text=True, env=env, cwd=root)
     if proc.returncode != 0:
         return {"current_profiles": 0, "problems": [f"verifier failed: {proc.stderr.strip().splitlines()[-1:]}"]}
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-# A directory fsync some filesystems do not support; any other error (EIO,
-# ENOSPC, ...) means the rename may not be durable and fails the step.
+def verify_pins(root: Path) -> dict:
+    return _source_json(root, VERIFY)
+
+
+def render_concept_digests(root: Path) -> str:
+    script = """
+import json
+from easyicu.concept import definition_identity as identity
+entries = {}
+for key, entry in identity._definition_entries().items():
+    if isinstance(entry, dict):
+        entries[key] = dict(definition_id=identity.resolve_definition_id(key),
+                            concept_definition_digest=identity.concept_definition_digest(key))
+print(json.dumps(entries))
+"""
+    entries = _source_json(root, script)
+    if isinstance(entries.get("problems"), list):
+        raise ResealError("concept digest rendering failed")
+    return json.dumps(entries, indent=2, sort_keys=True) + "\n"
+
+
 _DIR_FSYNC_UNSUPPORTED = {errno.EINVAL, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}
 
 
@@ -484,6 +505,18 @@ def apply(root: Path, *, consent: str, label: str, locked_at: str, source_commit
                              source_commit=source_commit)
 
 
+def _reseal_digests_locked(root: Path) -> dict:
+    raw = render_concept_digests(root).encode()
+    path = root / DIGEST_LOCK
+    if not path.exists():
+        _write_atomic(path, raw)
+    elif path.read_bytes() == raw:
+        raise ResealError("concept digest LOCK already current")
+    else:
+        _apply_targets(root, {DIGEST_LOCK: raw}, verify=False)
+    return {"concepts": len(json.loads(raw))}
+
+
 def _apply_locked(root: Path, *, consent: str, label: str, locked_at: str,
                   source_commit: str) -> dict:
     state = plan(root)
@@ -506,15 +539,21 @@ def _apply_locked(root: Path, *, consent: str, label: str, locked_at: str,
         PROFILES: new_profiles.encode("utf-8"),
         CLIENT_TRUST: new_trust.encode("utf-8"),
         LOCK: new_lock.encode("utf-8"),
+        DIGEST_LOCK: render_concept_digests(root).encode("utf-8"),
     }
+    result = _apply_targets(root, targets, verify=True)
+    return {"generation": gen, "changed": state["changed"], "verify": result}
+
+
+def _apply_targets(root: Path, targets: dict[str, bytes], *, verify: bool) -> dict | None:
     journal = None
     try:
         originals = {rel: (root / rel).read_bytes() for rel in targets}
         journal = _write_journal(root, originals, targets)
         for rel, raw in targets.items():
             _write_atomic(root / rel, raw)
-        result = verify_pins(root)
-        if result["problems"]:
+        result = verify_pins(root) if verify else None
+        if result and result["problems"]:
             raise ResealError("pins disagree after writing: " + "; ".join(result["problems"]),
                               reason="reseal_pins_disagree")
     except BaseException as exc:
@@ -547,7 +586,7 @@ def _apply_locked(root: Path, *, consent: str, label: str, locked_at: str,
         ) from exc
     journal.unlink()
     _fsync_dir(root)
-    return {"generation": gen, "changed": state["changed"], "verify": result}
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -560,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", default="")
     parser.add_argument("--locked-at", default="")
     parser.add_argument("--source-commit", default="")
+    parser.add_argument("--digests-only", action="store_true")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.recover:
@@ -570,6 +610,26 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"restored: {', '.join(out['restored'])}")
         return 0
+    if args.digests_only:
+        try:
+            if args.apply:
+                if not args.consent.strip():
+                    raise ResealError("--consent with the user's own words is required")
+                with _Lifecycle(root):
+                    _refuse_pending_journal(root)
+                    print(json.dumps(_reseal_digests_locked(root)))
+            else:
+                live = json.loads(render_concept_digests(root))
+                lock = root / DIGEST_LOCK
+                old = json.loads(lock.read_bytes()) if lock.exists() else {}
+                print("added", len(live.keys() - old.keys()))
+                print("removed", len(old.keys() - live.keys()))
+                print("changed", sum(live[k] != old[k] for k in live.keys() & old.keys()))
+        except (ResealError, OSError, ValueError) as exc:
+            print(exc if isinstance(exc, ResealError) else type(exc).__name__, file=sys.stderr)
+            return 1
+        return 0
+
     state = plan(root)
     print(f"root: {root}")
     if (root / RECOVERY_JOURNAL).exists():

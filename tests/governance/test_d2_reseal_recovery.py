@@ -19,6 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     "src/easyicu/data/concept-dict.LOCK.json",
+    "src/easyicu/data/concept-digests.LOCK.json",
     "src/easyicu/research_agent/orchestration/profiles.py",
     "src/easyicu/research_agent/providers/client_trust.py",
 )
@@ -64,7 +65,7 @@ def _fail_on_nth_replace(monkeypatch, tool, n):
     return seen
 
 
-@pytest.mark.parametrize("n", [1, 2, 3])
+@pytest.mark.parametrize("n", [1, 2, 3, 4])
 def test_a_failure_mid_way_restores_the_full_old_state(root, monkeypatch, n):
     tool = _tool()
     before = _digests(root)

@@ -162,6 +162,7 @@ jobs:
           # Kept serial and unfiltered: it asserts on runner selection itself.
           mkdir -p ci-receipts
           pytest tests/research_agent/execution/test_runner.py -q -rs -m "" --junitxml=ci-receipts/runner-results.xml
+          pytest tests/governance/test_concept_definition_digests.py -q -rs -m "" --junitxml=ci-receipts/definition-governance-results.xml
 
       - name: Run test suite shard
         run: |
