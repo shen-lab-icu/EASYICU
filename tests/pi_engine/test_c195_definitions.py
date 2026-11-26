@@ -255,3 +255,68 @@ def test_definitions_survive_cohort_suppression_without_bypassing_guard(syntheti
     definitions[0]["population_rules"]["stay_id"] = 1
     _, decision = guard_output(result, synthetic)
     assert decision == "blocked"
+
+
+def test_public_definition_ids(synthetic):
+    from easyicu.concept.definition_identity import resolve_definition_id
+    from easyicu.pi_engine.builder_definitions import definition_record
+
+    expected = {
+        "lact": "lact@v1",
+        "sep3": "sep3@2016",
+        "sep3_sofa1": "sep3@2016",
+        "kdigo_aki": "kdigo_aki@reference_and_source_native_v2",
+        "sofa2": "sofa2@2025",
+    }
+    for key, definition_id in expected.items():
+        assert (
+            definition_record(key, population_rules=None)["definition_id"]
+            == definition_id
+        )
+    for key in ("population", "synthetic_signal"):
+        record = definition_record(key, population_rules=None)
+        assert (
+            "definition_id" not in record
+            and "definition_id" not in record["null_reasons"]
+        )
+    version = resolve_definition_id("crrt_mode_input").rsplit("@", 1)[1]
+    record = definition_record("crrt_mode_input", population_rules={})
+    assert record["definition_id"] == f"crrt_mode_input@sha1-{version[:12]}"
+    assert record["rule_elements"]["code_list"]["value"] == f"sha1-{version[:12]}"
+    payload = _build(synthetic)
+    payload["data"]["definitions"] = [record]
+    projected, guard = guard_output(payload, synthetic)
+    assert guard == "passed"
+    assert (
+        projected["data"]["definitions"][0]["definition_id"] == record["definition_id"]
+    )
+
+
+def test_receipts_and_methods_only_disclose_guarded_concepts(synthetic, monkeypatch):
+    from easyicu.pi_engine.builder_definitions import definition_record
+    from easyicu.pi_engine.receipts import read_analysis, record_analysis
+
+    receipt = RunReceipt(synthetic, {}, {BUILD})
+    assert "concept_definitions" not in read_receipt(synthetic.workspace)
+    legacy = _build(synthetic, recorded=True)
+    receipt.record_tool(BUILD, legacy)
+    assert "concept_definitions" not in read_receipt(synthetic.workspace)
+    assert "concept_definitions" not in read_analysis(synthetic)
+
+    alias = _build(synthetic, key="sep3_sofa1", name="alias_table", recorded=True)
+    assert alias["guard"] == "passed"
+    receipt.record_tool(BUILD, alias)
+    blocked_data = {
+        **alias["data"],
+        "definitions": [definition_record("sofa2", population_rules={})],
+    }
+    for status, guard in (("ok", "blocked"), ("error", "passed")):
+        rejected = {**alias, "status": status, "guard": guard, "data": blocked_data}
+        receipt.record_tool(BUILD, rejected)
+        record_analysis(synthetic, BUILD, {}, rejected)
+    expected = {"sep3_sofa1": "sep3@2016"}
+    assert read_receipt(synthetic.workspace)["concept_definitions"] == expected
+    assert read_analysis(synthetic)["concept_definitions"] == expected
+    methods = _manuscript(synthetic, monkeypatch)
+    assert "- `sep3_sofa1` (`sep3@2016`)" in methods
+    assert "Definition id =" not in methods

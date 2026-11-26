@@ -62,6 +62,21 @@ def write_cohort_flow(
     return f"results/{filename}"
 
 
+def _record_concept_definitions(receipt: dict[str, Any], definitions: Any) -> None:
+    concepts = {
+        row["key"]: definition_id
+        for row in (definitions if isinstance(definitions, list) else ())
+        if is_definition_record(row)
+        and row["key"] != "population"
+        and isinstance(definition_id := row.get("definition_id"), str)
+        and definition_id
+    }
+    if concepts:
+        receipt["concept_definitions"] = dict(
+            sorted({**receipt.get("concept_definitions", {}), **concepts}.items())
+        )
+
+
 class RunReceipt:
     def __init__(
         self,
@@ -132,6 +147,7 @@ class RunReceipt:
                         call.update(
                             definitions=data["definitions"], path=data.get("path")
                         )
+                        _record_concept_definitions(self._receipt, data["definitions"])
                 for rel in result.get("files", []):
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
@@ -272,6 +288,7 @@ def record_analysis(
                 journal["tables"][path] = typed
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
+                    _record_concept_definitions(journal, definitions)
                     try:
                         fingerprint = {
                             "concept_dict_fingerprint": compute_concept_dict_fingerprint().to_dict()

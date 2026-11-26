@@ -4,6 +4,7 @@ import re
 from typing import Literal, TypedDict, get_args
 
 from easyicu.concept.catalog import CONCEPT_GROUPS_INTERNAL
+from easyicu.concept.definition_identity import resolve_definition_id
 from easyicu.concept.export_metadata import metadata_definition_for_concept
 from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES, CONCEPT_OUTPUT_LOAD_SOURCES
 from easyicu.resources import registered_definition
@@ -149,7 +150,7 @@ _REQUIRED = frozenset({
 })
 _OPTIONAL = frozenset({
     "terminal_clipping", "unit_validation", "availability", "missing_components",
-    "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements",
+    "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements", "definition_id",
 })
 _ABSENCE_FIELDS = ("absence", "absence_rule", "absence_assessment", "sepsis_definition")
 _OPTIONAL |= frozenset(_ABSENCE_FIELDS)
@@ -161,6 +162,21 @@ def is_definition_record(value: object) -> bool:
         and isinstance(value["key"], str) and isinstance(value["population_rules"], dict)
         and isinstance(value["null_reasons"], dict)
     )
+
+
+def _resolve_public_definition_id(key: str, source_concept: str | None) -> str | None:
+    for candidate in filter(None, (key, source_concept)):
+        try:
+            resolved = resolve_definition_id(candidate)
+        except KeyError:
+            continue
+        concept, version = resolved.rsplit("@", 1)
+        return (
+            f"{concept}@sha1-{version[:12]}"
+            if re.fullmatch(r"[0-9a-fA-F]{40}", version)
+            else resolved
+        )
+    return None
 
 
 def definition_record(key, population_rules, *, window="stay-level", aggregation="none",
@@ -207,6 +223,8 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
         if field in producer:
             record[field] = producer[field]
     if not population:
+        if definition_id := _resolve_public_definition_id(key, record["source_concept"]):
+            record["definition_id"] = definition_id
         registered = registered or registered_definition(record["source_concept"])
         record["rule_elements"] = _rule_elements(record, producer, registered, declare or {}, executed)
     return record
@@ -266,10 +284,15 @@ def render_definitions(builds: list[dict], roles: dict[str, str] | None = None) 
             fields = (
                 f"{key.replace('_', ' ').capitalize()} = "
                 f"{reasons[key] if value is None else _display(value)}"
-                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements", "role"} and (value is not None or key in reasons)
+                for key, value in record.items() if key not in {"key", "null_reasons", "rule_elements", "role", "definition_id"} and (value is not None or key in reasons)
             )
             label = f"{record['key']} [{role}]" if role else record["key"]
-            lines.append(f"- **{label}** ({build['path']}). " + " | ".join(fields))
+            definition_id = record.get("definition_id")
+            if definition_id:
+                label = f"`{record['key']}` (`{definition_id}`)" + (f" [{role}]" if role else "")
+            else:
+                label = f"**{label}**"
+            lines.append(f"- {label} ({build['path']}). {' | '.join(fields)}")
             if record["key"] != "population" and (rules := record.get("rule_elements")):
                 slots = []
                 for slot, rule in rules.items():

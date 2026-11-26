@@ -372,3 +372,13 @@ def test_checklist_receives_markdown_exhibits(source, render, monkeypatch):
     monkeypatch.setattr(tools_results, "_markdown_exhibits", lambda *_: "## Tables\nSynthetic exhibit")
     monkeypatch.setattr(tools_results, "_reporting_advice", lambda text, _: {"exhibits_checked": "## Tables" in text})
     assert render(source[0])[1]["advisory"]["exhibits_checked"]
+
+
+def test_legacy_methods_preserve_heading():
+    from easyicu.pi_engine.builder_definitions import render_definitions
+
+    path = "tables/synthetic.parquet"
+    assert (
+        render_definitions([{"path": path, "definitions": [{"key": "lact"}]}])
+        == f"- **lact** ({path}). "
+    )
