@@ -680,6 +680,10 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
         f"\n\nAnalysis status: {coverage['analysis_status']}.\n\n"
         f"Engine provenance: {_display(provenance) or 'not recorded'}."
     )
+    sections["Statistical analysis"] += (
+        "\n\nLeakage screening: advisory screen; does not guarantee absence of leakage"
+        " (omits H1-H3 proxies, partial/lambda aliases, inter-procedural/dynamic flows)."
+    )
     return "".join(f"\n\n### {heading}\n\n{body}" for heading, body in sections.items())
 
 
