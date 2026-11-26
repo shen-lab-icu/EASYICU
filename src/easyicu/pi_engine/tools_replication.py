@@ -186,22 +186,18 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
                     status="not_estimable", reason="primary_definitions_unavailable", concept_gaps=gaps,
                 )
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
-            cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
+            table_cols = spec.table().concepts
+            cols = (*table_cols, *(e.outcome for e in (spec.endpoints or ())))
             for c in cols:
-                if c.key in {"los_icu", "los_hosp"} and c in spec.table().concepts:
-                    rules = records.get(c.key, {}).get("rule_elements") or {}
-                    censoring = rules.get("censoring") or {}
-                    if censoring.get("value") != c.los_death or censoring.get("applied") is not True:
-                        return _DatabaseResult(
-                            status="not_estimable", reason="frozen_definition_mismatch",
-                            concept_gaps=gaps, definition_differences=diffs,
-                        )
                 reasons = diffs.get(c.key, ())
-                if (
-                    c.aggregation is not None and c in spec.table().concepts
-                    and c.aggregation != records.get(c.key, {}).get("aggregation")
-                ):
-                    reasons = ("aggregation_mismatch", *reasons)
+                if c in table_cols:
+                    record = records.get(c.key, {})
+                    if c.aggregation is not None and c.aggregation != record.get("aggregation"):
+                        reasons = ("aggregation_mismatch", *reasons)
+                    if c.key in {"los_icu", "los_hosp"}:
+                        censoring = (record.get("rule_elements") or {}).get("censoring") or {}
+                        if censoring.get("value") != c.los_death or censoring.get("applied") is not True:
+                            reasons = (*reasons, "los_death_mismatch")
                 for r in reasons:
                     if getattr(c, _ALIAS.get(r[:-9], r[:-9]), None):
                         return _DatabaseResult(
