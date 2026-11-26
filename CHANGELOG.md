@@ -11,6 +11,10 @@
   eICU `ventilator` with a `ValueError`. The default module selection includes both.
   See `docs/extraction_resource_strategy.md`, item 12.
 
+### Definition changes
+
+- `driving_pres_controlled@v1 → @v2`: MIMIC-IV pairs native plateau and preceding PEEP in a fresh controlled episode before hourly aggregation. eICU and eICU Demo retain their controlled-sequence mapping because the verification found no controlled-sequence evidence. See S2941 D3 and [MIMIC-IV ventilator settings](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts_postgres/measurement/ventilator_setting.sql). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.

@@ -35471,6 +35471,7 @@
   }
  },
  "driving_pres_controlled": {
+   "definition_version": "v2",
   "min": 0,
   "max": 60,
   "unit": [
