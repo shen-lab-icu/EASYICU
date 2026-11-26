@@ -403,10 +403,11 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
         ):
             yield _calibration_finding()
         return
+    producer = _MISSING_PRODUCERS["calibration_direction"]
     try:
         document = _read_results(ctx)
     except FileNotFoundError:
-        yield _missing(_MISSING_PRODUCERS["calibration_direction"]) if params._from_records else _results_unreadable()
+        yield _missing(producer) if params._from_records else _results_unreadable()
         return
     except (OSError, ValueError, RecursionError):
         yield _results_unreadable()
@@ -427,7 +428,7 @@ def _calibration(text: str, params: _Calibration, ctx: ToolContext) -> Iterator[
         candidates = values.get(metric, ())
         if len(candidates) != 1 or match["footnote"]:
             if params._from_records and not match["footnote"]:
-                yield _missing(_MISSING_PRODUCERS["calibration_direction"])
+                yield _missing(producer)
             continue
         direction = manuscript_claims._CALIBRATION_DIRECTIONS[match["direction"].casefold()]
         if direction != manuscript_claims.calibration_direction(metric, candidates[0]):
