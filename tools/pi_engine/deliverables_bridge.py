@@ -2,10 +2,10 @@
 from __future__ import annotations
 import ast
 from collections import defaultdict, deque
+import hashlib
 import json
 import math
 from pathlib import Path
-import shutil
 from typing import Any
 from easyicu.pi_engine.flow_projection import flow_with_denominators
 from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
@@ -39,6 +39,8 @@ def _run_sandbox_script(order, filename, source):
             raise SystemExit(result.returncode)
 '''
 _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
+_UNVERIFIED_ACTION = "Run pe_export_package to certify deliverables before bridging."
+_CERTIFIED = ("manuscript/manuscript.pdf", "manuscript/references.bib", "deliverables/result_tables.json")
 
 
 def project_results_document(doc: dict[str, Any]) -> dict[str, Any]:
@@ -74,11 +76,28 @@ def _has_file(p: Path) -> bool:
     return p.is_file() and not p.is_symlink() and p.stat().st_size > 0
 
 
-def _copy_if_missing(src: Path, dst: Path) -> bool:
-    if _has_file(dst) or not _has_file(src):
+def _certified_digests(work: Path) -> dict[Any, Any]:
+    receipt = work / "receipts/deliverables.json"
+    if receipt.parent.is_symlink() or not _has_file(receipt):
+        return {}
+    try:
+        files = json.loads(receipt.read_text(encoding="utf-8"))["files"]
+        return {e.get("path"): e.get("sha256") for e in files if isinstance(e, dict)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _verify_deliverable(src: Path, dst: Path, expected: Any) -> bool:
+    target = dst if _has_file(dst) else src
+    if not isinstance(expected, str) or not _has_file(target):
         return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)
+    if any(p.is_symlink() for p in (dst, dst.parent, target.parent)):
+        return False
+    payload = target.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != expected:
+        return False
+    if target != dst:
+        dst.write_bytes(payload)
     return True
 
 
@@ -236,28 +255,30 @@ def _write_analysis(run, replay, dest):
     atomic_write(dest, "\n".join(parts) + "\n")
 
 
-def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, bool]:
+def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     work, deliv = run / "work", run / "work/deliverables"
     deliv.mkdir(parents=True, exist_ok=True)
-    bridged = {"manuscript.pdf": _copy_if_missing(work / "manuscript/manuscript.pdf", deliv / "manuscript.pdf"), "references.bib": _copy_if_missing(work / "manuscript/references.bib", deliv / "references.bib"), "analysis.py": False, "result_tables.json": False, "run.log": False}
+    digests, bridged = _certified_digests(work), {}
+    for rel in _CERTIFIED:
+        name = Path(rel).name
+        bridged[name] = _verify_deliverable(work / rel, deliv / name, digests.get(rel))
+    withheld = {k: "deliverable_unverified" for k, ok in bridged.items() if not ok}
     code_dir, code_dst = work / "code", deliv / "analysis.py"
     _write_analysis(run, code_dir / _REPLAY, code_dst)
     bridged["analysis.py"] = True
     if _write_lineage(run, code_dir / _REPLAY, deliv / "lineage.jsonl"):
         bridged["lineage.jsonl"] = True
-    res_dst, res_src = deliv / "result_tables.json", work / "results/result_tables.json"
-    if not _has_file(res_dst) and _has_file(res_src):
-        try:
-            if isinstance(raw_doc := json.loads(res_src.read_text(encoding="utf-8")), dict):
-                res_dst.write_text(json.dumps(project_results_document(raw_doc), indent=2) + "\n", encoding="utf-8")
-                bridged["result_tables.json"] = True
-        except (OSError, ValueError):
-            pass
     log_dst = deliv / "run.log"
+    bridged["run.log"] = False
     if not _has_file(log_dst):
         lines = ["EasyICU engine=pi aggregate execution receipt", *(f"{k}={stage.get(k, 'unknown')}" for k in ("qid", "arm", "db", "source_id", "source_version", "archive_sha256", "seed")), f"model={receipt.get('model', 'unknown')}", f"registry_mode={receipt.get('registry_mode', 'unknown')}", f"tool_calls_total={sum(receipt.get('tools_called', {}).values())}", f"guard_summary={json.dumps(receipt.get('guard_summary', {}), sort_keys=True)}"]
+        if withheld:
+            lines.append(f"withheld={json.dumps(withheld, sort_keys=True)}")
+            lines.append(f"next_action={_UNVERIFIED_ACTION}")
         log_dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
         bridged["run.log"] = True
+    if withheld:
+        bridged.update(withheld=withheld, next_action=_UNVERIFIED_ACTION)
     return bridged
 
 
