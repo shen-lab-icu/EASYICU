@@ -1,5 +1,4 @@
 import json
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -12,8 +11,9 @@ from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolConte
 from easyicu.pi_engine.tools_data import LANDMARK_HOURS_METADATA
 from easyicu.pi_engine.tools_results import _recorded_methods
 
-TOOL = "pe_methods_msm"
+TOOL = "pe_methods_tte"
 MODEL = dict(
+    strategy="msm",
     identity="person_key",
     period="period",
     treatment="treat",
@@ -55,14 +55,16 @@ def test_msm_fit_discloses_weights_and_keeps_rows_private(panel):
     ctx, rel = panel
     model = MODEL | {"truncation_quantiles": [0.05, 0.95]}
     result = receipts.dispatch_recorded(TOOL, dict(table_path=rel, model=model), ctx)
-    assert result["status"] == "ok" and result["guard"] in {"passed", "redacted"}
+    assert result["status"] == "ok" and result["guard"] == "passed"
     data = result["data"]
     assert data["evidence_ceiling"] == "analysis_only"
     assert data["truncation_quantiles"] == "(0.05, 0.95)"
     labels = {item["label"] for item in data["estimates"]}
     assert labels == {"treatment", "treatment_lag_1"}
     table = data["tables"][0]
-    assert table["columns"] == ["period", "n", "weight_mean", "weight_ess"]
+    assert table["columns"] == ["period", "n", "weight_mean", "weight_min", "weight_max", "weight_ess",
+                                "raw_weight_ess", "censor_model", "trunc_low", "trunc_high"]
+    assert "truncated_n" in data["truncation_counts"]["interval_0"]
     assert len(table["rows"]) == MODEL["intervals"]
     journal = receipts.read_analysis(ctx)
     assert journal["analyses"][0]["tool"] == TOOL
@@ -84,22 +86,37 @@ def test_msm_rejects_single_interval_in_public_schema(panel):
     assert result["error_code"] == "pe_invalid_arguments"
 
 
-def test_msm_uses_recorded_origin_and_rejects_conflicting_landmark(panel, monkeypatch):
+def test_msm_uses_recorded_origin_and_rejects_conflicting_landmark(panel):
     ctx, rel = panel
     path = ctx.workspace / rel
     table = pq.read_table(path)
-    pq.write_table(table.replace_schema_metadata({LANDMARK_HOURS_METADATA: b"6"}), path)
+    pq.write_table(table.replace_schema_metadata({LANDMARK_HOURS_METADATA: b"24"}), path)
     args = dict(table_path=rel, model=MODEL)
-    assert receipts.dispatch_recorded(TOOL, args, ctx)["status"] == "ok"
-    context = SimpleNamespace(landmark=SimpleNamespace(time_zero_hours=12))
-    monkeypatch.setattr(
-        receipts, "read_population_context", lambda *_: context, raising=False
-    )
-    assert (
-        receipts.dispatch_recorded(TOOL, args, ctx)["error_code"]
-        == "method_risk_set_mismatch"
-    )
-    context.landmark.time_zero_hours = 6
+    args["model"] = dict(MODEL, landmark_hours=12)
+    assert receipts.dispatch_recorded(TOOL, args, ctx)["error_code"] == "method_risk_set_mismatch"
+    args["model"]["landmark_hours"] = 24
     result = receipts.dispatch_recorded(TOOL, args, ctx)
     assert result["status"] == "ok"
-    assert result["data"]["landmark_hours"] == 6
+    assert result["data"]["landmark_hours"] == 24
+    assert "Time zero hours: 24" in result["data"]["tte_methods"]
+
+
+@pytest.mark.parametrize("update", [
+    {"treatment_lags": [0]}, {"treatment_lags": []}, {"ps_bounds": [0.9, 0.1]},
+    {"ps_bounds": [float("nan"), 0.99]}, {"censoring_policy": "stabilized_ipcw"},
+    {"baseline": ["intercept"]},
+])
+def test_msm_validates_strategy_options(panel, update):
+    ctx, rel = panel
+    args = dict(table_path=rel, model={**MODEL, **update})
+    assert receipts.dispatch_recorded(TOOL, args, ctx)["error_code"] == "pe_invalid_arguments"
+
+
+def test_msm_blocks_rare_binary_baseline(panel):
+    ctx, rel = panel
+    path = ctx.workspace / rel
+    frame = pd.read_parquet(path)
+    frame["base_x"] = frame.groupby(MODEL["identity"], sort=False).ngroup() < 2
+    frame.to_parquet(path, index=False)
+    result = receipts.dispatch_recorded(TOOL, dict(table_path=rel, model=MODEL), ctx)
+    assert result["error_code"] == "method_small_cell"

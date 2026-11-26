@@ -43,9 +43,11 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
-from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours
-from .tools_methods_tte import ccw_tool
-from .tools_methods_msm import LongitudinalMSMSpec, msm
+from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
+
+from .tools_methods_tte import TTEParams, run_tte
+
+_LANDMARK_RELATIVE_CLOCKS = {*_FIXED_FOLLOWUP, "los_icu", "icu_death_time_hours"}
 
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
@@ -179,8 +181,9 @@ def _minimum(ctx):
 
 
 def _count(n, ctx):
-    if n < _minimum(ctx):
-        return _SUPPRESSED
+    minimum = _minimum(ctx)
+    if n < minimum:
+        return f"<{minimum}"
     step = ctx.config.round_to
     return ((int(n) + step // 2) // step) * step
 
@@ -192,6 +195,7 @@ def _small_cell():
 def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
     metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
     raw_hours = metadata.get(LANDMARK_HOURS_METADATA)
+    hours = None
     if raw_hours is None:
         matches = spec.risk_set != "landmark" and spec.landmark_hours is None
     else:
@@ -199,14 +203,15 @@ def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
             hours = float(raw_hours)
         except ValueError:
             hours = math.nan
-        matches = (math.isfinite(hours) and hours > 0 and spec.risk_set != "admission"
+        matches = (math.isfinite(hours) and hours > 0 and hours > 0 and spec.risk_set != "admission"
                    and (spec.landmark_hours is None or spec.landmark_hours == hours))
     if not matches:
         raise _RiskSetMismatch("Match risk_set and landmark_hours to the table, or rebuild it for the intended risk set.")
     handle.seek(0)
+    return hours
 
 
-def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = None):
+def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = None, return_origin=False):
     repeated = sorted({column for column in columns if columns.count(column) > 1})
     if repeated:
         raise _MethodError("Each model role needs its own column; one column was declared in several roles.",
@@ -215,15 +220,15 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
         raise _MethodError("Model roles must use distinct non-identifier columns.")
     path = Path(params.table_path)
     if path.is_absolute() or path.parts[:1] != ("tables",) or ".." in path.parts or path.suffix != ".parquet":
-        raise _MethodError("Select a workspace Parquet table under tables/.")
+        error = _RiskSetMismatch if return_origin else _MethodError
+        raise error("Select a workspace Parquet table under tables/.")
     try:
         with SecureDirectory(ctx.workspace / path.parent) as directory:
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
             with os.fdopen(directory.open(path.name, flags), "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     raise OSError("regular file required")
-                if risk_set is not None:
-                    _check_risk_set(risk_set, handle)
+                origin = _check_risk_set(risk_set, handle) if risk_set is not None else None
                 metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
                 semantics = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
                 handle.seek(0)
@@ -241,7 +246,7 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
                 if semantics.get(column + "\0") == "as_recorded":
                     message = 'Unknowns. Rebuild with absence: "assessable_negative".'
                 raise _AbsenceError(message, column=column, kind=kind)
-    return frame
+    return (frame, origin) if return_origin else frame
 
 
 def _complete(frame, columns):
@@ -909,8 +914,7 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
     _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
           TableParams[LandmarkSpec], _landmark),
-    ccw_tool(_tool),
-    _tool("msm", "Fit a longitudinal MSM on a person-period panel aligned to eligibility and assignment.", TableParams[LongitudinalMSMSpec], msm),
+    _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
     _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
           TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
     _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",

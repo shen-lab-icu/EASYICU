@@ -271,7 +271,7 @@ def _registered(spec: Spec, design: BuildTableParams) -> bool:
 
 
 def _endpoint(model):
-    return next((model[key] for key in ("outcome", "event", "event_time") if isinstance(model.get(key), str)), None)
+    return next((model[key] for key in ("outcome", "event", "event_time", "death_hours") if isinstance(model.get(key), str)), None)
 
 
 def _describe_variables(tool: str, model: dict) -> list[dict] | None:
@@ -353,7 +353,7 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         group = model.get("group_by")
         if exposure_key is None and group in columns:
             group = None
-        exposure = model.get("treatment", group)
+        exposure = model.get("onset_hours", model.get("treatment", group))
         if exposure is None and exposure_key in (model.get("covariates") or ()):
             exposure = exposure_key
         model_covariates = model.get("covariates") or ()
@@ -581,7 +581,7 @@ def observe(name, args: Mapping, ctx, dispatch):
         model = args["model"] if isinstance(args.get("model"), Mapping) else {}
         terms = model.get("covariates")
         default = terms[0] if isinstance(terms, list) and terms else None
-        exposure = model.get("treatment", default) if spec is None else None
+        exposure = model.get("onset_hours", model.get("treatment", default)) if spec is None else None
         if spec and spec.exposure:
             exposure = spec.exposure.key
         project = _projection(ctx, exposure, {"discovery": audit}) if bound else None

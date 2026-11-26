@@ -41,6 +41,8 @@ def trial(tmp_path):
     config = EngineConfig(engine="pi")
     ctx = ToolContext("synthetic", "ccw", tmp_path, {}, config, tmp_path / "guard")
     model = {
+        "strategy": "clone_censor",
+        "onset_window_hours": [-12, 168],
         "stay_id": "stay_key",
         "group_id": "person_key",
         "onset_hours": "onset_h",
@@ -56,7 +58,7 @@ def trial(tmp_path):
     return ctx, {"table_path": path, "model": model}
 
 
-TOOL = "pe_methods_clone_censor_weight"
+TOOL = "pe_methods_tte"
 
 
 def test_ccw_catalog():
@@ -72,13 +74,13 @@ def test_ccw_eligibility_and_aggregate_receipt(trial):
     data = result["data"]
     assert data["evidence_ceiling"] == "analysis_only"
     assert data["time_zero_hours"] == 24
-    assert {e["measure"] for e in data["estimates"]} == {
+    assert {e["label"] for e in data["estimates"]} == {
         "risk_initiate",
         "risk_defer",
         "risk_difference",
         "risk_ratio",
     }
-    assert data["tables"][0]["rows"][:2] == [["qualifies", "<10"], ["exclusion", 20]]
+    assert [row[:2] for row in data["tables"][0]["rows"][:2]] == [["qualifies", "<10"], ["exclusion", 20]]
     calls = read_analysis(ctx)["analyses"]
     assert len(calls) == 1 and calls[0]["tool"] == TOOL
     payload = json.dumps([result, calls])

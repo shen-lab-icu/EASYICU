@@ -419,11 +419,15 @@ def _binds(call, estimate, endpoint, status):
     roles = (call.get("arguments") or {}).get("model") or {}
     described = "variables" in roles and _describe_variables(call["tool"], roles) or ()
     outcomes = {_endpoint(roles), *(item["column"] for item in described)}
-    exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment")} - {None}
+    exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment", "onset_hours")} - {None}
     covariates = roles.get("covariates", ())
     if endpoint.exposure and endpoint.exposure not in (exposures or covariates):
         return False
     term = endpoint.exposure if not exposures and len(covariates) > 1 else None
+    if roles.get("strategy") == "clone_censor":
+        term = None
+    elif roles.get("strategy") == "msm" and term is not None:
+        term = "treatment"
     return (
         endpoint.outcome.key in outcomes
         and call.get("endpoint_id") == endpoint.id
@@ -520,6 +524,8 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
         table = arguments.pop("table_path", None)
         if "matching" in call:
             arguments["matching"] = call["matching"]
+        if "tte_methods" in call:
+            arguments["tte_methods"] = call["tte_methods"]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
     identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
