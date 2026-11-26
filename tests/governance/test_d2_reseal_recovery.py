@@ -36,7 +36,7 @@ def _tool():
 
 
 def _digests(root):
-    return {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in FILES}
+    return {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in FILES if (root / rel).exists()}
 
 
 @pytest.fixture
@@ -77,8 +77,11 @@ def test_a_failure_mid_way_restores_the_full_old_state(root, monkeypatch, n):
     assert not (root / tool.RECOVERY_JOURNAL).exists() and not (root / tool.RESEAL_LOCK).exists()
 
 
-def test_disagreeing_pins_after_writing_restore_every_file(root, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_disagreeing_pins_after_writing_restore_every_file(root, monkeypatch, legacy):
     tool = _tool()
+    if legacy:
+        (root / tool.DIGEST_LOCK).unlink()
     before = _digests(root)
     monkeypatch.setattr(tool, "verify_pins", lambda _root: {"current_profiles": 0, "problems": ["injected"]})
     with pytest.raises(tool.ResealError, match="reseal_pins_disagree"):

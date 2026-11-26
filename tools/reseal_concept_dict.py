@@ -429,16 +429,16 @@ def _refuse_pending_journal(root: Path) -> None:
         )
 
 
-def _write_journal(root: Path, originals: dict[str, bytes], targets: dict[str, bytes]) -> Path:
+def _write_journal(root: Path, originals: dict[str, bytes | None], targets: dict[str, bytes]) -> Path:
     journal = root / RECOVERY_JOURNAL
     payload = {
         "schema": "easyicu_reseal_recovery_v1",
         "files": [
             {
                 "path": rel,
-                "original_sha256": hashlib.sha256(raw).hexdigest(),
+                "original_sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None,
                 "target_sha256": hashlib.sha256(targets[rel]).hexdigest(),
-                "original_b64": base64.b64encode(raw).decode("ascii"),
+                "original_b64": base64.b64encode(raw).decode("ascii") if raw is not None else None,
             }
             for rel, raw in originals.items()
         ],
@@ -453,10 +453,14 @@ def _restore(root: Path, entries: list[dict]) -> list[str]:
     for entry in entries:
         rel = entry["path"]
         try:
+            path = root / rel
+            if rel == DIGEST_LOCK and entry["original_b64"] is None:
+                path.unlink(missing_ok=True)
+                _fsync_dir(path.parent)
+                continue
             raw = base64.b64decode(entry["original_b64"])
             if hashlib.sha256(raw).hexdigest() != entry["original_sha256"]:
                 raise ValueError("journal copy does not match its digest")
-            path = root / rel
             if not path.exists() or sha256_file(path) != entry["original_sha256"]:
                 _write_atomic(path, raw)
             else:
@@ -548,7 +552,10 @@ def _apply_locked(root: Path, *, consent: str, label: str, locked_at: str,
 def _apply_targets(root: Path, targets: dict[str, bytes], *, verify: bool) -> dict | None:
     journal = None
     try:
-        originals = {rel: (root / rel).read_bytes() for rel in targets}
+        originals = {
+            rel: None if rel == DIGEST_LOCK and not (root / rel).exists() else (root / rel).read_bytes()
+            for rel in targets
+        }
         journal = _write_journal(root, originals, targets)
         for rel, raw in targets.items():
             _write_atomic(root / rel, raw)
@@ -627,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("changed", sum(live[k] != old[k] for k in live.keys() & old.keys()))
         except (ResealError, OSError, ValueError) as exc:
             print(exc if isinstance(exc, ResealError) else type(exc).__name__, file=sys.stderr)
-            return 1
+            return 2 if args.apply else 1
         return 0
 
     state = plan(root)

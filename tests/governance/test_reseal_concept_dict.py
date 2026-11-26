@@ -109,6 +109,6 @@ def test_digests_only_needs_consent_and_updates_only_its_lock(copy, consent):
     protected = (tool.LOCK, tool.CONCEPT_DICT, tool.SOFA2_DICT)
     before = [(copy / name).read_bytes() for name in protected]
     result = tool.main(["--root", str(copy), "--digests-only", "--apply", "--consent", consent])
-    assert result == (0 if consent else 1)
+    assert result == (0 if consent else 2)
     assert (path.read_text() != "{}") == bool(consent)
     assert [(copy / name).read_bytes() for name in protected] == before
