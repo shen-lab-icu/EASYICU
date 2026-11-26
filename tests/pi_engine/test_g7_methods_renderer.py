@@ -4,12 +4,10 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from test_c196_landmark import _EXPOSURE, _HOURS
-from test_c196_landmark import source as source
-from test_pm1b_methods import frame as frame
 
 from easyicu.pi_engine import discovery_safeguards, tools_results
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis, record_analysis
+from support_g7_fixtures import _EXPOSURE, _HOURS, frame as frame, source as source
 
 _MANUSCRIPT = "manuscript/manuscript.md"
 _ANALYSIS = "receipts/analysis_calls.json"
