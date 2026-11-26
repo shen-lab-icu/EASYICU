@@ -334,3 +334,43 @@ def test_reporting_advisories_leave_export_available(source, render, item):
             )
     else:
         assert "unlisted_reference" in advice.get("unresolved_literature_references", [])
+
+
+@pytest.mark.parametrize("key", ["N.Smith2024", "n_total", "n"])
+def test_count_shaped_citations_remain_advisory(source, render, key):
+    ctx, *_ = source
+    record(ctx)
+    literature = dict(research_question="Synthetic", citations=[dict(key=key, title="Synthetic", year="2024")])
+    result = dispatch_recorded("pe_results_write_manuscript", dict(sections=_SECTIONS, literature=literature), ctx)
+    assert result["status"] == "ok" and result["guard"] != "blocked"
+    assert result["data"]["advisory"]["incomplete_literature_references"][f"ref {key} (citation)"]
+
+
+@pytest.mark.parametrize("parents", [{}, {"current": "current"}, {"current": "prior", "prior": "current"}])
+def test_amendment_history_handles_incomplete_events_and_cycles(source, monkeypatch, parents):
+    ctx, *_ = source
+    freeze(ctx, monkeypatch, "current")
+    protocol = discovery_safeguards.latest_protocol(ctx).model_copy(update={"amends": parents.get("current")})
+    ledger = [dict(event="deviation", idea_id=idea, amends=parent) for idea, parent in parents.items()]
+    malformed = [dict(event="deviation", **{key: "current"}) for key in ("idea_id", "amends")]
+    monkeypatch.setattr(discovery_safeguards, "_events", lambda *_: ledger or malformed)
+    design = tools_results._render_design(protocol, {}, SimpleNamespace(estimates=()), ctx)
+    assert all(design.count(f"**{idea}** amends **{parent}**") == 1 for idea, parent in parents.items())
+
+
+def test_advisory_error_boundary(monkeypatch):
+    def invalid(*args, **kwargs):
+        raise ValueError
+    bibliography = tools_results.LiteratureBundle(research_question="Synthetic question", citations=[])
+    monkeypatch.setattr(tools_results, "verify_literature_reference_completeness", invalid)
+    assert tools_results._reporting_advice("", bibliography)["literature_completeness"] == {"status": "unavailable"}
+    monkeypatch.setattr(tools_results, "build_record_checklist", lambda: None)
+    with pytest.raises(TypeError):
+        tools_results._reporting_advice("", bibliography)
+
+
+def test_checklist_receives_markdown_exhibits(source, render, monkeypatch):
+    record(source[0])
+    monkeypatch.setattr(tools_results, "_markdown_exhibits", lambda *_: "## Tables\nSynthetic exhibit")
+    monkeypatch.setattr(tools_results, "_reporting_advice", lambda text, _: {"exhibits_checked": "## Tables" in text})
+    assert render(source[0])[1]["advisory"]["exhibits_checked"]

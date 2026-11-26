@@ -498,8 +498,11 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
             lines.extend(f"  - Reason: {reason}" for reason in reasons)
     idea, parent = protocol.idea_id, protocol.amends
     amendments = {
-        event["idea_id"]: event["amends"] for event in _events(ctx, _LEDGER) if event.get("event") == "deviation"
+        event["idea_id"]: event["amends"]
+        for event in _events(ctx, _LEDGER)
+        if event.get("event") == "deviation" and event.get("idea_id") and event.get("amends")
     }
+    amendments.pop(idea, None)
     while parent:
         lines.append(f"- Protocol deviation: **{idea}** amends **{parent}**.")
         idea, parent = parent, amendments.pop(parent, None)
@@ -561,17 +564,17 @@ def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str
                 for item in checklist.items
                 if item.status in {"open", "partial", "researcher_to_complete"}
             }
-        except Exception:
+        except ValueError:
             items[name] = {"status": "unavailable"}
     try:
         findings = verify_literature_reference_completeness(bibliography)
         items["incomplete_literature_references"] = {
-            (f"{key} (citation)" if _is_count(_normalize(key)) or key.endswith(" (citation)") else key): list(reasons)
+            (f"ref {key} (citation)" if _is_count(_normalize(key)) or key.endswith(" (citation)") else key): list(reasons)
             for key, reasons in findings.items()
             if not (_identifier(key) or _unsafe_text(key))
         }
-    except Exception:
-        items["literature_completeness"] = "unavailable"
+    except ValueError:
+        items["literature_completeness"] = {"status": "unavailable"}
     return items
 
 
@@ -631,7 +634,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
-    advisory = _reporting_advice(markdown, bibliography)
+    advisory = _reporting_advice(markdown_payload, bibliography)
     advisory["unresolved_literature_references"] = sorted({key for key in unresolved if not _unsafe_text(key)})
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
                       data={**coverage, "advisory": advisory}, files=list(_MANUSCRIPT))
