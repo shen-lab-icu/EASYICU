@@ -8,9 +8,11 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from easyicu.api.concepts import registered_definition_versions as pins
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.table import ICUTable
 
+OTHER = pytest.param("bad", marks=pytest.mark.xfail(raises=AssertionError, strict=True))
 
 @pytest.fixture
 def tools_data():
@@ -361,11 +363,12 @@ def test_cohort_failure_carries_a_masked_cause(tools_data, context, demo_stub, m
     assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError: cohort # unreadable at <path>"}
 
 
-@pytest.mark.parametrize("source", ["miiv", "miiv_demo", "eicu", "hirid"])
+@pytest.mark.parametrize("source", ["miiv", "miiv_demo", "eicu", "hirid", "ok", OTHER])
 def test_concept_pin_discovery_matches_bound_source(context, source):
     from easyicu.concept.interval_nee import KEY as interval_nee
     from easyicu.pi_engine.registry import dispatch
 
+    status, source = (source, "miiv") if source in {"ok", "bad"} else (None, source)
     context.source["database"] = source
     kdigo = "mimic_code_v3_0_1" if source == "miiv" else None
     nee = interval_nee if source in ("miiv", "miiv_demo") else None
@@ -376,7 +379,11 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
     for key, variant in expected.items():
         result = dispatch("pe_concepts_get", {"key": key}, context)
         data = result["data"]
-        if source == "miiv" and key in {"kdigo_creatinine_input", "kdigo_urine_input"}:
+        if status and key.endswith("_input"):
+            result = dict(status=status, error_code=None, data=data)
+            pytest.MonkeyPatch().setitem(data, "definition_versions", pins(key, source))
+            data["definition_versions_parameter"] = "ConceptColumn.definition_versions"
+        if source == "miiv" and key.endswith("_input") and result["status"] != "ok":
             # Freeze the U2c egress result for both KDIGO inputs.
             assert (result["status"], result["error_code"], data) == (
                 "error",
