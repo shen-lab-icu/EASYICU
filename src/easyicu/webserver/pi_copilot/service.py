@@ -2848,7 +2848,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             != prior_authorization
         ):
             self._save_record(record)
-        requested_actions = frozenset() if engine_pi else frozenset(
+        allowed_actions = () if engine_pi else allowed_actions
+        requested_actions = frozenset(
             str(item).strip() for item in allowed_actions if str(item).strip()
         )
         inferred_actions = frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
