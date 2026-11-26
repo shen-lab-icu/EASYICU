@@ -10,6 +10,7 @@ import json
 import ast
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from functools import partial
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -911,6 +912,7 @@ def _record_inputs(name, ctx, notes):
 
 
 def _recorded_variant_rows(ctx, protocol, context, variants):
+    from .discovery_safeguards import _db
     from .registry import all_tools
 
     method = _need(
@@ -923,7 +925,10 @@ def _recorded_variant_rows(ctx, protocol, context, variants):
     _need(roles or None, protocol.method.tool)
     calls = {}
     for call in read_analysis(ctx)["analyses"]:
-        if call.get("tool") != protocol.method.tool or call.get("database") != protocol.discovery_db:
+        database = call.get("database")
+        with suppress(KeyError):
+            database = _db(database) if isinstance(database, str) else database
+        if call.get("tool") != protocol.method.tool or database != protocol.discovery_db:
             continue
         try:
             arguments = call.get("effective_arguments") or call.get("arguments")
