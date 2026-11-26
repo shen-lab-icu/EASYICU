@@ -179,7 +179,12 @@ def _finish_replay(root, refs):
                 # Headline aggregates come from export arguments, outside the raw results.
                 with _open_artifact(root, _EXPORT_RESULTS) as handle:
                     exported = json.load(handle, parse_float=_finite_float, parse_constant=_finite_float)
-                projected.update({{key: exported[key] for key in ("exposure_summaries", "outcomes")}})
+                headline_sections = ("exposure_summaries", "outcomes")
+                projected.update({{key: exported[key] for key in headline_sections}})
+                headline_prefixes = tuple(section + "." for section in headline_sections)
+                for key, reason in exported.get("missing_reasons", {{}}).items():
+                    if key.startswith(headline_prefixes):
+                        projected["missing_reasons"][key] = reason
             payload = json.dumps(projected, indent=2, allow_nan=False)
             atomic_write(root / _EXPORT_RESULTS, payload + "\\n")
             return
