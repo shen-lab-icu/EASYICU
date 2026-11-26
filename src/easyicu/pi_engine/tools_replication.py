@@ -193,7 +193,10 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
                             concept_gaps=gaps, definition_differences=diffs,
                         )
                 reasons = diffs.get(c.key, ())
-                if c.aggregation is not None and c.aggregation != records.get(c.key, {}).get("aggregation"):
+                if (
+                    c.aggregation is not None and c in spec.table().concepts
+                    and c.aggregation != records.get(c.key, {}).get("aggregation")
+                ):
                     reasons = ("aggregation_mismatch", *reasons)
                 for r in reasons:
                     if getattr(c, _ALIAS.get(r[:-9], r[:-9]), None):
