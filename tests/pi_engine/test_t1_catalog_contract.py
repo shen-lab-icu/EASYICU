@@ -10,11 +10,12 @@ from jsonschema import Draft202012Validator
 
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.registry import catalog
+from tools.pi_engine.sandbox_pi import pi_node_modules
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SNAPSHOT = Path(__file__).with_name("t1_catalog_contract.json")
 _STATIC_BYTES = 117_066
-_CATALOG_BYTES = 85_487
+_CATALOG_BYTES = 85487
 
 
 def _schema_contract(schema):
@@ -80,3 +81,44 @@ console.log(JSON.stringify([sections.length, leadingFrontMatter, sentSystemBytes
     catalog_bytes = len(json.dumps(published, separators=(",", ":")).encode())
     assert catalog_bytes == _CATALOG_BYTES
     assert sent_system_bytes + catalog_bytes <= _STATIC_BYTES
+
+
+def test_pi_stub_accepts_as_recorded_absence():
+    (tool,) = (
+        item
+        for item in catalog(EngineConfig(engine="pi"))
+        if item["name"] == "pe_data_build_table"
+    )
+    args = {
+        "name": "synthetic",
+        "concepts": [
+            {
+                "key": "sep3",
+                "window": {"start_hours": 0, "end_hours": 24},
+                "aggregation": "max",
+                "absence": "as_recorded",
+            }
+        ],
+    }
+    validator = pi_node_modules() / "@earendil-works/pi-ai/dist/utils/validation.js"
+    script = """
+        import { readFileSync } from "node:fs";
+        import { pathToFileURL } from "node:url";
+        try {
+            const { tool, args } = JSON.parse(readFileSync(0, "utf8"));
+            const { validateToolArguments } = await import(pathToFileURL(process.argv[1]));
+            const call = { name: tool.name, arguments: args };
+            const checked = validateToolArguments(tool, call);
+            if (checked.concepts?.[0]?.absence !== "as_recorded") throw new Error();
+            console.log("pi_validation_retains_override true");
+        } catch (error) {
+            console.log(error.name);
+            process.exitCode = 1;
+        }
+    """
+    result = run_node(
+        "node", script, str(validator), module=True,
+        stdin_data=json.dumps({"tool": tool, "args": args}), cwd=_ROOT,
+    )
+    assert result.returncode == 0, result.stdout.strip()
+    assert result.stdout.strip() == "pi_validation_retains_override true"

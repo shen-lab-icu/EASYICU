@@ -151,6 +151,8 @@ _OPTIONAL = frozenset({
     "terminal_clipping", "unit_validation", "availability", "missing_components",
     "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements",
 })
+_ABSENCE_FIELDS = ("absence", "absence_rule", "absence_assessment", "sepsis_definition")
+_OPTIONAL |= frozenset(_ABSENCE_FIELDS)
 
 
 def is_definition_record(value: object) -> bool:
@@ -201,6 +203,9 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
         record["null_reasons"] = dict.fromkeys(record["null_reasons"], "Population selection has no concept value.")
     elif semantics is None:
         record["null_reasons"]["absence_semantics"] = "No event absence policy applies."
+    for field in _ABSENCE_FIELDS:
+        if field in producer:
+            record[field] = producer[field]
     if not population:
         registered = registered or registered_definition(record["source_concept"])
         record["rule_elements"] = _rule_elements(record, producer, registered, declare or {}, executed)

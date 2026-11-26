@@ -23,6 +23,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from easyicu import api
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
@@ -51,6 +52,7 @@ from easyicu.research_agent.planning.treatment_capture import packaged_treatment
 from easyicu.resources import matching_concept_variants, registered_definition, registered_variant_ids
 from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores import icu_mortality
+from easyicu.scores.sepsis import suspected_infection_inputs, suspected_infection_mode
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
 from easyicu.table.utils import aggregate_by
 from easyicu.utils.time_units import ICU_TIME_POST_DISCHARGE_HOURS, ICU_TIME_PRE_ADMISSION_HOURS
@@ -72,6 +74,7 @@ _DIALYSIS_UNAVAILABLE = "history source not captured in this DB/extract"
 _FIXED_FOLLOWUP = {endpoint.followup_concept for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()}
 _ICU_FOLLOWUP = "icu_followup_hours"
 _ICU_DEATH_TIME = "icu_death_time_hours"
+ABSENCE_SEMANTICS_METADATA = b"easyicu.pi_engine.absence_semantics"
 LANDMARK_HOURS_METADATA = b"easyicu.pi_engine.landmark_hours"
 LandmarkHours = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
 
@@ -270,7 +273,7 @@ class GetParams(EmptyParams):
 class Population(EmptyParams):
     adult: bool = False
     icu_stays: Literal["all", "first"] = Field(
-        default="all", description="Select all stays or each patient's first ICU stay in the source record."
+        default="all", description="All stays or source-first ICU per patient."
     )
     age_min: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     age_max: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -341,10 +344,12 @@ def _declared_rule(text: str) -> str:
 
 
 DeclaredText = Annotated[str, Field(max_length=300, strict=True), AfterValidator(_declared_rule)]
+AssessableNegative = Literal["assessable_negative"]
 
 
 class ConceptColumn(GetParams):
-    window: Window | None = Field(default=None, description="Half-open ICU admission-relative window in hours.")
+    absence: Literal["as_recorded"] | SkipJsonSchema[AssessableNegative] | None = None
+    window: Window | None = Field(default=None, description="Half-open hours from ICU admission.")
     aggregation: Literal["mean", "median", "min", "max", "first", "last", "sum", "count", "any"] | None = None
     los_death: Literal["include", "survivors_only", "competing_declared"] = "include"
     missing_components: MissingComponents | None = None
@@ -371,7 +376,7 @@ class BuildTableParams(EmptyParams):
     def outcome_columns(self) -> list[ConceptColumn]:
         return [ConceptColumn(key=item) if isinstance(item, str) else item for item in self.outcomes]
     landmark_hours: LandmarkHours | None = Field(
-        default=None, description="Enter the risk set this many hours after ICU admission. All windows must end by entry."
+        default=None, description="Risk-set entry (ICU-admit h); windows<=entry."
     )
 
     @model_validator(mode="after")
@@ -630,8 +635,20 @@ def _column_absence(
     return "positive_only_event"
 
 
+def _infection_captured(profile, database, source):
+    config = registered_source_config(database)
+    if suspected_infection_mode(database) != "and":
+        return False
+    data = ICUDataSource(config, base_path=source)
+    return all(
+        any(data.has_table_source(field.table) for field in profile.concept(key).fields)
+        for key in suspected_infection_inputs("and")
+    )
+
+
 def _load_column(
-    column: ConceptColumn, database: str, source: Path, id_col: str, stays: list, *, clip=None
+    column: ConceptColumn, database: str, source: Path, id_col: str, stays: list, *, clip=None,
+    sofa_inputs: tuple[str, ...] = (),
 ):
     key = column.key
     load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else key)
@@ -641,10 +658,20 @@ def _load_column(
     availability = {}
     try:
         tables = api.load_concepts(
-            load_key, database=database, data_path=source, patient_ids={id_col: stays},
-            interval=interval, aggregate=False, merge=False, r_compatible=False,
-            parallel_workers=1, concept_workers=1, verbose=False, progress=False,
-            align_to_admission=True, availability_sink=availability,
+            [load_key, *sofa_inputs] if sofa_inputs else load_key,
+            database=database,
+            data_path=source,
+            patient_ids={id_col: stays},
+            interval=interval,
+            aggregate=False,
+            merge=False,
+            r_compatible=False,
+            parallel_workers=1,
+            concept_workers=1,
+            verbose=False,
+            progress=False,
+            align_to_admission=True,
+            availability_sink=availability,
         )
         item = tables[load_key]
     except Exception as exc:  # noqa: BLE001 - library failures become a masked, column-scoped reason
@@ -711,6 +738,19 @@ def _load_column(
         end = frame[id_col].map(clip).clip(upper=end).fillna(end)
     aggregation = column.aggregation
     in_window = hours.ge(start) & hours.lt(end)
+    if sofa_inputs:
+        observed_ids = set()
+        for component in sofa_inputs:
+            if (stream := tables.get(component)) is None or stream.data.empty:
+                continue
+            times = stream.data[stream.index_column]
+            if pd.api.types.is_timedelta64_dtype(times):
+                times = times.dt.total_seconds() / 3600
+            ids, stop = stream.data[id_col], column.window.end_hours
+            limit = stop if clip is None else ids.map(clip).clip(upper=stop).fillna(stop)
+            measured = stream.data[component].notna() & times.ge(start) & times.lt(limit)
+            observed_ids.update(ids.loc[measured])
+        owner["sofa_observed"] = observed_ids
     if column.missing_components is not None:
         stage, observed = apply_aki_mode(frame.assign(**{time_col: hours}), key, id_col, time_col,
                                         column.missing_components)
@@ -914,7 +954,11 @@ def _landmark_followup(table, keys, outcomes, hours):
 
 @contextmanager
 def _stage_table(
-    table: pd.DataFrame, destination: Path, *, landmark_hours: float | None = None
+    table: pd.DataFrame,
+    destination: Path,
+    *,
+    landmark_hours: float | None = None,
+    absence_semantics: dict[str, str] | None = None,
 ) -> Iterator[None]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
@@ -923,12 +967,15 @@ def _stage_table(
         try:
             with os.fdopen(fd, "wb") as stream:
                 table.attrs.clear()
-                if landmark_hours is None:
-                    table.to_parquet(stream, index=False)
-                else:
-                    parquet = pa.Table.from_pandas(table, preserve_index=False)
-                    metadata = {**(parquet.schema.metadata or {}), LANDMARK_HOURS_METADATA: str(landmark_hours).encode()}
-                    pq.write_table(parquet.replace_schema_metadata(metadata), stream)
+                parquet = pa.Table.from_pandas(table, preserve_index=False)
+                metadata = dict(parquet.schema.metadata or {})
+                if absence_semantics:
+                    metadata[ABSENCE_SEMANTICS_METADATA] = json.dumps(
+                        absence_semantics
+                    ).encode()
+                if landmark_hours is not None:
+                    metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
+                pq.write_table(parquet.replace_schema_metadata(metadata), stream)
             yield
             directory.replace(staged, destination.name)
         except BaseException:
@@ -1090,6 +1137,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             def terminal(key):
                 return _terminal_series(key, table, database, source, id_col, stays, hospital_unit=hospital_unit)
 
+            infection_captured = absence_bound = unmasked_los = None
+            registry = packaged_treatment_capture_registry().registry
             explicit_missing = "missing_components" in params.model_fields_set
             for column in columns:
                 record = None
@@ -1108,29 +1157,138 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     mode = column.missing_components or params.missing_components
                     column = column.model_copy(update={"missing_components": mode})
                     owner = aki_definition(mode, column.key)
+                capture = registry.entry(database.removesuffix("_demo"), column.key)
+                available = True
+                as_recorded = column.absence == "as_recorded"
+                assess_window = (window := column.window) is not None and not as_recorded
+                assess_treatment = capture is not None and assess_window
+                infection = column.key in {"sep3", "susp_inf"}
+                assess_infection = infection and assess_window
+                if stays and assess_infection and infection_captured is None:
+                    infection_captured = _infection_captured(profile, database, source)
+                if infection:
+                    owner["sepsis_definition"] = (
+                        "Suspicion of infection uses antibiotic followed by culture within 24 h or culture "
+                        "followed by antibiotic within 72 h."
+                        if suspected_infection_mode(database) == "and"
+                        else "Suspicion of infection uses antibiotics with infection diagnosis codes."
+                    )
+                    if column.key == "sep3":
+                        owner["sepsis_definition"] += (
+                            " First suspicion only; SOFA increase of at least 2 from the cumulative minimum "
+                            "within 48 h before to 24 h after suspicion."
+                        )
                 if column.key in table:
                     pass  # Landmark eligibility already materialized this outcome for its risk set.
                 elif stays:
                     try:
-                        clip_args = {} if clip is None else {"clip": clip}
-                        values, record = _load_column(column, database, source, id_col, stays, **clip_args)
+                        load_options = {} if clip is None else {"clip": clip}
+                        if assess_infection and infection_captured:
+                            load_options["sofa_inputs"] = tuple(registered_definition("sofa").sub_concepts)
+                        values, record = _load_column(
+                            column, database, source, id_col, stays, **load_options
+                        )
                     except _ColumnError as exc:
-                        return ToolResult(status="error", error_code="pe_column_unavailable",
-                                          summary="A requested column could not be built; see data.",
-                                          data={"column": column.key, "reason": str(exc), **exc.detail})
-                    owner.update(values.attrs.pop("pi_definition", {}))
-                    table = table.merge(values, on=id_col, how="left", validate="one_to_one")
+                        if "availability_reason" not in exc.detail or not (
+                            assess_infection or assess_treatment
+                        ):
+                            return ToolResult(
+                                status="error",
+                                error_code="pe_column_unavailable",
+                                summary="A requested column could not be built; see data.",
+                                data={
+                                    "column": column.key,
+                                    "reason": str(exc),
+                                    **exc.detail,
+                                },
+                            )
+                        available = False
+                        table[column.key] = np.nan
+                    else:
+                        owner.update(values.attrs.pop("pi_definition", {}))
+                        table = table.merge(
+                            values, on=id_col, how="left", validate="one_to_one"
+                        )
                 else:
                     table[column.key] = pd.Series(dtype="float64")
                 if column.key in _LOS_DEATH:
                     if "los_death" in column.model_fields_set:
                         owner["los_death"] = column.los_death
                     if stays and column.los_death == "survivors_only":
+                        if column.key == "los_icu":
+                            unmasked_los = table.set_index(id_col)["los_icu"]
                         survivors = ~terminal(_LOS_DEATH[column.key]).astype("boolean")
                         table[column.key] = table[column.key].where(table[id_col].map(survivors).fillna(False))
                 semantics = _column_absence(column.key, database, source, record)
+                positive_only = semantics == "positive_only_event"
+                assess = assess_infection or assess_treatment or (assess_window and positive_only)
+                if column.absence == "assessable_negative" and not (
+                    assess_infection
+                    or mode not in (None, "coalesced")
+                    and column.window
+                    or assess
+                    and (capture or column.key == "rrt")
+                ):
+                    return ToolResult(
+                        status="error",
+                        error_code="pe_column_unavailable",
+                        summary="The column has no assessable absence rule for the requested window.",
+                        data={"column": column.key},
+                    )
+                if assess:
+                    values = table[column.key]
+                    assessed = pd.Series(False, index=values.index)
+                    captured = infection_captured if infection else positive_only and (capture is not None or column.key == "rrt")
+                    sofa_observed = owner.pop("sofa_observed", ())
+                    if captured and stays and available and window.start_hours >= 0:
+                        if absence_bound is None:
+                            los = (terminal("los_icu") if unmasked_los is None else unmasked_los) * 24
+                            status = terminal("icu_death").reindex(los.index)
+                            death = pd.to_numeric(terminal(_ICU_DEATH_TIME).reindex(los.index), errors="coerce")
+                            death = death.where(status.eq(True), np.inf)
+                            absence_bound = np.minimum(los, death).where(status.notna() & np.isfinite(los))
+                        at_risk = table[id_col].map(absence_bound).ge(window.end_hours)
+                        at_risk = at_risk.fillna(False)
+                        if infection:
+                            at_risk &= table[id_col].isin(
+                                sofa_observed
+                            )
+                        values = values.convert_dtypes()
+                        zero = False if pd.api.types.is_bool_dtype(values) else 0
+                        table[column.key] = values.where(values.notna() | ~at_risk, zero)
+                        assessed = at_risk
+                    if infection:
+                        semantics = "positive_only_event"
+                    owner["absence_rule"] = (
+                        "Antibiotics and cultures captured for the ICU stay unit and at least one observed "
+                        "SOFA component; whole window before ICU exit or death."
+                        if infection
+                        else "Treatment source captured for the ICU stay unit; whole window before ICU exit or death."
+                    )
+                elif mode and mode != "coalesced" and column.window and not as_recorded:
+                    assessed = table[column.key].notna()
+                    owner["absence_rule"] = (
+                        "KDIGO criterion assessment at the evaluation time."
+                    )
+                if "absence_rule" in owner:
+                    values = table[column.key]
+                    owner["absence_assessment"] = {
+                        "assessable_n": _public_count(int(assessed.sum()), ctx),
+                        "assessed_negative_n": _public_count(
+                            int(values.eq(0).sum()), ctx
+                        ),
+                        "unknown_n": _public_count(int(values.isna().sum()), ctx),
+                    }
+                    owner["absence"] = "assessable_negative"
+                    if column.absence is None:
+                        owner["absence_rule"] = (
+                            "⚠ Default assessable_negative. " + owner["absence_rule"]
+                        )
+                else:
+                    owner["absence"] = "as_recorded"
                 if semantics:
                     absence_semantics[column.key] = semantics
+                    absence_semantics[column.key + "\0"] = owner.get("absence")
                 if mode == "available_criteria":
                     owner["criterion_combinations"] = criterion_combinations(
                         owner.pop("observed", pd.DataFrame(columns=["creatinine", "urine", "rrt"], dtype=bool)),
@@ -1161,7 +1319,17 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             non_missing = {key: int(table[key].count()) for key in keys}
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
-            with _stage_table(table, ctx.workspace / relative, landmark_hours=hours):
+            public.extend(
+                {"step": "absence:" + row["key"], **row["absence_assessment"]}
+                for row in definitions
+                if "absence_assessment" in row
+            )
+            with _stage_table(
+                table,
+                ctx.workspace / relative,
+                landmark_hours=hours,
+                absence_semantics=absence_semantics,
+            ):
                 flow_path = write_cohort_flow(
                     ctx.workspace,
                     params.name,
@@ -1181,6 +1349,8 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                           summary="The cohort or a requested column could not be materialized.",
                           data={"error_class": type(exc).__name__, "cause": _masked_cause(exc)})
 
+    for column in columns:
+        absence_semantics.pop(column.key + "\0", None)
     return ToolResult(
         status="ok",
         summary="Private ICU-stay analysis table written. Counts are rounded or suppressed.",
@@ -1213,7 +1383,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),
     ToolSpec(
         "pe_data_build_table", "data",
-        "ICU-stay Parquet. Timed AKI needs windowed objects. AKI-only missing_components: coalesced (legacy). "
+        "ICU-stay Parquet. Timed AKI needs windows. AKI-only missing_components: coalesced (legacy). "
         "Dialysis flag overrides AKI default.",
         BuildTableParams, _build_table, mutating=True,
     ),
