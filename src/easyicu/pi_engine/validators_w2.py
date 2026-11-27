@@ -29,7 +29,9 @@ from easyicu.research_agent.contracts.manuscript_sentence_context import (
     prose_sentences,
 )
 from easyicu.research_agent.contracts.table_one import _NOT_TESTABLE, _TESTS
-from easyicu.research_agent.methods.table_one import standardized_difference_from_moments
+from easyicu.research_agent.methods.table_one import (
+    standardized_difference_from_moments,
+)
 from easyicu.research_agent.review.causal_audit import _disclaimed
 from easyicu.research_agent.reporting.robustness_consistency import (
     Tier,
@@ -901,18 +903,45 @@ def _table_one_projection_issues(table, counts, ctx):
             yield "Table 1 inference must be consistent per variable."
         if p is not None and not (type(p) in (int, float) and 0 <= p <= 1):
             yield "Invalid Table 1 p-value."
-        if ("test_name" in table.columns or p is not None) and str(name) not in (statuses if p is None else tests):
+        if ("test_name" in table.columns or p is not None) and str(name) not in (
+            statuses if p is None else tests
+        ):
             yield "Invalid Table 1 test name."
     for (_, group), rows in grouped.items():
         n, missing = rows[0].get("n"), rows[0].get("missing_n")
         if any((row.get("n"), row.get("missing_n")) != (n, missing) for row in rows):
             yield "Table 1 group denominators are inconsistent."
+        denominator = counts.get(group)
+        if denominator is None and type(n) is int and type(missing) is int:
+            denominator = n + missing
+        for row in rows:
+            pct = row.get("missing_pct")
+            if pct is None:
+                continue
+            if type(pct) not in (int, float) or not 0 <= pct <= 100:
+                yield "Invalid Table 1 missing percentage."
+            elif (
+                denominator is not None
+                and type(missing) is int
+                and (
+                    denominator <= 0
+                    or not isclose(
+                        pct, 100.0 * (missing / denominator), rel_tol=0, abs_tol=1e-8
+                    )
+                )
+            ):
+                yield "Table 1 missing percentage disagrees with the group denominator."
         missing = 0 if missing is None and "missing_n" in table.columns else missing
         rows.sort(key=lambda row: str(row.get("category", "")))
-        for total, parts in ((counts.get(group), [n, missing]), (n, [row.get("count") for row in rows])):
+        for total, parts in (
+            (counts.get(group), [n, missing]),
+            (n, [row.get("count") for row in rows]),
+        ):
             if any(type(x) is int and x < 0 for x in parts):
                 yield "Table 1 counts must be non-negative."
-            if all(type(x) is int for x in (total, *parts)) and not _totals_agree(total, parts, ctx.config.round_to):
+            if all(type(x) is int for x in (total, *parts)) and not _totals_agree(
+                total, parts, ctx.config.round_to
+            ):
                 yield "Table 1 denominators do not reconcile."
     groups = dict.fromkeys(g for _, g in grouped if g not in _OVERALL)
     multi = {"welch_anova", "kruskal_wallis"}
@@ -921,7 +950,7 @@ def _table_one_projection_issues(table, counts, ctx):
         yield "Table 1 test name does not match the group count."
     if len(groups) * len(inference) != sum(g in groups for _, g in grouped):
         yield "Table 1 variables must contain all groups."
-    for value, in _column_rows(table, "smd"):
+    for (value,) in _column_rows(table, "smd"):
         if value is not None and not (
             len(groups) == 2 and type(value) in (int, float) and -inf < value < inf
         ):
@@ -945,7 +974,9 @@ def _table_one_projection_issues(table, counts, ctx):
             if None in (m1, s1, m2, s2) or level_1 != level_2:
                 continue
             try:
-                smd = standardized_difference_from_moments(m1, s1 * s1, m2, s2 * s2).value
+                smd = standardized_difference_from_moments(
+                    m1, s1 * s1, m2, s2 * s2
+                ).value
                 for row in rows:
                     value = row.get("smd")
                     if value is not None and (smd is None or not isclose(value, smd)):
@@ -1370,12 +1401,17 @@ def _source(
 
     expected = ctx.source.get("database")
     bound, label = bound_source_info(ctx.source)
+
     def normalize(name: str) -> str:
         return normalize_database_name(name.replace(" ", "-"))
 
     accepted = {normalize(str(expected)), normalize(bound), normalize(label or bound)}
     if ctx.source.get("binding") == "evaluator_snapshot":
-        accepted = {name for name in accepted if not re.search(r"(?<![a-z0-9])demo(?![a-z0-9])", name)}
+        accepted = {
+            name
+            for name in accepted
+            if not re.search(r"(?<![a-z0-9])demo(?![a-z0-9])", name)
+        }
     if isinstance(expected, str) and normalize(document.database) not in accepted:
         yield _issue(
             "results_source_mismatch",
