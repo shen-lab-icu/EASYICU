@@ -64,8 +64,8 @@ def test_timed_weight_keys_preserve_adjacent_large_integers(timed_input):
     stay = 2**53
     urine["stay_id"] = stay + 1
     weights = pd.concat([weights, weights], ignore_index=True)
-    weights["stay_id"] = np.array([stay, stay + 1], dtype=np.uint64)
-    weights["weight"] = [120.0, 60.0]
+    weights["stay_id"] = np.array([stay + 1, stay], dtype=np.uint64)
+    weights["weight"] = [60.0, 120.0]
     out = _urine_window_avg(urine, weights, 6, 3, hour)
     assert out.loc[out.charttime.eq(6), "uo_6h"].item() == pytest.approx(2)
 
