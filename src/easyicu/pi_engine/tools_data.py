@@ -424,7 +424,9 @@ def bound_source_info(source: dict) -> tuple[str, str | None]:
     binding = source.get("binding")
     if binding not in {"public_demo", "synthetic", "evaluator_snapshot"}:
         return database, None
-    label = source.get("label") or f"{database.removesuffix('_demo')} {'synthetic demo' if binding == 'synthetic' else 'demo' if binding == 'public_demo' else 'full'}{(' ' + str(source['release'])) if source.get('release') else ''}"
+    database = database.removesuffix("-demo") + ("_demo" if database.endswith("-demo") else "")
+    release = source.get("release") if not (binding == "synthetic" and source.get("release") == "synthetic") else None
+    label = source.get("label") or f"{database.removesuffix('_demo')} {'synthetic demo' if binding == 'synthetic' else 'demo' if binding == 'public_demo' else 'full'}{(' ' + str(release)) if release else ''}"
     return (f"{database}_demo" if binding in {"public_demo", "synthetic"} and not database.endswith("_demo") else database), label
 
 
