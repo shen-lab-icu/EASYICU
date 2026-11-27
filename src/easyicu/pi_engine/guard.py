@@ -449,16 +449,16 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 pop = context["population"]
                 rules = {f"rule_{i}": row for i, row in enumerate(pop["criteria"])}
                 variables = {}
-                for key, row in context["variables"].items():
-                    metadata = dict(row)
+                for column, descriptor in context["variables"].items():
+                    metadata = dict(descriptor)
                     levels = metadata.pop("ordinal_levels", None)
                     if levels is not None and (
                         not 0 < len(levels) <= 25
                         or levels != sorted(set(levels))
-                        or tuple(levels) != declared_ordinal_levels(key)
+                        or tuple(levels) != declared_ordinal_levels(column)
                     ):
                         raise ValueError("row_like")
-                    variables[key] = metadata
+                    variables[column] = metadata
                 projected = _project(
                     context
                     | {"population": pop | {"criteria": rules}, "variables": variables},
