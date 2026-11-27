@@ -10,6 +10,7 @@ import pytest
 
 from easyicu.pi_engine import guard
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import _dispatch as raw_dispatch
 from easyicu.pi_engine.registry import all_tools, dispatch
 from easyicu.research_agent.contracts.prediction_validation import BootstrapSpec, PredictionValidationSpec
 from easyicu.research_agent.execution.runners.prediction_model_executor import _bootstrap_pipeline_validation
@@ -179,6 +180,7 @@ def test_numbered_cif_grid_blocked_outside_method(case):
         ([["time_1", {"time": 18, "estimate": 0.2}]], "privacy_blocked"),
         (["ab", "cd"], "privacy_blocked"),
         ({"time_1\u0662": {"time": 18, "estimate": 0.2}}, "timestamp_blocked"),
+        ({"": {"time": 18, "estimate": 0.2}}, "timestamp_blocked"),
     ],
 )
 def test_competing_risks_rejects_invalid_cif(case, group, code):
@@ -189,13 +191,11 @@ def test_competing_risks_rejects_invalid_cif(case, group, code):
 
 
 def test_competing_risks_disabled_dispatch_cannot_enable_cif(case):
-    from easyicu.pi_engine.registry import _dispatch
-
     ctx, _ = case
     ctx = replace(ctx, config=ctx.config.model_copy(update={"engine": "legacy"}))
     data = {"cif": {"group_1": {"time_1": {"time": 18, "estimate": 0.5}}}}
     payload = {"status": "ok", "summary": "Injected.", "data": data, "files": []}
-    out = _dispatch("pe_methods_competing_risks", {}, ctx, project=lambda _: payload)
+    out = raw_dispatch("pe_methods_competing_risks", {}, ctx, project=lambda _: payload)
     assert out["guard"] == "blocked"
 
 

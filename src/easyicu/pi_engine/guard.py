@@ -309,7 +309,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
-            if type(value) is _CifGrid and re.fullmatch(r"time_[1-9][0-9]{0,4}", key):
+            if type(value) is _CifGrid:
                 time = item.get("time") if isinstance(item, dict) else None
                 if not (_number(time) and 0 <= time < 10**5):
                     raise ValueError("timestamp_blocked")
@@ -494,6 +494,13 @@ def guard_output(
                 isinstance(grid, dict) for grid in cif.values()
             ):
                 raise ValueError("row_like")
+            if any(
+                not isinstance(key, str)
+                or not re.fullmatch(r"time_[1-9][0-9]{0,4}", key)
+                for grid in cif.values()
+                for key in grid
+            ):
+                raise ValueError("timestamp_blocked")
             data = {**data, "cif": {key: _CifGrid(grid) for key, grid in cif.items()}}
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
