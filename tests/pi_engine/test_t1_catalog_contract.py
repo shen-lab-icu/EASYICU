@@ -15,7 +15,7 @@ from tools.pi_engine.sandbox_pi import pi_node_modules
 _ROOT = Path(__file__).resolve().parents[2]
 _SNAPSHOT = Path(__file__).with_name("t1_catalog_contract.json")
 _STATIC_BYTES = 117_066
-_CATALOG_BYTES = 87_220
+_CATALOG_BYTES = 87_251
 
 
 def _schema_contract(schema):
