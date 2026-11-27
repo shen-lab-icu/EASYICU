@@ -1480,6 +1480,7 @@ class ConceptResolver:
             scope = (scope, kwargs["vent_definition"])
         if kwargs and (pins := kwargs.get("_definition_version_pins")):
             scope = (scope, pins)
+        scope = (scope, "raw_age") if kwargs and kwargs.get("raw_age") else scope
         if kwargs and kwargs.get('_preserve_sofa_score_grid', False):
             # A full-score respiratory table includes null time anchors that
             # must not be reused by a standalone respiratory request (or vice versa).
@@ -3220,6 +3221,8 @@ class ConceptResolver:
                 _block_duckdb_multi_numeric = False
 
         for source in sources:
+            if source.callback == "transform_fun(miiv_age)" and kwargs.get("raw_age"):
+                source = replace(source, callback=None)
             _convert_unit_callback_for_duckdb = False  # 每个 source 重置
             use_duckdb_aggregation = False  # 每个 source 重置
             _sql_row_bounded_sum = False  # 每个 source 重置

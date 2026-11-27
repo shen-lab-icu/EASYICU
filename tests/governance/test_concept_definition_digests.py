@@ -21,17 +21,20 @@ REPRODUCIBLE = re.compile(
 def _parse_definition_changes(text):
     text = re.split(r"(?mi)^## (?!.*\bunreleased\b)", text, maxsplit=1)[0]
     changes = re.findall(r"(?ms)^### Definition changes *\n(.*?)(?=^#{1,3} |\Z)", text)
-    pairs = set()
+    entries = set()
     for section in changes:
         for line in section.splitlines():
-            transition = TRANSITION.match(line.strip())
-            reproducible = REPRODUCIBLE.search(line)
-            if transition and reproducible:
+            if transition := TRANSITION.match(line.strip()):
                 old_id, new_id = transition.groups()
                 key, old_version = old_id.split("@", 1)
-                if reproducible[1] in (old_id, f"@{old_version}"):
-                    pairs.add((old_id, key + new_id if new_id.startswith("@") else new_id))
-    return pairs
+                new_id = key + new_id if new_id.startswith("@") else new_id
+                reproducible = REPRODUCIBLE.search(line)
+                matches = reproducible is not None and reproducible[1] in (
+                    old_id,
+                    f"@{old_version}",
+                )
+                entries.add((old_id, new_id, matches))
+    return entries
 
 
 def check_digest_drift(locked, current, *, resolver, changelog_text):
@@ -56,8 +59,16 @@ def check_digest_drift(locked, current, *, resolver, changelog_text):
             pass
         else:
             errors.append(f"{key}: old definition {old_id} is still selectable")
-        if (old_id, new_id) not in documented:
-            errors.append(f"{key}: CHANGELOG must document {old_id} → {new_id} and reproducibility")
+        # Multiple families can document the same transition.
+        entries = {
+            entry
+            for entry in documented
+            if entry[0] == old_id or entry[1] == new_id or entry[:2] == (new_id, old_id)
+        }
+        if entries != {(old_id, new_id, True)}:
+            errors.append(
+                f"{key}: CHANGELOG must document {old_id} → {new_id} and reproducibility"
+            )
     return errors
 
 
@@ -150,9 +161,20 @@ def test_digest_equal_metadata_passes(field, monkeypatch):
     assert not check_digest_drift(old, current, resolver=None, changelog_text="")
 
 
-def test_release_labels_are_documented_as_exact_pairs():
+@pytest.mark.parametrize(
+    "prior,current",
+    [("2016", "2016-v2"), ("v1", "2016-v2"), ("2016-v2", "2016"), ("2016", "bogus")],
+)
+def test_duplicate_release_entries_match_locked_transition(prior, current):
     entry = (
         "### Definition changes\n- `sep3@2016 → @2016-v2`: corrected. "
         "Results computed with `sep3@2016` are reproducible with EasyICU 0.1.5."
+        f"\n- `sep3@{prior} → @{current}`: corrected. "
+        f"Results computed with `sep3@{prior}` are reproducible with EasyICU 0.1.5."
     )
-    assert _parse_definition_changes(entry) == {("sep3@2016", "sep3@2016-v2")}
+    old = {"sep3": {DEFINITION: "sep3@2016", DIGEST: "aaa"}}
+    new = {"sep3": {DEFINITION: "sep3@2016-v2", DIGEST: "bbb"}}
+    errors = check_digest_drift(
+        old, new, resolver=resolve_definition_id, changelog_text=entry
+    )
+    assert bool(errors) == ((prior, current) != ("2016", "2016-v2")), errors
