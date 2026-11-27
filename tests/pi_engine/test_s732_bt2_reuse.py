@@ -14,6 +14,7 @@ def test_terminal_reuse_is_exact_and_run_local(tmp_path, monkeypatch):
     monkeypatch.setattr(data, "verified_public_demo_raw", lambda _: SimpleNamespace(database="miiv"))
     monkeypatch.setattr(data, "registered_definition", lambda _: None)
     monkeypatch.setattr(data.api, "get_id_col_for_database", lambda _: "stay_id")
+    monkeypatch.setattr(data.api.concepts, "resolve_definition_versions", lambda *_: ())
     monkeypatch.setattr(data, "_select_stays", lambda *_: (list(range(20)), {}))
     calls = []
 
@@ -29,6 +30,8 @@ def test_terminal_reuse_is_exact_and_run_local(tmp_path, monkeypatch):
         ("synthetic_shared", {"key": "synthetic_shared"}, 1),
         ("synthetic_other", {"key": "synthetic_shared"}, 2),
         ("synthetic_shared", {"key": "synthetic_shared", "absence": "as_recorded"}, 2),
+        ("synthetic_shared", {"key": "synthetic_shared", "definition_versions": {"synthetic_definition": "v2"}}, 2),
+        ("synthetic_shared", {"key": "synthetic_shared", "window": {"start_hours": 0, "end_hours": 1}, "aggregation": "max"}, 2),
     ):
         params = data.BuildTableParams(name="synthetic", concepts=[
             {"key": "synthetic_trigger", "window": {"start_hours": 0, "end_hours": 1}, "aggregation": "max"}, output])

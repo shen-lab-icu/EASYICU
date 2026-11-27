@@ -5,16 +5,16 @@ Logs below are under `/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/c
 Demo: `readiness_final.log` (`exit 0`) verifies prepared raw and Parquet; `demo_preflight_final.log` (`command exit 0`) confirms `pe_column_unavailable`, unmapped payload shape and no loader.
 Performance: `perf_final/summary.log` (`command exit 0`) gives each base/head table digest, median wall and median peak RSS; per-phase profiles and `/usr/bin/time -v` output are the adjacent case logs. Digests match for every request; case 1 exercises reuse.
 Failing first: `mutation_base_final.log` (`pytest exit 1`), test `test_terminal_reuse_is_exact_and_run_local`, `assert len(calls) == expected + 1`.
-Mutation proof for that test: `mutation_disabled_final.log` (`pytest exit 1`, same call-count assertion); `mutation_options_final.log` (`pytest exit 1`, call-count assertion); `mutation_key_final.log` (`pytest exit 1`, status assertion). Removed guards: reuse, default column options, and concept identity respectively.
+Mutation proof for that test: `mutation_disabled_final.log` (`pytest exit 1`, same call-count assertion); `mutation_options_final.log` (`pytest exit 1`, call-count assertion); `mutation_key_final.log` (`pytest exit 1`, status assertion); `mutation_version_final.log` and `mutation_window_final.log` (`pytest exit 1`, call-count assertion). Removed guards: reuse, default options, concept identity, version pin, and window respectively.
 Corpus: `replay_base_final.log`, `replay_head_final.log`, `replay_compare_final.log` (`exit 0`): standard replay, 17 entries, 0 newly blocked, 0 to 0 deliveries; no newly blocked manuscript.
 Turn-1: `turn1_base_final.log`, `turn1_head_final.log` (`command exit 0`): system 27382 bytes and catalog 87220 bytes on each, descriptions match; growth 0 bytes.
 Checks: `governance_final.log`, `direction_final.log`, `ruff_final.log`, `lint_final.log` (`exit 0`).
-Adversarial pass: the key and options mutation probes reject incorrect reuse, and repeated synthetic builds each load independently.
+Adversarial pass: the key, options, version and window mutation probes reject incorrect reuse, and repeated synthetic builds each load independently.
 BACKLOG_EXIT: profile remaining terminal clipping and mortality work (`perf_final/base_1_1.log`, `command exit 0`).
 Deviation: an initial recursive search inadvertently entered `tools/evo`; subsequent searches excluded that directory.
 | NOTES | Evidence |
 | --- | --- |
-| (i) Plan | `PLAN_LOC.md`; `fmtloc_final.log` (`command exit 0`): product net 59, tests 124. Test cut list: consolidate bt1/bt2 fixture and assertions after lead authorizes editing the earlier test. |
+| (i) Plan | `PLAN_LOC.md`; `fmtloc_final.log` (`command exit 0`): product net 59, tests 142. Test cut list: consolidate bt1/bt2 fixture and assertions after lead authorizes editing the earlier test. |
 | (ii) Stop gate | The unit waives the product 90% stop; test overage is reported per the amendment. |
 | (iii) Scope | No off-limits product surface was edited. |
 | (iv) Broad suite | Each file below ran separately with the guard self-check, `timeout 900`, `-m ""`, and private basetemp; `suite_summary_final.log` ends `exit 0`. |
