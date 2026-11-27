@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
 from typing import Any, Iterable, get_args
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_plus
 
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.research_agent.authority import secret_redaction as redact
@@ -112,8 +112,8 @@ def _time_val(v: Any, name: str = "") -> bool:
         return True
     if isinstance(v, str) and (ms := list(_TIME_VAL.finditer(v))):
         ok = all(m[1] == "-" and len(m[0]) == 10 for m in ms)
-        ts = bool(re.search(r"\d(?:[Tt_]|[\s,]+(?:at\s+)?)\d{1,2}:", v, re.I))
-        return name not in _META_DATE or not ok or ts
+        ts = r"\d(?:[t_]|[\s,@(-]+(?:at\s+)?)\d{1,2}:|\b\d{1,2}:\d\d:\d\d\b"
+        return name not in _META_DATE or not ok or bool(re.search(ts, v, re.I))
     return False
 
 
@@ -276,8 +276,17 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
                     hi.add((i, k))
                     flg.add(i)
     for i in flg:
-        proj[i] = {k: v for k, v in proj[i].items() if _is_count(n(k)) or n(k) in _LABELS}
+        for k in tuple(proj[i]):
+            if not (_is_count(n(k)) or n(k) in _LABELS):
+                del proj[i][k]
     return proj
+
+
+def _strata_records(raw, projected, path=()):
+    yield path, raw, projected
+    for key, item in projected.items():
+        if isinstance(item, dict) and isinstance(raw.get(key), dict):
+            yield from _strata_records(raw[key], item, (*path, key))
 
 
 def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
@@ -291,7 +300,7 @@ def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
         if len(metrics) != len(columns) or any(isinstance(c, (dict, list)) for c in row):
             raise ValueError("row_like")
         raw_rows.append(metrics)
-        proj.append(_project(metrics, minimum, step, depth=depth))
+        proj.append(_project(metrics, minimum, step, depth=depth, pc=pc))
     proj = _suppress_complementary(raw_rows, proj, minimum, pc)
     if {"variable", "p_value", "test_name"} <= set(columns):
         masked = {r["variable"] for r, p in zip(raw_rows, proj) if "test_name" not in p}
@@ -370,16 +379,14 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
             else:
                 cp = p and not (builder and key == "cohort_flow")
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
-        ds = [k for k in result if isinstance(result[k], dict)]
-        if len(ds) > 1:
-            rk, pk = [value[k] for k in ds], [result[k] for k in ds]
-            result.update(zip(ds, _suppress_complementary(rk, pk, minimum, c, p, 2)))
-        for sk in {s for k in ds for s in result[k]}:
-            ks = [k for k in ds if isinstance(result[k].get(sk), dict)]
-            if len(ks) > 1:
-                rk, pk = [value[k][sk] for k in ks], [result[k][sk] for k in ks]
-                for k, q in zip(ks, _suppress_complementary(rk, pk, minimum, c, p, 2)):
-                    result[k][sk] = q
+        peers = {}
+        for path, raw, projected in _strata_records(value, result):
+            if path:
+                scope = () if c and not builder else path[1:]
+                peers.setdefault(scope, []).append((raw, projected))
+        for records in peers.values():
+            raw, projected = zip(*records)
+            _suppress_complementary(raw, projected, minimum, c, p, 2)
         tag = f"<{minimum}"
         if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
             landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
@@ -631,11 +638,14 @@ def _png_text(raw: bytes) -> list[str]:
             ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
             out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"eXIf":
-            a, le = rb"[\x09\x0a\x0d\x20-\x7e]", rb"(?:[\x09\x0a\x0d\x20-\x7e]\x00){3,}"
+            a = rb"[\x09-\x0d\x20-\x7e]"
+            le = rb"(?:" + a + rb"\x00){3,}"
             xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
+            body = re.sub(rb"^(?:Exif\x00\x00)?(?:II\*\x00|MM\x00\*)", b"", body)
             u = re.findall(rb"(?<!" + a + rb")" + le, body) + re.findall(le, body)
             be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
-            xs += [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
+            wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
+            xs += wide + [s[1:] for s in wide if not s[:2].isdigit()]
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
             if p == len(raw):
@@ -655,19 +665,30 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
         raise ValueError
     jts = ("text", "title", "desc", "foreignobject", "metadata")
     out = [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
+    metadata = set()
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
+        if svg and tg == "metadata" and el not in metadata:
+            metadata.update(el.iter())
         dc = (el.tag == _DC_D if svg else el.tag in _XMP_DT) and not el
         jt = tg in jts if svg else not dc
-        dt = _XMP_DT if not svg else ({_DC_D} if tg == "metadata" else ())
+        dt = _XMP_DT if not svg else ({_DC_D} if el in metadata else ())
         t = _nt(el, dt) if jt else (f"date={tx}" if dc and tx else el.text)
-        out.extend(s for s in ("" if dc and _DC_RE.fullmatch(tx) else t, el.tail) if s)
+        if not svg and not el and not dc and tx:
+            t = f"{_normalize(el.tag.rsplit('}', 1)[-1])}={tx}"
+        if dc and el.tag in dt and _DC_RE.fullmatch(tx):
+            t = ""
+        out.extend(s for s in (t, el.tail) if s)
         for ak, av in el.attrib.items():
             an, al = (x := ak.rsplit("}", 1)[-1]), x.lower()
             if not svg:
                 if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
                     continue
                 v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
+            elif el in metadata and av:
+                if av == "http://purl.org/dc/dcmitype/StillImage" and al == "resource":
+                    continue
+                v = f"{_normalize(an)}={av}"
             elif al in ("id", "class", "title", "desc") or al[:5] in ("data-", "aria-"):
                 if al == "id" and re.fullmatch(r"[mp][0-9a-f]{10}", av):
                     continue
@@ -685,7 +706,10 @@ def _pdf_lines(doc: Any) -> list[str]:
     lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
     for p in doc:
-        lines += [unquote(u) for x in p.get_links() or () if (u := x.get("uri"))]
+        for link in p.get_links() or ():
+            for key in ("uri", "file", "name"):
+                if isinstance(target := link.get(key), str) and target:
+                    lines.extend((decoded := unquote(target), unquote_plus(decoded)))
         for a in p.annots() or ():
             lines.append(a.get_text("text"))
             its += [(k, v, k in dk) for k, v in (a.info or {}).items()]

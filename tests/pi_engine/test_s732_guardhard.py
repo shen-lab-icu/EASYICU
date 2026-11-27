@@ -19,6 +19,7 @@ _XA = f"{_XH}<rdf:Description xmlns:c='http://ex/' c:n='3' c:stay_id='12345' c:e
 _XC = f"{_XH}<rdf:Description xmlns:c='http://ex/' c:at-risk='3' c:stayId='12345' c:eventTime='12'/>{_XT}"
 _XS = f"{_XH}<rdf:Description xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:xmp='http://ns.adobe.com/xap/1.0/'><dc:description>n<xmp:CreateDate>2026-11-26T08:15:00Z</xmp:CreateDate>=3</dc:description></rdf:Description>{_XT}"
 _XOK = f"{_XH}<rdf:Description xmlns:xmp='http://ns.adobe.com/xap/1.0/' xmlns:pdf='http://ns.adobe.com/pdf/1.3/' xmlns:dc='http://purl.org/dc/elements/1.1/' xmp:CreateDate='2026-11-26T08:15:00Z' xmp:CreatorTool='Matplotlib' pdf:Producer='PyMuPDF' dc:format='application/pdf'/>{_XT}"
+_XL = f"{_XH}<rdf:Description xmlns:c='urn:test'><c:{{0}}>{{1}}</c:{{0}}></rdf:Description>{_XT}"
 _MD = {"creationDate": "stay_id=999001 n=3", "modDate": "2142-05-14"}
 _TB = [dict(id="tbl_2142-05-14", title="T", columns=["group", "n"], rows=[["A", 50]])]
 _OK = {"description": "Released 2024-05-14", "date_range": "2008-2019", "n": 50}
@@ -80,6 +81,10 @@ def _ck(k, d):
         ({"description": "2024-05-14T8:15", "n": 50}, _B, _TS),
         ({"description": "2024-05-14, 08:15", "n": 50}, _B, _TS),
         ({"description": "2024-05-14 at 08:15", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14@08:15", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14-08:15", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14 (08:15)", "n": 50}, _B, _TS),
+        ({"description": "08:15:00 on 2024-05-14", "n": 50}, _B, _TS),
         ({"description": "2024-5-14", "n": 50}, _B, _TS),
         (
             {"description": "Propensity 1:10 matching, protocol 2024-05-14", "n": 50},
@@ -122,6 +127,12 @@ def test_safe_file_part_and_text_date():
         ("png", b"II*\x003\tpatients\x00", _S),
         ("png", b"II*\x00stay_id\t=\t12345\x00", _I),
         ("png", b"II*\x00Aggregate n=120\x00", set()),
+        ("png", b"II*\x00A\x00" + "n=3".encode("utf-16-le"), _S),
+        ("png", b"MM\x00*\x00A" + "n=3".encode("utf-16-be"), _S),
+        ("png", b"II*\x00n=\x0b3\x00", _S),
+        ("png", b"II*\x00n=\x0c3\x00", _S),
+        ("png", b"II*\x00A\x00" + "n=120".encode("utf-16-le"), set()),
+        ("png", "12 patients".encode("utf-16-be"), set()),
         ("pil", b"UNICODE\x00" + "n=3".encode("utf-16-le"), _S),
         ("pil", b"UNICODE\x00" + "Aggregate n=120".encode("utf-16-le"), set()),
         ("svg", _S0, _S),
@@ -140,6 +151,10 @@ def test_safe_file_part_and_text_date():
         ("svg", _SM2, _S),
         ("svg", f"<text><dc:date {_DCN}>2026-11-26T08:15:00Z</dc:date></text>", _T),
         ("svg", _SMOK, set()),
+        ("svg", "<metadata><x xmlns:c='urn:test' c:n='3'/></metadata>", _S),
+        ("svg", "<metadata><x xmlns:c='urn:test' c:stay_id='12345'/></metadata>", _I),
+        ("svg", "<metadata><x xmlns:c='urn:test' c:n='120'/></metadata>", set()),
+        ("svg", f"<g><dc:date {_DCN}>2142-05-14T08:15:00Z</dc:date></g>", _T),
         ("svg", _S4, set()),
         ("pdf", (None, None, None, None, None), set()),
         ("pdf", (_MD, None, None, None, None), _I | _S | _T),
@@ -154,8 +169,16 @@ def test_safe_file_part_and_text_date():
         ("pdf", (None, None, _XS, None, None), _S),
         ("pdf", (None, ("Aggregate n=120", ""), _XO, None, None), set()),
         ("pdf", (None, None, _XOK, None, None), set()),
+        ("pdf", (None, None, _XL.format("n", 3), None, None), _S),
+        ("pdf", (None, None, _XL.format("stayId", 12345), None, None), _I),
+        ("pdf", (None, None, _XL.format("eventTime", 12), None, None), _T),
+        ("pdf", (None, None, _XL.format("n", 120), None, None), set()),
         ("pdf", (None, None, None, "https://ex/?stay_id=999001&n=3", None), _I | _S),
         ("pdf", (None, None, None, "https://ex/?n%3D3", None), _S),
+        ("pdf", (None, None, None, "https://ex/?3+patients", None), _S),
+        ("pdf", (None, None, None, "https://ex/?n%253D3", None), _S),
+        ("pdf", (None, None, None, "https://ex/?120+patients", None), set()),
+        ("pdf", (None, None, None, {"file": "stay_id_12345_n=3.pdf"}, None), _I | _S),
         (
             "pdf",
             (None, None, None, None, [[1, "stay_id=999001 n=3 2142-05-14", 1]]),
@@ -191,18 +214,38 @@ def test_figure_hardening(tmp_path, kind, spec, want):
             if xm:
                 d.set_xml_metadata(xm)
             if uri:
-                d[0].insert_link(
-                    {
-                        "from": pymupdf.Rect(0, 0, 20, 20),
-                        "kind": pymupdf.LINK_URI,
-                        "uri": uri,
-                    }
-                )
+                link = {"kind": pymupdf.LINK_URI, "uri": uri}
+                if isinstance(uri, dict):
+                    link = {"kind": pymupdf.LINK_LAUNCH, **uri}
+                d[0].insert_link({"from": pymupdf.Rect(0, 0, 20, 20), **link})
             if toc:
                 d.set_toc(toc)
             d.save(p)
     r = guard.scan_figure_file(p)
     assert (r == []) if not want else (want <= set(r))
+
+
+@pytest.mark.parametrize("r", [1, 10])
+@pytest.mark.parametrize("depth", [2, 3])
+def test_nested_and_single_row_complements(tmp_path, r, depth):
+    high = {"n": 95, "rate": 0.95}
+    table = dict(columns=["group", "n", "events"], rows=[["A", 95, 5]])
+    for n in (5, 20):
+        table["rows"][0][2] = n
+        a, b = {"n": n}, high
+        if depth == 3:
+            a, b = {"leaf": a}, {"leaf": b}
+        key = "sub1" if depth == 3 else "old"
+        strata = {"A": {"sub1": a}, "B": {key: b}}
+        payload = {"summary": {"n": 100}, "strata": strata, "table": table}
+        got = _g(tmp_path, payload, r)[0]["data"]
+        leaf = got["strata"]["B"][key]
+        rounded = 95 if r == 1 else 100
+        assert (leaf["leaf"] if depth == 3 else leaf) == (
+            {"n": "suppressed"} if n == 5 else dict(high, n=rounded)
+        )
+        row = ["A", "suppressed", "<10"] if n == 5 else ["A", rounded, n]
+        assert got["table"]["rows"] == [row]
 
 
 @pytest.mark.parametrize("r", [10, 1])
