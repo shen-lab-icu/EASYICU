@@ -934,16 +934,18 @@ def _hospital_discharge_hours(database, source, id_col, stays, *, hospital_unit)
     return (pd.to_datetime(end) - pd.to_datetime(frame[icu.start])).dt.total_seconds() / 3600
 
 
-def _terminal_series(key, table, database, source, id_col, stays, *, hospital_unit):
+def _terminal_series(key, table, db, source, id_col, stays, *, hospital_unit, loaded=None):
     if not stays:
         return pd.Series(dtype="float64")
     if key in table:
         return table.set_index(id_col)[key]
     if key == "hospital_discharge":
-        return _hospital_discharge_hours(database, source, id_col, stays, hospital_unit=hospital_unit)
+        return _hospital_discharge_hours(db, source, id_col, stays, hospital_unit=hospital_unit)
     if key in {"icu_death", _ICU_DEATH_TIME}:
-        return icu_mortality.load_icu_death(database, source, patient_ids={id_col: stays}).set_index(id_col)[key]
-    values, _ = _load_column(ConceptColumn(key=key), database, source, id_col, stays)
+        return icu_mortality.load_icu_death(db, source, patient_ids={id_col: stays}).set_index(id_col)[key]
+    values, record = _load_column(ConceptColumn(key=key), db, source, id_col, stays)
+    if loaded is not None:
+        loaded[key] = values, record
     return values.set_index(id_col, verify_integrity=True)[key]
 
 
@@ -1246,6 +1248,33 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             "Choose a source with registered ICU length of stay and ICU death timing for landmark eligibility."
         ))
 
+    # Only dictionary leaves with no source or executable derivation are certain
+    # to produce the runtime "unmapped" receipt. Defer special and pinned
+    # producers, and treatment streams whose absence may be assessable.
+    capture_registry = packaged_treatment_capture_registry().registry
+    for column in columns:
+        key = column.key
+        definition = registered_definition(key)
+        if (column.definition_versions or key in COMPOSITE_CONCEPT_OUTPUT_SOURCES
+                or key in _OUTCOMES or _renal_outcome(key)
+                or key in (*api.concepts.VENT_SETTINGS_CONCEPTS, *api.concepts.C565_RENAL_HISTORY_CONCEPTS)
+                or capture_registry.entry(database.removesuffix("_demo"), key)
+                or not definition or not callable(getattr(definition, "for_data_source", None))
+                or definition.sub_concepts or definition.depends_on or definition.callback
+                or concept_declares_event_status(key, definition)):
+            continue
+        capability = profile.concept(key)
+        if getattr(capability, "defined", False) and getattr(capability, "mapped", None) is False:
+            try:
+                unmapped = not definition.for_data_source(registered_source_config(database))
+            except (KeyError, ValueError, TypeError):
+                continue
+            if unmapped:
+                return ToolResult(status="error", error_code="pe_column_unavailable",
+                                  summary="A requested column could not be built; see data.",
+                                  data={"column": key, "reason": "The producer could not evaluate the concept.",
+                                        "availability_reason": "unmapped"})
+
     relative = Path("tables") / f"{params.name}.parquet"
     absence_semantics = {}
     definitions = []
@@ -1307,9 +1336,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             units = {unit.unit for unit in getattr(profile, "units", ()) if unit.column == id_col}
             hospital_unit = "hospitalization" in units and "icu_stay" not in units
 
+            terminal_values = {}
+
             @cache
             def terminal(key):
-                return _terminal_series(key, table, database, source, id_col, stays, hospital_unit=hospital_unit)
+                return _terminal_series(key, table, database, source, id_col, stays,
+                                        hospital_unit=hospital_unit, loaded=terminal_values)
 
             infection_captured = absence_bound = unmasked_los = None
             registry = packaged_treatment_capture_registry().registry
@@ -1362,9 +1394,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         load_options = {} if clip is None else {"clip": clip}
                         if assess_infection and infection_captured:
                             load_options["sofa_inputs"] = tuple(registered_definition("sofa").sub_concepts)
-                        values, record = _load_column(
-                            column, database, source, id_col, stays, **load_options
-                        )
+                        if column.key in terminal_values and column == ConceptColumn(key=column.key):
+                            values, record = terminal_values[column.key]
+                        else:
+                            values, record = _load_column(
+                                column, database, source, id_col, stays, **load_options
+                            )
                     except _ColumnError as exc:
                         if exc.detail.get("error_code") == "pe_pre_icu_no_data":
                             raise
