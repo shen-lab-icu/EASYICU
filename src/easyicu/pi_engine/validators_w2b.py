@@ -35,7 +35,6 @@ from easyicu.research_agent.audits.figures import FigureSourceDataValidator
 from easyicu.research_agent.audits.publication import PublicationClaimAuditor, ReplicationDesignAuditor
 from easyicu.research_agent.schema import PaperProfile
 from easyicu.research_agent.audits.validators import ConceptUsageAuditor
-from easyicu.research_agent.authority.filesystem import AuthorityFilesystemError
 from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
 from easyicu.research_agent.canonical_json import canonical_json
 from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
@@ -982,6 +981,7 @@ class _ReplayError(Exception):
 
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
+    from .tools_results import _open_artifact
     from .tools_results import _FIGURE_AUDIT, WriteManuscriptParams, _literature_bundle
 
     if name in ("question_requirements", "typed_requirement"):
@@ -1076,8 +1076,9 @@ def _record_inputs(name, ctx, notes):
     if name == "event_semantics":
         path = (latest or {}).get("path")
         if ctx.private_dir and isinstance(path, str) and path.strip():
-            with suppress(AuthorityFilesystemError, OSError, ValueError):
-                flow = private_flow(ctx.private_dir, Path(path).stem)
+            filename = f"cohort_flow_{Path(path).stem}.json"
+            with _open_artifact(ctx.private_dir, filename) as handle:
+                flow = json.load(handle)
                 if isinstance(flow, dict) and type(flow.get("n_rows")) is int:
                     return {"summary": flow}
         raise _MissingRecord("R3 aggregate audit (G4b)")
@@ -1155,8 +1156,6 @@ def _tagged_rows(ctx, protocol, context, build, variants):
     exact = {}
     axes = {v.axis for v in protocol.sensitivity_variants}
     if ctx.private_dir and "missingness" in axes:
-        from .receipts import private_flow
-
         with suppress(OSError, ValueError):
             exact = private_flow(ctx.private_dir, Path(build["path"]).stem)
     n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})

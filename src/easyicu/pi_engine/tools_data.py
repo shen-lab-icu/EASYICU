@@ -1176,12 +1176,12 @@ def _observation_audit(table, columns, semantics, pairs):
     binary_aggregations = {None, "min", "max", "first", "last", "any"}
     for col in columns:
         key = col.key
-        values = table[key]
         if key in pairs.values() or (
             col.aggregation in binary_aggregations
             and semantics.get(key) in event_kinds
-            and values.notna().all()
+            and table[key].notna().all()
         ):
+            values = table[key]
             audits[key] = dict(
                 observation_semantics="binary_event_presence",
                 n_total=len(table),
@@ -1198,7 +1198,6 @@ def _observation_audit(table, columns, semantics, pairs):
         if kind not in "bMm" and pd.api.types.infer_dtype(table[key]) != "boolean":
             time = pd.to_numeric(table[key], errors="coerce")
         blocked |= bool((observed & ~np.isfinite(time).fillna(False)).any())
-        negative = np.isfinite(time) & time.lt(0)
         audits[key] = dict(
             observation_semantics="conditional_event_time",
             n_total=len(table),
@@ -1206,7 +1205,7 @@ def _observation_audit(table, columns, semantics, pairs):
             not_applicable_event_absent_n=int(absent.sum()),
             observed_event_time_n=int((present & observed).sum()),
             missing_event_time_n=int((present & ~observed).sum()),
-            before_origin_n=int((present & observed & negative).sum()),
+            before_origin_n=int((present & np.isfinite(time) & time.lt(0)).sum()),
             contradictory_event_absent_with_time_n=int((absent & observed).sum()),
         )
     if not audits:
