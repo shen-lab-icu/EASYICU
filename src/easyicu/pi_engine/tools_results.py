@@ -72,7 +72,8 @@ _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _BIB_ENTRY = re.compile(r"@([a-z]+)\s*([{(])", re.I)
 _BIB_SKIP = re.compile(r"(?:%[^\n]*|\s)*")
 _BIB_DELIM = re.compile(r'\\\\|\\[{}"]|[{}()"]')
-_BIB_FIELD = re.compile(r'\s*([\w-]+)\s*=\s*(?:([{"])|([^\s,{}"=()#%]+))')
+_BIB_FIELD = re.compile(r'\s*([\w-]+)\s*=\s*')
+_BIB_PART = re.compile(r'[^\s,{}"=()#%]+')
 _BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\r?\n+\s*(?!#{1,2}\s)\S", re.M | re.I)
 
 
@@ -326,7 +327,33 @@ def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]
             elif (d := d + (t[0] == "{") - (t[0] == "}")) < 0:
                 return None
 
-    entries, pos = [], 0
+    macros = {month: month for month in "jan feb mar apr may jun jul aug sep oct nov dec".split()}
+
+    def value(s: str, pos: int) -> tuple[str, int] | None:
+        parts = []
+        while True:
+            pos = len(s) - len(s[pos:].lstrip())
+            if pos == len(s):
+                return None
+            if s[pos] in '{"':
+                if (end := close(s, pos + 1, s[pos])) is None:
+                    return None
+                part, pos = s[pos + 1 : end], end + 1
+            elif match := _BIB_PART.match(s, pos):
+                part, pos = match[0], match.end()
+                if not part.isdecimal():
+                    if part.lower() not in macros:
+                        return None
+                    part = macros[part.lower()]
+            else:
+                return None
+            parts.append(part)
+            pos = len(s) - len(s[pos:].lstrip())
+            if pos == len(s) or s[pos] != "#":
+                return "".join(parts), pos
+            pos += 1
+
+    entries, declarations, pos = [], [], 0
     while not text.startswith("\ufeff"):
         if (pos := _BIB_SKIP.match(text, pos).end()) == len(text):
             return True, entries
@@ -335,21 +362,31 @@ def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]
         kind = head[1].lower()
         if (end := close(text, head.end(), head[2], kind != "comment")) is None:
             break
-        if kind not in {"comment", "string", "preamble"}:
-            key, sep, rest = text[head.end() : end].partition(",")
+        body = text[head.end() : end]
+        if kind in {"string", "preamble"}:
+            fm = _BIB_FIELD.match(body) if kind == "string" else None
+            if kind == "string" and not fm:
+                break
+            parsed = value(body, fm.end() if fm else 0)
+            if not parsed or body[parsed[1] :].strip() not in ("", "," if fm else ""):
+                break
+            if fm:
+                macros[fm[1].lower()] = parsed[0]
+                declarations.append(text[head.start() : end + 1])
+        elif kind != "comment":
+            key, sep, rest = body.partition(",")
             fields, fpos = {}, 0
             if sep and (key := key.strip()) and not re.search(r'[\s{}()"=#%]', key):
                 while fm := _BIB_FIELD.match(rest, fpos):
-                    s, v = fm.end(), fm[2]
-                    if (e := close(rest, s, v) if v else s) is None:
+                    if not (parsed := value(rest, fm.end())):
                         break
-                    fields[fm[1].lower()], fpos = rest[s:e] if v else fm[3], e + bool(v)
+                    fields[fm[1].lower()], fpos = parsed
                     if not (tail := rest[fpos:].lstrip()).startswith(","):
                         break
                     fpos = len(rest) - len(tail) + 1
             if not fields or rest[fpos:].strip():
                 break
-            entries.append((key, text[head.start() : end + 1].strip(), fields))
+            entries.append((key, "\n".join([*declarations, text[head.start() : end + 1].strip()]), fields))
         pos = end + 1
     return False, entries
 
@@ -380,7 +417,8 @@ def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, 
     except FileNotFoundError:
         pass
     records = {}
-    for key, entry, fields in _parse_bibtex(text)[1]:
+    valid, entries = _parse_bibtex(text)
+    for key, entry, fields in entries if valid else ():
         if not fields.get("title"):
             continue
         record = CitationRecord(
