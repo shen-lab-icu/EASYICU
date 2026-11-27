@@ -1083,6 +1083,12 @@ def _apply_callback_body(
         return frame
 
     expr = callback.strip()
+    if expr == "family_c_eicu_calcium":
+        from .lab_family_c import normalize_eicu_calcium
+
+        value = concept_name if concept_name in frame else "labresult"
+        return normalize_eicu_calcium(frame, value, unit_column) if value in frame else frame
+
 
     from .eicu_source_callbacks import (
         CALLBACKS as eicu_qc_callbacks, apply as apply_eicu_qc,

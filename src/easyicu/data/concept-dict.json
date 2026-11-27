@@ -2023,6 +2023,7 @@
   ],
   "callback": "anion_gap",
   "class_name": "rec_cncpt",
+  "definition_version": "v2",
   "sources": {
    "aumc": [
     {
@@ -2030,6 +2031,88 @@
      "table": "numericitems",
      "sub_var": "itemid",
      "_comment": "2026-11-03 extraction audit 2: 9559 'Anion-Gap (bloed)' mmol/l, the blood-gas analyser value: on 338,589 samples it equals Na 10284 - Cl 14413 - HCO3 9992 of the same sample (median difference 0, p05/p95 -0.8/+0.8; not the +K variant). AUMC's lab panel has no bicarbonate, so the generic na - cl - bicar recipe paired lab chloride with blood-gas sodium/bicarbonate from different samples (median 5.8 vs 8.0)."
+    }
+   ],
+   "eicu": [
+    {
+     "ids": [
+      "sodium",
+      "chloride",
+      "bicarbonate",
+      "HCO3"
+     ],
+     "table": "lab",
+     "sub_var": "labname",
+     "callback": "family_c_panel_gap",
+     "extra_vars": [
+      "labtypeid",
+      "labresultrevisedoffset",
+      "labmeasurenamesystem"
+     ]
+    }
+   ],
+   "eicu_demo": [
+    {
+     "ids": [
+      "sodium",
+      "chloride",
+      "bicarbonate",
+      "HCO3"
+     ],
+     "table": "lab",
+     "sub_var": "labname",
+     "callback": "family_c_panel_gap",
+     "extra_vars": [
+      "labtypeid",
+      "labresultrevisedoffset",
+      "labmeasurenamesystem"
+     ]
+    }
+   ],
+   "miiv": [
+    {
+     "ids": 50868,
+     "table": "labevents",
+     "sub_var": "itemid",
+     "callback": "family_c_measured_gap",
+     "extra_vars": [
+      "subject_id",
+      "hadm_id",
+      "specimen_id",
+      "labevent_id"
+     ]
+    }
+   ],
+   "mimic": [
+    {
+     "ids": [
+      50983,
+      50902,
+      50882
+     ],
+     "table": "labevents",
+     "sub_var": "itemid",
+     "callback": "family_c_panel_gap",
+     "extra_vars": [
+      "subject_id",
+      "hadm_id"
+     ]
+    }
+   ],
+   "mimic_demo": [
+    {
+     "ids": [
+      50983,
+      50902,
+      50882
+     ],
+     "table": "labevents",
+     "sub_var": "itemid",
+     "callback": "family_c_panel_gap",
+     "extra_vars": [
+      "subject_id",
+      "hadm_id"
+     ]
     }
    ]
   }
@@ -3341,6 +3424,7 @@
   "description": "calcium",
   "omopid": 4216722,
   "category": "chemistry",
+  "definition_version": "v2",
   "sources": {
    "aumc": [
     {
@@ -3358,14 +3442,11 @@
      "ids": "calcium",
      "table": "lab",
      "sub_var": "labname",
-     "callback": "convert_unit(binary_op(`*`, 4), 'mg/dL', 'mmol/l')",
+     "callback": "family_c_eicu_calcium",
      "extra_vars": [
-      "labmeasurenameinterface"
-     ],
-     "exclude_regex": {
-      "labmeasurenameinterface": "(?i)mmol"
-     },
-     "_comment": "2026-11-04 audit round 4 (R4-126): calcium rows reported in mmol/L are ionized calcium (p50 1.13); x4 made 4.5 mg/dL total calcium. They are not total calcium."
+      "labmeasurenameinterface",
+      "labmeasurenamesystem"
+     ]
     }
    ],
    "eicu_demo": [
@@ -3373,14 +3454,11 @@
      "ids": "calcium",
      "table": "lab",
      "sub_var": "labname",
-     "callback": "convert_unit(binary_op(`*`, 4), 'mg/dL', 'mmol/l')",
+     "callback": "family_c_eicu_calcium",
      "extra_vars": [
-      "labmeasurenameinterface"
-     ],
-     "exclude_regex": {
-      "labmeasurenameinterface": "(?i)mmol"
-     },
-     "_comment": "2026-11-04 audit round 4 (R4-126): calcium rows reported in mmol/L are ionized calcium (p50 1.13); x4 made 4.5 mg/dL total calcium. They are not total calcium."
+      "labmeasurenameinterface",
+      "labmeasurenamesystem"
+     ]
     }
    ],
    "hirid": [
@@ -31269,6 +31347,7 @@
   "max": 16.0,
   "description": "albumin-corrected calcium = Ca + 0.8*(4 - albumin)",
   "category": "chemistry",
+  "definition_version": "v2",
   "concepts": [
    "ca",
    "alb"

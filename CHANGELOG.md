@@ -44,6 +44,10 @@
 
 - `nsaid@v1 → @v2`: MIMIC-IV adds dose-confirmed systemic eMAR NSAID administration alongside ICU ketorolac, MIMIC-IV eMAR and mimic-code NSAID vocabulary (c7e07560). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier).
 
+- `anion_gap@v1 → @v2`: uses measured MIMIC-IV chemistry and complete native-draw panels for MIMIC-III and eICU, [mimic-code chemistry](https://github.com/MIT-LCP/mimic-code/blob/c7e07560/mimic-iv/concepts_postgres/measurement/chemistry.sql) and [eICU lab](https://eicu.mit.edu/eicutables/lab/). SICdb panel pairing pending validation. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `ca@v1 → @v2`: normalizes eICU total calcium to mg/dL before bounds, [eICU lab units](https://eicu.mit.edu/eicutables/lab/) and ricu 0.6.3. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `corrected_calcium@v1 → @v2`: inherits `ca@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
