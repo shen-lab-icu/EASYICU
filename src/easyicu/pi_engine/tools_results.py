@@ -141,6 +141,33 @@ class ExportPackageParams(BaseModel):
     interval_metadata: dict[str, IntervalMetadata] = Field(default_factory=dict)
 
 
+_Reviewer = Literal["statistician", "clinician", "methodologist"]
+_Recommendation = Literal["accept", "minor_revision", "major_revision", "reject"]
+_ADVISORY_REVIEW = "receipts/advisory_review.json"
+
+
+class ReviewComment(BaseModel):
+    reviewer: _Reviewer
+    severity: Literal["info", "minor", "major", "reject"]
+    topic: str
+    message: str
+    evidence_refs: list[str]
+
+
+class PerspectiveCritique(BaseModel):
+    reviewer: _Reviewer
+    recommendation: _Recommendation = "accept"
+    comments: list[ReviewComment] = Field(default_factory=list)
+
+
+class AdvisoryReview(BaseModel):
+    schema_version: Literal[1] = 1
+    advisory_only: Literal[True] = True
+    aggregated_recommendation: _Recommendation
+    counts: dict[str, int]
+    critiques: list[PerspectiveCritique]
+
+
 def _error(code: str, message: str) -> ToolResult:
     return ToolResult(status="error", summary=message, error_code=code)
 
@@ -827,6 +854,58 @@ def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[
     return missing
 
 
+def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryReview:
+    receipt = read_receipt(ctx.workspace)
+    tools = {c["tool"] for c in read_analysis(ctx).get("analyses", [])}
+    for call in receipt.get("tools_called", []):
+        if call.get("guard_status") in {"passed", "redacted"}:
+            tools.add(call["tool"])
+    findings = receipt.get("validator_findings", [])
+    levels = ("info", "minor", "major", "reject")
+    verdicts = ("accept", "minor_revision", "major_revision", "reject")
+    counts = dict.fromkeys(levels, 0)
+    reviewers = ("statistician", "clinician", "methodologist")
+    critiques = {r: PerspectiveCritique(reviewer=r) for r in reviewers}
+
+    def add(reviewer, severity, topic, message):
+        review = critiques[reviewer]
+        data = dict(reviewer=reviewer, severity=severity, topic=topic, message=message)
+        source = _RESULTS if reviewer == "statistician" else "receipts/run_receipt.json"
+        review.comments.append(ReviewComment(**data, evidence_refs=[source]))
+        counts[severity] += 1
+
+    tested = sum(e.supported and e.p_value is not None for e in document.estimates)
+    if tested > 1 and "pe_methods_multiplicity" not in tools:
+        add("statistician", "minor", "multiple_testing", "Adjust for multiple tests.")
+    missingness = any(t.id == "missingness" for t in document.tables)
+    if not tools & {"pe_data_describe", "pe_methods_describe"} and not missingness:
+        add("statistician", "minor", "missingness", "Record a missingness audit.")
+    if coverage["analysis_status"] == "not_completed":
+        add("statistician", "major", "primary_results", "Bind the primary results.")
+
+    errors = {f.get("code", "") for f in findings if f.get("severity") == "error"}
+    if errors & {"causal_language", "observational_causal_overclaim"}:
+        add("clinician", "reject", "causal_overclaim", "Resolve causal overclaims.")
+    if any(code.startswith(("cohort_", "flow_")) for code in errors):
+        add("clinician", "major", "cohort_integrity", "Review cohort integrity.")
+    if not receipt.get("engine_identity"):
+        add("methodologist", "minor", "reproducibility", "Record the engine identity.")
+    if not has_bibliography:
+        add("methodologist", "info", "literature", "Record supporting references.")
+    blocked = any(f.get("finding_class") == "explicit_block" for f in findings)
+    if errors or blocked:
+        add("methodologist", "major", "scientific_gate", "Resolve validator findings.")
+
+    reviews = list(critiques.values())
+    for review in reviews:
+        rank = max((levels.index(c.severity) for c in review.comments), default=0)
+        review.recommendation = verdicts[rank]
+    verdict = max((r.recommendation for r in reviews), key=verdicts.index)
+    return AdvisoryReview(
+        aggregated_recommendation=verdict, counts=counts, critiques=reviews
+    )
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -887,6 +966,12 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
+        with suppress(AttributeError, KeyError, TypeError, ValueError, *_IO_ERRORS):
+            review = _advisory_review(document, coverage, ctx, bibtex != EMPTY_BIBTEX)
+            _write_artifact(
+                ctx.workspace, _ADVISORY_REVIEW, review.model_dump_json().encode()
+            )
+            coverage["advisory_review"] = _ADVISORY_REVIEW
     advisory = _reporting_advice(markdown_payload, bibliography)
     advisory["unresolved_literature_references"] = sorted({key for key in unresolved if not _unsafe_text(key)})
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
