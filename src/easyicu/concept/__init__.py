@@ -8517,6 +8517,9 @@ class ConceptResolver:
         # 否则会返回 DataFrame 而不是 Dict[str, ICUTable]，导致后续处理失败
         # 🔥 优化：使用缓存以避免重复加载相同的子概念（如 fio2 被 pafi 和 safi 共享）
         # 缓存命中时会返回深拷贝，所以后续修改不会污染缓存
+        if db_name == "miiv" and concept_name == "driving_pres_controlled":
+            sub_names = []
+            kwargs = {**kwargs, "_driving_pressure_align": align_to_admission}
         sub_tables = self.load_concepts(
             sub_names,
             data_source,

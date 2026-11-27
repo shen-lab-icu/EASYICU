@@ -8161,6 +8161,106 @@ def _callback_driving_pressure_controlled(
     rows. A same-hour join loses almost everything where mode is charted sparsely
     (verified: MIMIC-IV 0% same-hour vs 92% after LOCF).
     """
+    if "_driving_pressure_align" in ctx.kwargs:
+        from ..datasource import FilterOp, FilterSpec
+        from .fio2_set import _read_settings_input
+
+        source, key = ctx.data_source, ctx.concept_name
+        stay = source.config.id_configs["icustay"].id
+        time = "charttime"
+        keys = [stay, time]
+        plateau, peep, pip = 224696, 220339, 224695
+        mode_items = (223849, 229314, 227577)
+        hour = pd.Timedelta(hours=1)
+        types = {stay: "int64", time: "float64", key: "float64"}
+        empty = ICUTable(pd.DataFrame(columns=types).astype(types), [stay], time, key)
+        filters = [FilterSpec("itemid", FilterOp.IN, (plateau, peep, pip, *mode_items))]
+        if ctx.patient_ids is not None:
+            ids = ctx.resolver._expand_patient_ids(ctx.patient_ids, stay, source, False)
+            selected = ids.get(stay, []) if ids else []
+            if len(selected) == 0:
+                return empty
+            filters.append(FilterSpec(stay, FilterOp.IN, selected))
+        columns = [*keys, "itemid", "value", "valuenum", "valueuom"]
+        chart = _read_settings_input(source, "chartevents", columns, filters)
+        if chart is None or chart.empty:
+            return empty
+        chart[time] = pd.to_datetime(chart[time], errors="coerce")
+        chart = chart.dropna(subset=keys).reset_index(drop=True)
+
+        is_mode = chart.itemid.isin(mode_items)
+        modes = chart.loc[is_mode, keys].copy()
+        mode_map = _load_vent_mode_map()["miiv"]
+        labels = chart.loc[is_mode, "value"].astype("string").str.strip()
+        special = chart.loc[is_mode, "itemid"].eq(227577)
+        modes["mode"] = ""
+        for mask, mapping in ((special, "map_227577"), (~special, "map")):
+            allowed = [
+                k for k, v in mode_map[mapping].items() if v.get("seq") == "controlled"
+            ]
+            accepted = mask & labels.isin(allowed)
+            modes.loc[accepted[accepted].index, "mode"] = labels[
+                accepted[accepted].index
+            ]
+        modes = modes.groupby(keys)["mode"].agg(["min", "max"]).reset_index()
+        modes["mode"] = modes["min"].where(modes["min"].eq(modes["max"]), "")
+        stay_modes = modes.groupby(stay)
+        changed = modes["mode"].ne(stay_modes["mode"].shift(fill_value=""))
+        modes["episode"] = (changed | stay_modes[time].diff().gt(hour)).cumsum()
+
+        pressure = chart.loc[~is_mode].copy()
+        values = pd.to_numeric(pressure.valuenum, errors="coerce")
+        units = pressure.valueuom.astype("string").fillna("").str.lower()
+        units = units.str.replace(" ", "")
+        values = values.where(units.ne("mbar"), values * 1.019716)
+        valid = (pressure.itemid.ne(plateau) | values.between(1, 100)) & units.isin(
+            ("", "cmh2o", "cmh₂o", "mbar")
+        )
+        pressure["value"] = values.where(valid)
+        bounds = pressure.groupby([*keys, "itemid"])["value"].agg(["min", "max"])
+        values = bounds["min"].where(bounds["min"].eq(bounds["max"]))
+        conflicts = bounds["min"].notna() & bounds["min"].ne(bounds["max"])
+        conflicts = conflicts.unstack("itemid", fill_value=False).reindex(
+            columns=[peep, pip], fill_value=False
+        )
+        pressure = values.unstack("itemid").reindex(columns=[plateau, peep, pip])
+        pressure = pressure.join(conflicts.add_suffix("_conflict")).reset_index()
+        pressure = pressure.sort_values(time)
+        modes = modes[[*keys, "mode", "episode"]].sort_values(time)
+        paired = pd.merge_asof(pressure, modes, by=stay, on=time, tolerance=hour)
+        paired = paired.loc[paired["mode"].fillna("").ne("")].copy()
+        for component, limit in ((peep, 40), (pip, 100)):
+            conflict = paired[f"{component}_conflict"]
+            carry_group = conflict.groupby(paired.episode).cumsum()
+            observed = paired[[component, time]].where(
+                paired[component].between(0, limit)
+            )
+            previous = observed.groupby([paired.episode, carry_group]).ffill()
+            fresh = paired[time].sub(previous[time]).le(hour)
+            paired[component] = previous[component].where(fresh)
+
+        difference = paired[plateau].sub(paired[peep])
+        pip_ok = paired[pip].isna() | paired[plateau].le(paired[pip] + 1)
+        conflict_free = ~(paired[f"{peep}_conflict"] | paired[f"{pip}_conflict"])
+        valid = difference.gt(0) & difference.le(60) & pip_ok & conflict_free
+        result = paired.loc[valid, keys].assign(**{key: difference[valid]})
+        if result.empty:
+            return empty
+        if ctx.kwargs["_driving_pressure_align"]:
+            pre = ctx.resolver._pre_admission_hours_from_kwargs(ctx.kwargs)
+            result = ctx.resolver._align_time_to_admission(
+                result,
+                source,
+                [stay],
+                time,
+                pre_admission_hours=pre,
+            )
+            result[time] = np.floor(result[time])
+        else:
+            result[time] = result[time].dt.floor("h")
+        result = result.groupby(keys, as_index=False)[key].max()
+        return ICUTable(result, [stay], time, key)
+
     def _df(t):
         if t is None:
             return None

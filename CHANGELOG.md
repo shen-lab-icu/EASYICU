@@ -59,6 +59,8 @@
 
 - `egfr@v1 → @v2`: requires explicit F/Female or M/Male for the 2021 CKD-EPI creatinine equation, Inker et al. (2021), Table 2, DOI 10.1056/NEJMoa2102953. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 
+- `driving_pres_controlled@v1 → @v2`: MIMIC-IV pairs native plateau and preceding PEEP in a fresh controlled episode before hourly aggregation, breaks pressure carry at equal-time PEEP or PIP conflicts, and applies the shared 1 cmH₂O PIP tolerance. eICU and eICU Demo retain their controlled-sequence mapping because the verification found no controlled-sequence evidence. See S2941 D3 and [MIMIC-IV ventilator settings](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts_postgres/measurement/ventilator_setting.sql). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
