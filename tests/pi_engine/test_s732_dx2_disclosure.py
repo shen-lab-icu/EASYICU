@@ -129,7 +129,7 @@ def test_workspace_exhibits(ctx, stub_pdf):  # noqa: F811
         (b"# Draft\n\n## Methods\n\n", "manuscript_section_incomplete"),
         ("rule_undisclosed", "definition_disclosure_incomplete"),
         (
-            "  - code_list: lab_item_codes_undisclosed [engine_default]",
+            "  - code_list: lab_item_codes_undisclosed\r\n",
             "definition_disclosure_incomplete",
         ),
         ("No producer declaration.", "definition_disclosure_incomplete"),

@@ -1078,7 +1078,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             findings.extend(_checklist(markdown, checklist, ctx))
             legacy = (
                 r"(?:^[ \t]*|^[ \t]*-[^\n]*?[:=][ \t]+)"
-                r"(?:\w+_undisclosed|No producer declaration)\.?(?=[ \t]*(?:$|\[|\|))"
+                r"(?:\w+_undisclosed|No producer declaration)\.?(?=[ \t\r]*(?:$|\[|\|))"
             )
             if re.search(legacy, markdown, re.IGNORECASE | re.MULTILINE):
                 finding = _finding(
