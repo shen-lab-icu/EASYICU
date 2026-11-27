@@ -19,8 +19,11 @@ from easyicu.table import ICUTable
 @pytest.fixture
 def panel(tmp_path, monkeypatch):
     stays = [f"synthetic-{i}" for i in range(40)]
-    observations = [(stay, hour, 60 + 40 * (i % 2) + offset)
-                    for hour, offset in [(0, 0), (24, 10)] for i, stay in enumerate(stays)]
+    observations = [
+        (stay, hour, 60 + 40 * (i % 2) + offset)
+        for hour, offset in [(0, 0), (24, 10)]
+        for i, stay in enumerate(stays)
+    ]
 
     def load(key, **_):
         frame = pd.DataFrame(observations, columns=["stay_id", "charttime", key])
@@ -32,7 +35,9 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.setattr(tools_data, "_terminal_clip", lambda *_, **__: (None, None))
     monkeypatch.setattr(tools_data.api, "load_concepts", load)
     source = {"database": "miiv", "path": str(tmp_path), "format": "parquet"}
-    return ToolContext("s", "r", tmp_path, source, EngineConfig(engine="pi"), tmp_path / "guard.log")
+    return ToolContext(
+        "s", "r", tmp_path, source, EngineConfig(engine="pi"), tmp_path / "guard.log"
+    )
 
 
 def _build(ctx, *bounds):
@@ -54,7 +59,10 @@ def test_repeated_windows_reach_trajectory(panel):
         window = entry["window"]
         assert entry["key"] == feature and window["concept_key"] == "hr"
         assert (window["start_hours"], window["end_hours"]) == (start, start + 24)
-    args = {"table_path": result["data"]["path"], "model": {"features": features, "clusters": 2}}
+    args = {
+        "table_path": result["data"]["path"],
+        "model": {"features": features, "clusters": 2},
+    }
     assert dispatch_recorded("pe_methods_trajectory", args, panel)["status"] == "ok"
 
 
@@ -120,7 +128,9 @@ def test_absence_disclosure_resolves_concept_and_slot(panel, ventilation, key):
     report = panel.workspace / validators._MANUSCRIPT
     report.parent.mkdir(exist_ok=True)
     report.write_text("## Methods\nPatients were grouped by ventilation.\n")
-    codes = {f["code"] for f in validators._absence_issues(doc, panel, report.read_text())}
+    codes = {
+        f["code"] for f in validators._absence_issues(doc, panel, report.read_text())
+    }
     assert codes == {"event_absence_disclosure_missing"}
     text = "Stays without a recorded ventilation event in the window were classified"
     report.write_text(f"## Methods\n{text} as negative.\n")
