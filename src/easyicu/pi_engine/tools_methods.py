@@ -125,17 +125,24 @@ class DescribeSpec(_AssessableSpec):
     )
     ci_method: Literal["wilson", "jeffreys"] = Field(default_factory=lambda: "wilson")
     group_by: Column | None = Field(default_factory=lambda: None)
-    group_levels: list[Level] = Field(default_factory=list, min_length=2, max_length=12)
+    group_levels: list[Level] = Field(default_factory=list, max_length=12)
     p_values_required: StrictBool = False
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
     missing_group: Literal["fail", "exclude_and_report"] = "fail"
 
     @model_validator(mode="after")
     def _grouping(self):
-        grouped = bool(self.group_by)
-        needs_group = self.strategy == "table_one"
-        if grouped != bool(self.group_levels) or (needs_group and not grouped):
-            raise ValueError("Declare a group column and levels together.")
+        levels = self.group_levels
+        if bool(self.group_by) != bool(levels) or len(levels) == 1:
+            raise ValueError("Declare a group column and at least two levels.")
+        # Match categorical comparison: integral floats equal integers, but booleans are distinct.
+        if len({(type(v) is bool, v) for v in levels}) != len(levels):
+            raise ValueError("Group levels must be distinct.")
+        if self.strategy == "table_one":
+            if not self.group_by:
+                raise ValueError("Table one requires a group column and levels.")
+            if (self.missing_exposure, self.ci_method) != ("fail", "wilson"):
+                raise ValueError("Table one requires default exposure and CI options.")
         return self
 
 
@@ -247,6 +254,10 @@ def _count(n, ctx):
     return ((int(n) + step // 2) // step) * step
 
 
+def _optional_count(n, ctx):
+    return _count(n, ctx) if n >= _minimum(ctx) else None
+
+
 def _small_cell():
     return _SmallCellError("The analysis has insufficient support for disclosure.")
 
@@ -322,12 +333,14 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
         frame = frame.dropna(subset=list(unassessable))
         if not _supported(len(frame), ctx):
             raise _small_cell()
-        count = partial(_count, ctx=ctx)
+        count = partial(_optional_count, ctx=ctx)
+        excluded_n = count(total - len(frame))
         subset = dict(
             policy=model.missing_exposure,
             columns=list(unassessable),
-            total_n=count(total),
-            excluded_unassessable_n=count(total - len(frame)),
+            # The total can reveal a small excluded count alongside the denominator.
+            total_n=count(total) if excluded_n is not None else None,
+            excluded_unassessable_n=excluded_n,
             assessable_n=count(len(frame)),
             unassessable_by_column={col: count(n) for col, n in unassessable.items()},
         )
@@ -486,10 +499,12 @@ def _prevalence_ci(k, n, method):
 
 
 def _prevalence(spec, frame, variables, missing_group, ctx):
-    count = partial(_count, ctx=ctx)
+    count = partial(_optional_count, ctx=ctx)
     groups = [("Overall", frame)]
     if by := spec.group_by:
-        groups = frame.groupby(_group_labels(frame[by], spec.group_levels), sort=False)
+        labels = _group_labels(frame[by], spec.group_levels)
+        names = (f"group_{i}" for i in range(1, len(spec.group_levels) + 1))
+        groups = ((name, frame.loc[labels.eq(name)]) for name in names)
     estimates, rows, groups_n = [], [], []
     for group, subset in groups:
         groups_n.append([group, count(len(subset))])

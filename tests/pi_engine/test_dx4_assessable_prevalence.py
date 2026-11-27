@@ -9,6 +9,7 @@ from scipy.stats import beta
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.tools_data import ABSENCE_SEMANTICS_METADATA
+from easyicu.pi_engine.tools_methods import DescribeSpec, TableParams
 from easyicu.research_agent.methods.ordered_trends import wilson_interval
 
 
@@ -25,6 +26,7 @@ def study(tmp_path):
         n_pos=25,
         n_neg=35,
         n_na=15,
+        groups=None,
         **model,
     ):
         arms = [1] * n_pos + [0] * n_neg + [None] * n_na
@@ -32,6 +34,8 @@ def study(tmp_path):
         frame["outcome"] = frame.index % 3 == 0
         frame["score"] = frame.index % 7
         frame["arm"] = ["A"] * (n_pos + n_neg - 1) + ["B"] + [None] * n_na
+        if groups is not None:
+            frame["arm"] = groups
         sem = {"expo": "positive_only_event", "expo\x00": mode}
         if mode == "untagged":
             sem.clear()
@@ -101,12 +105,22 @@ def test_unknown_absence_refused(study, method, mode, policy):
     assert not any(ch.isdigit() for ch in res["summary"])
 
 
-def test_small_drop_suppressed_and_small_subset_refused(study):
-    run, _ = study
+@pytest.mark.parametrize("n_na,n_neg", [(3, 35), (6, 34)])
+def test_small_drop_suppressed_and_small_subset_refused(study, n_na, n_neg):
+    run, ctx = study
     policy = {"missing_exposure": "assessable_complete_case"}
-    result = run(n_na=3, **policy)
-    assert result["status"] == "ok"
-    assert result["data"]["assessable_subset"]["excluded_unassessable_n"] == "<10"
+    result = run(n_na=n_na, n_neg=n_neg, **policy)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    subset = result["data"]["assessable_subset"]
+    assert subset["policy"] == policy["missing_exposure"] and subset["columns"] == [
+        "expo"
+    ]
+    assert subset["total_n"] is None and subset["assessable_n"] == 60
+    assert subset["excluded_unassessable_n"] is None
+    assert subset["unassessable_by_column"] == {"expo": None}
+    assert read_analysis(ctx)["analyses"][-1]["assessable_subset"] == subset
+    tables = {t["id"]: t["rows"] for t in result["data"]["tables"]}
+    assert tables["excluded_rows"] == [["unassessable", None]]
     assert run(n_pos=4, n_neg=4, **policy)["error_code"] == "method_small_cell"
 
 
@@ -114,7 +128,9 @@ def test_small_drop_suppressed_and_small_subset_refused(study):
 def test_prevalence_intervals(study, method):
     run, ctx = study
     res = run("describe", ci_method=method, missing_exposure="assessable_complete_case")
-    assert res["status"] == "ok"
+    assert res["status"] == "ok" and res["guard"] == "passed"
+    tables = {t["id"]: t["rows"] for t in res["data"]["tables"]}
+    assert tables["prevalence"] == [["expo", "Overall", 60, 30, None]]
     (est,) = res["data"]["estimates"]
     assert est["measure"] == "proportion" and est["method"] == f"binomial_{method}"
     assert est["n"] == 60 and est["events"] == 30
@@ -151,3 +167,39 @@ def test_grouped_prevalence_and_table_one(study):
     assert tab["status"] == "ok"
     model = read_analysis(ctx)["analyses"][-1]["effective_arguments"]["model"]
     assert not {"strategy", "ci_method", "missing_exposure"} & model.keys()
+    variable = {"column": "expo", "summary": "count_percent", "levels": [0, 1]}
+    model = dict(strategy="table_one", variables=[variable], **groups)
+    before = read_analysis(ctx)["analyses"]
+    for option in [
+        {"missing_exposure": "assessable_complete_case"},
+        {"ci_method": "jeffreys"},
+    ]:
+        assert (
+            run("describe", **model, **option)["error_code"] == "pe_invalid_arguments"
+        )
+    assert read_analysis(ctx)["analyses"] == before
+    bad = run("describe", group_by="arm", group_levels=["A", "A"])
+    assert bad["error_code"] == "pe_invalid_arguments"
+
+
+def test_ungrouped_prevalence_round_trip():
+    variable = {"column": "icu_stay_is_readmission"}
+    model = DescribeSpec(strategy="prevalence", variables=[variable])
+    params = TableParams[DescribeSpec](
+        table_path="tables/synthetic.parquet", model=model
+    )
+    assert type(params).model_validate(params.model_dump(mode="json")) == params
+
+
+@pytest.mark.parametrize(
+    "groups,b_n",
+    [(["B"] * 12 + ["A"] * 13 + ["B"] * 28 + ["A"] * 17, 40), (["A"] * 70, None)],
+)
+def test_prevalence_declared_group_order_and_empty_level(study, groups, b_n):
+    run, _ = study
+    options = dict(n_neg=45, n_na=0, group_by="arm", group_levels=["A", "B"])
+    result = run("describe", groups=groups, **options)
+    _, second = result["data"]["estimates"]
+    assert second["label"] == "expo (group_2)" and second["n"] == b_n
+    assert second["unsupported_reason"] == (None if b_n else "small_cell")
+    assert result["guard"] == "passed"
