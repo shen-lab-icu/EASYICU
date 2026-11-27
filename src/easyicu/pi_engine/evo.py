@@ -23,13 +23,13 @@ from easyicu.research_agent.canonical_json import canonical_sha256
 
 from .config import skill_files, validate_privacy
 from .contracts import EngineConfig, ResultsDocument
-from .errors import mask
 from .guard import _unsafe_text
 from .tools_data import Refused, bind_snapshot, input_hashes as _files
 from .validator_rules import RULES, read_rule
 
 _TOKEN = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", max_length=100)]
 _TEXT = Annotated[str, Field(min_length=1, max_length=512)]
+_ENGINE_RUN_FAILED = "engine_run_failed"
 _LOCK_FIELDS = ("snapshot_id", "role", "registry_entry_sha256", "manifest_sha256")
 
 
@@ -412,7 +412,12 @@ def _variable(row: dict, check_ids: list[str]) -> dict:
 
 
 def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
-    cause = {"exit_code": code, "last_phase": None, "stderr_tail": ""}
+    cause = {
+        "error_class": Refused.__name__,
+        "reason": _ENGINE_RUN_FAILED,
+        "exit_code": code,
+        "last_phase": None,
+    }
     if name is not None:
         cause["study"] = name
     if code < 0 or code > 128:
@@ -455,27 +460,6 @@ def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
                 cause[field] = value
         except (OSError, ValueError, AttributeError):
             pass
-    try:
-        path = attempt / "codex.stderr.log"
-        if not path.is_symlink():
-            with path.open("rb") as stream:
-                stream.seek(0, os.SEEK_END)
-                start = max(0, stream.tell() - 65536)
-                stream.seek(start)
-                raw = stream.read(65536).decode("utf-8", errors="replace")
-                if start:
-                    raw = raw.partition("\n")[2]
-                masked = mask(raw, limit=6 * len(raw))
-                if len(masked) > 2048:
-                    cut = len(masked) - 2048
-                    masked = (
-                        masked[cut:]
-                        if masked[cut - 1].isspace()
-                        else masked[cut:].partition(" ")[2]
-                    )
-                cause["stderr_tail"] = masked
-    except OSError:
-        pass
     return cause
 
 
@@ -635,7 +619,7 @@ def _run(args) -> int:
                 cause = _failure_cause(
                     attempt, code, name if len(task.studies) > 1 else None
                 )
-                raise Refused("engine_run_failed")
+                raise Refused(_ENGINE_RUN_FAILED)
             if _files(root, task=True) != files:
                 raise Refused("task_changed")
             results[name] = _study_result(
