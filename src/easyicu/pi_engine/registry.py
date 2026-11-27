@@ -207,7 +207,7 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
     return fields
 
 def _guard_result(
-    public: dict[str, Any], ctx: ToolContext, *, advisory: bool, cif_grid=False
+    public: dict[str, Any], ctx: ToolContext, *, advisory: bool, **options
 ) -> tuple[dict[str, Any], str]:
     findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
     keys = set("severity code message fix_hint location finding_class".split())
@@ -217,10 +217,10 @@ def _guard_result(
         and all(isinstance(value, str) for value in item.values())
         for item in findings
     ):
-        return guard.guard_output(public, ctx, cif_grid=cif_grid)
+        return guard.guard_output(public, ctx, **options)
     data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
     public = public | {"data": data}
-    guarded, status = guard.guard_output(public, ctx, cif_grid=cif_grid)
+    guarded, status = guard.guard_output(public, ctx, **options)
     if status in {"passed", "redacted"}:
         rows = list(guarded["data"]["findings"].values())
         guarded["data"]["findings"] = rows
@@ -429,7 +429,8 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             digest = public["data"].pop("sha256")
             if not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise ValueError("Invalid discovery spec digest.")
-        guarded, status = _guard_result(public, ctx, advisory=advisory, cif_grid=grid)
+        options = {"cif_grid": grid} if grid else {}
+        guarded, status = _guard_result(public, ctx, advisory=advisory, **options)
         if status == "blocked":
             code = guarded.get("error_code")
             if code == "sandbox_output_rejected":
