@@ -24,7 +24,6 @@ ARGS = {
     "name": NAME,
     "population": {
         "adult": True,
-        "los_min_hours": 12,
         "icu_stays": "first",
         "exclude_chronic_dialysis": True,
     },
@@ -126,18 +125,10 @@ def test_flow_steps_follow_selection_order(source):
     assert PUBLIC in result["files"], "ordered flow is a returned workspace artifact"
     exported = json.loads((source.workspace / PUBLIC).read_text(encoding="utf-8"))
     exact = receipts.private_flow(source.private_dir, NAME)["cohort_flow"]
-    steps = [
-        "source_icu_stays",
-        "age",
-        "los",
-        "first_icu_stay",
-        "landmark",
-        "chronic_dialysis",
-    ]
+    steps = ["source_icu_stays", "age", "first_icu_stay", "landmark", "chronic_dialysis"]
     rules = [
         "All ICU stays in the bound source.",
         "age_min_years",
-        "los_min_hours",
         "icu_stays",
         "landmark",
         "chronic_dialysis",
@@ -158,17 +149,19 @@ def test_flow_steps_follow_selection_order(source):
         a["n_remaining"] == b["n_before"] for a, b in zip(exact, exact[1:])
     )
     assert continuous
-    assert [row["n_remaining"] for row in exported] == [50, 40, 30, 30, 20, 20]
-    assert [row["n_excluded"] for row in exported] == [
-        "<10",
-        "<10",
-        10,
-        "<10",
-        "<10",
-        "<10",
-    ]
-    assert [row["n_before"] for row in exported] == [50, 50, 40, 30, 30, 20]
+    assert [row["n_remaining"] for row in exported] == [50, 40, 30, 20, 20]
+    assert [row["n_excluded"] for row in exported] == ["<10", "<10", 10, "<10", "<10"]
+    assert [row["n_before"] for row in exported] == [50, 50, 40, 30, 20]
     assert list(result["data"]["cohort_flow"]) == steps
+
+    population = dict(ARGS["population"], los_min_hours=12)
+    assert dispatch(BUILD, dict(ARGS, population=population), source)["status"] == "ok"
+    population = dict(population, los_min_hours=ARGS["landmark_hours"] + 1)
+    assert dispatch(BUILD, dict(ARGS, population=population), source)["status"] == "error"
+    population = dict(population, los_min_hours=0)
+    legacy = dispatch(BUILD, dict(ARGS, name="legacy", population=population, landmark_hours=None), source)
+    assert [row["n_remaining"] for row in receipts.private_flow(source.private_dir, "legacy")["cohort_flow"]] == [47, 43, 43, 29, 27]
+    assert legacy["data"]["cohort_flow"]["los"]["n"] == 40
     long_name = "a_" * 32
     longest = dispatch(BUILD, {**ARGS, "name": long_name}, source)
     assert longest["guard"] == "passed"
@@ -254,12 +247,5 @@ def test_private_aggregates_keep_exact_counts(source):
     assert correct_rows, "private table row count remains exact"
     correct_columns = exact["non_missing"] == {EXPOSURE: 3, FOLLOWUP: 23}
     assert correct_columns, "private per-column counts remain exact"
-    correct_flow = [row["n_remaining"] for row in exact["cohort_flow"]] == [
-        47,
-        43,
-        32,
-        29,
-        23,
-        23,
-    ]
+    correct_flow = [row["n_remaining"] for row in exact["cohort_flow"]] == [47, 43, 29, 23, 23]
     assert correct_flow, "private attrition counts remain exact"

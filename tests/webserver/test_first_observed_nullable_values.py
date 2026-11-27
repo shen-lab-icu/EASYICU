@@ -276,6 +276,7 @@ def test_raw_eicu_status_callback_preserves_long_offset_and_unknown():
         {
             "patientunitstayid": [1, 2, 3],
             "unitdischargeoffset": [2880.0, 3000.0, 4000.0],
+            "hospitaldischargeoffset": [3060.0, 3240.0, 4800.0],
             "hospitaldischargestatus": ["Alive", None, "Expired"],
         }
     )
@@ -298,6 +299,7 @@ def test_raw_eicu_status_callback_preserves_long_offset_and_unknown():
         verbose=False,
         concept_workers=1,
     )
+    assert result.loc[result["death"].fillna(False), "charttime"].tolist() == [4800.0]
     actual = result.sort_values("patientunitstayid").death.reset_index(drop=True)
     pd.testing.assert_series_equal(
         actual, pd.Series([False, pd.NA, True], dtype="boolean", name="death")
