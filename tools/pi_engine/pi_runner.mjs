@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -9,12 +9,29 @@ const HERE_FILE = fileURLToPath(import.meta.url);
 const modelId = process.env.PI_ENGINE_MODEL || "gpt-6-luna", thinkingLevel = process.env.PI_ENGINE_EFFORT || "medium";
 const cwd = process.cwd(), agentDir = "/runtime/home/pi";
 const BRIDGE_ERR = '{"status":"error","summary":"bridge_unavailable","data":{},"files":[],"guard":"blocked"}';
+const runBinding = randomUUID(), frozenPlans = new Set();
+function bindFrozenPlan(text) {
+  let result;
+  try { result = JSON.parse(text); } catch { return text; }
+  const frozen = result?.data?.sha256;
+  const source = process.env.EASYICU_BOUND_DATABASES || process.env.EASYICU_SOURCE_DB;
+  if (result?.status !== "ok" || !source || typeof frozen !== "string" || !/^[0-9a-f]{64}$/.test(frozen)) return text;
+  const digest = createHash("sha256").update(JSON.stringify([runBinding, source, frozen])).digest("hex");
+  // Retrying an older immutable freeze must leave the current plan in force.
+  if (!frozenPlans.has(digest)) process.env.EASYICU_PI_PLAN_DIGEST = digest;
+  frozenPlans.add(digest);
+  result.data.plan_digest = digest;
+  return JSON.stringify(result);
+}
 const callToolBridge = (name, args) => new Promise((resolve) => {
   const payload = JSON.stringify({ name, arguments: args ?? {} });
   const req = http.request({ socketPath: process.env.EASYICU_PI_GATEWAY_SOCK || "/bridge/gateway.sock", path: "/tool", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } }, (res) => {
     const chunks = [];
     res.on("data", (c) => chunks.push(c));
-    res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    res.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      resolve(name === "pe_spec_freeze" ? bindFrozenPlan(text) : text);
+    });
     res.on("error", () => resolve(BRIDGE_ERR));
   });
   req.on("error", () => resolve(BRIDGE_ERR));

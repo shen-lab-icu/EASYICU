@@ -122,6 +122,8 @@ export default function (pi: ExtensionAPI) {
 \t\t\t\t\t\t\t\t\tname: "questionnaire",
 \t\t\t\t\t\t\t\t\targuments: {
 \t\t\t\t\t\t\t\t\t\tconfirm_point: step.point,
+\t\t\t\t\t\t\t\t\t\t...(step.point === "export" && process.env.STUB_PLAN_DIGEST
+\t\t\t\t\t\t\t\t\t\t\t? { payload: { plan_digest: process.env.STUB_PLAN_DIGEST } } : {}),
 \t\t\t\t\t\t\t\t\t\tquestions: [
 \t\t\t\t\t\t\t\t\t\t\t{
 \t\t\t\t\t\t\t\t\t\t\t\tid: step.id,
@@ -388,7 +390,6 @@ def _base_env(tmp_path: Path, pi_cli: Path) -> tuple[dict[str, str], Path, Path]
     )
     agent_dir = tmp_path / "pi_agent_dir"
     agent_dir.mkdir()
-    py_path = f"{REPO_ROOT / 'src'}{os.pathsep}{REPO_ROOT}"
     env = {
         **os.environ,
         "PI_CODING_AGENT_DIR": str(agent_dir),
@@ -398,7 +399,7 @@ def _base_env(tmp_path: Path, pi_cli: Path) -> tuple[dict[str, str], Path, Path]
         "EASYICU_WORKSPACE": str(ws),
         "EASYICU_RUN_ID": "test-run",
         "EASYICU_PYTHON": sys.executable,
-        "PYTHONPATH": py_path,
+        "PYTHONPATH": f"{REPO_ROOT / 'src'}:{REPO_ROOT}:{os.environ.get('PYTHONPATH', '')}",
         "SYNTH_TABLE_PATH": str(table_csv),
     }
     return env, ws, agent_dir
@@ -582,7 +583,10 @@ def test_main_process_blocks_code_and_data_root_reads(tmp_path: Path) -> None:
     assert len(blocked_reads) == 2
 
 
-def test_confirm_points_headless_auto_accept_records_system_confirmations(tmp_path: Path) -> None:
+@pytest.mark.parametrize("digest_case", ["matching", "missing", "stale", "unbound"])
+def test_confirm_points_headless_auto_accept_records_system_confirmations(
+    tmp_path: Path, digest_case: str
+) -> None:
     pi_cli = _find_pi_cli()
     env, ws, _ = _base_env(tmp_path, pi_cli)
     stub_ext = tmp_path / "stub_provider.ts"
@@ -590,8 +594,20 @@ def test_confirm_points_headless_auto_accept_records_system_confirmations(tmp_pa
 
     env["STUB_MODE"] = "confirm_headless"
     env["EASYICU_HEADLESS"] = "1"
+    digest = "a" * 64
+    env["EASYICU_PI_PLAN_DIGEST"] = "" if digest_case == "unbound" else digest
+    env["STUB_PLAN_DIGEST"] = {"missing": "", "stale": "b" * 64}.get(digest_case, digest)
 
     events = _run_pi_json(pi_cli, [stub_ext, CONFIRM_EXT], env, "Run 3 headless confirmations.")
+    if digest_case != "matching":
+        assert "payload.plan_digest must match" in _final_assistant_text(events)
+        receipt = json.loads((ws / "receipts/run_receipt.json").read_text(encoding="utf-8"))
+        assert [record["point"] for record in receipt["confirmations"]] == [
+            "data_source",
+            "study_design",
+        ]
+        return
+
     final_text = _final_assistant_text(events)
     assert "CONFIRMED:" in final_text
     assert "mimic_demo" in final_text
@@ -605,3 +621,4 @@ def test_confirm_points_headless_auto_accept_records_system_confirmations(tmp_pa
     assert [c["point"] for c in confs] == ["data_source", "study_design", "export"]
     assert all(c["confirmed_by"] == "system" and c["mode"] == "headless_auto_accept" for c in confs)
     assert [c["answers"][0]["value"] for c in confs] == ["mimic_demo", "proceed", "export_now"]
+    assert confs[-1]["payload"] == {"deliverables": ["export_now"], "plan_digest": digest}

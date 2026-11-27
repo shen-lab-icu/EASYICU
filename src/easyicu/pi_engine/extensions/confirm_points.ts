@@ -24,7 +24,7 @@ type QuestionnaireInput = Static<typeof QuestionnaireParams> & { questions: Arra
 type ConfirmPayload =
 	| { databases: string[] }
 	| { eligibility_scope: string | null; eligibility_options: string[] }
-	| { deliverables: string[] };
+	| { deliverables: string[]; plan_digest: string };
 
 interface ConfirmationRecord {
 	point: ConfirmPoint | "custom";
@@ -38,7 +38,7 @@ interface ConfirmationRecord {
 
 const cleanList = (v: unknown): string[] | null => (Array.isArray(v) && v.every((s) => typeof s === "string" && s.trim()) ? [...new Set(v.map((s) => s.trim()))] : null);
 const splitValues = (raw?: string): string[] => (raw ? [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))] : []);
-const errRes = (point: ConfirmPoint | "custom", error: string) => ({ content: [{ type: "text" as const, text: `Invalid questionnaire (${point}): ${error}. Expected: data_source={databases:string[]}, study_design={eligibility_scope:string,eligibility_options?:string[]}, export={deliverables:string[]}.` }], details: { point, error, cancelled: true, answers: [] }, isError: true });
+const errRes = (point: ConfirmPoint | "custom", error: string) => ({ content: [{ type: "text" as const, text: `Invalid questionnaire (${point}): ${error}. Expected: data_source={databases:string[]}, study_design={eligibility_scope:string,eligibility_options?:string[]}, export={deliverables?:string[],plan_digest:string}.` }], details: { point, error, cancelled: true, answers: [] }, isError: true });
 
 function buildTypedPayload(
 	point: ConfirmPoint | "custom", params: QuestionnaireInput, answers?: Array<{ id: string; value: string }>,
@@ -53,11 +53,15 @@ function buildTypedPayload(
 	if (point === "data_source" || point === "export") {
 		const isDb = point === "data_source", q = params.questions.find((i) => (isDb ? ["databases", "data_source"] : ["deliverables"]).includes(i.id)), offered = q ? q.options.map((o) => splitValues(o.value)) : [], bound = isDb ? splitValues(process.env.EASYICU_BOUND_DATABASES || process.env.EASYICU_SOURCE_DB) : [];
     const key = isDb ? "databases" : "deliverables";
-    if (keys.some(k => k !== key)) return { error: `unknown ${key} payload key` };
+    if (keys.some(k => k !== key && (isDb || k !== "plan_digest"))) return { error: `unknown ${key} payload key` };
+    const planDigest = typeof p?.plan_digest === "string" ? p.plan_digest : "";
+    if (!isDb && (!/^[0-9a-f]{64}$/.test(planDigest) || planDigest !== process.env.EASYICU_PI_PLAN_DIGEST)) {
+      return { error: "payload.plan_digest must match the current frozen plan" };
+    }
 		const raw = isDb ? p?.databases : p?.deliverables, explicit = raw === undefined ? undefined : cleanList(raw), vals = q ? splitValues(answers?.find((a) => a.id === q.id)?.value) : (explicit ?? []);
 		if (raw !== undefined && (!explicit?.length || (q && !offered.some((o) => o.length === explicit.length && o.every((x) => explicit.includes(x)))) || (isDb && (bound.length ? !explicit.every((d) => bound.includes(d)) : !q && !explicit.every((d) => ["miiv", "mimic", "eicu", "hirid", "aumc", "sic", "miiv_demo", "mimic_demo", "eicu_demo", "sic_demo"].includes(d)))))) return { error: `invalid ${isDb ? "databases" : "deliverables"}` };
     if (answers && !vals.length) return { error: `missing ${key}` };
-		return isDb && answers && bound.length && vals.some((d) => !bound.includes(d)) ? { error: "unbound database" } : { payload: isDb ? { databases: vals } : { deliverables: vals } };
+			return isDb && answers && bound.length && vals.some((d) => !bound.includes(d)) ? { error: "unbound database" } : { payload: isDb ? { databases: vals } : { deliverables: vals, plan_digest: planDigest } };
 	}
 	if (point === "study_design") {
     if (keys.some(k => k !== "eligibility_scope" && k !== "eligibility_options")) {
