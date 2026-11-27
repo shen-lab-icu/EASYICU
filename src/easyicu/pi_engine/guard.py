@@ -319,6 +319,18 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
     return {**base, "columns": columns, "rows": projected_rows}
 
 
+def _version(name, version, key):
+    if not isinstance(name, str):
+        return False
+    from easyicu.resources import registered_definition
+
+    definition = registered_definition(name)
+    expected = getattr(definition, "definition_version", (None, ...)[key.endswith("s")])
+    if isinstance(expected, str) and expected.isdigit():
+        expected = int(expected)
+    return type(version) is type(expected) and version == expected
+
+
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
     if depth > 12:
         raise ValueError("row_like")
@@ -367,7 +379,26 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
                     raw_c[key] = item
+            elif key in {"definition_version", "definition_versions"}:
+                if (
+                    key == "definition_versions"
+                    and name == ":"
+                    and value.get("definition_versions_parameter") == "ConceptColumn.definition_versions"
+                ):
+                    from easyicu.api.concepts import registered_definition_versions
+
+                    expected = registered_definition_versions(value.get("key"), value.get("database"))
+                    if not isinstance(item, dict) or not item or item != expected:
+                        raise ValueError(None)
+                    result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=p)
+                    continue
+                refs = item if key.endswith("s") else {value.get("key", name[1:]): item}
+                if name[:1] != ":" or not all(_version(*r, key) for r in refs.items()):
+                    raise ValueError("timestamp_blocked" if _time_val(item) else None)
+                result[key] = item
             else:
+                if name.startswith(":") and isinstance(item, (dict, list)):
+                    normalized = ":" + key
                 cp = p and not (builder and key == "cohort_flow")
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
         ds = [k for k in result if isinstance(result[k], dict)]
@@ -511,7 +542,7 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:
-            projected = _project(data, minimum, step)
+            projected = _project(data, minimum, step, name=payload.get(b"pi", ""))
             redacted = projected != data
     except (ValueError, RecursionError, TypeError, AttributeError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) else ""
