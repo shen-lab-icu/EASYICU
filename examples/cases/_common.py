@@ -5,11 +5,14 @@ import logging
 from pathlib import Path
 import warnings
 
+from pandas.api.types import is_bool_dtype, is_numeric_dtype
+
 from easyicu import load_concepts
 from easyicu.api import get_all_patient_ids
 from easyicu.concept.definition_identity import resolve_definition_id
 
 MIN_CELL = 10
+DEFINITION_VERSION = "v1"
 
 
 class CaseInputError(ValueError):
@@ -19,7 +22,12 @@ class CaseInputError(ValueError):
 def data_directory(value):
     if not value.strip():
         raise argparse.ArgumentTypeError("the demo data root must be a nonempty path")
-    return Path(value).expanduser()
+    try:
+        return Path(value).expanduser()
+    except RuntimeError:
+        raise argparse.ArgumentTypeError(
+            "the demo path has an unknown home directory"
+        ) from None
 
 
 def build_parser(description):
@@ -62,7 +70,13 @@ def stay_concepts(root, database, names):
     ids, id_col = get_all_patient_ids(path, database=database)
     if not ids:
         raise CaseInputError(f"The {database} demo has no ICU stays.")
-    values = load_concepts(names, database=database, data_path=path, verbose=False)
+    values = load_concepts(
+        names,
+        database=database,
+        data_path=path,
+        verbose=False,
+        definition_versions=dict.fromkeys(names, DEFINITION_VERSION),
+    )
     if not {id_col, *names}.issubset(values.columns):
         raise CaseInputError(
             f"Required concepts are unavailable in the {database} demo."
@@ -75,7 +89,9 @@ def stay_concepts(root, database, names):
 
 
 def definitions(*names):
-    return ", ".join(resolve_definition_id(name) for name in names)
+    return ", ".join(
+        resolve_definition_id(name, version=DEFINITION_VERSION) for name in names
+    )
 
 
 def count(n):
@@ -94,3 +110,10 @@ def supported_counts(*counts):
 def valid_los(frame):
     # Compare directly with infinity so positive finite durations alone pass.
     return frame["los_icu"].gt(0) & frame["los_icu"].lt(float("inf"))
+
+
+def valid_age(frame, minimum):
+    age = frame["age"]
+    if not is_numeric_dtype(age) or is_bool_dtype(age):
+        raise CaseInputError("The age concept must contain numeric years.")
+    return age.ge(minimum) & age.lt(float("inf"))

@@ -11,6 +11,7 @@ from ._common import (
     run_case,
     stay_concepts,
     supported_counts,
+    valid_age,
     valid_los,
 )
 
@@ -24,7 +25,7 @@ def make_parser():
 def design(root, database, names):
     stays = stay_concepts(root, database, names)
     cohort = stays.loc[
-        stays["age"].ge(18) & stays["sex"].isin(["Female", "Male"]) & valid_los(stays)
+        valid_age(stays, 18) & stays["sex"].isin(["Female", "Male"]) & valid_los(stays)
     ]
     predictors = cohort[["age"]].div(10).rename(columns={"age": "age_decades"})
     predictors["male"] = cohort["sex"].eq("Male").astype(int)

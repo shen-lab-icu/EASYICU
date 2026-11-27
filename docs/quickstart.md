@@ -7,7 +7,7 @@ connection, plan review and inference add time to the browser route.
 
 ## 1. Install
 
-From the EasyICU source checkout with Python 3.11 or 3.12, run:
+From the EasyICU source checkout in a Python 3.11 or 3.12 environment, run:
 
 ```bash
 python -m pip install ".[webapp,agentic]" lifelines
@@ -23,35 +23,17 @@ This release is open access under the Open Data Commons Open Database License.
 Keep its `hosp/` and `icu/` directories intact.
 [Official release and citation](https://physionet.org/content/mimic-iv-demo/2.2/)
 
-Set `MIMIC_DEMO` to the extracted release, and choose a new local
-`EASYICU_DEMO_ROOT` for the prepared files. The example projects the columns
-needed for age, sex and ICU duration before conversion. The official archive
-stays read-only.
+Set `MIMIC_DEMO` to the extracted release and choose a new local destination
+for the prepared database. The preparation command converts the columns for
+age, sex and ICU duration and the admission join keys used by the browser's
+cohort filter. It keeps the extracted archive read-only and requires that
+`$EASYICU_DEMO_ROOT/miiv` does not exist.
 
 ```bash
-export MIMIC_DEMO="$HOME/data/mimic-iv-demo-2.2"
+export MIMIC_DEMO="$HOME/data/mimic-iv-clinical-database-demo-2.2"
 export EASYICU_DEMO_ROOT="$HOME/data/easyicu-demo"
 
-python - "$MIMIC_DEMO" "$EASYICU_DEMO_ROOT/miiv" <<'PY'
-from pathlib import Path
-import sys
-
-from pyarrow import csv
-
-source, dest = map(Path, sys.argv[1:])
-dest.mkdir(parents=True, exist_ok=True)
-tables = {
-    "hosp/patients": ["subject_id", "gender", "anchor_age", "anchor_year"],
-    "icu/icustays": ["subject_id", "hadm_id", "stay_id", "intime", "outtime"],
-}
-for name, columns in tables.items():
-    table = csv.read_csv(
-        source / f"{name}.csv.gz",
-        convert_options=csv.ConvertOptions(include_columns=columns),
-    )
-    csv.write_csv(table, dest / f"{Path(name).name}.csv")
-PY
-python -m easyicu.io.data_converter "$EASYICU_DEMO_ROOT/miiv" --database miiv --quiet
+python -m examples.cases.prepare_demo miiv "$MIMIC_DEMO" "$EASYICU_DEMO_ROOT/miiv"
 ```
 
 Use **`miiv`** for MIMIC-IV demo 2.2, the same schema key as MIMIC-IV.
@@ -81,16 +63,19 @@ python -m easyicu.webserver
 
 Open the local address printed by EasyICU and enter **Guided Copilot**. From
 a source checkout you can also launch with `./start_easyicu.sh` on Linux,
-`start_easyicu.command` on macOS, or `start_easyicu.bat` on Windows.
+`./start_easyicu.command` on macOS, or `.\start_easyicu.bat` on Windows
+PowerShell.
 
 1. Open or create a study. In **Connect a model**, select the account or API
    provider you use, sign in or supply that provider's credentials, and select
    its model. For an API connection, use the endpoint required by your provider.
-2. Submit the prompt below. On the source card, choose the local data folder
-   `EASYICU_DEMO_ROOT/miiv` and confirm it. If asked to prepare study data, select
-   the variables in the question.
-3. Review the inclusion steps, variables and requested aggregate output before
-   approving the plan. Open the finished result card for the flow and Table 1.
+2. Submit the prompt below. On the source card, choose **Local folder**,
+   enter the path to `$EASYICU_DEMO_ROOT/miiv` (expand the variable in your
+   shell), and confirm the prepared MIMIC-IV source.
+3. In the cohort and data preparation review, select age, recorded sex and
+   ICU length of stay. Apply the inclusion criteria in the question. Review
+   the aggregate output request before approving the plan. Open the finished
+   result card for the flow and Table 1.
 
 > Use the local MIMIC-IV Clinical Database Demo 2.2. Count all ICU stays;
 > include stays with age at ICU admission at least 45 years, then keep stays
@@ -98,31 +83,5 @@ a source checkout you can also launch with `./start_easyicu.sh` on Linux,
 > stay counts in that order and an overall Table 1 with median and IQR for age
 > and ICU LOS and counts by sex. Use aggregate output only, round counts to the
 > nearest ten, and suppress cells below ten including complementary cells.
-
-### Headless agent
-
-The headless CLI accepts a prepared **cohort file** (CSV or Parquet). Use a
-stay-level export with the age, sex and ICU LOS fields for the question
-above. Check the installed provider choices with:
-
-```bash
-python -m easyicu.research_agent.cli --help
-```
-
-For a deterministic offline workflow test, set `DEMO_COHORT` to your local
-cohort export and run:
-
-```bash
-python -m easyicu.research_agent.cli --database miiv --cohort "$DEMO_COHORT" \
-  --question "Summarize age and ICU length of stay in this cohort with aggregate results." \
-  --workdir "$EASYICU_DEMO_ROOT/agent-study" --llm mock
-```
-
-For a live model, set `--llm` to your provider. API backends read credentials
-from the environment. Pass the selected `--model` where the provider requires
-one and `--external-llm-opt-in` for a configured external provider. Codex
-can use its logged-in account. Generated-code execution requires a safe
-runner, such as the EasyICU Docker runner on Linux.
-[CLI and usage paths](../README.md#path-b-python-api)
 
 [Continue with three worked cases](../examples/cases/README.md).

@@ -7,6 +7,7 @@ from ._common import (
     run_case,
     stay_concepts,
     supported_counts,
+    valid_age,
     valid_los,
 )
 
@@ -22,7 +23,7 @@ def report_flow(stages):
     rows = [(stages[-1][0], count(released))]
     for label, n in reversed(stages[:-1]):
         display = "suppressed"
-        if supported_counts(n, released, n - released):
+        if supported_counts(n, n - released):
             released = n
             display = count(n)
         rows.append((label, display))
@@ -34,7 +35,7 @@ def report_flow(stages):
 def analyze(root):
     names = ["age", "sex", "los_icu"]
     stays = stay_concepts(root, "miiv", names)
-    older = stays.loc[stays["age"].ge(45)]
+    older = stays.loc[valid_age(stays, 45)]
     # Drop missing, invalid, and shorter stays. Sex is required for this Table 1.
     cohort = older.loc[
         valid_los(older)
