@@ -48,6 +48,15 @@
 - `ca@v1 → @v2`: normalizes eICU total calcium to mg/dL before bounds, [eICU lab units](https://eicu.mit.edu/eicutables/lab/) and ricu 0.6.3. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `corrected_calcium@v1 → @v2`: inherits `ca@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 
+- `bmi@v1 → @v2`: Align dictionary limits with the inclusive 10–100 BMI callback and keep published data byte-identical (zero data changes), ricu 0.6.3 BMI callback. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `cvp_raw@v1 → @v2`: Apply the inclusive −5 mmHg lower bound to the AUMC linked CVP channel, AmsterdamUMCdb item dictionary and lane D Part A replay. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `cvp@v1 → @v2`: inherits `cvp_raw@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `cvp_qc@v1 → @v2`: inherits `cvp_raw@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `death@v1 → @v2`: Use the eICU Demo hospital-discharge offset for the hospital outcome clock, matching the full eICU selector. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `susp_inf@v1 → @v2`: inherits `death@v2` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3@2016 → @2016-v2`: inherits `death@v2` via `susp_inf` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with `sep3@2016` are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3_sofa2@2025-sensitivity-v1 → @2025-sensitivity-v2`: inherits `death@v2` via `susp_inf` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with `sep3_sofa2@2025-sensitivity-v1` are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
