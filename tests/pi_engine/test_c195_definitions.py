@@ -263,10 +263,10 @@ def test_public_definition_ids(synthetic):
 
     expected = {
         "lact": "lact@v1",
-        "sep3": "sep3@2016",
-        "sep3_sofa1": "sep3@2016",
+        "sep3": "sep3@2016-v2",
+        "sep3_sofa1": "sep3@2016-v2",
         "kdigo_aki": "kdigo_aki@reference_and_source_native_v2",
-        "sofa2": "sofa2@2025",
+        "sofa2": "sofa2@2025-v2",
     }
     for key, definition_id in expected.items():
         assert (
@@ -314,9 +314,9 @@ def test_receipts_and_methods_only_disclose_guarded_concepts(synthetic, monkeypa
         rejected = {**alias, "status": status, "guard": guard, "data": blocked_data}
         receipt.record_tool(BUILD, rejected)
         record_analysis(synthetic, BUILD, {}, rejected)
-    expected = {"sep3_sofa1": "sep3@2016"}
+    expected = {"sep3_sofa1": "sep3@2016-v2"}
     assert read_receipt(synthetic.workspace)["concept_definitions"] == expected
     assert read_analysis(synthetic)["concept_definitions"] == expected
     methods = _manuscript(synthetic, monkeypatch)
-    assert "- `sep3_sofa1` (`sep3@2016`)" in methods
+    assert "- `sep3_sofa1` (`sep3@2016-v2`)" in methods
     assert "Definition id =" not in methods
