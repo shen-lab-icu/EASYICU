@@ -45,7 +45,9 @@ from ..concept.catalog import C565_RENAL_HISTORY_CONCEPTS, VENT_SETTINGS_CONCEPT
 from ..concept.data_source_contract import ConceptDataSourceStorage
 from ..concept.definition_identity import resolve_definition_id
 from ..concept.interval_nee import KEY as INTERVAL_NEE_KEY
+from ..concept.mimic_ventilation import CHART_VENT_DEFINITION
 from ..concept.stay_tables import selected_stay_ids
+from ..databases.detection import detect_database_identity
 from ..storage_layout import StorageIntegrityError
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..resolver_pool import resolver_call_scope
@@ -1111,6 +1113,11 @@ _KDIGO_DEFINITION_OPTIONS = {
 _DEFINITION_ALTERNATIVES = {
     ("age", "raw_anchor_age"): ("raw_age", True, ("miiv", "miiv_demo")),
     ("sep3", "zero_baseline"): ("baseline_sofa", "zero", ()),
+    ("vent_ind", CHART_VENT_DEFINITION): (
+        "vent_definition",
+        CHART_VENT_DEFINITION,
+        ("miiv",),
+    ),
 }
 
 
@@ -1142,6 +1149,16 @@ def _check_sep3_baseline_mix(concepts):
     other_roots = {"sep3_sofa1", "sep3_sofa2", "sepsis3_sofa1", "sepsis3_sofa2"}
     if other_roots.intersection(concepts):
         raise ValueError("sep3@zero_baseline cannot be combined with another Sepsis-3 baseline consumer")
+
+
+def _check_ventilation_pin_source(versions, database, data_path):
+    pin = versions.get("vent_ind") if isinstance(versions, Mapping) else None
+    if pin == CHART_VENT_DEFINITION:
+        source = detect_database_identity(
+            data_path, database=database, use_environment=True
+        )
+        if source not in _DEFINITION_ALTERNATIVES["vent_ind", CHART_VENT_DEFINITION][2]:
+            raise ValueError("Chart ventilation requires a MIMIC-IV source")
 
 
 def resolve_definition_versions(definition_versions, kwargs=None):
@@ -1455,6 +1472,7 @@ def load_concepts(
     _check_raw_age(kwargs, database=database, data_path=data_path, use_environment=True)
     if ("sep3", "sep3@zero_baseline") in (kwargs.get("_definition_version_pins") or ()):
         _check_sep3_baseline_mix(requested_concepts)
+    _check_ventilation_pin_source(definition_versions, database, data_path)
 
     if patient_ids is None:
         id_kwargs = [
