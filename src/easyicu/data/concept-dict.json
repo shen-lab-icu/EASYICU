@@ -2114,21 +2114,6 @@
       "hadm_id"
      ]
     }
-   ],
-   "sic": [
-    {
-     "ids": [
-      469,
-      450,
-      456
-     ],
-     "table": "laboratory",
-     "sub_var": "LaboratoryID",
-     "callback": "family_c_panel_gap",
-     "extra_vars": [
-      "LaboratoryType"
-     ]
-    }
    ]
   }
  },

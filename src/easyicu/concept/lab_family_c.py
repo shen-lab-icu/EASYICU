@@ -10,7 +10,6 @@ GAP_CALLBACKS = {MEASURED_GAP, PANEL_GAP}
 
 _EICU = {"sodium": "na", "chloride": "cl", "bicarbonate": "bicar", "HCO3": "bicar"}
 _MIMIC = {50983: "na", 50902: "cl", 50882: "bicar"}
-_SIC = {469: "na", 450: "cl", 456: "bicar"}
 _BOUNDS = {"na": (110, 165), "cl": (80, 130), "bicar": (5, 50)}
 _MOLAR_UNITS = {"mmol/l", "mmole/l", "mmoll", "mm/l"}
 _GAP_UNITS = _MOLAR_UNITS | {"meq/l"}
@@ -156,12 +155,6 @@ def _panel_gap(rows):
         fallback = system.where(interface.ne("meq/ml") | system.isin(_MOLAR_UNITS))
         units = interface.where(interface.isin(_GAP_UNITS), fallback)
         units = units.where(interface.eq("") | units.ne(""))
-    elif "laboratoryid" in rows:
-        keys = ["caseid", "offset"]
-        if "laboratorytype" in rows:
-            keys.append("laboratorytype")
-        selector, value, unit, names = "laboratoryid", "laboratoryvalue", None, _SIC
-        units = _unit(rows, unit)
     else:
         keys = ["subject_id", "hadm_id", "charttime"]
         selector, value, unit, names = "itemid", "valuenum", "valueuom", _MIMIC

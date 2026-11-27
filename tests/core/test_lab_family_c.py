@@ -112,33 +112,40 @@ def _panels(codes):
     ]
 
 
-@pytest.mark.parametrize("db", ["mimic", "mimic_demo", "sic"])
+@pytest.mark.parametrize("db", ["mimic", "mimic_demo"])
 def test_gap_pairs_native_chemistry_before_hourly_max(tmp_path, db):
-    if db == "sic":
-        rows = [(1, t * 60, code, v, None) for t, code, v in _panels([469, 450, 456])]
-        conflicting = [(469, 140, 1), (450, 100, 2), (456, 25, 2), (666, 25, 1)]
-        rows += [(1, 250 * 60, code, v, family) for code, v, family in conflicting]
-        columns = [
-            "CaseID",
-            "Offset",
-            "LaboratoryID",
-            "LaboratoryValue",
-            "LaboratoryType",
-        ]
-        pd.DataFrame(rows, columns=columns).to_parquet(
-            tmp_path / "laboratory.parquet", index=False
-        )
-        cases = pd.DataFrame({"CaseID": [1], "ICUOffset": [0], "TimeOfStay": [43200]})
-        cases.to_parquet(tmp_path / "cases.parquet", index=False)
-    else:
-        _write_mimic(
-            tmp_path,
-            db,
-            [(t, code, v, None) for t, code, v in _panels([50983, 50902, 50882])],
-        )
+    _write_mimic(
+        tmp_path,
+        db,
+        [(t, code, v, None) for t, code, v in _panels([50983, 50902, 50882])],
+    )
     # 0.1.5 combined draws to 23 and produced 22 in an incomplete hour.
     assert _values(_load(tmp_path, db, _GAP), _GAP) == [16]
     assert _values(_load(tmp_path, db, _GAP, native=True), _GAP) == [16, 11]
+
+
+def test_sic_gap_uses_unpaired_hourly_components(tmp_path):
+    observations = [
+        (60, 469, 140, 1),
+        (120, 450, 100, 2),
+        (180, 456, 25, 2),
+        (600, 469, 144, 1),
+        (720, 456, 23, 2),
+        (3660, 469, 141, 1),
+        (3720, 683, 102, 2),
+        (3780, 666, 24, 2),
+    ]
+    columns = ["Offset", "LaboratoryID", "LaboratoryValue", "LaboratoryType"]
+    lab = pd.DataFrame(observations, columns=columns).assign(CaseID=1)
+    lab.to_parquet(tmp_path / "laboratory.parquet", index=False)
+    pd.DataFrame({"CaseID": [1], "ICUOffset": [0], "TimeOfStay": [43200]}).to_parquet(
+        tmp_path / "cases.parquet", index=False
+    )
+
+    hourly = load_concepts(
+        ["anion_gap"], database="sic", data_path=tmp_path, interval="1h"
+    )
+    assert hourly.sort_values("charttime")["anion_gap"].tolist() == [21, 15]
 
 
 @pytest.mark.parametrize("db", ["eicu", "eicu_demo"])
