@@ -1,16 +1,25 @@
-"""Check registered conformance product arms on synthetic data."""
+"""Check registered conformance arms and witnesses on synthetic data."""
 
 import os
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import pandas as pd
 from easyicu import api
-from easyicu.pi_engine.tools_data import _ColumnError
-from tests.conformance.replay_fixtures import cases, synthetic_context
+from easyicu.concept.availability_signal import table_availability
+from easyicu.scores.comorbidity import load_comorbidity
+from tests.conformance.replay_fixtures import (
+    cases,
+    expected_outputs,
+    requests,
+    synthetic_context,
+)
 
-from .core import NotEvaluable, discover, easyicu_arm, unwrap
+from . import concepts_charlson_ldchar as charlson
+from .core import diagnose, discover, easyicu_arm
 from .run import quiet
 
 
@@ -18,69 +27,114 @@ def digest(frame):
     return sha256(frame.to_parquet()).hexdigest()
 
 
+def snapshot(tables):
+    if isinstance(tables, pd.DataFrame):
+        return digest(tables)
+    return {
+        key: (digest(getattr(item, "data", item)), table_availability(item, key))
+        for key, item in tables.items()
+    }
+
+
 def check(ctx, spec, layer):
-    direct, checks = api.load_concepts, []
+    batch = ctx.stays.tolist()
+    calls = []
+    component = spec.key == "charlson" and spec.kernel
+    module, loader = (
+        (charlson, "load_comorbidity") if component else (api, "load_concepts")
+    )
+    expected = requests(ctx, spec, layer)
+    direct = getattr(module, loader)
 
-    def compare(keys, **options):
-        receipt = {}
-
-        def run(request):
-            try:
-                tables = direct(keys, **request)
-            except Exception as exc:
-                return type(exc), exc
-            return {key: digest(unwrap(item)) for key, item in tables.items()}, tables
-
-        expected, _ = run(options | {"aggregate": False, "availability_sink": receipt})
-        actual, tables = run(options)
-        checks.append(
-            options.get("aggregate") is False
-            and expected == actual
-            and receipt == options["availability_sink"]
+    def capture(*args, **options):
+        assert len(calls) < len(expected), "extra public request"
+        declared_args, declared_options = expected[len(calls)]
+        receipt = {} if component else options["availability_sink"]
+        assert isinstance(receipt, dict) and not receipt, "availability sink"
+        keys = args[0] if not component else ()
+        comparable = (
+            args
+            if component
+            else ((keys,) if isinstance(keys, str) else tuple(keys), *args[1:])
         )
-        if isinstance(tables, Exception):
-            raise tables
+        assert comparable == declared_args, "keys or comorbidity arguments"
+        actual_options = {k: v for k, v in options.items() if k != "availability_sink"}
+        differing = {
+            k
+            for k in actual_options.keys() | declared_options.keys()
+            if actual_options.get(k, ...) != declared_options.get(k, ...)
+        }
+        assert not differing, ", ".join(sorted(differing))
+        assert component or options.get("aggregate") is False, "aggregate"
+        tables = direct(*args, **options)
+        calls.append((snapshot(tables), receipt.copy()))
         return tables
 
-    batch = ctx.stays.tolist()
-    try:
-        with patch.object(api, "load_concepts", compare):
-            values, unknown = easyicu_arm(ctx, spec, batch, layer=layer)
-    except (NotEvaluable, _ColumnError, RuntimeError, TypeError):
-        return bool(checks) and all(checks), None
-    return bool(checks) and all(checks) and unknown.equals(
-        values.reindex(batch).isna()
-    ), values
+    with patch.object(module, loader, capture):
+        values, unknown = easyicu_arm(ctx, spec, batch, layer=layer)
+    reference = load_comorbidity if component else api.load_concepts
+    for (args, options), actual in zip(expected, calls, strict=True):
+        receipt = {}
+        args = args if component else (list(args[0]),)
+        tables = reference(
+            *args, **options, **({} if component else {"availability_sink": receipt})
+        )
+        assert actual == (snapshot(tables), receipt), "raw parquet or availability"
+    return values, unknown
+
+
+def check_projection(ctx, values, unknown, expected):
+    assert expected.notna().any(), "fixture has no observations"
+    assert sorted(values.index) == sorted(expected.index), "projection membership"
+    actual = values.reindex(expected.index).astype(float).to_numpy()
+    frame = pd.DataFrame({"value": actual}, index=expected.index)
+    assert digest(frame) == digest(expected.to_frame("value")), "projected parquet"
+    assert unknown.equals(expected.reindex(ctx.stays).isna()), "unknown mask"
+
+
+def arms():
+    for spec in discover():
+        for layer in ("L1", "L2") if spec.l1 else ("L2",):
+            yield spec, layer
+    yield from cases()
 
 
 def verify(ctx):
-    for spec, expected in [(s, None) for s in discover() if s.diagnose] + list(cases()):
-        for layer in ("L1", "L2") if spec.l1 else ("L2",):
-            name = f"{spec.name}[{spec.window},{spec.missing_components}] {layer}"
-            if spec.key == "charlson":
-                yield name, "SKIP standalone comorbidity API"
-                continue
-            ctx.layer, ctx.scratch = layer, {"batch_frames": {}}
-            try:
-                if spec.key in ("kdigo_creat", "kdigo_uo"):
-                    spec.reference(ctx, spec)
-                ok, values = check(ctx, spec, layer)
-                if expected is not None:
-                    got = values.reindex(ctx.stays).to_numpy()
-                    ok &= digest(expected.assign(value=got)) == digest(expected)
-                status = "PASS matched unavailable" if values is None else "PASS"
-                yield name, status if ok else "FAIL parquet or request mismatch"
-            except Exception as exc:
-                yield name, f"FAIL {type(exc).__name__}"
+    if not __debug__:
+        raise RuntimeError("Replay checks require assertions")
+    expected = expected_outputs(ctx.stays)
+    for spec, layer in arms():
+        name = f"{spec.name}[{spec.window},{spec.missing_components}] {layer}/{spec.aggregation}"
+        if spec.key == "death":
+            yield name, "SKIP mortality reads a prohibited field"
+            continue
+        ctx.layer, ctx.scratch = layer, {"batch_frames": {}}
+        try:
+            needs_reference = spec.diagnose or spec.key in ("kdigo_creat", "kdigo_uo")
+            ref = spec.reference(ctx, spec) if needs_reference else None
+            values, unknown = check(ctx, spec, layer)
+            check_projection(ctx, values, unknown, expected[name])
+            diagnose(ctx, spec, ref, values)
+            yield name, "POPULATED"
+        except Exception as exc:
+            detail = (
+                str(exc)
+                if isinstance(exc, AssertionError) and len(str(exc)) < 80
+                else type(exc).__name__
+            )
+            yield name, f"FAIL {detail}"
 
 
 def main():
     with TemporaryDirectory(dir=os.environ["TMPDIR"]) as scratch:
         with quiet(), synthetic_context(Path(scratch)) as ctx:
             results = list(verify(ctx))
-        for name, status in results:
-            print(f"{name} {status}")
-    return int(any(status.startswith("FAIL") for _, status in results))
+    counts = Counter(status.split()[0] for _, status in results)
+    for name, status in results:
+        print(f"{name} {status}")
+    labels = ("populated", "unavailable", "skip", "fail")
+    print(" ".join(f"{label}={counts[label.upper()]}" for label in labels))
+    return int(counts["FAIL"] > 0)
 
 
 if __name__ == "__main__":

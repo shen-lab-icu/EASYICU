@@ -77,7 +77,7 @@ def test_neuroblock_dose_filter_policy_and_l1_unavailable(ctx):
     r = [(1, 0, 0.0, 0.0), (2, 2, None, 1.0), (3, -1, 1.0, 1.0), (4, 24, 1.0, 1.0)]
     k, df = "cisatracurium", pd.DataFrame(r, None, [ID, "charttime", "rate", "amount"])
     ctx.load = lambda *a, **kw: {k: _apply_callback(df, _SRC, k)}
-    assert _bk(ctx, f"{k}_24h") == [pd.NA, 1, pd.NA, pd.NA]
+    assert _bk(ctx, f"{k}_24h") == [1]
     toks = ("DEFINITION_DIFFERENCE", "rate IS NOT NULL", "amount>0")
     for n in ("cisatracurium_24h", "vecuronium_24h"):
         sp, res, err = SPECS[n], {"L1": [], "L2": []}, {}
@@ -85,7 +85,7 @@ def test_neuroblock_dose_filter_policy_and_l1_unavailable(ctx):
         _load(ctx, sp.key, [])
         run_layers(ctx, sp, S, res, err)
         assert "l1_unavailable:harness_definition" in err["L1"]
-        assert res["L2"][0].isna().tolist() == [True] * len(S)
+        assert res["L2"][0].empty
 
 
 def test_abx_and_nsaid_edges_and_short_stay(ctx):
@@ -97,10 +97,10 @@ def test_abx_and_nsaid_edges_and_short_stay(ctx):
     assert _ref(ctx, "abx_24h").tolist() == e == _ref(ctx, "nsaid_24h").tolist()
     assert _ref(ctx, "abx_stay").tolist() == [1, 0, 1, 0]
     _load(ctx, "abx", [(i, float(h), True) for i, h in hrs])
-    assert _bk(ctx, "abx_24h") == [1, pd.NA, pd.NA, pd.NA]
-    assert _bk(ctx, "abx_stay") == [1, pd.NA, 1, pd.NA]
+    assert _bk(ctx, "abx_24h") == [1]
+    assert _bk(ctx, "abx_stay") == [1, 1]
 
 
 def test_binary_kernel_treats_columnless_empty_stream_as_unknown(ctx):
     ctx.load = lambda *args, **kwargs: {"cisatracurium": pd.DataFrame()}
-    assert _bk(ctx, "cisatracurium_24h") == [pd.NA] * len(S)
+    assert _bk(ctx, "cisatracurium_24h") == []

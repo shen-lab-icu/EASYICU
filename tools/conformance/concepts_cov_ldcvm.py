@@ -92,11 +92,15 @@ def binary_kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
     table = ctx.load([spec.key], stays, tables=True)[spec.key]
     frame = unwrap(table)
     if frame.empty:
-        return pd.Series(float("nan"), index=stays, dtype=float)
+        return pd.Series(dtype=float, index=pd.Index([], name=ID))
+    frame = frame.assign(
+        **{spec.key: frame[spec.key].where(frame[spec.key].isin((0, 1)))}
+    )
+    clock = getattr(table, "index_column", None) or "charttime"
     if spec.name in _RX:
         if "ldcvm_los" not in ctx.scratch:
             ctx.scratch["ldcvm_los"] = _series(ctx, _LOS_SQL)
-        t = hours(frame[getattr(table, "index_column", None) or "charttime"])
+        t = hours(frame[clock])
         hi = (
             frame[ID]
             .map(ctx.scratch["ldcvm_los"])
@@ -104,8 +108,8 @@ def binary_kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
         )
         pos = frame.loc[t.ge(0) & t.lt(hi)].groupby(ID)[spec.key].max()
     else:
-        pos = reduce_window(table, spec.key, spec.window, "max")
-    return pos.reindex(stays).astype(float)
+        pos = reduce_window(frame, spec.key, spec.window, "max", clock)
+    return pos.astype(float)
 
 
 def _source(key, table):

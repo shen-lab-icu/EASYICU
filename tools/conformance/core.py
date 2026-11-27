@@ -56,6 +56,7 @@ class ConceptSpec:
     reference_source: str = ""
     conformance_status: str = ""
     difference_reason: str = ""
+    definition_versions: dict[str, str] | None = field(default=None, kw_only=True)
 
 @dataclass
 class Context:
@@ -159,6 +160,7 @@ def reduce_window(item, key, window, aggregation, time_col=None):
     grouped = frame.groupby(ID, sort=False)[key]
     return grouped.sum(min_count=1) if aggregation == "sum" else grouped.agg(aggregation)
 
+
 def easyicu_arm(ctx, spec, batch, *, layer):
     """Return the layer values and a cohort-indexed unknown mask."""
     from easyicu.pi_engine.tools_data import (
@@ -188,6 +190,7 @@ def easyicu_arm(ctx, spec, batch, *, layer):
             window=w,
             aggregation=spec.aggregation if w else None,
             missing_components=mode,
+            definition_versions=spec.definition_versions,
         )
         try:
             frame, _ = _load_column(column, DATABASE, ctx.source, ID, batch)
@@ -205,7 +208,9 @@ def easyicu_arm(ctx, spec, batch, *, layer):
     elif spec.kernel:
         values = spec.kernel(ctx, spec, batch)
     else:
-        item = ctx.load([spec.key], batch, tables=True)[spec.key]
+        versions = spec.definition_versions
+        pins = {"definition_versions": versions} if versions else {}
+        item = ctx.load([spec.key], batch, tables=True, **pins)[spec.key]
         frame = unwrap(item)
         value_col = (
             spec.key if spec.key in frame else getattr(item, "value_column", None)
@@ -214,6 +219,15 @@ def easyicu_arm(ctx, spec, batch, *, layer):
             raise KeyError
         values = reduce_window(item, value_col, window, spec.aggregation)
     return values, values.reindex(batch).isna()
+
+
+def project_aki_stage(frame, spec):
+    from easyicu.pi_engine.builder_aki import apply_aki_mode
+
+    frame = frame.rename(columns={"aki_stage_reference": "kdigo_aki"})
+    mode = spec.missing_components
+    frame[spec.key], _ = apply_aki_mode(frame, spec.key, ID, "charttime", mode)
+    return reduce_window(frame, spec.key, spec.window, "max")
 
 
 def run_layers(ctx, spec, batch, results, errors):

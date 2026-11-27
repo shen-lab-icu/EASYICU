@@ -1,63 +1,90 @@
+import json
 from contextlib import contextmanager
+from pathlib import Path
 
 import duckdb
 import pandas as pd
 
-from tools.conformance.core import Context, ConceptSpec, ID
+from easyicu.pi_engine.builder_aki import AKI_REFERENCE_VALUES
+from easyicu.resources import registered_definition
+from tools.conformance.core import ID, ConceptSpec, Context
 
-from .test_d4cov_witnesses import SCHEMA
+DATA = Path(__file__).with_name("data")
 
 
 @contextmanager
 def synthetic_context(root):
     with duckdb.connect(config={"threads": 1, "temp_directory": str(root)}) as db:
-        db.execute(SCHEMA)
-        db.execute("""
-            CREATE SCHEMA mimiciv_derived;
-            INSERT INTO mimiciv_icu.icustays VALUES
-                (2, 2, 2, '2000-01-02', '2000-01-02 06:00'),
-                (3, 2, 2, '2000-01-02 08:00', '2000-01-03'),
-                (4, 4, 4, '2000-01-02', '2000-01-03');
-            INSERT INTO mimiciv_hosp.admissions VALUES
-                (2, 2, '2000-01-02', '2000-01-03'), (4, 4, '2000-01-02', '2000-01-03');
-            INSERT INTO mimiciv_hosp.labevents VALUES
-                (1, 1, 1, 50868, '2000-01-03 00:01', 7, NULL),
-                (1, 1, 2, 50868, '2000-01-03 00:02', 8, NULL),
-                (2, 2, 3, 50868, '2000-01-02 05:00', 20, NULL),
-                (2, 2, 3, 50868, '2000-01-02 09:00', 8, NULL),
-                (4, 4, 4, 50868, '2000-01-02 03:00', 0, NULL);
-
-            CREATE TABLE mimiciv_derived.kdigo_creatinine
-                (stay_id INT, charttime TIMESTAMP, creat_low_past_48hr DOUBLE, creat_low_past_7day DOUBLE);
-            CREATE TABLE mimiciv_derived.kdigo_uo
-                (stay_id INT, charttime TIMESTAMP, weight DOUBLE, uo_rt_6hr DOUBLE, uo_rt_12hr DOUBLE,
-                 uo_rt_24hr DOUBLE, uo_tm_6hr DOUBLE, uo_tm_12hr DOUBLE, uo_tm_24hr DOUBLE,
-                 urineoutput_6hr DOUBLE, urineoutput_12hr DOUBLE, urineoutput_24hr DOUBLE);
-        """)
-        stays = db.table("mimiciv_icu.icustays").df()
-        labs = db.table("mimiciv_hosp.labevents").df().assign(valueuom="mEq/L")
-        (root / "labevents").mkdir()
-        labs.assign(storetime=labs.charttime, labevent_id=range(len(labs))).to_parquet(
-            root / "labevents/1.parquet", index=False
-        )
-        stays.to_parquet(root / "icustays.parquet", index=False)
-        db.table("mimiciv_hosp.admissions").df().to_parquet(
-            root / "admissions.parquet", index=False
-        )
-        db.sql(
-            "SELECT *, NULL::VARCHAR AS value, NULL::VARCHAR AS valueuom FROM mimiciv_icu.chartevents"
-        ).df().to_parquet(root / "chartevents.parquet", index=False)
+        for name in ("replay_sources.sql", "replay_reference.sql"):
+            db.execute((DATA / name).read_text())
+        for schema in ("mimiciv_icu", "mimiciv_hosp"):
+            for (table,) in db.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
+                [schema],
+            ).fetchall():
+                frame = db.table(f"{schema}.{table}").df()
+                output = root / f"{table}.parquet"
+                if table == "labevents":
+                    frame = frame.assign(
+                        storetime=frame.charttime, labevent_id=range(len(frame))
+                    )
+                    output = root / "labevents/1.parquet"
+                    output.parent.mkdir()
+                frame.to_parquet(output, index=False)
+        stays = db.sql("SELECT stay_id FROM mimiciv_icu.icustays ORDER BY stay_id").df()
         yield Context(db, root, pd.Index(stays[ID]))
 
 
 def cases():
-    idx = pd.Index([1, 2, 3, 4], dtype="int32", name=ID)
-    for name, key, window, l1, values in [
-        ("two_draws_and_cross_stay", "anion_gap", (-6, 24), False, [7, None, 20, 0]),
-        ("missing_observation", "anion_gap", (0, 23), True, [None, None, 20, 0]),
-    ]:
+    for name, key, window, reducer, layers in (
+        ("two_draws_and_cross_stay", "anion_gap", (-6, 24), "min", ("L2",)),
+        ("missing_observation", "anion_gap", (0, 23), "min", ("L1", "L2")),
+        ("pinned_heart_rate", "hr", (0, 24), "max", ("L1", "L2")),
+        ("mapped_auxiliary_sepsis", "sep3_sofa1", (-6, 24), "max", ("L1",)),
+    ):
+        pins = {"hr": "v1"} if key == "hr" else None
         spec = ConceptSpec(
-            name, key, window, "min", None, "", "", l1=l1, closed_end=True
+            name,
+            key,
+            window,
+            reducer,
+            None,
+            "",
+            "",
+            l1="L1" in layers,
+            closed_end=key == "anion_gap",
+            definition_versions=pins,
         )
-        expected = pd.DataFrame({"value": values}, index=idx, dtype=float)
-        yield spec, expected
+        for layer in layers:
+            yield spec, layer
+
+
+def requests(ctx, spec, layer):
+    if spec.key == "charlson" and spec.kernel:
+        return [
+            (
+                ("miiv", str(ctx.source)),
+                dict(system="charlson", patient_ids=ctx.stays.tolist(), verbose=False),
+            )
+        ]
+    contract = json.loads((DATA / "replay_requests.json").read_text())
+    options = dict(
+        contract["options"], data_path=ctx.source, patient_ids={ID: ctx.stays.tolist()}
+    )
+    if spec.definition_versions:
+        options["definition_versions"] = spec.definition_versions.copy()
+    key = "kdigo_aki" if spec.key in AKI_REFERENCE_VALUES else spec.key
+    definition = registered_definition(key)
+    grid = (
+        "1h"
+        if definition and (definition.sub_concepts or definition.depends_on)
+        else None
+    )
+    arms = contract[layer].get(spec.name, [([key], grid)])
+    return [((tuple(keys),), dict(options, interval=grid)) for keys, grid in arms]
+
+
+def expected_outputs(stays):
+    outputs = json.loads((DATA / "replay_expected.json").read_text())
+    series = {arm: pd.Series(values, index=stays) for arm, values in outputs.items()}
+    return {arm: s[s.ne("-")].astype(float) for arm, s in series.items()}

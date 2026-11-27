@@ -1,45 +1,178 @@
+from dataclasses import replace
+
+import pandas as pd
 import pytest
 
 from easyicu import api
 from easyicu.pi_engine.tools_data import _ColumnError
-from tools.conformance.core import easyicu_arm
-from tools.conformance.replay_selftest import check, digest, verify
+from tools.conformance import core
+from tools.conformance import replay_selftest as replay
 from tests.conformance.replay_fixtures import cases, synthetic_context
 
 
-def test_registered_replay_arms(tmp_path):
-    with synthetic_context(tmp_path) as ctx:
-        rows = list(verify(ctx))
-    assert len(dict(rows)) == len(rows) > 0
-    assert [row for row in rows if row[1].startswith("FAIL")] == []
+@pytest.fixture
+def ctx(tmp_path):
+    with synthetic_context(tmp_path) as context:
+        yield context
 
 
-def test_scope_and_real_cache_hit(tmp_path, monkeypatch):
+def test_registered_replay_arms(ctx):
+    rows = dict(replay.verify(ctx))
+    assert len(rows) == sum(1 + s.l1 for s in core.discover()) + len(list(cases()))
+    assert [name for name, status in rows.items() if status.startswith("FAIL")] == []
+    assert {
+        name.split("[")[0] for name, status in rows.items() if status.startswith("SKIP")
+    } == {"hospital_mortality"}
+    assert all(
+        status == "POPULATED"
+        for name, status in rows.items()
+        if not name.startswith("hospital_mortality[")
+    )
+
+
+def test_scope_and_real_cache_hit(ctx, tmp_path, monkeypatch):
     spec, _ = next(cases())
-    with synthetic_context(tmp_path) as ctx:
-        batch = ctx.stays.tolist()
-        with monkeypatch.context() as patch:
-            patch.setattr(
-                api, "load_concepts", lambda *_a, **_k: pytest.fail("L1 loaded")
-            )
-            with pytest.raises(_ColumnError):
-                easyicu_arm(ctx, spec, batch, layer="L1")
-            with pytest.raises(ValueError):
-                easyicu_arm(ctx, spec, batch, layer="L1–L2")
-        ok, values = check(ctx, spec, "L2")
-        assert ok and values.notna().sum() == 3
-        opts = dict(
-            patient_ids={"stay_id": batch},
-            interval=None,
-            aggregate=False,
-            r_compatible=False,
-            align_to_admission=True,
-            verbose=False,
-            cache_dir=tmp_path / "disk",
+    batch = ctx.stays.tolist()
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "load_concepts", lambda *_a, **_k: pytest.fail("L1 loaded"))
+        with pytest.raises(_ColumnError):
+            core.easyicu_arm(ctx, spec, batch, layer="L1")
+        with pytest.raises(ValueError):
+            core.easyicu_arm(ctx, spec, batch, layer="L1–L2")
+    values, _ = replay.check(ctx, spec, "L2")
+    assert values.notna().sum() == 3 and values.loc[1] == 7
+    opts = dict(
+        patient_ids={"stay_id": batch},
+        interval="1h",
+        aggregate=False,
+        r_compatible=False,
+        align_to_admission=True,
+        verbose=False,
+        cache_dir=tmp_path / "disk",
+    )
+    direct = api.load_concept_cached(spec.key, "miiv", ctx.source, **opts)
+    monkeypatch.setattr(
+        api, "load_concepts", lambda *_a, **_k: pytest.fail("cache miss")
+    )
+    warm = api.load_concept_cached(spec.key, "miiv", ctx.source, **opts)
+    assert replay.digest(warm) == replay.digest(direct)
+
+
+@pytest.mark.parametrize(
+    "field,name,error",
+    [
+        ("keys", "los_icu", "keys"),
+        ("database", "los_icu", "database"),
+        ("interval", "sirs_24h", "interval"),
+        ("window", "hr_max_stock", "projected parquet"),
+        ("reducer", "hr_max_stock", "projected parquet"),
+        ("sources", "los_icu", "data_path"),
+        ("pins", "pinned_heart_rate", "definition_versions"),
+        ("cohort", "los_icu", "patient_ids"),
+        ("aggregate", "los_icu", "aggregate"),
+        ("unknown", "two_draws_and_cross_stay", "unknown mask"),
+        ("witness", "rrt_24h", "ConformanceError"),
+    ],
+)
+def test_rejects_mutants(ctx, monkeypatch, field, name, error):
+    spec = next(s for s, layer in replay.arms() if s.name == name and layer == "L2")
+    original_arm, original_load = core.easyicu_arm, core.Context.load
+
+    def mutate_load(self, keys, batch, **options):
+        if field == "keys":
+            keys = ["los_hosp"]
+        if field == "cohort":
+            batch = batch[:-1]
+        if field == "sources":
+            self = replace(self, source=self.source / "wrong")
+        changes = {
+            "interval": {"interval": "2h"},
+            "aggregate": {"aggregate": None},
+            "pins": {"definition_versions": {"hr": None}},
+        }
+        return original_load(self, keys, batch, **(options | changes.get(field, {})))
+
+    def mutate_arm(ctx, spec, batch, *, layer):
+        changes = {"window": {"window": (0, 24)}, "reducer": {"aggregation": "min"}}
+        values, unknown = original_arm(
+            ctx, replace(spec, **changes.get(field, {})), batch, layer=layer
         )
-        direct = api.load_concept_cached(spec.key, "miiv", ctx.source, **opts)
-        monkeypatch.setattr(
-            api, "load_concepts", lambda *_a, **_k: pytest.fail("cache miss")
-        )
-        warm = api.load_concept_cached(spec.key, "miiv", ctx.source, **opts)
-        assert digest(warm) == digest(direct)
+        return values, unknown & False if field == "unknown" else unknown
+
+    def broken_witness(*_):
+        raise AssertionError("witness mutant")
+
+    if field == "database":
+        monkeypatch.setattr(core, "DATABASE", "eicu")
+    if field == "witness":
+        spec = replace(spec, diagnose=broken_witness)
+    monkeypatch.setattr(core.Context, "load", mutate_load)
+    monkeypatch.setattr(replay, "easyicu_arm", mutate_arm)
+    monkeypatch.setattr(replay, "arms", lambda: [(spec, "L2")])
+    [(_, status)] = list(replay.verify(ctx))
+    assert status.startswith("FAIL ") and error in status
+
+
+def test_medication_membership_survives_cache(ctx, tmp_path, monkeypatch):
+    spec = next(s for s in core.discover() if s.name == "cisatracurium_24h")
+    raw = pd.DataFrame(
+        {
+            "stay_id": [1, 1, 2, 3],
+            "charttime": [0.0, 1.0, 0.0, 0.0],
+            spec.key: [0.0, 2.0, None, 1.0],
+        }
+    )
+    batch = ctx.stays.tolist()
+    opts = dict(
+        patient_ids={"stay_id": batch},
+        interval=None,
+        aggregate=False,
+        verbose=False,
+        cache_dir=tmp_path / "binary-cache",
+    )
+    monkeypatch.setattr(api, "load_concepts", lambda *_a, **_k: raw)
+    cold = api.load_concept_cached(spec.key, "miiv", ctx.source, **opts)
+    monkeypatch.setattr(
+        api, "load_concepts", lambda *_a, **_k: pytest.fail("cache miss")
+    )
+    warm = api.load_concept_cached(spec.key, "miiv", ctx.source, **opts)
+    for frame in (cold, warm):
+        monkeypatch.setattr(ctx, "load", lambda *_a, **_k: {spec.key: frame})
+        values, unknown = core.easyicu_arm(ctx, spec, batch, layer="L2")
+        assert values.index.tolist() == [1, 2, 3]
+        assert values.dropna().tolist() == [0, 1]
+        assert unknown.tolist() == [False, True, False, True]
+
+
+@pytest.mark.parametrize(
+    "name,layer,support",
+    [
+        ("rrt_24h", "L2", 1),
+        ("rrt_stock", "L2", 1),
+        ("supp_o2_24h", "L2", 1),
+        ("sirs_24h", "L1", 2),
+        ("sirs_24h", "L2", 2),
+        ("sirs_stock", "L2", 3),
+        ("weight_admit_strict", "L1", 80),
+        ("weight_admit_strict", "L2", 80),
+        ("weight_admit_strict_stock", "L1", 80),
+        ("weight_admit_strict_stock", "L2", 80),
+    ],
+)
+def test_treatment_witness_needs_independent_support(ctx, name, layer, support):
+    spec = next(s for s in core.discover() if s.name == name)
+    ctx.layer = layer
+    ref = spec.reference(ctx, spec)
+    easy = pd.Series(support, index=ctx.stays[:1], dtype=float)
+
+    def signal(values, index=0):
+        return bool(spec.diagnose(ctx, spec, ref, values)[spec.key][1].iloc[index])
+
+    assert not signal(easy * float("nan"), 1 if spec.key == "rrt" else 0)
+    assert not signal(easy * 0 + (4 if spec.key == "sirs" else 120))
+    if spec.key in {"sirs", "supp_o2"}:
+        ref = ref.reindex(ctx.stays)
+        ref.iloc[0] = 0
+    assert signal(easy)
+    if spec.key in {"supp_o2", "rrt"}:
+        assert not signal(pd.Series([1.0], index=ctx.stays[-1:]), -1)

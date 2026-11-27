@@ -110,6 +110,17 @@ def test_abx_prior_icu_onset(ctx):
     assert not mask(ctx, "abx_24h", 0, None, "abx_unavailable_negative")
 
 
+@pytest.mark.parametrize("layer", ["L1", "L2"])
+def test_abx_evidence_requires_observed_binary_comparators(ctx, layer, monkeypatch):
+    ctx.layer = layer
+    monkeypatch.setattr(
+        meds, "_abx_alternates", lambda *_: [pd.Series(True, index=ctx.stays)]
+    )
+    assert mask(ctx, "abx_24h", 0, 1, "abx_source_evidence")
+    for ref, easy in ((None, 1), (1, None), (0, 2), (2, 1)):
+        assert not mask(ctx, "abx_24h", ref, easy, "abx_source_evidence")
+
+
 @pytest.mark.parametrize(("start", "positive"), [("03:15", True), ("24:00", False)])
 def test_abx_l1_input_after_discharge(ctx, start, positive):
     event(ctx, "abx", start, start, 1, "units/min")

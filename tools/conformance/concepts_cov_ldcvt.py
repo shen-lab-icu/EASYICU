@@ -122,10 +122,6 @@ _GCS = {
     "mgcs": (223901, 6, "gcs_motor"),
     "vgcs": (223900, 5, "gcs_verbal"),
 }
-_COMPONENTS = {
-    "sirs": ("temp", "hr", "resp", "pco2", "wbc", "bnd"),
-    "supp_o2": ("vent_ind", "fio2", "o2_flow"),
-}
 
 
 def _cached(ctx, key, compute):
@@ -236,7 +232,51 @@ def _stock_replay(ctx, field, table, condition):
     return _q(ctx, _B.format(field, table, scope))
 
 
-def _alternate(ctx, spec, easy=None):
+def _sirs_points(ctx, spec):
+    # Stock measurements retain the last observed value per criterion for 24 h.
+    fields = (
+        ("vitalsign", ID, "temperature", ""),
+        ("vitalsign", ID, "heart_rate", ""),
+        ("vitalsign", ID, "resp_rate", ""),
+        ("bg", "subject_id", "pco2", "AND e.specimen='ART.'"),
+        ("complete_blood_count", "subject_id", "wbc", ""),
+        ("blood_differential", "subject_id", "bands", ""),
+    )
+    reads = [
+        f"SELECT i.stay_id, floor(epoch(e.charttime-i.intime)/3600) t, "
+        f"'{col}' field, e.{col} AS measurement FROM _stays "
+        f"JOIN mimiciv_icu.icustays i USING (stay_id) JOIN mimiciv_derived.{table} e ON i.{link}=e.{link} "
+        f"WHERE e.{col} IS NOT NULL AND e.charttime BETWEEN i.intime - INTERVAL '30 hours' "
+        f"AND i.intime + INTERVAL '24 hours' {where}"
+        for table, link, col, where in fields
+    ]
+    ctx.db.register("_stays", pd.DataFrame({ID: ctx.stays}))
+    points = (
+        ctx.sql(" UNION ALL ".join(reads))
+        .pivot_table(
+            index=[ID, "t"], columns="field", values="measurement", aggfunc="median"
+        )
+        .reindex(columns=[col for _, _, col, _ in fields])
+        .reset_index()
+    )
+    for col in points.columns[2:]:
+        seen = points.t.where(points[col].notna()).groupby(points[ID]).ffill()
+        points[col] = (
+            points[col].groupby(points[ID]).ffill().where(points.t - seen <= 24)
+        )
+    scope = points.t.between(
+        *spec.window, inclusive="both" if spec.name == "sirs_stock" else "left"
+    )
+    p = points.loc[scope]
+    score = (p.temperature.lt(36) | p.temperature.gt(38)).astype(int) + p.heart_rate.gt(
+        90
+    )
+    score += p.resp_rate.gt(20) | p.pco2.lt(32)
+    score += p.wbc.lt(4) | p.wbc.gt(12) | p.bands.gt(10)
+    return score.groupby(p[ID]).max()
+
+
+def _alternate(ctx, spec):
     key = spec.key
     if key in _GCS or key == "icp":
         replay = _points(
@@ -248,16 +288,40 @@ def _alternate(ctx, spec, easy=None):
         )
         return replay if key == "icp" else (replay, None)
     if key == "rrt":
+        from easyicu.concept.mimic_support import support_evidence
+        from easyicu.resources import registered_definition
+
+        chart = registered_definition("rrt").sources["miiv"][0]
+        rows = _source_rows(
+            ctx, "chartevents", chart.ids, "e.itemid, e.value, e.valuenum", "charttime"
+        )
+        rows = pd.concat(
+            [support_evidence(rows, chart, key), _procedure_rows(ctx, key)]
+        )
+        boundary = "both" if spec.name == "rrt_stock" else "left"
+        positive = rows.loc[
+            rows.t.between(*spec.window, inclusive=boundary), ID
+        ].unique()
         stock = (
             _stock_replay(ctx, "MAX(t.dialysis_active)", "rrt", _STOCK_DAY)
             if spec.name == "rrt_stock"
             else _q(ctx, SQL["rrt_24h"])
         )
-        return easy.where(easy.eq(1)), stock.where(easy.eq(1))
-    if key in ("sirs", "supp_o2"):
-        return easy.where(easy.isin(spec.categories)), _ref(ctx, spec).where(
-            easy.isin(spec.categories)
+        return pd.Series(1.0, index=positive), stock
+    if key == "sirs":
+        return _sirs_points(ctx, spec), None
+    if key == "supp_o2":
+        rows = _source_rows(
+            ctx,
+            "chartevents",
+            (223835, 223834),
+            "e.itemid, e.valuenum AS v",
+            "charttime",
         )
+        threshold = rows.itemid.map({223835: 21, 223834: 0})
+        value = rows.v.where(rows.itemid.ne(223835) | rows.v.gt(1), rows.v * 100)
+        scoped = rows.t.between(*spec.window, inclusive="left") & value.gt(threshold)
+        return pd.Series(1.0, index=rows.loc[scoped, ID].unique()), None
     if key in ("vent_start", "vent_end"):
         rows = _procedure_rows(ctx, key)
         scope = (
@@ -286,7 +350,18 @@ def _alternate(ctx, spec, easy=None):
         if spec.name.endswith("_stock")
         else _q(ctx, SQL["weight_admit_strict"])
     )
-    return easy, stock.where(easy.notna())
+    rows = _source_rows(
+        ctx,
+        "chartevents",
+        (226512, 226531, 224639),
+        "e.itemid, e.valuenum",
+        "charttime",
+    )
+    kg = rows.valuenum.where(rows.itemid.ne(226531), rows.valuenum * 0.45359237)
+    priority = rows.itemid.map({226512: 0, 226531: 1}).fillna(3 - rows.t.lt(0))
+    clock = rows.t.where(priority.ne(2), -rows.t)
+    ranked = rows.assign(kg=kg, priority=priority, clock=clock).loc[kg.between(1, 500)]
+    return ranked.sort_values(["priority", "clock", "kg"]).groupby(ID).kg.first(), stock
 
 
 def _agrees(ref, easy, spec):
@@ -299,13 +374,16 @@ def _diagnose(ctx, spec, ref, easy):
         return {}
     x, y = ref.reindex(ctx.stays), easy.reindex(ctx.stays)
     alt, check_ref = _cached(
-        ctx, ("ldcvt_alternate", ctx.layer, spec.name), lambda: _alternate(ctx, spec, y)
+        ctx, ("ldcvt_alternate", ctx.layer, spec.name), lambda: _alternate(ctx, spec)
     )
     candidates = alt if isinstance(alt, tuple) else (alt,)
     witness = pd.Series(False, index=ctx.stays)
     for candidate in candidates:
         candidate = candidate.reindex(ctx.stays)
         witness |= _agrees(candidate, y, spec) & ~_agrees(x, candidate, spec)
+        if spec.key in ("rrt", "sirs", "supp_o2", "weight_admit_strict"):
+            # An unknown output cannot establish the mechanism behind a positive reference.
+            witness &= candidate.notna() & y.notna()
         if spec.key in ("vent_start", "vent_end"):
             # An exact procedure replay can land on the grid boundary after float conversion.
             edge = (x - candidate).abs().sub(spec.grid_hour).abs().le(1e-9)
