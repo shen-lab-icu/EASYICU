@@ -1059,7 +1059,6 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
-            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
             findings = list(_completeness(markdown, _Completeness(), ctx))
@@ -1079,6 +1078,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 result.data["findings"] = findings
                 return result
             feedback = _analysis_status(document, ctx)
+            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             if feedback.get("protocol") == "missing":
                 with suppress(OSError, ValueError, AttributeError):
                     with _open_artifact(ctx.workspace, _EXPORT_RECEIPT) as handle:

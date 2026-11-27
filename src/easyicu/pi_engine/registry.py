@@ -206,11 +206,13 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
         fields.append(f"{path[:160]}: {message}"[:300])
     return fields
 
-def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
+def _guard_result(
+    public: dict, ctx: ToolContext, *, advisory: bool, tool_name: str | None = None
+):
     data = public.get("data", {})
     status, key = public.get("status"), "findings"
     findings = data.get(key) if advisory and status == "ok" else None
-    if not advisory and isinstance(data, dict):
+    if not advisory and tool_name == "pe_export_package" and isinstance(data, dict):
         if status == "error" and public.get("error_code") == "disclosure_incomplete":
             findings = data.get(key) or None
         elif status == "ok" and "analysis_status" in data:
@@ -435,7 +437,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             digest = public["data"].pop("sha256")
             if not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise ValueError("Invalid discovery spec digest.")
-        guarded, status = _guard_result(public, ctx, advisory=advisory)
+        guarded, status = _guard_result(public, ctx, advisory=advisory, tool_name=name)
         if status == "blocked":
             code = guarded.get("error_code")
             if code == "sandbox_output_rejected":

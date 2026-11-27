@@ -2,12 +2,12 @@ import json
 from test_c197_sandbox_literature import stub_pdf
 
 import pytest
-from test_m1c_results import COMPLETE_MANUSCRIPT, ctx, record
+from test_m1c_results import COMPLETE_MANUSCRIPT, ctx, record, stub_deliverables
 
 from easyicu.pi_engine import builder_definitions as defs
 from easyicu.pi_engine import guard
 from easyicu.pi_engine import tools_results as results
-from easyicu.pi_engine.registry import dispatch
+from easyicu.pi_engine.registry import _guard_result, dispatch
 
 
 def test_dictionary_disclosure_quotes_metadata():
@@ -56,3 +56,82 @@ def test_workspace_exhibits(ctx, stub_pdf):  # noqa: F811
     receipt = json.loads((tmp_path / results._EXPORT_RECEIPT).read_text())
     assert "figures/nested/observed.png" in {item["path"] for item in receipt["files"]}
     assert "figures/link.png" not in {item["path"] for item in receipt["files"]}
+
+
+@pytest.mark.parametrize(
+    ("markdown", "code"),
+    [
+        (None, "export_package_failed"),
+        (b"\xff", "export_package_failed"),
+        (b"", "manuscript_section_incomplete"),
+        (b"# Draft\n\n## Methods\n\n", "manuscript_section_incomplete"),
+        ("rule_undisclosed", "definition_disclosure_incomplete"),
+        ("No producer declaration.", "definition_disclosure_incomplete"),
+    ],
+)
+def test_export_disclosure_errors_leave_package_unwritten(ctx, markdown, code):  # noqa: F811
+    record(ctx)
+    stub_deliverables(ctx)
+    path = ctx.workspace / results._MANUSCRIPT[0]
+    if markdown is None:
+        path.unlink()
+    else:
+        path.write_bytes(
+            (COMPLETE_MANUSCRIPT + markdown).encode()
+            if isinstance(markdown, str)
+            else markdown
+        )
+    public = dispatch("pe_export_package", {}, ctx)
+    if code == "export_package_failed":
+        assert public["error_code"] == code
+    else:
+        assert public["error_code"] == "disclosure_incomplete"
+        assert code in {
+            finding["code"]
+            for finding in public["data"]["findings"]
+            if finding["severity"] == "error"
+        }
+    assert not (ctx.workspace / results._EXPORT_RESULTS).exists()
+    assert not (ctx.workspace / results._EXPORT_RECEIPT).exists()
+
+
+def test_export_finding_adapter_preserves_sibling_guard_and_counts(ctx):  # noqa: F811
+    finding = dict(
+        severity="warning",
+        code="checklist_item_open",
+        message="Review disclosure.",
+        fix_hint="Add source metadata.",
+        location="manuscript/manuscript.md",
+        finding_class="editorial",
+    )
+    data = dict(
+        analysis_status="completed", disclosure_findings=[finding], n=19, events=3
+    )
+    public = dict(status="ok", summary="Synthetic result.", data=data, files=[])
+    export, status = _guard_result(
+        public, ctx, advisory=False, tool_name="pe_export_package"
+    )
+    assert status == "redacted"
+    assert export["data"] == {"n": 20, "events": "<10"}
+    rounded = public | {
+        "data": {key: value for key, value in data.items() if key != "events"}
+    }
+    export, status = _guard_result(
+        rounded, ctx, advisory=False, tool_name="pe_export_package"
+    )
+    assert status == "redacted"
+    assert export["data"] == rounded["data"] | {"n": 20}
+    sibling = _guard_result(
+        public, ctx, advisory=False, tool_name="pe_synthetic_sibling"
+    )
+    assert json.dumps(sibling) == json.dumps(guard.guard_output(public, ctx))
+    for invalid in (
+        finding | {"n": 3},
+        finding | {"message": "patient_id: synthetic"},
+        None,
+    ):
+        malformed = public | {"data": data | {"disclosure_findings": [invalid]}}
+        checked = _guard_result(
+            malformed, ctx, advisory=False, tool_name="pe_export_package"
+        )
+        assert json.dumps(checked) == json.dumps(guard.guard_output(malformed, ctx))
