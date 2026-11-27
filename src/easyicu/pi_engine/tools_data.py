@@ -46,7 +46,9 @@ from easyicu.research_agent.acquisition.first_icu_stay import (
     derive_first_icu_stay_per_hospitalization,
 )
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
+from easyicu.research_agent import concept_availability as avail
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
 from easyicu.resources import matching_concept_variants, registered_definition, registered_variant_ids
@@ -278,6 +280,13 @@ class SearchParams(EmptyParams):
     )
 
 
+class SourcesParams(EmptyParams):
+    strategy: Literal["bound", "availability"] = "bound"
+    concepts: list[str] = Field(default_factory=list, max_length=20)
+    databases: list[str] = Field(default_factory=list, max_length=20)
+    table: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+
+
 class GetParams(EmptyParams):
     key: str = Field(min_length=1, max_length=100)
 
@@ -440,6 +449,8 @@ def _profile(ctx: ToolContext) -> ResearchCapabilityProfile:
 
 
 def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
+    if isinstance(params, SourcesParams) and params.strategy == "availability":
+        return _source_feasibility(params, ctx)
     profile = _profile(ctx)
     supplied_format = ctx.source.get("format")
     source_format = supplied_format if supplied_format in ("parquet", "csv", "csv.gz", "raw") else None
@@ -451,6 +462,44 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
             "available_databases": sorted(config.name for config in get_packaged_registry()),
         },
     )
+
+
+def _feasibility_frame(path, ctx, concepts):
+    build = read_analysis(ctx)["tables"].get(f"tables/{path.name}")
+    outcomes = BuildTableParams(**build).outcome_columns() if build else ()
+    if set(concepts).intersection(col.key for col in outcomes):
+        raise Refused("Feasibility requires non-outcome concepts.")
+    with AnchoredDirectory.open(path.parent) as folder:
+        with folder.open_regular(path.name) as handle:
+            parquet = pq.ParquetFile(handle)
+            metadata = parquet.schema_arrow.metadata or {}
+            frame = parquet.read(columns=concepts).to_pandas(ignore_metadata=True)
+    return frame, json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
+
+
+def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
+    keys = list(map(avail.normalize_concept_name, params.concepts))
+    dbs = list(map(avail.normalize_database_name, params.databases))
+    known = {item.name for item in get_packaged_registry()} | {"miiv_demo"}
+    if not keys or "" in keys or set(dbs) - known:
+        return _error("Select concepts and configured databases.")
+    data = avail.hypothesis_cross_database_feasibility(concepts=keys, databases=dbs)
+    if params.table:
+        if any(map(_is_stay_outcome, keys)) or set(keys) & _FIXED_FOLLOWUP:
+            return _error("Feasibility requires non-outcome concepts.")
+        db = _profile(ctx).schema_database
+        path = ctx.workspace / "tables" / f"{params.table}.parquet"
+        probes = avail.real_data_concept_feasibility(
+            keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
+        )
+        fields = {"denominator_n", "n_present", "n_joint_complete"}
+        cells = {}
+        for key, row in probes.items():
+            counts = row.model_dump(include=fields)
+            applicable = row.missingness_applicable
+            cells[key] = dict(presence=counts, missingness_applicable=applicable)
+        data["real_data_feasibility"] = {bound_source_info(ctx.source)[0]: cells}
+    return ToolResult(status="ok", summary="Concept feasibility.", data=data)
 
 
 def _source_tables(profile: ResearchCapabilityProfile, key: str) -> list[str]:
@@ -1637,7 +1686,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("pe_data_sources", "data", "Bound source and packaged databases.", EmptyParams, _sources),
+    ToolSpec("pe_data_sources", "data", "Bound source and packaged databases.", SourcesParams, _sources),
     ToolSpec("pe_concepts_search", "concepts", "Find registered concepts, scores and variants by text.", SearchParams, _search),
     ToolSpec("pe_concepts_get", "concepts", "Read an exact registered concept variant and its source mappings.", GetParams, _get),
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),
