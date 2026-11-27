@@ -12,7 +12,9 @@ from fnmatch import fnmatchcase
 from functools import lru_cache
 from importlib import import_module
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
+
+from easyicu.runtime.platform_compat import SecureDirectory
 
 import yaml
 from pydantic import ValidationError
@@ -33,6 +35,37 @@ _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "
 _TOOL_EXTENSIONS = {
     "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
 }
+
+_MANUSCRIPT_ONLY = {
+    "pe_numeric_audit_manuscript": True, "pe_validators_causal_language": True,
+    "pe_validators_replication": True, "pe_validators_method_definitions": False,
+    "pe_validators_calibration_direction": False, "pe_validators_sensitivity_counts": False,
+    "pe_validators_manuscript_completeness": False, "pe_validators_reporting_checklist": False,
+    "pe_validators_replication_claims": False,
+}
+
+
+def _manuscript_state(ctx: ToolContext, pdf: bool) -> Literal["present", "no_manuscript", "unreadable"]:
+    try:
+        with SecureDirectory(ctx.workspace) as workspace:
+            try:
+                workspace.stat("manuscript")
+            except FileNotFoundError:
+                workspace.assert_still_selected()
+                return "no_manuscript"
+            with SecureDirectory(ctx.workspace / "manuscript") as directory:
+                for path in (("manuscript.md", "manuscript.pdf") if pdf else ("manuscript.md",)):
+                    try:
+                        directory.stat(path)
+                    except FileNotFoundError:
+                        continue
+                    return "present"
+                directory.assert_still_selected()
+                workspace.assert_still_selected()
+                return "no_manuscript"
+    except OSError:
+        return "unreadable"
+
 
 _SCHEMA_BUDGET = 6_000
 _SHALLOW_FIELD_HINT = "Engine checks; invalid_fields has error path."
@@ -175,17 +208,21 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
 
 def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
     findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
+    keys = set("severity code message fix_hint location finding_class".split())
     if not isinstance(findings, list) or not all(
-        isinstance(item, dict) and item.keys() == {"severity", "code", "message", "fix_hint", "location"}
-        and all(isinstance(value, str) for value in item.values()) for item in findings
+        isinstance(item, dict) and item.keys() == keys
+        and item["finding_class"] in {"integrity", "editorial"}
+        and all(isinstance(value, str) for value in item.values())
+        for item in findings
     ):
         return guard.guard_output(public, ctx)
-    # Findings describe artifact locations: guard their fields as metadata, since a list of
-    # records without denominators is otherwise withheld.
     data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
     guarded, status = guard.guard_output(public | {"data": data}, ctx)
     if status in {"passed", "redacted"}:
-        guarded["data"]["findings"] = list(guarded["data"]["findings"].values())
+        rows = list(guarded["data"]["findings"].values())
+        guarded["data"]["findings"] = rows
+        if rows:
+            guarded["data"]["finding_summary"] = {k: sum(i["finding_class"] == k for i in rows) for k in ("integrity", "editorial")}
     return guarded, status
 
 
@@ -307,7 +344,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
     model = args.get("model")
-    tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time"))
+    tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time", "death_hours"))
     tracks_method = (name.startswith("pe_methods_") and "methods" not in ctx.config.disabled_tool_groups
                      and ("idea_id" in args or "spec_hash" in args or tests_outcome))
     tracks_build = name == "pe_data_build_table" and "data" not in ctx.config.disabled_tool_groups
@@ -346,14 +383,23 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
         if spec is None or ctx.config.engine != "pi":
             public = _err("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
-            tool, advisory = spec.name, spec.group == "validators" or name == "pe_validators_discovery"
+            tool, advisory = spec.name, spec.group in {"validators", "numeric_audit"} or name == "pe_validators_discovery"
             try:
                 params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
+                pdf = _MANUSCRIPT_ONLY.get(name)
+                absent = pdf is not None and _manuscript_state(ctx, pdf) == "no_manuscript"
                 token = _RUNNING_TOOL.set(True)
                 try:
                     res = spec.run(params, ctx)
                 finally:
                     _RUNNING_TOOL.reset(token)
+                findings = res.data.get("findings")
+                if (absent and _manuscript_state(ctx, pdf) == "no_manuscript" and res.status == "ok"
+                    and isinstance(findings, list) and all(f.get("code") == "manuscript_missing" for f in findings)
+                    and not res.data.get("more_findings") and set(res.data) <= {"findings", "more_findings"}):
+                    res.summary = "Manuscript check not applicable."
+                    res.data = {"not_applicable": "no_manuscript", "findings": [], "more_findings": False}
+                    advisory = True
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
                 if name == "pe_concepts_get" and res.status == "ok":
                     from ..api.concepts import registered_definition_versions

@@ -7,11 +7,12 @@ from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from functools import partial
-from math import inf, isfinite
+from math import inf, isclose, isfinite
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, FiniteFloat, PositiveInt
 
+from easyicu.research_agent import icu_rules
 from easyicu.research_agent.concept_availability import normalize_database_name
 from easyicu.research_agent.audits.manuscript_claims import (
     registered_prediction_metric_id,
@@ -27,6 +28,8 @@ from easyicu.research_agent.contracts.manuscript_sentence_context import (
     manuscript_regions,
     prose_sentences,
 )
+from easyicu.research_agent.contracts.table_one import _NOT_TESTABLE, _TESTS
+from easyicu.research_agent.methods.table_one import standardized_difference_from_moments
 from easyicu.research_agent.review.causal_audit import _disclaimed
 from easyicu.research_agent.reporting.robustness_consistency import (
     Tier,
@@ -427,6 +430,19 @@ def _adjustment(
             "Supply the terms, their scientific roles and measurement windows.",
             "/definitions",
         )
+    covs, parts = [t.key for t in covariates or ()], set()
+    for i, item in enumerate(document.definitions):
+        if item.role != "exposure":
+            continue
+        exps = [k for k in dict.fromkeys((item.key, item.variant)) if k]
+        hits = {c for k in exps for c in icu_rules.detect_overadjustment(k, covs)}
+        if hits:
+            parts.update(hits)
+        elif not params.exposure_components and any(
+            icu_rules.overadjustment_caution(k, covs) for k in exps
+        ):
+            msg = "Composite exposure constituents could not be verified."
+            yield _issue("composite_exposure_unverified", msg, msg, f"/definitions/{i}")
     for term in covariates or ():
         pointer = definitions.get(term.key, "/definitions")
         if term.key in outcome_keys:
@@ -457,7 +473,7 @@ def _adjustment(
                 "Remove the collider from the adjustment set.",
                 pointer,
             )
-        if term.key in params.exposure_components:
+        if term.key in params.exposure_components or term.key in parts:
             yield _issue(
                 "exposure_component_adjustment",
                 "Adjustment includes part of the exposure definition.",
@@ -583,7 +599,7 @@ def _observed_rate_disagrees(
     )
 
 
-_PCT_S = re.compile(r"^\s*(\d+(?:\.\d+)?)%$")
+_PCT_S = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$")
 
 
 def _rate_scale(name: str) -> str | None:
@@ -753,6 +769,13 @@ _DOMAINS = (
 )
 
 
+def _gcell(v: Any, allow_int: bool) -> str:
+    if isinstance(v, str):
+        return _normalized(v)
+    ok = type(v) is int or (type(v) is float and isfinite(v) and v.is_integer())
+    return str(int(v)) if allow_int and ok else ""
+
+
 def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
     for i, e in _reported(doc):
         m, pt = _measure(e), e.estimate
@@ -763,6 +786,10 @@ def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
                 yield _issue(c, f"{m} out of range.", "Check scale.", f"/estimates/{i}")
     sz_c = {"n", "count", "size", "pct", "percent", "percentage", "proportion"}
     cc, num = {"n", "count", "size"}, (int, float)
+    part = re.compile(r"\b(?:cluster|phenotype|trajectory)")
+    cpre = re.compile(r"\b(?:cluster|phenotype)")
+    tcol = re.compile(r"\b(time(point)?|hour|day|week|month|window|visit|period)s?\b")
+    scol = re.compile(r"\b(?:mean|sd|median|iqr|se|ci|rate)\b")
     for ti, t in enumerate(doc.tables):
         cols = [_normalized(c) for c in t.columns]
         cs = [j for j, c in enumerate(cols) if c in sz_c]
@@ -774,18 +801,34 @@ def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
         gs = [j for j, c in enumerate(cols) if c not in sz_c]
         lbl = " ".join(r[j] for r in rs for j in gs if isinstance(r[j], str))
         blob = _normalized(f"{t.id} {t.title} {' '.join(cols)} {lbl}")
-        if not re.search(r"\b(?:cluster|phenotype|trajectory)", blob):
+        if not part.search(blob):
             continue
-        vs = []
+        sv = {j: {s for r in rs if (s := _gcell(r[j], False))} for j in gs}
+        nc = {j for j in gs if not cpre.search(cols[j].rsplit(" ", 1)[-1])}
+        tc = {j for j in nc if tcol.search(cols[j])}
+        ts = tc | {j for j in nc if scol.search(cols[j])}
+        pc = {j for j in gs if any(part.search(s) for s in (cols[j], *sv[j]))} - ts
+        cv = {j: {s for r in rs if (s := _gcell(r[j], j in pc))} for j in gs}
+        vgs = [j for j in gs if len(cv[j]) > 1 and cv[j] - _OVERALL]
+        ov_c = any(cv[j] and not (cv[j] - _OVERALL) for j in gs)
+        p_ov = any(cv[j] for j in pc) and not any(cv[j] - _OVERALL for j in pc)
+        t_ov = not pc and ov_c and bool(tc & set(vgs)) and set(vgs) <= ts
+        if rs and len(rs) == len(t.rows) and (p_ov or t_ov):
+            continue
+        kept = []
         for r in rs:
-            if not {_normalized(r[j]) for j in gs if isinstance(r[j], str)} & _OVERALL:
-                vs.append(r[sz])
+            ls = {s for j in (vgs or gs) if (s := _gcell(r[j], j in pc))}
+            if not (ls & _OVERALL if (vgs or not pc) else ls and ls <= _OVERALL):
+                kept.append(r)
+        vs = [r[sz] for r in kept]
         if not vs and len(rs) == len(t.rows):
             continue
         ns = [float(v) for v in vs if type(v) in num and 0 <= v < inf]
         ns += [float(m[1]) for v in vs if isinstance(v, str) and (m := _PCT_S.match(v))]
+        cp = {j for j in pc if any(cpre.search(s) for s in (cols[j], *sv[j]))}
+        pl = [len({s for r in kept if (s := _gcell(r[j], True))}) for j in (cp or pc)]
         bad = len(ns) != len(vs) or len(rs) != len(t.rows) or sum(ns) <= 0
-        if bad or len(ns) < 2 or min(ns) / sum(ns) < 0.01:
+        if bad or (pl and max(pl) < 2) or len(ns) < 2 or min(ns) / sum(ns) < 0.01:
             msg = "Degenerate cluster partition (<2 groups or <1% cluster)."
             fix = "Disclose cluster size imbalance rather than claiming separated subphenotypes."
             yield _issue("degenerate_cluster_partition", msg, fix, f"/tables/{ti}")
@@ -843,6 +886,74 @@ def _totals_agree(total: int, group_counts: list[int], increment: int) -> bool:
     return delta <= (len(group_counts) + 1) * (increment / 2)
 
 
+def _table_one_projection_issues(table, counts, ctx):
+    if "variable" not in table.columns:
+        return
+    statuses = _NOT_TESTABLE | _TESTS["none_descriptive_smd_only"]
+    statuses.add("not_reported_small_cell")
+    tests = set().union(*_TESTS.values()) - statuses
+    grouped, inference = defaultdict(list), {}
+    for cells in table.rows:
+        row = dict(zip(table.columns, cells))
+        grouped[row.get("variable"), _normalized(row.get("group", ""))].append(row)
+        p, name = row.get("p_value"), row.get("test_name")
+        if inference.setdefault(row.get("variable"), (p, name)) != (p, name):
+            yield "Table 1 inference must be consistent per variable."
+        if p is not None and not (type(p) in (int, float) and 0 <= p <= 1):
+            yield "Invalid Table 1 p-value."
+        if ("test_name" in table.columns or p is not None) and str(name) not in (statuses if p is None else tests):
+            yield "Invalid Table 1 test name."
+    for (_, group), rows in grouped.items():
+        n, missing = rows[0].get("n"), rows[0].get("missing_n")
+        if any((row.get("n"), row.get("missing_n")) != (n, missing) for row in rows):
+            yield "Table 1 group denominators are inconsistent."
+        missing = 0 if missing is None and "missing_n" in table.columns else missing
+        rows.sort(key=lambda row: str(row.get("category", "")))
+        for total, parts in ((counts.get(group), [n, missing]), (n, [row.get("count") for row in rows])):
+            if any(type(x) is int and x < 0 for x in parts):
+                yield "Table 1 counts must be non-negative."
+            if all(type(x) is int for x in (total, *parts)) and not _totals_agree(total, parts, ctx.config.round_to):
+                yield "Table 1 denominators do not reconcile."
+    groups = dict.fromkeys(g for _, g in grouped if g not in _OVERALL)
+    multi = {"welch_anova", "kruskal_wallis"}
+    allowed = {2: tests - multi, 3: multi | {"chi_square"}}.get(min(len(groups), 3), ())
+    if any(p is not None and name not in allowed for p, name in inference.values()):
+        yield "Table 1 test name does not match the group count."
+    if len(groups) * len(inference) != sum(g in groups for _, g in grouped):
+        yield "Table 1 variables must contain all groups."
+    for value, in _column_rows(table, "smd"):
+        if value is not None and not (
+            len(groups) == 2 and type(value) in (int, float) and -inf < value < inf
+        ):
+            yield "Table 1 SMD must be finite and requires two groups."
+    recorded = []
+    for call in read_analysis(ctx).get("analyses", []):
+        if call.get("tool") == "pe_methods_describe":
+            recorded.extend(t for t in call.get("tables", []) if t["id"] == "table_one")
+    if recorded:
+        signature = table.columns, table.rows
+        if signature not in [(t["columns"], t["rows"]) for t in recorded]:
+            yield "Table 1 does not match a guarded describe result."
+    elif len(groups) == 2:
+        pairs = [zip(*(grouped.get((v, g), ()) for g in groups)) for v in inference]
+        for rows in (pair for variable_pairs in pairs for pair in variable_pairs):
+            (m1, s1), (m2, s2) = [(r.get("mean"), r.get("sd")) for r in rows]
+            if all(type(r.get("percentage")) in (int, float) for r in rows):
+                m1, m2 = (r["percentage"] / 100 for r in rows)
+                s1, s2 = (m1 * (1 - m1)) ** 0.5, (m2 * (1 - m2)) ** 0.5
+            level_1, level_2 = (row.get("category") for row in rows)
+            if None in (m1, s1, m2, s2) or level_1 != level_2:
+                continue
+            try:
+                smd = standardized_difference_from_moments(m1, s1 * s1, m2, s2 * s2).value
+                for row in rows:
+                    value = row.get("smd")
+                    if value is not None and (smd is None or not isclose(value, smd)):
+                        yield "Table 1 SMD disagrees with the reported moments."
+            except (TypeError, ValueError, OverflowError):
+                yield "Table 1 SMD moments are invalid."
+
+
 def _table_one(
     document: ResultsDocument, params: _TableOneParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
@@ -864,6 +975,9 @@ def _table_one(
             continue
         pointer = f"/tables/{index}"
         counts = _table_counts(table, document.tables)
+        code = "table_one_contract"
+        for issue in sorted(set(_table_one_projection_issues(table, counts, ctx))):
+            yield _issue(code, issue, "Rebuild Table 1.", pointer, severity="error")
         overall = {
             count
             for group, count in counts.items()
@@ -879,6 +993,7 @@ def _table_one(
                 "Table 1 reports conflicting overall denominators.",
                 "Record a single overall cohort denominator.",
                 pointer,
+                severity="error",
             )
             continue
         table_n = next(iter(overall), None)
@@ -908,6 +1023,7 @@ def _table_one(
                 "Table 1 groups do not reconcile with its overall denominator.",
                 "Reconcile the disjoint group totals with the Table 1 population.",
                 pointer,
+                severity="error",
             )
         if (table_n is not None and table_n != expected_n) or (
             table_n is None and not _totals_agree(expected_n, complete, increment)
@@ -1100,6 +1216,7 @@ def _competing_risks(doc: ResultsDocument, ctx: ToolContext) -> Iterator[_Findin
     od = [d for d in doc.definitions if d.role == "outcome"]
     ods = [(d.key, _normalized(f"{d.key} {d.variant or ''}")) for d in od]
     outs = [(k, t) for k, t in ods if _ot(t)]
+    all_nf = all(_NF.search(t) and not _FATAL.search(t) for _, t in ods)
     q = _normalized(doc.question)
     qm = None if _FATAL.search(q) else _NF.search(q)
     single = outs or ([(qm[0], q)] if qm else [])
@@ -1115,7 +1232,7 @@ def _competing_risks(doc: ResultsDocument, ctx: ToolContext) -> Iterator[_Findin
             ts = [(e.measure, ms)]
         else:
             ts = [(k, t) for k, t in outs if _ot(el) & _ot(t)]
-            ts = ts or (single if len(od) <= 1 else [])
+            ts = ts or (single if len(od) <= 1 or all_nf else [])
         if any(_FATAL.search(t) for _, t in ts):
             continue
         if nf := next((k for k, t in ts if _NF.search(t)), None):
@@ -1249,10 +1366,17 @@ def _viability(
 def _source(
     document: ResultsDocument, params: _SourceParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
+    from .tools_data import bound_source_info
+
     expected = ctx.source.get("database")
-    if isinstance(expected, str) and normalize_database_name(
-        document.database
-    ) != normalize_database_name(expected):
+    bound, label = bound_source_info(ctx.source)
+    def normalize(name: str) -> str:
+        return normalize_database_name(name.replace(" ", "-"))
+
+    accepted = {normalize(str(expected)), normalize(bound), normalize(label or bound)}
+    if ctx.source.get("binding") == "evaluator_snapshot":
+        accepted = {name for name in accepted if not re.search(r"(?<![a-z0-9])demo(?![a-z0-9])", name)}
+    if isinstance(expected, str) and normalize(document.database) not in accepted:
         yield _issue(
             "results_source_mismatch",
             "Results name a different database from the session's bound source.",

@@ -19,7 +19,7 @@ from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
 
 RECEIPT_FILE = "receipts/run_receipt.json"
-_FINDING_FIELDS = ("severity", "code", "message", "fix_hint", "location")
+_FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
 
 
@@ -111,6 +111,12 @@ class RunReceipt:
         self._write()
 
     def _write(self) -> None:
+        try:
+            saved = read_receipt(self.run.workspace)
+        except (OSError, ValueError):
+            saved = None
+        if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
+            self._receipt["confirmations"] = saved["confirmations"]
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
@@ -250,11 +256,17 @@ def record_analysis(
     if figures and discovery.get("status") == "frozen":
         figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
     is_describe = name == "pe_methods_describe"
+    advisory_method = not estimates and name in {
+        "pe_methods_competing_risks",
+        "pe_methods_missing_data",
+        "pe_methods_ipw_missing",
+    }
     if not figures and not (
         is_table
         or is_sandbox
         or estimates
         or is_describe
+        or advisory_method
         or name
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
     ):
@@ -265,27 +277,28 @@ def record_analysis(
 
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
-        if is_sandbox:
+        if advisory_method:
+            journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
+        elif is_sandbox:
             journal["analyses"].append({"tool": name, **figure_fields})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
-            if (
-                spec.group == "methods"
-                and "safeguards" not in ctx.config.disabled_tool_groups
-            ):
-                arguments = {
-                    key: value
-                    for key, value in arguments.items()
-                    if key not in {"idea_id", "spec_hash"}
-                }
+            protocol = {}
+            if spec.group == "methods" and "safeguards" not in ctx.config.disabled_tool_groups:
+                protocol = {key: arguments.get(key) for key in ("idea_id", "spec_hash")}
+                arguments = {key: value for key, value in arguments.items() if key not in {"idea_id", "spec_hash"}}
             arguments = {
                 key: value
                 for key, value in arguments.items()
                 if key not in ENDPOINT_LABELS
             }
             typed = spec.params.model_validate(arguments).model_dump(
-                mode="json", exclude_unset=is_table
+                mode="json", exclude_unset=is_table or name in {'pe_methods_psm', 'pe_methods_iptw'}
             )
+            if is_describe and not typed["model"]["p_values_required"]:
+                typed["model"].pop("p_values_required")
+                for variable in typed["model"]["variables"]:
+                    variable.pop("test")
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
                 if path not in result["files"]:
@@ -336,6 +349,9 @@ def record_analysis(
                 **figure_fields,
                         "database": ctx.source.get("database"),
                         "table": table,
+                "builder_definition_count": len(journal.get("builder_definitions", ())),
+                **protocol,
+                "recorded_at": _utc_now(),
                         **(labels),
                         **(
                             {
@@ -348,11 +364,14 @@ def record_analysis(
                             if is_describe
                             else {}
                         ),
+                        **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
+                           if is_describe else {}),
                         **{
                             key: result["data"][key]
-                            for key in ("matching",)
+                            for key in ("matching", "weighting", "balance_summary")
                             if key in result["data"]
                         },
+                        **({"tte_methods": result["data"]["tte_methods"]} if "tte_methods" in result.get("data", {}) else {}),
                         "estimates": [dict(item, **labels) for item in estimates],
                     }
                 )

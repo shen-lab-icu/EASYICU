@@ -7,8 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.contracts import EngineConfig, Estimate, ResultTable, ToolContext
 from support_g7_fixtures import frame as frame
 
@@ -346,3 +348,91 @@ def test_method_summaries_survive_the_guard(methods):
     source = Path(methods.__file__).read_text()
     summaries = re.findall(r'_MethodError\(\s*"([^"]*)"', source)
     assert summaries and not [text for text in summaries if re.search(r"\d", text)]
+
+
+@pytest.mark.parametrize(
+    "groups,kind,test,expected",
+    [
+        (2, "dense", "welch_t_or_anova", "welch_t"),
+        (3, "dense", "welch_t_or_anova", "welch_anova"),
+        (2, "dense", "mann_whitney_or_kruskal", "mann_whitney_u"),
+        (3, "dense", "mann_whitney_or_kruskal", "kruskal_wallis"),
+        (2, "category", "chi_square_with_fisher_exact_for_sparse_2x2", "chi_square"),
+        (2, "sparse", "chi_square_with_fisher_exact_for_sparse_2x2", "not_reported_small_cell"),
+        (2, "constant", "welch_t_or_anova", "not_testable_no_variation"),
+        (2, "constant", "mann_whitney_or_kruskal", "not_testable_no_variation"),
+        (2, "empty", "welch_t_or_anova", "not_reported_small_cell"),
+        (2, "singleton", "welch_t_or_anova", "not_reported_small_cell"),
+        (2, "missing_one", "welch_t_or_anova", "welch_t"),
+        (2, "small_group", "welch_t_or_anova", "not_reported_small_cell"),
+        (2, "distinct_constants", "welch_t_or_anova", "not_testable_no_variation"),
+        (2, "fisher", "chi_square_with_fisher_exact_for_sparse_2x2", "fisher_exact"),
+        (2, "without_opt_in", "welch_t_or_anova", "error"),
+    ],
+)
+def test_grouped_table_one_inference(ctx, groups, kind, test, expected, monkeypatch):
+    arm = np.repeat(np.arange(groups), 40)
+    rank = np.tile(np.arange(40), groups)
+    data = pd.DataFrame({"arm": arm, "score": rank + arm})
+    variable = {"column": "score", "test": test}
+    if kind in {"category", "sparse"}:
+        data["score"] = np.where(rank < (1 if kind == "sparse" else 15 + arm * 5), "low", "high")
+        variable.update(summary="count_percent", levels=["low", "high"])
+    if kind == "missing_one":
+        data.loc[(data.arm == 1) & (rank == 39), "score"] = np.nan
+    if kind == "singleton":
+        data.loc[(data.arm == 1) & (rank > 0), "score"] = np.nan
+    if kind == "small_group":
+        data = data.iloc[:45]
+    if kind == "distinct_constants":
+        data["score"] = arm + 1.0
+    if kind == "fisher":
+        data = pd.DataFrame({"arm": [0] * 1000 + [1] * 20, "score": ["low"] * 10 + ["high"] * 990 + ["low"] * 10 + ["high"] * 10})
+        variable.update(summary="count_percent", levels=["low", "high"])
+    if kind == "empty":
+        data.loc[data.arm == 1, "score"] = np.nan
+    if kind == "constant":
+        data["score"] = 1
+    model = dict(DESCRIBE, group_levels=list(range(groups)), p_values_required=True, variables=[variable])
+    if kind == "sparse":
+        from scipy import stats
+        fisher = stats.fisher_exact
+        calls = []
+        def tracked(*args, **kwargs):
+            calls.append(True)
+            return fisher(*args, **kwargs)
+        monkeypatch.setattr(stats, "fisher_exact", tracked)
+    path = "tables/describe.parquet"
+    data.to_parquet(ctx.workspace / path, index=False)
+    model["p_values_required"] = kind != "without_opt_in"
+    payload = dispatch("pe_methods_describe", {"table_path": path, "model": model}, ctx)
+    assert payload["status"] == ("error" if expected == "error" else "ok")
+    if expected == "error":
+        return
+    result = SimpleNamespace(data=payload["data"])
+    if kind in {"small_group", "sparse", "singleton"}:
+        assert payload["guard"] == "redacted"
+        assert any("<10" in row[:-2] for table in _tables(result).values() for row in table.rows)
+    if kind == "sparse":
+        assert calls == [True]
+    table = _tables(result)["table_one"]
+    assert {row[-1] for row in table.rows} == {expected}
+    assert all(row[-2] is None if expected.startswith("not_") else 0 <= row[-2] <= 1 for row in table.rows)
+    if kind == "missing_one":
+        assert payload["guard"] == "passed"
+        assert all(row[table.columns.index("missing_n")] is None for row in table.rows)
+    if groups > 2:
+        assert all(row[table.columns.index("smd")] is None for row in table.rows)
+
+
+@pytest.mark.parametrize(
+    "policy,groups,valid",
+    [("fail", [0, 1], False), ("exclude_and_report", [0, 1], True),
+     ("exclude_and_report", [0, 1, 2], False), ("exclude_and_report", [0, 2], False)],
+)
+def test_grouped_table_one_group_policy(methods, ctx, policy, groups, valid):
+    data = pd.DataFrame({"arm": [0] * 20 + [1] * 20 + [None], "score": np.arange(41)})
+    model = dict(DESCRIBE, group_levels=groups, missing_group=policy, p_values_required=True,
+                 variables=[{"column": "score", "test": "welch_t_or_anova"}])
+    result = _run(methods, ctx, data, "describe", model)
+    assert (result.status == "ok") is valid

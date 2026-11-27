@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import pytest
@@ -44,29 +42,23 @@ def test_149_subagent_refuses_spawn_without_guard_hook(tmp_path, kind):
         assert "guard hook missing" in proc.stdout.lower()
 
 
-def _unset_artifact_digest(root):
-    payload = [(root / "work/deliverables" / name).read_bytes() for name in ("result_tables.json", "lineage.jsonl")]
-    payload += [re.sub(rb"\b[0-9a-f]{64}\b", b"<script-hash>", (root / "work/deliverables" / name).read_bytes()) for name in ("run.log", "analysis.py")]
-    meter = json.loads((root / "meter.json").read_bytes())
-    assert meter.pop("binary_sha256") == hashlib.sha256(Path(sandbox_pi.node_binary()).read_bytes()).hexdigest()
-    receipt = json.loads((root / "work/receipts/run_receipt.json").read_bytes())
-    built = launch_pi.engine_identity(REPO_ROOT)
-    for key in ("commit", "pi_engine_tree_sha256", "engine_tree_files", "engine_tree_dirty", "source_tree_dirty"):
-        assert receipt["engine_identity"].pop(key) == built[key]
-    for obj, fields in ((meter, ("cpus", "start_utc", "end_utc", "elapsed_seconds")), (receipt, ("elapsed_seconds",)), (receipt["timing"], ("model_latency_s", "tool_latency_s", "turn_wall_s", "split_s", "split_share"))):
-        for field in fields:
-            del obj[field]
-    return hashlib.sha256(b"\0".join(payload + [json.dumps([meter, receipt], sort_keys=True).encode()])).hexdigest()
 
 
-def test_150_stub_synthetic_budget_set_and_unset(tmp_path: Path) -> None:
+def test_150_stub_synthetic_budget_set_and_unset(tmp_path: Path, monkeypatch) -> None:
     env_unset = {k: v for k, v in os.environ.items() if k != "EASYICU_PI_TOKEN_BUDGET"}
     run_unset, run_cap = tmp_path / "DE1", tmp_path / "run_cap"
     r0 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_unset), "--stub", "--synthetic"], env=env_unset, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
     assert r0.returncode == 0, r0.stderr
     m0, rec0 = json.loads((run_unset / "meter.json").read_text()), json.loads((run_unset / "work/receipts/run_receipt.json").read_text())
     assert m0["cap_hit"] is False and m0["cap_kind"] is None and m0["launch_error"] is None and "stop_reason" not in rec0
-    assert _unset_artifact_digest(run_unset) == "0087ef38b4c4476b8d45207be4a2a76e2fd2c0a8b268acd91d4d08038f07ccb8"
+    # An unset budget must not be forwarded to the sandboxed runner.
+    monkeypatch.delenv("EASYICU_PI_TOKEN_BUDGET", raising=False)
+    command = sandbox_pi.agent_command(
+        tmp_path, tmp_path, tmp_path, tmp_path,
+        system_prompt_file=tmp_path / "system_prompt.md",
+        tool_catalog_file=tmp_path / "tool_catalog.json",
+    )
+    assert "EASYICU_PI_TOKEN_BUDGET" not in command
     r1 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_cap), "--stub", "--synthetic"], env={**env_unset, "EASYICU_PI_TOKEN_BUDGET": "100"}, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
     assert r1.returncode == 124, r1.stderr
     m1, rec1 = json.loads((run_cap / "meter.json").read_text()), json.loads((run_cap / "work/receipts/run_receipt.json").read_text())

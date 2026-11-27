@@ -120,11 +120,11 @@ def test_absence_disclosure_resolves_concept_and_slot(panel, ventilation, key):
     report = panel.workspace / validators._MANUSCRIPT
     report.parent.mkdir(exist_ok=True)
     report.write_text("## Methods\nPatients were grouped by ventilation.\n")
-    codes = {f["code"] for f in validators._absence_issues(doc, panel)}
+    codes = {f["code"] for f in validators._absence_issues(doc, panel, report.read_text())}
     assert codes == {"event_absence_disclosure_missing"}
     text = "Stays without a recorded ventilation event in the window were classified"
     report.write_text(f"## Methods\n{text} as negative.\n")
-    assert not list(validators._absence_issues(doc, panel))
+    assert not list(validators._absence_issues(doc, panel, report.read_text()))
 
 
 def test_replication_checks_repeat_slots(panel, ventilation, monkeypatch):
@@ -138,7 +138,7 @@ def test_replication_checks_repeat_slots(panel, ventilation, monkeypatch):
     spec = SimpleNamespace(method=method, table=lambda: params, endpoints=None)
     monkeypatch.setattr(repl, "bind_demo_source", lambda _: panel.source)
     monkeypatch.setattr(repl, "_coverage", lambda *_: {})
-    monkeypatch.setattr(repl, "latest_protocol", lambda _: spec)
+    monkeypatch.setattr(repl, "latest_protocol", lambda *_: spec)
     monkeypatch.setattr(registry, "dispatch", lambda *_: dict(status="ok", data=target))
     call = dict(table=args, arguments=method.arguments, tool="pe_methods_logistic")
     replay = repl._replicate("miiv", panel, call, {}, None)

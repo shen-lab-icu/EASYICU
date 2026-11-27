@@ -108,7 +108,7 @@ def bind_demo_source(database: str, *, archive_sha256: str | None = None) -> dic
         try:
             raw = storage.source_paths(spec).raw
             if storage.verified_public_demo_raw(raw) == spec:
-                return {"database": database, "path": str(raw), "format": "parquet"}
+                return {"database": database, "path": str(raw), "format": "parquet", "binding": "public_demo", **{k: v for k, v in (("release", getattr(spec, "version", None)), ("source_id", getattr(spec, "id", None))) if v}}
         except (OSError, ValueError):
             continue
     return None
@@ -177,18 +177,40 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         if built["data"].get("path") != call["arguments"]["table_path"]:
             return _DatabaseResult(status="not_estimable", reason="table_receipt_mismatch", concept_gaps=gaps)
         p = built["data"]["path"]
-        base = [b for b in read_builder_definitions(ctx) if b.get("path") == p]
-        left = definition_digests(base[-1], cross_db=True) if base else {}
+        cutoff = call.get("builder_definition_count")
+        base = [b for b in read_builder_definitions(ctx)[:cutoff] if b.get("path") == p]
+        pinned = base[-1] if base and (cutoff is not None or len(base) == 1) else None
+        left = definition_digests(pinned, cross_db=True)
         diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
-        spec = latest_protocol(ctx) if diffs else None
-        if spec and spec.method.arguments.get("table_path") == p:
-            cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
+        spec = latest_protocol(ctx, p, call)
+        bound = call.get("idea_id") or call.get("spec_hash")
+        if (spec or bound) and (spec is None or not left):
+            return _DatabaseResult(
+                status="not_estimable", reason="primary_definitions_unavailable", concept_gaps=gaps,
+            )
+        if spec:
+            records = {r["key"]: r for r in built["data"].get("definitions", ())}
+            primary_records = {r["key"]: r for r in (pinned or {}).get("definitions", ())}
+            table_cols = spec.table().concepts
+            secondary_keys = (primary_records.keys() | records.keys()) - {c.key for c in table_cols}
+            cols = (*table_cols, *(e.outcome for e in (spec.endpoints or ())))
             for c, name in zip(cols, _output_names(cols), strict=True):
-                for r in diffs.get(name, diffs.get(c.key, ())):
+                reasons = diffs.get(name, diffs.get(c.key, ()))
+                definition_records = ()
+                if c in table_cols or c.key in secondary_keys:
+                    definition_records = (primary_records.get(name, primary_records.get(c.key, {})), records.get(name, records.get(c.key, {})))
+                for record in definition_records:
+                    if c.aggregation is not None and c.aggregation != record.get("aggregation"):
+                        reasons = ("aggregation_mismatch", *reasons)
+                    if c.key in {"los_icu", "los_hosp"}:
+                        censoring = (record.get("rule_elements") or {}).get("censoring") or {}
+                        if censoring.get("value") != c.los_death or censoring.get("applied") is not True:
+                            reasons = (*reasons, "los_death_mismatch")
+                for r in reasons:
                     if getattr(c, _ALIAS.get(r[:-9], r[:-9]), None):
                         return _DatabaseResult(
                             status="not_estimable",
-                            reason="frozen_definition_mismatch",
+                            reason="frozen_aggregation_mismatch" if r == "aggregation_mismatch" else "frozen_definition_mismatch",
                             concept_gaps=gaps,
                             definition_differences=diffs,
                         )
