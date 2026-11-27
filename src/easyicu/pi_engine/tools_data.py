@@ -1365,7 +1365,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             registry = packaged_treatment_capture_registry().registry
             explicit_missing = "missing_components" in params.model_fields_set
             for column in columns:
-                record = None
+                record = applied_pins = None
                 owner = {}
                 mode = None
                 executed = ["window", "tie_break"] if column.window else []
@@ -1419,6 +1419,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                             values, record = _load_column(
                                 column, database, source, id_col, stays, **load_options
                             )
+                            applied_pins = column.definition_versions
                     except _ColumnError as exc:
                         if exc.detail.get("error_code") == "pe_pre_icu_no_data":
                             raise
@@ -1538,7 +1539,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted, empty_cohort=not stays,
                 ))
-                record_pinned_definitions(definitions[-1], column.definition_versions)
+                record_pinned_definitions(definitions[-1], applied_pins)
             if hours is not None:
                 try:
                     time_columns = _landmark_followup(table, keys, [column.key for column in outcomes], hours)
