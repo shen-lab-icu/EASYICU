@@ -131,6 +131,7 @@ from .host_study_extraction import (
 )
 from .tools import extraction_workspace_resource
 from .workspace import ProjectWorkspace
+from .workspace_csv_download import CSV_FILENAME, MAX_CSV_BYTES
 from .workflow import (
     build_project_workflow_projection,
 )
@@ -1595,12 +1596,36 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if len(runs) == 1 and (receipt := read_receipt(runs[0])):
             return runs[0], receipt
         raise PiCopilotError("pi_run_not_found", "This PI engine run is unavailable.", status_code=404)
+
     def engine_run_file(self, run_id: str, name: str) -> Path:
         run, receipt = self.engine_run_resource(run_id)
         path = public_file(run, name)
-        if path and (name == RECEIPT_FILE or any(item["path"] == name and sha256_file(path) == item["sha256"] for item in receipt["deliverables"])):
-            return path
-        raise PiCopilotError("pi_run_file_not_found", "This PI engine file is unavailable.", status_code=404)
+        published = receipt["deliverables"]
+        digests = {item["sha256"] for item in published if item["path"] == name}
+        if path and (name == RECEIPT_FILE or digests):
+            suffix = path.suffix.lower()
+            suffixes = ".json .csv .md .txt .svg .png .pdf .tex .bib .docx".split()
+            unsafe_name = suffix == ".csv" and not CSV_FILENAME.fullmatch(path.name)
+            if suffix not in suffixes or unsafe_name:
+                raise PiCopilotError(
+                    "pi_run_file_type_blocked",
+                    "This PI engine file type or name is unsupported.",
+                    status_code=422,
+                )
+            if path.stat().st_size > MAX_CSV_BYTES:
+                raise PiCopilotError(
+                    "pi_run_file_too_large",
+                    "This PI engine file exceeds the download size limit.",
+                    status_code=413,
+                )
+            if name == RECEIPT_FILE or sha256_file(path) in digests:
+                return path
+        raise PiCopilotError(
+            "pi_run_file_not_found",
+            "This PI engine file is unavailable.",
+            status_code=404,
+        )
+
     @staticmethod
     def _engine_session_params(config: EngineConfig) -> Dict[str, Any]:
         if config.engine != "pi":

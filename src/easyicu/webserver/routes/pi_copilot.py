@@ -34,7 +34,11 @@ from easyicu.webserver.pi_copilot.provider_config import (
 )
 from easyicu.webserver import codex_account_sessions
 from easyicu.webserver.pi_copilot import openrouter_login
-from easyicu.webserver.pi_copilot.workspace_csv_download import csv_preview_bridge, read_csv_download_form
+from easyicu.webserver.pi_copilot.workspace_csv_download import (
+    csv_preview_bridge,
+    is_same_origin,
+    read_csv_download_form,
+)
 from easyicu.webserver.pi_copilot.workspace_runtime_qa import RuntimeQaError, runtime_qa_bridge
 from .research_append import router as append_router
 from .personal_preferences import router as preferences_router
@@ -678,8 +682,26 @@ def get_pi_engine_receipt(run_id: ShortText) -> dict:
     return _call_pi_engine(lambda: get_pi_copilot_service().engine_run_resource(run_id)[1])
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}")
-def get_pi_engine_run_file(run_id: ShortText, relative_path: str) -> FileResponse:
-    return FileResponse(_call_pi_engine(lambda: get_pi_copilot_service().engine_run_file(run_id, relative_path)), headers={"Content-Security-Policy": "sandbox; default-src 'none'", "X-Content-Type-Options": "nosniff"})
+def get_pi_engine_run_file(run_id: str, relative_path: str, request: Request):
+    if (
+        request.headers.get("origin") is not None and not is_same_origin(request)
+    ) or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        raise HTTPException(
+            status_code=403, detail={"error": "pi_workspace_csv_origin_blocked"}
+        )
+    path = _call_pi_engine(
+        lambda: get_pi_copilot_service().engine_run_file(run_id, relative_path)
+    )
+    return FileResponse(
+        path,
+        media_type="text/csv" if path.suffix.lower() == ".csv" else None,
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name, safe='')}",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/api/copilot/pi/session-maintenance")

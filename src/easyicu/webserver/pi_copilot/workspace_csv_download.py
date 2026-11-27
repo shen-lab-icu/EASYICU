@@ -17,23 +17,36 @@ MAX_FORM_BYTES = MAX_CSV_BYTES * 4 + 4096
 CSV_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,115}\.csv", re.ASCII)
 
 
-async def read_csv_download_form(request: Request) -> dict[str, str]:
-    """Accept only a same-origin Host form, before allocating an unbounded body."""
-
+def is_same_origin(request: Request) -> bool:
     origin = request.headers.get("origin", "")
     try:
         source = urlsplit(origin)
         target = public_origin() or urlsplit(str(request.base_url))
         same_origin = (
             source.scheme in {"http", "https"}
-            and (source.scheme, source.hostname, source.port or (443 if source.scheme == "https" else 80))
-            == (target.scheme, target.hostname, target.port or (443 if target.scheme == "https" else 80))
-            and not (source.username or source.password or source.query or source.fragment)
+            and (
+                source.scheme,
+                source.hostname,
+                source.port or (443 if source.scheme == "https" else 80),
+            )
+            == (
+                target.scheme,
+                target.hostname,
+                target.port or (443 if target.scheme == "https" else 80),
+            )
+            and not (
+                source.username or source.password or source.query or source.fragment
+            )
             and source.path == ""
         )
     except ValueError:
         same_origin = False
-    if not same_origin:
+    return same_origin
+
+
+async def read_csv_download_form(request: Request) -> dict[str, str]:
+    """Accept only a same-origin Host form, before allocating an unbounded body."""
+    if not is_same_origin(request):
         raise HTTPException(403, detail={"error": "pi_workspace_csv_origin_blocked"})
     if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
         raise HTTPException(415, detail={"error": "pi_workspace_csv_form_required"})
