@@ -146,19 +146,22 @@ def _source_rows(ctx, table, codes, fields, clock):
     """)
 
 
-def _points(ctx, key, window, closed=False):
+def _points(ctx, key, window, closed=False, *, include_unbounded=False):
     code, hi, _ = _GCS.get(key, (220765, 100, "icp"))
     codes = (code, 227989) if key == "icp" else (code, code)
     rows = _source_rows(ctx, "chartevents", codes, "e.valuenum AS v", "charttime")
     rows = rows.loc[rows.t.between(*window, inclusive="both" if closed else "left")]
     if key == "icp":
-        return tuple(
+        native, stock = (
             rows.loc[mask].groupby(ID).v.max()
             for mask in (
                 rows.v.between(-10, hi),
                 rows.v.between(0, hi, inclusive="neither"),
             )
         )
+        if include_unbounded:
+            native = (native, rows.groupby(ID).v.max())
+        return native, stock
     return rows.loc[rows.v.between(1, hi)].groupby(ID).v.min()
 
 
@@ -287,7 +290,13 @@ def _components(ctx, key):
 def _alternate(ctx, spec):
     key = spec.key
     if key in _GCS or key == "icp":
-        replay = _points(ctx, key, spec.window, spec.name.endswith("_stock"))
+        replay = _points(
+            ctx,
+            key,
+            spec.window,
+            spec.name.endswith("_stock"),
+            include_unbounded=key == "icp",
+        )
         return replay if key == "icp" else (replay, None)
     if key == "rrt":
         return _rrt_alternate(ctx, spec)
@@ -305,14 +314,17 @@ def _alternate(ctx, spec):
             if spec.window
             else rows.t.ge(0) & rows.t.le(rows.los)
         )
-        return rows.loc[scope].groupby(ID).t.agg(spec.aggregation), None
+        return rows.loc[scope].groupby(ID).t.agg(spec.aggregation), _ref(ctx, spec)
     if key == "height":
         rows = _source_rows(
             ctx, "chartevents", (226707, 226707), "e.valuenum * 2.54 AS cm", "charttime"
         )
-        rows = rows.loc[rows.cm.between(10, 230)]
+        rows = rows.sort_values("t", kind="stable")
+        native = rows.loc[rows.cm.between(10, 230)].groupby(ID).cm.first()
         stock = _stock_replay(ctx, "ROUND(AVG(t.height), 2)", "height", _STOCK_DAY)
-        return rows.sort_values("t", kind="stable").groupby(ID).cm.first(), stock
+        if spec.name == "height_stock":
+            native = (native, rows.groupby(ID).cm.first())
+        return native, stock
     from easyicu.concept.weight_strict import LB_TO_KG, select_strict_weight
 
     rows = _source_rows(
@@ -358,8 +370,16 @@ def _diagnose(ctx, spec, ref, easy):
     alt, check_ref = _cached(
         ctx, ("ldcvt_alternate", spec.name), lambda: _alternate(ctx, spec)
     )
-    alt = alt.reindex(ctx.stays)
-    witness = ~_agrees(x, y, spec) & _agrees(alt, y, spec) & ~_agrees(x, alt, spec)
+    candidates = alt if isinstance(alt, tuple) else (alt,)
+    witness = pd.Series(False, index=ctx.stays)
+    for candidate in candidates:
+        candidate = candidate.reindex(ctx.stays)
+        witness |= _agrees(candidate, y, spec) & ~_agrees(x, candidate, spec)
+        if spec.key in ("vent_start", "vent_end"):
+            # An exact procedure replay can land on the grid boundary after float conversion.
+            edge = (x - candidate).abs().sub(spec.grid_hour).abs().le(1e-9)
+            witness |= edge & (candidate - y).abs().le(1e-9)
+    witness &= ~_agrees(x, y, spec)
     if check_ref is not None:
         witness &= equal(x, check_ref.reindex(ctx.stays), spec)
     evidence = {spec.key: (f"definition:{_OWNERS[spec.key]}", witness)}
