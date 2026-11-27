@@ -108,7 +108,7 @@ def bind_demo_source(database: str, *, archive_sha256: str | None = None) -> dic
         try:
             raw = storage.source_paths(spec).raw
             if storage.verified_public_demo_raw(raw) == spec:
-                return {"database": database, "path": str(raw), "format": "parquet"}
+                return {"database": database, "path": str(raw), "format": "parquet", "binding": "public_demo", **{k: v for k, v in (("release", getattr(spec, "version", None)), ("source_id", getattr(spec, "id", None))) if v}}
         except (OSError, ValueError):
             continue
     return None
