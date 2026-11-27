@@ -2079,7 +2079,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                             and clock.eq(hours or 0).fillna(False).all()
                         ):
                             candidates.add(key)
-                    event_audits[key] = _event_audit(values, clock, hours or 0, ctx)
+                    event_audits[name] = _event_audit(values, clock, hours or 0, ctx)
                 elif values.dtype.kind in "iuf":
                     source_concept = CONCEPT_OUTPUT_LOAD_SOURCES.get(
                         key, COMPOSITE_CONCEPT_OUTPUT_SOURCES.get(key, key)
@@ -2087,7 +2087,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     if _registered_zero_bound_measurement(source_concept) and (
                         count := int(values.eq(0).sum())
                     ):
-                        zero_counts[key] = _public_count(count, ctx)
+                        zero_counts[name] = _public_count(count, ctx)
                 window = (
                     {
                         **column.window.model_dump(exclude={"clip"}),

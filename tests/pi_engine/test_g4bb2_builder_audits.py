@@ -57,6 +57,7 @@ def build_events(synthetic, monkeypatch):  # noqa: F811
         absent=False,
         zero=True,
         native_hour=None,
+        repeat=None,
     ):
         landmark = None if native_hour == 0 else 6
         if bound:
@@ -121,6 +122,18 @@ def build_events(synthetic, monkeypatch):  # noqa: F811
             ),
             method=SimpleNamespace(arguments={"table_path": "tables/events.parquet"}),
         )
+        if repeat is not None:
+            selected = next(
+                item for item in kwargs["concepts"] if item["key"] == repeat
+            )
+            selected["window"] = {"start_hours": 0, "end_hours": landmark / 2}
+            selected["aggregation"] = "max"
+            kwargs["concepts"].append(
+                {
+                    **selected,
+                    "window": {"start_hours": landmark / 2, "end_hours": landmark},
+                }
+            )
         return call(synthetic, "data_build_table", **kwargs)
 
     return build
@@ -309,3 +322,12 @@ def test_recorded_method_definitions_use_all_applied_disclosures(
     assert [item["code"] for item in result["findings"]] == [
         "recorded_definition_mismatch"
     ]
+
+
+@pytest.mark.parametrize(
+    ("key", "field"),
+    [("rrt", "observation_semantics_audit"), ("crea", "registered_exact_zero_counts")],
+)
+def test_repeated_windows_keep_each_audit_slot(build_events, key, field):
+    result = build_events(repeat=key)
+    assert len(result[field]) == 2
