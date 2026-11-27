@@ -78,3 +78,33 @@ def test_cv_preprocessing_provenance(prep, matrix, fit_lines):
         got = scan_analysis_code(code)
         assert [finding.line for finding in got] == fit_lines
         assert all(finding.code == "pre_split_fit" for finding in got)
+
+
+def test_pre_split_fit_receiver_symbols():
+    for tail in (
+        "scaler.fit(X)\ntrain_test_split(X,y)",
+        "X_s=scaler.fit_transform(X)\ncross_val_score(model,X_s,y)",
+        "scaler.fit(X)\nZ=scaler.transform(X)\ncross_val_score(model,Z,y)",
+        "Z1=scaler.fit_transform(X)\nZ2=scaler.transform(X)\ncross_val_score(model,Z2,y)",
+        "scaler.fit(X)\nkf=KFold(5)\nlist(kf.split(X))",
+    ):
+        code = f"scaler=StandardScaler()\n{tail}"
+        assert scan_analysis_code(code) == (
+            LeakageFinding("pre_split_fit", 2, "scaler"),
+        )
+    for symbol in ("scaler", "model"):
+        args = "X" if symbol == "scaler" else "X,y"
+        code = f"def run({symbol},X,y):\n {symbol}.fit({args})\n train_test_split(X,y)"
+        assert scan_analysis_code(code) == (LeakageFinding("pre_split_fit", 2, symbol),)
+    code = "pipe=make_pipeline(StandardScaler(),Ridge())\npipe.fit(X,y)\ntrain_test_split(X,y)"
+    assert scan_analysis_code(code) == (LeakageFinding("pre_split_fit", 2, "pipe"),)
+    code = "clf=LogisticRegression()\nclf.fit(X,y)\nkf=KFold(5)\nlist(kf.split(X))"
+    assert scan_analysis_code(code) == (LeakageFinding("pre_split_fit", 2, "clf"),)
+    code = (
+        "imp=SimpleImputer()\nsc=StandardScaler()\nX1=imp.fit_transform(X)\n"
+        "X2=sc.fit_transform(X1)\ncross_val_score(model,X2,y)"
+    )
+    assert scan_analysis_code(code) == (
+        LeakageFinding("pre_split_fit", 3, "imp"),
+        LeakageFinding("pre_split_fit", 4, "sc"),
+    )

@@ -174,8 +174,9 @@ def scan_analysis_code(
                     if nm == "train_test_split" and isinstance(a0, ast.Name):
                         u.add((sc, a0.id))
                 elif nm in ("fit", "fit_transform") and rv is not None:
+                    symbol = rc or getattr(rv, "id", "")
                     fits.append(
-                        (sc, seq, ln, rc, getattr(a0, "id", ""), n, _deps(a0, sc))
+                        (sc, seq, ln, symbol, getattr(a0, "id", ""), n, _deps(a0, sc))
                     )
                     preds.extend((c, ln) for c in _cols(a0))
                 if nm in _FT and rv is not None and a0 is not None:
