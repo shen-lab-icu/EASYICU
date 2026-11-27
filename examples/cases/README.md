@@ -74,11 +74,10 @@ for recorded male). Define prolonged stay as `los_icu@v1` above three
 days in both databases. Freeze the model and evaluate it on eICU with AUROC
 (discrimination), the Brier score (probability error), and observed minus mean
 predicted risk in percentage points (average calibration). At the oldest
-ages, MIMIC-IV uses its top-coded anchor age with the admission-year offset,
-and eICU maps `>89` to 90. The numeric decades in this example retain these
-source-specific encodings. The small demo
-samples give unstable estimates and cannot establish clinical performance
-or transportability.
+ages, MIMIC-IV `age@v1` keeps the top-coded anchor age at 91, and eICU maps
+`>89` to 90. The numeric decades in this example retain these source-specific
+encodings. The small demo samples give unstable estimates and cannot establish
+clinical performance or transportability.
 [Script](external_validation.py)
 
 > Develop a logistic model for ICU stay longer than three days using age in

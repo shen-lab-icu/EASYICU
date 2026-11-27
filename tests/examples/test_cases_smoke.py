@@ -14,6 +14,12 @@ CASES = [
 ]
 
 
+def fails(call, args):
+    with pytest.raises(SystemExit) as exc:
+        call(args)
+    assert exc.value.code == 2
+
+
 @pytest.mark.parametrize(("script", "headings"), CASES)
 def test_parser_and_demo(script, headings, capsys):
     module = import_module(f"examples.cases.{script}")
@@ -21,24 +27,13 @@ def test_parser_and_demo(script, headings, capsys):
     assert parser.parse_args(["--data-root", "prepared"]).data_root == Path("prepared")
     failures = ([], ["--data-root", " "], ["--data-root"])
     for args in (*failures, ["--data-root", "~e5_no_such_user"]):
-        with pytest.raises(SystemExit) as exc:
-            parser.parse_args(args)
-        assert exc.value.code == 2
+        fails(parser.parse_args, args)
     assert "~e5_no_such_user" not in capsys.readouterr().err
     if root := os.environ.get("EASYICU_DEMO_ROOT"):
         module.main(["--data-root", root])
         run = capsys.readouterr()
         assert all(heading in run.out for heading in headings)
         assert run.err == ""
-
-
-def test_missing_preparation(tmp_path, capsys):
-    with pytest.raises(SystemExit) as exc:
-        cohort_table1.main(["--data-root", str(tmp_path)])
-    assert exc.value.code == 2
-    result = capsys.readouterr()
-    assert result.out == ""
-    assert "with the converter first" in result.err
 
 
 def test_flow_suppression(capsys):
@@ -50,6 +45,10 @@ def test_flow_suppression(capsys):
 
 
 def test_projected_cli_boundaries(tmp_path, capsys):
+    args = ["--data-root", str(tmp_path)]
+    fails(cohort_table1.main, args)
+    result = capsys.readouterr()
+    assert result.out == "" and "with the converter first" in result.err
     dest = tmp_path / "miiv"
     for folder in ("hosp", "icu"):
         (tmp_path / folder).mkdir()
@@ -63,18 +62,19 @@ def test_projected_cli_boundaries(tmp_path, capsys):
     exits = ["2100-01-03"] * 15 + ["2100-01-09"] * 25
     stays = keys.assign(stay_id=ids, intime="2100-01-01", outtime=exits)
     stays.to_csv(tmp_path / "icu/icustays.csv.gz", index=False)
+    link, fresh = tmp_path / "linked", tmp_path / "fresh"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    for source, target in ((link, fresh), (tmp_path, link / fresh.name)):
+        fails(prepare_demo.main, ["miiv", str(source), str(target)])
+        assert "Symbolic links" in capsys.readouterr().err and not fresh.exists()
     projection = ["miiv", str(tmp_path), str(dest)]
     prepare_demo.main(projection)
     (dest / "unrelated.csv").touch()
-    with pytest.raises(SystemExit) as reused:
-        prepare_demo.main(projection)
-    assert reused.value.code == 2
+    fails(prepare_demo.main, projection)
     assert "must be a new directory" in capsys.readouterr().err
-    args = ["--data-root", str(tmp_path)]
     cohort_table1.main(args)
     assert "Keep valid ICU LOS ≥1 day and known sex | 20" in capsys.readouterr().out
-    with pytest.raises(SystemExit) as cox:
-        icu_exit_survival.main(args)
+    fails(icu_exit_survival.main, args)
     report = capsys.readouterr()
-    assert cox.value.code == 2 and "did not converge" in report.err
+    assert "did not converge" in report.err
     assert "Kaplan–Meier" in report.out and "Cox |" not in report.out

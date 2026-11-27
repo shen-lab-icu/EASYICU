@@ -34,17 +34,28 @@ TABLE_KEYS = {
 }
 
 
+def _reject_symlinks(path):
+    path = path.absolute()
+    if any(part.is_symlink() for part in (*reversed(path.parents), path)):
+        raise CaseInputError("Symbolic links are forbidden in demo paths.")
+
+
 def prepare(database, source, dest):
-    if dest.exists() or dest.is_symlink():
+    _reject_symlinks(dest)
+    if dest.exists():
         raise CaseInputError("The projection destination must be a new directory.")
-    tables = {}
-    for name, columns in PROJECTIONS[database].items():
-        path = source / f"{name}.csv.gz"
+    projection = PROJECTIONS[database]
+    paths = {name: source / f"{name}.csv.gz" for name in projection}
+    for path in paths.values():
+        _reject_symlinks(path)
         info = path.lstat()
-        if path.parent.is_symlink() or not S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise CaseInputError(
                 "Expected regular files from an unpacked public demo archive."
             )
+    tables = {}
+    for name, path in paths.items():
+        columns = projection[name]
         resolve_identity_columns(read_identity_csv_header(path), columns, table=name)
         table = csv.read_csv(
             path, convert_options=csv.ConvertOptions(include_columns=columns)
