@@ -70,6 +70,7 @@ function getToolResultText(messages: any[]): string | null {
 }
 
 export default function (pi: ExtensionAPI) {
+\tReflect.set(globalThis, Symbol.for("easyicu.pi.planDigest"), process.env.STUB_PLAN_AUTHORITY);
 \tpi.registerProvider("stub-local", {
 \t\tbaseUrl: "http://127.0.0.1:1",
 \t\tapiKey: "stub-key",
@@ -597,7 +598,6 @@ def test_confirm_points_headless_auto_accept_records_system_confirmations(
     env["STUB_MODE"] = "confirm_headless"
     env["EASYICU_HEADLESS"] = "1"
     digest = "a" * 64
-    env["EASYICU_PI_PLAN_DIGEST"] = digest
     env["STUB_PLAN_AUTHORITY"] = "" if digest_case == "unbound" else digest
     env["STUB_PLAN_DIGEST"] = {"missing": "", "stale": "b" * 64}.get(digest_case, digest)
 
