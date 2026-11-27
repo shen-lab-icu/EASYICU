@@ -146,6 +146,17 @@ def test_safe_file_part_and_text_date():
         ("png", b"II*\x00A\x00" + "n=3".encode("utf-16-le"), _S),
         ("png", b"MM\x00*\x00A" + "n=3".encode("utf-16-be"), _S),
         ("png", b"MM\x00*\x00A\x00B" + "n=3".encode("utf-16-be"), _S),
+        ("png", b"\x00A" + "n=3".encode("utf-16-be"), _S),
+        ("png", b"MM\x00*X" + "n=30".encode("utf-16-be"), set()),
+        ("pil", b"UNICODE\x00" + "In=3".encode("utf-16-le"), set()),
+        *(
+            (kind, prefix + s.encode(encoding), set())
+            for s in ("pts=12", "mid=1", "in=3", "min=3", "bin=5", "grid=1")
+            for kind, prefix, encoding in (
+                ("pil", b"UNICODE\x00", "utf-16-le"),
+                ("png", b"MM\x00*", "utf-16-be"),
+            )
+        ),
         *(("png", s.encode("utf-16-be"), set()) for s in ("pts=12", "mid=1", "in=3")),
         ("png", b"II*\x00n=\x0b3\x00", _S),
         ("png", b"II*\x00n=\x0c3\x00", _S),
@@ -330,6 +341,42 @@ def test_event_suppression_keeps_row_denominators(tmp_path):
     table = dict(columns=["group", "n", "events"], rows=[["A", 500, 5], ["B", 500, 45]])
     got = _g(tmp_path, {"summary": {"n": 1000}, "table": table})[0]["data"]
     assert got["table"]["rows"] == [["A", 500, "<10"], ["B", 500, "suppressed"]]
+
+
+@pytest.mark.parametrize("r", [1, 10])
+@pytest.mark.parametrize(
+    "a,b,key",
+    [
+        (
+            {"meta": {"label": "a"}, "metrics": {"n": 5, "rate": 0.05}},
+            {"meta": {"label": "b"}, "metrics": {"n": 95, "rate": 0.95}},
+            "metrics",
+        ),
+        ({"sub1": {"n": 5}}, {"sub1": {"n": 50}, "sub2": {"n": 45}}, "sub1"),
+        (
+            {"sub1": {"n": 5}, "meta": {"label": "x"}},
+            {"sub1": {"n": 95, "rate": 0.95}},
+            "sub1",
+        ),
+    ],
+)
+def test_multichild_stratum_complements(tmp_path, r, a, b, key):
+    payload = {"summary": {"n": 100}, "strata": {"A": a, "B": b}}
+    got = _g(tmp_path, payload, r)[0]["data"]["strata"]
+    assert got["A"][key] == {"n": "<10"}
+    assert got["B"][key] == {"n": "suppressed"}
+
+
+def test_independent_single_child_sections(tmp_path):
+    primary = {"only": {"n": 40, "rate": 0.25}}
+    payload = {
+        "summary": {"n": 100},
+        "primary": primary,
+        "subgroup": {"rare": {"n": 5}},
+    }
+    got = _g(tmp_path, payload)[0]["data"]
+    assert got["primary"] == primary
+    assert got["subgroup"] == {"rare": {"n": "<10"}}
 
 
 @pytest.mark.parametrize("r", [10, 1])

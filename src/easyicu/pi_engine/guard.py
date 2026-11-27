@@ -649,13 +649,15 @@ def _png_text(raw: bytes) -> list[str]:
             a = rb"[\x09-\x0d\x20-\x7e]"
             le = rb"(?:" + a + rb"\x00){3,}"
             xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
-            body, header = re.subn(rb"^(Exif\0\0)?(II\*\0|MM\0\*)", b"", body)
+            body = re.sub(rb"^(Exif\0\0)?(II\*\0|MM\0\*)", b"", body)
+            # Skip legacy padding only before a complete, aligned raw UTF-16 payload.
+            le_pad = rb"^(?:[A-Z]\0){1,2}(?=[a-z]\0(?:[^\0]\0){2,}\Z)"
+            be_pad = rb"^(?:\0[A-Z]){1,2}(?=\0[a-z](?:\0[^\0]){2,}\Z)"
+            body = re.sub(le_pad + rb"|" + be_pad, b"", body)
             u = re.findall(rb"(?<!" + a + rb")" + le, body) + re.findall(le, body)
             be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
             wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
             xs += wide
-            for i in range(1, 3) if header else ():
-                xs.extend(s[i:] for s in wide if not s[i - 1 : i + 1].isdigit())
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
             if p == len(raw):
