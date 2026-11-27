@@ -45,7 +45,11 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
-from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours
+from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
+
+from .tools_methods_tte import TTEParams, run_tte
+
+_LANDMARK_RELATIVE_CLOCKS = {*_FIXED_FOLLOWUP, "los_icu", "icu_death_time_hours"}
 
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
@@ -59,7 +63,6 @@ _IDENTIFIER = re.compile(
     r"|patient[a-z]*stayid|uniquepid|^(?:patient|subject|person|stay|hadm|admission|encounter|icustay)$",
     re.IGNORECASE,
 )
-_SUPPRESSED = "<10"
 
 
 class _Spec(BaseModel):
@@ -149,6 +152,20 @@ class PropensitySpec(RegressionSpec):
     effect: Literal["mean_difference", "risk_difference", "risk_ratio", "odds_ratio"]
 
 
+class PsmSpec(PropensitySpec):
+    caliper: Annotated[StrictFloat, Field(gt=0, le=1)] | Literal["auto"] | None = None
+
+
+class IptwSpec(PropensitySpec):
+    truncate_quantiles: list[float] | None = Field(None, min_length=2, max_length=2)
+
+    @model_validator(mode="after")
+    def _ordered_quantiles(self) -> IptwSpec:
+        if (bounds := self.truncate_quantiles) and not 0 < bounds[0] < bounds[1] < 1:
+            raise ValueError("truncation quantiles must satisfy 0 < low < high < 1")
+        return self
+
+
 class TrajectorySpec(_Spec):
     features: Covariates = Field(description="Wide table of prespecified continuous trajectory coordinates")
     clusters: int = Field(ge=2, le=10)
@@ -179,8 +196,9 @@ def _minimum(ctx):
 
 
 def _count(n, ctx):
-    if n < _minimum(ctx):
-        return _SUPPRESSED
+    minimum = _minimum(ctx)
+    if n < minimum:
+        return f"<{minimum}"
     step = ctx.config.round_to
     return ((int(n) + step // 2) // step) * step
 
@@ -192,6 +210,7 @@ def _small_cell():
 def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
     metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
     raw_hours = metadata.get(LANDMARK_HOURS_METADATA)
+    hours = None
     if raw_hours is None:
         matches = spec.risk_set != "landmark" and spec.landmark_hours is None
     else:
@@ -204,9 +223,10 @@ def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
     if not matches:
         raise _RiskSetMismatch("Match risk_set and landmark_hours to the table, or rebuild it for the intended risk set.")
     handle.seek(0)
+    return hours
 
 
-def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = None):
+def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = None, return_origin=False):
     repeated = sorted({column for column in columns if columns.count(column) > 1})
     if repeated:
         raise _MethodError("Each model role needs its own column; one column was declared in several roles.",
@@ -222,8 +242,7 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
             with os.fdopen(directory.open(path.name, flags), "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     raise OSError("regular file required")
-                if risk_set is not None:
-                    _check_risk_set(risk_set, handle)
+                origin = _check_risk_set(risk_set, handle) if risk_set is not None else None
                 metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
                 semantics = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
                 handle.seek(0)
@@ -241,7 +260,7 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
                 if semantics.get(column + "\0") == "as_recorded":
                     message = 'Unknowns. Rebuild with absence: "assessable_negative".'
                 raise _AbsenceError(message, column=column, kind=kind)
-    return frame
+    return (frame, origin) if return_origin else frame
 
 
 def _complete(frame, columns):
@@ -469,11 +488,11 @@ def _describe_result(spec, table, ctx, missing_group=0):
                                 for cell in category_rows.itertuples())
                 smd = row.standardized_mean_difference
                 diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
-                rows.append([*prefix, f"level_{level}", count if safe or count == _SUPPRESSED else None,
+                rows.append([*prefix, f"level_{level}", count if safe or isinstance(count, str) else None,
                              float(row.percentage) if safe else None, *([None] * 5), *diagnostics, *inference])
             continue
         values = [None] * 5
-        if prefix[-1] != _SUPPRESSED:
+        if isinstance(prefix[-1], int):
             row = subset.iloc[0]
             if variable.summary != "median_iqr":
                 values[:2] = [row["mean"], row["sd"]]
@@ -802,26 +821,40 @@ def _propensity(params, ctx, *, kind):
     if limits["min"].max() > limits["max"].min():
         raise _MethodError("The propensity score ranges do not overlap.")
 
-    matching_details = {}
+    details = {}
     if kind == "psm":
-        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity)
+        options = {"caliper": spec.caliper} if spec.caliper is not None else {}
+        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity, **options)
         positions = np.asarray(matching.pairs, dtype=int).ravel()
         analysis = rows.iloc[positions]
         pairs = np.repeat(np.arange(matching.n_pairs), 2)
         _require_arm_support(analysis, spec, ctx)
         _check_binary_terms(analysis, spec.covariates, ctx)
-        matching_details["matching"] = {
+        details["matching"] = {
             "method": matching.method, "caliper": matching.caliper, "seed": matching.random_state,
+            **({"caliper_scale": matching.scale or "probability"} if options else {}),
         }
+        if spec.caliper == "auto":
+            details["matching"]["caliper_rule"] = "0.2 × SD(logit(PS)), Austin (2011)"
         weights = np.zeros(len(rows))
         weights[positions] = 1
         fit_args = {"variance_estimator": "cluster_robust", "cluster_groups": pairs}
     else:
-        weighting = compute_iptw_weights(rows[spec.treatment], propensity)
+        weighting = compute_iptw_weights(
+            rows[spec.treatment], propensity, truncate_quantiles=spec.truncate_quantiles
+        )
         if min(weighting.ess_treated, weighting.ess_control) < _minimum(ctx):
             raise _small_cell()
         analysis = rows
         weights = np.asarray(weighting.weights)
+        fields = ("method", "stabilized", "ess", "ess_treated", "ess_control")
+        details["weighting"] = {key: getattr(weighting, key) for key in fields}
+        for key in ("ess", "ess_treated", "ess_control"):
+            details["weighting"][key] = _count(round(getattr(weighting, key)), ctx)
+        low, high = weighting.truncate_quantiles or (None, None)
+        details["weighting"].update(
+            truncate_low=low, truncate_high=high, ess_formula="Kish (1992) (Σw)²/Σw²"
+        )
         fit_args = {"sample_weights": weights}
 
     fit = fit_estimator(
@@ -838,11 +871,16 @@ def _propensity(params, ctx, *, kind):
         n=_count(len(analysis), ctx), events=_count(int(event.sum()), ctx) if event is not None else None,
     )]
     balance = _balance_table(rows, kind, spec, weights, ctx)
+    before, after = zip(*(row[1:] for row in balance.rows))
+    details["balance_summary"] = {
+        "max_abs_smd_before": None if None in before else max(map(abs, before)),
+        "max_abs_smd_after": None if None in after else max(map(abs, after)),
+    }
     return _result(
         "Propensity adjustment computed. Group 1 is control and group 2 is treated.",
         estimates, [_group_table(_group_rows(groups, ctx, event), events=event is not None), balance],
         files=[_effect_plot(ctx, kind, estimates)],
-        **matching_details,
+        **details,
         estimand="matched_treated_population" if kind == "psm" else "average_treatment_effect",
     )
 
@@ -869,7 +907,7 @@ def _trajectory(params, ctx):
             fields = dict(id=f"trajectory_{group}_{index}", label=f"{group} {feature}",
                           measure="mean", method="observed_data_diagonal_gmm_profile")
             n = _count(len(observed), ctx)
-            if n == _SUPPRESSED:
+            if isinstance(n, str):
                 estimates.append(Estimate(**fields, supported=False, unsupported_reason="small_cell"))
             else:
                 mean = float(observed.mean())
@@ -885,12 +923,18 @@ def _trajectory(params, ctx):
     )
 
 
-def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
+def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResult:
     try:
         if ctx.config.round_to < 10 or ctx.config.round_to % 10:
             raise _MethodError("Count rounding must use a positive multiple of ten.")
         with warnings.catch_warnings(record=True):
-            return run(params, ctx)
+            result = run(params, ctx)
+        if result.status == "ok" and verb:
+            from .advisories import study_advisories
+
+            if advisories := study_advisories(params, ctx, verb=verb):
+                result.data["advisories"] = advisories
+        return result
     except _SmallCellError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
@@ -915,7 +959,7 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
 
 def _tool(verb, description, params, run):
     return ToolSpec(f"pe_methods_{verb}", "methods", description, params,
-                    partial(_execute, run=run), mutating=True)
+                    partial(_execute, run=run, verb=verb), mutating=True)
 
 
 TOOLS: tuple[ToolSpec, ...] = (
@@ -929,10 +973,11 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
     _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
           TableParams[LandmarkSpec], _landmark),
+    _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
     _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
-          TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
-    _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
-          TableParams[PropensitySpec], partial(_propensity, kind="psm")),
+          TableParams[IptwSpec], partial(_propensity, kind="iptw")),
+    _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
+          TableParams[PsmSpec], partial(_propensity, kind="psm")),
     _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates.",
           TableParams[TrajectorySpec], _trajectory),
 )
