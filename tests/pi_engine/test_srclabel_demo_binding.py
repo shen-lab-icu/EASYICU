@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -80,9 +79,8 @@ def test_manuscript_source(tmp_path, monkeypatch, binding, scope):
 
 def test_synthetic_de1_end_to_end(tmp_path):
     run = tmp_path / "run"
-    cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:4]))
     script = Path(__file__).resolve().parents[2] / "tools/pi_engine/run_engine_pi.sh"
-    result = subprocess.run([str(script), "DE1", str(run), cpus, "--stub", "--synthetic"], capture_output=True, text=True, timeout=120)
+    result = subprocess.run([str(script), "DE1", str(run), "--stub", "--synthetic"], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     for path in ("work/engine_identity.json", "work/receipts/run_receipt.json"):
         record = json.loads((run / path).read_text())

@@ -56,7 +56,7 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None,
     if len(distinct) > 1:
         identity["sent_system_distinct"] = distinct
     if source is not None:
-        identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id"), **{k: source[k] for k in ("release", "source_id", "label") if source.get(k)}}
+        identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id"), **{k: source[k] for k in ("release", "source_id") if source.get(k)}}
     return identity
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
