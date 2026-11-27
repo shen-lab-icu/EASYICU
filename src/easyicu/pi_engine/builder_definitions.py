@@ -31,18 +31,17 @@ class DefaultEntry(TypedDict):
 
 
 _WINDOWED = {
-    "validity_filter": "bounds_exclusions_undisclosed",
+    "validity_filter": "no_numeric_bounds_in_concept_dict",
     "tie_break": "mean_median_min_max_first_last_sum_count_any",
     "censoring": {"start": "none", "icu_stay_end": "icu_discharge_or_death", "hospitalization_end": "hospital_discharge"},
     "weighting": "equal_observation_weight",
     "missingness": "left_join_preserve_missing",
-    "code_list": "definition_version_only",
+    "code_list": "concept_dict_unregistered",
 }
 
 _FAMILY_DEFAULTS = {
     "labs": {
         "source_precedence": "miiv_earliest_eligible_icu_discharge_with_fallback",
-        "code_list": "lab_item_codes_undisclosed",
     },
     "vitals": {"source_precedence": "map_precedence_producer_internal"},
     "aki": {
@@ -59,7 +58,7 @@ _FAMILY_DEFAULTS = {
         "code_list": "database_specific_infection_codes_eicu_keyword_match",
     },
     "ventilation": {"window": "duration_table_unsupported"},
-    "vasopressors": {"source_precedence": "equivalence_factors_undisclosed"},
+    "vasopressors": {"source_precedence": "concept_dict_vasopressor_callback"},
     "output": {"weighting": "unique_static_weight"},
     "outcome": {
         "source_precedence": "mortality_meaning_from_profile",
