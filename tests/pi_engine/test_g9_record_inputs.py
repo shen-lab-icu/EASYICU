@@ -1,10 +1,12 @@
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
-from easyicu.pi_engine import tools_results
+from easyicu.pi_engine import receipts, tools_data, tools_results
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import read_builder_definitions, record_analysis
 from easyicu.pi_engine.registry import dispatch
@@ -282,25 +284,67 @@ def update_record(ctx, path, **updates):
     write(ctx, path, record | updates)
 
 
-def test_event_semantics(ctx, records):
-    journal = json.loads((ctx.workspace / JOURNAL).read_text())
-    audit = {
-        "marker": {
-            "observation_semantics": "binary_event_presence",
-            "n_total": 100,
-            "event_present_n": 30,
-            "event_absent_n": 60,
+@pytest.mark.parametrize(
+    ("kind", "counts", "code"),
+    [
+        ("binary", (30, 70, 0), None),
+        ("binary", (None, 70, 0), "event_partition_incomplete"),
+        ("binary", (30, 60, 0), "event_partition_not_closed"),
+        ("binary", (30, 70, 1), "event_receipt_contradictory"),
+        ("time", (30, 70, 20, 10, 0), None),
+        ("time", (None, 70, 20, 10, 0), "conditional_time_partition_incomplete"),
+        ("time", (30, 60, 20, 10, 0), "conditional_time_denominator_not_closed"),
+        ("time", (30, 70, 20, 0, 0), "conditional_time_eligible_count_not_closed"),
+        ("time", (30, 70, 20, 10, 1), "event_absent_with_time"),
+        ("missingness", (), "observation_semantics_receipt_missing"),
+        ("temporal", (), "temporal_validity_blocked"),
+        ("ordinary", (), None),
+    ],
+)
+def test_event_semantics(ctx, kind, counts, code):
+    summary = {}
+    if counts:
+        fields = {
+            "binary": "event_present_n event_absent_n invalid_pair_n",
+            "time": "eligible_event_n not_applicable_event_absent_n observed_event_time_n "
+            "missing_event_time_n contradictory_event_absent_with_time_n",
         }
-    }
-    journal["builder_definitions"][0]["observation_semantics_audit"] = audit
-    write(ctx, JOURNAL, journal)
-    expected = call(
-        ctx, "event_semantics", {"summary": {"observation_semantics_audit": audit}}
-    )
-    assert expected
-    result = call(ctx, "event_semantics", {"from_records": True})
-    assert [item["code"] for item in result] == ["validator_input_missing"]
-    assert "R3 aggregate audit (G4b)" in result[0]["message"]
+        audit = dict(zip(fields[kind].split(), counts, strict=True), n_total=100)
+        audit["observation_semantics"] = (
+            "binary_event_presence" if kind == "binary" else "conditional_event_time"
+        )
+        summary["observation_semantics_audit"] = {"marker": audit}
+    if kind == "missingness":
+        summary["interpretation_class"] = "missingness_measurement_audit"
+    if kind == "temporal":
+        summary["temporal_validity_audit"] = {"status": "blocked"}
+    write(ctx, JOURNAL, {"builder_definitions": [{"path": TABLE, **summary}]})
+    expected = call(ctx, "event_semantics", {"summary": summary})
+    assert [item["code"] for item in expected] == ([code] if code else [])
+    result = dispatch("pe_validators_event_semantics", {"from_records": True}, ctx)
+    assert result["data"]["review_status"] == ("blocked" if code else "pass")
+    assert result["data"]["findings"] == expected
+
+
+def test_native_event_audit(ctx, monkeypatch):
+    ctx.source["path"] = str(ctx.workspace)
+    ctx = replace(ctx, private_dir=ctx.workspace)
+    stays = list(range(24))
+    values = {"remifentanil": [True] * 13 + [False] * 11, "hr": [-1] + [None] * 23}
+    demo = SimpleNamespace(database="miiv")
+    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: demo)
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {}))
+
+    def load(col, *_):
+        return pd.DataFrame({"stay_id": stays, col.key: values[col.key]}), None
+
+    monkeypatch.setattr(tools_data, "_load_column", load)
+    args = {"name": "study", "concepts": [{"key": key} for key in values]}
+    args.update(event_time_status={"hr": "remifentanil"})
+    receipts.dispatch_recorded("pe_data_build_table", args, ctx)
+    (finding,) = call(ctx, "event_semantics", {"from_records": True})
+    assert finding["code"] == "event_time_before_origin_reported"
+    assert finding["severity"] == "warning"
 
 
 def test_physiologic_zeros(ctx, records):

@@ -400,6 +400,7 @@ class BuildTableParams(EmptyParams):
     concepts: list[ConceptColumn] = Field(default_factory=list)
     outcomes: list[str | ConceptColumn] = Field(default_factory=list)
     missing_components: MissingComponents = "available_criteria"
+    event_time_status: dict[str, str] = Field(default_factory=dict)
 
     def outcome_columns(self) -> list[ConceptColumn]:
         return [ConceptColumn(key=item) if isinstance(item, str) else item for item in self.outcomes]
@@ -1169,6 +1170,43 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     return res
 
 
+def _observation_audit(table, columns, semantics, pairs):
+    audits = {}
+    event_kinds = {"positive_only_event", "explicit_negative"}
+    binary_aggregations = {None, "min", "max", "first", "last", "any"}
+    for col in columns:
+        key = col.key
+        if col.aggregation in binary_aggregations and semantics.get(key) in event_kinds:
+            values = table[key]
+            audits[key] = dict(
+                observation_semantics="binary_event_presence",
+                n_total=len(table),
+                event_present_n=int(values.eq(1).sum()),
+                event_absent_n=int(values.eq(0).sum()),
+                invalid_pair_n=int((values.notna() & ~values.isin([0, 1])).sum()),
+            )
+    blocked = False
+    for key, status in pairs.items():
+        present, absent = table[status].eq(1), table[status].eq(0)
+        observed = table[key].notna()
+        time = pd.to_numeric(table[key], errors="coerce")
+        blocked |= bool((observed & ~np.isfinite(time).fillna(False)).any())
+        audits[key] = dict(
+            observation_semantics="conditional_event_time",
+            n_total=len(table),
+            eligible_event_n=int(present.sum()),
+            not_applicable_event_absent_n=int(absent.sum()),
+            observed_event_time_n=int((present & observed).sum()),
+            missing_event_time_n=int((present & ~observed).sum()),
+            before_origin_n=int((present & time.lt(0)).sum()),
+            contradictory_event_absent_with_time_n=int((absent & observed).sum()),
+        )
+    if not audits:
+        return {}
+    temporal = {"status": "blocked" if blocked else "ok"}
+    return dict(observation_semantics_audit=audits, temporal_validity_audit=temporal)
+
+
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
@@ -1179,6 +1217,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     terminal_outcomes = outcome_keys.union(_OUTCOMES, AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
+    concepts = [col for col in params.concepts if not _is_stay_outcome(col.key)]
+    eligible = {col.key for col in concepts}
+    pairs = params.event_time_status
+    if any(key == event or {key, event} - eligible for key, event in pairs.items()):
+        return _error("Bind distinct non-outcome concepts for event time and status.")
     hours = params.landmark_hours
     if (params.population.los_min_hours or 0) > (hours or 0):
         return ToolResult(
@@ -1531,6 +1574,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                             "icu_death_time_kind": timing}
                 rules["landmark"].update(time_columns=time_columns, icu_death_time_kind=timing)
             non_missing = {key: int(table[key].count()) for key in keys}
+            audit = {}
+            if ctx.private_dir:
+                audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
             public.extend(
@@ -1552,6 +1598,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         "cohort_flow": exact,
                         "n_rows": len(table),
                         "non_missing": non_missing,
+                        **audit,
                     },
                     private_dir=ctx.private_dir,
                 )

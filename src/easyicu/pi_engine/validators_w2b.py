@@ -35,6 +35,7 @@ from easyicu.research_agent.audits.figures import FigureSourceDataValidator
 from easyicu.research_agent.audits.publication import PublicationClaimAuditor, ReplicationDesignAuditor
 from easyicu.research_agent.schema import PaperProfile
 from easyicu.research_agent.audits.validators import ConceptUsageAuditor
+from easyicu.research_agent.authority.filesystem import AuthorityFilesystemError
 from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
 from easyicu.research_agent.canonical_json import canonical_json
 from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
@@ -76,7 +77,7 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
-from .receipts import read_analysis, read_builder_definitions
+from .receipts import private_flow, read_analysis, read_builder_definitions
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
 from .guard import safe_file_part
@@ -337,7 +338,10 @@ def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
     ):
         findings.append(_finding("event_time_before_origin_reported", "Some reported event times precede the declared origin.",
                                  "Resolve their eligibility against the recorded origin and protocol.", _SUMMARY, severity="warning"))
-    return _feedback(findings)
+    result = _feedback(findings)
+    blocking = any(finding["severity"] == "error" for finding in findings)
+    result.data["review_status"] = "blocked" if blocking else "pass"
+    return result
 
 
 def _zeros(params: _Context, _ctx: ToolContext) -> ToolResult:
@@ -864,7 +868,6 @@ def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
 
 
 _MISSING_PRODUCERS = {
-    "event_semantics": "R3 aggregate audit (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
     "target_trial": "typed population/context record (G4b)",
@@ -874,6 +877,7 @@ _MISSING_PRODUCERS = {
 }
 _QUESTION_PRODUCER = "typed question/requirement record (G2/G7)"
 _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
+    "event_semantics",
     "question_requirements",
     "typed_requirement",
     "aggregations",
@@ -1061,6 +1065,12 @@ def _record_inputs(name, ctx, notes):
     if name == "dictionary_drift":
         key = "concept_dict_fingerprint"
         return {"manifest": {key: _need(latest.get(key), key)}}
+    if name == "event_semantics":
+        build = _need(latest or None, "R3 aggregate audit (G4b)")
+        if ctx.private_dir:
+            with suppress(AuthorityFilesystemError):
+                build = build | private_flow(ctx.private_dir, Path(build["path"]).stem)
+        return {"summary": build}
     try:
         protocol = latest_protocol(ctx)
     except FileNotFoundError:
