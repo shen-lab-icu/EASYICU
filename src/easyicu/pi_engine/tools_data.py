@@ -270,6 +270,12 @@ def bind_snapshot(
 class SearchParams(EmptyParams):
     query: str = Field(min_length=1, max_length=120)
     limit: int = Field(default=10, ge=1, le=30)
+    strategy: Literal["search", "construct_answerability"] = "search"
+    database: str | None = Field(default=None, min_length=1, max_length=40)
+    table_path: str | None = Field(
+        default=None,
+        description="For construct answerability, a workspace Parquet under tables/.",
+    )
 
 
 class GetParams(EmptyParams):
@@ -491,7 +497,42 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
     }
 
 
+def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResult:
+    from easyicu.research_agent.discovery.idea_mining_construct_answerability import (
+        assess_research_construct,
+    )
+
+    available = None
+    if params.table_path is not None:
+        path = Path(params.table_path)
+        if (
+            path.parts[:1] != ("tables",)
+            or ".." in path.parts
+            or path.suffix != ".parquet"
+        ):
+            return _error("Select a workspace Parquet table under tables/.")
+        try:
+            with SecureDirectory(ctx.workspace / path.parent) as directory:
+                flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                with os.fdopen(directory.open(path.name, flags), "rb") as handle:
+                    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                        raise OSError("regular file required")
+                    available = pq.ParquetFile(handle).schema_arrow.names
+        except (OSError, ValueError):
+            return _error("The workspace Parquet schema could not be read.")
+    result = assess_research_construct(
+        params.query,
+        database=params.database or ctx.source.get("database"),
+        available_concepts=available,
+    )
+    return ToolResult(
+        status="ok", summary="Construct answerability.", data=result.to_dict()
+    )
+
+
 def _search(params: SearchParams, ctx: ToolContext) -> ToolResult:
+    if params.strategy == "construct_answerability":
+        return _construct_answerability(params, ctx)
     profile = _profile(ctx)
     query = params.query.strip().lower()
     registered = matching_concept_variants(query)
