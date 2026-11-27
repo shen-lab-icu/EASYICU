@@ -714,7 +714,8 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     for call in journal.get("analyses", ()):
         arguments = {**(call.get("arguments") or {}), **(call.get("effective_arguments") or {})}
         table = arguments.pop("table_path", None)
-        for key in ("matching", "weighting", "balance_summary", "tte_methods"):
+        keys = ("assessable_subset", "ci_method")
+        for key in ("matching", "weighting", "balance_summary", "tte_methods", *keys):
             if key in call:
                 arguments[key] = call[key]
         source = f" on **{table}**" if table else ""
