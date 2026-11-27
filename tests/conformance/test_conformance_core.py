@@ -309,3 +309,32 @@ def test_grid_reconciliations_are_excluded_from_causal_discrepancies():
                   grid_hour=1, absolute=1 / 60, relative=0)
     assert row["counts"]["grid"] == 10
     assert row["counts"]["alternative"] == 0
+
+
+@pytest.mark.parametrize("concept,key", [("ck_max_stock", "ck"), ("neut_abs_max_stock", "neut_abs")])
+def test_stock_windows_include_hour_24(monkeypatch, concept, key):
+    from types import SimpleNamespace
+
+    from easyicu.pi_engine import tools_data
+    from tools.conformance import core
+
+    spec = next(spec for spec in core.discover() if spec.name == concept)
+    frame = pd.DataFrame({
+        core.ID: [1, 1, 1, 1],
+        "charttime": pd.Series([-7.0, -6.0, 24.0, 24.01], dtype="float32"),
+        key: [90.0, 10.0, 20.0, 99.0],
+    })
+    item = SimpleNamespace(data=frame, index_column="charttime", value_column=key)
+
+    def load(*args, **kwargs):
+        return {key: item}
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    ctx = SimpleNamespace(source=None, load=load)
+    batch = pd.Index([1], name=core.ID)
+    results, errors = {side: [] for side in (("L1", "L2") if spec.l1 else ("L2",))}, {}
+
+    core.run_layers(ctx, spec, batch, results, errors)
+
+    assert errors == {}
+    assert all(series[0].loc[1] == 20.0 for series in results.values())

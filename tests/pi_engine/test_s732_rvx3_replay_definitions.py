@@ -56,7 +56,7 @@ def test_replicate_reports_diffs_and_enforces_frozen_fields(tmp_path, monkeypatc
     monkeypatch.setattr(tools_replication, "_coverage", lambda *_: {})
     monkeypatch.setattr(tools_replication, "read_builder_definitions", lambda _: [{"path": "tables/syn.parquet", "definitions": [BASE_REC]}])
     col = ConceptColumn(key="syn_x", window=Window(start_hours=0, end_hours=24) if froze_window else None, aggregation="mean" if froze_window else None)
-    monkeypatch.setattr(tools_replication, "latest_protocol", lambda _: SimpleNamespace(method=SimpleNamespace(arguments={"table_path": "tables/syn.parquet"}), endpoints=None, table=lambda: SimpleNamespace(concepts=[col])))
+    monkeypatch.setattr(tools_replication, "latest_protocol", lambda *_: SimpleNamespace(method=SimpleNamespace(arguments={"table_path": "tables/syn.parquet"}), endpoints=None, table=lambda: SimpleNamespace(concepts=[col])))
     eff = _Effect(n=30, estimate=1.5, ci_low=1.1, ci_high=2.0, measure="OR")
     monkeypatch.setattr(registry, "dispatch", lambda t, *_: {"status": "ok", "data": {"path": "tables/syn.parquet", "n_rows": 30, "definitions": [target]}} if t == "pe_data_build_table" else {"status": "ok", "data": {"estimates": [{"id": "m_1", "label": "syn_x", "supported": True, **eff.model_dump()}]}})
     res = tools_replication._replicate("db_b", ctx, {"table": {"name": "syn"}, "arguments": {"table_path": "tables/syn.parquet"}, "tool": "pe_methods_logistic"}, {"id": "m_1", "label": "syn_x"}, eff)
