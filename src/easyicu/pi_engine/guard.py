@@ -494,7 +494,15 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         return _blocked()
     code = payload.get("error_code")
     if status == "error" and isinstance(code, str) and code in _SANDBOX_BLOCKS:
-        return _blocked(code, files)
+        blocked, decision = _blocked(code, files)
+        if code == "sandbox_artifact_blocked":
+            reason = data.get("reason")
+            blocked["data"] = {
+                "reason": reason
+                if isinstance(reason, str) and reason in _REASONS
+                else "unsafe_artifact",
+            }
+        return blocked, decision
     if status == "error" and code == "sandbox_output_rejected":
         blocked, decision = _blocked(code)
         reason = data.get("reason")

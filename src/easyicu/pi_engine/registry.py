@@ -434,7 +434,11 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 sandbox_block = code in guard._SANDBOX_BLOCKS
                 files = guarded["files"] if sandbox_block else []
                 code = code if sandbox_block else "privacy_blocked"
-                guarded = _err(code, "The PI engine guard withheld this tool result.")
+                guarded = _err(
+                    code,
+                    "The PI engine guard withheld this tool result.",
+                    guarded["data"] if code == "sandbox_artifact_blocked" else None,
+                )
                 if files:
                     guarded["files"] = files
         elif status not in ("passed", "redacted"):
