@@ -7,10 +7,14 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from easyicu import api
 from easyicu.concept import ConceptResolver, _apply_callback
 from easyicu.config import load_src_cfg
 from easyicu.datasource import ICUDataSource, _close_duckdb_connections
+from easyicu.pi_engine.tools_data import Population, _select_stays
 from easyicu.resources import load_dictionary
+
+RAW_AGE_PIN = {"age": "raw_anchor_age"}
 
 
 @pytest.fixture
@@ -155,3 +159,39 @@ def test_parquet_public_load_changes_only_age_from_the_previous_mapping(records,
         for loader in loaders:
             loader.datasource.clear_cache()
         _close_duckdb_connections()
+
+
+@pytest.mark.parametrize("missing", [None, "anchor_year", "anchor_age"])
+def test_raw_age_pin_changes_the_column_and_preserves_age_bounds(
+    records, tmp_path, missing
+):
+    if missing:
+        records["patients"].loc[2, missing] = None
+    for name, frame in records.items():
+        frame.to_parquet(tmp_path / f"{name}.parquet", index=False)
+    options = dict(source="miiv", data_path=tmp_path, verbose=False)
+    adjusted = api.load_concept_cached("age", **options).set_index("stay_id").age
+    raw = api.load_concept_cached("age", definition_versions=RAW_AGE_PIN, **options)
+    raw = raw.set_index("stay_id").age
+    assert adjusted.loc[[101, 102, 201]].tolist() == [65, 66, 91]
+    assert raw.loc[[101, 102, 201]].tolist() == [60, 60, 91]
+    assert pd.isna(adjusted.get(301)) if missing else adjusted.loc[301] == 93
+    assert pd.isna(raw.get(301)) if missing == "anchor_age" else raw.loc[301] == 88
+    stays, _ = _select_stays(Population(age_min=65, age_max=90), "miiv", tmp_path)
+    assert sorted(stays) == [101, 102]
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_raw_age_pin_rejects_before_scan(tmp_path, monkeypatch, cached):
+    def no_scan(*args, **kwargs):
+        pytest.fail("reached source access")
+
+    monkeypatch.setattr(api.concepts, "_get_global_loader", no_scan)
+    monkeypatch.setattr(api, "_data_path_fingerprint", no_scan)
+    load = api.load_concept_cached if cached else api.load_concepts
+    key = "source" if cached else "database"
+    options = {"data_path": tmp_path, "definition_versions": RAW_AGE_PIN}
+    with pytest.raises(ValueError, match="MIMIC-IV"):
+        load("age", **{key: "eicu", **options})
+    with pytest.raises(ValueError, match="conflicts with raw_age"):
+        load("age", raw_age=False, **{key: "miiv", **options})

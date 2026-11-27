@@ -350,7 +350,7 @@ def test_discovery_versions_mapping_is_checked_per_entry(ctx, monkeypatch, overr
     ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
     key = "crrt_mode_input"
     definition_row = tools_data._definition_row
-    versions = {key: resources.registered_definition(key).definition_version, "sofa2": 2025, **overrides}
+    versions = {key: resources.registered_definition(key).definition_version, "sofa2": resources.registered_definition("sofa2").definition_version, **overrides}
     monkeypatch.setattr(
         tools_data, "_definition_row",
         lambda profile, key: definition_row(profile, key) | {"definition_versions": versions},
