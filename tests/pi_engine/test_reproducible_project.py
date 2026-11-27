@@ -43,7 +43,7 @@ def _source(path, extra=0):
     people = dict(subject_id=ids)
     stays = dict(people, hadm_id=ids, stay_id=ids, intime=start)
     admission = dict(people, hadm_id=ids, admittime=start)
-    patients = dict(people, anchor_age=[30 + i % 17 for i in range(n)])
+    patients = dict(people, anchor_age=[30.0 + i % 17 for i in range(n)])
     patients.update(anchor_year=start.year, gender=["F"] * (n - 5) + ["M"] * 5)
     patients["synthetic_extra"] = CANARIES[2] + CANARIES[3]
     tables = {
@@ -192,6 +192,13 @@ def test_refusals_preserve_legacy_artifacts(tmp_path, native):
     assert result["data"]["project_error_code"] == "project_cross_database"
     assert ARCHIVE not in result["files"]
     assert [(ctx.workspace / name).read_bytes() for name in outputs] == legacy
+    for params in (
+        {"exposure_summaries": {"marker": {"denominator": None}}},
+        {"interval_metadata": {"contrast": {"level": 0.95, "method": "Wald"}}},
+    ):
+        result = dispatch_recorded("pe_export_package", params, ctx)
+        assert result["data"]["project_error_code"] == "project_unattributed_numbers"
+        assert ARCHIVE not in result["files"]
     result = dispatch_recorded(
         "pe_export_package",
         {"outcomes": {"manual": {"denominator": 40, "statistics": {"mean": 3.25}}}},
@@ -246,3 +253,54 @@ def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, nati
     result = _rerun(project)
     assert result.returncode and result.stderr.strip() == "project_invalid"
     assert not (project / "aggregate.json").exists()
+
+
+def test_refuses_frozen_multi_endpoint_amendment(tmp_path, native):
+    ctx, _ = native
+    project = _unpack(tmp_path, ctx)
+    ctx = replace(ctx, config=EngineConfig(engine="pi"))
+    recipe = json.loads((project / "analysis/recipe.json").read_bytes())
+    tool, arguments = recipe["calls"][-1]
+    endpoint = dict(priority="primary", kind="descriptive", measure="proportion")
+    spec = dict(
+        idea_id="initial",
+        discovery_db="miiv",
+        population={},
+        covariates=[{"key": "sex"}],
+        outcome={"key": "age"},
+        method=dict(tool=tool, arguments=arguments),
+    )
+    spec["endpoints"] = [
+        endpoint | {"id": name, "outcome": {"key": key}}
+        for name, key in (("mean-age", "age"), ("length of stay", "los_icu"))
+    ]
+    for args in (spec, spec | {"idea_id": "amended", "amends": "initial"}):
+        frozen = dispatch_recorded("pe_spec_freeze", args, ctx)
+        assert frozen["status"] == "ok", frozen.get("error_code")
+    result = dispatch_recorded("pe_export_package", {}, ctx)
+    assert result["status"] == "ok"
+    assert result["data"]["project_error_code"] == "project_frozen_protocol"
+    assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+    recipe["calls"].insert(0, ["pe_spec_freeze", spec])
+    (project / "analysis/recipe.json").write_text(json.dumps(recipe))
+    assert _rerun(project).stderr.strip() == "project_frozen_protocol"
+
+
+@pytest.mark.parametrize("age_min", [None, 41, 100])
+def test_refuses_unprojected_delivery(native, age_min):
+    ctx, _ = native
+    if age_min is not None:
+        ctx = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 11}))
+        args = dict(
+            name="analysis", population={"age_min": age_min}, concepts=[{"key": "age"}]
+        )
+        assert dispatch_recorded("pe_data_build_table", args, ctx)["status"] == "ok"
+        args, code = {"mode": "replace", "cohort_flow": []}, "project_missing_reasons"
+    else:
+        args = {"definitions": [{"key": "age", "role": "outcome"}]}
+        code = "project_delivery_projection"
+    assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
+    result = dispatch_recorded("pe_export_package", {}, ctx)
+    assert result["status"] == "ok"
+    assert result["data"]["project_error_code"] == code
+    assert ARCHIVE not in result["files"]

@@ -17,8 +17,8 @@ from easyicu.api.concepts import registered_definition_versions
 from easyicu.concept.definition_identity import resolve_definition_id
 from easyicu.research_agent.canonical_json import canonical_json_bytes as encode
 from easyicu.research_agent.canonical_json import canonical_sha256 as digest
-from easyicu.research_agent.canonical_json import sha256_bytes, sha256_file
 from easyicu.research_agent import concept_dict_audit
+from easyicu.research_agent.canonical_json import sha256_bytes, sha256_file
 
 from . import contracts, guard, receipts
 from . import tools_data as data
@@ -38,8 +38,9 @@ _SCHEMA = "easyicu.reproducible_project/1"
 _STACK = "easyicu numpy pandas scipy statsmodels scikit-learn pyarrow duckdb patsy pydantic lifelines matplotlib".split()
 _FORBIDDEN_PATH = re.compile(r"baseline_s2432|build_ref|eval_design_s2432")
 _DATA_DEPENDENT = ("absence_assessment", "criterion_combinations", "availability")
-_PROTOCOL_FIELDS = {"idea_id", *contracts.ENDPOINT_LABELS}
+_PROTOCOL_FIELDS = {"idea_id", "spec_hash", *contracts.ENDPOINT_LABELS}
 _VERSIONS = "definition_version_unavailable"
+_FROZEN = "project_frozen_protocol"
 
 
 class Refusal(ValueError):
@@ -99,13 +100,15 @@ def _recipe(ctx, document, journal, database):
     builds = journal["builder_definitions"]
     paths = [build["path"] for build in builds]
     calls, outputs, disclosures = [], [], []
-    seen, frozen = {}, set()
+    seen = {}
     for row in journal["analyses"]:
         tool, args = row["tool"], row.get("arguments")
         if tool == "pe_sandbox_run_python":
             raise Refusal("project_sandbox_code")
         if _db(row["database"]) != database:
             raise Refusal("project_cross_database")
+        if any(row.get(field) is not None for field in _PROTOCOL_FIELDS):
+            raise Refusal(_FROZEN)
         cutoff = row["builder_definition_count"]
         if type(cutoff) is not int or not 0 < cutoff <= len(paths):
             raise ValueError
@@ -118,14 +121,6 @@ def _recipe(ctx, document, journal, database):
             disclosures.append(builds[i])
             outputs.append({})
             seen[path] = i
-        if row.get("idea_id") or row.get("spec_hash"):
-            spec = latest_protocol(ctx, path, row)
-            if spec.idea_id not in frozen:
-                calls.append([_FREEZE, spec.model_dump(mode="json")])
-                outputs.append({})
-                frozen.add(spec.idea_id)
-            args = args | {"idea_id": spec.idea_id}
-            args.pop("spec_hash", None)
         calls.append([tool, args])
         outputs.append(row)
     if any(path in seen and seen[path] < i for i, path in enumerate(paths)):
@@ -152,11 +147,13 @@ def _recipe(ctx, document, journal, database):
 
 def _preflight(recipe, config, database):
     tools = {spec.name: spec for spec in all_tools(config)}
-    tables, frozen, versions = set(), set(), []
+    tables, versions = set(), []
     methods = set()
     if set(recipe) != {"calls", "estimates", "tables"}:
         raise ValueError
     for i, (tool, args) in enumerate(recipe["calls"]):
+        if tool == _FREEZE or _PROTOCOL_FIELDS & args.keys():
+            raise Refusal(_FROZEN)
         spec = tools[tool]
         if tool == _BUILD:
             try:
@@ -164,20 +161,10 @@ def _preflight(recipe, config, database):
             except (KeyError, ValueError) as exc:
                 raise Refusal(_VERSIONS) from exc
             tables.add(f"tables/{args['name']}.parquet")
-        elif tool == _FREEZE:
-            idea = spec.params.model_validate(args)
-            if idea.idea_id in frozen or idea.amends not in frozen | {None}:
-                raise ValueError
-            frozen.add(idea.idea_id)
         else:
             if spec.group != "methods" or args["table_path"] not in tables:
                 raise ValueError
-            if args.get("idea_id") not in frozen | {None}:
-                raise ValueError
-            receipts.endpoint_labels(args)
-            spec.params.model_validate(
-                {k: args[k] for k in args.keys() - _PROTOCOL_FIELDS}
-            )
+            spec.params.model_validate(args)
             methods.add(i)
     if not methods:
         raise ValueError
@@ -246,8 +233,20 @@ def export_project(ctx, document, params):
             or document.min_cell != ctx.config.min_cell
         ):
             raise Refusal("project_unattributed_numbers")
+        if latest_protocol(ctx) is not None:
+            raise Refusal(_FROZEN)
         if document.cohort_flow != delivery._builder_flow(ctx):
             raise Refusal("project_unattributed_numbers")
+        projected = delivery._delivery_results(document, params, ctx)
+        extras = ("definition_keys", "intervals", "landmark_hours")
+        if document.figures or any(projected.get(key) for key in extras):
+            raise Refusal("project_delivery_projection")
+        if not document.cohort_flow or any(
+            not (key.startswith("cohort_flow.") and key.endswith(".excluded"))
+            or reason["code"] != "not_reported"
+            for key, reason in projected["missing_reasons"].items()
+        ):
+            raise Refusal("project_missing_reasons")
         recipe, outputs, builds = _recipe(ctx, document, journal, db)
         versions = _preflight(recipe, ctx.config, db)
         notes = _disclose(builds, versions)
