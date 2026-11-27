@@ -162,7 +162,7 @@ _OPTIONAL = frozenset({
     "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements", "definition_id",
 })
 _ABSENCE_FIELDS = ("absence", "absence_rule", "absence_assessment", "sepsis_definition")
-_OPTIONAL |= frozenset((*_ABSENCE_FIELDS, "defaults"))
+_OPTIONAL |= frozenset((*_ABSENCE_FIELDS, "defaults", "source_support", "timing"))
 
 
 def is_definition_record(value: object) -> bool:
@@ -249,7 +249,7 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
         record["null_reasons"] = dict.fromkeys(record["null_reasons"], "Population selection has no concept value.")
     elif semantics is None:
         record["null_reasons"]["absence_semantics"] = "No event absence policy applies."
-    for field in _ABSENCE_FIELDS:
+    for field in (*_ABSENCE_FIELDS, "source_support", "timing"):
         if field in producer:
             record[field] = producer[field]
     if not population:
@@ -287,7 +287,14 @@ def render_cohort(builds: list[dict]) -> str:
                     ("- {criterion_id} {action} {key} ({missing_policy}). "
                      "n_before={n_before}, n_excluded={n_excluded}, n_remaining={n_remaining}").format(**rule)
                 )
-        population = next((record for record in build.get("definitions", ()) if record.get("key") == "population"), {})
+        population = next(
+            (
+                record
+                for record in build.get("definitions", ())
+                if record.get("population_rules")
+            ),
+            {},
+        )
         for field in ("population_rules", "index_stay", "criteria", "cohort_flow"):
             if field == "criteria" and criteria:
                 continue

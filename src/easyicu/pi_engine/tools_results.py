@@ -185,19 +185,37 @@ def _read_results(ctx: ToolContext) -> ResultsDocument:
         return ResultsDocument.model_validate(json.load(handle), context={"min_cell": ctx.config.min_cell})
 
 
-def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
+def _builder_flow(ctx: ToolContext, *, owned=False) -> list[FlowStep] | None:
     from .discovery_safeguards import latest_protocol
 
-    protocol = latest_protocol(ctx)
+    protocol = None
+    with suppress(FileNotFoundError):
+        protocol = latest_protocol(ctx)
     if protocol:
         path = protocol.method.arguments.get("table_path")
     else:
         analyses = reversed(read_analysis(ctx).get("analyses", []))
         paths = ((call.get("arguments") or {}).get("table_path") for call in analyses)
         path = next(filter(None, paths), None)
-    build = next((row for row in reversed(read_builder_definitions(ctx)) if path is None or row["path"] == path), {})
-    rules = next((row["population_rules"] for row in build.get("definitions", []) if row["key"] == "population"), {})
+    build = next(
+        (
+            row
+            for row in reversed(read_builder_definitions(ctx))
+            if path is None or row["path"] == path
+        ),
+        {},
+    )
+    rules = next(
+        (
+            row["population_rules"]
+            for row in build.get("definitions", [])
+            if row.get("population_rules")
+        ),
+        {},
+    )
     context = read_population_context(ctx, build["path"]) if build else None
+    if owned and context is None:
+        return None
     criteria = context["population"]["criteria"] if context else ()
     criteria_by_step = {item["criterion_id"]: item for item in criteria}
     flow = []
@@ -296,7 +314,10 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
                 updates[section] = list(indexed.values())
         try:
             merged = prior | updates
-            merged["cohort_flow"] = merged.get("cohort_flow") or _builder_flow(ctx)
+            if (builder_flow := _builder_flow(ctx, owned=True)) is not None:
+                merged["cohort_flow"] = builder_flow
+            elif not merged.get("cohort_flow"):
+                merged["cohort_flow"] = _builder_flow(ctx)
             merged["min_cell"] = max(prior.get("min_cell", 10), ctx.config.min_cell)
             document = ResultsDocument.model_validate(merged, context={"min_cell": ctx.config.min_cell})
             payload = _json_bytes(document.model_dump())

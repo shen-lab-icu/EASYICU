@@ -324,6 +324,14 @@ def record_analysis(
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
                     _record_concept_definitions(journal, definitions)
+                    if "population_context" in data:
+                        definitions = [
+                            row.copy()
+                            for row in definitions
+                            if row["key"] != "population"
+                        ]
+                        for row in definitions[1:]:
+                            row.pop("population_rules", None)
                     try:
                         fingerprint = {
                             "concept_dict_fingerprint": compute_concept_dict_fingerprint().to_dict()
@@ -336,15 +344,8 @@ def record_analysis(
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
-                            **{k: data[k] for k in ("population_context",) if k in data},
                             **{
-                                key: data[key]
-                                for key in (
-                                    "population_rules",
-                                    "index_stay",
-                                    "criteria",
-                                )
-                                if key in data
+                                k: data[k] for k in ("population_context",) if k in data
                             },
                             **fingerprint,
                             **{

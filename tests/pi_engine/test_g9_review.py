@@ -9,6 +9,7 @@ from easyicu.pi_engine import tools_results, validators_w2b
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import catalog, dispatch
 from easyicu.research_agent.literature import CitationRecord
+from test_g4bb2_builder_audits import attach_context
 
 TABLE = "tables/synthetic.parquet"
 JOURNAL = "receipts/analysis_calls.json"
@@ -103,6 +104,15 @@ def records(ctx):
         "columns": {},
         "cohort_flow": {"eligible": {"n": "<10"}},
     }
+    variables = {
+        row["key"]: {
+            "dtype": "unknown",
+            "role": "other",
+            **{k: v for k, v in row.items() if k != "key"},
+        }
+        for row in build["definitions"][1:]
+    }
+    attach_context(ctx, build, variables)
     journal = {"tables": {TABLE: {}}, "builder_definitions": [build], "analyses": []}
     write(ctx, JOURNAL, journal)
     return protocol, journal
@@ -194,7 +204,7 @@ def test_projection_works_without_results_question_or_exact_count(
         == []
     )
     (context,) = captured
-    assert context.cohort.provenance["recorded_n_stays"] == "<10"
+    assert context.cohort.provenance == {"rounded_n": None, "suppressed": True}
     assert context.primary_exposure == "signal"
     assert context.variable("signal").unit_normalization == "exposure_group"
     assert context.variable("score").is_ordinal

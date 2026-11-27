@@ -101,6 +101,8 @@ def _identifier(key: str) -> bool:
 
 def _time_key(key: str) -> bool:
     nk = _normalize(key)
+    if key == "tte_time_zero@1":
+        return False
     return _TIME_OK.search(nk) is None and _TIME_KEY.search(nk) is not None
 
 
@@ -353,8 +355,19 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 for k, q in zip(ks, _suppress_complementary(rk, pk, minimum, c, p, 2)):
                     result[k][sk] = q
         tag = f"<{minimum}"
-        if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
-            landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
+        if (any(isinstance(cell, str) for cell in counts.values())) or (
+            tag in counts.values()
+        ):
+            landmark_fields = (
+                _landmark_build_fields(result)
+                if depth == 0 and "n_rows" in counts
+                else ()
+            )
+            if builder:
+                landmark_fields += (
+                    "observation_semantics_audit",
+                    "registered_exact_zero_counts",
+                )
             result = {
                 key: item
                 for key, item in result.items()

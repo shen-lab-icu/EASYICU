@@ -100,8 +100,18 @@ def test_time_zero_bounds_eligibility_and_is_rendered(synthetic):
         "time_zero_hours": 6.0,
         "binding_policy": "candidate",
     }
-    assert record["variables"]["age"] == {"dtype": "bool", "role": "concept"}
-    assert set(record["definitions"]) == {"tte_eligibility_order@1", "tte_anchor@1"}
+    assert record["variables"]["age"] == {
+        "dtype": "bool",
+        "role": "concept",
+        "source_concept": "age",
+    }
+    assert set(record["definitions"]) == {
+        "tte_eligibility_order@1",
+        "tte_anchor@1",
+        "tte_time_zero@1",
+        "tte_strategy_assignment@1",
+        "tte_followup_origin@1",
+    }
     text = methods(synthetic)
     assert "tte_anchor@1" in text and "Hernán" in text
     assert "candidate" in text and "with strategy assignment" not in text

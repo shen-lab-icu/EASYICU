@@ -38,9 +38,18 @@ from easyicu.research_agent.audits.validators import ConceptUsageAuditor
 from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
 from easyicu.research_agent.canonical_json import canonical_json
 from easyicu.research_agent.concept_dict_audit import verify_recorded_dict_match
-from easyicu.research_agent.contracts.product_files import DeliveryRequest, HostDeliveryKind, delivery_requests
-from easyicu.research_agent.gates import figure_privacy, interval_method, method_compatibility, preflight, visual_qa
-from easyicu.research_agent.icu_rules import classify_variable
+from easyicu.research_agent.contracts.product_files import (
+    DeliveryRequest,
+    HostDeliveryKind,
+    delivery_requests,
+)
+from easyicu.research_agent.gates import (
+    figure_privacy,
+    interval_method,
+    method_compatibility,
+    preflight,
+    visual_qa,
+)
 from easyicu.research_agent.literature import LiteratureBundle
 from easyicu.research_agent.planning.population_compile import compile_population
 from easyicu.research_agent.planning.population_spec import PopulationSpec
@@ -67,7 +76,6 @@ from easyicu.research_agent.schema import (
     RESEARCH_CONTEXT_SCHEMA_VERSION,
     AnalysisPlan,
     AnalysisStep,
-    ConceptDescriptor,
     EvidenceRecord,
     ReplicationDeviationReport,
     ResearchContext,
@@ -76,7 +84,8 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
-from .receipts import read_analysis, read_builder_definitions
+from .builder_context import to_research_context
+from .receipts import read_analysis, read_builder_definitions, read_population_context
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
 from .guard import safe_file_part
@@ -305,6 +314,7 @@ def _interval(_text: str, tree: ast.Module, _params: _Script) -> Iterator[_Findi
 
 
 _EVENT_ISSUES = {
+    "event_timing_indeterminate": "Event timing audit is indeterminate.",
     "observation_semantics_receipt_missing": "The missingness audit has no observation-semantics receipt.",
     "event_partition_incomplete": "The receipt lacks a complete event-presence partition.",
     "event_partition_not_closed": "The present and absent event counts do not reconcile.",
@@ -335,16 +345,47 @@ def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
     if any(metric.before_origin_n for metric in summary.metrics) and not any(
         issue.code == "event_time_before_origin" for issue in summary.issues
     ):
-        findings.append(_finding("event_time_before_origin_reported", "Some reported event times precede the declared origin.",
-                                 "Resolve their eligibility against the recorded origin and protocol.", _SUMMARY, severity="warning"))
+        findings.append(
+            _finding(
+                "event_time_before_origin_reported",
+                "Some reported event times precede the declared origin.",
+                "Resolve their eligibility against the recorded origin and protocol.",
+                _SUMMARY,
+                severity="warning",
+            )
+        )
+    codes = set()
+    for receipt in receipts:
+        if isinstance(receipt, dict):
+            codes.update(receipt.get("findings", ()))
+    for code in sorted(codes & _EVENT_ISSUES.keys()):
+        findings.append(
+            _finding(
+                code,
+                _EVENT_ISSUES[code],
+                fix,
+                _SUMMARY,
+                severity="warning" if code == "event_timing_indeterminate" else "error",
+            )
+        )
     return _feedback(findings)
 
 
-def _zeros(params: _Context, _ctx: ToolContext) -> ToolResult:
+def _zeros(params: _Context, _ctx: ToolContext, *, recorded=None) -> ToolResult:
+    items = (
+        manuscript_quality._physiologic_zero_open_items(params.context)
+        if recorded is None
+        else filter(None, recorded.values())
+    )
     return _feedback(
-        _finding("registered_physiologic_exact_zero", "A registered measurement has potentially impossible recorded zeros.",
-                 "Check source coding and disclose the unresolved measurement issue.", _CONTEXT, severity="warning")
-        for _ in manuscript_quality._physiologic_zero_open_items(params.context)
+        _finding(
+            "registered_physiologic_exact_zero",
+            "A registered measurement has potentially impossible recorded zeros.",
+            "Check source coding and disclose the unresolved measurement issue.",
+            _CONTEXT,
+            severity="warning",
+        )
+        for _ in items
     )
 
 
@@ -873,6 +914,10 @@ _MISSING_PRODUCERS = {
     "calibration_direction": "typed estimate-direction record (G5)",
 }
 _QUESTION_PRODUCER = "typed question/requirement record (G2/G7)"
+_AUDIT_SLOT = {
+    "event_semantics": "observation_semantics_audit",
+    "physiologic_zeros": "registered_exact_zero_counts",
+}
 _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
     "question_requirements",
     "typed_requirement",
@@ -912,48 +957,6 @@ def _need(value, producer):
     if value is None:
         raise _MissingRecord(producer)
     return value
-
-
-def _record_context(build, question, protocol):
-    n = next(reversed((build.get("cohort_flow") or {}).values()), {}).get("n")
-    outcome = protocol.outcome.key
-    variables = []
-    for row in build["definitions"]:
-        key = row["key"]
-        if key == "population":
-            continue
-        col = row | build.get("columns", {}).get(key, {})
-        dtype = col.get("dtype", "unknown")
-        hint = classify_variable(key, dtype)
-        fields = ConceptDescriptor.model_fields.keys() & col.keys()
-        variable = {field: col[field] for field in fields}
-        if variable.get("is_ordinal"):
-            variable.setdefault("role", "ordinal_score")
-        for (
-            field
-        ) in "role is_ordinal ordinal_levels valid_range aggregation_default".split():
-            variable.setdefault(field, getattr(hint, field))
-        rules = row.get("rule_elements", {}).values()
-        description = " ".join(r["disclosure"] for r in rules if r["applied"])
-        variable.update(name=key, unit=col.get("unit") or col.get("units") or hint.unit)
-        variable.update(dtype=dtype, description=description)
-        if key == outcome:
-            variable["role"] = "outcome"
-        variables.append(variable)
-    return {
-        "research_question": question,
-        "cohort": {
-            "cohort_name": Path(build["path"]).stem,
-            "database": protocol.discovery_db,
-            "n_stays": n if isinstance(n, int) else 0,
-            "provenance": {
-                "recorded_n_stays": n,
-            },
-        },
-        "target_outcome": outcome,
-        "primary_exposure": protocol.exposure.key if protocol.exposure else None,
-        "variables": variables,
-    }
 
 
 def _missing(producer):
@@ -1041,7 +1044,7 @@ def _record_inputs(name, ctx, notes):
         _need(_optional_results(ctx), producer)
         return {"claims": [], "evidence_by_path": {}}
     sensitivity = name in {"sensitivity_counts", "robustness_independence"}
-    if producer and not sensitivity:
+    if producer and not sensitivity and name not in _AUDIT_SLOT:
         raise _MissingRecord(producer)
     if name == "literature_completeness":
         document = _need(_optional_results(ctx), _RESULTS)
@@ -1061,18 +1064,23 @@ def _record_inputs(name, ctx, notes):
     if name == "dictionary_drift":
         key = "concept_dict_fingerprint"
         return {"manifest": {key: _need(latest.get(key), key)}}
-    try:
-        protocol = latest_protocol(ctx)
-    except FileNotFoundError:
-        protocol = None
-    _need(protocol, producer or "pe_spec_freeze")
-    table = protocol.method.arguments.get("table_path")
-    build = _need(
-        next((r for r in reversed(builds) if r["path"] == table), None),
-        producer or "pe_data_build_table",
+    protocol = latest_protocol(ctx)
+    table = (
+        protocol.method.arguments.get("table_path") if protocol else latest.get("path")
     )
+    build = next((r for r in reversed(builds) if r["path"] == table), {})
+    if name in _AUDIT_SLOT:
+        typed = build.get("population_context")
+        if typed and read_population_context(ctx, table) != typed:
+            raise _MissingRecord(producer)
+        audit = _need(build.get(_AUDIT_SLOT[name]), producer)
+        if name == "event_semantics":
+            return {"summary": {"observation_semantics_audit": audit}}
+        return {"_audit": audit}
+    _need(protocol, producer or "pe_spec_freeze")
+    record = _need(read_population_context(ctx, table), "pe_data_build_table")
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
-    context = _record_context(build, question, protocol)
+    context = to_research_context(record, Path(table), protocol, question)
     if sensitivity:
         _need(protocol.sensitivity_variants, producer)
         columns = {variable["name"] for variable in context["variables"]}
@@ -1240,6 +1248,8 @@ def _run_recorded(name, legacy, run, params, ctx):
                 except ValidationError:
                     raise _MissingRecord(_QUESTION_PRODUCER) from None
                 return _typed_findings(part.decision for part in parts)
+            if name == "physiologic_zeros":
+                return _zeros(None, ctx, recorded=recorded["_audit"])
             replay_status = recorded.pop("_replay_status", None)
             args.update(recorded)
         except _ReplayError as error:

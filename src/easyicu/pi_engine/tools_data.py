@@ -48,8 +48,20 @@ from easyicu.research_agent.acquisition.first_icu_stay import (
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.research_agent.concept_availability import availability_source_snapshot
-from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
-from easyicu.resources import matching_concept_variants, registered_definition, registered_variant_ids
+from easyicu.research_agent.methods.source_status import (
+    reconcile_conditional_event_time,
+)
+from easyicu.research_agent.research_context.builder import (
+    _registered_zero_bound_measurement,
+)
+from easyicu.research_agent.planning.treatment_capture import (
+    packaged_treatment_capture_registry,
+)
+from easyicu.resources import (
+    matching_concept_variants,
+    registered_definition,
+    registered_variant_ids,
+)
 from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores import icu_mortality
 from easyicu.scores.sepsis import suspected_infection_inputs, suspected_infection_mode
@@ -817,7 +829,12 @@ def _load_column(
                                         column.missing_components)
         frame = frame.assign(**{key: stage})
         if column.missing_components == "available_criteria":
-            owner["observed"] = observed.loc[in_window].set_axis(frame.loc[in_window, id_col])
+            owner["observed"] = observed.loc[in_window].set_axis(
+                frame.loc[in_window, id_col]
+            )
+    if aggregation == "max" and concept_declares_event_status(key, definition):
+        present = frame[key].eq(1) & hours.ge(start) & hours.le(end)
+        owner["event_hours"] = hours.loc[present].groupby(frame[id_col]).min()
     selected = frame.loc[in_window, [id_col, key]]
     if aggregation in {"first", "last"}:
         selected = selected.iloc[np.argsort(hours.loc[in_window].to_numpy(), kind="stable")]
@@ -1168,6 +1185,45 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     return res
 
 
+def _event_audit(values, clock, origin, ctx):
+    contradiction = values.eq(0) & clock.notna()
+    pairs = pd.DataFrame({"flag": values, "clock": clock.mask(contradiction)})
+    known = values.isin((0, 1))
+    audited = reconcile_conditional_event_time(
+        pairs.loc[known],
+        event_status_column="flag",
+        event_time_column="clock",
+        minimum_time=origin,
+    ).audit
+    absent, early = int(contradiction.sum()), audited["before_origin_n"]
+    codes = dict(event_absent_with_time=absent, event_time_before_origin=early)
+    findings = []
+    for code, count in codes.items():
+        if count:
+            findings.append(
+                code if count >= ctx.config.min_cell else "event_timing_indeterminate"
+            )
+    audited.update(
+        unsupported_unknown_n=int((~known).sum()), event_absent_with_time_n=absent
+    )
+    partition = {
+        key: _public_count(n, ctx) for key, n in audited.items() if type(n) is int
+    }
+    return {"partition": partition, "findings": findings}
+
+
+def _binding_event(ctx, params, path, candidates):
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx, path) if candidates else None
+    trial = protocol and protocol.target_trial
+    if trial and trial.time_zero.hours_after_icu_admission == params.landmark_hours:
+        keys = trial.treatment.concepts
+        if len(keys) == 1 and protocol.population == params.population:
+            return next(iter(candidates.intersection(keys)), None)
+    return None
+
+
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
@@ -1254,6 +1310,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
     relative = Path("tables") / f"{params.name}.parquet"
     absence_semantics = {}
+    event_audits, zero_counts, candidates = {}, {}, set()
     definitions = []
     landmark = {}
     try:
@@ -1477,13 +1534,44 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         owner.pop("observed", pd.DataFrame(columns=["creatinine", "urine", "rrt"], dtype=bool)),
                         stays, lambda n: _public_count(n, ctx),
                     )
-                window = {
-                    **column.window.model_dump(exclude={"clip"}),
-                    "basis": "hours_from_hospital_admission" if hospital_unit else "hours_from_icu_admission",
-                    "bounds": "half-open",
-                    "clip": clip_record,
-                    "builder_terminal_clipping": clip is not None,
-                } if column.window else "stay-level"
+                key, values = column.key, table[column.key]
+                first = owner.pop("event_hours", None)
+                if mode and mode != "coalesced":
+                    owner["source_support"] = "aki_criteria"
+                elif semantics in {"positive_only_event", "missing_is_unknown"}:
+                    owner["source_support"] = semantics
+                    clock = table[id_col].map(first if first is not None else {})
+                    if first is not None:
+                        owner["timing"] = "first_positive"
+                        start = column.window.start_hours
+                        if (
+                            positive_only
+                            and start <= 0
+                            and hours
+                            and stays
+                            and clock.eq(hours).all()
+                        ):
+                            candidates.add(key)
+                        clock = clock.where(clock.lt(column.window.end_hours))
+                    event_audits[key] = _event_audit(values, clock, hours or 0, ctx)
+                elif pd.api.types.is_numeric_dtype(
+                    values
+                ) and _registered_zero_bound_measurement(key):
+                    if count := int(values.eq(0).sum()):
+                        zero_counts[key] = _public_count(count, ctx)
+                window = (
+                    {
+                        **column.window.model_dump(exclude={"clip"}),
+                        "basis": "hours_from_hospital_admission"
+                        if hospital_unit
+                        else "hours_from_icu_admission",
+                        "bounds": "half-open",
+                        "clip": clip_record,
+                        "builder_terminal_clipping": clip is not None,
+                    }
+                    if column.window
+                    else "stay-level"
+                )
                 if isinstance(window, dict) and (pre := owner.pop("pre_icu_n", None)):
                     window["pre_icu_info"] = _pre_icu_info(column, pre, database, ctx)
                 definitions.append(definition_record(
@@ -1498,9 +1586,16 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 if _ICU_FOLLOWUP in time_columns:
                     keys.append(_ICU_FOLLOWUP)
                 table = table[[id_col, *keys]]
-                landmark = {"hours": hours, "time_origin": "icu_landmark", "time_columns": time_columns,
-                            "icu_death_time_kind": timing}
-                rules["landmark"].update(time_columns=time_columns, icu_death_time_kind=timing)
+                landmark = {
+                    "hours": hours,
+                    "time_origin": "icu_landmark",
+                    "time_columns": time_columns,
+                    "icu_death_time_kind": timing,
+                }
+                rules["landmark"].update(
+                    time_columns=time_columns, icu_death_time_kind=timing
+                )
+            event = _binding_event(ctx, params, relative.as_posix(), candidates)
             non_missing = {key: int(table[key].count()) for key in keys}
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
@@ -1548,6 +1643,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             "path": relative.as_posix(),
             "absence_semantics": absence_semantics,
             "definitions": definitions,
+            "observation_semantics_audit": event_audits,
+            "registered_exact_zero_counts": zero_counts,
             **({"advisories": advisories} if advisories else {}),
             **({"landmark": landmark} if landmark else {}),
             "n_rows": _public_count(len(table), ctx),
@@ -1566,7 +1663,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     )
     stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
     database = ctx.source["database"]
-    result.data.update(builder_context_fields(database, params, result.data, stamp))
+    result.data.update(
+        builder_context_fields(database, params, result.data, stamp, event)
+    )
     return result
 
 

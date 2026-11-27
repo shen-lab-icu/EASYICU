@@ -13,6 +13,7 @@ from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
 from easyicu.research_agent.bibliographic_metadata import CitationRecord
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.research_agent.literature import LiteratureBundle
+from test_g4bb2_builder_audits import attach_context
 
 SCRIPT = {"script_path": "code/analysis.py"}
 TABLE = "tables/synthetic.parquet"
@@ -207,6 +208,16 @@ def records(ctx):
         "manuscript/manuscript.md",
         "## Methods\n\nThe marker was defined as concentration above 8 mmol/L.\n",
     )
+    journal = json.loads((ctx.workspace / JOURNAL).read_text())
+    variables = {
+        v["name"]: {
+            "role": "other",
+            **{k: val for k, val in v.items() if k not in {"name", "description"}},
+        }
+        for v in context["variables"]
+    }
+    attach_context(ctx, journal["builder_definitions"][0], variables, 100)
+    write(ctx, JOURNAL, journal)
     return context, fingerprint
 
 
@@ -299,8 +310,7 @@ def test_event_semantics(ctx, records):
     )
     assert expected
     result = call(ctx, "event_semantics", {"from_records": True})
-    assert [item["code"] for item in result] == ["validator_input_missing"]
-    assert "R3 aggregate audit (G4b)" in result[0]["message"]
+    assert result == expected
 
 
 def test_physiologic_zeros(ctx, records):
@@ -313,8 +323,7 @@ def test_physiologic_zeros(ctx, records):
     expected = call(ctx, "physiologic_zeros", {"context": context})
     assert [item["code"] for item in expected] == ["registered_physiologic_exact_zero"]
     result = call(ctx, "physiologic_zeros", {"from_records": True})
-    assert [item["code"] for item in result] == ["validator_input_missing"]
-    assert "R3 aggregate audit (G4b)" in result[0]["message"]
+    assert result == expected
 
 
 def test_literature_completeness(ctx, records, monkeypatch):

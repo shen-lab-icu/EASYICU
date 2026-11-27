@@ -157,7 +157,10 @@ def _build(ctx, name, concepts):
     res = receipts.dispatch_recorded(
         "pe_data_build_table", {"name": name, "concepts": concepts}, ctx
     )
-    assert res["status"] == "ok" and res["guard"] == "passed", res
+    assert res["status"] == "ok", res
+    assert res["guard"] == "passed" or (
+        res["guard"] == "redacted" and res["data"]["observation_semantics_audit"]
+    ), res
     return {d["key"]: d for d in res["data"]["definitions"]}
 
 
