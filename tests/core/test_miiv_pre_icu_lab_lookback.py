@@ -14,6 +14,7 @@ import pytest
 
 from tests.support.bucket_storage import write_fixture_parquet
 
+from easyicu.api import load_concepts
 from easyicu.concept import ConceptResolver
 from easyicu.concept.loader import load_dictionary
 from easyicu.config import load_src_cfg
@@ -72,12 +73,14 @@ def _admissions():
     ], columns=["subject_id", "hadm_id", "admittime", "dischtime"])
 
 
-def _source(tmp_path):
+def _source(tmp_path, labs=None):
     write_fixture_parquet(_stays(), tmp_path / "icustays.parquet", index=False)
     _admissions().to_parquet(tmp_path / "admissions.parquet", index=False)
     directory = tmp_path / "labevents_bucket" / "bucket_id=0"
     directory.mkdir(parents=True)
-    write_fixture_parquet(_labs(), directory / "part.parquet", index=False)
+    write_fixture_parquet(
+        _labs() if labs is None else labs, directory / "part.parquet", index=False
+    )
     return ICUDataSource(load_src_cfg("miiv"), base_path=tmp_path, enable_cache=False)
 
 
@@ -131,3 +134,36 @@ def test_kdigo_input_receives_the_pre_icu_creatinine(tmp_path):
     value_col = next(c for c in frame.columns if c not in {"stay_id", "charttime"})
     assert sorted(frame[value_col].dropna()) == pytest.approx([0.7, 0.8])
     assert frame.charttime.min() >= -168
+
+
+@pytest.mark.parametrize(
+    ("interval", "aggregate", "times", "values"),
+    [
+        (None, False, [-168 + 1 / 60, -36, -36 + 20 / 60], [0.7, 0.8, 1.8]),
+        ("1h", None, [-168, -36], [0.7, 1.3]),
+    ],
+    ids=["native", "hourly"],
+)
+def test_kdigo_creatinine_alias_respects_the_public_grid(
+    tmp_path, interval, aggregate, times, values
+):
+    labs = _labs()
+    duplicate_hour = labs.iloc[[1]].assign(
+        charttime=labs.charttime.iloc[1] + pd.Timedelta(minutes=20), valuenum=1.8
+    )
+    _source(tmp_path, pd.concat([labs, duplicate_hour], ignore_index=True))
+    frame = load_concepts(
+        "kdigo_creatinine_input",
+        database="miiv",
+        data_path=tmp_path,
+        patient_ids={"stay_id": [101]},
+        interval=interval,
+        aggregate=aggregate,
+        merge=False,
+        r_compatible=False,
+        concept_workers=1,
+        parallel_workers=1,
+    )["kdigo_creatinine_input"].data.sort_values("charttime")
+
+    assert frame.charttime.tolist() == pytest.approx(times)
+    assert frame.kdigo_creatinine_input.tolist() == pytest.approx(values)
