@@ -1426,6 +1426,9 @@ OPT_IN_ONLY_CONCEPTS = frozenset(
     - {concept for concepts in CONCEPT_GROUPS_INTERNAL.values() for concept in concepts}
 )
 
+# Published dictionary concepts intentionally omitted from all default groups.
+UNGROUPED_PUBLISHED_OPT_IN_CONCEPTS = frozenset({"vancomycin_piperacillin_tazobactam"})
+
 
 
 def registered_concept_short_label(concept: str, *, language: str = "en", source_bound: bool = False) -> str | None:

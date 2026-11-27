@@ -22,6 +22,7 @@ from easyicu.concept.catalog import (
     CONCEPT_GROUPS_INTERNAL,
     FLUID_IO_CONCEPTS,
     HIDDEN_DICTIONARY_CONCEPTS,
+    UNGROUPED_PUBLISHED_OPT_IN_CONCEPTS,
 )
 
 
@@ -190,7 +191,7 @@ def test_web_catalog_groups_are_unique_and_complete() -> None:
     assert set(CONCEPT_GROUP_NAMES) >= set(CONCEPT_GROUPS_INTERNAL)
     assert len(grouped) == len(set(grouped))
     # C187 and S2997: the published co-exposure is intentionally opt-in.
-    assert set(CONCEPT_DICTIONARY) - set(grouped) == {"vancomycin_piperacillin_tazobactam"}
+    assert set(CONCEPT_DICTIONARY) - set(grouped) == UNGROUPED_PUBLISHED_OPT_IN_CONCEPTS
     assert set(grouped) <= set(CONCEPT_DICTIONARY)
 
 
