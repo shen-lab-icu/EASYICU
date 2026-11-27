@@ -13,6 +13,7 @@ from pydantic import AfterValidator, StrictBool, StrictFloat, StrictInt, model_v
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, StringConstraints, ValidationError, WithJsonSchema
 
 from easyicu.databases.profiles import get_database_profile
+from easyicu.pi_engine.definition_variants import stated_definitions
 from easyicu.research_agent.planning import question_requirements as questions
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
@@ -407,10 +408,19 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 _append(ctx, _LEDGER, deviation)
             _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
                                      "sha256": sha256_bytes(canonical.encode()), "timestamp": _utc_now()})
-    return ToolResult(status="ok", summary="Saved the immutable discovery spec.",
-                      data={"sha256": sha256_bytes(canonical.encode()),
-                            "negative_control_status": "declared" if spec.negative_control else "not_declared"},
-                      files=[relative])
+    advice = stated_definitions(spec.question or "", spec.discovery_db)
+    return ToolResult(
+        status="ok",
+        summary="Saved the immutable discovery spec.",
+        data={
+            "sha256": sha256_bytes(canonical.encode()),
+            "negative_control_status": "declared"
+            if spec.negative_control
+            else "not_declared",
+            **({"advisories": advice} if advice else {}),
+        },
+        files=[relative],
+    )
 
 
 def _registered_spec(ctx, idea, receipts):

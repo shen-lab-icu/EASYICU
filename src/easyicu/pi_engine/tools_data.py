@@ -63,6 +63,7 @@ from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition
 from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
+from .definition_variants import record_pinned_definitions, stated_definitions
 from .guard import safe_text
 from .receipts import read_analysis, update_failed_builds, write_cohort_flow
 
@@ -1519,6 +1520,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted, empty_cohort=not stays,
                 ))
+                record_pinned_definitions(definitions[-1], column.definition_versions)
             if hours is not None:
                 try:
                     time_columns = _landmark_followup(table, keys, [column.key for column in outcomes], hours)
@@ -1567,8 +1569,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     for column in columns:
         absence_semantics.pop(column.key + "\0", None)
     from .advisories import study_advisories as advise
+    from .discovery_safeguards import latest_protocol
 
     advisories = advise(params, ctx, len(table), non_missing, absence_semantics)
+    if protocol := latest_protocol(ctx):
+        advisories.update(stated_definitions(protocol.question or "", database))
     return ToolResult(
         status="ok",
         summary="Private ICU-stay analysis table written. Counts are rounded or suppressed.",
