@@ -14,6 +14,7 @@ from pydantic import TypeAdapter
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.runtime.platform_compat import secure_directory_tree
+from .builder_context import PopulationContextRecord, population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
@@ -153,6 +154,8 @@ class RunReceipt:
                         call.update(
                             definitions=data["definitions"], path=data.get("path")
                         )
+                        if population := data.get("population_context"):
+                            call["population_context"] = population
                         _record_concept_definitions(self._receipt, data["definitions"])
                 for rel in result.get("files", []):
                     path = public_file(self.run.workspace, rel)
@@ -214,7 +217,7 @@ def update_failed_builds(ctx: ToolContext, add=None, drop=None) -> None:
 def read_builder_definitions(ctx: ToolContext) -> list[dict]:
     journal = read_analysis(ctx)
     if "builder_definitions" in journal:
-        return journal["builder_definitions"]
+        return journal["builder_definitions"] or []
     return [
         call
         for call in (read_receipt(ctx.workspace) or {}).get("tools_called", [])
@@ -222,6 +225,20 @@ def read_builder_definitions(ctx: ToolContext) -> list[dict]:
         and call.get("tool") == "pe_data_build_table"
         and "definitions" in call
     ]
+
+
+def read_population_context(ctx: ToolContext, table_path: str) -> PopulationContextRecord | None:
+    for build in reversed(read_builder_definitions(ctx)):
+        if isinstance(build, dict) and build.get("path") == table_path:
+            try:
+                info = (ctx.workspace / table_path).lstat()
+            except OSError:
+                return None
+            context = population_context_from_build(build)
+            stamp = f"{info.st_ino:x}-{info.st_mtime_ns:x}"
+            if context and context.get("generation", "").partition("/")[2] == stamp:
+                return context
+    return None
 
 
 def endpoint_labels(arguments: Mapping[str, Any]) -> dict[str, str]:
@@ -319,6 +336,7 @@ def record_analysis(
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
+                            **{k: data[k] for k in ("population_context",) if k in data},
                             **{
                                 key: data[key]
                                 for key in (

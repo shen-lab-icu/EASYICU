@@ -17,7 +17,7 @@ from tests.support.urine_raw_source import _load, _source, _stays
     ).split(),
 )
 def test_resolves_current_definition(key):
-    version = {"kdigo_creat": "2012", "sofa2_cardio": "2025"}.get(key, "v1")
+    version = {"kdigo_creat": "2012", "sofa2_cardio": "2025-v2", "norepi_equiv": "v2", "vaso_ind": "v2"}.get(key, "v1")
     assert identity.resolve_definition_id(key) == f"{key}@{version}"
     assert identity.resolve_definition_id(key, version=version) == f"{key}@{version}"
 
