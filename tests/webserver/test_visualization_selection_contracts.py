@@ -81,7 +81,8 @@ def test_a_variable_mapped_in_some_databases_names_how_the_others_compute_it() -
     lineage = build_concept_lineage("anion_gap")
     mapped = {lane["database"] for lane in lineage["lanes"]}
     derived = {entry["database"] for entry in lineage["derived_in"]}
-    assert "aumc" in mapped and "miiv" in derived and not mapped & derived
+    assert {"aumc", "eicu", "miiv", "mimic"} <= mapped
+    assert "sic" in derived and not mapped & derived
     assert lineage["inputs"] == ["na", "cl", "bicar"]
     # A variable without declared inputs claims no derivation anywhere.
     lact = build_concept_lineage("lact")

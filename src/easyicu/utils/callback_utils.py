@@ -3383,6 +3383,25 @@ def eicu_rate_kg_callback(ml_to_mcg: float) -> Callable:
     
     return callback
 
+def eicu_rate_kg_literal_callback(ml_to_mcg: float):
+    """Scale literal eICU milligrams before the shared converter relabels the unit."""
+    convert = eicu_rate_kg_callback(ml_to_mcg)
+
+    def callback(frame, val_var, sub_var, weight_var, concept_name, data_source=None, patient_ids=None):
+        if sub_var in frame.columns and val_var in frame.columns:
+            labels = frame[sub_var].astype(str)
+            units = labels.str.extract(r"\(([^)]+)\)$", expand=False).fillna(labels)
+            milligrams = units.str.strip().str.lower().eq("mg/kg/min")
+            if milligrams.any():
+                frame = frame.copy()
+                frame[val_var] = pd.to_numeric(frame[val_var], errors="coerce").where(
+                    ~milligrams, lambda rates: rates * 1000
+                )
+        return convert(frame, val_var, sub_var, weight_var, concept_name, data_source, patient_ids)
+
+    return callback
+
+
 def eicu_rate_units_callback(
     ml_to_mcg: Optional[float], mcg_to_units: Optional[float]
 ) -> Callable:
