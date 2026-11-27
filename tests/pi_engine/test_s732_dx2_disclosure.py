@@ -33,7 +33,7 @@ def test_workspace_exhibits(ctx, monkeypatch):  # noqa: F811
         "title": "Summary",
         "columns": ["Group", "Blank", "Value"],
     }
-    table["rows"] = [["A", None, 1], ["B", None, None]]
+    table["rows"] = [["B", None], ["A", None, 1]]
     call = {"tool": "pe_methods_describe", "tables": [table]}
     (tmp_path / "receipts").mkdir(exist_ok=True)
     (tmp_path / "receipts/analysis_calls.json").write_text(

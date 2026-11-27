@@ -581,10 +581,12 @@ def _workspace_figures(ctx: ToolContext, declared: list[str]):
 
 
 def _table_exhibits(document: ResultsDocument) -> tuple[ManuscriptTable, ...]:
+    from itertools import zip_longest
+
     exhibits = []
     for table in document.tables:
         labels, cells = [], []
-        for label, column in zip(table.columns, zip(*table.rows)):
+        for label, column in zip(table.columns, zip_longest(*table.rows)):
             if any(str(value).strip() for value in column if value is not None):
                 labels.append(label)
                 cells.append(tuple("—" if v is None else str(v) for v in column))
