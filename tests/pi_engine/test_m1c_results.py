@@ -62,17 +62,6 @@ def stub_deliverables(ctx):
         path.write_bytes(b"% synthetic artifact\n")
 
 
-def install_complete_stub_manuscript():
-    from easyicu.pi_engine import tools_results
-
-    def write(root, name, payload, original=tools_results._write_artifact):
-        if name == MANUSCRIPT[0]:
-            payload += b"\n\n" + COMPLETE_MANUSCRIPT.encode()
-        return original(root, name, payload)
-
-    tools_results._write_artifact = write
-
-
 def test_record_updates_named_items_and_replaces_only_supplied_sections(ctx):
     first = record(ctx, cohort_flow=[{"step": "included", "n": 40}], estimates=[ESTIMATE])
     assert first.status == "ok"

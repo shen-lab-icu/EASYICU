@@ -284,7 +284,6 @@ def _stub_launch():
 
     import gateway_pi
     import launch_pi
-    from test_m1c_results import install_complete_stub_manuscript
 
     specs = tuple(SimpleNamespace(database=db) for db in ("miiv", "eicu_demo"))
     storage.SOURCES = specs
@@ -319,7 +318,6 @@ def _stub_launch():
 
     gateway_pi.build_rounds = rounds
     sys.argv = sys.argv[2:]
-    install_complete_stub_manuscript()
     launch_pi.main()
 
 

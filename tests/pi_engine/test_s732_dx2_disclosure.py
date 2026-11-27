@@ -1,8 +1,9 @@
 import json
+from types import SimpleNamespace
 from test_c197_sandbox_literature import stub_pdf
 
 import pytest
-from test_m1c_results import COMPLETE_MANUSCRIPT, ctx, record, stub_deliverables
+from test_m1c_results import COMPLETE_MANUSCRIPT, _PROSE, ctx, record, stub_deliverables
 
 from easyicu.pi_engine import builder_definitions as defs
 from easyicu.pi_engine import guard
@@ -21,6 +22,67 @@ def test_dictionary_disclosure_quotes_metadata():
         assert rec["terminal_clipping"] == clip
         assert "No producer declaration" not in json.dumps(rec)
     assert rec["clinical_contract"]["id"] == "sepsis3_2016"
+
+
+@pytest.mark.parametrize(
+    "key,version",
+    [("kdigo_aki", "mimic_code_v3_0_1"), ("norepi_equiv", "interval_nee")],
+)
+def test_producer_pin_overrides_default_disclosure(key, version):
+    pinned = defs.definition_record(key, {}, owner={"definition_version": version})
+    code_list = pinned["rule_elements"]["code_list"]["value"]
+    assert pinned["definition_id"] == code_list["definition_id"] == f"{key}@{version}"
+
+
+def test_code_list_accepts_missing_source_groups():
+    definition = SimpleNamespace(
+        definition_version="v1", sources=None, clinical_contract_id=None
+    )
+    codes = defs._concept_code_list({"source_concept": "x"}, definition, {})
+    assert codes == {"definition_id": "x@v1"}
+
+
+@pytest.mark.parametrize(
+    "case", "zh empty_label short_conclusion omitted benign".split()
+)
+def test_export_respects_manuscript_contract(ctx, stub_pdf, case):  # noqa: F811
+    assert record(ctx).status == "ok"
+    zh = case in {"zh", "empty_label"}
+    prose = _PROSE
+    labels, colon = "Background Methods Results Conclusions", ":"
+    if zh:
+        prose = (
+            "我们在合成重症监护队列中评估了主要结局与暴露变量之间的关联，并报告了聚合统计结果与敏感性分析。"
+            * 3
+        )
+        labels, colon = "背景 方法 结果 结论", "："
+    sections = dict.fromkeys(
+        "introduction methods results discussion limitations".split(), prose
+    )
+    sections["title"] = "合成队列研究" if zh else "Synthetic ICU Study"
+    parts = [f"**{label}{colon}** {prose}" for label in labels.split()]
+    if case == "empty_label":
+        parts[0] = "**背景：**"
+    sections["abstract"] = "\n\n".join(parts)
+    if case != "omitted":
+        sections["conclusion"] = "Too brief." if case == "short_conclusion" else prose
+    if case == "benign":
+        sections["limitations"] += (
+            " Several prior trials used a previously_undisclosed protocol or left_undisclosed covariates."
+        )
+    request = results.WriteManuscriptParams(
+        sections=sections, language="zh" if zh else "en"
+    )
+    assert results._write_manuscript(request, ctx).status == "ok"
+    public = dispatch("pe_export_package", {}, ctx)
+    success = case not in {"empty_label", "short_conclusion"}
+    assert public["status"] == ("ok" if success else "error")
+    assert (ctx.workspace / results._EXPORT_RECEIPT).is_file() == success
+    if not success:
+        section = "Abstract" if case == "empty_label" else "Conclusion"
+        assert public["error_code"] == "disclosure_incomplete"
+        locations = {f["location"] for f in public["data"]["findings"]}
+        assert f"{results._MARKDOWN}#{section}" in locations
 
 
 def test_workspace_exhibits(ctx, stub_pdf):  # noqa: F811
@@ -66,6 +128,10 @@ def test_workspace_exhibits(ctx, stub_pdf):  # noqa: F811
         (b"", "manuscript_section_incomplete"),
         (b"# Draft\n\n## Methods\n\n", "manuscript_section_incomplete"),
         ("rule_undisclosed", "definition_disclosure_incomplete"),
+        (
+            "  - code_list: lab_item_codes_undisclosed [engine_default]",
+            "definition_disclosure_incomplete",
+        ),
         ("No producer declaration.", "definition_disclosure_incomplete"),
     ],
 )

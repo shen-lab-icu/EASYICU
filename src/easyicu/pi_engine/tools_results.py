@@ -33,6 +33,7 @@ from easyicu.research_agent.reporting.manuscript_sections import (
     _ensure_section_heading,
     manuscript_section_specs,
 )
+from easyicu.research_agent.reporting.manuscript_text_primitives import _sections
 from easyicu.research_agent.reporting.reporting_checklist import build_record_checklist, build_strobe_checklist
 from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
@@ -1061,11 +1062,25 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             missing_bibliography = _empty_bibliography(ctx.workspace)
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
-            findings = list(_completeness(markdown, _Completeness(), ctx))
+            audit_markdown = markdown
+            labels = ("Background", "Methods", "Results", "Conclusions")
+            for zh, en in zip(("背景", "方法", "结果", "结论"), labels, strict=True):
+                audit_markdown = re.sub(
+                    rf"(?m)^\*\*{zh}[:：]\*\*", f"**{en}:**", audit_markdown
+                )
+            findings = [
+                item
+                for item in _completeness(audit_markdown, _Completeness(), ctx)
+                if item["location"] != f"{_MARKDOWN}#Conclusion"
+                or "Conclusion" in _sections(markdown)
+            ]
             checklist = _Checklist(database=document.database)
             findings.extend(_checklist(markdown, checklist, ctx))
-            legacy = r"\b(?:\w+_undisclosed|No producer declaration)\b"
-            if re.search(legacy, markdown, re.IGNORECASE):
+            legacy = (
+                r"(?:^[ \t]*|^[ \t]*-[^\n]*?[:=][ \t]+)"
+                r"(?:\w+_undisclosed|No producer declaration)\.?(?=[ \t]*(?:$|\[|\|))"
+            )
+            if re.search(legacy, markdown, re.IGNORECASE | re.MULTILINE):
                 finding = _finding(
                     "definition_disclosure_incomplete",
                     "The manuscript contains an unresolved definition placeholder.",

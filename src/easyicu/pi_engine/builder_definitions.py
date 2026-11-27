@@ -95,27 +95,30 @@ def _rule_family(key: str, registered=None, *, for_skill=False) -> str | None:
     return "vitals" if category == "vitals" else None
 
 
-def _public_version(version, registered_version):
+def _public_version(version):
     if not isinstance(version, str):
         return version
     if version.isdecimal():
         return int(version)
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
         return f"v{version}"
-    if version == registered_version and re.fullmatch(r"[0-9a-fA-F]{40}", version):
+    if re.fullmatch(r"[0-9a-fA-F]{40}", version):
         return f"sha1-{version[:12]}"
     return version
 
 
 def _concept_code_list(record, registered, producer):
+    explicit = producer.get("definition_version")
     version = getattr(registered, "definition_version", None)
-    public = _public_version(producer.get("definition_version") or version, version)
+    public = _public_version(explicit or version)
     identity = record.get("definition_id")
     if not identity and registered is None:
         return public
     source = record["source_concept"]
+    if explicit:
+        identity = f"{(identity or source).split('@', 1)[0]}@{public}"
     facts = {"definition_id": identity or f"{source}@{public or 'v1'}"}
-    groups = getattr(registered, "sources", {}).values()
+    groups = (getattr(registered, "sources", None) or {}).values()
     tables = {entry.table for group in groups for entry in group}
     if tables := sorted(tables - {None, ""}):
         facts["source_tables"] = tables

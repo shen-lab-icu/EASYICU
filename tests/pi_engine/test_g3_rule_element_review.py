@@ -92,20 +92,14 @@ def test_registered_digest_passes_real_guard(synthetic_builder):
 
 def test_dotted_version_passes_real_guard(synthetic_builder, monkeypatch):
     ctx, _ = synthetic_builder
-    monkeypatch.setattr(
-        builder_definitions, "_resolve_public_definition_id", lambda *_: None
-    )
-    definition = registered_definition("crea")
-    monkeypatch.setattr(
-        builder_definitions,
-        "registered_definition",
-        lambda _: SimpleNamespace(
-            category=definition.category,
-            definition_version="1.2",
-            unit=None,
-            units=None,
-        ),
-    )
+    load = tools_data.api.load_concepts
+
+    def load_versioned(key, **kwargs):
+        concepts = load(key, **kwargs)
+        concepts[key].data.attrs["definition_version"] = "1.2"
+        return concepts
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", load_versioned)
     result = dispatch("pe_data_build_table", build_params("crea"), ctx)
     assert result["status"] == "ok"
     rule = result["data"]["definitions"][-1]["rule_elements"]["code_list"]
