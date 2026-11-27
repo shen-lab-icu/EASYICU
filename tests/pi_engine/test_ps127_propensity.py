@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.contracts import ResultsDocument
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.registry import catalog
 from easyicu.pi_engine.tools_results import _recorded_methods
@@ -23,6 +24,17 @@ def synthetic(tmp_path):
     return ctx, frame
 
 
+@pytest.fixture
+def document():
+    return ResultsDocument(
+        question="Synthetic propensity analysis",
+        database="synthetic",
+        cohort_flow=[],
+        definitions=[],
+        estimates=[],
+    )
+
+
 def _dispatch(ctx, kind, covariates=("x",), **options):
     model = dict(treatment="arm", outcome="y", covariates=list(covariates), effect="mean_difference", **options)
     return dispatch_recorded(f"pe_methods_{kind}", {"table_path": "tables/synthetic.parquet", "model": model}, ctx)
@@ -34,7 +46,7 @@ def _run(ctx, kind, covariates=("x",), **options):
     return result["data"]
 
 
-def test_iptw_kish_and_balance(synthetic):
+def test_iptw_kish_and_balance(synthetic, document):
     ctx, frame = synthetic
     data = _run(ctx, "iptw", truncate_quantiles=[0.1, 0.9])
     score = np.asarray(estimate_propensity_scores(frame.arm, frame[["x"]]).propensity_scores)
@@ -47,18 +59,25 @@ def test_iptw_kish_and_balance(synthetic):
         assert weighting[key] == 10 * ((round(ess) + 5) // 10)
     balance = data["balance_summary"]
     assert 0 <= balance["max_abs_smd_after"] < balance["max_abs_smd_before"]
-    assert read_analysis(ctx)["analyses"][-1]["weighting"] == weighting
-    assert "Kish (1992)" in _recorded_methods(None, ctx, {"analysis_status": "completed"})
-    assert "max abs smd after" in _recorded_methods(None, ctx, {"analysis_status": "completed"})
+    receipt = read_analysis(ctx)["analyses"][-1]
+    assert receipt["weighting"] == weighting
+    assert receipt["balance_summary"] == balance
+    methods = _recorded_methods(document, ctx, {"analysis_status": "completed"})
+    assert "Kish (1992)" in methods
+    assert "max abs smd after" in methods
 
 
-def test_psm_auto_caliper_and_disclosure(synthetic):
+def test_psm_auto_caliper_and_disclosure(synthetic, document):
     ctx, frame = synthetic
-    matching = _run(ctx, "psm", caliper="auto")["matching"]
+    data = _run(ctx, "psm", caliper="auto")
+    matching = data["matching"]
     ps = np.asarray(estimate_propensity_scores(frame.arm, frame[["x"]]).propensity_scores)
     assert matching["caliper"] == pytest.approx(0.2 * np.std(np.log(ps / (1 - ps)), ddof=1))
-    assert read_analysis(ctx)["analyses"][-1]["matching"] == matching
-    assert "Austin (2011)" in _recorded_methods(None, ctx, {"analysis_status": "completed"})
+    receipt = read_analysis(ctx)["analyses"][-1]
+    assert receipt["matching"] == matching
+    assert receipt["balance_summary"] == data["balance_summary"]
+    methods = _recorded_methods(document, ctx, {"analysis_status": "completed"})
+    assert "Austin (2011)" in methods
     requested = _run(ctx, "psm", caliper=0.5)["matching"]
     assert requested["caliper"] == 0.5 and requested["caliper_scale"] == "probability"
     tool = next(row for row in catalog(ctx.config) if row["name"] == "pe_methods_psm")

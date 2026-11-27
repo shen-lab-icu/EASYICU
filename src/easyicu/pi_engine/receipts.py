@@ -366,7 +366,11 @@ def record_analysis(
                         ),
                         **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
                            if is_describe else {}),
-                        **{key: result["data"][key] for key in ("matching",) if key in result["data"]},
+                        **{
+                            key: result["data"][key]
+                            for key in ("matching", "weighting", "balance_summary")
+                            if key in result["data"]
+                        },
                         **({"tte_methods": result["data"]["tte_methods"]} if "tte_methods" in result.get("data", {}) else {}),
                         "estimates": [dict(item, **labels) for item in estimates],
                     }
