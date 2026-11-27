@@ -15,6 +15,7 @@ from typing import Any, Iterable, get_args
 from urllib.parse import unquote
 
 from easyicu.concept.export_metadata import AbsenceSemantics
+from easyicu.research_agent.authority import secret_redaction as redact
 
 from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
@@ -148,29 +149,13 @@ _SANDBOX_DIRECTORY = re.compile(r"sandbox-[a-f0-9]{32}\Z")
 _LABEL = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}\Z")
 _ERROR_CODE = re.compile(r"[a-z][a-z_]{0,63}\Z")
 _SANDBOX_BLOCKS = frozenset({"sandbox_output_blocked", "sandbox_artifact_blocked"})
-_SANDBOX_REJECTIONS = frozenset(
-    {
-        "unsafe_stream",
-        "invalid_aggregate_shape",
-        "invalid_aggregate_label",
-        "invalid_count",
-        "invalid_statistic",
-    }
-)
-_REASONS = frozenset(
-    {
-        "small_cell",
-        "rounded_count",
-        "identifier_key",
-        "row_like",
-        "unsafe_text",
-        "unsafe_stream",
-        "unsafe_artifact",
-        "output_blocked",
-        "output_redacted",
-        "timestamp_blocked",
-    }
-)
+_SANDBOX_REJECTIONS = frozenset({
+    "unsafe_stream", "invalid_aggregate_shape", "invalid_aggregate_label", "invalid_count", "invalid_statistic",
+})
+_REASONS = frozenset({
+    "small_cell", "rounded_count", "identifier_key", "row_like", "unsafe_text",
+    "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted", "timestamp_blocked", "secret_blocked",
+})
 
 
 def _normalize(key: str) -> str:
@@ -204,13 +189,34 @@ def _time_val(v: Any, name: str = "") -> bool:
     return False
 
 
+def _secret_key(key: str) -> bool:
+    return redact.is_sensitive_key(_normalize(key), include_generic_key=False)
+
+
+def _secret_text(text: str) -> bool:
+    prose = r"(?i:\bprior[ \t]+authorization)(?=[ \t]*:[ \t]+(?!(?i:bearer|basic|token|api[-_]?key)\b)[A-Z]?[a-z]+(?:[ \t]+[A-Z]?[a-z]+)*[.!?]?[ \t]*(?:$|[\r\n]))"
+    text = re.sub(prose, "approval", text)
+    if redact.string_contains_secret(text) or redact.redact_text_secrets(text) != text:
+        return True
+    provider = (
+        r"(?<![A-Za-z0-9])(?:sk-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16}|"
+        r"eyJ[\w-]{8,}(?:\.[\w-]{8,}){2})(?![A-Za-z0-9])"
+    )
+    marked = r"(?=[\w.+/=-]*[\d_+/=]|[A-Za-z.-]*[a-z][A-Za-z.-]*[A-Z])[\w.+/=-]{8,}"
+    auth = rf"\b(?i:bearer)[ \t]+[\w.+/=-]{{8,}}|\b(?i:basic|token|api[-_]?key)[ \t]+{marked}"
+    auth += rf"|\b(?i:authorization|proxy[-_]authorization)[ \t]*:[ \t]*[A-Za-z][\w.-]*[ \t]+{marked}"
+    if re.search(provider, text, re.ASCII) or re.search(auth, text):
+        return True
+    assignment = rf"""[\w.-]+(?=["']?[ \t]*(?:=|:[\w.+/=-]{{8,}}|:[ \t]*(?:["'][\w.+/=-]{{8,}}|{marked})))"""
+    return any(map(_secret_key, re.findall(assignment, text)))
+
+
 def _artifact_id(key: str, value: Any) -> bool:
     return (
         _normalize(key) in _ARTIFACT_ID_KEYS
         and isinstance(value, str)
         and _ARTIFACT_ID_VALUE.fullmatch(value) is not None
-        and not (_blob(value) or _time_val(value))
-        and re.search(r"\d{5,}", value) is None
+        and not (_blob(value) or _time_val(value) or _secret_text(value)) and re.search(r"\d{5,}", value) is None
     )
 
 
@@ -236,6 +242,7 @@ def _unsafe_text(value: str) -> bool:
         or "traceback" in value.lower()
         or _NUMERIC_FIELDS.fullmatch(value) is not None
         or _INLINE_COUNT.search(value) is not None
+        or _secret_text(value)
         or _blob(value)
         or any(_identifier(key) for key in re.findall(r"[\w.-]+(?=\s*[:=,;|])", value))
     )
@@ -247,7 +254,7 @@ def safe_text(value: str) -> bool:
 
 def safe_file_part(part: str) -> bool:
     """Check an artifact path component before disclosing its name."""
-    bad = _identifier(part.split(".", 1)[0]) or _blob(part) or _time_val(part)
+    bad = (_identifier(part.split('.', 1)[0]) or _blob(part) or _time_val(part) or any(map(_secret_key, part.split('.'))) or _secret_text(part))
     return bool(_FILE_PART.fullmatch(part)) and not (bad or re.search(r"\d{5,}", part))
 
 
@@ -358,6 +365,8 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
 def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
     if any(_time_key(c) or _time_val(c) for c in columns):
         raise ValueError("timestamp_blocked")
+    if any(_secret_key(c) or _secret_text(c) for c in columns):
+        raise ValueError("secret_blocked")
     raw_rows, proj = [], []
     for row in rows:
         metrics = dict(zip(columns, row, strict=True))
@@ -394,6 +403,18 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
     return {**base, "columns": columns, "rows": projected_rows}
 
 
+def _version(name, version, key):
+    if not isinstance(name, str):
+        return False
+    from easyicu.resources import registered_definition
+
+    definition = registered_definition(name)
+    expected = getattr(definition, "definition_version", (None, ...)[key.endswith("s")])
+    if isinstance(expected, str) and expected.isdigit():
+        expected = int(expected)
+    return type(version) is type(expected) and version == expected
+
+
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
     if depth > 12:
         raise ValueError("row_like")
@@ -413,6 +434,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         )
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
+            if isinstance(key, str) and (_secret_key(key) or _secret_text(key)):
+                raise ValueError("secret_blocked")
             if not zero_counts and isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
                 continue
@@ -485,13 +508,30 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
                     raw_c[key] = item
+            elif key in {"definition_version", "definition_versions"}:
+                if (
+                    key == "definition_versions"
+                    and name == ":"
+                    and value.get("definition_versions_parameter") == "ConceptColumn.definition_versions"
+                ):
+                    from easyicu.api.concepts import registered_definition_versions
+
+                    expected = registered_definition_versions(value.get("key"), value.get("database"))
+                    if not isinstance(item, dict) or not item or item != expected:
+                        raise ValueError(None)
+                    result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=p)
+                    continue
+                refs = item if key.endswith("s") else {value.get("key", name[1:]): item}
+                if name[:1] != ":" or not all(_version(*r, key) for r in refs.items()):
+                    raise ValueError("timestamp_blocked" if _time_val(item) else None)
+                result[key] = item
             else:
+                if name.startswith(":") and isinstance(item, (dict, list)):
+                    normalized = ":" + key
                 cp = p and not (
                     builder and key in {"cohort_flow", "observation_semantics_audit"}
                 )
-                result[key] = _project(
-                    item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp
-                )
+                result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
         ds = [k for k in result if isinstance(result[k], dict)]
         if len(ds) > 1:
             rk, pk = [value[k] for k in ds], [result[k] for k in ds]
@@ -559,6 +599,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         return value
     if value is None or type(value) is bool or _number(value):
         return value
+    if isinstance(value, str) and _secret_text(value):
+        raise ValueError("secret_blocked")
     raise ValueError("unsafe_text")
 
 
@@ -610,9 +652,9 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     changed, ids, raw_e, proj_e = False, [], [], []
     for item in estimates:
         mid, eid = item.get("model_id", ""), item.get("id", "")
-        if not _artifact_id("model_id", mid) or not re.fullmatch(
-            f"{re.escape(mid)}_[a-z][a-z0-9_]{{0,63}}", eid
-        ):
+        if isinstance(eid, str) and _secret_text(eid):
+            raise ValueError("secret_blocked")
+        if not _artifact_id("model_id", mid) or not re.fullmatch(f"{re.escape(mid)}_[a-z][a-z0-9_]{{0,63}}", eid):
             raise ValueError("identifier_key")
         m = {k: v for k, v in item.items() if k not in {"id", "model_id"}}
         ids.append((eid, mid))
@@ -675,11 +717,13 @@ def guard_output(
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:
-            projected = _project(data, minimum, step)
+            projected = _project(data, minimum, step, name=payload.get(b"pi", ""))
             redacted = projected != data
     except (ValueError, RecursionError, TypeError, AttributeError) as exc:
-        is_ts = str(exc) == "timestamp_blocked"
-        return _blocked("timestamp_blocked" if is_ts else "privacy_blocked")
+        reason = str(exc) if isinstance(exc, ValueError) else ""
+        if reason in {"timestamp_blocked", "secret_blocked"}:
+            return _blocked(reason)
+        return _blocked()
 
     summary = payload.get("summary", "")
     if (
@@ -695,13 +739,10 @@ def guard_output(
         )
         redacted = True
     output = {"status": status, "summary": summary, "data": projected, "files": files}
-    if (
-        status == "error"
-        and isinstance(code, str)
-        and _ERROR_CODE.fullmatch(code)
-        and not _blob(code)
-    ):
+    if status == "error" and isinstance(code, str) and _ERROR_CODE.fullmatch(code) and not _unsafe_text(code):
         output["error_code"] = code
+    elif status == "error" and "error_code" in payload:
+        redacted = True
     return output, "redacted" if redacted else "passed"
 
 

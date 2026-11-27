@@ -425,6 +425,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             digest = public["data"].pop("sha256")
             if not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise ValueError("Invalid discovery spec digest.")
+        public |= {b"pi": ":"} if re.match("pe_(concepts_|data_outcomes)", tool) else {}
         guarded, status = _guard_result(public, ctx, advisory=advisory)
         if status == "blocked":
             code = guarded.get("error_code")
