@@ -13,6 +13,7 @@ from typing import Callable, Dict, List, Optional, Union
 
 import pandas as pd
 
+from easyicu.api.concepts import _check_raw_age, resolve_definition_versions
 from easyicu.concept.definition_identity import (
     concept_computation_identity,
     optional_dictionary_files_fingerprint,
@@ -117,10 +118,9 @@ def load_concept_cached_impl(
         hmac_key = _require_hmac_key()
     concept_list = [concepts] if isinstance(concepts, str) else list(concepts)
     if (versions := kwargs.pop("definition_versions", None)) is not None:
-        from .concepts import resolve_definition_versions
-
         if pins := resolve_definition_versions(versions, kwargs):
             kwargs["_definition_version_pins"] = pins
+    _check_raw_age(kwargs, database=source)
 
     cache_params = {
         "merge": merge,
