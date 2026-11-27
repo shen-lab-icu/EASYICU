@@ -49,6 +49,7 @@ from ..concept.stay_tables import selected_stay_ids
 from ..storage_layout import StorageIntegrityError
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..resolver_pool import resolver_call_scope
+from ..databases.detection import detect_database_identity as detect_source
 from ..databases.profiles import get_database_profile, public_database_keys
 from ..table.duration import (
     get_dur_var_unit,
@@ -1108,6 +1109,7 @@ _KDIGO_DEFINITION_OPTIONS = {
 
 
 _DEFINITION_ALTERNATIVES = {
+    ("age", "raw_anchor_age"): ("raw_age", True, ("miiv", "miiv_demo")),
     ("sep3", "zero_baseline"): ("baseline_sofa", "zero", ()),
 }
 
@@ -1122,7 +1124,18 @@ def registered_definition_versions(key, source):
         versions.append("mimic_code_v3_0_1")
     if key == "norepi_equiv" and source in ("miiv", "miiv_demo"):
         versions.append(INTERVAL_NEE_KEY)
-    return {variant: {"definition_id": f"{key}@{variant}", "pin": {key: variant}} for variant in versions}
+    result = {
+        variant: {"definition_id": f"{key}@{variant}", "pin": {key: variant}}
+        for variant in versions
+    }
+    if age := result.get("raw_anchor_age"):
+        age["description"] = "Column only. Cohort age_min and age_max are unchanged."
+    return result
+
+
+def _check_raw_age(opts, **db):
+    if opts.get("raw_age") and detect_source(**db) not in ("miiv", "miiv_demo"):
+        raise ValueError("raw_anchor_age requires MIMIC-IV")
 
 
 def _check_sep3_baseline_mix(concepts):
@@ -1439,6 +1452,7 @@ def load_concepts(
                     f"请使用关键字参数: load_concepts(concepts, database='{patient_ids}')"
                 )
 
+    _check_raw_age(kwargs, database=database, data_path=data_path, use_environment=True)
     if ("sep3", "sep3@zero_baseline") in (kwargs.get("_definition_version_pins") or ()):
         _check_sep3_baseline_mix(requested_concepts)
 
