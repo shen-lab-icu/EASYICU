@@ -108,3 +108,33 @@ def test_pre_split_fit_receiver_symbols():
         LeakageFinding("pre_split_fit", 3, "imp"),
         LeakageFinding("pre_split_fit", 4, "sc"),
     )
+
+
+def test_string_expressions_do_not_name_predictor_columns():
+    for code in (
+        'col="synth_target"+"_note"\nmodel.fit(df[[col]],y)',
+        'model.fit(df[["synth_target"+"_note"]],y)',
+        'model.fit(df[["stay_id"+"_count"]],y)',
+        'prefix="pre_"\nmodel.fit(df[[prefix+"synth_target"]],y)',
+        'col="synth_target"+"_note"\nX=df[[col]]',
+        'col="synth_target".replace("target","note")\nmodel.fit(df[[col]],y)',
+    ):
+        assert scan_analysis_code(code, outcome_columns=["synth_target"]) == ()
+    code = 'cols=["age"]+["synth_target"]\nmodel.fit(df[cols],y)'
+    assert scan_analysis_code(code, outcome_columns=["synth_target"]) == (
+        LeakageFinding("outcome_predictor_leakage", 2),
+    )
+
+
+def test_method_proxy_tracks_data_reads_not_string_values():
+    for expr in (
+        '"synth_target".upper()',
+        '"synth_target".replace("synth_","other_")',
+        '("synth_target"+"_note").strip()',
+    ):
+        code = f'df["meta"]={expr}\nmodel.fit(df[["meta"]],y)'
+        assert scan_analysis_code(code, outcome_columns=["synth_target"]) == ()
+    code = 'df["p"]=(df["synth_target"]*2).fillna(0)\nmodel.fit(df[["p"]],y)'
+    assert scan_analysis_code(code, outcome_columns=["synth_target"]) == (
+        LeakageFinding("outcome_predictor_leakage", 2),
+    )

@@ -20,6 +20,7 @@ _SKIP = frozenset("C I Q bs cr np log exp sqrt".split())
 _KEYS = ("outcome", "outcomes", "target", "post_outcome", "post_outcome_columns")
 _SC = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _FT, _KF = ("fit", "fit_transform", "transform"), ("KFold", "Split")
+_PREDICATES = ("isin", "notna", "isna", "notnull", "isnull")
 
 
 class _OutcomeProxy(str):
@@ -93,7 +94,7 @@ def scan_analysis_code(
                 return [proxies.get((key, c), c) for c in _cols(s)] or _cols(n.value)
             return _cols(n.value)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
-            if n.func.attr in ("isin", "notna", "isna", "notnull", "isnull"):
+            if isinstance(n.func.value, ast.Constant) or n.func.attr in _PREDICATES:
                 return []
             drop: set[str] = set()
             if n.func.attr == "drop":
@@ -103,7 +104,10 @@ def scan_analysis_code(
                     col = col or (n.args[0] if n.args else kw.get("labels"))
                 drop = set(_cols(col))
             return [c for c in _cols(n.func.value) if c not in drop]
-        if isinstance(n, ast.BinOp):
+        if isinstance(n, ast.BinOp) and not any(
+            isinstance(operand, ast.Constant) and isinstance(operand.value, str)
+            for operand in (n.left, n.right)
+        ):
             return _cols(n.left) + _cols(n.right)
         return []
 
@@ -115,6 +119,9 @@ def scan_analysis_code(
             return binds.get((sc, n.id), binds.get((None, n.id), ((), False)))[1]
         if isinstance(n, (ast.BinOp, ast.List, ast.Tuple, ast.Set, ast.Attribute)):
             return any(map(_reads_outcome, ast.iter_child_nodes(n)))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if n.func.attr not in ("drop", *_PREDICATES):
+                return _reads_outcome(n.func.value)
         return not isinstance(n, ast.Constant) and any(map(_outcome, _cols(n)))
 
     try:
