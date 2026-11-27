@@ -73,7 +73,9 @@ POST_DISCHARGE_OUTCOME_CONCEPTS = frozenset({"death"})
 # bounds each value, then aggregates; the hourly total is not bounded again.
 _SQL_ROW_BOUNDED_COLUMN = "__easyicu_sql_row_bounded"
 # Scope of the approved computed-output bound fix (S3017).
-_BOUNDED_COMPUTED_OUTPUTS = frozenset({"norepi_equiv"})
+_BOUNDED_COMPUTED_OUTPUTS = frozenset(
+    {"age", "apache_iv", "apache_iv_pred_hosp_mort", "height", "norepi_equiv", "weight"}
+)
 
 # 全局调试开关 - 设置为 False 可以减少输出
 DEBUG_MODE = False

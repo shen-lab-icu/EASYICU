@@ -432,11 +432,11 @@
     "definition_id": "dopa_rate_max@v1"
   },
   "driving_pres": {
-    "concept_definition_digest": "8ceb3c9406d8",
+    "concept_definition_digest": "1b9f29bebbed",
     "definition_id": "driving_pres@v1"
   },
   "driving_pres_controlled": {
-    "concept_definition_digest": "7ee70813506b",
+    "concept_definition_digest": "91feaf5a60f0",
     "definition_id": "driving_pres_controlled@v2"
   },
   "ecmo": {
@@ -1600,7 +1600,7 @@
     "definition_id": "tsh@v1"
   },
   "uo_12h": {
-    "concept_definition_digest": "7c8d0bd8e5b8",
+    "concept_definition_digest": "d4f7370b7acc",
     "definition_id": "uo_12h@v1"
   },
   "uo_12h_covered_h": {
@@ -1612,7 +1612,7 @@
     "definition_id": "uo_12h_partial_window@v1"
   },
   "uo_24h": {
-    "concept_definition_digest": "2c23f770c309",
+    "concept_definition_digest": "11d57aec4999",
     "definition_id": "uo_24h@v1"
   },
   "uo_24h_covered_h": {
@@ -1624,7 +1624,7 @@
     "definition_id": "uo_24h_partial_window@v1"
   },
   "uo_6h": {
-    "concept_definition_digest": "a23d28c53cc7",
+    "concept_definition_digest": "ab203e2064d1",
     "definition_id": "uo_6h@v1"
   },
   "uo_6h_covered_h": {
@@ -1644,7 +1644,7 @@
     "definition_id": "urine@v1"
   },
   "urine24": {
-    "concept_definition_digest": "0c32bd34bdf9",
+    "concept_definition_digest": "f267975901f2",
     "definition_id": "urine24@v1"
   },
   "urine24_available_at": {
@@ -1656,7 +1656,7 @@
     "definition_id": "urine24_covered_h@v1"
   },
   "urine24_est": {
-    "concept_definition_digest": "5c45bf1e6d8f",
+    "concept_definition_digest": "af5a17c878f9",
     "definition_id": "urine24_est@v1"
   },
   "urine24_est_available_at": {
