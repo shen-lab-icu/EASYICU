@@ -243,7 +243,7 @@ def test_every_registered_definition_passes_the_output_guard(tools_data, context
         if status == "blocked":
             blocked.append(key)
     assert blocked == []
-    assert tools_data._definition_row(profile, "sofa2")["definition_version"] == 2025
+    assert tools_data._definition_row(profile, "sofa2")["definition_version"] == "2025-v2"
 
 
 def test_build_names_the_column_and_owner_reason_for_a_timed_concept_without_window(tools_data, context, demo_stub):

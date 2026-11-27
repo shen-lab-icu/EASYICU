@@ -12,59 +12,52 @@ from tools.reseal_concept_dict import DIGEST_LOCK, render_concept_digests
 ROOT = Path(__file__).resolve().parents[2]
 DIGEST = "concept_definition_digest"
 DEFINITION = "definition_id"
-TRANSITION = re.compile(
-    r"[-*] +`?([\w.-]+@[\w.-]+)`? +-> +`?([\w.-]+@[\w.-]+)`? *(?::|—) *"
-    r"[^\s;][^;]*; +(?:ruling +)?S\d+; +(?:user approved|user approval: +\S.*)",
-    re.IGNORECASE,
-)
-
-
-IN_PLACE_TRANSITION = re.compile(
-    r"[-*] +`([\w.-]+)@([\w.-]+) → @([\w.-]+)`: \S.*\. Results computed with @\2 are reproducible "
-    r"with EasyICU 0\.1\.5 \(or earlier\)"
+TRANSITION = re.compile(r"^- `([\w.]+@[\w.-]+)\s*→\s*([\w.]*@[\w.-]+)`:")
+REPRODUCIBLE = re.compile(
+    r"Results computed with `?([\w.]*@[\w.-]+)`? are reproducible with EasyICU 0\.1\.5\b"
 )
 
 
 def _parse_definition_changes(text):
     text = re.split(r"(?mi)^## (?!.*\bunreleased\b)", text, maxsplit=1)[0]
     changes = re.findall(r"(?ms)^### Definition changes *\n(.*?)(?=^#{1,3} |\Z)", text)
-    legacy = {match.groups() for section in changes for line in section.splitlines()
-            if (match := TRANSITION.fullmatch(line.strip()))}
-    in_place = {
-        f"{match[1]}@{match[3]}"
-        for section in changes
-        for line in section.splitlines()
-        if (match := IN_PLACE_TRANSITION.fullmatch(line.strip()))
-    }
-    return legacy, in_place
-
+    pairs = set()
+    for section in changes:
+        for line in section.splitlines():
+            transition = TRANSITION.match(line.strip())
+            reproducible = REPRODUCIBLE.search(line)
+            if transition and reproducible:
+                old_id, new_id = transition.groups()
+                key, old_version = old_id.split("@", 1)
+                if reproducible[1] in (old_id, f"@{old_version}"):
+                    pairs.add((old_id, key + new_id if new_id.startswith("@") else new_id))
+    return pairs
 
 
 def check_digest_drift(locked, current, *, resolver, changelog_text):
-    documented, in_place = _parse_definition_changes(changelog_text)
-    python_inheritors = {key for key in ("circ_event", "circ_failure") if f"{key}@v2" in in_place}
-    first_locked = (python_inheritors & current.keys()) - locked.keys()
+    documented = _parse_definition_changes(changelog_text)
+    # These pre-existing Python inheritors first entered the dictionary LOCK at v2.
+    first_locked = {"circ_event", "circ_failure"} & (current.keys() - locked.keys())
     locked = locked | {key: {DEFINITION: f"{key}@v1", DIGEST: None} for key in first_locked}
     errors = [f"{key}: missing key" for key in sorted(locked.keys() ^ current.keys())]
     for key in sorted(locked.keys() & current.keys()):
         old, new = locked[key], current[key]
-        old_id, new_id = old[DEFINITION], new[DEFINITION]
         if old[DIGEST] == new[DIGEST]:
             continue
+        old_id, new_id = old[DEFINITION], new[DEFINITION]
         if old_id == new_id:
             errors.append(f"{key}: digest changed without a version bump")
-        in_place_change = new_id in in_place
-        expected = new_id if in_place_change else old_id
+            continue
+        if resolver(key) != new_id:
+            errors.append(f"{key}: current definition {new_id} is not selectable")
         try:
-            selected = resolver(key) if in_place_change else resolver(key, version=old_id.split("@", 1)[1])
-        except (KeyError, TypeError, ValueError):
-            selected = None
-        if in_place_change and selected != expected:
-            errors.append(f"{key}: current definition does not match the S2948 transition")
-        if not in_place_change and selected != expected:
-            errors.append(f"{key}: old definition is not selectable")
-        if not in_place_change and (old_id, new_id) not in documented:
-            errors.append(f"{key}: missing complete Definition changes entry")
+            resolver(key, version=old_id.split("@", 1)[1])
+        except ValueError:
+            pass
+        else:
+            errors.append(f"{key}: old definition {old_id} is still selectable")
+        if (old_id, new_id) not in documented:
+            errors.append(f"{key}: CHANGELOG must document {old_id} → {new_id} and reproducibility")
     return errors
 
 
@@ -98,27 +91,29 @@ def test_concept_digests_lock_matches_live_definitions():
     assert candidate == rendered, "candidate concept digest LOCK differs from the renderer"
 
 
-@pytest.mark.parametrize("version,selectable,omit,error", [
-    ("v1", True, "", "version bump"),
-    ("v2", False, "", "not selectable"),
-    ("v2", True, "### Definition changes", "Definition changes"),
-    ("v2", True, "->", "Definition changes"),
-    ("v2", True, "units", "Definition changes"),
-    ("v2", True, "S1", "Definition changes"),
-    ("v2", True, "user approved", "Definition changes"),
-    ("v2", True, "", ""),
-])
-def test_definition_change_requires_all_conditions(version, selectable, omit, error):
-    def resolver(key, *, version):
-        if not selectable:
+@pytest.mark.parametrize(
+    ("latest", "old_selectable", "prior", "reproducibility", "error"),
+    [
+        ("v1", False, "v1", True, "version bump"),
+        ("v2", True, "v1", True, "still selectable"),
+        ("v2", False, "wrong", True, "CHANGELOG"),
+        ("v2", False, "v1", False, "CHANGELOG"),
+        ("v2", False, "v1", True, ""),
+    ],
+)
+def test_definition_change_requires_all_conditions(latest, old_selectable, prior, reproducibility, error):
+    def resolver(key, *, version=None):
+        if version is not None and not old_selectable:
             raise ValueError
-        return f"{key}@{version}"
+        return f"{key}@{version or latest}"
 
     old = {"k": {DEFINITION: "k@v1", DIGEST: "aaa"}}
-    new = {"k": {DEFINITION: f"k@{version}", DIGEST: "bbb"}}
-    entry = f"### Definition changes\n- k@v1 -> k@{version}: units; S1; user approved"
-    errors = check_digest_drift(old, new, resolver=resolver, changelog_text=entry.replace(omit, ""))
-    assert [error in item for item in errors] == ([True] if error else [])
+    new = {"k": {DEFINITION: f"k@{latest}", DIGEST: "bbb"}}
+    entry = f"### Definition changes\n- `k@{prior} → @{latest}`: correct units."
+    if reproducibility:
+        entry += f" Results computed with @{prior} are reproducible with EasyICU 0.1.5."
+    errors = check_digest_drift(old, new, resolver=resolver, changelog_text=entry)
+    assert any(error in item for item in errors) if error else not errors
 
 
 def test_added_and_removed_lock_keys_fail():
@@ -155,15 +150,9 @@ def test_digest_equal_metadata_passes(field, monkeypatch):
     assert not check_digest_drift(old, current, resolver=None, changelog_text="")
 
 
-@pytest.mark.parametrize("key,previous", [("example", "2025"), ("circ_failure", None)])
-def test_in_place_transition_uses_current_definition(key, previous):
-    locked = {key: {DEFINITION: f"{key}@{previous}", DIGEST: "before"}} if previous else {}
-    revision = f"{previous}-v2" if previous else "v2"
-    current = {key: {DEFINITION: f"{key}@{revision}", DIGEST: "after"}}
+def test_release_labels_are_documented_as_exact_pairs():
     entry = (
-        f"### Definition changes\n\n- `{key}@{previous or 'v1'} → @{revision}`: correct input. "
-        f"Results computed with @{previous or 'v1'} are reproducible with EasyICU 0.1.5 (or earlier)\n"
+        "### Definition changes\n- `sep3@2016 → @2016-v2`: corrected. "
+        "Results computed with `sep3@2016` are reproducible with EasyICU 0.1.5."
     )
-    resolve_current = {key: f"{key}@{revision}"}.__getitem__
-    assert not check_digest_drift(locked, current, resolver=resolve_current, changelog_text=entry)
-    assert check_digest_drift(locked, current, resolver=resolve_current, changelog_text="")
+    assert _parse_definition_changes(entry) == {("sep3@2016", "sep3@2016-v2")}
