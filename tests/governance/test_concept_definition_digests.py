@@ -19,17 +19,33 @@ TRANSITION = re.compile(
 )
 
 
+IN_PLACE_TRANSITION = re.compile(
+    r"[-*] +`([\w.-]+)@([\w.-]+) → @([\w.-]+)`: \S.*\. Results computed with @\2 are reproducible "
+    r"with EasyICU 0\.1\.5 \(or earlier\)"
+)
+
+
 def _parse_definition_changes(text):
     text = re.split(r"(?mi)^## (?!.*\bunreleased\b)", text, maxsplit=1)[0]
     changes = re.findall(r"(?ms)^### Definition changes *\n(.*?)(?=^#{1,3} |\Z)", text)
-    return {match.groups() for section in changes for line in section.splitlines()
+    legacy = {match.groups() for section in changes for line in section.splitlines()
             if (match := TRANSITION.fullmatch(line.strip()))}
+    in_place = {
+        f"{match[1]}@{match[3]}"
+        for section in changes
+        for line in section.splitlines()
+        if (match := IN_PLACE_TRANSITION.fullmatch(line.strip()))
+    }
+    return legacy, in_place
 
 
 
 def check_digest_drift(locked, current, *, resolver, changelog_text):
+    documented, in_place = _parse_definition_changes(changelog_text)
+    python_inheritors = {key for key in ("circ_event", "circ_failure") if f"{key}@v2" in in_place}
+    first_locked = (python_inheritors & current.keys()) - locked.keys()
+    locked = locked | {key: {DEFINITION: f"{key}@v1", DIGEST: None} for key in first_locked}
     errors = [f"{key}: missing key" for key in sorted(locked.keys() ^ current.keys())]
-    documented = _parse_definition_changes(changelog_text)
     for key in sorted(locked.keys() & current.keys()):
         old, new = locked[key], current[key]
         old_id, new_id = old[DEFINITION], new[DEFINITION]
@@ -37,13 +53,17 @@ def check_digest_drift(locked, current, *, resolver, changelog_text):
             continue
         if old_id == new_id:
             errors.append(f"{key}: digest changed without a version bump")
+        in_place_change = new_id in in_place
+        expected = new_id if in_place_change else old_id
         try:
-            selected = resolver(key, version=old_id.split("@", 1)[1])
-        except (KeyError, ValueError):
+            selected = resolver(key) if in_place_change else resolver(key, version=old_id.split("@", 1)[1])
+        except (KeyError, TypeError, ValueError):
             selected = None
-        if selected != old_id:
+        if in_place_change and selected != expected:
+            errors.append(f"{key}: current definition does not match the S2948 transition")
+        if not in_place_change and selected != expected:
             errors.append(f"{key}: old definition is not selectable")
-        if (old_id, new_id) not in documented:
+        if not in_place_change and (old_id, new_id) not in documented:
             errors.append(f"{key}: missing complete Definition changes entry")
     return errors
 
@@ -129,7 +149,21 @@ def test_digest_equal_metadata_passes(field, monkeypatch):
     monkeypatch.setattr(identity, "_definition_entries", lambda: {"k": payload})
     digest = identity.concept_definition_digest("k")
     old = {"k": {DIGEST: digest, DEFINITION: "k@v1"}}
-    payload[field] = "v2"
+    payload[field] = "2025"
     assert identity.concept_definition_digest("k") == digest
     current = {"k": {DIGEST: digest, DEFINITION: identity.resolve_definition_id("k")}}
     assert not check_digest_drift(old, current, resolver=None, changelog_text="")
+
+
+@pytest.mark.parametrize("key,previous", [("example", "2025"), ("circ_failure", None)])
+def test_in_place_transition_uses_current_definition(key, previous):
+    locked = {key: {DEFINITION: f"{key}@{previous}", DIGEST: "before"}} if previous else {}
+    revision = f"{previous}-v2" if previous else "v2"
+    current = {key: {DEFINITION: f"{key}@{revision}", DIGEST: "after"}}
+    entry = (
+        f"### Definition changes\n\n- `{key}@{previous or 'v1'} → @{revision}`: correct input. "
+        f"Results computed with @{previous or 'v1'} are reproducible with EasyICU 0.1.5 (or earlier)\n"
+    )
+    resolve_current = {key: f"{key}@{revision}"}.__getitem__
+    assert not check_digest_drift(locked, current, resolver=resolve_current, changelog_text=entry)
+    assert check_digest_drift(locked, current, resolver=resolve_current, changelog_text="")

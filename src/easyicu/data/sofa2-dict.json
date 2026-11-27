@@ -9,7 +9,7 @@
   "canonical_definition": false,
   "requires_explicit_opt_in": true,
   "definition_source": "SOFA-2 Table 2 + Sepsis-3 sensitivity adaptation",
-  "definition_version": "2025-sensitivity-v1",
+  "definition_version": "2025-sensitivity-v2",
   "clinical_contract_id": "sepsis3_sofa2_sensitivity_2025",
   "category": "outcome",
   "callback": "sep3_sofa2",
@@ -33,7 +33,7 @@
   "canonical_definition": false,
   "requires_explicit_opt_in": false,
   "definition_source": "JAMA 2025 SOFA-2 Table 2",
-  "definition_version": "2025",
+  "definition_version": "2025-v2",
   "clinical_contract_id": "sofa2_aggregate_2025",
   "category": "outcome",
   "callback": "sofa2_score",
@@ -108,7 +108,7 @@
   "canonical_definition": true,
   "requires_explicit_opt_in": false,
   "definition_source": "JAMA 2025 SOFA-2 Table 2",
-  "definition_version": "2025",
+  "definition_version": "2025-v2",
   "clinical_contract_id": "sofa2_cardio_2025",
   "category": "outcome",
   "aggregate": [
@@ -2100,6 +2100,7 @@
   "callback": "rrt_criteria"
  },
  "vaso_ind": {
+  "definition_version": "v2",
   "aggregate": "max",
   "concepts": [
    "dopa_dur",

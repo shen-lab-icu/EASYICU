@@ -6419,6 +6419,7 @@
   }
  },
  "dobu60": {
+  "definition_version": "v2",
   "concepts": [
    "dobu_rate",
    "dobu_dur"
@@ -6613,6 +6614,7 @@
   }
  },
  "dobu_rate": {
+  "definition_version": "v2",
   "unit": [
    "mcg/kg/min",
    "mcgkgmin"
@@ -6653,7 +6655,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = 2000)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = 2000)",
      "class_name": "rgx_itm"
     }
    ],
@@ -6663,7 +6665,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = 2000)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = 2000)",
      "class_name": "rgx_itm"
     }
    ],
@@ -7677,6 +7679,7 @@
   }
  },
  "epi60": {
+  "definition_version": "v2",
   "concepts": [
    "epi_rate",
    "epi_dur"
@@ -7877,6 +7880,7 @@
   }
  },
  "epi_rate": {
+  "definition_version": "v2",
   "_comment": "Round-12 bound basis (v6 max 1.5 -> max 5): doses above 1.5 mcg/kg/min occur in refractory shock and resuscitation, so 1.5 discarded real infusions; above 5 is treated as a unit or concentration error (mg vs mcg) (round 3, 5a5eac84b).",
   "unit": [
    "mcg/kg/min",
@@ -7938,7 +7942,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -7949,7 +7953,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -16574,6 +16578,7 @@
   }
  },
  "norepi60": {
+  "definition_version": "v2",
   "concepts": [
    "norepi_rate",
    "norepi_dur"
@@ -16951,6 +16956,7 @@
   }
  },
  "norepi_equiv": {
+  "definition_version": "v2",
   "min": 0,
   "max": 5,
   "description": "norepinephrine equivalents",
@@ -16967,6 +16973,7 @@
   "class_name": "rec_cncpt"
  },
  "norepi_rate": {
+  "definition_version": "v2",
   "_comment": "Round-12 bound basis (v6 max 3 -> max 5): refractory septic shock can exceed 3 mcg/kg/min; above 5 is treated as a unit or concentration error (round 3, 5a5eac84b).",
   "unit": [
    "mcg/kg/min",
@@ -17025,7 +17032,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -17036,7 +17043,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -18742,6 +18749,7 @@
   }
  },
   "phn_rate": {
+  "definition_version": "v2",
   "unit": "mcg/kg/min",
   "min": 0,
   "max": 15,
@@ -18756,7 +18764,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -18767,7 +18775,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -20203,6 +20211,7 @@
   }
  },
  "propofol_rate": {
+  "definition_version": "v2",
   "unit": [
    "mcg/kg/min",
    "mcgkgmin"
@@ -20242,7 +20251,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = 10000)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = 10000)",
      "class_name": "rgx_itm"
     }
    ],
@@ -20252,7 +20261,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = 10000)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = 10000)",
      "class_name": "rgx_itm"
     }
    ],
@@ -22190,7 +22199,7 @@
   "canonical_definition": true,
   "requires_explicit_opt_in": false,
   "definition_source": "Sepsis-3 JAMA 2016",
-  "definition_version": "2016",
+  "definition_version": "2016-v2",
   "clinical_contract_id": "sepsis3_2016",
   "omopid": 132797,
   "category": "outcome",
@@ -22292,6 +22301,7 @@
   "class_name": "rec_cncpt"
  },
  "sofa": {
+  "definition_version": "v2",
   "concepts": [
    "sofa_resp",
    "sofa_coag",
@@ -22316,6 +22326,7 @@
   "class_name": "rec_cncpt"
  },
  "sofa_cardio": {
+  "definition_version": "v2",
   "concepts": [
    "map",
    "dopa60",
@@ -29082,6 +29093,7 @@
   }
  },
  "vaso_ind": {
+  "definition_version": "v2",
   "aggregate": "max",
   "concepts": [
    "dopa_dur",
@@ -45573,6 +45585,7 @@
   "aggregate": "max"
  },
  "dobu_rate_max": {
+  "definition_version": "v2",
   "unit": [
    "mcg/kg/min",
    "mcgkgmin"
@@ -45613,7 +45626,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = 2000)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = 2000)",
      "class_name": "rgx_itm"
     }
    ],
@@ -45623,7 +45636,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = 2000)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = 2000)",
      "class_name": "rgx_itm"
     }
    ],
@@ -45916,6 +45929,7 @@
   "aggregate": "max"
  },
  "epi_rate_max": {
+  "definition_version": "v2",
   "_comment": "S732TW 2026-11-16: opt-in/internal worst active dose; sum concurrent infusions before the hourly maximum. Source units, weights and exclusions mirror epi_rate.",
   "unit": [
    "mcg/kg/min",
@@ -45977,7 +45991,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -45988,7 +46002,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -46196,6 +46210,7 @@
   "aggregate": "max"
  },
  "norepi_rate_max": {
+  "definition_version": "v2",
   "_comment": "S732TW 2026-11-16: opt-in/internal worst active dose; sum concurrent infusions before the hourly maximum. Source units, weights and exclusions mirror norepi_rate.",
   "unit": [
    "mcg/kg/min",
@@ -46254,7 +46269,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -46265,7 +46280,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -46379,6 +46394,7 @@
   "aggregate": "max"
  },
  "phn_rate_max": {
+  "definition_version": "v2",
   "unit": "mcg/kg/min",
   "min": 0,
   "max": 15,
@@ -46393,7 +46409,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }
@@ -46404,7 +46420,7 @@
      "table": "infusiondrug",
      "sub_var": "drugname",
      "weight_var": "patientweight",
-     "callback": "eicu_rate_kg(ml_to_mcg = NA)",
+     "callback": "eicu_rate_kg_literal(ml_to_mcg = NA)",
      "class_name": "rgx_itm",
      "_comment": "2026-11-03 audit round 2 (V2): ml/hr rows give no dose (ml_to_mcg = NA): eICU concentrations differ by hospital (measured norepinephrine 16-32, epinephrine 16, phenylephrine 100 mcg/mL against the fixed 32/40/200), so only mcg/min and mcg/kg/min rows are doses; ml/hr-only infusions remain exposure through *_dur."
     }

@@ -17,6 +17,31 @@
 
 - Nephrotoxin co-exposure (`vancomycin_piperacillin_tazobactam`) returns a typed `not_evaluable` result when a required component is missing. Valid results are unchanged (S2968).
 
+### Definition changes
+
+- `circ_event@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `circ_failure@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `dobu60@v1 → @v2`: inherits `dobu_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `dobu_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `dobu_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `epi60@v1 → @v2`: inherits `epi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `epi_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `epi_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi60@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi_equiv@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `phn_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `phn_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `propofol_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3@2016 → @2016-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2016 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3_sofa2@2025-sensitivity-v1 → @2025-sensitivity-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2025-sensitivity-v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa2@2025 → @2025-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2025 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa2_cardio@2025 → @2025-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2025 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa_cardio@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `vaso_ind@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.
