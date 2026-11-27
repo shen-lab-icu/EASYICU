@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import csv
 import json
 import os
@@ -23,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
 from . import guard
-from .guard import _unsafe_text, parse_sandbox_streams, safe_file_part
+from .guard import parse_sandbox_streams, safe_file_part
 
 _TIMEOUT = 60
 _MEMORY_BYTES = 2 * 1024**3
@@ -329,8 +330,11 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
                 _ACTIVE_WORKSPACE.reset(ws_token)
             if returncode:
                 classes = _EXCEPTION_CLASS.findall(stderr)
-                name = classes[-1].decode("ascii") if classes else "unknown"
-                return _failure("sandbox_failed", files, error_class=name if not _unsafe_text(name) else "unknown")
+                name = classes[-1].decode("ascii") if classes else ""
+                exception = getattr(builtins, name, None)
+                if not isinstance(exception, type) or not issubclass(exception, BaseException):
+                    name = "unknown"
+                return _failure("sandbox_failed", files, error_class=name)
             try:
                 data = parse_sandbox_streams(stdout, stderr)
             except ValueError as exc:

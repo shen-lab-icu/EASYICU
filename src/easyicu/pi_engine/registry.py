@@ -391,6 +391,12 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 token = _RUNNING_TOOL.set(True)
                 try:
                     res = spec.run(params, ctx)
+                except ValidationError:
+                    res = ToolResult(
+                        status="error", error_code="pe_invalid_arguments",
+                        summary="Tool validation failed while processing the request.",
+                        data={"error_class": "ValidationError"},
+                    )
                 finally:
                     _RUNNING_TOOL.reset(token)
                 findings = res.data.get("findings")

@@ -240,7 +240,7 @@ def test_library_failure_reports_its_class_and_a_masked_cause(methods, ctx, fram
     monkeypatch.setattr(methods, "fit_estimator", fail)
     result = _run(methods, ctx, frame, "logistic", LOGISTIC)
     assert result.status == "error" and result.error_code == "method_failed"
-    assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError: synthetic private detail #"}
+    assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError"}
     assert "4242" not in result.model_dump_json()
 
 
@@ -260,7 +260,7 @@ def test_method_results_reach_the_agent_through_guarded_dispatch(ctx, frame, met
         assert item["id"].startswith(item["model_id"] + "_")
 
 
-def test_schema_failures_name_fields_without_inputs(methods, ctx, frame, monkeypatch):
+def test_schema_failures_name_fixed_reasons_without_inputs(methods, ctx, frame, monkeypatch):
     from pydantic import BaseModel, Field
 
     class Inner(BaseModel):
@@ -272,7 +272,7 @@ def test_schema_failures_name_fields_without_inputs(methods, ctx, frame, monkeyp
     monkeypatch.setattr(methods, "fit_estimator", fail)
     result = _run(methods, ctx, frame, "logistic", LOGISTIC)
     assert result.data["error_class"] == "ValidationError"
-    assert result.data["invalid_fields"] == ["levels: List should have at least # item after validation, not #"]
+    assert result.data["invalid_fields"] == ["too_short"]
 
 
 @pytest.mark.parametrize(("fit", "phrase"), [
@@ -340,7 +340,7 @@ def test_table_one_contract_failures_carry_a_masked_cause(methods, ctx, frame, m
     monkeypatch.setattr(methods, "build_grouped_table_one", fail)
     result = _run(methods, ctx, frame, "describe", DESCRIBE)
     assert result.summary == "Table one rejected the declaration; see cause."
-    assert result.data == {"cause": "TableOneContractError: Table # input columns are missing: stay #"}
+    assert result.data == {"cause": "TableOneContractError"}
 
 
 def test_missing_group_is_declared_not_silent(methods, ctx, frame):

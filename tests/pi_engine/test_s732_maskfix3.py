@@ -17,9 +17,7 @@ def test_empty_inputs_and_model_location():
         assert masked_cause(exc) == type(exc).__name__
     with pytest.raises(ValidationError) as caught:
         Model()
-    assert validation_fields(caught.value) == [
-        ": Value error, invalid synthetic configuration"
-    ]
+    assert validation_fields(caught.value) == ["value_error"]
 
 
 def test_numeric_location_and_message_limit():
@@ -28,7 +26,7 @@ def test_numeric_location_and_message_limit():
         type="assertion_error", loc=(0,), ctx={"error": AssertionError(message)}
     )
     exc = ValidationError.from_exception_data("Synthetic", [error])
-    assert validation_fields(exc) == [f"#: Assertion failed, {message}"]
+    assert validation_fields(exc) == ["assertion_error"]
 
 
 def test_plain_prefixes_keep_message():

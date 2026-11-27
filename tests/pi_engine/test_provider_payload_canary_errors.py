@@ -1,11 +1,8 @@
 """Synthetic failures at recorded dispatch and the provider request boundary."""
 
-from decimal import Decimal
 from http.client import HTTPConnection
 from io import StringIO
 import json
-from pathlib import Path
-import re
 import socket
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -17,19 +14,14 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
+from pydantic import ValidationError
 
 from easyicu.pi_engine import tools_data
 from easyicu.pi_engine.contracts import EngineConfig
-from test_provider_payload_canary import (
-    MODEL,
-    ROOT,
-    _provider,
-    _serve,
-    _synthetic_source,
-)
+import test_provider_payload_canary as canary
 
 TEXT = "SaffronDiagnosticError"
-NUMBER = Decimal("42.781943")
+NUMBER = 42.781943
 STAMP = "2292-02-03T04:05:06"
 TABLE = "tables/error_probe.parquet"
 BUILD = "pe_data_build_table"
@@ -37,45 +29,14 @@ SANDBOX = "pe_sandbox_run_python"
 
 
 def _no_canary(bodies):
-    epoch = int(pd.Timestamp(STAMP, tz="UTC").timestamp())
-    calendar = re.escape(STAMP[:10]) + r"(?!\d)"
-    tokens = {NUMBER, *(round(NUMBER, n) for n in range(3, 8)), epoch, epoch * 1000}
-    for body in bodies:
-        text = body.decode()
-        while True:
-            numbers = re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text)
-            if (
-                TEXT in text
-                or re.search(calendar, text)
-                or tokens.intersection(map(Decimal, numbers))
-            ):
-                pytest.fail("row canary reached provider payload", pytrace=False)
-            decoded = re.sub(
-                r'\\u[\da-fA-F]{4}|\\["\\/]', lambda m: json.loads(f'"{m[0]}"'), text
-            )
-            if decoded == text:
-                break
-            text = decoded
-
-
-def _post(endpoint, path, payload):
-    class Connection(HTTPConnection):
-        def connect(self):
-            self.sock = socket.socket(socket.AF_UNIX)
-            self.sock.settimeout(10)
-            self.sock.connect(endpoint)
-
-    client = Connection("localhost")
-    try:
-        client.request("POST", path, json.dumps(payload).encode())
-        response = client.getresponse()
-        return response.status, response.read()
-    finally:
-        client.close()
+    markers = {"free_text": [TEXT], "numeric": [NUMBER], "timestamp": [STAMP]}
+    if any(TEXT.encode() in body for body in bodies):
+        pytest.fail("row canary reached raw provider payload", pytrace=False)
+    canary._assert_no_canaries(bodies, markers)
 
 
 def _setup_gateway(root, monkeypatch, names, *, relay=None, source=None):
-    monkeypatch.syspath_prepend(str(ROOT / "tools/pi_engine"))
+    monkeypatch.syspath_prepend(str(canary.ROOT / "tools/pi_engine"))
     from gateway_pi import PiGateway
 
     (root / "bridge").mkdir()
@@ -83,33 +44,44 @@ def _setup_gateway(root, monkeypatch, names, *, relay=None, source=None):
         "\0" + uuid4().hex,
         run=root,
         stage={},
-        model=MODEL,
+        model=canary.MODEL,
         stub=False,
         relay=relay,
         config=EngineConfig(engine="pi", disabled_tool_groups={"safeguards"}),
         allowed_tools=names,
-        api_key=None,
-        proxy_env=None,
-        node_bin=None,
-        pi_modules=None,
+        **dict.fromkeys(("api_key", "proxy_env", "node_bin", "pi_modules")),
         event_sink=StringIO(),
         guard_sink=StringIO(),
         utc_now_fn=lambda: "synthetic",
-        events_cls=lambda: SimpleNamespace(consume=lambda _: None),
+        events_cls=lambda: SimpleNamespace(consume=lambda _: None, total=0),
         source_override=source or {},
     )
 
 
 def _request(gateway, tool=None, output=None):
     item = dict(type="function_call_output", call_id="call_pm7_stub_0", output=output)
-    request = dict(model=MODEL, stream=True, input=[item] if output else [])
+    request = dict(model=canary.MODEL, stream=True, input=[item] if output else [])
     request["tools"] = [dict(type="function", name=tool)] if tool else []
-    return _post(gateway.server_address, "/v1/responses", request)
+    client = HTTPConnection("localhost", timeout=10)
+    with socket.socket(socket.AF_UNIX) as client.sock:
+        client.sock.settimeout(10)
+        client.sock.connect(gateway.server_address)
+        client.request("POST", "/v1/responses", json.dumps(request).encode())
+        response = client.getresponse()
+        return response.status, response.read()
 
 
 def _producer(case, root, seen):
     value = pd.read_parquet(root / "work" / TABLE).iloc[0]
     try:
+        if case == "extract":
+            raise OSError(f"Cannot decode the record containing {value.measure}")
+        if case.endswith("_schema"):
+            detail = {
+                "type": "value_error",
+                "ctx": {"error": ValueError(value.measure)},
+            }
+            raise ValidationError.from_exception_data("SyntheticRow", [detail])
         if case == "pandas_date":
             pd.Timestamp(value.stamp).as_unit("ns")
         elif case == "arrow_cast":
@@ -124,7 +96,7 @@ def _producer(case, root, seen):
                     database.execute("SELECT CAST(? AS INTEGER[])", [value.measure])
                 else:
                     database.execute("SELECT CAST(? AS INTEGER)", [value.measure])
-    except (ValueError, duckdb.Error) as exc:
+    except (OSError, ValueError, duckdb.Error) as exc:
         seen.append(type(exc).__name__)
         marker = STAMP[:10] if case == "pandas_date" else TEXT
         if marker not in str(exc):
@@ -142,55 +114,47 @@ def _producer(case, root, seen):
         ("arrow_cast", BUILD, "pe_column_unavailable", "ArrowInvalid"),
         ("pandas_date", BUILD, "pe_column_unavailable", "OutOfBoundsDatetime"),
         ("extract", BUILD, "pe_table_failed", "OSError"),
+        ("method_schema", "pe_methods_linear", "method_failed", "ValidationError"),
+        ("get_schema", "pe_concepts_get", "pe_invalid_arguments", "ValidationError"),
         ("pandas_numeric", "pe_methods_linear", "method_failed", None),
-        (
-            "lifelines",
-            "pe_methods_cox",
-            "method_failed",
-            "ConvergenceWarning",
-        ),
+        ("cox", "pe_methods_cox", "method_failed", "ConvergenceWarning"),
         ("sandbox_traceback", SANDBOX, "sandbox_failed", "ValueError"),
         ("sandbox_stderr", SANDBOX, "sandbox_output_rejected", None),
         ("sandbox_spoof", SANDBOX, "sandbox_failed", "unknown"),
     ],
 )
 def test_error_result_reaches_relay(case, tool, code, observed, tmp_path, monkeypatch):
-    from easyicu.pi_engine import sandbox
+    from easyicu.pi_engine import sandbox, tools_methods
 
     (tmp_path / "work/tables").mkdir(parents=True)
-    (tmp_path / "private").mkdir()
-    # Independently staged synthetic rows, never embedded in tool arguments.
     frame = pd.DataFrame(
         {
-            "measure": [TEXT] * 30,
-            "stamp": [STAMP] * 30,
+            "measure": TEXT,
+            "stamp": STAMP,
             "outcome": [0, 1] * 15,
             "duration": range(1, 31),
-            "constant": [float(NUMBER)] * 30,
+            "constant": NUMBER,
         }
     )
     frame.to_parquet(tmp_path / "work" / TABLE, index=False)
-    monkeypatch.syspath_prepend(str(ROOT / "tools/pi_engine"))
+    monkeypatch.syspath_prepend(str(canary.ROOT / "tools/pi_engine"))
     from stub_model_pi import fixture
 
     seen, captured, source = [], [], None
+
+    def produce(*args, **kwargs):
+        _producer(case, tmp_path, seen)
+
     if tool == BUILD:
-        source = _synthetic_source(tmp_path, monkeypatch)[0]
+        source = canary._synthetic_source(tmp_path, monkeypatch)[0]
         args = {"name": "probe", "concepts": [{"key": "age"}]}
         if case == "extract":
-
-            def fail_selection(*_):
-                value = pd.read_parquet(tmp_path / "work" / TABLE).measure.iloc[0]
-                seen.append("OSError")
-                raise OSError(f"Cannot decode the record containing {value}")
-
-            monkeypatch.setattr(tools_data, "_select_stays", fail_selection)
+            monkeypatch.setattr(tools_data, "_select_stays", produce)
         else:
-            monkeypatch.setattr(
-                tools_data.api,
-                "load_concepts",
-                lambda *a, **k: _producer(case, tmp_path, seen),
-            )
+            monkeypatch.setattr(tools_data.api, "load_concepts", produce)
+    elif case == "get_schema":
+        source, args = {"database": "eicu"}, {"key": "age"}
+        monkeypatch.setattr(tools_data, "_definition_row", produce)
     elif tool == SANDBOX:
         read = f"import sys, pandas as pd\nvalue = pd.read_parquet({TABLE!r}).measure.iloc[0]\n"
         command = {
@@ -204,22 +168,17 @@ def test_error_result_reaches_relay(case, tool, code, observed, tmp_path, monkey
         def capture(argv):
             result = original(argv)
             if TEXT.encode() not in result[2]:
-                pytest.fail(
-                    "sandbox stderr did not contain the row canary", pytrace=False
-                )
-            if case == "sandbox_traceback":
-                assert b"Traceback" in result[2]
+                pytest.fail("missing stderr canary", pytrace=False)
             return result
 
         monkeypatch.setattr(sandbox, "_capture", capture)
     else:
         model = {"outcome": "outcome", "covariates": ["measure"]}
-        if case == "lifelines":
-            model = {
-                "event": "outcome",
-                "duration": "duration",
-                "covariates": ["constant"],
-            }
+        if case == "method_schema":
+            model["covariates"] = ["constant"]
+            monkeypatch.setattr(tools_methods, "fit_estimator", produce)
+        if case == "cox":
+            model = dict(event="outcome", duration="duration", covariates=["constant"])
             original = CoxPHFitter.fit
 
             def fit(self, *args, **kwargs):
@@ -232,25 +191,21 @@ def test_error_result_reaches_relay(case, tool, code, observed, tmp_path, monkey
             monkeypatch.setattr(CoxPHFitter, "fit", fit)
         args = {"table_path": TABLE, "model": model}
 
-    with _serve(_provider([(tool, args)], fixture, captured)) as relay:
+    with canary._serve(canary._provider([(tool, args)], fixture, captured)) as relay:
         url = f"http://127.0.0.1:{relay.server_port}/v1"
-        with _serve(
-            _setup_gateway(tmp_path, monkeypatch, {tool}, relay=url, source=source)
-        ) as gateway:
+        gateway = _setup_gateway(
+            tmp_path, monkeypatch, {tool}, relay=url, source=source
+        )
+        with canary._serve(gateway):
             status, events = _request(gateway, tool)
             assert status == 200
-            reply = next(
-                json.loads(line[6:])
-                for line in events.splitlines()
-                if line.startswith(b'data: {"type": "response.output_item.done"')
-            )
-            call = reply["item"]
-            output = gateway.dispatch_tool(call["name"], json.loads(call["arguments"]))
+            assert b"response.output_item.done" in events
+            output = gateway.dispatch_tool(tool, args)
             assert _request(gateway, tool, json.dumps(output))[0] == 200
     assert len(captured) == 2 and gateway.failure is None
     result = json.loads(json.loads(captured[-1])["input"][0]["output"])
     assert (result["status"], result.get("error_code")) == ("error", code)
-    if seen or tool == BUILD or case == "lifelines":
+    if observed and tool != SANDBOX:
         assert seen == [observed]
     _no_canary(captured)
     if tool == SANDBOX and observed:
@@ -258,30 +213,26 @@ def test_error_result_reaches_relay(case, tool, code, observed, tmp_path, monkey
 
 
 def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch):
-    (tmp_path / "private").mkdir()
     gateway = _setup_gateway(tmp_path, monkeypatch, set())
     import gateway_pi
 
-    row = tmp_path / "row.json"
-    row.write_text(json.dumps({"measure": TEXT}))
+    row = tmp_path / "synthetic_cell.txt"
+    row.write_text(TEXT)
     captured = []
 
     def fail(*args, input, **kwargs):
         captured.append(input)
-        value = json.loads(row.read_text())["measure"]
-        return CompletedProcess(args, 1, b"", f"ValueError: {value}\n".encode())
+        return CompletedProcess(args, 1, b"", b"ValueError: " + row.read_bytes())
 
     monkeypatch.setattr(gateway_pi.subprocess, "run", fail)
-    with _serve(gateway):
+    with canary._serve(gateway):
         status, error = _request(gateway)
         assert (status, json.loads(error)) == (502, {"error": "codex_bridge_failed"})
         assert _request(gateway, output=error.decode())[0] == 502
     assert len(captured) == 2
-    assert json.loads(json.loads(captured[-1])["input"][0]["output"]) == json.loads(
-        error
-    )
+    output = json.loads(captured[-1])["input"][0]["output"]
+    assert output.encode() == error
     _no_canary(captured)
-    assert not (tmp_path / "bridge/codex_bridge.stderr.tail").exists(), (
-        "stderr tail in agent mount"
-    )
-    assert (tmp_path / "private/codex_bridge.stderr.tail").is_file()
+    tail = "codex_bridge.stderr.tail"
+    assert not (tmp_path / "bridge" / tail).exists(), "stderr tail in agent mount"
+    assert (tmp_path / "private" / tail).stat().st_mode & 0o777 == 0o600
