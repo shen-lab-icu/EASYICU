@@ -84,11 +84,17 @@ def test_registered_digest_passes_real_guard(synthetic_builder):
     assert result["guard"] in {"passed", "redacted"}
     rule = result["data"]["definitions"][-1]["rule_elements"]["code_list"]
     assert rule["origin"] == "producer"
-    assert rule["value"] == f"sha1-{registered.definition_version[:12]}"
+    assert (
+        rule["value"]["definition_id"]
+        == f"{key}@sha1-{registered.definition_version[:12]}"
+    )
 
 
 def test_dotted_version_passes_real_guard(synthetic_builder, monkeypatch):
     ctx, _ = synthetic_builder
+    monkeypatch.setattr(
+        builder_definitions, "_resolve_public_definition_id", lambda *_: None
+    )
     definition = registered_definition("crea")
     monkeypatch.setattr(
         builder_definitions,
@@ -103,7 +109,7 @@ def test_dotted_version_passes_real_guard(synthetic_builder, monkeypatch):
     result = dispatch("pe_data_build_table", build_params("crea"), ctx)
     assert result["status"] == "ok"
     rule = result["data"]["definitions"][-1]["rule_elements"]["code_list"]
-    assert rule["value"] == "v1.2"
+    assert rule["value"]["definition_id"] == "crea@v1.2"
 
 
 def test_declaration_preserves_caution_in_record_and_methods(synthetic_builder):
@@ -187,12 +193,11 @@ def test_urine_censoring_records_terminal_default(synthetic_builder, key):
     ("key", "slot", "value"),
     [
         ("peep", "weighting", "equal_observation_weight"),
-        ("crea", "code_list", "lab_item_codes_undisclosed"),
         ("hr", "source_precedence", "map_precedence_producer_internal"),
         ("kdigo_aki", "weighting", "unique_static_weight"),
         ("sep3", "tie_break", "first_suspected_infection_only"),
         ("mech_vent", "window", "duration_table_unsupported"),
-        ("other_vaso", "source_precedence", "equivalence_factors_undisclosed"),
+        ("other_vaso", "source_precedence", "concept_dict_vasopressor_callback"),
         ("urine", "tie_break", "sum"),
         ("los_icu", "censoring", "include"),
         ("total_input_ml", "censoring", "unspecified"),

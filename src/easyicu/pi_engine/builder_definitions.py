@@ -33,7 +33,11 @@ class DefaultEntry(TypedDict):
 _WINDOWED = {
     "validity_filter": "no_numeric_bounds_in_concept_dict",
     "tie_break": "mean_median_min_max_first_last_sum_count_any",
-    "censoring": {"start": "none", "icu_stay_end": "icu_discharge_or_death", "hospitalization_end": "hospital_discharge"},
+    "censoring": {
+        "start": "none",
+        "icu_stay_end": "icu_discharge_or_death",
+        "hospitalization_end": "hospital_discharge",
+    },
     "weighting": "equal_observation_weight",
     "missingness": "left_join_preserve_missing",
     "code_list": "concept_dict_unregistered",
@@ -131,16 +135,18 @@ def _rule_elements(record, producer, registered, declare, executed) -> dict[Rule
     bounds = {field: getattr(registered, field, None) for field in ("minimum", "maximum")}
     bounds = {field: bound for field, bound in bounds.items() if bound is not None}
     context = {key: record[key] for key in ("baseline", "terminal_clipping") if record.get(key)}
-    precedence = producer.get("linkage") or producer.get("profile")
     values = {
         "validity_filter": producer.get("filter_bounds") or bounds or None,
-        "source_precedence": precedence or record["linkage"],
+        "source_precedence": producer.get("linkage") or producer.get("profile"),
         "window": {**window, **context} if windowed else None,
         "tie_break": record["aggregation"] if windowed else None,
         "censoring": los_death or clip,
-        "missingness": producer.get("missing_components") or record["absence_semantics"],
+        "missingness": producer.get("missing_components")
+        or record["absence_semantics"],
         "code_list": _concept_code_list(record, registered, producer),
     }
+    if not values["source_precedence"] and "source_precedence" not in defaults:
+        values["source_precedence"] = record["linkage"]
     rules: dict[RuleSlot, RuleElement] = {}
     for slot in get_args(RuleSlot):
         default = defaults.get(slot, "unspecified")
@@ -172,10 +178,21 @@ _REQUIRED = frozenset({
     "key", "source_concept", "window", "aggregation", "missing_handling", "absence_semantics",
     "linkage", "baseline", "units", "population_rules", "null_reasons",
 })
-_OPTIONAL = frozenset({
-    "terminal_clipping", "unit_validation", "availability", "missing_components",
-    "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements", "definition_id", "clinical_contract",
-})
+_OPTIONAL = frozenset(
+    {
+        "terminal_clipping",
+        "unit_validation",
+        "availability",
+        "missing_components",
+        "criterion_combinations",
+        "rrt_scope",
+        "profile",
+        "smoothing",
+        "rule_elements",
+        "definition_id",
+        "clinical_contract",
+    }
+)
 _ABSENCE_FIELDS = ("absence", "absence_rule", "absence_assessment", "sepsis_definition")
 _OPTIONAL |= frozenset((*_ABSENCE_FIELDS, "defaults"))
 
@@ -258,9 +275,9 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
            if field in producer},
     }
     if not population:
-        if identity := _resolve_public_definition_id(key, record["source_concept"]):
-            record["definition_id"] = identity
-        registered = registered or registered_definition(record["source_concept"])
+        source = record["source_concept"]
+        record["definition_id"] = _resolve_public_definition_id(key, source)
+        registered = registered or registered_definition(source)
         codes = _concept_code_list(record, registered, producer)
         if isinstance(codes, dict):
             record.update({k: v for k, v in codes.items() if k in _OPTIONAL})
@@ -268,8 +285,10 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
             if callback := getattr(registered, "callback", None):
                 linkage["callback"] = callback
             record["linkage"] = record["linkage"] or linkage or None
+        clip = "not_applicable_stay_level"
+        if isinstance(window, dict):
+            clip = window.get("clip")
         if record["terminal_clipping"] is None:
-            clip = window.get("clip") if isinstance(window, dict) else "not_applicable_stay_level"
             record["terminal_clipping"] = clip
         lookback = getattr(registered, "pre_admission_lookback_hours", None)
         if record["baseline"] is None and lookback is not None:
@@ -277,7 +296,9 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
         if record["unit_validation"] is None and record["units"]:
             record["unit_validation"] = {"concept_dict_units": record["units"]}
     record["null_reasons"] = {
-        field: "not_declared_in_concept_dict_or_receipt" for field, value in record.items() if value is None
+        field: "not_declared_in_concept_dict_or_receipt"
+        for field, value in record.items()
+        if value is None
     }
     if population:
         record["null_reasons"] = dict.fromkeys(record["null_reasons"], "Population selection has no concept value.")
@@ -288,6 +309,8 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
             record[field] = producer[field]
     if not population:
         record["rule_elements"] = _rule_elements(record, producer, registered, declare or {}, executed)
+        if defaults := _defaults(record, defaulted, empty_cohort=empty_cohort):
+            record["defaults"] = defaults
     return record
 
 

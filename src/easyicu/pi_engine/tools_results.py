@@ -566,7 +566,7 @@ def _figure_path(value: str) -> PurePosixPath:
     return path
 
 
-def _workspace_figures(ctx: ToolContext, declared: list[str]) -> tuple[PurePosixPath, ...]:
+def _workspace_figures(ctx: ToolContext, declared: list[str]):
     root = ctx.workspace / "figures"
     found = []
     if not root.is_symlink():
@@ -576,7 +576,7 @@ def _workspace_figures(ctx: ToolContext, declared: list[str]) -> tuple[PurePosix
                 with suppress(OSError):
                     info = path.lstat()
                     if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                        found.append(PurePosixPath(relative.as_posix()))
+                        found.append(relative)
     return tuple(dict.fromkeys((*map(_figure_path, declared), *found)))
 
 
@@ -1040,7 +1040,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
-            figures = [path.as_posix() for path in _workspace_figures(ctx, document.figures)]
+            figures = map(str, _workspace_figures(ctx, document.figures))
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
             replication = [path.relative_to(ctx.workspace).as_posix() for path in replication_artifacts(ctx.workspace)]
             for relative in dict.fromkeys((*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)):
