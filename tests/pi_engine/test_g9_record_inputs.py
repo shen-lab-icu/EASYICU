@@ -330,7 +330,7 @@ def test_event_semantics(ctx, kind, counts, code):
 
 @pytest.mark.parametrize(
     "mode",
-    ["warning", "partial", "as_recorded", "frozen", "corrupt", "kdigo_aki"]
+    ["warning", "partial", "as_recorded", "frozen", "corrupt", "null", "kdigo_aki"]
     + ["datetime64[ns]", "timedelta64[ns]", "boolean"],
 )
 def test_native_event_audit(ctx, monkeypatch, mode):
@@ -361,7 +361,6 @@ def test_native_event_audit(ctx, monkeypatch, mode):
         concept["absence"] = mode if mode == "as_recorded" else None
         args.update(concepts=[concept], event_time_status={})
     elif mode == "kdigo_aki":
-        values[mode] = [1] * 24
         args["concepts"][0] = dict(key=mode, window=window, aggregation="max")
         args["event_time_status"]["hr"] = mode
     elif mode in {"datetime64[ns]", "timedelta64[ns]", "boolean"}:
@@ -373,7 +372,6 @@ def test_native_event_audit(ctx, monkeypatch, mode):
         expected = "event_absent_with_time"
     run = receipts.dispatch_recorded
     values["age"] = [60] * 24
-    aux = dict(name="aux", concepts=[dict(key="age")])
     result = run("pe_data_build_table", args, ctx)
     if mode == "kdigo_aki":
         assert result["summary"].startswith("Bind distinct non-outcome")
@@ -382,21 +380,20 @@ def test_native_event_audit(ctx, monkeypatch, mode):
         spec = dict(idea_id="study", discovery_db="miiv", population={}, covariates=[])
         spec.update(outcome=dict(key="remifentanil"), exposure=dict(key="hr"))
         model = dict(outcome="remifentanil", covariates=["hr"])
-        method = dict(table_path="tables/study.parquet", model=model)
-        spec["method"] = dict(tool="pe_methods_logistic", arguments=method)
+        args_model = dict(table_path="tables/study.parquet", model=model)
+        spec["method"] = dict(tool="pe_methods_logistic", arguments=args_model)
         assert run("pe_spec_freeze", spec, ctx)["status"] == "ok"
+        aux = dict(name="aux", concepts=[dict(key="age")])
         assert run("pe_data_build_table", aux, ctx)["status"] == "ok"
-    if mode == "corrupt":
-        write(ctx, "cohort_flow_study.json", "{bad")
+    if mode in {"corrupt", "null"}:
+        file = JOURNAL if mode == "null" else "cohort_flow_study.json"
+        write(ctx, file, None if mode == "null" else "{bad")
         expected = "validator_input_missing"
+    findings = call(ctx, "event_semantics", {"from_records": True})
     if mode == "warning":
-        (finding,) = call(ctx, "event_semantics", {"from_records": True})
-        assert finding["code"] == "event_time_before_origin_reported"
-        assert finding["severity"] == "warning"
-    else:
-        findings = call(ctx, "event_semantics", {"from_records": True})
-        codes = [item["code"] for item in findings]
-        assert codes == ([expected] if expected else [])
+        expected = "event_time_before_origin_reported"
+        assert len(findings) == 1 and findings[0]["severity"] == "warning"
+    assert [item["code"] for item in findings] == ([expected] if expected else [])
 
 
 def test_physiologic_zeros(ctx, records):

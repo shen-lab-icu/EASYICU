@@ -1060,30 +1060,28 @@ def _record_inputs(name, ctx, notes):
         return {"literature": bundle}
 
     builds = read_builder_definitions(ctx)
+    latest = builds[-1] if builds else {}
     if name == "dictionary_drift":
         key = "concept_dict_fingerprint"
-        latest = builds[-1] if builds else {}
         return {"manifest": {key: _need(latest.get(key), key)}}
     try:
         protocol = latest_protocol(ctx)
     except FileNotFoundError:
-        protocol = None
+        raise _MissingRecord(producer or "pe_spec_freeze") from None
     if protocol is not None:
         table = protocol.method.arguments.get("table_path")
-        latest = next((r for r in reversed(builds) if r.get("path") == table), None)
-    else:
-        latest = builds[-1] if builds else None
+        latest = next((r for r in reversed(builds) if r.get("path") == table), {})
     if name == "event_semantics":
-        path = (latest or {}).get("path")
+        path = latest.get("path")
         if ctx.private_dir and isinstance(path, str) and path.strip():
             filename = f"cohort_flow_{Path(path).stem}.json"
             with _open_artifact(ctx.private_dir, filename) as handle:
                 flow = json.load(handle)
-                if isinstance(flow, dict) and type(flow.get("n_rows")) is int:
+                if type((n := flow["n_rows"])) is int and n >= 0:
                     return {"summary": flow}
         raise _MissingRecord("R3 aggregate audit (G4b)")
     _need(protocol, producer or "pe_spec_freeze")
-    build = _need(latest, producer or "pe_data_build_table")
+    build = _need(latest or None, producer or "pe_data_build_table")
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
     context = _record_context(build, question, protocol)
     if sensitivity:
@@ -1263,11 +1261,12 @@ def _run_recorded(name, legacy, run, params, ctx):
             )
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
-        except (OSError, ValueError, RecursionError):
+        except Exception as exc:
             if name == "event_semantics":
                 return _feedback([_missing("R3 aggregate audit (G4b)")])
             if name == "calibration_direction":
-                return _feedback([_results_unreadable()])
+                if isinstance(exc, (OSError, ValueError, RecursionError)):
+                    return _feedback([_results_unreadable()])
             raise
     typed = legacy.model_validate(args)
     if isinstance(typed, (_Panel, _Calibration)):
