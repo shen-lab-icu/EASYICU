@@ -41,7 +41,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _unsafe_text, safe_file_part
 from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
@@ -566,6 +566,20 @@ def _figure_path(value: str) -> PurePosixPath:
     return path
 
 
+def _workspace_figures(ctx: ToolContext, declared: list[str]) -> tuple[PurePosixPath, ...]:
+    root = ctx.workspace / "figures"
+    found = []
+    if not root.is_symlink():
+        for path in sorted(root.rglob("*.png")):
+            relative = path.relative_to(ctx.workspace)
+            if all(map(safe_file_part, relative.parts)):
+                with suppress(OSError):
+                    info = path.lstat()
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        found.append(PurePosixPath(relative.as_posix()))
+    return tuple(dict.fromkeys((*map(_figure_path, declared), *found)))
+
+
 def _table_exhibits(document: ResultsDocument) -> tuple[ManuscriptTable, ...]:
     exhibits = []
     for table in document.tables:
@@ -854,7 +868,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
             markdown = markdown if completed else _NOT_COMPLETED_NOTE + markdown
             tables = _table_exhibits(_with_table_one(document, ctx))
-            figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
+            figure_paths = _workspace_figures(ctx, document.figures)
             exhibits = _markdown_exhibits(tables, figure_paths)
             unresolved: list[str] = []
             bibliography, bibtex = _literature_bundle(params, document, ctx, unresolved=unresolved)
@@ -1026,7 +1040,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
-            figures = [_figure_path(path).as_posix() for path in document.figures]
+            figures = [path.as_posix() for path in _workspace_figures(ctx, document.figures)]
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
             replication = [path.relative_to(ctx.workspace).as_posix() for path in replication_artifacts(ctx.workspace)]
             for relative in dict.fromkeys((*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)):
