@@ -5,13 +5,22 @@ from __future__ import annotations
 import re
 from typing import get_args
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from pydantic_core import ErrorType
 
 _PATH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*")
 _HEX_TOKEN = re.compile(r"\b[0-9a-fA-F]{12,}\b")
 _NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:[.,]\d+)*(?![A-Za-z_])")
 _VALIDATION_TYPES = frozenset(get_args(ErrorType))
+
+
+class ManualArgumentError(Exception):
+    """Validation of caller arguments against a recorded adapter's manual schema."""
+
+    def __init__(self, error: ValidationError, model: type[BaseModel]) -> None:
+        super().__init__("Invalid manual validator arguments.")
+        self.error = error
+        self.model = model
 
 
 def mask(text: str, limit: int = 160) -> str:

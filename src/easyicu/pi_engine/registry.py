@@ -30,6 +30,8 @@ from .contracts import (
     ToolResult,
     ToolSpec,
 )
+from .errors import ManualArgumentError
+
 
 _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards")
 _TOOL_EXTENSIONS = {
@@ -417,9 +419,10 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                         data["definition_versions_parameter"] = (
                             "ConceptColumn.definition_versions"
                         )
-            except ValidationError as exc:
+            except (ValidationError, ManualArgumentError) as exc:
+                error, model = (exc.error, exc.model) if isinstance(exc, ManualArgumentError) else (exc, spec.params)
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
-                              {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
+                              {"invalid_fields": _invalid_fields(error, model.model_json_schema())})
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
