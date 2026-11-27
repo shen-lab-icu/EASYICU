@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 import easyicu.concept as concept
+from easyicu.api import load_concept_cached, load_concepts
 from easyicu.concept import ConceptResolver
 from easyicu.concept.mimic_ventilation import CHART_VENT_DEFINITION
 from easyicu.resources import load_dictionary
@@ -86,3 +87,50 @@ def test_bad_ventilation_option_fails_closed(loader, source_name, option):
     source.config.name = source_name
     with pytest.raises(ValueError):
         load(["vent_ind"], vent_definition=option)
+
+
+def test_chart_pin_matches_explicit_selector_bytes(tmp_path):
+    start = pd.Timestamp("2140-01-02")
+    stay = {"stay_id": 1, "subject_id": 2, "hadm_id": 3}
+    pd.DataFrame(
+        [dict(stay, intime=start, outtime=start + pd.Timedelta(hours=5))]
+    ).to_parquet(tmp_path / "icustays.parquet")
+    chart = pd.DataFrame(
+        [dict(stay, charttime=start + pd.Timedelta(hours=hour)) for hour in (1, 3)]
+    )
+    chart.assign(
+        storetime=chart.charttime, itemid=223849, value="CMV", valuenum=0.0
+    ).to_parquet(tmp_path / "chartevents.parquet")
+    options = dict(database="miiv", data_path=tmp_path, verbose=False)
+    direct = load_concepts("vent_ind", vent_definition=CHART_VENT_DEFINITION, **options)
+    pinned = load_concepts(
+        "vent_ind", definition_versions={"vent_ind": CHART_VENT_DEFINITION}, **options
+    )
+    assert direct.vent_ind.any()
+    assert pinned.to_parquet() == direct.to_parquet()
+
+
+@pytest.mark.parametrize(
+    "source, variant, explicit, error",
+    [
+        ("eicu", CHART_VENT_DEFINITION, {}, "requires a MIMIC-IV source"),
+        ("miiv_demo", CHART_VENT_DEFINITION, {}, "MIMIC-IV|Unsupported database"),
+        ("miiv", "unknown", {}, "selectable versions"),
+        (
+            "miiv",
+            CHART_VENT_DEFINITION,
+            {"vent_definition": "procedure_v1"},
+            "conflicts with vent_definition",
+        ),
+    ],
+)
+def test_chart_pin_fails_closed_on_empty_cohort(
+    tmp_path, source, variant, explicit, error
+):
+    options = dict(
+        patient_ids=[], definition_versions={"vent_ind": variant}, **explicit
+    )
+    with pytest.raises(ValueError, match=error):
+        load_concepts("vent_ind", database=source, data_path=tmp_path, **options)
+    with pytest.raises(ValueError, match=error):
+        load_concept_cached("vent_ind", source, tmp_path, **options)
