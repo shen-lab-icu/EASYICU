@@ -13,7 +13,7 @@ REQ = "dobu_rate dobu_rate_max dobu_dur dopa_rate dopa_rate_max dopa_dur epi_rat
 VASO = "dobutamine dopamine epinephrine phenylephrine vasopressin milrinone norepinephrine".split()
 S, T0, H = [1, 2, 3, 4], pd.Timestamp("2020-01-01"), pd.Timedelta(hours=1)
 _ref = lambda c, n: SPECS[n].reference(c, SPECS[n])  # noqa: E731
-_bk = lambda c, n: unit.binary_kernel(c, SPECS[n], S).tolist()  # noqa: E731
+_bk = lambda c, n: unit.binary_kernel(c, SPECS[n], S).astype("Float64").tolist()  # noqa: E731
 _ts = lambda h: T0 + h * H  # noqa: E731
 _SRC = type("S", (), dict(callback="mimic_positive_dose", val_var="rate"))
 _DDL = "CREATE SCHEMA mimiciv_icu; CREATE SCHEMA mimiciv_derived; CREATE TABLE mimiciv_icu.icustays (stay_id BIGINT,hadm_id BIGINT,intime TIMESTAMP,outtime TIMESTAMP); CREATE TABLE mimiciv_icu.inputevents (stay_id BIGINT,orderid BIGINT,itemid BIGINT); CREATE TABLE mimiciv_derived.neuroblock (stay_id BIGINT,orderid BIGINT,drug_rate DOUBLE,drug_amount DOUBLE,starttime TIMESTAMP,endtime TIMESTAMP); CREATE TABLE mimiciv_derived.antibiotic (stay_id BIGINT,hadm_id BIGINT,starttime TIMESTAMP,stoptime TIMESTAMP); CREATE TABLE mimiciv_derived.nsaid (hadm_id BIGINT,starttime TIMESTAMP,stoptime TIMESTAMP); INSERT INTO mimiciv_icu.icustays VALUES (1,10,'2020-01-01','2020-01-03'),(2,20,'2020-01-01','2020-01-01 12:00:00'),(3,30,'2020-01-01','2020-01-03'),(4,40,'2020-01-01','2020-01-03');"
@@ -77,7 +77,7 @@ def test_neuroblock_dose_filter_policy_and_l1_unavailable(ctx):
     r = [(1, 0, 0.0, 0.0), (2, 2, None, 1.0), (3, -1, 1.0, 1.0), (4, 24, 1.0, 1.0)]
     k, df = "cisatracurium", pd.DataFrame(r, None, [ID, "charttime", "rate", "amount"])
     ctx.load = lambda *a, **kw: {k: _apply_callback(df, _SRC, k)}
-    assert _bk(ctx, f"{k}_24h") == [0, 1, 0, 0]
+    assert _bk(ctx, f"{k}_24h") == [pd.NA, 1, pd.NA, pd.NA]
     toks = ("DEFINITION_DIFFERENCE", "rate IS NOT NULL", "amount>0")
     for n in ("cisatracurium_24h", "vecuronium_24h"):
         sp, res, err = SPECS[n], {"L1": [], "L2": []}, {}
@@ -85,7 +85,7 @@ def test_neuroblock_dose_filter_policy_and_l1_unavailable(ctx):
         _load(ctx, sp.key, [])
         run_layers(ctx, sp, S, res, err)
         assert "l1_unavailable:harness_definition" in err["L1"]
-        assert res["L2"][0].tolist() == [0, 0, 0, 0]
+        assert res["L2"][0].isna().tolist() == [True] * len(S)
 
 
 def test_abx_and_nsaid_edges_and_short_stay(ctx):
@@ -97,9 +97,10 @@ def test_abx_and_nsaid_edges_and_short_stay(ctx):
     assert _ref(ctx, "abx_24h").tolist() == e == _ref(ctx, "nsaid_24h").tolist()
     assert _ref(ctx, "abx_stay").tolist() == [1, 0, 1, 0]
     _load(ctx, "abx", [(i, float(h), True) for i, h in hrs])
-    assert _bk(ctx, "abx_24h") == e and _bk(ctx, "abx_stay") == [1, 0, 1, 0]
+    assert _bk(ctx, "abx_24h") == [1, pd.NA, pd.NA, pd.NA]
+    assert _bk(ctx, "abx_stay") == [1, pd.NA, 1, pd.NA]
 
 
-def test_binary_kernel_treats_columnless_empty_stream_as_no_events(ctx):
+def test_binary_kernel_treats_columnless_empty_stream_as_unknown(ctx):
     ctx.load = lambda *args, **kwargs: {"cisatracurium": pd.DataFrame()}
-    assert _bk(ctx, "cisatracurium_24h") == [0] * len(S)
+    assert _bk(ctx, "cisatracurium_24h") == [pd.NA] * len(S)

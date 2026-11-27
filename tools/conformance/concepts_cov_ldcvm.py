@@ -92,7 +92,7 @@ def binary_kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
     table = ctx.load([spec.key], stays, tables=True)[spec.key]
     frame = unwrap(table)
     if frame.empty:
-        return pd.Series(0, index=stays, dtype="int64")
+        return pd.Series(float("nan"), index=stays, dtype=float)
     if spec.name in _RX:
         if "ldcvm_los" not in ctx.scratch:
             ctx.scratch["ldcvm_los"] = _series(ctx, _LOS_SQL)
@@ -105,7 +105,7 @@ def binary_kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
         pos = frame.loc[t.ge(0) & t.lt(hi)].groupby(ID)[spec.key].max()
     else:
         pos = reduce_window(table, spec.key, spec.window, "max")
-    return pos.reindex(stays).fillna(0).gt(0).astype("int64")
+    return pos.reindex(stays).astype(float)
 
 
 def _source(key, table):
@@ -297,8 +297,8 @@ def _diagnose(ctx, spec, ref, easy):
         unavailable = source.copy()
         for signal in _abx_alternates(ctx, spec):
             alt = signal.astype(float)
-            observed = alt.mask(~signal) if l1 else alt
-            source |= mismatch & ~equal(ref, alt, spec) & equal(observed, easy, spec)
+            known = ref.isin((0, 1)) & easy.isin((0, 1))
+            source |= known & mismatch & ~equal(ref, alt, spec) & equal(alt, easy, spec)
             unavailable |= mismatch & l1 & ref.eq(0) & ~signal & easy.isna()
         owner = "definition:lane-d-antimicrobial-exposure"
         return {
