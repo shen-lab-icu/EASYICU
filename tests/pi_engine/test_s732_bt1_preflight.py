@@ -41,10 +41,11 @@ def test_unmapped_leaf_fails_before_load_and_mapped_leaf_builds(tmp_path, monkey
     assert result.error_code == "pe_column_unavailable"
     assert result.data == {"column": key, "reason": "The producer could not evaluate the concept.",
                            "availability_reason": "unmapped"}
-    for mapped, callback, event in ((True, False, False), (False, True, False), (False, False, True)):
-        definition.sources = {"miiv": [SimpleNamespace()]} if mapped else {}
-        definition.callback = "synthetic_callback" if callback else None
-        monkeypatch.setattr(data, "concept_declares_event_status", lambda *_: event)
+    for case in ("mapped", "callback", "event", "unknown"):
+        definition.sources = {"miiv": [SimpleNamespace()]} if case == "mapped" else {}
+        definition.callback = "synthetic_callback" if case == "callback" else None
+        profile.concept = lambda _: SimpleNamespace(defined=True, **({} if case == "unknown" else {"mapped": False}))
+        monkeypatch.setattr(data, "concept_declares_event_status", lambda *_: case == "event")
         calls.clear()
         result = data._run_build_table(params, context)
         assert result.status == "ok", result

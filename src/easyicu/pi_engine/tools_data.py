@@ -1262,7 +1262,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 or concept_declares_event_status(key, definition)):
             continue
         capability = profile.concept(key)
-        if capability.defined and capability.mapped is False:
+        if getattr(capability, "defined", False) and getattr(capability, "mapped", None) is False:
             try:
                 unmapped = not definition.for_data_source(registered_source_config(database))
             except (KeyError, ValueError, TypeError):
