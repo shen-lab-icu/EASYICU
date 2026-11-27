@@ -15,7 +15,56 @@
 
 ### Fixes
 
+- vancomycin_piperacillin_tazobactam is opt-in, as documented; it was erroneously in the default medications group (released v0.1.4 kept it in the opt-in diuretic_nephrotoxin module, so no public release exported it by default).
+
 - Nephrotoxin co-exposure (`vancomycin_piperacillin_tazobactam`) returns a typed `not_evaluable` result when a required component is missing. Valid results are unchanged (S2968).
+
+### Definition changes
+
+- `circ_event@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `circ_failure@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `dobu60@v1 → @v2`: inherits `dobu_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `dobu_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `dobu_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `epi60@v1 → @v2`: inherits `epi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `epi_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `epi_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi60@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi_equiv@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `norepi_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `phn_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `phn_rate_max@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `propofol_rate@v1 → @v2`: scale literal eICU and eICU Demo mg/kg/min to mcg/kg/min before hourly reduction, [ricu unit conversion](https://github.com/eth-mds/ricu/blob/c0efac720dbe72caaf63b361b6978a24383835bf/R/callback-itm.R#L440-L469). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3@2016 → @2016-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2016 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3_sofa2@2025-sensitivity-v1 → @2025-sensitivity-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2025-sensitivity-v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa2@2025 → @2025-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2025 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa2_cardio@2025 → @2025-v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @2025 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sofa_cardio@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `vaso_ind@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
+- `nsaid@v1 → @v2`: MIMIC-IV adds dose-confirmed systemic eMAR NSAID administration alongside ICU ketorolac, MIMIC-IV eMAR and mimic-code NSAID vocabulary (c7e07560). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier).
+
+- `anion_gap@v1 → @v2`: uses measured MIMIC-IV chemistry and complete native-draw panels for MIMIC-III and eICU, [mimic-code chemistry](https://github.com/MIT-LCP/mimic-code/blob/c7e07560/mimic-iv/concepts_postgres/measurement/chemistry.sql) and [eICU lab](https://eicu.mit.edu/eicutables/lab/). SICdb panel pairing pending validation. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `ca@v1 → @v2`: normalizes eICU total calcium to mg/dL before bounds, [eICU lab units](https://eicu.mit.edu/eicutables/lab/) and ricu 0.6.3. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `corrected_calcium@v1 → @v2`: inherits `ca@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
+- `bmi@v1 → @v2`: Align dictionary limits with the inclusive 10–100 BMI callback and keep published data byte-identical (zero data changes), ricu 0.6.3 BMI callback. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `cvp_raw@v1 → @v2`: Apply the inclusive −5 mmHg lower bound to the AUMC linked CVP channel, AmsterdamUMCdb item dictionary and lane D Part A replay. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `cvp@v1 → @v2`: inherits `cvp_raw@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `cvp_qc@v1 → @v2`: inherits `cvp_raw@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `death@v1 → @v2`: Use the eICU Demo hospital-discharge offset for the hospital outcome clock, matching the full eICU selector. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `susp_inf@v1 → @v2`: inherits `death@v2` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3@2016 → @2016-v2`: inherits `death@v2` via `susp_inf` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with `sep3@2016` are reproducible with EasyICU 0.1.5 (or earlier)
+- `sep3_sofa2@2025-sensitivity-v1 → @2025-sensitivity-v2`: inherits `death@v2` via `susp_inf` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with `sep3_sofa2@2025-sensitivity-v1` are reproducible with EasyICU 0.1.5 (or earlier)
+
+- `egfr@v1 → @v2`: requires explicit F/Female or M/Male for the 2021 CKD-EPI creatinine equation, Inker et al. (2021), Table 2, DOI 10.1056/NEJMoa2102953. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
+- `driving_pres_controlled@v1 → @v2`: MIMIC-IV pairs native plateau and preceding PEEP in a fresh controlled episode before hourly aggregation, breaks pressure carry at equal-time PEEP or PIP conflicts, and applies the shared 1 cmH₂O PIP tolerance. eICU and eICU Demo retain their controlled-sequence mapping because the verification found no controlled-sequence evidence. See S2941 D3 and [MIMIC-IV ventilator settings](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts_postgres/measurement/ventilator_setting.sql). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
+- `fluid_balance@v1 → @v2`: preserves eligible intake and other-output intervals when the mapped urine source was evaluated with no qualifying events, S2941 D4. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `fluid_balance_cumulative@v1 → @v2`: inherits `fluid_balance@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 
 ## 0.1.4 — 2026-11-21 — pre-release
 

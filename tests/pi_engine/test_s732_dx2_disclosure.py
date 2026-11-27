@@ -5,6 +5,7 @@ from test_c197_sandbox_literature import stub_pdf
 import pytest
 from test_m1c_results import COMPLETE_MANUSCRIPT, _PROSE, ctx, record, stub_deliverables
 
+from easyicu.concept.definition_identity import resolve_definition_id
 from easyicu.pi_engine import builder_definitions as defs
 from easyicu.pi_engine import guard
 from easyicu.pi_engine import tools_results as results
@@ -14,7 +15,8 @@ from easyicu.pi_engine.registry import _guard_result, dispatch
 def test_dictionary_disclosure_quotes_metadata():
     clip = {"origin": "engine_default", "end": "icu_stay_end"}
     window = {"clip": clip}
-    for key, version in (("crea", "v1"), ("other_vaso", "v1"), ("sep3", "2016")):
+    # S2941: default definition is @v2 at the integration tip
+    for key, version in (("crea", "v1"), ("other_vaso", "v1"), ("sep3", resolve_definition_id("sep3").split("@", 1)[1])):
         rec = defs.definition_record(key, {}, window=window, aggregation="max")
         codes = rec["rule_elements"]["code_list"]["value"]
         assert codes["definition_id"] == f"{key}@{version}"
