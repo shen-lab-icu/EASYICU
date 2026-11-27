@@ -56,7 +56,7 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None,
     if len(distinct) > 1:
         identity["sent_system_distinct"] = distinct
     if source is not None:
-        identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id")}
+        identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id"), **{k: source[k] for k in ("release", "source_id") if source.get(k)}}
     return identity
 
 DEFAULT_SYSTEM_PROMPT = "You are an EasyICU engine=pi clinical research assistant. Use only registered pe_* tools, keep all reported counts aggregate-safe (>=10, rounded to 10), and write S2432 deliverables."
@@ -213,12 +213,12 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
             raise LaunchError("leak_self_test_failed")
-        meter_mod.write_json(root / "work/engine_identity.json", engine_identity())
         fd = os.open(bridge, os.O_DIRECTORY)
         try:
             gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=event_time, source_override=source_override, skills_dir=root / "skills/pi_skills" if locked else None)
         finally:
             os.close(fd)
+        meter_mod.write_json(root / "work/engine_identity.json", engine_identity(source=gateway.source))
         with gateway:
             service = Thread(target=gateway.serve_forever, daemon=True)
             service.start()
@@ -226,7 +226,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             gateway.stamp("event_msg", "task_started")
             gateway.audit(events_sink, {"type": "task.started", "timestamp": event_time() if locked else started_utc, "qid": qid, "arm": arm})
             try:
-                with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                with (root / "codex.stderr.log").open("wb") as stderr, subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr) as proc:
                     expected = pi_sandbox._cmdline(proc.pid)
                     try:
                         proc.wait(timeout=wall_seconds)
@@ -243,12 +243,21 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             gateway.write_replay(root / "work/code/pe_tool_replay.py")
             if not locked:
                 gateway.write_failed_calls(root / "failed_tool_calls.json")
-            failure = failure or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
-            exit_code = 124 if failure == "wall_clock" else (125 if failure and not exit_code else exit_code)
+            rt_path = root / "runtime/receipts/run_receipt.json"
+            try:
+                rt_data = json.loads(rt_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                rt_data = {}
+            if not isinstance(rt_data, dict):
+                rt_data = {}
+            rt_stop = rt_data.get("stop_reason")
+            rt_stop = rt_stop if rt_stop in {"budget_exhausted", "wall_clock"} else None
+            failure = failure or rt_stop or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
+            cap_hit = failure in {"wall_clock", "budget_exhausted"}
+            exit_code = 124 if cap_hit else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
-            kind = "synthetic" if stage.get("source_version") == "synthetic" else "public_demo"
-            source = source_override or {"binding": kind}
+            source = gateway.source
             receipt = {
                 "engine": "pi",
                 "engine_identity": engine_identity(gateway=gateway, source=source),
@@ -266,14 +275,16 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 "elapsed_seconds": elapsed,
                 "timing": timing_data,
             }
-            if config.subagents and (rt_receipt := root / "runtime/receipts/run_receipt.json").is_file():
-                rt_data = json.loads(rt_receipt.read_text(encoding="utf-8"))
+            if config.subagents and rt_data:
                 for key in ("review_rounds", "review_cap_hits"):
                     if key in rt_data:
                         receipt[key] = rt_data[key]
+            if rt_stop:
+                receipt["stop_reason"] = rt_stop
+            if wh := (b := bridge_deliverables(root, stage, receipt)).get("withheld"):
+                receipt.update(withheld=wh, next_action=b["next_action"])
             write_run_receipt(root, receipt)
-            bridge_deliverables(root, stage, receipt)
-            meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": failure == "wall_clock", "cap_kind": "wall_clock" if failure == "wall_clock" else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
+            meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": cap_hit, "cap_kind": failure if cap_hit else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
     if not skip_collect:
         collect_mod.collect_run(root)
     return exit_code

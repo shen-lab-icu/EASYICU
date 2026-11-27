@@ -22,7 +22,11 @@ from easyicu import resources
 from easyicu.concept.catalog import CONCEPT_DICTIONARY
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES
-from easyicu.research_agent.gates.publication_disclosure import count_name_key, is_subject_count_name
+from easyicu.databases.profiles import normalize_database_key
+from easyicu.research_agent.authority import numeric_claim_identity as _nci
+from easyicu.research_agent.gates.publication_disclosure import (
+    count_name_key, is_subject_count_name, source_disclosure, strictest_profile,
+)
 from easyicu.research_agent.mcp_policy import is_identifier_column
 from easyicu.research_agent.reporting.manuscript_sections import _existing_scientific_sections
 from easyicu.runtime.platform_compat import SecureDirectory
@@ -65,6 +69,39 @@ _DECLINE_CONTEXT = re.compile(
     r"(?:\b(?:lower|decreased?|reduced?|fell|dropped)\s+by\b|\b(?:reduction|decrease|decline)\s+of\b"
     r"|下降|降低|减少|降幅)(?:[ \t]|了|为)*$", re.I,
 )
+_QK = _nci.NumericQuantityKind
+_DB_ALIAS = {"mimic4": "miiv", "miiv_demo": "mimic_demo", "aumcdb": "aumc"}
+_DB_VER = r"(?i)(?:\s+\(?|\()(?:v(?:er\w*)?\.?\s*\d+|\d+\.\d+)(?:\.\d+)*\s*\)?$"
+_DELTA_CUE = re.compile(r"(?:delta|change|diff|improv|gain|drop|Δ)\w*\s*(?:in\s+)?$", re.I)
+_CI_LVL = r"(?i)(?<![A-Za-z0-9_.])9[059]\s*%\s*(?:CI|CrI|confidence\s+interval)\b"
+_VITAL_U = r"(?i)^\s*(?:\([^)\n]+\)\s*)?(?:bpm|(?:beat|breath)?s?/min|min[-−]1|min⁻¹)"
+_VITAL_C = r"(?i)\b(?:bpm|(?:heart|respiratory)\s+rate)\b|/min\b"
+_STAT_A = r"(?i)[\s,(\[;]*(?:with\s+)?(?:(?:9[059]\s*%\s*)?(?:CI|CrI|confidence\s+interval)\b|p(?:[ _-]?value)?\s*[<>=≤≥]|\d+\.\d+\s*(?:[-–—,]|\bto\b)\s*\d+\.\d+)"
+_AUX_COL = (
+    r"(?i)(?:^|[^a-z])(?:ci|lower|upper|sd|se)(?:$|[^a-z])"
+    r"|^\s*(?:\d+(?:\.\d+)?\s*%\s*)?(?:low|hi(?:gh)?)\s*$"
+    r"|^\s*(?:\d+(?:\.\d+)?\s*%\s*)?(?:(?:est(?:imate)?|val(?:ue)?|cri|conf(?:idence)?|pred(?:iction)?"
+    r"|boot(?:strap)?|q\d*(?:\.\d+)?|quant(?:ile)?|pct(?:ile)?|percentile)[\s_-]+)?"
+    r"(?:(?:low|hi(?:gh)?)[\s_-]+(?:bound|limit)s?|(?:bound|limit)s?[\s_-]+(?:low|hi(?:gh)?))\s*$"
+    r"|_(?:low|hi(?:gh)?)\s*$"
+    r"|(?:^|[\s_-])(?:est(?:imate)?|val(?:ue)?|cri|conf(?:idence)?|pred(?:iction)?"
+    r"|boot(?:strap)?|q\d*(?:\.\d+)?|quant(?:ile)?)-(?:low|hi(?:gh)?)\s*$"
+)
+_OPT_P = r"(?:\s*\((?:[^0-9)\n]|9[059]\s*%\s*(?:CI|confidence\s+interval)){1,30}\))?"
+_ROLE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(a?(?:OR|HR|RR)|IRR|[sS]HR|RD|(?i:(?:adjusted\s+)?(?:odds|hazard|risk)\s+ratio|"
+    r"relative\s+risk|(?:absolute\s+)?risk\s+difference|incidence\s+rate\s+ratio|sub(?:distribution)?[- ]?hazard\s+ratio))"
+    rf"{_OPT_P}\s*(?:of|was|were|is|=|:|,)?\s*([+\-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(%|percent\b|percentage[ \t]+points?\b)?"
+)
+_ROLE_MAP = dict(p.split(":") for p in "aor:or odds_ratio:or ahr:hr hazard_ratio:hr arr:rr risk_ratio:rr relative_risk:rr risk_difference:rd incidence_rate_ratio:irr subdistribution_hazard_ratio:shr sub_hazard_ratio:shr subhazard_ratio:shr".split())
+_PAIR_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?P<m>PR[-_ ]?AUC|AUC[-_ ]?PR|AUPRC|AUROC|AUC(?:[-_ ]?ROC)?|c[- ]?statistic|c[- ]?index|Brier(?:\s+score)?)"
+    rf"{_OPT_P}\s*(?:of|was|were|is|=|:|,)?\s*(?P<v>[01]\.\d+)"
+    r"(?:\s*,?\s*(?:[\(\[]\s*(?:(?:9[059]\s*%\s*)?(?:CI|confidence\s+interval)[:,=\s]*)?|"
+    r"9[059]\s*%\s*(?:CI|confidence\s+interval)[:,=\s]*)"
+    r"(?P<lo>[01]\.\d+)\s*(?:\u2013|\u2014|-|to|,)\s*(?P<hi>[01]\.\d+)\s*[\)\]]?)?",
+    re.I,
+)
 _PROPORTION_SCALES = {
     "absolute_risk", "incidence_proportion", "prevalence", "probability", "proportion", "rate", "rd",
     "risk", "risk_difference", "absolute_risk_difference",
@@ -95,12 +132,17 @@ _RECORD_TEXT = re.compile(
 _Scale = Literal["count", "percent", "proportion", "p_value", "statistic", "unknown"]
 
 
+FindingClass = Literal["integrity", "editorial"]
+_EDITORIAL = frozenset("reader_display_label_issue manuscript_section_incomplete reporting_checklist_item_open reporting_checklist_item_unavailable figure_svg_layout_issue".split())
+
+
 class _Finding(TypedDict):
     severity: Literal["error", "warning"]
     code: str
     message: str
     fix_hint: str
     location: str
+    finding_class: FindingClass
 
 
 class _Number(NamedTuple):
@@ -113,9 +155,9 @@ class _NoParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-def _finding(code: str, message: str, fix_hint: str, location: str, *,
-             severity: Literal["error", "warning"] = "error") -> _Finding:
-    return {"severity": severity, "code": code, "message": message, "fix_hint": fix_hint, "location": location}
+def _finding(code: str, message: str, fix_hint: str, location: str, *, severity: Literal["error", "warning"] = "error", finding_class: FindingClass | None = None) -> _Finding:
+    cls: FindingClass = finding_class or ("editorial" if code in _EDITORIAL else "integrity")
+    return {"severity": severity, "code": code, "message": message, "fix_hint": fix_hint, "location": location, "finding_class": cls}
 
 
 def _feedback(issues: Iterable[_Finding]) -> ToolResult:
@@ -185,7 +227,13 @@ def _discloses_absence(methods: str, key: str, ctx: ToolContext) -> bool:
                          methods, re.IGNORECASE) for pattern in read_rule("event_absence_disclosures", skills_dir=ctx.skills_dir))
 
 
-def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+def _no_manuscript(ctx: ToolContext, pdf: bool) -> bool:
+    from .registry import _manuscript_state
+
+    return _manuscript_state(ctx, pdf) == "no_manuscript"
+
+
+def _absence_issues(document: ResultsDocument, ctx: ToolContext, manuscript: str | None) -> Iterator[_Finding]:
     try:
         semantics = _recorded_absence(ctx)
     except FileNotFoundError:
@@ -202,11 +250,8 @@ def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         key = definition.variant if definition.variant in semantics else definition.key
         if definition.absence_coded_negative is not None:
             coding[key] = definition.absence_coded_negative or coding.get(key, False)
-    try:
-        manuscript = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
-    except (OSError, ValueError):
-        manuscript = ""
-    manuscript = _MARKDOWN_SYNTAX.sub(_space_markup, _text(manuscript))
+    present = manuscript is not None
+    manuscript = _MARKDOWN_SYNTAX.sub(_space_markup, _text(manuscript or ""))
     methods = _existing_scientific_sections(manuscript, accept_aliases=True).get("methods", "")
     methods = " ".join(methods.replace("`", "").replace("**", "").split())
 
@@ -217,14 +262,14 @@ def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         if kind == "missing_is_unknown" and (coded is True or _discloses_absence(methods, key, ctx)):
             yield _finding("unknown_absence_coded_negative", "An unknown absence was coded as negative.",
                            f"Keep missing {key} values unknown in the analysis.", _MANUSCRIPT, severity="warning")
-        elif kind == "positive_only_event" and coded is True and not _discloses_absence(methods, key, ctx):
+        elif (kind == "positive_only_event" and coded is True and present and not _discloses_absence(methods, key, ctx)):
             yield _finding("event_absence_disclosure_missing", "Negative coding of a positive-only event needs disclosure.",
                            f"State in Methods that stays without a recorded {key} event in the window were classified as negative.",
                            _MANUSCRIPT, severity="warning")
 
 
-def _definition_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
-    yield from _absence_issues(document, ctx)
+def _definition_issues(document: ResultsDocument, ctx: ToolContext, manuscript: str | None) -> Iterator[_Finding]:
+    yield from _absence_issues(document, ctx, manuscript)
     if not document.definitions:
         yield _finding("definition_disclosure_missing", "No study definitions were disclosed.",
                        "Record the definitions used by the analysis.", f"{_RESULTS}#/definitions")
@@ -390,7 +435,23 @@ def _result_numbers(document: ResultsDocument, *, evidence: bool = False) -> Ite
             yield from _cell_numbers(cell, scale, location)
 
 
+def _resolve_db(token: str) -> str:
+    for cand in (token, re.sub(_DB_VER, "", token)):
+        try:
+            return normalize_database_key(cand.strip())
+        except KeyError:
+            k = re.sub(r"[^a-z0-9]+", "_", cand.lower()).strip("_")
+            if k in _DB_ALIAS:
+                return _DB_ALIAS[k]
+    return k
+
+
 def _small_cell_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+    cdb = ctx.source.get("database")
+    raw = (document.database, cdb) if isinstance(cdb, str) else (document.database,)
+    srcs = [_resolve_db(p) for s in raw for p in re.split(r"(?i:[,;+/&]+|\band\b)", s) if p.strip()]
+    if not document.database.strip() or strictest_profile(tuple(map(source_disclosure, srcs))) is None:
+        yield _finding("disclosure_profile_undeclared", "Undeclared profile.", "Declare source.", f"{_RESULTS}#/database")
     threshold = max(ctx.config.min_cell, document.min_cell)
     for value, scale, location in _result_numbers(document):
         if scale == "count" and 0 <= value < threshold and value == value.to_integral_value():
@@ -487,9 +548,147 @@ def _bound(observed: Decimal, scale: _Scale, op: str | None, decline: bool,
     return False
 
 
+def _src_kind(doc: ResultsDocument, n: _Number):
+    if n.scale in ("count", "percent", "proportion"):
+        return _QK.COUNT if n.scale == "count" else _QK.PROPORTION
+    if n.scale == "p_value" or "#/" not in n.location:
+        return None
+    p = n.location.split("#/", 1)[1].split("/")
+    if p[0] == "estimates" and len(p) >= 2:
+        e = doc.estimates[int(p[1])]
+        return _nci.source_field_quantity_kind(f"{e.label}.{e.measure}")
+    if p[0] == "tables" and len(p) >= 5:
+        t, ri, ci = doc.tables[int(p[1])], int(p[3]), int(p[4])
+        col = t.columns[ci] if ci < len(t.columns) else ""
+        lbl = t.rows[ri][0] if ci > 0 and t.rows[ri] else ""
+        return _nci.source_field_quantity_kind(f"{lbl}.{col}")
+    return None
+
+
+def _kind_split(typed, pk):
+    ok, bad = [], []
+    for n, k in typed:
+        non_int = pk is _QK.COUNT and n.value != n.value.to_integral_value()
+        (bad if pk is not None and (non_int or (k is not None and k is not pk)) else ok).append(n)
+    return ok, bad
+
+
+def _mrole(name: str) -> str:
+    if re.search(_VITAL_C, name) and not re.search(r"(?i)ratio|risk|odds|hazard", name):
+        return ""
+    s = re.sub(r"\([^)]*\)|(?i:\b(?:(?:un)?adjusted|crude|absolute)\b)", " ", name)
+    k = re.sub(r"[^a-z]+", "_", s.lower()).strip("_")
+    return _ROLE_MAP.get(k, k if k in {"or", "hr", "rr", "irr", "shr", "rd"} else "")
+
+
+def _mfam(name: str) -> str:
+    k = name.lower()
+    if re.search(r"auprc|pr[-_ ]?auc|auc[-_ ]?pr", k):
+        return "auprc"
+    if re.search(r"auroc|auc|c[-_ ]?(?:stat|ind)", k):
+        return "auroc"
+    return "brier" if "brier" in k else ""
+
+
+def _role_has(v: Decimal, pct: bool, r: str, dec: bool, pairs) -> bool:
+    for x, s in pairs:
+        if pct and s not in {"proportion", "percent"}:
+            continue
+        sh = 2 if pct and s == "proportion" else (-2 if not pct and s == "percent" else 0)
+        exp = x.scaleb(sh) if sh else x
+        if _matches(v, -exp if r == "rd" and dec and exp < 0 else exp):
+            return True
+    return False
+
+
+def _is_vital(line: str, m: re.Match[str], v: Decimal, vitals) -> bool:
+    if m[1] not in {"HR", "RR"}:
+        return False
+    a = line[m.end() : m.end() + 32]
+    if re.match(_STAT_A, a):
+        return False
+    return bool(re.match(_VITAL_U, a)) or any(_matches(v, x) for x in vitals)
+
+
+def _line_claims(line: str, path: str, ln: int, roles, fams, pairs):
+    out, cov = [], {m.start() for m in re.finditer(_CI_LVL, line)}
+
+    def _emit(code: str, msg: str, col: int) -> None:
+        loc = f"{path}#line={ln},column={col + 1}"
+        out.append(_finding(code, msg, "Verify against results.", loc))
+
+    for m in _PAIR_RE.finditer(line):
+        if _DELTA_CUE.search(line[max(0, m.start() - 28) : m.start()]):
+            continue
+        fam, val = _mfam(m.group("m")), _decimal(m.group("v"))
+        lo, hi = _decimal(m.group("lo") or ""), _decimal(m.group("hi") or "")
+        if not fam or val is None:
+            continue
+        hit = [r for r in fams.get(fam, ()) if _matches(val, r[0])]
+        if not hit:
+            cov.update(m.start(g) for g in ("v", "lo", "hi") if m.group(g))
+            _emit("metric_claim_mismatch", "Metric claim mismatch.", m.start("v"))
+        elif lo is not None and hi is not None and not any(
+            None not in r[1:] and _matches(lo, r[1]) and _matches(hi, r[2]) for r in hit
+        ):
+            cov.update((m.start("lo"), m.start("hi")))
+            _emit("ci_claim_mismatch", "CI claim mismatch.", m.start("lo"))
+    for m in _ROLE_RE.finditer(line):
+        pos, r, v = m.start(2), _mrole(m.group(1)), _decimal(m.group(2))
+        if (
+            pos in cov
+            or not r
+            or v is None
+            or _DELTA_CUE.search(line[max(0, m.start() - 28) : m.start()])
+            or _is_vital(line, m, v, roles.get("_v", ()))
+        ):
+            continue
+        pct = bool(m.group(3))
+        dec = bool(_DECLINE_CONTEXT.search(line[max(0, m.start() - 32) : m.start()]))
+        if not _role_has(v, pct, r, dec, roles.get(r, ())) and _role_has(v, pct, r, dec, pairs):
+            cov.add(pos)
+            _emit("number_role_mismatch", "Number role mismatch.", pos)
+    return out, cov
+
+
+def _idx_tbl(doc: ResultsDocument, n: _Number, roles, fams) -> None:
+    if "#/tables/" in n.location and len(s := n.location.split("/")) >= 7:
+        t, ri, ci = doc.tables[int(s[3])], int(s[5]), int(s[6])
+        col, row = t.columns[ci], t.rows[ri]
+        lbl = row[0] if ci and isinstance(row[0], str) else ""
+        aux = n.scale in {"p_value", "count"} or re.search(_AUX_COL, col)
+        if r := _mrole(col) or ("" if aux else _mrole(lbl)):
+            roles.setdefault(r, []).append((n.value, n.scale))
+        if f := _mfam(col) or ("" if aux else _mfam(lbl)):
+            lo = hi = None
+            if len(s) == 7 and ci + 2 < len(row) and "low" in t.columns[ci + 1].lower():
+                lo, hi = _decimal(str(row[ci + 1])), _decimal(str(row[ci + 2]))
+            fams.setdefault(f, []).append((n.value, lo, hi))
+        elif not r and not aux and re.search(_VITAL_C, f"{lbl} {col}"):
+            roles.setdefault("_v", []).append(n.value)
+
+
 def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
-    sources = [number for number in _result_numbers(document, evidence=True)
-               if number.scale != "count" or number.value >= max(ctx.config.min_cell, _MIN_CELL)]
+    threshold = max(ctx.config.min_cell, document.min_cell)
+    typed, roles, fams = [], {}, {}
+    for n in _result_numbers(document, evidence=True):
+        if n.scale == "count" and n.value < threshold:
+            continue
+        k = _src_kind(document, n)
+        if n.scale == "unknown" and k is _QK.PROPORTION and 0 <= n.value <= 1:
+            n = _Number(n.value, "proportion", n.location)
+        typed.append((n, k))
+        _idx_tbl(document, n, roles, fams)
+    for e in document.estimates:
+        if e.supported and e.estimate is not None:
+            v = Decimal(str(e.estimate))
+            if r := _mrole(e.measure):
+                roles.setdefault(r, []).append((v, _scale(e.measure)))
+            if f := _mfam(e.measure):
+                lo = None if e.ci_low is None else Decimal(str(e.ci_low))
+                hi = None if e.ci_high is None else Decimal(str(e.ci_high))
+                fams.setdefault(f, []).append((v, lo, hi))
+    pairs = [(n.value, n.scale) for n, _ in typed]
     for path, content in _manuscript_sources(ctx):
         if content is None:
             yield _manuscript_unavailable(path)
@@ -498,11 +697,16 @@ def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         if path == _MANUSCRIPT:
             text = _MARKDOWN_SYNTAX.sub(_space_markup, text)
         for line_number, line in enumerate(text.splitlines(), start=1):
+            claims, covered = _line_claims(line, path, line_number, roles, fams, pairs)
+            yield from claims
             for match in sorted((*_NUMBER.finditer(line), *_ZH_NUMBER.finditer(line)), key=lambda item: item.start()):
+                st, en = match.span()
+                if st in covered:
+                    continue
                 chinese = match.re is _ZH_NUMBER
                 value = _zh_decimal(match["ratio"] or match["quantity"]) if chinese else _decimal(match["number"])
-                before = line[max(0, match.start() - 32):match.start()]
-                after = line[match.end():match.end() + 24]
+                before = line[max(0, st - 32):st]
+                after = line[en:en + 24]
                 p_context = _P_CONTEXT.search(before)
                 scale: _Scale = "unknown"
                 if match["percent"] or (not chinese and match["cn_percent"]):
@@ -511,15 +715,23 @@ def _numeric_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
                     scale = "p_value"
                 elif _COUNT_CONTEXT.search(before) or _COUNT_UNIT.match(after):
                     scale = "count"
-                if (value == max(ctx.config.min_cell, _MIN_CELL) and _SUPPRESSION_CONTEXT.search(before)
+                if (value == threshold and _SUPPRESSION_CONTEXT.search(before)
                         and (not after.strip() or after.lstrip().startswith("|"))):
                     continue
-                op = p_context[1] if p_context else None
-                decline = bool(_DECLINE_CONTEXT.search(before))
-                if value is None or not _bound(value, scale, op, decline, sources, ctx):
-                    yield _finding("number_unbound", "A manuscript number has no compatible recorded result.",
-                                   "Verify the value, unit and displayed precision against the typed results.",
-                                   f"{path}#line={line_number},column={match.start() + 1}")
+                op, decline = p_context[1] if p_context else None, bool(_DECLINE_CONTEXT.search(before))
+                pk = _nci.prose_quantity_kind(line, start=st, end=en)
+                if pk is None and scale in ("count", "percent") and not decline:
+                    pk = _QK.COUNT if scale == "count" else _QK.PROPORTION
+                ok_s, bad_s = _kind_split(typed, pk)
+                if value is None or not _bound(value, scale, op, decline, ok_s, ctx):
+                    bad_ok = [n for n in bad_s if not (decline and n.scale == "count")]
+                    km = value is not None and pk is not None and (
+                        _bound(value, "unknown", op, decline, bad_ok, ctx) or any(_matches(value, n.value) for n in bad_ok)
+                    )
+                    code = "quantity_kind_mismatch" if km else "number_unbound"
+                    msg = "Quantity kind mismatch." if km else "No compatible recorded result."
+                    loc = f"{path}#line={line_number},column={st + 1}"
+                    yield _finding(code, msg, "Verify value, unit and precision.", loc)
 
 
 def _identifier_field(field: str) -> bool:
@@ -599,25 +811,60 @@ def _manuscript_privacy(ctx: ToolContext) -> Iterator[_Finding]:
 _Audit = Callable[[ResultsDocument, ToolContext], Iterator[_Finding]]
 
 
+def _definition_snapshot(ctx: ToolContext) -> tuple[str | None, bool]:
+    try:
+        text = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
+        if not text.strip():
+            raise ValueError("Empty manuscript")
+        return text, False
+    except FileNotFoundError:
+        return None, False
+    except (OSError, ValueError):
+        return "", True
+
+
 def _run(audit: _Audit, _params: BaseModel, ctx: ToolContext) -> ToolResult:
+    definitions = audit is _definition_issues
+    text, unreadable = _definition_snapshot(ctx) if definitions else (None, False)
     try:
         document = _read_results(ctx)
     except (OSError, ValueError, RecursionError):
-        return _feedback([_results_unreadable()])
-    return _feedback(audit(document, ctx))
+        document = None
+    def feedback() -> ToolResult:
+        issues = [_results_unreadable()] if document is None else list(
+            _definition_issues(document, ctx, text) if definitions else audit(document, ctx)
+        )
+        if unreadable:
+            issues.insert(0, _manuscript_unavailable(_MANUSCRIPT))
+        return _feedback(issues)
+
+    result = feedback()
+    if definitions and text is None:
+        text, unreadable = _definition_snapshot(ctx)
+        if text is None:
+            result.data["not_applicable"] = "no_manuscript"
+        else:
+            result = feedback()
+    return result
 
 
 def _run_privacy(_params: BaseModel, ctx: ToolContext) -> ToolResult:
-    def issues() -> Iterator[_Finding]:
+    def issues(absent: bool) -> Iterator[_Finding]:
         try:
             document = _read_results(ctx)
         except (OSError, ValueError, RecursionError):
             yield _results_unreadable()
         else:
             yield from _privacy_issues(document, ctx)
-        yield from _manuscript_privacy(ctx)
+        yield from (item for item in _manuscript_privacy(ctx) if not absent or item["code"] != "manuscript_missing")
 
-    return _feedback(issues())
+    absent = _no_manuscript(ctx, True)
+    result = _feedback(issues(absent))
+    if absent and _no_manuscript(ctx, True):
+        result.data["not_applicable"] = "no_manuscript"
+    elif absent:
+        return _feedback(issues(False))
+    return result
 
 
 TOOLS: tuple[ToolSpec, ...] = (

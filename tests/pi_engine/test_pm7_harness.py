@@ -5,6 +5,7 @@ from __future__ import annotations
 from tests.support.node import run_node
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -41,6 +42,7 @@ import gateway_pi  # noqa: E402
 import launch_pi  # noqa: E402
 import sandbox_pi  # noqa: E402
 import stage_pi  # noqa: E402
+import stub_model_pi  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +339,54 @@ def test_registry_toggles_and_guard(monkeypatch, private_scratch: Path):
     assert len(lines) == 2
 
 
+_DELIVS = ("manuscript.pdf", "references.bib", "result_tables.json")
+
+
+def _certify(work: Path, skip: str = "", bad: str = "") -> None:
+    files = []
+    for rel in ("manuscript/manuscript.pdf", "manuscript/references.bib", "deliverables/result_tables.json"):
+        if not (skip and rel.endswith(skip)):
+            sha = hashlib.sha256((work / rel).read_bytes()).hexdigest()
+            if bad and rel.endswith(bad):
+                sha = "0" * 64
+            files.append({"path": rel, "sha256": sha})
+    (work / "receipts/deliverables.json").write_text(json.dumps({"files": files}))
+
+
+@pytest.mark.parametrize(
+    "mode,skip,bad,blocked",
+    [
+        ("mismatch", "", "manuscript.pdf", ("manuscript.pdf",)),
+        ("no_receipt", "", "", _DELIVS),
+        ("missing_entry", "manuscript.pdf", "", ("manuscript.pdf",)),
+        ("uncertified_res", "result_tables.json", "", ("result_tables.json",)),
+        ("certified", "", "", ()),
+    ],
+)
+def test_bridge_verifies_export_receipt(tmp_path: Path, mode, skip, bad, blocked):
+    work = tmp_path / "work"
+    for sub in ("manuscript", "results", "receipts", "deliverables"):
+        (work / sub).mkdir(parents=True)
+    (work / "manuscript/manuscript.pdf").write_bytes(b"%PDF-1.4 synthetic\n")
+    (work / "manuscript/references.bib").write_text("@article{s,year={2026}}\n")
+    raw = '{"cohort_flow":[{"step":"a","n":30}]}'
+    (work / "results/result_tables.json").write_text(raw)
+    if mode not in ("no_receipt", "uncertified_res"):
+        (work / "deliverables/result_tables.json").write_text(raw)
+    if mode != "no_receipt":
+        _certify(work, skip=skip, bad=bad)
+    res = deliverables_bridge.bridge_deliverables(tmp_path, {}, {})
+    for name in blocked:
+        assert res[name] is False and not (work / "deliverables" / name).exists()
+        assert res["withheld"][name] == "deliverable_unverified"
+    log = (work / "deliverables/run.log").read_text()
+    assert ("next_action" in res) is ("withheld=" in log) is bool(blocked)
+    if not blocked:
+        assert all(res.values()) and "withheld" not in res
+        rounds = stub_model_pi.build_rounds({"pe_results_record", "pe_export_package"})
+        assert rounds[-1] == ("pe_export_package", {})
+
+
 def test_deliverables_bridge_layout_and_s2432_collector(private_scratch: Path):
     collect_mod = sandbox_pi.import_s2432("collect")
     run_dir = private_scratch / "pi-DE1-bridge"
@@ -362,6 +412,9 @@ def test_deliverables_bridge_layout_and_s2432_collector(private_scratch: Path):
     (work / "tables/private_cohort.parquet").write_bytes(b"PAR1")
     (work / "manuscript/references.bib").write_text("@article{synth2026, author={Test}, title={Synthetic}, year={2026}}\n", encoding="utf-8")
     _compile_tiny_pdf(work, "Synthetic bridge", 30)
+    proj = deliverables_bridge.project_results_document(doc.model_dump())
+    (work / "deliverables/result_tables.json").write_text(json.dumps(proj))
+    _certify(work)
     (run_dir / "events.jsonl").write_text('{"type":"task.started"}\n', encoding="utf-8")
     (run_dir / "codex.stderr.log").write_text("", encoding="utf-8")
     receipt = {"model": "gpt-6-luna", "registry_mode": "easyicu.pi_engine.registry", "tools_called": {"pe_results_write": 1}, "guard_summary": {"passed": 1}}
@@ -403,6 +456,7 @@ def test_headless_run_engine_pi_stub_e2e(qid: str, private_scratch: Path):
     assert (run_dir / "PROMPT.md").is_file()
     events = (run_dir / "events.jsonl").read_text(encoding="utf-8").strip().splitlines()
     assert len(events) >= 3
+    assert (run_dir / "work/receipts/deliverables.json").is_file()
     for name in ("manuscript.pdf", "result_tables.json", "analysis.py", "references.bib", "run.log"):
         assert (run_dir / "work/deliverables" / name).is_file()
     leak = json.loads((run_dir / "leak_check.json").read_text(encoding="utf-8"))
@@ -503,7 +557,7 @@ def test_gateway_binds_verified_demo_cache_only(monkeypatch, tmp_path: Path, arc
     stage = {"db": "miiv", "raw_directory": "demo-release", "archive_sha256": archive}
     source = gateway_pi.bound_source(tmp_path / "run", stage)
     if expected == "cache":
-        assert source == {"database": "miiv", "path": str(cache), "format": "parquet"}
+        assert source == {"database": "miiv", "path": str(cache), "format": "parquet", "binding": "public_demo"}
     else:
         assert source == {"database": "miiv", "path": str(tmp_path / "run/data/demo-release"), "format": "csv.gz"}
 

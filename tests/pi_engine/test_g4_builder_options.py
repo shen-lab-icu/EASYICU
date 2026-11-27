@@ -28,6 +28,8 @@ def synthetic(tmp_path, monkeypatch):
     monkeypatch.setattr(tools_data.api, "get_id_col_for_database", lambda _: state.id_col)
     monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (ids, {"source_icu_stays": {"n": len(ids)}}))
 
+    state.extra_samples = []
+
     def death(_database, _source, *, patient_ids):
         chosen = patient_ids[state.id_col]
         positions = pd.Series([ids.index(value) for value in chosen])
@@ -53,6 +55,8 @@ def synthetic(tmp_path, monkeypatch):
             frame[key] = positions.lt(10) & state.history
             return {key: frame}
         samples = [(10, 4), (0, 2), (-2, 1), (5, 3), (6, 7), (8, None)]
+        if key == "crea":
+            samples.extend(state.extra_samples)
         events = [(value, hour, signal) for value in chosen for hour, signal in samples]
         frame = pd.DataFrame(events, columns=[state.id_col, "hour", key])
         if key == "peep":

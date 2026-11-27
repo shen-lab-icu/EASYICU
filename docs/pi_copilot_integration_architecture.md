@@ -242,6 +242,11 @@ Tool results expose two surfaces: a concise model/user summary and bounded
 machine details with an owner and stable code. A successful chat turn never
 implies a successful scientific run.
 
+Pi-engine validation checks and the static analysis-code leakage screen
+(`easyicu.pi_engine.leakage_scan`) are documented in
+[pi_engine_checks.md](pi_engine_checks.md); the static leakage scanner is an
+advisory screen; does not guarantee absence of leakage and never blocks runs.
+
 ## Session and resume semantics
 
 Pi JSONL sessions are stored under EasyICU's private local state directory.
