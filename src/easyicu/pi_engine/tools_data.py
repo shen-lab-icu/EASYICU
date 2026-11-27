@@ -2061,7 +2061,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         stays,
                         lambda n: _public_count(n, ctx),
                     )
-                key, values = column.key, table[column.key]
+                key, values = column.key, table[name]
                 first = owner.pop("event_hours", None)
                 if mode and mode != "coalesced":
                     owner["source_support"] = "aki_criteria"

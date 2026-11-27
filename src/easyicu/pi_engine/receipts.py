@@ -324,7 +324,11 @@ def record_analysis(
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
                     _record_concept_definitions(journal, definitions)
-                    if "population_context" in data:
+                    if "population_context" in data and not any(
+                        isinstance(row.get("window"), dict)
+                        and row["window"].get("concept_key")
+                        for row in definitions
+                    ):
                         definitions = [
                             row.copy()
                             for row in definitions
