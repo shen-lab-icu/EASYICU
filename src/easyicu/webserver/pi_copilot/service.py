@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+from csv import Error as CsvError
 import hashlib
 import hmac
 import json
@@ -30,8 +32,9 @@ from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
     RunReceipt,
     read_receipt,
-    sha256_file,
 )
+from easyicu.pi_engine.sandbox import _scan_text
+from easyicu.pi_engine.tools_results import _open_artifact
 from easyicu.pi_engine.workspace import EngineWorkspace, public_file, run_directories
 
 from easyicu.webserver import state_paths
@@ -1682,7 +1685,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             "pi_run_not_found", "This PI engine run is unavailable.", status_code=404
         )
 
-    def engine_run_file(self, run_id: str, name: str) -> Path:
+    def engine_run_file(self, run_id: str, name: str) -> tuple[Path, bytes]:
         run, receipt = self.engine_run_resource(run_id)
         path = public_file(run, name)
         published = receipt["deliverables"]
@@ -1697,14 +1700,23 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "This PI engine file type or name is unsupported.",
                     status_code=422,
                 )
-            if path.stat().st_size > MAX_CSV_BYTES:
+            body = None
+            with suppress(OSError, ValueError, CsvError):
+                with _open_artifact(run, name) as handle:
+                    raw = handle.read(MAX_CSV_BYTES + 1)
+                if suffix == ".csv" and len(raw) <= MAX_CSV_BYTES:
+                    if b"\0" in raw or _scan_text(raw.decode("utf-8-sig"), suffix, 10):
+                        raw = None
+                body = raw
+            if body is not None and len(body) > MAX_CSV_BYTES:
                 raise PiCopilotError(
                     "pi_run_file_too_large",
                     "This PI engine file exceeds the download size limit.",
                     status_code=413,
                 )
-            if name == RECEIPT_FILE or sha256_file(path) in digests:
-                return path
+            digest = hashlib.sha256(body).hexdigest() if body is not None else None
+            if digest is not None and (name == RECEIPT_FILE or digest in digests):
+                return path, body
         raise PiCopilotError(
             "pi_run_file_not_found",
             "This PI engine file is unavailable.",

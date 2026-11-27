@@ -18,8 +18,8 @@ CSV_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,115}\.csv", re.ASCII)
 
 
 def is_same_origin(request: Request) -> bool:
-    origin = request.headers.get("origin", "")
     try:
+        (origin,) = request.headers.getlist("origin")
         source = urlsplit(origin)
         target = public_origin() or urlsplit(str(request.base_url))
         same_origin = (

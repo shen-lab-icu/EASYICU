@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from html import escape as html_escape
 import json
+from mimetypes import guess_type
 from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import (
     BaseModel,
@@ -746,22 +747,25 @@ def get_pi_engine_receipt(run_id: ShortText) -> dict:
 
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}")
-def get_pi_engine_run_file(run_id: str, relative_path: str, request: Request):
+def get_pi_engine_run_file(
+    run_id: ShortText, relative_path: str, request: Request
+) -> Response:
+    site = [s.strip().lower() for s in request.headers.getlist("sec-fetch-site")]
     if (
         request.headers.get("origin") is not None and not is_same_origin(request)
-    ) or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+    ) or site not in ([], ["same-origin"], ["none"]):
         raise HTTPException(
             status_code=403, detail={"error": "pi_workspace_csv_origin_blocked"}
         )
-    path = _call_pi_engine(
+    path, body = _call_pi_engine(
         lambda: get_pi_copilot_service().engine_run_file(run_id, relative_path)
     )
-    return FileResponse(
-        path,
-        media_type="text/csv" if path.suffix.lower() == ".csv" else None,
+    return Response(
+        body,
+        media_type=guess_type(path.name)[0] or "text/plain",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name, safe='')}",
-            "Content-Security-Policy": "sandbox",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
         },
