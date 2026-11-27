@@ -296,6 +296,9 @@ def record_analysis(
         journal = read_analysis(ctx)
         if advisory_method:
             journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
+            if labels:
+                bindings = journal.setdefault("advisory_bindings", [])
+                bindings.append(dict(tool=name, **labels))
         elif is_sandbox:
             journal["analyses"].append({"tool": name, **figure_fields})
         else:

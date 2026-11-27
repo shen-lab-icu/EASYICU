@@ -4,11 +4,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from venv import EnvBuilder
 
-from test_reproducible_project import ARCHIVE, _rerun, _unpack, native as native
+from test_reproducible_project import ARCHIVE, CONFIG, _rerun, _unpack, native as native
 
 from easyicu.pi_engine.receipts import dispatch_recorded
 
@@ -23,53 +22,20 @@ def test_clean_wheel_install(tmp_path, native, monkeypatch):
         checkout / "src",
         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"),
     )
-    for name in (
-        "pyproject.toml",
-        "setup.py",
-        "README.md",
-        "LICENSE",
-        "COPYING",
-        "THIRD_PARTY_NOTICES.md",
-        "LICENSES",
-    ):
-        item = source / name
-        if item.is_dir():
-            shutil.copytree(item, checkout / name)
-        else:
-            shutil.copyfile(item, checkout / name)
+    names = "pyproject.toml setup.py README.md LICENSE COPYING THIRD_PARTY_NOTICES.md"
+    for name in names.split():
+        shutil.copyfile(source / name, checkout / name)
+    shutil.copytree(source / "LICENSES", checkout / "LICENSES")
     environment = tmp_path / "venv"
     EnvBuilder(with_pip=True).create(environment)
     python = environment / "bin/python"
     wheels = tmp_path / "wheels"
+    pip = [str(python), "-m", "pip"]
+    build = ["wheel", "--no-deps", "-w", str(wheels), str(checkout)]
+    install = ["install", "--ignore-installed", "--find-links", str(wheels)]
+    subprocess.run(pip + build, check=True, timeout=240)
     subprocess.run(
-        [
-            str(python),
-            "-m",
-            "pip",
-            "wheel",
-            "--no-deps",
-            "-w",
-            str(wheels),
-            str(checkout),
-        ],
-        check=True,
-        timeout=240,
-    )
-    subprocess.run(
-        [
-            str(python),
-            "-m",
-            "pip",
-            "install",
-            "--ignore-installed",
-            "--find-links",
-            str(wheels),
-            "-r",
-            "requirements.txt",
-        ],
-        cwd=project,
-        check=True,
-        timeout=300,
+        pip + install + ["-r", "requirements.txt"], cwd=project, check=True, timeout=300
     )
     site = next(environment.glob("lib/python*/site-packages"))
     assert (site / "easyicu/pi_engine/reproducible_project.py").is_file()
@@ -82,7 +48,7 @@ def test_clean_wheel_install(tmp_path, native, monkeypatch):
         PI_ENGINE_SNAPSHOT_REGISTRY=str(cache / "wrong-registry.json"),
         RICU_DATA_PATH=str(cache),
     )
-    (project / "config.toml").write_text('path = "../original"\nformat = "parquet"\n')
+    (project / "config.toml").write_text(CONFIG)
     replay = _rerun(project, python=python, env=env)
     assert replay.returncode == 0, replay.stderr
     assert (project / "aggregate.json").is_file() and not cache.exists()
@@ -96,27 +62,64 @@ def test_runner_rejects_extra_config_and_unsafe_members(tmp_path, native):
     ctx, source = native
     project = _unpack(tmp_path, ctx)
     config = project / "config.toml"
-    good = 'path = "../original"\nformat = "parquet"\n'
-    config.write_text(good)
     for folder in ("eval_registry", "sealed_ref"):
         relocated = source.rename(tmp_path / folder)
-        config.write_text(good.replace("original", folder))
+        config.write_text(CONFIG.replace("original", folder))
         assert _rerun(project).stderr.strip() == "project_invalid"
         relocated.rename(source)
-    config.write_text(good + 'extra = "value"\n')
-    assert _rerun(project).stderr.strip() == "project_invalid"
-    config.write_text(good)
+    for broken in (
+        "",
+        "path = ",
+        CONFIG + CONFIG,
+        'path = ""\nformat = "parquet"\n',
+        CONFIG + 'extra = "value"\n',
+    ):
+        config.write_text(broken)
+        assert _rerun(project).stderr.strip() == "project_invalid"
+    config.write_text(CONFIG)
     assert _rerun(project, "extra").stderr.strip() == "project_invalid"
     member = project / "receipt.json"
     original = member.rename(tmp_path / "receipt.json")
-    for link in (
-        member.symlink_to,
-        lambda p: os.link(p, member),
-        lambda _: os.mkfifo(member),
+    for path, target in (
+        (member, original),
+        (source / "synthetic-extra.parquet", source / "patients.parquet"),
     ):
-        link(original)
-        assert _rerun(project).stderr.strip() == "project_invalid"
-        member.unlink()
+        for link in (
+            path.symlink_to,
+            lambda p: os.link(p, path),
+            lambda _: os.mkfifo(path),
+        ):
+            link(target)
+            (project / "aggregate.json").write_text("{}")
+            assert _rerun(project).stderr.strip() == "project_invalid"
+            assert not (project / "aggregate.json").exists()
+            path.unlink()
+        if path == member:
+            original.rename(member)
+
+
+def test_export_rejects_unsafe_producer_receipt(tmp_path, native):
+    ctx, _ = native
+    _unpack(tmp_path, ctx)
+    receipt = ctx.workspace / "receipts/analysis_calls.json"
+    original = receipt.rename(tmp_path / "analysis_calls.json")
+    links = (
+        lambda: receipt.symlink_to(original),
+        lambda: os.link(original, receipt),
+        lambda: os.mkfifo(receipt),
+    )
+    for case in (None, *links, "", "{", "null"):
+        if callable(case):
+            case()
+        elif case is not None:
+            receipt.write_text(case)
+        result = dispatch_recorded("pe_export_package", {}, ctx)
+        if isinstance(case, str):
+            assert result["status"] == "error" and result["error_code"]
+        else:
+            assert result["data"]["project_error_code"] == "project_calls_incomplete"
+        assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+        receipt.unlink(missing_ok=True)
 
 
 def test_runner_scans_decoded_recipe_before_source(tmp_path, native):

@@ -94,33 +94,30 @@ def _definitions(build, database):
 
 
 def _estimate(row, minimum):
-    row = {k: v for k, v in row.items() if k != "status"}
-    for key in ("n", "events"):
-        if type(row.get(key)) is not int:
-            row[key] = None
+    row = row | {k: None for k in ("n", "events") if type(row.get(k)) is not int}
     return contracts.Estimate.model_validate(row, context={"min_cell": minimum})
 
 
 def _payload(ctx, recipe, outputs):
     estimates = []
-    for i, j in recipe["estimates"]:
+    for i, j, *status in recipe["estimates"]:
         row = outputs[i]["estimates"][j]
         mid = f"fit{i}"
-        estimate_id = mid + "_" + (row["id"].partition("_")[2] or row["id"])
-        estimates.append(row | dict(model_id=mid, id=estimate_id))
+        prefix = f"{row['model_id']}_" if row.get("model_id") else ""
+        eid = f"{mid}_{row['id'].removeprefix(prefix)}"
+        estimates.append(row | dict(model_id=mid, id=eid, status=(status or [None])[0]))
     tables = [outputs[i]["tables"][j] for i, j in recipe["tables"]]
     guarded, decision = guard.guard_output(
         {"status": "ok", "data": dict(estimates=estimates, tables=tables)}, ctx
     )
     if decision == "blocked":
         raise Refusal("project_privacy_blocked")
-    safe = guarded["data"]
-    flow = delivery._builder_flow(ctx)
+    safe, minimum = guarded["data"], ctx.config.min_cell
     document = contracts.ResultsDocument.model_construct(
-        cohort_flow=flow,
+        cohort_flow=delivery._builder_flow(ctx),
         definitions=[],
-        min_cell=ctx.config.min_cell,
-        estimates=[_estimate(row, ctx.config.min_cell) for row in safe["estimates"]],
+        min_cell=minimum,
+        estimates=[_estimate(row, minimum) for row in safe["estimates"]],
     )
     params = delivery.ExportPackageParams()
     return delivery._delivery_results(document, params, ctx) | {
@@ -129,10 +126,12 @@ def _payload(ctx, recipe, outputs):
 
 
 def _recipe(ctx, document, journal, database):
+    if journal.get("advisory_bindings"):
+        raise Refusal(_FROZEN)
     builds = journal["builder_definitions"]
     paths = [build["path"] for build in builds]
-    calls, outputs, disclosures = [], [], []
-    seen = {}
+    calls, outputs, disclosures = [], {}, []
+    seen, names, minimum = {}, {}, ctx.config.min_cell
     for row in journal["analyses"]:
         tool, args = row["tool"], row.get("arguments")
         if tool == "pe_sandbox_run_python":
@@ -149,30 +148,33 @@ def _recipe(ctx, document, journal, database):
         if seen.get(path, -1) > i:
             raise ValueError
         if seen.get(path) != i:
-            calls.append([_BUILD, row["table"]])
+            names[i] = f"t{len(disclosures) + 1}"
+            calls.append([_BUILD, row["table"] | {"name": names[i]}])
             disclosures.append(builds[i])
-            outputs.append({})
             seen[path] = i
-        calls.append([tool, row["effective_arguments"]])
-        outputs.append(row)
+        args = row["effective_arguments"] | {"table_path": f"tables/{names[i]}.parquet"}
+        outputs[len(calls)] = row
+        calls.append([tool, args])
     if any(path in seen and seen[path] < i for i, path in enumerate(paths)):
         raise ValueError
     recipe = {"calls": calls}
     for field in ("estimates", "tables"):
         records = {}
-        for i, call in enumerate(outputs):
+        for i, call in outputs.items():
             for j, row in enumerate(call.get(field, ())):
                 if field == "estimates":
-                    row = _estimate(row, ctx.config.min_cell).model_dump(
-                        exclude={"status"}
-                    )
+                    estimate = _estimate(row | {"status": None}, minimum)
+                    row = estimate.model_dump(exclude={"status"})
                 records.setdefault(digest(row), []).append((i, j))
         recipe[field] = []
         for target in getattr(document, field):
             matches = records.get(digest(target.model_dump(exclude={"status"})), [])
-            if len(matches) != 1 or matches[0] in recipe[field]:
+            if len(matches) != 1:
                 raise Refusal("project_unattributed_numbers")
-            recipe[field].extend(matches)
+            selector = matches.pop()
+            if field == "estimates" and target.declared_status is not None:
+                selector += (target.declared_status,)
+            recipe[field].append(selector)
     return recipe, outputs, disclosures
 
 
@@ -187,8 +189,6 @@ def _scan(value, schema, allowed, path=()):
     elif guard._time_val(value):
         raise Refusal("project_privacy_blocked")
     elif isinstance(value, str) and value not in allowed:
-        if path == ("name",) and guard.safe_file_part(value):
-            return
         for field in _schema_at(schema, schema.get("$defs", {}), path):
             if value == field.get("const") or value in field.get("enum", ()):
                 return
@@ -212,17 +212,17 @@ def _preflight(recipe, config, database):
         if args != typed.model_dump(mode="json", exclude_unset=True):
             raise ValueError
         if tool == _BUILD:
+            if typed.name != f"t{len(notes) + 1}":
+                raise Refusal("project_privacy_blocked")
             pins, text = _definitions(typed, database)
             versions.append(pins)
             notes.append(text)
             path = f"tables/{typed.name}.parquet"
-            if path in pending:
-                raise ValueError
             pending.add(path)
             columns = (*typed.concepts, *typed.outcome_columns())
             tables[path] = {col.key for col in columns}
             allowed = tables[path] | {col.key for col in typed.population.criteria}
-            allowed.add("assessable_negative")
+            allowed.update((typed.name, "assessable_negative"))
         else:
             path = args["table_path"]
             allowed = tables[path] | {path, "Female", "Male", "true", "false"}
@@ -232,12 +232,15 @@ def _preflight(recipe, config, database):
     if pending or not methods:
         raise ValueError
     for field in ("estimates", "tables"):
-        pairs = list(map(tuple, recipe[field]))
-        if len(set(pairs)) != len(pairs):
-            raise ValueError
-        for i, j in pairs:
+        seen = set()
+        for i, j, *status in recipe[field]:
+            if status and (field != "estimates" or status != ["delivered"]):
+                raise ValueError
             if type(i) is not int or i not in methods or type(j) is not int or j < 0:
                 raise ValueError
+            if (i, j) in seen:
+                raise ValueError
+            seen.add((i, j))
     return versions, "\n\n".join(notes)
 
 
@@ -281,9 +284,9 @@ def _manifest(path):
 
 def finish_export(ctx, arguments, result):
     try:
-        with delivery.SecureDirectory(ctx.workspace / "results") as folder:
-            with suppress(FileNotFoundError):
-                folder.unlink(Path(ARCHIVE).name)
+        results = ctx.workspace / "results"
+        with suppress(FileNotFoundError), delivery.SecureDirectory(results) as folder:
+            folder.unlink(Path(ARCHIVE).name)
         if result["status"] != "ok" or ctx.config.round_to != 10:
             return result
         files = [*result["files"], ARCHIVE]
@@ -335,9 +338,9 @@ def _export(ctx, params):
     fingerprint = digest(_manifest(Path(ctx.source["path"])))
     if binding:
         entry = data.bind_snapshot(ctx.source["snapshot_id"], db)
-        if (
-            digest(entry.model_dump()) != binding
-            or digest(entry.manifest) != fingerprint
+        if (digest(entry.model_dump()), digest(entry.manifest)) != (
+            binding,
+            fingerprint,
         ):
             raise Refusal("aggregate_digest_mismatch")
     receipt = dict(
@@ -371,8 +374,9 @@ def _export(ctx, params):
 
 
 def _read(root, path):
-    options = {"object_pairs_hook": guard._unique_pairs}
-    options["parse_constant"] = guard._reject_constant
+    options = dict(
+        object_pairs_hook=guard._unique_pairs, parse_constant=guard._reject_constant
+    )
     with delivery._open_artifact(root, path) as handle:
         return json.load(handle, **options) if path.endswith(".json") else handle.read()
 
@@ -429,11 +433,8 @@ def _replay(root, work):
     for tool, args in recipe["calls"]:
         if receipts.dispatch_recorded(tool, args, ctx)["status"] != "ok":
             raise Refusal("project_replay_failed")
-    analyses = iter(receipts.read_analysis(ctx)["analyses"])
-    outputs = [
-        next(analyses) if tool.startswith("pe_methods_") else {}
-        for tool, _ in recipe["calls"]
-    ]
+    indices = (i for i, (tool, _) in enumerate(recipe["calls"]) if tool != _BUILD)
+    outputs = dict(zip(indices, receipts.read_analysis(ctx)["analyses"], strict=True))
     aggregate = _payload(ctx, recipe, outputs)
     if digest(aggregate) != receipt["aggregate_digest"]:
         raise Refusal("aggregate_digest_mismatch")
@@ -443,17 +444,13 @@ def _replay(root, work):
 def main(work):
     root = Path.cwd().resolve()
     try:
-        with delivery.SecureDirectory(root) as folder:
-            with suppress(FileNotFoundError):
-                folder.unlink("aggregate.json")
+        with suppress(FileNotFoundError), delivery.SecureDirectory(root) as folder:
+            folder.unlink("aggregate.json")
         if sys.argv[1:]:
             raise ValueError
-        with (
-            open(os.devnull, "w") as sink,
-            redirect_stdout(sink),
-            redirect_stderr(sink),
-        ):
-            _replay(root, work)
+        with open(os.devnull, "w") as sink:
+            with redirect_stdout(sink), redirect_stderr(sink):
+                _replay(root, work)
     except Exception as exc:
         print(exc if isinstance(exc, Refusal) else "project_invalid", file=sys.stderr)
         return 1

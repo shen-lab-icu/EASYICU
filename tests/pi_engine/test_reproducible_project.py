@@ -1,21 +1,27 @@
 """Exercise a portable project through the live guarded dispatcher."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import replace
+from pathlib import Path
 from zipfile import ZipFile
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.tools_data import input_hashes
 from easyicu.research_agent.canonical_json import canonical_sha256
+from tests.pi_engine.test_w6_tools import ARGS
 
 ARCHIVE = "results/reproducible_project.zip"
+CONFIG = 'path = "../original"\nformat = "parquet"\n'
 MEMBERS = {
     "README.md",
     "receipt.json",
@@ -31,6 +37,8 @@ CANARIES = (
     "sk-synthetic-sentinel-123456789",
     "synthetic-row-only",
 )
+PRIVATE_NAME = "ABC-7182"
+SECOND_NAME = "SECOND-7182"
 MANUSCRIPT = ("manuscript.md", "manuscript.pdf", "references.bib")
 
 
@@ -40,14 +48,14 @@ def _source(path, extra=0, unused="", chart=False):
     ids = [int(CANARIES[0]) + i for i in range(n)]
     start = pd.Timestamp(CANARIES[1])
     people = dict(subject_id=ids)
-    stays = dict(people, hadm_id=ids, stay_id=ids, intime=start)
+    stays = dict(people, hadm_id=ids, stay_id=ids)
     admission = dict(people, hadm_id=ids, admittime=start)
     patients = dict(people, anchor_age=[30.0 + i % 17 for i in range(n)])
     patients.update(anchor_year=start.year, gender=["F"] * (n - 5) + ["M"] * 5)
     patients["synthetic_extra"] = CANARIES[2] + CANARIES[3] + unused
     tables = {
         "patients": patients,
-        "icustays": dict(stays, outtime=start + pd.Timedelta(days=2)),
+        "icustays": dict(stays, intime=start, outtime=start + pd.Timedelta(days=2)),
         "admissions": dict(admission, dischtime=start + pd.Timedelta(days=3)),
     }
     if chart:
@@ -57,19 +65,15 @@ def _source(path, extra=0, unused="", chart=False):
             (220052, 13, "mmHg", 75),
             (227290, 1, "", 0),
         ):
+            values = [float(level + (20 if i % 2 else 0) + i % 3) for i in range(n)]
             rows.append(
                 pd.DataFrame(
                     dict(
-                        **people,
-                        hadm_id=ids,
-                        stay_id=ids,
+                        stays,
                         itemid=item,
                         valueuom=unit,
+                        valuenum=values,
                         charttime=start + pd.Timedelta(hours=hour),
-                        valuenum=[
-                            float(level + (20 if i % 2 else 0) + i % 3)
-                            for i in range(n)
-                        ],
                         value="CVVH" if item == 227290 else str(level),
                     )
                 )
@@ -89,30 +93,45 @@ def _source(path, extra=0, unused="", chart=False):
 
 @pytest.fixture
 def native(tmp_path, monkeypatch, request):
+    # The harness imports the checkout before the shared venv's installed wheel.
+    checkout = Path(__file__).resolve().parents[2]
+    metadata = tomllib.loads((checkout / "pyproject.toml").read_text())["project"]
+    version, site = metadata["version"], tmp_path / "editable"
+    info = site / f"easyicu-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Name: easyicu\nVersion: {version}\n")
+    (info / "direct_url.json").write_text(
+        json.dumps(dict(url=checkout.as_uri(), dir_info={"editable": True}))
+    )
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setenv("PYTHONPATH", str(site), prepend=os.pathsep)
     variant = getattr(request, "param", "")
     path = tmp_path / "original"
     _source(path, chart=variant in ("trajectory", "first_per_hospitalization"))
-    entry = dict(snapshot_id="synthetic", database="miiv", release="synthetic")
-    entry.update(role="evolve", restriction="fixture", path=str(path))
-    entry["manifest"] = input_hashes(path)
+    entry = dict(
+        snapshot_id="synthetic",
+        database="miiv",
+        release="synthetic",
+        role="evolve",
+        restriction="fixture",
+        path=str(path),
+        manifest=input_hashes(path),
+    )
     registry = tmp_path / "snapshots.json"
     registry.write_text(json.dumps([entry]), encoding="utf-8")
     registry.chmod(0o600)
     monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
     work = tmp_path / "work"
     work.mkdir()
+    binding = dict(
+        binding="evaluator_snapshot",
+        format="parquet",
+        registry_entry_sha256=canonical_sha256(entry),
+    )
+    disabled = () if variant in ("protocol", "advisory") else ("safeguards",)
+    config = EngineConfig(engine="pi", disabled_tool_groups=disabled)
     ctx = ToolContext(
-        "synthetic",
-        "synthetic",
-        work,
-        entry
-        | {
-            "binding": "evaluator_snapshot",
-            "format": "parquet",
-            "registry_entry_sha256": canonical_sha256(entry),
-        },
-        EngineConfig(engine="pi", disabled_tool_groups=("safeguards",)),
-        work / "guard.jsonl",
+        "synthetic", "synthetic", work, entry | binding, config, work / "guard.jsonl"
     )
     concepts = [{"key": "age"}, {"key": "sex"}]
     population = {"age_min": 20, "exclude_chronic_dialysis": False}
@@ -153,44 +172,39 @@ def native(tmp_path, monkeypatch, request):
         ]
         method = "pe_methods_trajectory"
         model = dict(features=["hr", "map"], clusters=2)
-    if variant == "protocol":
-        ctx = replace(ctx, config=EngineConfig(engine="pi"))
-    build = dispatch_recorded(
-        "pe_data_build_table",
-        dict(name="analysis", population=population, concepts=concepts),
-        ctx,
-    )
-    assert build["status"] == "ok", (
-        build.get("error_code"),
-        build["data"].get("reason"),
-    )
-    args = dict(table_path="tables/analysis.parquet", model=model)
+    name = PRIVATE_NAME if variant == "portable_names" else "analysis"
+    args = dict(name=name, population=population, concepts=concepts)
+    build = dispatch_recorded("pe_data_build_table", args, ctx)
+    assert build["status"] == "ok", build.get("error_code")
+    args = dict(table_path=f"tables/{name}.parquet", model=model)
     if variant == "protocol":
         args.update(endpoint_id="primary", variant_id="alternate")
     fit = dispatch_recorded(method, args, ctx)
     assert fit["status"] == "ok", (fit.get("error_code"), fit["summary"])
-    result = dispatch_recorded(
-        "pe_results_record",
-        dict(
-            question="Summarize the invented cohort",
-            database="MIMIC-IV",
-            estimates=[
-                row | {"status": "delivered"} if row["supported"] else row
-                for row in fit["data"].get("estimates", [])
-            ],
-            tables=[t for t in fit["data"].get("tables", []) if t["id"] == "table_one"],
-        ),
-        ctx,
+    estimates = [
+        row | {"status": "delivered"} if row["supported"] else row
+        for row in fit["data"].get("estimates", [])
+    ]
+    tables = [t for t in fit["data"].get("tables", []) if t["id"] == "table_one"]
+    delivery = dict(
+        question="Summarize the invented cohort",
+        database="MIMIC-IV",
+        estimates=estimates,
+        tables=tables,
     )
-    assert result["status"] == "ok"
+    assert dispatch_recorded("pe_results_record", delivery, ctx)["status"] == "ok"
     (work / "manuscript").mkdir()
     for name in MANUSCRIPT:
         (work / "manuscript" / name).write_text("Synthetic artifact\n")
     return ctx, path
 
 
+def _export(ctx, **args):
+    return dispatch_recorded("pe_export_package", args, ctx)
+
+
 def _unpack(tmp_path, ctx):
-    result = dispatch_recorded("pe_export_package", {}, ctx)
+    result = _export(ctx)
     assert result["status"] == "ok", result.get("error_code")
     assert ARCHIVE in result["files"], result["data"].get("project_error_code")
     destination = tmp_path / "portable"
@@ -200,79 +214,93 @@ def _unpack(tmp_path, ctx):
         for name in MEMBERS:
             content = archive.read(name)
             assert all(
-                text.encode() not in content for text in (*CANARIES, str(tmp_path))
+                text.encode() not in content
+                for text in (*CANARIES, str(tmp_path), PRIVATE_NAME, SECOND_NAME)
             )
         archive.extractall(destination)
     return destination
 
 
 def _rerun(project, *args, python=sys.executable, env=None):
+    cmd = [str(python), "analysis/run.py", *args]
     return subprocess.run(
-        [str(python), "analysis/run.py", *args],
-        cwd=project,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=90,
+        cmd, cwd=project, env=env, capture_output=True, text=True, timeout=90
     )
 
 
+def _json(path):
+    return json.loads(path.read_bytes())
+
+
+def _expect_refusal(project, code, *args):
+    replay = _rerun(project, *args)
+    assert replay.returncode and replay.stderr.strip() == code
+
+
+@pytest.mark.parametrize("native", ["portable_names"], indirect=True)
 def test_portable_roundtrip_and_mismatch(tmp_path, native):
     ctx, path = native
-    project = _unpack(tmp_path, ctx)
-    relocated = path.rename(tmp_path / "relocated")
-    (project / "config.toml").write_text(
-        'path = "../relocated"\nformat = "parquet"\n', encoding="utf-8"
+    call = read_analysis(ctx)["analyses"][0]
+    population = call["table"]["population"] | {"age_min": 35}
+    build = call["table"] | dict(name=SECOND_NAME, population=population)
+    assert dispatch_recorded("pe_data_build_table", build, ctx)["status"] == "ok"
+    args = call["effective_arguments"] | dict(
+        table_path=f"tables/{SECOND_NAME}.parquet"
     )
+    fit = dispatch_recorded(call["tool"], args, ctx)
+    tables = [t for t in fit["data"]["tables"] if t["id"] == "table_one"]
+    args = dict(mode="replace", cohort_flow=[], tables=tables)
+    assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
+    project = _unpack(tmp_path, ctx)
+    calls = _json(project / "analysis/recipe.json")["calls"]
+    notes = (project / "definitions/used.md").read_text()
+    for n, name in enumerate(("t1", "t2")):
+        assert calls[2 * n][1]["name"] == name
+        assert calls[2 * n + 1][1]["table_path"] == f"tables/{name}.parquet" in notes
+    relocated = path.rename(tmp_path / "relocated")
+    (project / "config.toml").write_text(CONFIG.replace("original", "relocated"))
     result = _rerun(project)
     assert result.returncode == 0, result.stderr
-    receipt = json.loads((project / "receipt.json").read_bytes())
+    receipt = _json(project / "receipt.json")
     aggregate = project / "aggregate.json"
-    reproduced = json.loads(aggregate.read_bytes())
+    reproduced = _json(aggregate)
     assert canonical_sha256(reproduced) == receipt["aggregate_digest"]
     rows = reproduced["tables"][0]["rows"]
     assert any("<10" in row or "suppressed" in row for row in rows)
     assert all(text.encode() not in aggregate.read_bytes() for text in CANARIES)
-    delivered = json.loads(
-        (ctx.workspace / "deliverables/result_tables.json").read_bytes()
-    )
+    delivered = _json(ctx.workspace / "deliverables/result_tables.json")
     assert {key: reproduced[key] for key in delivered} == delivered
     _source(relocated, unused="altered unused bytes")
-    result = _rerun(project)
-    assert result.returncode and result.stderr.strip() == "aggregate_digest_mismatch"
+    _expect_refusal(project, "aggregate_digest_mismatch")
     assert not aggregate.exists()
     aggregate.write_text("{}")
     _source(relocated, extra=12)
-    result = _rerun(project)
-    assert result.returncode and result.stderr.strip() == "aggregate_digest_mismatch"
+    _expect_refusal(project, "aggregate_digest_mismatch")
     assert not aggregate.exists()
 
 
 def test_refusals_preserve_legacy_artifacts(tmp_path, native):
     ctx, _ = native
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    missing = _export(replace(ctx, workspace=empty))
+    assert missing["error_code"] == "export_package_failed" and not missing["data"]
     _unpack(tmp_path, ctx)
     outputs = ("receipts/deliverables.json", "deliverables/result_tables.json")
     legacy = [(ctx.workspace / name).read_bytes() for name in outputs]
     cross = replace(ctx, source=ctx.source | {"database": "eicu"})
-    result = dispatch_recorded("pe_export_package", {}, cross)
+    result = _export(cross)
     assert result["data"]["project_error_code"] == "project_cross_database"
     assert ARCHIVE not in result["files"]
     assert [(ctx.workspace / name).read_bytes() for name in outputs] == legacy
     for params in (
         {"exposure_summaries": {"marker": {"denominator": None}}},
         {"interval_metadata": {"contrast": {"level": 0.95, "method": "Wald"}}},
+        {"outcomes": {"manual": {"denominator": 40, "statistics": {"mean": 3.25}}}},
     ):
-        result = dispatch_recorded("pe_export_package", params, ctx)
+        result = _export(ctx, **params)
         assert result["data"]["project_error_code"] == "project_unattributed_numbers"
         assert ARCHIVE not in result["files"]
-    result = dispatch_recorded(
-        "pe_export_package",
-        {"outcomes": {"manual": {"denominator": 40, "statistics": {"mean": 3.25}}}},
-        ctx,
-    )
-    assert result["data"]["project_error_code"] == "project_unattributed_numbers"
-    assert ARCHIVE not in result["files"]
     releases = (
         "local copy /private/source",
         "db:/home/alice/mimic",
@@ -289,14 +317,13 @@ def test_refusals_preserve_legacy_artifacts(tmp_path, native):
     )
     for release in releases:
         bound = replace(ctx, source=ctx.source | {"release": release})
-        refused = dispatch_recorded("pe_export_package", {}, bound)
+        refused = _export(bound)
         assert refused["data"]["project_error_code"] == "project_privacy_blocked"
-        assert (
-            ARCHIVE not in refused["files"] and not (ctx.workspace / ARCHIVE).exists()
-        )
+        assert ARCHIVE not in refused["files"]
+        assert not (ctx.workspace / ARCHIVE).exists()
 
     dispatch_recorded("pe_sandbox_run_python", {"code": "print('{}')"}, ctx)
-    result = dispatch_recorded("pe_export_package", {}, ctx)
+    result = _export(ctx)
     assert result["data"]["project_error_code"] == "project_sandbox_code"
     assert ARCHIVE not in result["files"]
     assert [(ctx.workspace / name).read_bytes() for name in outputs] == legacy
@@ -306,7 +333,7 @@ def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, nati
     ctx, _ = native
     project = _unpack(tmp_path, ctx)
     receipt_path = project / "receipt.json"
-    original = json.loads(receipt_path.read_bytes())
+    original = _json(receipt_path)
     # No local configuration is present. Version refusal must precede source access.
     for changed in (None, [["age@unknown", "sex@v1"]]):
         receipt = original.copy()
@@ -315,25 +342,19 @@ def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, nati
         else:
             receipt["concept_definitions"] = changed
         receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
-        result = _rerun(project)
-        assert (
-            result.returncode
-            and result.stderr.strip() == "definition_version_unavailable"
-        )
+        _expect_refusal(project, "definition_version_unavailable")
     recipe_path = project / "analysis/recipe.json"
     valid = recipe_path.read_text(encoding="utf-8")
-    receipt_path.write_text(json.dumps(original), encoding="utf-8")
+    receipt_path.write_text(json.dumps(original))
     for broken in ("", "{", "null", "{}", '{"calls":[],"calls":[]}', '{"calls":[]}'):
         recipe_path.write_text(broken, encoding="utf-8")
-        result = _rerun(project)
-        assert result.returncode and result.stderr.strip() == "project_invalid"
+        _expect_refusal(project, "project_invalid")
     recipe = json.loads(valid)
     recipe["calls"].reverse()
     original["recipe_digest"] = canonical_sha256(recipe)
     receipt_path.write_text(json.dumps(original), encoding="utf-8")
     recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
-    result = _rerun(project)
-    assert result.returncode and result.stderr.strip() == "project_invalid"
+    _expect_refusal(project, "project_invalid")
     assert not (project / "aggregate.json").exists()
 
 
@@ -341,8 +362,9 @@ def test_refuses_frozen_multi_endpoint_amendment(tmp_path, native):
     ctx, _ = native
     project = _unpack(tmp_path, ctx)
     ctx = replace(ctx, config=EngineConfig(engine="pi"))
-    recipe = json.loads((project / "analysis/recipe.json").read_bytes())
+    recipe = _json(project / "analysis/recipe.json")
     tool, arguments = recipe["calls"][-1]
+    arguments["table_path"] = "tables/analysis.parquet"
     endpoint = dict(priority="primary", kind="descriptive", measure="proportion")
     spec = dict(
         idea_id="initial",
@@ -359,13 +381,13 @@ def test_refuses_frozen_multi_endpoint_amendment(tmp_path, native):
     for args in (spec, spec | {"idea_id": "amended", "amends": "initial"}):
         frozen = dispatch_recorded("pe_spec_freeze", args, ctx)
         assert frozen["status"] == "ok", frozen.get("error_code")
-    result = dispatch_recorded("pe_export_package", {}, ctx)
+    result = _export(ctx)
     assert result["status"] == "ok"
     assert result["data"]["project_error_code"] == "project_frozen_protocol"
     assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
     recipe["calls"].insert(0, ["pe_spec_freeze", spec])
     (project / "analysis/recipe.json").write_text(json.dumps(recipe))
-    assert _rerun(project).stderr.strip() == "project_frozen_protocol"
+    _expect_refusal(project, "project_frozen_protocol")
 
 
 @pytest.mark.parametrize("age_min", [None, 41, 100])
@@ -382,7 +404,7 @@ def test_refuses_unprojected_delivery(native, age_min):
         args = {"definitions": [{"key": "age", "role": "outcome"}]}
         code = "project_delivery_projection"
     assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
-    result = dispatch_recorded("pe_export_package", {}, ctx)
+    result = _export(ctx)
     assert result["status"] == "ok"
     assert result["data"]["project_error_code"] == code
     assert ARCHIVE not in result["files"]
@@ -395,50 +417,96 @@ def test_registered_definition_disclosures(tmp_path, native, request):
     ctx, _ = native
     project = _unpack(tmp_path, ctx)
     notes = (project / "definitions/used.md").read_text()
-    receipt = json.loads((project / "receipt.json").read_bytes())
-    if request.node.callspec.params["native"] == "first":
+    receipt = _json(project / "receipt.json")
+    variant = request.node.callspec.params["native"]
+    if variant == "first":
         assert "age@raw_anchor_age" in notes and "age@v1" not in notes
         assert "Column only" in notes and "(first)" in notes
-    elif request.node.callspec.params["native"] == "first_per_hospitalization":
-        assert (
-            "(first_per_hospitalization)" in notes and "crrt_mode_input@sha1-" in notes
-        )
+    elif variant == "first_per_hospitalization":
+        assert f"({variant})" in notes and "crrt_mode_input@sha1-" in notes
         assert "kdigo_aki@" in notes
     else:
         assert "/min" in notes
     assert all(pin in notes for pins in receipt["concept_definitions"] for pin in pins)
-    (project / "config.toml").write_text('path = "../original"\nformat = "parquet"\n')
+    (project / "config.toml").write_text(CONFIG)
     assert _rerun(project).returncode == 0
+    if variant == "trajectory":
+        delivered = _json(ctx.workspace / "deliverables/result_tables.json")
+        replayed = _json(project / "aggregate.json")
+        for row, portable in zip(
+            delivered["estimates"], replayed["estimates"], strict=True
+        ):
+            portable.update(id=row["id"], model_id=row["model_id"])
+        assert delivered == {k: replayed[k] for k in delivered}
 
 
 @pytest.mark.parametrize("native", ["protocol"], indirect=True)
 def test_table_only_method_protocol_labels(native):
-    from easyicu.pi_engine.receipts import read_analysis
-
     ctx, _ = native
     (call,) = read_analysis(ctx)["analyses"]
     assert call["endpoint_id"] == "primary" and call["variant_id"] == "alternate"
-    out = dispatch_recorded("pe_export_package", {}, ctx)
+    out = _export(ctx)
     assert out["data"]["project_error_code"] == "project_frozen_protocol"
 
 
-def test_legacy_estimate_with_plain_id(tmp_path, native):
+@pytest.mark.parametrize("native", ["advisory"], indirect=True)
+def test_missing_data_advisory_protocol_binding(native):
     ctx, _ = native
-    # Older recorded estimates could have an ID without a model prefix.
+    rng = np.random.default_rng(79)
+    sample = pd.DataFrame(rng.normal(size=(2, 400)).T, columns=["score", "other"])
+    sample["flag"] = (sample["score"] + rng.normal(size=len(sample)) > 0).astype(int)
+    sample.loc[sample.index % 5 == 0, "score"] = np.nan
+    sample.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    tool = "pe_methods_missing_data"
+    labels = {"endpoint_id": "primary", "variant_id": "alternate"}
+    args = ARGS["missing_data"] | labels
+    out = dispatch_recorded(tool, args | {"variant_id": ""}, ctx)
+    assert out["error_code"] == "pe_invalid_arguments"
+    assert not read_analysis(ctx).get("advisory_bindings")
+    assert ARCHIVE in _export(ctx)["files"]
+    assert dispatch_recorded(tool, args, ctx)["status"] == "ok"
+    assert read_analysis(ctx)["advisory_bindings"] == [dict(tool=tool, **labels)]
+    out = _export(ctx)
+    assert out["status"] == "ok"
+    assert out["data"]["project_error_code"] == "project_frozen_protocol"
+    assert ARCHIVE not in out["files"] and not (ctx.workspace / ARCHIVE).exists()
+
+
+@pytest.mark.parametrize("native", ["", "trajectory"], indirect=True)
+def test_prefixless_estimate(tmp_path, native, request):
+    ctx, _ = native
     journal = ctx.workspace / "receipts/analysis_calls.json"
-    saved = json.loads(journal.read_bytes())
-    estimate = dict(
-        id="plainid",
-        label="Mean",
-        measure="mean",
-        estimate=1.5,
-        n=40,
-        method="describe",
-        model_id="m1",
-        supported=True,
-    )
-    saved["analyses"][0]["estimates"] = [estimate]
+    saved = read_analysis(ctx)
+    call = saved["analyses"][0]
+    trajectory = bool(request.node.callspec.params["native"])
+    if trajectory:
+        selected = next(row for row in call["estimates"] if row["supported"])
+        selected["id"] = selected["id"].removeprefix(selected["model_id"] + "_")
+    else:
+        selected = dict(
+            id="plainid",
+            label="Mean",
+            measure="mean",
+            estimate=1.5,
+            n=40,
+            method="describe",
+            model_id="m1",
+            supported=True,
+        )
+        call["estimates"] = [selected]
     journal.write_text(json.dumps(saved))
-    args = {"estimates": [estimate | {"status": "delivered"}]}
+    args = dict(mode="replace", estimates=[selected | {"status": "delivered"}])
     assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
-    _unpack(tmp_path, ctx)
+    project = _unpack(tmp_path, ctx)
+    if not trajectory:
+        return
+    (project / "config.toml").write_text(CONFIG)
+    assert _rerun(project).returncode == 0
+    aggregate = _json(project / "aggregate.json")
+    (row,) = aggregate["estimates"]
+    assert row["id"] == f"{row['model_id']}_{selected['id']}"
+    assert row["status"] == "delivered"
+    assert (
+        canonical_sha256(aggregate)
+        == _json(project / "receipt.json")["aggregate_digest"]
+    )
