@@ -291,6 +291,10 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
     return {**base, "columns": columns, "rows": projected_rows}
 
 
+class _CifGrid(dict):
+    """Mark a CIF grid from the registered method for aggregate projection."""
+
+
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
     if depth > 12:
         raise ValueError("row_like")
@@ -303,6 +307,12 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
+            if type(value) is _CifGrid and re.fullmatch(r"time_[1-9]\d{0,4}", key):
+                time = item.get("time") if isinstance(item, dict) else None
+                if not (_number(time) and 0 <= time < 10**5):
+                    raise ValueError("timestamp_blocked")
+                result[key] = _project(item, minimum, step, depth=depth + 1, pc=c, p=p)
+                continue
             if isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
                 continue
@@ -434,7 +444,7 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     return projected, changed
 
 
-def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, Any], GuardStatus]:
+def guard_output(payload: dict[str, Any], ctx: ToolContext, *, cif_grid: bool = False):
     minimum, step = ctx.config.min_cell, ctx.config.round_to
     if type(minimum) is not int or minimum < 10 or step < 1:
         return _blocked()
@@ -456,6 +466,9 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
     try:
         if {"definitions", "columns", "cohort_flow", "path"} <= data.keys():
             minimum, step = max(10, minimum), math.lcm(10, step)
+        if cif_grid and status == "ok" and "cif" in data:
+            cif = {key: _CifGrid(grid) for key, grid in data["cif"].items()}
+            data = data | {"cif": cif}
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:

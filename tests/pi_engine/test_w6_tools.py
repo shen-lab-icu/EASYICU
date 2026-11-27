@@ -137,6 +137,7 @@ def test_competing_risks(case):
     _, f = case
     expected = competing_risks.estimate_cif(f.time[f.arm == 0], f.cause[f.arm == 0], 2, [18, 24])
     assert got["cif"]["group_1"]["time_2"]["estimate"] == pytest.approx(expected.cif[1])
+    assert got["cif"]["group_1"]["time_2"]["time"] == 24
     difference = competing_risks.cif_difference(f.time, f.cause, f.arm, 2, 24, n_bootstrap=12)
     assert got["difference"]["estimate"] == pytest.approx(difference.diff)
     assert got["gray"]["p_value"] == pytest.approx(gray_test(f.time, f.cause, f.arm, event_of_interest=2).p_value)
@@ -145,6 +146,30 @@ def test_competing_risks(case):
         event_col="cause", covariates=["score", "other"],
     )
     assert got["fine_gray"]["term_1"]["estimate"] == pytest.approx(expected_fit.estimates.hazard_ratio.iloc[0])
+
+
+@pytest.mark.parametrize(
+    "coordinate", ("2000-01-01", 2**30, 10**5), ids=("date", "epoch", "stay-like")
+)
+def test_competing_risks_blocks_unsafe_grid(case, monkeypatch, coordinate):
+    ctx, _ = case
+    monkeypatch.setattr(
+        competing_risks,
+        "estimate_cif",
+        lambda *args, **kwargs: SimpleNamespace(times=(coordinate,), cif=(0.5,)),
+    )
+    result = dispatch("pe_methods_competing_risks", ARGS["competing_risks"], ctx)
+    assert result["error_code"] == "privacy_blocked"
+    assert result["guard"] == "blocked" and result["files"] == []
+
+
+def test_numbered_cif_grid_blocked_outside_method(case):
+    from easyicu.pi_engine import guard
+
+    ctx, _ = case
+    data = {"cif": {"group_1": {"time_1": {"time": 1, "estimate": 0.5}}}}
+    _, status = guard.guard_output({"status": "ok", "data": data}, ctx)
+    assert status == "blocked"
 
 
 def test_rmst(case):
