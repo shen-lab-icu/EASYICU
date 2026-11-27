@@ -111,6 +111,12 @@ class RunReceipt:
         self._write()
 
     def _write(self) -> None:
+        try:
+            saved = read_receipt(self.run.workspace)
+        except (OSError, ValueError):
+            saved = None
+        if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
+            self._receipt["confirmations"] = saved["confirmations"]
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
