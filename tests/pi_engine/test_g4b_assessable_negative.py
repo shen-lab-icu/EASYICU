@@ -175,7 +175,8 @@ def test_default_positive_only(synthetic, key):
     assert absent.eq(0).fillna(False).all() if key == "vaso_ind" else absent.isna().all()
     record = definition(data, key)
     assert record["absence"] == "assessable_negative"
-    assert record["absence_rule"].startswith("⚠ Default")
+    assert not record["absence_rule"].startswith("⚠")
+    assert record["defaults"]["absence"] == {"value": "assessable_negative", "reason": "engine_default", "code": "default_assessable_negative"}
     counts = record["absence_assessment"]
     assert counts["unknown_n"] == int(values.isna().sum())
     assert counts["assessable_n"] == int(values.notna().sum())

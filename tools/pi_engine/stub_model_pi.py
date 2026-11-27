@@ -43,6 +43,8 @@ def build_rounds(available_tools: set[str]) -> list[tuple[str, dict[str, Any]]]:
         rounds.append(("pe_validators_check", {}))
     elif "pe_validators_flow" in available_tools:
         rounds.append(("pe_validators_flow", {}))
+    if "pe_export_package" in available_tools:
+        rounds.append(("pe_export_package", {}))
     return rounds or ([(sorted(available_tools)[0], {})] if available_tools else [])
 
 

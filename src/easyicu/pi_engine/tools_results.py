@@ -44,6 +44,7 @@ from .flow_projection import flow_with_denominators
 from .guard import _identifier, _is_count, _normalize, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
+from .tools_data import bound_source_info
 from .validators_w2 import _measure
 
 _RESULTS = "results/result_tables.json"
@@ -68,10 +69,11 @@ _SECTION_KEYS = {
 }
 _IO_ERRORS = (OSError, AuthorityFilesystemError)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
-_BIB_ENTRY = re.compile(r"(?m)^[ \t]*@(?!comment\b|string\b|preamble\b)[a-z]+\s*\{\s*([\w.:-]+)\s*,", re.I)
-_BIB_BRACES = re.compile(r"\\[{}]|[{}]")
-_BIB_FIELD = re.compile(r'(?is)(\w+)\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|"([^"]*)"|(\d+))')
-_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\n+\s*([^#\s])", re.M | re.I)
+_BIB_ENTRY = re.compile(r"@([a-z]+)\s*([{(])", re.I)
+_BIB_SKIP = re.compile(r"(?:%[^\n]*|\s)*")
+_BIB_DELIM = re.compile(r'\\\\|\\[{}"]|[{}()"]')
+_BIB_FIELD = re.compile(r'\s*([\w-]+)\s*=\s*(?:([{"])|([^\s,{}"=()#%]+))')
+_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\r?\n+\s*(?!#{1,2}\s)\S", re.M | re.I)
 
 
 class RecordResultsParams(BaseModel):
@@ -313,19 +315,43 @@ def _curated_citations() -> dict[str, CitationRecord]:
     return {record["key"]: CitationRecord.model_validate(record) for record in records}
 
 
-def _bib_entries(text: str) -> Iterator[tuple[str, str, dict[str, str]]]:
-    for header in _BIB_ENTRY.finditer(text):
-        depth = 1
-        for brace in _BIB_BRACES.finditer(text, header.end()):
-            depth += (brace[0] == "{") - (brace[0] == "}")
-            if depth == 0:
-                fields = {
-                    name.casefold(): braced or quoted or bare or ""
-                    for name, braced, quoted, bare in _BIB_FIELD.findall(text[header.end():brace.start()])
-                }
-                if fields:
-                    yield header[1], text[header.start():brace.end()].strip(), fields
+def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]]]:
+    def close(s: str, i: int, ch: str, quote: bool = False) -> int | None:
+        d, q, want = 0, False, {"{": "}", "(": ")", '"': '"'}[ch]
+        for t in _BIB_DELIM.finditer(s, i):
+            if t[0] == '"' and d == 0 and quote:
+                q = not q
+            elif not q and d == 0 and t[0] == want:
+                return t.start()
+            elif (d := d + (t[0] == "{") - (t[0] == "}")) < 0:
+                return None
+
+    entries, pos = [], 0
+    while not text.startswith("\ufeff"):
+        if (pos := _BIB_SKIP.match(text, pos).end()) == len(text):
+            return True, entries
+        if not (head := _BIB_ENTRY.match(text, pos)):
+            break
+        kind = head[1].lower()
+        if (end := close(text, head.end(), head[2], kind != "comment")) is None:
+            break
+        if kind not in {"comment", "string", "preamble"}:
+            key, sep, rest = text[head.end() : end].partition(",")
+            fields, fpos = {}, 0
+            if sep and (key := key.strip()) and not re.search(r'[\s{}()"=#%]', key):
+                while fm := _BIB_FIELD.match(rest, fpos):
+                    s, v = fm.end(), fm[2]
+                    if (e := close(rest, s, v) if v else s) is None:
+                        break
+                    fields[fm[1].lower()], fpos = rest[s:e] if v else fm[3], e + bool(v)
+                    if not (tail := rest[fpos:].lstrip()).startswith(","):
+                        break
+                    fpos = len(rest) - len(tail) + 1
+            if not fields or rest[fpos:].strip():
                 break
+            entries.append((key, text[head.start() : end + 1].strip(), fields))
+        pos = end + 1
+    return False, entries
 
 
 def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, str]]:
@@ -354,7 +380,7 @@ def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, 
     except FileNotFoundError:
         pass
     records = {}
-    for key, entry, fields in _bib_entries(text):
+    for key, entry, fields in _parse_bibtex(text)[1]:
         if not fields.get("title"):
             continue
         record = CitationRecord(
@@ -471,7 +497,12 @@ def _literature_bundle(
         missing = keys.keys() - citations.keys() - selected
         unresolved.extend(sorted(missing))
         keys = dict.fromkeys(key for key in keys if key not in missing)
-    extra = [citations[key] for key in keys if key not in selected]
+    seen, extra = set(), []
+    for r in (*bundle.citations, *(citations[k] for k in keys if k not in selected)):
+        ids = {v.strip().lower().split("doi.org/")[-1] for v in (r.pmid, r.doi) if v}
+        if r.key in selected or not (ids & seen):
+            seen |= ids
+            extra.extend(() if r.key in selected else (r,))
     staged = {record.key: packet[record.key][1] for record in extra if record.key in packet}
     decisions = [LiteratureScreeningDecision(
         citation_key=key, source="staged_packet", disposition="include", evidence_role="related_context",
@@ -647,6 +678,11 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             arguments["matching"] = call["matching"]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
+        if call["tool"] == "pe_methods_describe" and arguments.get("model", {}).get("p_values_required"):
+            names = {r[-1] for t in call.get("tables", ()) for r in t["rows"]}
+            refs = {"welch_t": "Welch (1947)", "chi_square": "Pearson chi-square"}
+            for name in sorted(n for n in names if n and not n.startswith("not_")):
+                calls.append(f"- Table 1: {refs.get(name, name)}.".replace("_", " "))
     identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
     if not identity:
         with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:
@@ -671,9 +707,15 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
         "Definitions": render_definitions(builds, roles) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
     }
+    if label := bound_source_info(ctx.source)[1]:
+        sections["Cohort"] += f"\n\nData source: {label}."
     sections["Statistical analysis"] += (
         f"\n\nAnalysis status: {coverage['analysis_status']}.\n\n"
         f"Engine provenance: {_display(provenance) or 'not recorded'}."
+    )
+    sections["Statistical analysis"] += (
+        "\n\nLeakage screening: advisory screen; does not guarantee absence of leakage"
+        " (omits H1-H3 proxies, partial/lambda aliases, inter-procedural/dynamic flows)."
     )
     return "".join(f"\n\n### {heading}\n\n{body}" for heading, body in sections.items())
 
@@ -760,6 +802,8 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             if gaps := _missing_primary_endpoints(prose, ctx):
                 coverage["missing_primary_endpoints"] = gaps
             sections["methods"] += _recorded_methods(document, ctx, coverage)
+            if label := bound_source_info(ctx.source)[1]:
+                sections["limitations"] += f"\n\nBound data source: {label}; generalizability is limited to this source."
             markdown = _assemble_scientific_sections(sections)
             completed = coverage["analysis_status"] != "not_completed"
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
@@ -770,7 +814,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             unresolved: list[str] = []
             bibliography, bibtex = _literature_bundle(params, document, ctx, unresolved=unresolved)
             requested = {*params.citation_keys, *document.citation_keys}
-            unresolved.extend(requested - {key for key, *_ in _bib_entries(bibtex)})
+            unresolved.extend(requested - {key for key, *_ in _parse_bibtex(bibtex)[1]})
             with secure_directory_tree(ctx.workspace, ("manuscript",), create=True) as directory:
                 with TemporaryDirectory(prefix=".render-", dir=directory.path) as temporary:
                     stage = Path(temporary)
@@ -785,7 +829,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     tex_path.write_text(scaffold_to_latex(
                         markdown=markdown, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
-                        figure_paths=pdf_figures, language=params.language, source_database=document.database,
+                        figure_paths=pdf_figures, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
                     ), encoding="utf-8")
                     rendered = render_pdf_for_run(tex_path=tex_path)
                     if not rendered.success:
@@ -924,8 +968,9 @@ def _file_entry(relative: str, payload: bytes) -> dict[str, str | int]:
 def _empty_bibliography(root: Path) -> bool:
     with _open_artifact(root, _BIB) as handle:
         bibtex = handle.read().decode("utf-8")
-    if next(_bib_entries(bibtex), None) is not None:
-        return False
+    valid, entries = _parse_bibtex(bibtex)
+    if not valid or entries:
+        return not valid
     with _open_artifact(root, _MARKDOWN) as handle:
         markdown = handle.read().decode("utf-8")
     return bool(_LITERATURE_CITATION_PATTERN.search(markdown) or _BACKGROUND.search(markdown))

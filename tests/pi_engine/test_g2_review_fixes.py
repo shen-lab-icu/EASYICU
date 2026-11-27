@@ -16,7 +16,7 @@ def ctx(tmp_path):
     for directory in ("manuscript", "results", "receipts", "deliverables"):
         (tmp_path / directory).mkdir()
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-        (tmp_path / "manuscript" / name).write_text("synthetic")
+        (tmp_path / "manuscript" / name).write_text("% synthetic\n" if name.endswith(".bib") else "synthetic")
     return ToolContext(
         "session",
         "run",
