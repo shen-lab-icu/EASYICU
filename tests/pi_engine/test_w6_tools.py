@@ -183,7 +183,7 @@ def test_competing_risks(cif_case, monkeypatch):
 )
 def test_competing_risks_grid(case, times, observed, published):
     ctx, _ = case
-    first, third = (18.0, 30.0) if observed else (10.5, 26.5)
+    first, third = (18.0, 30.0) if observed else (15.5, 26.5)
     durations = np.repeat([first, 20.5, third, 33.5], [30, 19, 10, 30])
     causes = np.repeat(
         [0, 1, 2, 1, 2, 1, 2, 0, 1, 2], [10, 10, 10, 9, 10, 1, 9, 10, 10, 10]
@@ -195,7 +195,9 @@ def test_competing_risks_grid(case, times, observed, published):
     model.update(difference_time=times[-1], bootstrap_replicates=10)
     result = dispatch("pe_methods_competing_risks", table(model), ctx)
     if not published:
-        assert (result["guard"], result["error_code"]) == ("blocked", "privacy_blocked")
+        assert result["status"] == "error"
+        assert result["error_code"] == "pe_invalid_arguments"
+        assert "integer lattice" in result["data"]["invalid_fields"][0]
         assert not result["files"] and not list(
             (ctx.workspace / "results").glob("competing_risks_*.json")
         )
@@ -208,7 +210,7 @@ def test_competing_risks_grid(case, times, observed, published):
     assert json.loads((ctx.workspace / path).read_text())["cif"] == data["cif"]
 
 
-@pytest.mark.parametrize("times", [None, [], [""], [18, 18], [24, 18]])
+@pytest.mark.parametrize("times", [None, [], [""], [True], [18, 18], [24, 18]])
 def test_competing_risks_invalid_declared_grid(case, times):
     ctx, _ = case
     model = ARGS["competing_risks"]["model"] | {"evaluation_times": times}
@@ -258,6 +260,74 @@ def test_competing_risks_rejects_invalid_cif(case, group, code):
     payload = {"status": "ok", "summary": "Ok.", "data": {"cif": {"group_1": group}}}
     out, status = guard.guard_output(payload, ctx, cif_grid=True)
     assert (status, out["error_code"]) == ("blocked", code)
+
+
+def cif_call(ctx, times, duration="time"):
+    model = dict(BALANCED, duration=duration, event="cause", bootstrap_replicates=10)
+    model.update(evaluation_times=times, difference_time=times[-1])
+    return dispatch("pe_methods_competing_risks", table(model), ctx)
+
+
+@pytest.mark.parametrize("sparse,end", [([1, 9], 30), ([5, 4, 1], 36)])
+def test_competing_risks_grid_is_call_invariant(case, sparse, end):
+    ctx, _ = case
+    rows = []
+    tail = 35.0 if end == 30 else 40.0
+    for arm in (0, 1):
+        for cause in (0, 1, 2):
+            rows.extend([(10.0, cause, arm)] * 10 + [(tail, cause, arm)] * 10)
+        for t, count in zip((21.0, 27.0, 33.0), sparse):
+            n = count if arm == 0 else 10
+            rows.extend([(t, 1, arm)] * n + [(t, 2, arm)] * 10)
+    pd.DataFrame(rows, columns=["time", "cause", "arm"]).to_parquet(
+        ctx.workspace / "tables/synthetic.parquet", index=False
+    )
+    narrow = cif_call(ctx, [12, end])["data"]["cif"]["group_1"]
+    broad = cif_call(ctx, list(range(12, end + 1, 6)))["data"]["cif"]["group_1"]
+    legacy = cif_call(ctx, list(range(18, end + 1, 6)))["data"]["cif"]["group_1"]
+    assert [point["time"] for point in narrow.values()] == [12, end]
+    assert list(narrow.values()) == list(broad.values())
+    assert list(legacy.values()) == [narrow["time_2"]]
+    assert cif_call(ctx, [24])["error_code"] == "privacy_blocked"
+
+
+@pytest.mark.parametrize("times", [[7, 14, 28], [10, 20, 30]])
+def test_competing_risks_day_grid(case, times):
+    ctx, _ = case
+    d = np.repeat([*(t - 0.5 for t in times), 35], 30)
+    e = np.tile(np.repeat([0, 1, 2], 10), 4)
+    frame = pd.DataFrame({"time_days": np.tile(d, 2), "cause": np.tile(e, 2)})
+    frame["arm"] = np.repeat([0, 1], len(d))
+    frame.to_parquet(ctx.workspace / "tables/synthetic.parquet", index=False)
+    result = cif_call(ctx, times, duration="time_days")
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    for grid in result["data"]["cif"].values():
+        assert [item["time"] for item in grid.values()] == times
+
+
+@pytest.mark.parametrize("times", [[18, 18.001], [49, 0], [24, 18], [18, 18], [19]])
+def test_cif_guard_checks_bound_hour_coordinates(case, times):
+    ctx, _ = case
+    grid = {f"time_{i}": {"time": t, "estimate": 0.2} for i, t in enumerate(times, 1)}
+    cif = {"group_1": grid}
+    payload = {"status": "ok", "data": {"cif": cif}}
+    out, status = guard.guard_output(
+        payload, ctx, cif_grid=guard._CifGrid("hours", cif)
+    )
+    assert (status, out["error_code"]) == ("blocked", "timestamp_blocked")
+
+
+def test_cif_guard_requires_bound_unit(case):
+    ctx, _ = case
+    cif = {"group_1": {"time_1": {"time": 18.0, "estimate": 0.2}}}
+    payload = {"status": "ok", "data": {"cif": cif}}
+    for receipt in (cif, guard._CifGrid(None, cif), guard._CifGrid("weeks", cif)):
+        out, status = guard.guard_output(payload, ctx, cif_grid=receipt)
+        assert (status, out["error_code"]) == ("blocked", "timestamp_blocked")
+    assert (
+        guard.guard_output(payload, ctx, cif_grid=guard._CifGrid("hours", cif))[1]
+        == "passed"
+    )
 
 
 def test_competing_risks_disabled_dispatch_cannot_enable_cif(case):

@@ -19,10 +19,24 @@ from easyicu.research_agent.methods.prediction_validation import evaluate_binary
 
 from .contracts import ToolResult
 from .guard import _CifGrid
-from .tools_w6_common import Column, Covariates, Level, Spec, TableParams, coefficients, interval, read, require, rounded, tool
+from .tools_w6_common import (
+    Column,
+    Covariates,
+    Level,
+    Spec,
+    TableParams,
+    coefficients,
+    interval,
+    invalid,
+    read,
+    require,
+    rounded,
+    tool,
+)
 
 
 PositiveTime = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+CifTime = Annotated[PositiveTime, Field(strict=True)]
 Probability = Annotated[float, Field(gt=0, lt=1)]
 Replicates = Annotated[int, Field(ge=10, le=2000, strict=True)]
 Seed = Annotated[int, Field(ge=0, le=4294967295, strict=True)]
@@ -37,8 +51,8 @@ class Survival(Spec):
 
 class Competing(Survival):
     event_of_interest: Literal[1, 2] = 1
-    evaluation_times: list[PositiveTime] = Field(min_length=1, max_length=24)
-    difference_time: PositiveTime
+    evaluation_times: list[CifTime] = Field(min_length=1, max_length=24)
+    difference_time: CifTime
     bootstrap_replicates: Replicates = 1000
     covariates: Covariates | None = None
     seed: Seed = 0
@@ -67,13 +81,17 @@ def _survival(params, ctx, covariates=()):
 def _competing(params, ctx):
     from .tools_methods import _check_binary_terms
     s = params.model
+    column = s.duration.lower()
+    days = column in {"los_icu", "los_hosp"} or column.endswith("_days")
+    curve = _CifGrid("days" if days else "hours")
+    grid = sorted({*s.evaluation_times, s.difference_time})
+    if not all(map(curve.on_lattice, grid)):
+        return invalid("model", "CIF times must lie on the integer lattice")
     rows, duration, event, groups = _survival(params, ctx, s.covariates or ())
     if not event.isin([0, 1, 2]).all():
         raise ValueError("competing risk event codes")
     _check_binary_terms(rows, s.covariates or (), ctx)
-    curve = {}
-    grid = sorted({*s.evaluation_times, s.difference_time})
-    times = _CifGrid.supported_times(grid, duration, event, groups, ctx, require)
+    times = curve.supported_times(grid, duration, event, groups, ctx, require)
     for group in ("group_1", "group_2"):
         mask = groups.eq(group)
         d, e = duration[mask], event[mask]
