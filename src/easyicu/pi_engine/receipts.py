@@ -250,11 +250,17 @@ def record_analysis(
     if figures and discovery.get("status") == "frozen":
         figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
     is_describe = name == "pe_methods_describe"
+    advisory_method = not estimates and name in {
+        "pe_methods_competing_risks",
+        "pe_methods_missing_data",
+        "pe_methods_ipw_missing",
+    }
     if not figures and not (
         is_table
         or is_sandbox
         or estimates
         or is_describe
+        or advisory_method
         or name
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
     ):
@@ -265,26 +271,23 @@ def record_analysis(
 
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
-        if is_sandbox:
+        if advisory_method:
+            journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
+        elif is_sandbox:
             journal["analyses"].append({"tool": name, **figure_fields})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
-            if (
-                spec.group == "methods"
-                and "safeguards" not in ctx.config.disabled_tool_groups
-            ):
-                arguments = {
-                    key: value
-                    for key, value in arguments.items()
-                    if key not in {"idea_id", "spec_hash"}
-                }
+            protocol = {}
+            if spec.group == "methods" and "safeguards" not in ctx.config.disabled_tool_groups:
+                protocol = {key: arguments.get(key) for key in ("idea_id", "spec_hash")}
+                arguments = {key: value for key, value in arguments.items() if key not in {"idea_id", "spec_hash"}}
             arguments = {
                 key: value
                 for key, value in arguments.items()
                 if key not in ENDPOINT_LABELS
             }
             typed = spec.params.model_validate(arguments).model_dump(
-                mode="json", exclude_unset=is_table
+                mode="json", exclude_unset=is_table or name in {'pe_methods_psm', 'pe_methods_iptw'}
             )
             if is_describe and not typed["model"]["p_values_required"]:
                 typed["model"].pop("p_values_required")
@@ -340,6 +343,9 @@ def record_analysis(
                 **figure_fields,
                         "database": ctx.source.get("database"),
                         "table": table,
+                "builder_definition_count": len(journal.get("builder_definitions", ())),
+                **protocol,
+                "recorded_at": _utc_now(),
                         **(labels),
                         **(
                             {
@@ -352,11 +358,10 @@ def record_analysis(
                             if is_describe
                             else {}
                         ),
-                        **{
-                            key: result["data"][key]
-                            for key in ("matching",)
-                            if key in result["data"]
-                        },
+                        **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
+                           if is_describe else {}),
+                        **{key: result["data"][key] for key in ("matching",) if key in result["data"]},
+                        **({"tte_methods": result["data"]["tte_methods"]} if "tte_methods" in result.get("data", {}) else {}),
                         "estimates": [dict(item, **labels) for item in estimates],
                     }
                 )

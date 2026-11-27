@@ -344,7 +344,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
     model = args.get("model")
-    tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time"))
+    tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time", "death_hours"))
     tracks_method = (name.startswith("pe_methods_") and "methods" not in ctx.config.disabled_tool_groups
                      and ("idea_id" in args or "spec_hash" in args or tests_outcome))
     tracks_build = name == "pe_data_build_table" and "data" not in ctx.config.disabled_tool_groups
