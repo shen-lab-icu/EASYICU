@@ -115,7 +115,7 @@ def _certified_digests(work: Path) -> dict[Any, Any]:
         w, ok = work.resolve(), len(d) == len(files) and _safe_files(list(d))
         ok &= all(type(v) is str and len(v) == 64 and set(v) <= h for v in d.values())
         return d if ok and all(w in (work / p).resolve().parents for p in d) else {}
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         return {}
 
 

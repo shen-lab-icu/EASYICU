@@ -62,11 +62,15 @@ from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay
 
 from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition, apply_aki_mode, criterion_combinations, is_aki
+from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
+from .guard import _count
 from .guard import safe_text
-from .receipts import read_analysis, update_failed_builds, write_cohort_flow
+from .receipts import write_cohort_flow
+from .receipts import read_analysis
+from .receipts import update_failed_builds
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -443,7 +447,9 @@ def bound_source_info(source: dict) -> tuple[str, str | None]:
     binding = source.get("binding")
     if binding not in {"public_demo", "synthetic", "evaluator_snapshot"}:
         return database, None
-    label = source.get("label") or f"{database.removesuffix('_demo')} {'synthetic demo' if binding == 'synthetic' else 'demo' if binding == 'public_demo' else 'full'}{(' ' + str(source['release'])) if source.get('release') else ''}"
+    database = database.removesuffix("-demo") + ("_demo" if database.endswith("-demo") else "")
+    release = source.get("release") if not (binding == "synthetic" and source.get("release") == "synthetic") else None
+    label = source.get("label") or f"{database.removesuffix('_demo')} {'synthetic demo' if binding == 'synthetic' else 'demo' if binding == 'public_demo' else 'full'}{(' ' + str(release)) if release else ''}"
     return (f"{database}_demo" if binding in {"public_demo", "synthetic"} and not database.endswith("_demo") else database), label
 
 
@@ -595,10 +601,7 @@ def _outcomes(params: EmptyParams, ctx: ToolContext) -> ToolResult:
 
 
 def _public_count(n: int, ctx: ToolContext) -> int | str:
-    if n < max(10, ctx.config.min_cell):
-        return f"<{max(10, ctx.config.min_cell)}"
-    multiple = lcm(10, max(10, ctx.config.round_to))
-    return (n + multiple // 2) // multiple * multiple
+    return _count(n, ctx.config.min_cell, lcm(10, ctx.config.round_to))
 
 
 def _first_per_hospitalization(cohort, database):
@@ -953,16 +956,24 @@ def _hospital_discharge_hours(database, source, id_col, stays, *, hospital_unit)
     return (pd.to_datetime(end) - pd.to_datetime(frame[icu.start])).dt.total_seconds() / 3600
 
 
-def _terminal_series(key, table, db, source, id_col, stays, *, hospital_unit, loaded=None):
+def _terminal_series(key, table, database, source, id_col, stays, *, hospital_unit, loaded=None):
     if not stays:
         return pd.Series(dtype="float64")
     if key in table:
         return table.set_index(id_col)[key]
     if key == "hospital_discharge":
-        return _hospital_discharge_hours(db, source, id_col, stays, hospital_unit=hospital_unit)
+        return _hospital_discharge_hours(database, source, id_col, stays, hospital_unit=hospital_unit)
     if key in {"icu_death", _ICU_DEATH_TIME}:
-        return icu_mortality.load_icu_death(db, source, patient_ids={id_col: stays}).set_index(id_col)[key]
-    values, record = _load_column(ConceptColumn(key=key), db, source, id_col, stays)
+        cache_key = ("icu_death", _ICU_DEATH_TIME)
+        deaths = loaded.get(cache_key) if loaded is not None else None
+        if deaths is None:
+            deaths = icu_mortality.load_icu_death(database, source, patient_ids={id_col: stays}).set_index(id_col)
+            result = deaths[key]
+            if loaded is not None:
+                loaded[cache_key] = deaths
+            return result
+        return deaths[key]
+    values, record = _load_column(ConceptColumn(key=key), database, source, id_col, stays)
     if loaded is not None:
         loaded[key] = values, record
     return values.set_index(id_col, verify_integrity=True)[key]
@@ -1046,7 +1057,7 @@ def _stage_table(
     *,
     landmark_hours: float | None = None,
     absence_semantics: dict[str, str] | None = None,
-) -> Iterator[None]:
+) -> Iterator[os.stat_result]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
     with SecureDirectory(destination.parent) as directory:
@@ -1063,7 +1074,7 @@ def _stage_table(
                 if landmark_hours is not None:
                     metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
                 pq.write_table(parquet.replace_schema_metadata(metadata), stream)
-            yield
+            yield directory.stat(staged)
             directory.replace(staged, destination.name)
         except BaseException:
             directory.unlink(staged)
@@ -1209,6 +1220,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
+    if hours is not None and not 1 <= hours <= 72:
+        return _error("Use a landmark between 1 and 72 hours.")
     if (params.population.los_min_hours or 0) > (hours or 0):
         return ToolResult(
             status="error",
@@ -1228,6 +1241,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             status="error", error_code="pe_criterion_window",
             summary="Eligibility criterion windows must end at or before the cohort index.",
         )
+    los_min, los_max = params.population.los_min_hours, params.population.los_max_hours
+    if (hours is not None or params.population.criteria) and (los_max is not None or (los_min is not None and (hours is None or los_min > hours))):
+        return _error("Completed ICU LOS cannot determine eligibility at time zero.")
     if hours is not None:
         windowed = [column for column in outcomes if column.window is not None]
         outcome_concept = next(
@@ -1285,6 +1301,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         key = column.key
         definition = registered_definition(key)
         if (column.definition_versions or key in COMPOSITE_CONCEPT_OUTPUT_SOURCES
+                or key in CONCEPT_OUTPUT_LOAD_SOURCES
                 or key in _OUTCOMES or _renal_outcome(key)
                 or key in (*api.concepts.VENT_SETTINGS_CONCEPTS, *api.concepts.C565_RENAL_HISTORY_CONCEPTS)
                 or capture_registry.entry(database.removesuffix("_demo"), key)
@@ -1425,7 +1442,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         load_options = {} if clip is None else {"clip": clip}
                         if assess_infection and infection_captured:
                             load_options["sofa_inputs"] = tuple(registered_definition("sofa").sub_concepts)
-                        if column.key in terminal_values and column == ConceptColumn(key=column.key):
+                        if (column.key in terminal_values
+                                and column.model_copy(update={"los_death": "include"}) == ConceptColumn(key=column.key)):
                             values, record = terminal_values[column.key]
                         else:
                             values, record = _load_column(
@@ -1577,7 +1595,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ctx.workspace / relative,
                 landmark_hours=hours,
                 absence_semantics=absence_semantics,
-            ):
+            ) as generation:
                 flow_path = write_cohort_flow(
                     ctx.workspace,
                     params.name,
@@ -1602,7 +1620,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         absence_semantics.pop(key + "\0", None)
     from .advisories import study_advisories as advise
     advisories = advise(params, ctx, len(table), non_missing, absence_semantics)
-    return ToolResult(
+    result = ToolResult(
         status="ok",
         summary="Private ICU-stay analysis table written. Counts are rounded or suppressed.",
         files=[relative.as_posix(), flow_path],
@@ -1626,6 +1644,10 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             },
         },
     )
+    stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
+    database = ctx.source["database"]
+    result.data.update(builder_context_fields(database, params, result.data, stamp))
+    return result
 
 
 TOOLS: tuple[ToolSpec, ...] = (

@@ -69,11 +69,23 @@ def test_msm_fit_discloses_weights_and_keeps_rows_private(panel):
     for estimate in data["estimates"]:
         coefficient = log(estimate["estimate"])
         se = (log(estimate["ci_high"]) - coefficient) / norm.ppf(0.975)
-        assert estimate["p_value"] == pytest.approx(2 * norm.sf(abs(coefficient / se)), rel=1e-10, abs=0)
+        assert estimate["p_value"] == pytest.approx(
+            2 * norm.sf(abs(coefficient / se)), rel=1e-10, abs=0
+        )
     assert primary.p_value == data["estimates"][0]["p_value"]
     table = data["tables"][0]
-    assert table["columns"] == ["period", "n", "weight_mean", "weight_min", "weight_max", "weight_ess",
-                                "raw_weight_ess", "censor_model", "trunc_low", "trunc_high"]
+    assert table["columns"] == [
+        "period",
+        "n",
+        "weight_mean",
+        "weight_min",
+        "weight_max",
+        "weight_ess",
+        "raw_weight_ess",
+        "censor_model",
+        "trunc_low",
+        "trunc_high",
+    ]
     assert "truncated_n" in data["truncation_counts"]["interval_0"]
     assert len(table["rows"]) == MODEL["intervals"]
     journal = receipts.read_analysis(ctx)
@@ -100,10 +112,15 @@ def test_msm_uses_recorded_origin_and_rejects_conflicting_landmark(panel):
     ctx, rel = panel
     path = ctx.workspace / rel
     table = pq.read_table(path)
-    pq.write_table(table.replace_schema_metadata({LANDMARK_HOURS_METADATA: b"24"}), path)
+    pq.write_table(
+        table.replace_schema_metadata({LANDMARK_HOURS_METADATA: b"24"}), path
+    )
     args = dict(table_path=rel, model=MODEL)
     args["model"] = dict(MODEL, landmark_hours=12)
-    assert receipts.dispatch_recorded(TOOL, args, ctx)["error_code"] == "method_risk_set_mismatch"
+    assert (
+        receipts.dispatch_recorded(TOOL, args, ctx)["error_code"]
+        == "method_risk_set_mismatch"
+    )
     args["model"]["landmark_hours"] = 24
     result = receipts.dispatch_recorded(TOOL, args, ctx)
     assert result["status"] == "ok"
@@ -111,15 +128,24 @@ def test_msm_uses_recorded_origin_and_rejects_conflicting_landmark(panel):
     assert "Time zero hours: 24" in result["data"]["tte_methods"]
 
 
-@pytest.mark.parametrize("update", [
-    {"treatment_lags": [0]}, {"treatment_lags": []}, {"ps_bounds": [0.9, 0.1]},
-    {"ps_bounds": [float("nan"), 0.99]}, {"censoring_policy": "stabilized_ipcw"},
-    {"baseline": ["intercept"]},
-])
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"treatment_lags": [0]},
+        {"treatment_lags": []},
+        {"ps_bounds": [0.9, 0.1]},
+        {"ps_bounds": [float("nan"), 0.99]},
+        {"censoring_policy": "stabilized_ipcw"},
+        {"baseline": ["intercept"]},
+    ],
+)
 def test_msm_validates_strategy_options(panel, update):
     ctx, rel = panel
     args = dict(table_path=rel, model={**MODEL, **update})
-    assert receipts.dispatch_recorded(TOOL, args, ctx)["error_code"] == "pe_invalid_arguments"
+    assert (
+        receipts.dispatch_recorded(TOOL, args, ctx)["error_code"]
+        == "pe_invalid_arguments"
+    )
 
 
 def test_msm_blocks_rare_binary_baseline(panel):

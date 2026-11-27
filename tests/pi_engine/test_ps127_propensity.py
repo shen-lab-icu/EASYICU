@@ -7,7 +7,9 @@ from easyicu.pi_engine.contracts import ResultsDocument
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.registry import catalog
 from easyicu.pi_engine.tools_results import _recorded_methods
-from easyicu.research_agent.methods.propensity_weighting import estimate_propensity_scores
+from easyicu.research_agent.methods.propensity_weighting import (
+    estimate_propensity_scores,
+)
 
 
 @pytest.fixture
@@ -20,7 +22,14 @@ def synthetic(tmp_path):
     frame.loc[frame.index[arm == 1][:3], "binary"] = 0
     (tmp_path / "tables").mkdir()
     frame.to_parquet(tmp_path / "tables/synthetic.parquet", index=False)
-    ctx = ToolContext("synthetic", "synthetic", tmp_path, {"database": "synthetic"}, EngineConfig(engine="pi"), tmp_path / "guard.log")
+    ctx = ToolContext(
+        "synthetic",
+        "synthetic",
+        tmp_path,
+        {"database": "synthetic"},
+        EngineConfig(engine="pi"),
+        tmp_path / "guard.log",
+    )
     return ctx, frame
 
 
@@ -36,8 +45,18 @@ def document():
 
 
 def _dispatch(ctx, kind, covariates=("x",), **options):
-    model = dict(treatment="arm", outcome="y", covariates=list(covariates), effect="mean_difference", **options)
-    return dispatch_recorded(f"pe_methods_{kind}", {"table_path": "tables/synthetic.parquet", "model": model}, ctx)
+    model = dict(
+        treatment="arm",
+        outcome="y",
+        covariates=list(covariates),
+        effect="mean_difference",
+        **options,
+    )
+    return dispatch_recorded(
+        f"pe_methods_{kind}",
+        {"table_path": "tables/synthetic.parquet", "model": model},
+        ctx,
+    )
 
 
 def _run(ctx, kind, covariates=("x",), **options):
@@ -49,12 +68,18 @@ def _run(ctx, kind, covariates=("x",), **options):
 def test_iptw_kish_and_balance(synthetic, document):
     ctx, frame = synthetic
     data = _run(ctx, "iptw", truncate_quantiles=[0.1, 0.9])
-    score = np.asarray(estimate_propensity_scores(frame.arm, frame[["x"]]).propensity_scores)
+    score = np.asarray(
+        estimate_propensity_scores(frame.arm, frame[["x"]]).propensity_scores
+    )
     prevalence = frame.arm.mean()
     weights = np.where(frame.arm, prevalence / score, (1 - prevalence) / (1 - score))
     weights = weights.clip(*np.quantile(weights, [0.1, 0.9]))
     weighting = data["weighting"]
-    for key, subset in (("ess", weights), ("ess_treated", weights[frame.arm == 1]), ("ess_control", weights[frame.arm == 0])):
+    for key, subset in (
+        ("ess", weights),
+        ("ess_treated", weights[frame.arm == 1]),
+        ("ess_control", weights[frame.arm == 0]),
+    ):
         ess = subset.sum() ** 2 / (subset @ subset)
         assert weighting[key] == 10 * ((round(ess) + 5) // 10)
     balance = data["balance_summary"]
@@ -71,8 +96,12 @@ def test_psm_auto_caliper_and_disclosure(synthetic, document):
     ctx, frame = synthetic
     data = _run(ctx, "psm", caliper="auto")
     matching = data["matching"]
-    ps = np.asarray(estimate_propensity_scores(frame.arm, frame[["x"]]).propensity_scores)
-    assert matching["caliper"] == pytest.approx(0.2 * np.std(np.log(ps / (1 - ps)), ddof=1))
+    ps = np.asarray(
+        estimate_propensity_scores(frame.arm, frame[["x"]]).propensity_scores
+    )
+    assert matching["caliper"] == pytest.approx(
+        0.2 * np.std(np.log(ps / (1 - ps)), ddof=1)
+    )
     receipt = read_analysis(ctx)["analyses"][-1]
     assert receipt["matching"] == matching
     assert receipt["balance_summary"] == data["balance_summary"]
@@ -87,7 +116,9 @@ def test_psm_auto_caliper_and_disclosure(synthetic, document):
 
 def test_balance_keeps_small_cells_suppressed(synthetic):
     ctx, _ = synthetic
-    assert _run(ctx, "iptw", ("x", "binary"))["balance_summary"] == dict(max_abs_smd_before=None, max_abs_smd_after=None)
+    assert _run(ctx, "iptw", ("x", "binary"))["balance_summary"] == dict(
+        max_abs_smd_before=None, max_abs_smd_after=None
+    )
 
 
 def test_constant_scores_fail_closed_and_ess_is_coarsened(synthetic):
