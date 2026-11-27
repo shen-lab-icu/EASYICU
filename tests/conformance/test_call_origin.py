@@ -2,15 +2,18 @@
 
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
+from importlib import import_module
 
 import pytest
 
-from tests.conformance.replay_fixtures import synthetic_context
+from tests.conformance.replay_fixtures import requests, synthetic_context
 from tools import conformance
 from tools.conformance import core
 from tools.conformance import replay_selftest as replay
-from tools.conformance.call_origin import CallOriginError
+from tools.conformance.call_origin import CallOriginError, guard_calls
 
 
 ROUTES = {
@@ -36,6 +39,8 @@ ROUTES = {
     "lazy-export": "from src.easyicu import load_concepts as raw",
     "relative-api": "from .api import load_concepts as raw",
     "absolute-api": "from easyicu.api.concepts import load_concepts as raw",
+    "review-relative": "from .api.concepts import load_concepts as raw",
+    "review-module-alias": "from easyicu import api as bridge\nraw = bridge.load_concepts",
     "core-reflection": (
         "from .core import importlib as bridge\n"
         'raw = getattr(bridge, "import_module")("easyicu.api").load_concepts'
@@ -74,7 +79,8 @@ def ctx(tmp_path):
 @pytest.mark.parametrize("route", ROUTES)
 def test_prebound_loader_routes_fail_at_runtime(ctx, tmp_path, route):
     path = tmp_path / "concepts_probe.py"
-    package = "src.easyicu" if route == "relative-api" else "tools.conformance"
+    relative = route in {"relative-api", "review-relative"}
+    package = "src.easyicu" if relative else "tools.conformance"
     namespace = {"__package__": package, "__name__": "tools.conformance.concepts_probe"}
     args = {"charlson-kernel": "ctx, spec, batch"}.get(route, "")
     origin = str(path)
@@ -152,3 +158,117 @@ def test_discovery_calls_fail_before_an_arm_is_registered(
         in capsys.readouterr().out
     )
     assert "tools.conformance.concepts_origin_probe" not in sys.modules
+
+
+def replay_los(monkeypatch, ctx, **overrides):
+    spec = next(s for s in core.discover() if s.name == "los_icu")
+    monkeypatch.setattr(replay, "arms", lambda: [(replace(spec, **overrides), "L2")])
+    return next(replay.verify(ctx))[1]
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "absolute-api",
+        "alternate-api",
+        "review-relative",
+        "keyword-importlib",
+        "review-module-alias",
+        "sys-modules",
+        "partial",
+        "saved-default",
+    ],
+)
+def test_review_replay_reports_prebound_routes(route, ctx, tmp_path, monkeypatch):
+    path = tmp_path / "concepts_origin_probe.py"
+    package = "src.easyicu" if route == "review-relative" else "tools.conformance"
+    bindings = {"__package__": package}
+    default = route == "saved-default"
+    binding = ROUTES["absolute-api" if default else route]
+    args = "ctx, spec, batch, raw=raw" if default else "ctx, spec, batch"
+    source = f"{binding}\ndef kernel({args}):\n    return raw()"
+    exec(compile(source, str(path), "exec"), bindings)
+    result = replay_los(monkeypatch, ctx, kernel=bindings["kernel"])
+    reason = f"product call load_concepts from {path}:{len(source.splitlines())}"
+    assert result == f"FAIL {reason}"
+
+
+def assert_batch_rejected(ctx, spec, reason):
+    batch = ctx.stays.tolist()
+    results, errors = {"L2": []}, {}
+    core.run_layers(ctx, spec, batch, results, errors)
+    assert errors == {"L2": {reason: (len(batch), 1)}}
+    assert results == {"L2": []}
+
+
+@pytest.mark.parametrize("runner", ["batch", "replay"])
+def test_review_worker_loader_is_reported(runner, ctx, monkeypatch):
+    def load(ctx, spec):
+        [(args, options)] = requests(ctx, spec, "L2")
+        raw = sys.modules["easyicu.api.concepts"].load_concepts
+        table = raw(list(args[0]), **options)[spec.key]
+        return core.unwrap(table).set_index(core.ID)[spec.key]
+
+    def kernel(ctx, spec, batch):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            values = executor.submit(load, ctx, spec).result()
+        if runner == "replay":
+            tables = ctx.load([spec.key], batch)
+            assert values.equals(tables[spec.key].set_index(core.ID)[spec.key])
+        return values
+
+    line = load.__code__.co_firstlineno + 3
+    reason = f"product call load_concepts from {__file__}:{line}"
+    if runner == "batch":
+        spec = next(s for s in core.discover() if s.name == "los_icu")
+        assert_batch_rejected(ctx, replace(spec, kernel=kernel), reason)
+    else:
+        assert replay_los(monkeypatch, ctx, kernel=kernel) == f"FAIL {reason}"
+
+
+@pytest.mark.parametrize("target", ["load_concepts", "ConceptLoader.load_concepts"])
+def test_review_legacy_loader_is_reported(ctx, target):
+    legacy = import_module("easyicu.load_concepts")
+    if target.startswith("ConceptLoader."):
+        load = legacy.ConceptLoader("miiv", data_path=str(ctx.source)).load_concepts
+    else:
+        load = partial(legacy.load_concepts, src="miiv", data_path=str(ctx.source))
+
+    def kernel(ctx, spec, batch):
+        frames = load([spec.key], patient_ids=batch, merge_data=False, verbose=False)
+        return frames[spec.key].groupby(core.ID)[spec.key].max()
+
+    spec = core.ConceptSpec(
+        "review_hr", "hr", (0, 24), "max", None, "", "", kernel=kernel
+    )
+    line = kernel.__code__.co_firstlineno + 1
+    assert_batch_rejected(
+        ctx, spec, f"product call load_concepts.{target} from {__file__}:{line}"
+    )
+
+
+def test_review_reference_cannot_use_context_load(ctx, monkeypatch):
+    def reference(ctx, spec):
+        table = ctx.load([spec.key], ctx.stays.tolist())[spec.key]
+        return table.set_index(core.ID)[spec.key]
+
+    result = replay_los(monkeypatch, ctx, reference=reference)
+    line = reference.__code__.co_firstlineno + 1
+    assert result == f"FAIL product call load_concepts from {__file__}:{line}"
+
+
+@pytest.mark.parametrize(
+    "module, caller",
+    [
+        ("tools.conformance.concepts_cov_ldcvm", "_unrelated"),
+        (replay.__name__, "check"),
+    ],
+)
+def test_review_dictionary_permission_is_scoped(module, caller):
+    from easyicu.concept.loader import load_concept_dict_cached
+
+    namespace = {"__name__": module, "load": load_concept_dict_cached}
+    exec(f"def {caller}():\n    load()", namespace)
+    with pytest.raises(CallOriginError, match="product call load_concept_dict_cached"):
+        with guard_calls():
+            namespace[caller]()

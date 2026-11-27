@@ -75,6 +75,15 @@ def snapshot(tables):
     }
 
 
+def _query_receipt(component, args, options):
+    receipt = {}
+    if component:
+        tables = load_comorbidity(*args, **options)
+    else:
+        tables = api.load_concepts(list(args[0]), **options, availability_sink=receipt)
+    return snapshot(tables), receipt
+
+
 @guard_calls()
 def check(ctx, spec, layer):
     batch = ctx.stays.tolist()
@@ -113,14 +122,10 @@ def check(ctx, spec, layer):
 
     with patch.object(module, loader, capture):
         values, unknown = easyicu_arm(ctx, spec, batch, layer=layer)
-    reference = load_comorbidity if component else api.load_concepts
     for (args, options), actual in zip(expected, calls, strict=True):
-        receipt = {}
-        args = args if component else (list(args[0]),)
-        tables = reference(
-            *args, **options, **({} if component else {"availability_sink": receipt})
+        assert actual == _query_receipt(component, args, options), (
+            "raw parquet or availability"
         )
-        assert actual == (snapshot(tables), receipt), "raw parquet or availability"
     return values, unknown
 
 
