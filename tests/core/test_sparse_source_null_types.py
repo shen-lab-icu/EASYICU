@@ -8,7 +8,8 @@ from easyicu.concept import ConceptResolver
 def test_missing_declared_logical_column_round_trips_with_object_producer(tmp_path):
     frame = pd.DataFrame({"clock": [1, 2]})
     merged = ConceptResolver._ensure_requested_concept_columns(
-        frame, ["synthetic_event"],
+        frame,
+        ["synthetic_event"],
         value_dtypes={"synthetic_event": object},
         logical_names={"synthetic_event"},
     )
