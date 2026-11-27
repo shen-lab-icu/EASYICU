@@ -1,6 +1,10 @@
 from typing import Literal
 
-from easyicu.research_agent.icu_rules import aggregation_rule_for, classify_variable
+from easyicu.research_agent.icu_rules import (
+    aggregation_rule_for,
+    classify_variable,
+    declared_ordinal_levels,
+)
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import Annotated, NotRequired, TypedDict
@@ -113,6 +117,15 @@ def population_context_from_build(build) -> PopulationContextRecord | None:
         window = row["window"]
         if not float("-inf") < window["start_hours"] < window["end_hours"] <= hour:
             return None
+    for key, variable in record["variables"].items():
+        if "ordinal_levels" in variable:
+            levels = variable["ordinal_levels"]
+            if (
+                not 0 < len(levels) <= 25
+                or levels != sorted(set(levels))
+                or tuple(levels) != declared_ordinal_levels(key)
+            ):
+                return None
     return record
 
 
@@ -167,7 +180,7 @@ def builder_context_fields(database, params, data, generation, event):
         variable.update({key: row[key] for key in fields if row.get(key)})
         disclosures = row.get("rule_elements", {}).values()
         descriptions = (r["disclosure"] for r in disclosures if r["applied"])
-        if description := next(filter(None, descriptions), None):
+        if description := " ".join(filter(None, descriptions))[:2000]:
             variable["description"] = description
         recorded_unit = row.get("units")
         if unit := recorded_unit if isinstance(recorded_unit, str) else hint.unit:

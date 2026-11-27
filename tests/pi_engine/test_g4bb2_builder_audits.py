@@ -232,3 +232,80 @@ def test_exact_zero_counts_are_self_guarded(synthetic, minimum):
     data = {"registered_exact_zero_counts": {"crea": 10, "map": 3}}
     projected, _ = guard.guard_output({"status": "ok", "data": data}, ctx)
     assert projected["data"]["registered_exact_zero_counts"] == expected
+
+
+def test_guard_blocks_unscoped_ordinal_levels(synthetic):
+    encoded = [ord(c) - 32 for c in "subject_id=12345678,dod=2026-01-01"]
+    for levels in ([0, 1, 1, 0, 2, 5, 12] * 50, encoded):
+        payload = {"status": "ok", "data": {"ordinal_levels": levels}}
+        projected, decision = guard.guard_output(payload, synthetic)
+        assert (decision, projected.get("error_code")) == ("blocked", "privacy_blocked")
+
+
+def test_guard_preserves_only_declared_builder_ordinal_levels(synthetic):
+    data = call(synthetic, "data_build_table", name="scores", concepts=[{"key": "gcs"}])
+    variables = data["population_context"]["variables"]
+    assert variables["gcs"]["ordinal_levels"] == list(range(3, 16))
+    payload = {"status": "ok", "data": data}
+    for levels in ([], [3, 3], [4, 3], [3, 4], list(range(26)), [3.0], [True], None):
+        variables["gcs"]["ordinal_levels"] = levels
+        projected, decision = guard.guard_output(payload, synthetic)
+        assert (decision, projected["error_code"]) == ("blocked", "privacy_blocked")
+
+
+@pytest.mark.parametrize(
+    "key,label,definition",
+    [
+        ("sep3", "Sepsis-3", "SOFA delta >= 2 within 48 hours of suspected infection"),
+        ("lact", "Hyperlactatemia", "concentration above 4 mmol/L"),
+    ],
+)
+def test_recorded_method_definitions_use_all_applied_disclosures(
+    synthetic, monkeypatch, key, label, definition
+):
+    if key == "lact":
+        original = tools_data.definition_record
+
+        def record_lactate_cutoff(*args, **kwargs):
+            record = original(*args, **kwargs)
+            if record["key"] == "lact":
+                record["rule_elements"]["code_list"] = dict(
+                    value="lact>4",
+                    origin="declared",
+                    applied=True,
+                    disclosure="Lactate threshold concentration above 4 mmol/L.",
+                )
+            return record
+
+        monkeypatch.setattr(tools_data, "definition_record", record_lactate_cutoff)
+    window = {"start_hours": 0, "end_hours": 24}
+    data = call(
+        synthetic,
+        "data_build_table",
+        name="definitions",
+        outcomes=["los_icu"],
+        concepts=[{"key": key, "window": window, "aggregation": "max"}],
+    )
+    rules = data["definitions"][1]["rule_elements"].values()
+    expected = " ".join(
+        r["disclosure"] for r in rules if r["applied"] and r["disclosure"]
+    )
+    variables = receipts.read_population_context(synthetic, data["path"])["variables"]
+    assert variables[key]["description"] == expected
+    manuscript = synthetic.workspace / "manuscript" / "manuscript.md"
+    manuscript.parent.mkdir()
+    text = f"## Methods\n\n{label} ({key}) was defined as {definition}.\n"
+    manuscript.write_text(text)
+    protocol = SimpleNamespace(
+        population=tools_data.Population(),
+        exposure=SimpleNamespace(key=key),
+        outcome=SimpleNamespace(key="los_icu"),
+        question="Synthetic study",
+        method=SimpleNamespace(arguments={"table_path": data["path"]}),
+    )
+    target = "easyicu.pi_engine.discovery_safeguards.latest_protocol"
+    monkeypatch.setattr(target, lambda *a, **kw: protocol)
+    result = call(synthetic, "validators_method_definitions", from_records=True)
+    assert [item["code"] for item in result["findings"]] == [
+        "recorded_definition_mismatch"
+    ]

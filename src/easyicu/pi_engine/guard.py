@@ -447,8 +447,14 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                     raise ValueError("invalid_population_context")
                 pop = context["population"]
                 rules = {f"rule_{i}": row for i, row in enumerate(pop["criteria"])}
+                # The validator has matched these lists to public catalog levels.
+                variables = {
+                    key: {k: v for k, v in row.items() if k != "ordinal_levels"}
+                    for key, row in context["variables"].items()
+                }
                 projected = _project(
-                    context | {"population": pop | {"criteria": rules}},
+                    context
+                    | {"population": pop | {"criteria": rules}, "variables": variables},
                     minimum,
                     step,
                     name="population_context",
@@ -520,10 +526,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 counts |= {k: "suppressed" for k, v in vis.items() if v != top}
         return {**result, **counts}
     if isinstance(value, list):
-        if name == "ordinal_levels" and all(
-            type(i) is int and 0 <= i <= 100 for i in value
-        ):
-            return value
+        if name == "ordinal_levels":
+            raise ValueError("row_like")
         if name in _INTERVALS and len(value) == 2 and all(_number(i) for i in value):
             if any(_time_val(i) for i in value):
                 raise ValueError("timestamp_blocked")
