@@ -738,6 +738,15 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
     return "\n".join(lines) or "Design not recorded."
 
 
+def _engine_identity(ctx: ToolContext, receipt: dict) -> dict:
+    identity = receipt.get("engine_identity")
+    if not isinstance(identity, dict) or not identity:
+        artifact = _open_artifact(ctx.workspace, "engine_identity.json")
+        with suppress(*_IO_ERRORS, ValueError), artifact as handle:
+            identity = json.load(handle)
+    return identity if isinstance(identity, dict) else {}
+
+
 def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dict) -> str:
     from .discovery_safeguards import latest_protocol
 
@@ -760,10 +769,7 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             refs = {"welch_t": "Welch (1947)", "chi_square": "Pearson chi-square"}
             for name in sorted(n for n in names if n and not n.startswith("not_")):
                 calls.append(f"- Table 1: {refs.get(name, name)}.".replace("_", " "))
-    identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
-    if not identity:
-        with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:
-            identity = json.load(handle)
+    identity = _engine_identity(ctx, read_receipt(ctx.workspace) or {})
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
     protocol = latest_protocol(ctx)
@@ -864,12 +870,11 @@ def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[
 
 
 def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryReview:
-    receipt = read_receipt(ctx.workspace)
-    tools = {c["tool"] for c in read_analysis(ctx).get("analyses", [])}
-    for call in receipt.get("tools_called", []):
-        if call.get("guard_status") in {"passed", "redacted"}:
-            tools.add(call["tool"])
-    findings = receipt.get("validator_findings", [])
+    receipt = read_receipt(ctx.workspace) or {}
+    journal = read_analysis(ctx)
+    tools = {call["tool"] for call in journal.get("analyses", [])}
+    tools.update(journal.get("advisory_methods", ()))
+    findings = receipt.get("validator_findings") or []
     levels = ("info", "minor", "major", "reject")
     verdicts = ("accept", "minor_revision", "major_revision", "reject")
     counts = dict.fromkeys(levels, 0)
@@ -884,25 +889,37 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         counts[severity] += 1
 
     tested = sum(e.supported and e.p_value is not None for e in document.estimates)
-    if tested > 1 and "pe_methods_multiplicity" not in tools:
+    if tested > 1 and "pe_methods_multiple_testing" not in tools:
         add("statistician", "minor", "multiple_testing", "Adjust for multiple tests.")
     missingness = any(t.id == "missingness" for t in document.tables)
-    if not tools & {"pe_data_describe", "pe_methods_describe"} and not missingness:
+    audits = {
+        "pe_methods_describe",
+        "pe_methods_missing_data",
+        "pe_methods_ipw_missing",
+    }
+    if not missingness and not tools & audits:
         add("statistician", "minor", "missingness", "Record a missingness audit.")
     if coverage["analysis_status"] == "not_completed":
         add("statistician", "major", "primary_results", "Bind the primary results.")
 
     errors = {f.get("code", "") for f in findings if f.get("severity") == "error"}
-    if errors & {"causal_language", "observational_causal_overclaim"}:
+    if "observational_causal_overclaim" in errors:
         add("clinician", "reject", "causal_overclaim", "Resolve causal overclaims.")
-    if any(code.startswith(("cohort_", "flow_")) for code in errors):
+    elif any(
+        f.get("code") == "observational_causal_overclaim"
+        and f.get("severity") == "warning"
+        for f in findings
+    ):
+        add("clinician", "major", "causal_language", "Qualify causal claims.")
+    if "table_one_contract" in errors or any(
+        code.startswith(("cohort_", "flow_", "analysis_n_")) for code in errors
+    ):
         add("clinician", "major", "cohort_integrity", "Review cohort integrity.")
-    if not receipt.get("engine_identity"):
+    if not _engine_identity(ctx, receipt):
         add("methodologist", "minor", "reproducibility", "Record the engine identity.")
     if not has_bibliography:
         add("methodologist", "info", "literature", "Record supporting references.")
-    blocked = any(f.get("finding_class") == "explicit_block" for f in findings)
-    if errors or blocked:
+    if errors:
         add("methodologist", "major", "scientific_gate", "Resolve validator findings.")
 
     reviews = list(critiques.values())
@@ -975,7 +992,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
-        with suppress(AttributeError, KeyError, TypeError, ValueError, *_IO_ERRORS):
+        with suppress(*_IO_ERRORS):
             review = _advisory_review(document, coverage, ctx, bibtex != EMPTY_BIBTEX)
             _write_artifact(
                 ctx.workspace, _ADVISORY_REVIEW, review.model_dump_json().encode()
