@@ -209,7 +209,7 @@ def _recorded_absence(ctx: ToolContext) -> dict[str, AbsenceSemantics]:
 
 def _discloses_absence(methods: str, key: str, ctx: ToolContext, concept: str) -> bool:
     names = (key, concept, "ventilation") if concept == "vent_ind" else (key, concept)
-    aliases = "|".join(map(re.escape, (*names, *CONCEPT_DICTIONARY.get(concept, ())[2:])))
+    aliases = "|".join(map(re.escape, (*names, *CONCEPT_DICTIONARY.get(concept, ())[:2])))
     return any(re.search(pattern.format(concept=rf"(?:{aliases})", window=r"[^.!?。！？]+?\bwindow"),
                          methods, re.IGNORECASE) for pattern in read_rule("event_absence_disclosures", skills_dir=ctx.skills_dir))
 
