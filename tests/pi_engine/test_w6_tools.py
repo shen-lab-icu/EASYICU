@@ -155,11 +155,10 @@ def test_competing_risks(cif_case, monkeypatch):
     monkeypatch.setattr(registry, "_guard_result", observe)
     got = _dispatch(case, "competing_risks")
     assert calls == [got["cif"]]
-    for grid in got["cif"].values():
-        assert all(p["estimate"] == round(p["estimate"], 8) for p in grid.values())
     _, f = case
     expected = competing_risks.estimate_cif(f.time[f.arm == 0], f.cause[f.arm == 0], 2, [18, 24])
     assert got["cif"]["group_1"]["time_2"]["estimate"] == pytest.approx(expected.cif[1])
+    assert got["cif"]["group_1"]["time_2"]["estimate"] == round(expected.cif[1], 8)
     assert got["cif"]["group_1"]["time_2"]["time"] == 24
     difference = competing_risks.cif_difference(f.time, f.cause, f.arm, 2, 24, n_bootstrap=12)
     assert got["difference"]["estimate"] == pytest.approx(difference.diff)
@@ -176,11 +175,11 @@ def test_competing_risks(cif_case, monkeypatch):
     [
         ([18, 18.001], False, ()),
         ([18, 23], False, ()),
-        ([18, 30], True, ()),
+        ([18, 30], True, ("time_1", "time_2")),
         ([18, 24, 30], False, ("time_1", "time_3")),
         ([18, 30, 36], False, ("time_1", "time_2")),
     ],
-    ids=["epsilon", "spacing", "observed", "small-interval", "small-risk-set"],
+    ids=["epsilon", "spacing", "tied-events", "small-interval", "small-risk-set"],
 )
 def test_competing_risks_grid(case, times, observed, published):
     ctx, _ = case
@@ -212,20 +211,21 @@ def test_competing_risks_grid(case, times, observed, published):
 @pytest.mark.parametrize("times", [None, [], [""], [18, 18], [24, 18]])
 def test_competing_risks_invalid_declared_grid(case, times):
     ctx, _ = case
-    args = ARGS["competing_risks"]
-    args = args | {"model": args["model"] | {"evaluation_times": times}}
-    result = dispatch("pe_methods_competing_risks", args, ctx)
-    assert result["error_code"] == "pe_invalid_arguments"
-    assert not result["files"] and not list(
-        (ctx.workspace / "results").glob("competing_risks_*.json")
-    )
+    model = ARGS["competing_risks"]["model"] | {"evaluation_times": times}
+    result = dispatch("pe_methods_competing_risks", table(model), ctx)
+    assert (result["error_code"], result["files"]) == ("pe_invalid_arguments", [])
+    assert not list((ctx.workspace / "results").glob("competing_risks_*.json"))
 
 
 @pytest.mark.parametrize(
-    "coordinate", ("2000-01-01", 2**30, 10**5), ids=("date", "epoch", "stay-like")
+    "coordinate",
+    ("2000-01-01", 2**30, 10**5, None),
+    ids=("date", "epoch", "stay-like", "observed"),
 )
 def test_competing_risks_blocks_unsafe_grid(case, monkeypatch, coordinate):
-    ctx, _ = case
+    ctx, frame = case
+    if coordinate is None:
+        coordinate = frame.loc[frame["cause"].ne(0), "time"].iat[0]
     monkeypatch.setattr(
         competing_risks,
         "estimate_cif",

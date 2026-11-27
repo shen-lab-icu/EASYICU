@@ -324,7 +324,7 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
 class _CifGrid(dict):
     @staticmethod
     def supported_times(times, d, e, groups, ctx, require_cells):
-        if any(t % _CIF_GAP or t >= 1e5 for t in times) or d[e.gt(0)].isin(times).any():
+        if any(t % _CIF_GAP or t >= 1e5 for t in times):
             return []
         published = [0]
         for t in times:
