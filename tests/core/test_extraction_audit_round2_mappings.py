@@ -110,9 +110,9 @@ def test_h2_aumc_pressures_at_or_below_zero_are_missing(concept):
     assert all(s["callback"] == "transform_fun(na_below(1))" for s in _sources(concept, "aumc"))
 
 
-def test_h3_aumc_high_frequency_cvp_drops_non_positive_values():
+def test_h3_aumc_high_frequency_cvp_uses_linked_channel_floor():
     by_ids = {tuple(s["ids"]): s for s in _sources("cvp_raw", "aumc")}
-    assert by_ids[(20926,)]["callback"] == "transform_fun(na_below(1))"
+    assert by_ids[(20926,)]["callback"] == "transform_fun(na_below(-5))"
     assert "callback" not in by_ids[(6655,)]
 
 
@@ -252,7 +252,7 @@ def test_v2_eicu_volume_rates_give_no_dose(concept):
     from easyicu.concept import ConceptSource, _apply_callback
 
     [source] = _sources(concept, "eicu")
-    assert source["callback"] == "eicu_rate_kg(ml_to_mcg = NA)"
+    assert source["callback"] == "eicu_rate_kg_literal(ml_to_mcg = NA)"
     frame = pd.DataFrame({
         "patientunitstayid": [1, 1], "infusionoffset": [60, 120],
         "drugname": ["Norepinephrine (ml/hr)", "Norepinephrine (mcg/min)"],

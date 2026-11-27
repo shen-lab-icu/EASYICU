@@ -16,6 +16,7 @@ from urllib.parse import unquote
 
 from easyicu.concept.export_metadata import AbsenceSemantics
 
+from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
 
@@ -195,13 +196,14 @@ def _raw_counts(d: dict, sib=False, pc=None) -> dict[str, int]:
     return out
 
 
-def _count(value: Any, minimum: int, step: int) -> int | str | None:
-    if value is None or value == f"<{minimum}":
-        return value
+def _count(value: Any, minimum: int | tuple[int, int], step: int) -> int | str | None:
+    floor, source = minimum if isinstance(minimum, tuple) else (minimum, 0)
+    if value is None or value == f"<{source or floor}" or 0 < source < floor:
+        return None if value is None else f"<{max(floor, source)}"
     if type(value) is not int or value < 0:
         raise ValueError("invalid_count")
-    if value < minimum:
-        return f"<{minimum}"
+    if value < floor and (source != floor or value != _count(floor, floor, step)):
+        return f"<{floor}"
     return (value * 2 + step) // (step * 2) * step
 
 
@@ -319,6 +321,20 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 if not isinstance(item, list) or not item or not all(map(is_definition_record, item)):
                     raise ValueError("row_like")
                 result[key] = [_project(r, minimum, step, depth=depth + 1, p=False) for r in item]
+            elif builder and key == "population_context":
+                if (context := population_context_from_build(value)) is None:
+                    raise ValueError("invalid_population_context")
+                pop = context["population"]
+                rules = {f"rule_{i}": row for i, row in enumerate(pop["criteria"])}
+                projected = _project(context | {"population": pop | {"criteria": rules}}, minimum, step, name="population_context")
+                for row, cells in zip(pop["criteria"], projected["population"]["criteria"].values()):
+                    row.update(cells)
+                if isinstance((size := projected["cohort_size"])["rounded_n"], str):
+                    size.update(rounded_n=None, suppressed=True)
+                context["cohort_size"] = size
+                result[key] = context
+            elif name == "population_context" and key == "cohort_size":
+                result[key] = _project(item, minimum, step, name=key, depth=depth + 1, pc=pc, p=p)
             elif _is_count(normalized):
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
@@ -337,7 +353,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 for k, q in zip(ks, _suppress_complementary(rk, pk, minimum, c, p, 2)):
                     result[k][sk] = q
         tag = f"<{minimum}"
-        if tag in counts.values():
+        if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
             landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
             result = {
                 key: item
@@ -345,7 +361,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 if (_normalize(key) in _LABELS and isinstance(item, str))
                 or (depth == 0 and key == "absence_semantics")
                 or (builder and key in {"definitions", "columns", "cohort_flow", "path"})
-                or (key in landmark_fields)
+                or (builder and key == "population_context")
+                or key in landmark_fields
             }
             vis = {k: raw_c[k] for k, v in counts.items() if isinstance(v, int)}
             nz = any(raw_c.get(k, int(p)) > 0 for k, v in counts.items() if v == tag)
@@ -455,7 +472,10 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         return blocked, decision
     try:
         if {"definitions", "columns", "cohort_flow", "path"} <= data.keys():
-            minimum, step = max(10, minimum), math.lcm(10, step)
+            step = math.lcm(10, step)
+            stamp = (data.get("population_context") or {}).get("generation", "")
+            if (source := stamp.partition("/")[0]).isascii() and source.isdecimal():
+                minimum = (minimum, int(source))
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:
