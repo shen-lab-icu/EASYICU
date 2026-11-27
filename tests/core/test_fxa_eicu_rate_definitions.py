@@ -75,8 +75,15 @@ def test_default_definition_ids_for_rates_and_inheritors():
         "dobu60 epi60 norepi60 norepi_equiv vaso_ind sofa_cardio sofa sep3 "
         "sofa2_cardio sofa2 sep3_sofa2 circ_failure circ_event".split()
     )
-    labels = dict(sep3="2016-v2", sep3_sofa2="2025-sensitivity-v2", sofa2="2025-v2", sofa2_cardio="2025-v2")
-    assert [resolve_definition_id(key) for key in keys] == [f"{key}@{labels.get(key, 'v2')}" for key in keys]
+    labels = dict(
+        sep3="2016-v2",
+        sep3_sofa2="2025-sensitivity-v2",
+        sofa2="2025-v2",
+        sofa2_cardio="2025-v2",
+    )
+    assert [resolve_definition_id(key) for key in keys] == [
+        f"{key}@{labels.get(key, 'v2')}" for key in keys
+    ]
 
 
 def excluded_fixture(tmp_path, database):
