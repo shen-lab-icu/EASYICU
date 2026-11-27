@@ -197,5 +197,10 @@ also retained and cannot be activated by a maximum. `norepi_equiv` sums its **ho
 components with the existing factors (including dopamine); no potency factor
 changes in S732TW.
 
+For MIMIC-IV, set `norepi_equiv_definition="norepi_equiv_interval_v1"` to take the interval peak over
+the first ICU day, summing concurrent drug equivalents using the maximum overlapping rate per drug.
+This opt-in uses dopamine/150 and includes the extra phenylephrine item codes `229630` and `229632`.
+The pinned mimic-code v3.0.1 SQL uses dopamine/100. [Pinned SQL](https://github.com/MIT-LCP/mimic-code/blob/c7e07560dc847e32cbb0b2890213e8e7cbd8bc7e/mimic-iv/concepts_duckdb/medication/norepinephrine_equivalent_dose.sql)
+
 Clean re-extraction is required for affected rate and derived score exports;
 the dictionary is sealed under reseal 14, including the S732COV2 SICdb source restoration.

@@ -7,11 +7,12 @@ from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from functools import partial
-from math import inf, isfinite
+from math import inf, isclose, isfinite
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, FiniteFloat, PositiveInt
 
+from easyicu.research_agent import icu_rules
 from easyicu.research_agent.concept_availability import normalize_database_name
 from easyicu.research_agent.audits.manuscript_claims import (
     registered_prediction_metric_id,
@@ -27,6 +28,8 @@ from easyicu.research_agent.contracts.manuscript_sentence_context import (
     manuscript_regions,
     prose_sentences,
 )
+from easyicu.research_agent.contracts.table_one import _NOT_TESTABLE, _TESTS
+from easyicu.research_agent.methods.table_one import standardized_difference_from_moments
 from easyicu.research_agent.review.causal_audit import _disclaimed
 from easyicu.research_agent.reporting.robustness_consistency import (
     Tier,
@@ -43,6 +46,7 @@ from .contracts import (
     ToolSpec,
 )
 from .receipts import read_analysis
+from .receipts import read_builder_definitions
 from .validator_rules import read_rule
 from .validators import (
     _RESULTS,
@@ -107,6 +111,11 @@ class _TimingParams(_NoParams):
         default=None,
         description="Aggregate earliest observation end in retained stays, from time zero.",
     )
+
+
+class _TimingCheckParams(_TimingParams):
+    time_zero: str = Field(default="", description="Time zero. Omit to check receipts.")
+    from_records: bool = False
 
 
 class _ModelParams(_NoParams):
@@ -261,9 +270,78 @@ def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_F
         )
 
 
+def _timing_records(ctx: ToolContext):
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    calls = read_analysis(ctx).get("analyses", ())
+    args = [c.get("effective_arguments") or c.get("arguments", {}) for c in calls]
+    paths = (a.get("table_path") for a in reversed(args))
+    target = protocol.method.arguments.get("table_path") if protocol else None
+    path = next(filter(None, paths), target)
+    builds = read_builder_definitions(ctx)
+    build = next((b for b in reversed(builds) if path in (None, b.get("path"))), {})
+    build = build or (builds[-1] if builds else {})
+    rows = [build, *build.get("definitions", ())]
+    rules = next(filter(None, (d.get("population_rules") for d in rows)), {})
+    index = protocol.index_time if protocol else None
+    planned_hours = index.landmark_hours if index else None
+    hours = (rules.get("landmark") or {}).get("hours") if build else planned_hours
+    return index, build, rules, zip(calls, args), hours
+
+
+def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolContext):
+    index, build, rules, args, hours = _timing_records(ctx)
+    risk_set = "landmark" if hours is not None else "admission"
+    loc = "receipts/analysis_calls.json"
+    issue = partial(_finding, fix_hint="Align T0.", location=loc, severity="warning")
+    if not build:
+        yield issue("definition_window_unavailable", "Record the analysis table build.")
+        return
+    if index and index.landmark_hours != hours:
+        yield issue("time_anchor_mismatch", "Protocol and build time origins differ.")
+    path = build.get("path")
+    models = {c.get("tool"): a for c, a in args if a.get("table_path") == path}
+    for tool, arguments in models.items():
+        model = arguments.get("model") or {}
+        if tool == "pe_methods_landmark":
+            model = {"risk_set": "admission"}
+        elif tool not in ("pe_methods_cox", "pe_methods_logistic"):
+            continue
+        anchor, landmark = model.get("risk_set"), model.get("landmark_hours")
+        if anchor not in (None, risk_set) or landmark not in (None, hours):
+            yield issue("time_anchor_mismatch", "Method and build time origins differ.")
+            break
+    cutoff = hours or 0
+    criteria = (rules.get("criteria") or {}).values()
+    ends = [(c.get("window") or {}).get("end_hours", 0) for c in criteria]
+    los_min = rules.get("los_min_hours") or 0
+    if rules.get("los_max_hours") is not None or max(los_min, *ends, 0) > cutoff:
+        yield issue("post_time_zero_eligibility", "Eligibility extends past entry.")
+    outcomes = _definition_keys(doc, "outcome")
+    if any(c.get("key") in outcomes for c in criteria):
+        yield issue("outcome_based_eligibility", "Eligibility uses the outcome.")
+    exposures = _definition_keys(doc, "exposure")
+    predictors = exposures | _definition_keys(doc, "covariate")
+    for row in build.get("definitions", ()):
+        window, key = row.get("window"), row.get("key")
+        if not isinstance(window, dict) or window.get("end_hours", 0) <= cutoff:
+            continue
+        if key in exposures and params.exposure_assignment == "fixed_at_time_zero":
+            yield issue("post_time_zero_exposure", "Exposure extends past entry.")
+        if key in predictors and params.prediction == "static":
+            yield issue("post_prediction_time_feature", "Predictor extends past entry.")
+
+
 def _timing(
-    document: ResultsDocument, params: _TimingParams, _ctx: ToolContext
+    document: ResultsDocument, params: _TimingCheckParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
+    if params.from_records or not params.time_zero:
+        try:
+            yield from _recorded_timing(document, params, ctx)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            yield _issue("invalid_timing_records", "Invalid receipts.", "Verify.", "")
+        return
     outcome_keys = _definition_keys(document, "outcome")
     if not _definition_keys(document, "exposure") and not outcome_keys:
         yield _issue(
@@ -352,6 +430,19 @@ def _adjustment(
             "Supply the terms, their scientific roles and measurement windows.",
             "/definitions",
         )
+    covs, parts = [t.key for t in covariates or ()], set()
+    for i, item in enumerate(document.definitions):
+        if item.role != "exposure":
+            continue
+        exps = [k for k in dict.fromkeys((item.key, item.variant)) if k]
+        hits = {c for k in exps for c in icu_rules.detect_overadjustment(k, covs)}
+        if hits:
+            parts.update(hits)
+        elif not params.exposure_components and any(
+            icu_rules.overadjustment_caution(k, covs) for k in exps
+        ):
+            msg = "Composite exposure constituents could not be verified."
+            yield _issue("composite_exposure_unverified", msg, msg, f"/definitions/{i}")
     for term in covariates or ():
         pointer = definitions.get(term.key, "/definitions")
         if term.key in outcome_keys:
@@ -382,7 +473,7 @@ def _adjustment(
                 "Remove the collider from the adjustment set.",
                 pointer,
             )
-        if term.key in params.exposure_components:
+        if term.key in params.exposure_components or term.key in parts:
             yield _issue(
                 "exposure_component_adjustment",
                 "Adjustment includes part of the exposure definition.",
@@ -508,9 +599,68 @@ def _observed_rate_disagrees(
     )
 
 
+_PCT_S = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$")
+
+
+def _rate_scale(name: str) -> str | None:
+    k = _normalized(name)
+    ex = r"\b(?:attributable|excess|fractional|at risk|relative risk)\b"
+    if k in _MEASURES or re.search(ex, k):
+        return None
+    if "%" in name or set(k.split()) & {"pct", "percent", "percentage"}:
+        return "percent"
+    f = {"fraction", "prevalence", "probability", "risk", "proportion"}
+    return "fraction" if k in _PROPORTIONS or k.rsplit(" ", 1)[-1] in f else None
+
+
+def _x100(a: float, b: float) -> bool:
+    lo, hi = (a, b) if a <= b else (b, a)
+    return lo > 0 and isfinite(hi) and abs(hi - 100 * lo) <= max(1e-6, 0.05 * hi)
+
+
+def _scale_coherence(doc: ResultsDocument) -> Iterator[_Finding]:
+    c_sc, fix = "scale_coherence_mismatch", "Align [0, 1] and [0, 100] scales."
+    s_re = r"(?:pct|percent\w*|proportion|fraction|prevalence|prob\w*|risk|rate|\s|%)+$"
+    rates: list[tuple[float, set[str]]] = []
+    for ti, t in enumerate(doc.tables):
+        cols = [(_rate_scale(c), re.sub(s_re, "", _normalized(c))) for c in t.columns]
+        bad_f = bad_s = False
+        for r in [r for r in t.rows if len(r) == len(t.columns)]:
+            rk = {_normalized(v) for v in r if isinstance(v, str) and "%" not in v}
+            rr: list[tuple[float, str]] = []
+            for v, (sc, st) in zip(r, cols):
+                if sc == "fraction" and type(v) in (int, float):
+                    bad_f |= not (0 <= v <= 1)
+                    rr += [(float(v), st)] if 0 <= v <= 1 else []
+                elif sc == "percent" and type(v) in (int, float) and isfinite(v):
+                    rr.append((v / 100, st))
+                elif isinstance(v, str) and (m := _PCT_S.match(v)):
+                    rr.append((float(m[1]) / 100, st))
+            rates += [(n, (rk or {_normalized(t.id)}) | {s}) for n, s in rr]
+            for i, (a, sa) in enumerate(rr):
+                for b, sb in rr[i + 1 :]:
+                    bad_s |= sa == sb and _x100(a, b)
+        if bad_f:
+            yield _issue("invalid_proportion", "Bad fraction.", fix, f"/tables/{ti}")
+        if bad_s:
+            yield _issue(c_sc, "Sibling rates 100x apart.", fix, f"/tables/{ti}")
+    seen: list[tuple[float, str, set[str]]] = []
+    for i, e in _reported(doc):
+        if (sc := _rate_scale(e.measure)) and e.estimate is not None:
+            n = e.estimate / 100 if sc == "percent" else e.estimate
+            el = _normalized(e.label)
+            ks = {_normalized(k) for k in (e.label, e.id, e.endpoint_id) if k}
+            ms = [tn for tn, rk in rates if ks & rk]
+            ms += [v for v, rl, rk in seen if ks & rk and (el == rl or not (el and rl))]
+            if any(_x100(n, t) for t in ms) and all(abs(n - t) > 0.05 * n for t in ms):
+                yield _issue(c_sc, "Rate 100x mismatch.", fix, f"/estimates/{i}")
+            seen.append((n, el, ks))
+
+
 def _plausibility(
     document: ResultsDocument, params: _PlausibilityParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
+    yield from _scale_coherence(document)
     tolerance = read_rule("observed_rate_tolerance", skills_dir=ctx.skills_dir)
     events_per_parameter = read_rule("events_per_parameter", skills_dir=ctx.skills_dir)
     native_model_terms: dict[str, set[str]] = defaultdict(set)
@@ -609,6 +759,79 @@ def _plausibility(
             )
             if item.model_id is not None:
                 epv_reviewed.add(item.model_id)
+    yield from _statistical_plausibility(document)
+
+
+_DOMAINS = (
+    ({"auroc", "auc", "c statistic"}, "invalid_auroc", 0.5, 1.0, 0.0, 1.0),
+    ({"brier", "brier score"}, "invalid_brier_score", 0.0, 0.5, 0.0, 1.0),
+    ({"calibration slope"}, "invalid_calibration_slope", 0.5, 2.0, -1e300, 1e300),
+)
+
+
+def _gcell(v: Any, allow_int: bool) -> str:
+    if isinstance(v, str):
+        return _normalized(v)
+    ok = type(v) is int or (type(v) is float and isfinite(v) and v.is_integer())
+    return str(int(v)) if allow_int and ok else ""
+
+
+def _statistical_plausibility(doc: ResultsDocument) -> Iterator[_Finding]:
+    for i, e in _reported(doc):
+        m, pt = _measure(e), e.estimate
+        vs = [v for v in (e.ci_low, e.ci_high) if v is not None]
+        for ks, c, lo, hi, vl, vh in _DOMAINS:
+            ok = pt is not None and lo <= pt <= hi and all(vl <= v <= vh for v in vs)
+            if m in ks and not ok:
+                yield _issue(c, f"{m} out of range.", "Check scale.", f"/estimates/{i}")
+    sz_c = {"n", "count", "size", "pct", "percent", "percentage", "proportion"}
+    cc, num = {"n", "count", "size"}, (int, float)
+    part = re.compile(r"\b(?:cluster|phenotype|trajectory)")
+    cpre = re.compile(r"\b(?:cluster|phenotype)")
+    tcol = re.compile(r"\b(time(point)?|hour|day|week|month|window|visit|period)s?\b")
+    scol = re.compile(r"\b(?:mean|sd|median|iqr|se|ci|rate)\b")
+    for ti, t in enumerate(doc.tables):
+        cols = [_normalized(c) for c in t.columns]
+        cs = [j for j, c in enumerate(cols) if c in sz_c]
+        rs = [r for r in t.rows if len(r) == len(cols)]
+        if not cs or "variable" in cols:
+            continue
+        ok_n = [(sum(type(r[j]) in num for r in rs), cols[j] in cc, -j) for j in cs]
+        sz = -max(ok_n)[2]
+        gs = [j for j, c in enumerate(cols) if c not in sz_c]
+        lbl = " ".join(r[j] for r in rs for j in gs if isinstance(r[j], str))
+        blob = _normalized(f"{t.id} {t.title} {' '.join(cols)} {lbl}")
+        if not part.search(blob):
+            continue
+        sv = {j: {s for r in rs if (s := _gcell(r[j], False))} for j in gs}
+        nc = {j for j in gs if not cpre.search(cols[j].rsplit(" ", 1)[-1])}
+        tc = {j for j in nc if tcol.search(cols[j])}
+        ts = tc | {j for j in nc if scol.search(cols[j])}
+        pc = {j for j in gs if any(part.search(s) for s in (cols[j], *sv[j]))} - ts
+        cv = {j: {s for r in rs if (s := _gcell(r[j], j in pc))} for j in gs}
+        vgs = [j for j in gs if len(cv[j]) > 1 and cv[j] - _OVERALL]
+        ov_c = any(cv[j] and not (cv[j] - _OVERALL) for j in gs)
+        p_ov = any(cv[j] for j in pc) and not any(cv[j] - _OVERALL for j in pc)
+        t_ov = not pc and ov_c and bool(tc & set(vgs)) and set(vgs) <= ts
+        if rs and len(rs) == len(t.rows) and (p_ov or t_ov):
+            continue
+        kept = []
+        for r in rs:
+            ls = {s for j in (vgs or gs) if (s := _gcell(r[j], j in pc))}
+            if not (ls & _OVERALL if (vgs or not pc) else ls and ls <= _OVERALL):
+                kept.append(r)
+        vs = [r[sz] for r in kept]
+        if not vs and len(rs) == len(t.rows):
+            continue
+        ns = [float(v) for v in vs if type(v) in num and 0 <= v < inf]
+        ns += [float(m[1]) for v in vs if isinstance(v, str) and (m := _PCT_S.match(v))]
+        cp = {j for j in pc if any(cpre.search(s) for s in (cols[j], *sv[j]))}
+        pl = [len({s for r in kept if (s := _gcell(r[j], True))}) for j in (cp or pc)]
+        bad = len(ns) != len(vs) or len(rs) != len(t.rows) or sum(ns) <= 0
+        if bad or (pl and max(pl) < 2) or len(ns) < 2 or min(ns) / sum(ns) < 0.01:
+            msg = "Degenerate cluster partition (<2 groups or <1% cluster)."
+            fix = "Disclose cluster size imbalance rather than claiming separated subphenotypes."
+            yield _issue("degenerate_cluster_partition", msg, fix, f"/tables/{ti}")
 
 
 def _column_rows(table: ResultTable, *columns: str) -> Iterator[list[Any]]:
@@ -663,6 +886,74 @@ def _totals_agree(total: int, group_counts: list[int], increment: int) -> bool:
     return delta <= (len(group_counts) + 1) * (increment / 2)
 
 
+def _table_one_projection_issues(table, counts, ctx):
+    if "variable" not in table.columns:
+        return
+    statuses = _NOT_TESTABLE | _TESTS["none_descriptive_smd_only"]
+    statuses.add("not_reported_small_cell")
+    tests = set().union(*_TESTS.values()) - statuses
+    grouped, inference = defaultdict(list), {}
+    for cells in table.rows:
+        row = dict(zip(table.columns, cells))
+        grouped[row.get("variable"), _normalized(row.get("group", ""))].append(row)
+        p, name = row.get("p_value"), row.get("test_name")
+        if inference.setdefault(row.get("variable"), (p, name)) != (p, name):
+            yield "Table 1 inference must be consistent per variable."
+        if p is not None and not (type(p) in (int, float) and 0 <= p <= 1):
+            yield "Invalid Table 1 p-value."
+        if ("test_name" in table.columns or p is not None) and str(name) not in (statuses if p is None else tests):
+            yield "Invalid Table 1 test name."
+    for (_, group), rows in grouped.items():
+        n, missing = rows[0].get("n"), rows[0].get("missing_n")
+        if any((row.get("n"), row.get("missing_n")) != (n, missing) for row in rows):
+            yield "Table 1 group denominators are inconsistent."
+        missing = 0 if missing is None and "missing_n" in table.columns else missing
+        rows.sort(key=lambda row: str(row.get("category", "")))
+        for total, parts in ((counts.get(group), [n, missing]), (n, [row.get("count") for row in rows])):
+            if any(type(x) is int and x < 0 for x in parts):
+                yield "Table 1 counts must be non-negative."
+            if all(type(x) is int for x in (total, *parts)) and not _totals_agree(total, parts, ctx.config.round_to):
+                yield "Table 1 denominators do not reconcile."
+    groups = dict.fromkeys(g for _, g in grouped if g not in _OVERALL)
+    multi = {"welch_anova", "kruskal_wallis"}
+    allowed = {2: tests - multi, 3: multi | {"chi_square"}}.get(min(len(groups), 3), ())
+    if any(p is not None and name not in allowed for p, name in inference.values()):
+        yield "Table 1 test name does not match the group count."
+    if len(groups) * len(inference) != sum(g in groups for _, g in grouped):
+        yield "Table 1 variables must contain all groups."
+    for value, in _column_rows(table, "smd"):
+        if value is not None and not (
+            len(groups) == 2 and type(value) in (int, float) and -inf < value < inf
+        ):
+            yield "Table 1 SMD must be finite and requires two groups."
+    recorded = []
+    for call in read_analysis(ctx).get("analyses", []):
+        if call.get("tool") == "pe_methods_describe":
+            recorded.extend(t for t in call.get("tables", []) if t["id"] == "table_one")
+    if recorded:
+        signature = table.columns, table.rows
+        if signature not in [(t["columns"], t["rows"]) for t in recorded]:
+            yield "Table 1 does not match a guarded describe result."
+    elif len(groups) == 2:
+        pairs = [zip(*(grouped.get((v, g), ()) for g in groups)) for v in inference]
+        for rows in (pair for variable_pairs in pairs for pair in variable_pairs):
+            (m1, s1), (m2, s2) = [(r.get("mean"), r.get("sd")) for r in rows]
+            if all(type(r.get("percentage")) in (int, float) for r in rows):
+                m1, m2 = (r["percentage"] / 100 for r in rows)
+                s1, s2 = (m1 * (1 - m1)) ** 0.5, (m2 * (1 - m2)) ** 0.5
+            level_1, level_2 = (row.get("category") for row in rows)
+            if None in (m1, s1, m2, s2) or level_1 != level_2:
+                continue
+            try:
+                smd = standardized_difference_from_moments(m1, s1 * s1, m2, s2 * s2).value
+                for row in rows:
+                    value = row.get("smd")
+                    if value is not None and (smd is None or not isclose(value, smd)):
+                        yield "Table 1 SMD disagrees with the reported moments."
+            except (TypeError, ValueError, OverflowError):
+                yield "Table 1 SMD moments are invalid."
+
+
 def _table_one(
     document: ResultsDocument, params: _TableOneParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
@@ -684,6 +975,9 @@ def _table_one(
             continue
         pointer = f"/tables/{index}"
         counts = _table_counts(table, document.tables)
+        code = "table_one_contract"
+        for issue in sorted(set(_table_one_projection_issues(table, counts, ctx))):
+            yield _issue(code, issue, "Rebuild Table 1.", pointer, severity="error")
         overall = {
             count
             for group, count in counts.items()
@@ -699,6 +993,7 @@ def _table_one(
                 "Table 1 reports conflicting overall denominators.",
                 "Record a single overall cohort denominator.",
                 pointer,
+                severity="error",
             )
             continue
         table_n = next(iter(overall), None)
@@ -728,6 +1023,7 @@ def _table_one(
                 "Table 1 groups do not reconcile with its overall denominator.",
                 "Reconcile the disjoint group totals with the Table 1 population.",
                 pointer,
+                severity="error",
             )
         if (table_n is not None and table_n != expected_n) or (
             table_n is None and not _totals_agree(expected_n, complete, increment)
@@ -906,9 +1202,56 @@ def _ph_terms(table: ResultTable) -> Iterator[tuple[str | None, str]]:
             yield model[0] if model else None, _normalized(label)
 
 
+_COMP = re.compile(r"competing risk|fine gray|subdist|cause specific|\bcif\b|竞争风险")
+_SURV = re.compile(r"\b(?:cox|coxph|kaplan|km|survival|landmark)\b|比例风险|生存")
+_FATAL = re.compile(r"\b(?:mortality|death|dead|died|vital status|all cause)\b|死亡")
+_NF = re.compile(r"\b(?:los|stay|discharge|aki|rrt|dialysis|delirium|sepsis)\b|出院")
+
+
+def _ot(s: str) -> set[str]:
+    return set(_FATAL.findall(s) + _NF.findall(s))
+
+
+def _competing_risks(doc: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+    od = [d for d in doc.definitions if d.role == "outcome"]
+    ods = [(d.key, _normalized(f"{d.key} {d.variant or ''}")) for d in od]
+    outs = [(k, t) for k, t in ods if _ot(t)]
+    all_nf = all(_NF.search(t) and not _FATAL.search(t) for _, t in ods)
+    q = _normalized(doc.question)
+    qm = None if _FATAL.search(q) else _NF.search(q)
+    single = outs or ([(qm[0], q)] if qm else [])
+    for i, e in _reported(doc):
+        m = _normalized(f"{e.method} {e.measure}")
+        if not ((_is_cox(e) or _SURV.search(m)) and not _COMP.search(m)):
+            continue
+        ep, ms = _normalized(e.endpoint_id or ""), _normalized(e.measure)
+        el = _normalized(f"{e.label} {e.id}")
+        if _ot(ep):
+            ts = [(e.endpoint_id or "", ep)]
+        elif _ot(ms):
+            ts = [(e.measure, ms)]
+        else:
+            ts = [(k, t) for k, t in outs if _ot(el) & _ot(t)]
+            ts = ts or (single if len(od) <= 1 or all_nf else [])
+        if any(_FATAL.search(t) for _, t in ts):
+            continue
+        if nf := next((k for k, t in ts if _NF.search(t)), None):
+            bs = [*doc.limitations, *(d.note or "" for d in od)]
+            bs += [f"{x.method} {x.measure}" for _, x in _reported(doc)]
+            bs += [f"{t.id} {t.title}" for t in doc.tables]
+            bs += [c for _, c in _manuscript_sources(ctx) if c]
+            if not any(_COMP.search(_normalized(t)) for t in bs):
+                c = "competing_risks_disclosure_missing"
+                msg = f"Survival analysis for '{nf}' lacks competing-risks disclosure."
+                fix = f"Fit a competing-risk model (Fine-Gray / cause-specific) for {nf} or state why death is not competing."
+                yield _issue(c, msg, fix, f"/estimates/{i}/method")
+            return
+
+
 def _cox_ph(
     document: ResultsDocument, _params: _NoParams, _ctx: ToolContext
 ) -> Iterator[_Finding]:
+    yield from _competing_risks(document, _ctx)
     fits: dict[str | None, list[tuple[int, Estimate]]] = defaultdict(list)
     for index, item in _reported(document):
         if _is_cox(item):
@@ -1023,10 +1366,17 @@ def _viability(
 def _source(
     document: ResultsDocument, params: _SourceParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
+    from .tools_data import bound_source_info
+
     expected = ctx.source.get("database")
-    if isinstance(expected, str) and normalize_database_name(
-        document.database
-    ) != normalize_database_name(expected):
+    bound, label = bound_source_info(ctx.source)
+    def normalize(name: str) -> str:
+        return normalize_database_name(name.replace(" ", "-"))
+
+    accepted = {normalize(str(expected)), normalize(bound), normalize(label or bound)}
+    if ctx.source.get("binding") == "evaluator_snapshot":
+        accepted = {name for name in accepted if not re.search(r"(?<![a-z0-9])demo(?![a-z0-9])", name)}
+    if isinstance(expected, str) and normalize(document.database) not in accepted:
         yield _issue(
             "results_source_mismatch",
             "Results name a different database from the session's bound source.",
@@ -1052,15 +1402,15 @@ def _source(
 
 
 def _weighting_family(value: str) -> str | None:
-    if re.search(r"\b(psm|matching|matched)\b", _normalized(value)):
+    text = _normalized(value)
+    if re.search(r"\b(psm|matching|matched)\b", text):
         return "psm"
-    match = re.search(
-        r"\b(iptw|ipw|psm|matching|matched|propensity|aipw|aiptw|doubly robust|ps weight|weighting)\b",
-        _normalized(value),
-    )
-    if match is None:
-        return None
-    return "psm" if match[0] in {"psm", "matched", "matching"} else "iptw"
+    if re.search(
+        r"\b(iptw|ipw|propensity|aipw|aiptw|doubly robust|ps weight|weighting)\b",
+        text,
+    ):
+        return "iptw"
+    return None
 
 
 def _adjusted_balance(
@@ -1160,7 +1510,9 @@ def _prediction_validation(
         try:
             calls = read_analysis(ctx)["analyses"]
             if not isinstance(calls, list) or not all(
-                isinstance(call, dict) for call in calls
+                isinstance(call, dict)
+                and (call.get("tool") is None or isinstance(call.get("tool"), str))
+                for call in calls
             ):
                 raise ValueError("Malformed analysis receipt")
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -1210,8 +1562,8 @@ def _prediction_validation(
             and item.n is not None
             and (
                 item.events <= 0
-                or item.events >= item.n
-                and "binary" in _normalized(item.method)
+                or item.events > item.n
+                or (item.events == item.n and "binary" in _normalized(item.method))
             )
         ):
             yield _issue(
@@ -1231,12 +1583,14 @@ def _prediction_validation(
             malformed = len(row) != len(columns)
             values = dict(zip(columns, row))
             for short, full in zip(
-                ("tp", "fp", "tn", "fn"),
+                ("tp", "fp", "tn", "fn", "min prob", "max prob"),
                 (
                     "true positive n",
                     "false positive n",
                     "true negative n",
                     "false negative n",
+                    "minimum predicted probability",
+                    "maximum predicted probability",
                 ),
             ):
                 if full in values:
@@ -1297,13 +1651,13 @@ def _validity(
                 r"positivity|overlap|decision|verdict|status", _normalized(column)
             ):
                 continue
+            neg = r"\bno\s+(?:positivity\s+)?(?:violat\w*|fail\w*)"
             if any(
-                isinstance(value, str)
-                and re.search(r"violat|fail|no.overlap|poor", value, re.I)
-                and not re.search(
-                    r"\bno\s+(?:positivity\s+)?(?:violat|fail)", value, re.I
+                isinstance(v, str)
+                and re.search(
+                    r"violat|fail|no.overlap|poor", re.sub(neg, "", v, flags=re.I), re.I
                 )
-                for (value,) in _column_rows(table, _normalized(column))
+                for (v,) in _column_rows(table, _normalized(column))
             ):
                 yield _issue(
                     "positivity_violation",
@@ -1429,7 +1783,14 @@ def _robustness(
 
     protocol = latest_protocol(ctx)
     claimed = {claim.estimate_id for claim in params.variants}
-    variants = [item for _, item in _reported(document) if item.variant_id is not None]
+    primary = _primary(document, params.primary_estimate_id)
+    endpoint = primary[1].endpoint_id if primary else None
+    variants = [
+        item
+        for _, item in _reported(document)
+        if item.variant_id is not None
+        and (not endpoint or not item.endpoint_id or item.endpoint_id == endpoint)
+    ]
     claimed_variants = {item.variant_id for item in variants if item.id in claimed}
     declared = (
         {item.id for item in (protocol.sensitivity_variants or [])}
@@ -1445,7 +1806,6 @@ def _robustness(
         )
     if not params.variants:
         return
-    primary = _primary(document, params.primary_estimate_id)
     reference = _robustness_row(primary[1], "primary") if primary else None
     null = (
         describe_effect_scale(reference.effect_scale).null_value if reference else None
@@ -1519,7 +1879,7 @@ TOOLS = (
         "pe_validators_timing",
         "validators",
         "Review time-zero alignment and eligibility timing.",
-        _TimingParams,
+        _TimingCheckParams,
         partial(_run, _timing),
     ),
     ToolSpec(

@@ -4,7 +4,7 @@ from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import Annotated, NotRequired, TypedDict
 
 REFERENCE = "Hernán and Robins (2016), doi:10.1093/aje/kwv254, and Causal Inference What If, ch. 22"
-RULES = dict.fromkeys(("tte_eligibility_order@1", "tte_time_zero@1"), REFERENCE)
+RULES = dict.fromkeys(("tte_eligibility_order@1", "tte_anchor@1"), REFERENCE)
 
 
 RoundedCount = Annotated[int, Field(ge=0, multiple_of=10)]
@@ -106,7 +106,7 @@ def builder_context_fields(database, params, data, generation):
             cells = dict(
                 n_before=before, n_excluded=counts["excluded"], n_remaining=remaining
             )
-            criteria.append(dict(rule, criterion_id=step, window=window) | cells)
+            criteria.append({field: value for field, value in (dict(rule, criterion_id=step, window=window) | cells).items() if field != "pre_icu_info"})
         before = remaining
     screen = rules["chronic_dialysis"]
     dialysis = dict(status=screen["status"], used=screen["used"])

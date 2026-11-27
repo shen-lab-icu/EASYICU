@@ -155,10 +155,13 @@ def test_flow_steps_follow_selection_order(source):
     assert list(result["data"]["cohort_flow"]) == steps
 
     population = dict(ARGS["population"], los_min_hours=12)
+    assert dispatch(BUILD, dict(ARGS, population=population), source)["status"] == "ok"
+    population = dict(population, los_min_hours=ARGS["landmark_hours"] + 1)
     assert dispatch(BUILD, dict(ARGS, population=population), source)["status"] == "error"
+    population = dict(population, los_min_hours=0)
     legacy = dispatch(BUILD, dict(ARGS, name="legacy", population=population, landmark_hours=None), source)
-    assert [row["n_remaining"] for row in receipts.private_flow(source.private_dir, "legacy")["cohort_flow"]] == [47, 43, 32, 29, 27]
-    assert legacy["data"]["cohort_flow"]["los"]["n"] == 30
+    assert [row["n_remaining"] for row in receipts.private_flow(source.private_dir, "legacy")["cohort_flow"]] == [47, 43, 43, 29, 27]
+    assert legacy["data"]["cohort_flow"]["los"]["n"] == 40
     long_name = "a_" * 32
     longest = dispatch(BUILD, {**ARGS, "name": long_name}, source)
     assert longest["guard"] == "passed"

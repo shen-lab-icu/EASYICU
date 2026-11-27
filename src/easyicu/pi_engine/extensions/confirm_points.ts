@@ -12,38 +12,66 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 
 const CONFIRM_POINTS = ["data_source", "study_design", "export"] as const;
 type ConfirmPoint = (typeof CONFIRM_POINTS)[number];
 
-const OptionSchema = Type.Object({
-	value: Type.String({ description: "Value returned when selected" }),
-	label: Type.String({ description: "Display label for the option" }),
-	description: Type.Optional(Type.String({ description: "Optional short explanation" })),
-});
+const QuestionSchema = Type.Object({ id: Type.String(), prompt: Type.String(), options: Type.Array(Type.Object({ value: Type.String(), label: Type.String() })), recommended: Type.Optional(Type.String()) });
+const QuestionnaireParams = Type.Object({ confirm_point: Type.Optional(StringEnum(CONFIRM_POINTS)), questions: Type.Array(QuestionSchema), payload: Type.Optional(Type.Object({})) });
 
-const QuestionSchema = Type.Object({
-	id: Type.String({ description: "Question identifier" }),
-	label: Type.Optional(Type.String({ description: "Short label" })),
-	prompt: Type.String({ description: "Question text shown to the user" }),
-	options: Type.Array(OptionSchema, { minItems: 1, description: "Choices; put recommended choice first" }),
-	recommended: Type.Optional(Type.String({ description: "Recommended option value (defaults to options[0].value)" })),
-});
-
-const QuestionnaireParams = Type.Object({
-	confirm_point: Type.Optional(
-		StringEnum(CONFIRM_POINTS, { description: "Optional workflow confirmation point (max 3 per run)" }),
-	),
-	questions: Type.Array(QuestionSchema, { minItems: 1, description: "Questions to confirm" }),
-});
+type QuestionnaireInput = Static<typeof QuestionnaireParams> & { questions: Array<{ id: string; prompt: string; options: Array<{ value: string; label: string; description?: string }>; recommended?: string }>; payload?: Record<string, unknown> };
+type ConfirmPayload =
+	| { databases: string[] }
+	| { eligibility_scope: string | null; eligibility_options: string[] }
+	| { deliverables: string[] };
 
 interface ConfirmationRecord {
 	point: ConfirmPoint | "custom";
 	confirmed_by: "user" | "system";
+	auto_accepted?: boolean;
 	mode: string;
 	ts: number;
 	answers: Array<{ id: string; value: string; label: string }>;
+	payload?: ConfirmPayload;
+}
+
+const cleanList = (v: unknown): string[] | null => (Array.isArray(v) && v.every((s) => typeof s === "string" && s.trim()) ? [...new Set(v.map((s) => s.trim()))] : null);
+const splitValues = (raw?: string): string[] => (raw ? [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))] : []);
+const errRes = (point: ConfirmPoint | "custom", error: string) => ({ content: [{ type: "text" as const, text: `Invalid questionnaire (${point}): ${error}. Expected: data_source={databases:string[]}, study_design={eligibility_scope:string,eligibility_options?:string[]}, export={deliverables:string[]}.` }], details: { point, error, cancelled: true, answers: [] }, isError: true });
+
+function buildTypedPayload(
+	point: ConfirmPoint | "custom", params: QuestionnaireInput, answers?: Array<{ id: string; value: string }>,
+): { payload?: ConfirmPayload; error?: string } {
+	const p = params?.payload;
+  if (params?.confirm_point !== undefined && !CONFIRM_POINTS.includes(params.confirm_point)) {
+    return { error: "unknown confirmation point" };
+  }
+	if (!params || typeof params !== "object" || !Array.isArray(params.questions) || !params.questions.length || params.questions.some((q) => !q || typeof q.id !== "string" || !q.id.trim() || typeof q.prompt !== "string" || !Array.isArray(q.options) || !q.options.length || q.options.some((o) => !o || typeof o.value !== "string" || !o.value.trim() || typeof o.label !== "string")) || (p !== undefined && (typeof p !== "object" || p === null || Array.isArray(p)))) return { error: "invalid input" };
+  const keys = Object.keys(p ?? {});
+  if (p !== undefined && !keys.length) return { error: "empty checkpoint payload" };
+	if (point === "data_source" || point === "export") {
+		const isDb = point === "data_source", q = params.questions.find((i) => (isDb ? ["databases", "data_source"] : ["deliverables"]).includes(i.id)), offered = q ? q.options.map((o) => splitValues(o.value)) : [], bound = isDb ? splitValues(process.env.EASYICU_BOUND_DATABASES || process.env.EASYICU_SOURCE_DB) : [];
+    const key = isDb ? "databases" : "deliverables";
+    if (keys.some(k => k !== key)) return { error: `unknown ${key} payload key` };
+		const raw = isDb ? p?.databases : p?.deliverables, explicit = raw === undefined ? undefined : cleanList(raw), vals = q ? splitValues(answers?.find((a) => a.id === q.id)?.value) : (explicit ?? []);
+		if (raw !== undefined && (!explicit?.length || (q && !offered.some((o) => o.length === explicit.length && o.every((x) => explicit.includes(x)))) || (isDb && (bound.length ? !explicit.every((d) => bound.includes(d)) : !q && !explicit.every((d) => ["miiv", "mimic", "eicu", "hirid", "aumc", "sic", "miiv_demo", "mimic_demo", "eicu_demo", "sic_demo"].includes(d)))))) return { error: `invalid ${isDb ? "databases" : "deliverables"}` };
+    if (answers && !vals.length) return { error: `missing ${key}` };
+		return isDb && answers && bound.length && vals.some((d) => !bound.includes(d)) ? { error: "unbound database" } : { payload: isDb ? { databases: vals } : { deliverables: vals } };
+	}
+	if (point === "study_design") {
+    if (keys.some(k => k !== "eligibility_scope" && k !== "eligibility_options")) {
+      return { error: "unknown study design payload key" };
+    }
+		const q = params.questions.find((item) => item.id === "eligibility_scope"), offered = q ? (cleanList(q.options.map((o) => o.value)) ?? []) : [], expOpts = p?.eligibility_options === undefined ? undefined : cleanList(p.eligibility_options), eligibility_options = q ? offered : (expOpts ?? []), rawScope = p?.eligibility_scope, expScope = typeof rawScope === "string" ? rawScope.trim() : null;
+		if ((p?.eligibility_options !== undefined && (!expOpts?.length || (q && !expOpts.every((x) => offered.includes(x))))) || (rawScope !== undefined && (!expScope || !eligibility_options.includes(expScope)))) return { error: "invalid eligibility payload" };
+    const scope = q ? (answers?.find(a => a.id === q.id)?.value.trim() || null) : expScope;
+    if (answers && (!scope || !eligibility_options.length)) {
+      return { error: "eligibility scope and options are required" };
+    }
+    return { payload: { eligibility_scope: scope, eligibility_options } };
+	}
+  return keys.length ? { error: "unexpected questionnaire payload" } : {};
 }
 
 function isHeadless(hasUI: boolean): boolean {
@@ -82,12 +110,12 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "questionnaire",
 		label: "Questionnaire",
-		description:
-			"Ask the user to confirm at most 3 workflow checkpoints (data_source, study_design, export). Auto-accepts the recommended choice in headless/eval mode.",
+		description: "Confirm data_source, study_design, or export checkpoint.",
 		parameters: QuestionnaireParams,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const point: ConfirmPoint | "custom" = params.confirm_point ?? "custom";
+			const point: ConfirmPoint | "custom" = params?.confirm_point ?? "custom";
+			const preErr = buildTypedPayload(point, params as QuestionnaireInput).error; if (preErr) return errRes(point, preErr);
 			if (params.confirm_point && !seenPoints.has(params.confirm_point) && seenPoints.size >= 3) {
 				return {
 					content: [{ type: "text", text: "Confirmation limit reached (at most 3 confirm points per run)." }],
@@ -117,6 +145,7 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 				answers.push({ id: q.id, value: opt.value, label: opt.label });
 			}
 
+			const { payload, error } = buildTypedPayload(point, params as QuestionnaireInput, answers); if (error) return errRes(point, error);
 			if (params.confirm_point) seenPoints.add(params.confirm_point);
 			const record: ConfirmationRecord = {
 				point,
@@ -124,12 +153,13 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 				mode: headless ? "headless_auto_accept" : ctx.mode,
 				ts: Date.now() / 1000,
 				answers,
+				...(payload ? { auto_accepted: headless, payload } : {}),
 			};
 			pi.appendEntry("research-confirm", record);
 			recordInRunReceipt(record);
 
 			const tag = headless ? "system auto-accepted (recommended)" : "user confirmed";
-			const lines = answers.map((a) => `${a.id}: ${tag}: ${a.label} (${a.value})`);
+			const lines = [...answers.map((a) => `${a.id}: ${tag}: ${a.label} (${a.value})`), ...(payload ? [`status: confirmed (${point})`] : [])];
 			return {
 				content: [{ type: "text", text: lines.join("\n") }],
 				details: { ...record, cancelled: false },

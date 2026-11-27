@@ -20,7 +20,7 @@ from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
 
 RECEIPT_FILE = "receipts/run_receipt.json"
-_FINDING_FIELDS = ("severity", "code", "message", "fix_hint", "location")
+_FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
 
 
@@ -63,6 +63,21 @@ def write_cohort_flow(
     return f"results/{filename}"
 
 
+def _record_concept_definitions(receipt: dict[str, Any], definitions: Any) -> None:
+    concepts = {
+        row["key"]: definition_id
+        for row in (definitions if isinstance(definitions, list) else ())
+        if is_definition_record(row)
+        and row["key"] != "population"
+        and isinstance(definition_id := row.get("definition_id"), str)
+        and definition_id
+    }
+    if concepts:
+        receipt["concept_definitions"] = dict(
+            sorted({**receipt.get("concept_definitions", {}), **concepts}.items())
+        )
+
+
 class RunReceipt:
     def __init__(
         self,
@@ -97,6 +112,12 @@ class RunReceipt:
         self._write()
 
     def _write(self) -> None:
+        try:
+            saved = read_receipt(self.run.workspace)
+        except (OSError, ValueError):
+            saved = None
+        if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
+            self._receipt["confirmations"] = saved["confirmations"]
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
@@ -135,6 +156,7 @@ class RunReceipt:
                         )
                         if population := data.get("population_context"):
                             call["population_context"] = population
+                        _record_concept_definitions(self._receipt, data["definitions"])
                 for rel in result.get("files", []):
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
@@ -180,6 +202,16 @@ _ANALYSIS_LOCK = Lock()
 def read_analysis(ctx: ToolContext) -> dict[str, Any]:
     path = public_file(ctx.workspace, _ANALYSIS_FILE)
     return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
+
+
+def update_failed_builds(ctx: ToolContext, add=None, drop=None) -> None:
+    with _ANALYSIS_LOCK:
+        j = read_analysis(ctx)
+        fb = [x for x in j.get("failed_builds", []) if not (drop and drop(x))]
+        fb.extend([add] if add is not None else ())
+        j.update(failed_builds=fb) if fb else j.pop("failed_builds", None)
+        raw = json.dumps(j, allow_nan=False) + "\n"
+        atomic_write(ctx.workspace / _ANALYSIS_FILE, raw)
 
 
 def read_builder_definitions(ctx: ToolContext) -> list[dict]:
@@ -235,12 +267,23 @@ def record_analysis(
         if name.startswith("pe_methods_")
         else []
     )
+    figures = [path for path in result.get("files", []) if path.startswith("figures/")]
+    figure_fields = {"files": figures} if figures else {}
+    discovery = result.get("data", {}).get("discovery", {})
+    if figures and discovery.get("status") == "frozen":
+        figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
     is_describe = name == "pe_methods_describe"
-    if not (
+    advisory_method = not estimates and name in {
+        "pe_methods_competing_risks",
+        "pe_methods_missing_data",
+        "pe_methods_ipw_missing",
+    }
+    if not figures and not (
         is_table
         or is_sandbox
         or estimates
         or is_describe
+        or advisory_method
         or name
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
     ):
@@ -251,27 +294,28 @@ def record_analysis(
 
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
-        if is_sandbox:
-            journal["analyses"].append({"tool": name})
+        if advisory_method:
+            journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
+        elif is_sandbox:
+            journal["analyses"].append({"tool": name, **figure_fields})
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
-            if (
-                spec.group == "methods"
-                and "safeguards" not in ctx.config.disabled_tool_groups
-            ):
-                arguments = {
-                    key: value
-                    for key, value in arguments.items()
-                    if key not in {"idea_id", "spec_hash"}
-                }
+            protocol = {}
+            if spec.group == "methods" and "safeguards" not in ctx.config.disabled_tool_groups:
+                protocol = {key: arguments.get(key) for key in ("idea_id", "spec_hash")}
+                arguments = {key: value for key, value in arguments.items() if key not in {"idea_id", "spec_hash"}}
             arguments = {
                 key: value
                 for key, value in arguments.items()
                 if key not in ENDPOINT_LABELS
             }
             typed = spec.params.model_validate(arguments).model_dump(
-                mode="json", exclude_unset=is_table
+                mode="json", exclude_unset=is_table or name in {'pe_methods_psm', 'pe_methods_iptw'}
             )
+            if is_describe and not typed["model"]["p_values_required"]:
+                typed["model"].pop("p_values_required")
+                for variable in typed["model"]["variables"]:
+                    variable.pop("test")
             if is_table:
                 path = f"tables/{typed['name']}.parquet"
                 if path not in result["files"]:
@@ -279,6 +323,7 @@ def record_analysis(
                 journal["tables"][path] = typed
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
+                    _record_concept_definitions(journal, definitions)
                     try:
                         fingerprint = {
                             "concept_dict_fingerprint": compute_concept_dict_fingerprint().to_dict()
@@ -319,8 +364,12 @@ def record_analysis(
                         "tool": name,
                         "arguments": arguments,
                         "effective_arguments": typed,
+                **figure_fields,
                         "database": ctx.source.get("database"),
                         "table": table,
+                "builder_definition_count": len(journal.get("builder_definitions", ())),
+                **protocol,
+                "recorded_at": _utc_now(),
                         **(labels),
                         **(
                             {
@@ -333,11 +382,10 @@ def record_analysis(
                             if is_describe
                             else {}
                         ),
-                        **{
-                            key: result["data"][key]
-                            for key in ("matching",)
-                            if key in result["data"]
-                        },
+                        **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
+                           if is_describe else {}),
+                        **{key: result["data"][key] for key in ("matching",) if key in result["data"]},
+                        **({"tte_methods": result["data"]["tte_methods"]} if "tte_methods" in result.get("data", {}) else {}),
                         "estimates": [dict(item, **labels) for item in estimates],
                     }
                 )

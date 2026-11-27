@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import datetime as _dt
+import html
 import json
 import math
 import re
 import time
-from typing import Any, get_args
+import xml.etree.ElementTree as ET
+import zlib
+from pathlib import Path
+from typing import Any, Iterable, get_args
+from urllib.parse import unquote
 
 from easyicu.concept.export_metadata import AbsenceSemantics
 
@@ -17,8 +23,11 @@ from .contracts import GuardStatus, ToolContext
 _COUNTS = frozenset({
     "n", "count", "counts", "denominator", "numerator", "events", "excluded",
     "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
+    "at_risk", "group_size", "cohort_size", "stays", "patients",
 })
-_DENOMINATORS = frozenset({"n", "count", "denominator", "sample_size", "n_rows", "n_total"})
+_DENOMINATORS = frozenset(
+    "n count denominator sample_size n_rows n_total total_n total_count cohort_size group_size stays patients".split()
+)
 _LABELS = frozenset({"label", "group", "name", "step", "key", "term", "variable", "column", "dtype", "title"})
 _STATS = frozenset({
     "mean", "median", "sd", "variance", "rate", "percent", "proportion", "estimate",
@@ -34,6 +43,20 @@ _IDENTIFIER = re.compile(
     r"patient_name|medical_record_number)(?:_|$)",
 )
 _HEX = re.compile(r"[\da-fA-F]{20,}")
+_TIME_KEY = re.compile(r"(?:^|_)(?:(?:admit|disch(?:arge)?|in|out|chart|store|start|end|enter|death)_?time|(?:chart|birth|death)_?date|time|date|date_?time|dttm|time_?stamp|ts|dob|dod)(?:_|$)")
+_TIME_OK = re.compile(r"^(?:time(?:_(?:origin|columns|zero|anchor|basis|unit|varying|to_event.*))?|date_range|zero_time_event_convention|window_.*_time)$|_(?:hours|h|days|d|minutes|min|kind|origin|columns|scale|n|count)$")
+_TIME_VAL = re.compile(
+    r"(?<!\d)(?<!\d\.)(?:\d{4}([-/._])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])([-/._])(?:0?[1-9]|[12]\d|3[01])\2\d{4}|(?:0?[1-9]|[12]\d|3[01])[\s-]+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s-]+\d{4}|\d{4}[\s-]+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s-]+(?:0?[1-9]|[12]\d|3[01])|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s-]+(?:0?[1-9]|[12]\d|3[01])(?:,\s*|\s+|\s*-\s*)\d{4})(?!\d)(?!\.\d)",
+    re.I,
+)
+_SMALL_TEXT = re.compile(r"\b(?:(?:[a-z0-9_]+_)?(?:n|counts?|events|records|excluded|cases|subjects|patients|stays|denominator|numerator|missing)|n_[a-z0-9_]+|at_risk|group_size|cohort_size|sample_size|non_?missing)\s*[:=]\s*(\d+)\b|\b(\d+)\s+(?:patients?|subjects?|stays?|observations?|rows?|records?|events?|cases?)\b", re.I)
+_ID_TOKEN = re.compile(r"(?<![\d.])\d{6,}(?!\d)")
+_DC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]\d\d:?\d\d)?")
+_PDF_DT = re.compile(r"D:\d{14}(?:Z|[+-]\d\d(?:'\d\d'?)?)?")
+_DC_D, _XNS = "{http://purl.org/dc/elements/1.1/}date", "{http://ns.adobe.com/xap/1.0/}"
+_XMP_DT = {_DC_D, *(f"{_XNS}{t}Date" for t in ("Create", "Modify", "Metadata"))}
+_S = "summary total totals overall cohort pooled all population combined full baseline"
+_META_DATE = frozenset({"description", "definition", "model_version", "citation"})
 # Ids of the tool's own artifacts (estimates, models, tables, figures). Their values are short labels that begin
 # with a letter; a numeric, long or blob-like value stays a possible person identifier and is withheld.
 _ARTIFACT_ID_KEYS = frozenset({
@@ -62,7 +85,7 @@ _SANDBOX_REJECTIONS = frozenset({
 })
 _REASONS = frozenset({
     "small_cell", "rounded_count", "identifier_key", "row_like", "unsafe_text",
-    "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted",
+    "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted", "timestamp_blocked",
 })
 
 
@@ -76,11 +99,28 @@ def _identifier(key: str) -> bool:
     return normalized == "id" or _IDENTIFIER.search(normalized) is not None
 
 
+def _time_key(key: str) -> bool:
+    nk = _normalize(key)
+    return _TIME_OK.search(nk) is None and _TIME_KEY.search(nk) is not None
+
+
+def _time_val(v: Any, name: str = "") -> bool:
+    num = type(v) is int or (type(v) is float and math.isfinite(v))
+    ep = num and 10**9 <= v < 10**19 and len(str(int(v))) in (10, 13, 16, 19)
+    if isinstance(v, _dt.date) or ep:
+        return True
+    if isinstance(v, str) and (ms := list(_TIME_VAL.finditer(v))):
+        ok = all(m[1] == "-" and len(m[0]) == 10 for m in ms)
+        ts = bool(re.search(r"\d(?:[Tt_]|[\s,]+(?:at\s+)?)\d{1,2}:", v, re.I))
+        return name not in _META_DATE or not ok or ts
+    return False
+
+
 def _artifact_id(key: str, value: Any) -> bool:
     return (
         _normalize(key) in _ARTIFACT_ID_KEYS and isinstance(value, str)
         and _ARTIFACT_ID_VALUE.fullmatch(value) is not None
-        and not _blob(value) and re.search(r"\d{5,}", value) is None
+        and not (_blob(value) or _time_val(value)) and re.search(r"\d{5,}", value) is None
     )
 
 
@@ -112,16 +152,15 @@ def safe_text(value: str) -> bool:
 
 def safe_file_part(part: str) -> bool:
     """Check an artifact path component before disclosing its name."""
-    return bool(_FILE_PART.fullmatch(part)) and not (
-        _identifier(part.split(".", 1)[0]) or _blob(part) or re.search(r"\d{5,}", part)
-    )
+    bad = _identifier(part.split(".", 1)[0]) or _blob(part) or _time_val(part)
+    return bool(_FILE_PART.fullmatch(part)) and not (bad or re.search(r"\d{5,}", part))
 
 
 def _safe_files(files: Any) -> bool:
     if not isinstance(files, list):
         return False
     for path in files:
-        if not isinstance(path, str) or len(path) > 512:
+        if not isinstance(path, str) or len(path) > 512 or _time_val(path):
             return False
         parts = path.split("/")
         if (
@@ -139,8 +178,22 @@ def _safe_files(files: Any) -> bool:
     return True
 
 
+_CNT_SFX = ("_count", "_n", "_events", "_records")
+
+
 def _is_count(key: str) -> bool:
-    return key in _COUNTS or key.startswith("n_") or key.endswith(("_count", "_n"))
+    return key in _COUNTS or key.startswith("n_") or key.endswith(_CNT_SFX)
+
+
+def _raw_counts(d: dict, sib=False, pc=None) -> dict[str, int]:
+    out = dict(pc or {})
+    for k, v in d.items():
+        nk = _normalize(k) if isinstance(k, str) else ""
+        if type(v) is int and _is_count(nk):
+            out[nk] = max(out.get(nk, v), v)
+        elif sib and isinstance(v, dict) and set(nk.split("_")) & set(_S.split()):
+            out = _raw_counts(v, True, out)
+    return out
 
 
 def _count(value: Any, minimum: int | tuple[int, int], step: int) -> int | str | None:
@@ -169,36 +222,94 @@ def _aggregate_record(value: Any) -> bool:
     )
 
 
-def _table(value: dict, minimum: int, step: int, depth: int) -> dict | None:
-    """Project an aggregate table (string columns, rows of scalar cells) through the per-record rules."""
-    columns, rows = value.get("columns"), value.get("rows")
-    if not (isinstance(columns, list) and columns and all(isinstance(c, str) for c in columns)
-            and len(set(columns)) == len(columns) and isinstance(rows, list)
-            and all(isinstance(r, list) and len(r) == len(columns) for r in rows)):
-        return None
-    projected_rows = []
+def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
+    tag, flg, n, pm = f"<{minimum}", set(), _normalize, pc or {}
+    cols = list({k for r in proj for k in r if _is_count(n(k))})
+    hi = set()
+    for i, r in enumerate(proj):
+        for k in cols:
+            v, rv = r.get(k), raw[i].get(k)
+            if v == "suppressed" or (v == tag and (rv > 0 if type(rv) is int else pre)):
+                hi.add((i, k))
+    if not hi or sum(any(_is_count(n(k)) for k in r) for r in proj) < mc:
+        return proj
+    pden = max(pm.values(), default=None)
+    rs, chg = range(len(proj)), True
+    ax = [([(i, k) for i in rs], n(k)) for k in cols]
+    ax += [([(i, k) for k in cols], "") for i in rs]
+    while chg:
+        chg = False
+        for cells, ck in ax:
+            if not any(c in hi for c in cells):
+                continue
+            vis = [(i, k, raw[i][k]) for i, k in cells if type(proj[i].get(k)) is int]
+            pt = pm.get(ck, pden) if ck else None
+            vals = [v for _, _, v in vis] + ([] if pt is None else [pt])
+            top = max(vals) if len(vals) > 1 else None
+            for i, k, v in vis:
+                if top is not None and v != top:
+                    proj[i][k], chg = "suppressed", True
+                    hi.add((i, k))
+                    flg.add(i)
+    for i in flg:
+        proj[i] = {k: v for k, v in proj[i].items() if _is_count(n(k)) or n(k) in _LABELS}
+    return proj
+
+
+def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
+    if any(_time_key(c) or _time_val(c) for c in columns):
+        raise ValueError("timestamp_blocked")
+    raw_rows, proj = [], []
     for row in rows:
-        if any(isinstance(cell, (dict, list)) for cell in row):
+        metrics = dict(zip(columns, row, strict=True))
+        if len(metrics) != len(columns) or any(isinstance(c, (dict, list)) for c in row):
             raise ValueError("row_like")
-        record = _project(dict(zip(columns, row)), minimum, step, depth=depth + 1)
-        projected_rows.append([record.get(column) for column in columns])
+        raw_rows.append(metrics)
+        proj.append(_project(metrics, minimum, step, depth=depth))
+    proj = _suppress_complementary(raw_rows, proj, minimum, pc)
+    if {"variable", "p_value", "test_name"} <= set(columns):
+        masked = {r["variable"] for r, p in zip(raw_rows, proj) if "test_name" not in p}
+        for row in proj:
+            if row.get("variable") in masked:
+                row.update(p_value=None, test_name="not_reported_small_cell")
+    return [[r.get(c) for c in columns] for r in proj], proj != raw_rows
+
+
+def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | None:
+    columns, rows = value.get("columns"), value.get("rows")
+    if not (
+        isinstance(columns, list)
+        and columns
+        and all(isinstance(c, str) for c in columns)
+        and len(set(columns)) == len(columns)
+        and isinstance(rows, list)
+        and all(isinstance(r, list) and len(r) == len(columns) for r in rows)
+    ):
+        return None
     rest = {key: item for key, item in value.items() if key not in ("columns", "rows")}
-    return {**_project(rest, minimum, step, depth=depth + 1), "columns": columns, "rows": projected_rows}
+    merged = _raw_counts(rest, True, pc) or None
+    projected_rows, _ = _project_rows(columns, rows, minimum, step, depth + 1, merged)
+    base = _project(rest, minimum, step, depth=depth + 1, pc=pc)
+    return {**base, "columns": columns, "rows": projected_rows}
 
 
-def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int = 0) -> Any:
+def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
     if depth > 12:
         raise ValueError("row_like")
-    if isinstance(value, dict) and (table := _table(value, minimum, step, depth)) is not None:
-        return table
+    if _time_val(value, name):
+        raise ValueError("timestamp_blocked")
+    if isinstance(value, dict) and (t := _table(value, minimum, step, depth, pc)) is not None:
+        return t
     if isinstance(value, dict):
-        result = {}
-        counts = {}
+        result, counts, raw_c = {}, {}, {}
         builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
+        c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
             if isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
                 continue
+            if isinstance(key, str) and (_time_key(key) or _time_val(key)):
+                raise ValueError("timestamp_blocked")
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
             if depth == 0 and key == "absence_semantics" and (
@@ -209,42 +320,68 @@ def _project(value: Any, minimum: int, step: int, *, name: str = "", depth: int 
             if builder and key == "definitions":
                 if not isinstance(item, list) or not item or not all(map(is_definition_record, item)):
                     raise ValueError("row_like")
-                result[key] = [_project(row, minimum, step, depth=depth + 1) for row in item]
+                result[key] = [_project(r, minimum, step, depth=depth + 1, p=False) for r in item]
             elif builder and key == "population_context":
                 if (context := population_context_from_build(value)) is None:
                     raise ValueError("invalid_population_context")
                 pop = context["population"]
                 rules = {f"rule_{i}": row for i, row in enumerate(pop["criteria"])}
-                projected = _project(context | {"population": pop | {"criteria": rules}}, minimum, step)
+                projected = _project(context | {"population": pop | {"criteria": rules}}, minimum, step, name="population_context")
                 for row, cells in zip(pop["criteria"], projected["population"]["criteria"].values()):
                     row.update(cells)
                 if isinstance((size := projected["cohort_size"])["rounded_n"], str):
                     size.update(rounded_n=None, suppressed=True)
                 context["cohort_size"] = size
                 result[key] = context
+            elif name == "population_context" and key == "cohort_size":
+                result[key] = _project(item, minimum, step, name=key, depth=depth + 1, pc=pc, p=p)
             elif _is_count(normalized):
                 counts[key] = _count(item, minimum, step)
+                if type(item) is int:
+                    raw_c[key] = item
             else:
-                result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1)
-        if any(isinstance(cell, str) for cell in counts.values()):
-            # Landmark definitions and already projected flow counts are safe at any cohort size.
+                cp = p and not (builder and key == "cohort_flow")
+                result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
+        ds = [k for k in result if isinstance(result[k], dict)]
+        if len(ds) > 1:
+            rk, pk = [value[k] for k in ds], [result[k] for k in ds]
+            result.update(zip(ds, _suppress_complementary(rk, pk, minimum, c, p, 2)))
+        for sk in {s for k in ds for s in result[k]}:
+            ks = [k for k in ds if isinstance(result[k].get(sk), dict)]
+            if len(ks) > 1:
+                rk, pk = [value[k][sk] for k in ks], [result[k][sk] for k in ks]
+                for k, q in zip(ks, _suppress_complementary(rk, pk, minimum, c, p, 2)):
+                    result[k][sk] = q
+        tag = f"<{minimum}"
+        if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
             landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
             result = {
-                key: item for key, item in result.items()
+                key: item
+                for key, item in result.items()
                 if (_normalize(key) in _LABELS and isinstance(item, str))
                 or (depth == 0 and key == "absence_semantics")
                 or (builder and key in {"definitions", "columns", "cohort_flow", "path"})
                 or (builder and key == "population_context")
                 or key in landmark_fields
             }
+            vis = {k: raw_c[k] for k, v in counts.items() if isinstance(v, int)}
+            nz = any(raw_c.get(k, int(p)) > 0 for k, v in counts.items() if v == tag)
+            if nz and len(vis) + len(pc or ()) > 1:
+                top = max((*vis.values(), *(pc or {}).values()))
+                counts |= {k: "suppressed" for k, v in vis.items() if v != top}
         return {**result, **counts}
     if isinstance(value, list):
-        if name in _INTERVALS and len(value) == 2 and all(_number(item) for item in value):
+        if name in _INTERVALS and len(value) == 2 and all(_number(i) for i in value):
+            if any(_time_val(i) for i in value):
+                raise ValueError("timestamp_blocked")
             return value
-        tables = all(isinstance(item, dict) and _table(item, minimum, step, depth) is not None for item in value)
+        tables = all(isinstance(item, dict) and _table(item, minimum, step, depth, pc) is not None for item in value)
         if not (all(isinstance(item, str) for item in value) or all(map(_aggregate_record, value)) or tables):
             raise ValueError("row_like")
-        return [_project(item, minimum, step, depth=depth + 1) for item in value]
+        proj = [_project(i, minimum, step, depth=depth + 1, pc=pc, p=p) for i in value]
+        if value and not tables and _aggregate_record(value[0]):
+            return _suppress_complementary(value, proj, minimum, pc, p)
+        return proj
     if isinstance(value, str) and not _unsafe_text(value):
         return value
     if value is None or type(value) is bool or _number(value):
@@ -279,39 +416,38 @@ def _blocked(code: str = "privacy_blocked", files: list[str] | None = None) -> t
 
 
 def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict, bool]:
-    """Guard typed method tables and estimates, retaining generated analysis coordinates."""
     estimates, tables = data["estimates"], data["tables"]
     if not isinstance(estimates, list) or not isinstance(tables, list):
         raise ValueError("row_like")
-    projected = _project({k: v for k, v in data.items() if k not in {"estimates", "tables"}}, minimum, step)
+    rest = {k: v for k, v in data.items() if k not in {"estimates", "tables"}}
+    top_raw = _raw_counts(rest, True) or None
+    projected = _project(rest, minimum, step)
     projected["estimates"], projected["tables"] = [], []
-    changed = False
+    changed, ids, raw_e, proj_e = False, [], [], []
     for item in estimates:
-        model_id = item.get("model_id", "")
-        estimate_id = item.get("id", "")
-        if (not _artifact_id("model_id", model_id)
-                or not re.fullmatch(rf"{re.escape(model_id)}_[a-z][a-z0-9_]{{0,63}}", estimate_id)):
+        mid, eid = item.get("model_id", ""), item.get("id", "")
+        if not _artifact_id("model_id", mid) or not re.fullmatch(f"{re.escape(mid)}_[a-z][a-z0-9_]{{0,63}}", eid):
             raise ValueError("identifier_key")
-        metrics = {key: value for key, value in item.items() if key not in {"id", "model_id"}}
-        safe = _project(metrics, minimum, step)
-        if safe != metrics and any(value == f"<{minimum}" for value in safe.values()):
+        m = {k: v for k, v in item.items() if k not in {"id", "model_id"}}
+        ids.append((eid, mid))
+        raw_e.append(m)
+        proj_e.append(_project(m, minimum, step, pc=top_raw))
+    sup = _suppress_complementary(raw_e, proj_e, minimum, top_raw)
+    for (eid, mid), m, safe in zip(ids, raw_e, sup):
+        if safe != m and any(v in (f"<{minimum}", "suppressed") for v in safe.values()):
             safe.update(supported=False, unsupported_reason="small_cell")
-        changed |= safe != metrics
-        projected["estimates"].append({"id": estimate_id, "model_id": model_id, **safe})
+        changed |= safe != m
+        projected["estimates"].append({"id": eid, "model_id": mid, **safe})
     for table in tables:
+        if _time_val(table.get("id")):
+            raise ValueError("timestamp_blocked")
         if table.keys() != {"id", "title", "columns", "rows"} or not safe_file_part(table["id"]):
             raise ValueError("identifier_key")
-        columns = table["columns"]
-        metadata = _project({"title": table["title"], "columns": columns}, minimum, step)
-        rows = []
-        for row in table["rows"]:
-            metrics = dict(zip(columns, row, strict=True))
-            if len(metrics) != len(columns) or any(isinstance(value, (dict, list)) for value in row):
-                raise ValueError("row_like")
-            safe = _project(metrics, minimum, step)
-            changed |= safe != metrics
-            rows.append([safe.get(column) for column in columns])
-        projected["tables"].append({"id": table["id"], **metadata, "rows": rows})
+        cols = table["columns"]
+        meta = _project({"title": table["title"], "columns": cols}, minimum, step)
+        rows, rchg = _project_rows(cols, table["rows"], minimum, step, 0, top_raw)
+        changed |= rchg
+        projected["tables"].append({"id": table["id"], **meta, "rows": rows})
     return projected, changed
 
 
@@ -345,8 +481,9 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         else:
             projected = _project(data, minimum, step)
             redacted = projected != data
-    except (ValueError, RecursionError, TypeError, AttributeError):
-        return _blocked()
+    except (ValueError, RecursionError, TypeError, AttributeError) as exc:
+        is_ts = str(exc) == "timestamp_blocked"
+        return _blocked("timestamp_blocked" if is_ts else "privacy_blocked")
 
     summary = payload.get("summary", "")
     if (not isinstance(summary, str) or _unsafe_text(summary) or re.search(r"\d", summary)
@@ -418,3 +555,147 @@ def log_guard(ctx: ToolContext, tool: str, status: GuardStatus, detail: Any = No
     ctx.guard_log.parent.mkdir(parents=True, exist_ok=True)
     with ctx.guard_log.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record) + "\n")
+
+
+def scan_text_lines(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
+    if min_cell < 1:
+        return ["unsafe_artifact"]
+    hits: set[str] = set()
+    for line in lines:
+        if not isinstance(line, str):
+            return ["unsafe_artifact"]
+        for k in re.findall(r"[\w.-]+(?=\s*[:=,;|])", line):
+            if _time_key(k) or _identifier(k):
+                hits.add("timestamp_blocked" if _time_key(k) else "identifier_key")
+        if _TIME_VAL.search(line):
+            hits.add("timestamp_blocked")
+        if any(0 < int(m[1] or m[2]) < min_cell for m in _SMALL_TEXT.finditer(line)):
+            hits.add("small_cell")
+        if _ID_TOKEN.search(_SMALL_TEXT.sub("", line)) or _blob(line):
+            hits.add("identifier_key")
+    return sorted(hits)
+
+
+def _png_text(raw: bytes) -> list[str]:
+    p, out, b2i = 8, [], int.from_bytes
+    while p + 12 <= len(raw):
+        end = p + 8 + b2i(raw[p : p + 4], "big")
+        ck, crc = raw[p + 4 : p + 8], b2i(raw[end : end + 4], "big")
+        if end + 4 > len(raw) or zlib.crc32(raw[p + 4 : end]) != crc:
+            raise ValueError
+        body, p = raw[p + 8 : end], end + 4
+        if ck in (b"tEXt", b"zTXt", b"iTXt"):
+            k, sep, r = body.partition(b"\x00")
+            ix, z = ck == b"iTXt", ck == b"zTXt"
+            if not sep or (ck != b"tEXt" and r[ix] != 0) or (ix and r[0] > 1):
+                raise ValueError
+            la, tk, d = r[2:].split(b"\x00", 2) if ix else (b"", b"", r[z:])
+            t = zlib.decompress(d) if z or (ix and r[0]) else d
+            dec = t.decode("utf-8" if ix else "latin1", "replace")
+            ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
+            out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
+        elif ck == b"eXIf":
+            a, le = rb"[\x09\x0a\x0d\x20-\x7e]", rb"(?:[\x09\x0a\x0d\x20-\x7e]\x00){3,}"
+            xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
+            u = re.findall(rb"(?<!" + a + rb")" + le, body) + re.findall(le, body)
+            be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
+            xs += [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
+            out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
+        elif ck == b"IEND":
+            if p == len(raw):
+                return out
+            break
+    raise ValueError
+
+
+def _nt(e, d):
+    k = e.tag in d and not e and _DC_RE.fullmatch((e.text or "").strip())
+    return ("" if k else e.text or "") + "".join(_nt(c, d) + (c.tail or "") for c in e)
+
+
+def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
+    root = ET.fromstring(txt)
+    if svg and root.tag.rsplit("}", 1)[-1].lower() != "svg":
+        raise ValueError
+    jts = ("text", "title", "desc", "foreignobject", "metadata")
+    out = [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
+    for el in root.iter():
+        tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
+        dc = (el.tag == _DC_D if svg else el.tag in _XMP_DT) and not el
+        jt = tg in jts if svg else not dc
+        dt = _XMP_DT if not svg else ({_DC_D} if tg == "metadata" else ())
+        t = _nt(el, dt) if jt else (f"date={tx}" if dc and tx else el.text)
+        out.extend(s for s in ("" if dc and _DC_RE.fullmatch(tx) else t, el.tail) if s)
+        for ak, av in el.attrib.items():
+            an, al = (x := ak.rsplit("}", 1)[-1]), x.lower()
+            if not svg:
+                if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
+                    continue
+                v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
+            elif al in ("id", "class", "title", "desc") or al[:5] in ("data-", "aria-"):
+                if al == "id" and re.fullmatch(r"[mp][0-9a-f]{10}", av):
+                    continue
+                v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
+            else:
+                continue
+            out.append(v)
+            if _identifier(av) or _time_key(av):
+                out.append(f"{_normalize(av)}=1")
+    return out
+
+
+def _pdf_lines(doc: Any) -> list[str]:
+    lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
+    lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
+    its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
+    for p in doc:
+        lines += [unquote(u) for x in p.get_links() or () if (u := x.get("uri"))]
+        for a in p.annots() or ():
+            lines.append(a.get_text("text"))
+            its += [(k, v, k in dk) for k, v in (a.info or {}).items()]
+    for k, v, pr in its:
+        if type(v) is str and v and not (k in dk and _PDF_DT.fullmatch(v.strip())):
+            lines.append(f"{k}: {v}" if pr else v)
+    return lines + (_svg_lines(x, svg=False) if (x := doc.get_xml_metadata()) else [])
+
+
+def scan_figure_file(path: str | Path, *, min_cell: int = 10) -> list[str]:
+    target, ext = Path(path), Path(path).suffix.lower()
+    if min_cell < 1 or ext not in (".svg", ".png", ".pdf") or not target.is_file():
+        return ["unsafe_artifact"]
+    try:
+        raw = target.read_bytes()
+        if not 0 < len(raw) <= 50 * 1024 * 1024:
+            raise ValueError
+        if ext == ".svg":
+            lines = _svg_lines(raw.decode("utf-8"))
+        elif ext == ".png":
+            if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[-8:] != b"IEND\xaeB`\x82":
+                raise ValueError
+            from PIL import Image
+
+            with Image.open(target) as im:
+                im.load()
+            lines = _png_text(raw)
+        else:
+            if not raw.startswith(b"%PDF-") or not raw.rstrip().endswith(b"%%EOF"):
+                raise ValueError
+            import pymupdf
+
+            with pymupdf.open(target) as doc:
+                if doc.is_repaired or doc.needs_pass or not len(doc):
+                    raise ValueError
+                lines = _pdf_lines(doc)
+    except Exception:
+        return ["unsafe_artifact"]
+    return scan_text_lines(lines, min_cell=min_cell)
+
+
+def guard_figure_file(path, *, min_cell: int = 10) -> tuple[dict, GuardStatus]:
+    rs = scan_figure_file(path, min_cell=min_cell)
+    if not rs:
+        return {"status": "ok", "reasons": [], "forward_action": None}, "passed"
+    c = rs[0] if rs == ["timestamp_blocked"] else "sandbox_artifact_blocked"
+    a = "Regenerate figure with counts >= min_cell and no IDs or dates."
+    d = {"status": "error", "error_code": c, "reasons": rs, "forward_action": a}
+    return d, "blocked"

@@ -101,9 +101,9 @@ def test_time_zero_bounds_eligibility_and_is_rendered(synthetic):
         "binding_policy": "candidate",
     }
     assert record["variables"]["age"] == {"dtype": "bool", "role": "concept"}
-    assert set(record["definitions"]) == {"tte_eligibility_order@1", "tte_time_zero@1"}
+    assert set(record["definitions"]) == {"tte_eligibility_order@1", "tte_anchor@1"}
     text = methods(synthetic)
-    assert "tte_time_zero@1" in text and "Hernán" in text
+    assert "tte_anchor@1" in text and "Hernán" in text
     assert "candidate" in text and "with strategy assignment" not in text
 
 
@@ -161,7 +161,7 @@ def test_reader_binds_newest_build_for_path_and_checks_schema(synthetic):
     journal.write_text(json.dumps(payload))
     assert read(synthetic, path) is None
     legacy = tools_results.render_cohort(payload["builder_definitions"][-1:])
-    assert "criteria" in legacy and "tte_time_zero@1" not in legacy
+    assert "criteria" in legacy and "tte_anchor@1" not in legacy
 
 
 def test_default_build_keeps_legacy_layout(synthetic):
@@ -232,7 +232,7 @@ def test_population_coverage_and_methods_provenance(synthetic, monkeypatch):
         return {"icu_followup_hours": "hours"}
 
     monkeypatch.setattr(tools_data, "_landmark_followup", followup)
-    args = {"name": "indexed", "concepts": [{"key": "age"}], "population": {"adult": True, "los_min_hours": 24}}
+    args = {"name": "indexed", "concepts": [{"key": "age"}], "population": {"adult": True, "los_min_hours": 0}}
     admission = receipts.dispatch_recorded(BUILD, args, synthetic)["data"]["population_context"]
     assert admission["time_zero"]["anchor"] == "icu_admission"
     landmark = receipts.dispatch_recorded(BUILD, dict(args, name="trial", outcomes=["icu_death"], population={}, landmark_hours=6), synthetic)
