@@ -53,15 +53,3 @@ def masked_cause(exc: BaseException) -> str:
         seen.add(id(inner))
         inner = nxt
     return exception_label(inner)
-
-
-def validation_fields(exc: BaseException) -> list[str] | None:
-    if not isinstance(exc, ValidationError):
-        return None
-    return [
-        ("levels: Expected array. " if error["loc"][-1:] == ("levels",) else "")
-        + (kind if (kind := error["type"]) in _VALIDATION_TYPES else "validation_error")
-        for error in exc.errors(
-            include_input=False, include_url=False, include_context=False
-        )
-    ][:12]

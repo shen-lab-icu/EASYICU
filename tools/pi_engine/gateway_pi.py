@@ -513,6 +513,7 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             if res is not None and res.stderr:  # redacted tail only: long opaque strings and URL credentials removed
                 from easyicu.research_agent.authority import filesystem
                 tail = re.sub(rb"//[^@/\s]+@", b"//<cred>@", re.sub(rb"[A-Za-z0-9_\-\.=]{40,}", b"<redacted>", res.stderr[-2000:]))
+                tail = tail.decode(errors="replace").encode()
                 with suppress(OSError, filesystem.AuthorityFilesystemError):
                     private = gw.run / "private"
                     private.mkdir(mode=0o700, exist_ok=True)

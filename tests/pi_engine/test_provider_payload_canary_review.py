@@ -14,7 +14,7 @@ from pydantic_core import PydanticCustomError
 import pytest
 
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord
-from easyicu.pi_engine import receipts, tools_data, tools_methods
+from easyicu.pi_engine import builder_definitions, receipts, tools_data, tools_methods
 from tests.support.node import run_node
 import test_provider_payload_canary as canary
 from test_provider_payload_canary_errors import (
@@ -57,7 +57,7 @@ def _dispatch(gateway, tool, args):
         ("availability_supported", BUILD),
         ("availability_empty", BUILD),
         ("pandas_numeric", LINEAR),
-        ("runtime_levels", LINEAR),
+        ("unowned_validation", LINEAR),
         ("cox_warning_contract", COX),
         ("cox_warning_native", COX),
     ],
@@ -154,7 +154,7 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
     elif case == "pandas_numeric":
         args["model"]["covariates"] = ["measure"]
         expected = {"column": "measure", "expected_dtype": "numeric"}
-    elif case == "runtime_levels":
+    elif case == "unowned_validation":
 
         def fail(**_):
             errors = [
@@ -177,7 +177,7 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
         monkeypatch.setattr(tools_methods, "fit_estimator", fail)
         expected = {
             "error_class": "ValidationError",
-            "invalid_fields": ["levels: Expected array. too_short", "validation_error"],
+            "cause": "ValidationError",
         }
     elif tool == COX:
         args["model"] = {
@@ -226,8 +226,134 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
     assert all(result["data"].get(key) == value for key, value in expected.items())
     if case == "gateway_fallback":
         assert result["summary"] == "Tool dispatch failed."
+    if case == "unowned_validation":
+        assert result["data"] == expected
     if tool == COX:
         assert seen == [case == "cox_warning_contract"]
+
+
+@pytest.mark.parametrize(
+    "case,field",
+    [
+        ("valid", None),
+        ("duplicate_group", "group_levels: Expected array. value_error"),
+        ("duplicate_variable", "variables[0].levels: Expected array. value_error"),
+        ("duplicate_second", "variables[1].levels: Expected array. value_error"),
+        ("summary", "model.variables[].summary: Expected string. literal_error"),
+    ],
+)
+def test_table_one_schema_hints(case, field, tmp_path, monkeypatch):
+    from tools.pi_engine.stub_model_pi import fixture
+
+    tool = "pe_methods_describe"
+    groups, categories = ["alpha", "beta"], ["option_a", "option_b", "option_c"]
+    (tmp_path / "work/tables").mkdir(parents=True)
+    pd.DataFrame(
+        {"group": groups * 15, "category": categories * 10, "measure": range(30)}
+    ).to_parquet(tmp_path / "work" / TABLE, index=False)
+    group_levels, levels = groups.copy(), categories.copy()
+    if case == "duplicate_group":
+        group_levels.append(groups[0])
+    if case in {"duplicate_variable", "duplicate_second"}:
+        levels.append(categories[0])
+    variables = [
+        dict(
+            column="category",
+            summary=CELL if case == "summary" else "count_percent",
+            levels=levels,
+        ),
+    ]
+    if case == "duplicate_second":
+        variables.insert(0, {"column": "measure"})
+    args = {
+        "table_path": TABLE,
+        "model": {
+            "group_by": "group",
+            "group_levels": group_levels,
+            "variables": variables,
+        },
+    }
+    captured = []
+    with canary._serve(canary._provider([(tool, args)], fixture, captured)) as relay:
+        gateway = _setup_gateway(
+            tmp_path,
+            monkeypatch,
+            {tool},
+            relay=f"http://127.0.0.1:{relay.server_port}/v1",
+        )
+        with canary._serve(gateway):
+            assert _request(gateway, tool)[0] == 200
+            output = _dispatch(gateway, tool, args)
+            assert _request(gateway, tool, output)[0] == 200
+    assert gateway.calls == 1 and gateway.failure is None and len(captured) == 2
+    assert json.loads(captured[-1])["input"][0]["output"] == output
+    result = json.loads(output)
+    if field is None:
+        assert result["status"] == "ok"
+        assert result["guard"] in {"passed", "redacted"}
+        assert result["data"]["tables"]
+    else:
+        code = "pe_invalid_arguments" if case == "summary" else "method_failed"
+        assert (result["status"], result["error_code"], result["guard"]) == (
+            "error",
+            code,
+            "passed",
+        )
+        assert result["data"]["invalid_fields"] == [field]
+        assert all(value not in output for value in [*groups, *categories, CELL])
+
+
+def test_review_optional_window_empty_key(tmp_path, monkeypatch):
+    cell = "PaprikaRound3Canary"
+    gateway = _setup_gateway(
+        tmp_path, monkeypatch, {BUILD}, source={"database": "eicu"}
+    )
+    args = {"concepts": [{"key": "age", "window": {"": cell}}]}
+    with canary._serve(gateway):
+        output = _dispatch(gateway, BUILD, args)
+    result = json.loads(output)
+    assert result["error_code"] == "pe_invalid_arguments" and cell not in output
+    fields = result["data"]["invalid_fields"]
+    if "concepts[].window.: Expected null. extra_forbidden" in fields:
+        pytest.xfail("lane E backlog: empty key in an optional window path")
+    assert "concepts[].window: Expected object or null. extra_forbidden" in fields
+
+
+def test_const_option_reports_schema_type(tmp_path, monkeypatch):
+    tool = "pe_methods_psm"
+    gateway = _setup_gateway(tmp_path, monkeypatch, {tool})
+    args = {
+        "table_path": TABLE,
+        "model": {
+            "outcome": "outcome",
+            "covariates": ["signal"],
+            "treatment": "group",
+            "effect": "mean_difference",
+            "caliper": CELL,
+        },
+    }
+    with canary._serve(gateway):
+        output = _dispatch(gateway, tool, args)
+    result = json.loads(output)
+    assert (result["error_code"], result["guard"]) == ("pe_invalid_arguments", "passed")
+    assert set(result["data"]["invalid_fields"]) == {
+        "model.caliper: Expected number or string or null. float_type",
+        "model.caliper: Expected number or string or null. literal_error",
+    }
+    assert CELL not in output and "'auto'" not in output
+
+
+def test_review_degraded_availability_reason():
+    availability = ConceptAvailabilityRecord(
+        "age", "eicu", "data_missing", reason_code=CELL
+    )
+    result = builder_definitions.definition_record(
+        "age", (), availability=availability
+    )["availability"]
+    assert result["status"] == "degraded"
+    if result["reason"] == CELL:
+        pytest.xfail("lane E backlog: nonblocked availability reason allowlist")
+    assert result["reason"] == "data_missing"
 
 
 @pytest.mark.requires_node

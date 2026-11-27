@@ -18,7 +18,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 from pydantic import (
     BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr,
-    StringConstraints, model_validator,
+    StringConstraints, ValidationError, model_validator,
 )
 
 from easyicu.research_agent.execution.runners.landmark_categorical_association_executor import (
@@ -44,8 +44,9 @@ from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTe
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
-from .errors import exception_label, masked_cause, validation_fields
+from .errors import exception_label, masked_cause
 from .receipts import read_builder_definitions
+from .registry import _invalid_fields
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
 
 from .tools_methods_tte import TTEParams, run_tte
@@ -434,6 +435,12 @@ def _describe(params, ctx):
         _closed(frame[item.column], levels[item.column], column=item.column)
     try:
         table = _table_one(frame, spec, group_levels, levels)
+    except ValidationError as exc:
+        fields = _invalid_fields(exc, TableOneSpec.model_json_schema(), indexed=True)
+        raise _MethodError(
+            "The declared method could not run on the workspace table; see data.",
+            error_class="ValidationError", cause=masked_cause(exc), invalid_fields=fields,
+        ) from None
     except TableOneContractError as exc:
         raise _MethodError("Table one rejected the declaration; see cause.", cause=masked_cause(exc)) from None
     return _describe_result(spec, table, ctx, missing_group)
@@ -1006,8 +1013,6 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
     except Exception as exc:
         # Library exceptions may embed private values: report the class only, so the agent can adapt the request.
         data = {"error_class": exception_label(exc), "cause": masked_cause(exc)}
-        if (fields := validation_fields(exc)) is not None:
-            data["invalid_fields"] = fields
         return ToolResult(status="error", error_code="method_failed", data=data,
                           summary="The declared method could not run on the workspace table; see data.")
 

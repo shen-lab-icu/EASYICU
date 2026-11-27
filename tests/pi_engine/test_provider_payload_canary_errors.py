@@ -215,7 +215,8 @@ def test_error_result_reaches_relay(case, tool, code, observed, tmp_path, monkey
 
 
 @pytest.mark.parametrize(
-    "placement", ["new", "directory_link", "file_link", "hardlink", "fifo"]
+    "placement",
+    ["new", "directory_link", "file_link", "hardlink", "fifo", "invalid_utf8"],
 )
 def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch, placement):
     gateway = _setup_gateway(tmp_path, monkeypatch, set())
@@ -227,7 +228,7 @@ def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch, placement):
     target.write_bytes(b"unchanged")
     if placement == "directory_link":
         private.symlink_to(outside, target_is_directory=True)
-    elif placement != "new":
+    elif placement not in {"new", "invalid_utf8"}:
         private.mkdir(mode=0o700)
         {
             "file_link": tail.symlink_to,
@@ -239,6 +240,8 @@ def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch, placement):
     diagnostic = (
         b"ValueError: " + TEXT.encode() + b" https://user:pass@example.test " + token
     )
+    if placement == "invalid_utf8":
+        diagnostic += b"\xff"
 
     def fail(*args, input, **kwargs):
         captured.append(input)
@@ -257,9 +260,12 @@ def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch, placement):
     assert not (outside / tail.name).exists(), "stderr tail in agent mount"
     if placement != "directory_link":
         assert tail.stat().st_mode & 0o777 == 0o600
-        assert tail.read_bytes() == diagnostic.replace(b"user:pass", b"<cred>").replace(
+        expected = diagnostic.replace(b"user:pass", b"<cred>").replace(
             token, b"<redacted>"
         )
+        if placement == "invalid_utf8":
+            expected = expected[:-1] + b"\xef\xbf\xbd"
+        assert tail.read_bytes() == expected
 
 
 @pytest.mark.requires_node
