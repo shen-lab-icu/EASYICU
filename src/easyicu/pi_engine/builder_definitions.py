@@ -276,7 +276,8 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
     }
     if not population:
         source = record["source_concept"]
-        record["definition_id"] = _resolve_public_definition_id(key, source)
+        if identity := _resolve_public_definition_id(key, source):
+            record["definition_id"] = identity
         registered = registered or registered_definition(source)
         codes = _concept_code_list(record, registered, producer)
         if isinstance(codes, dict):
