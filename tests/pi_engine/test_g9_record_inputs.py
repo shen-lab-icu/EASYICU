@@ -326,6 +326,26 @@ def test_physiologic_zeros(ctx, records):
     assert result == expected
 
 
+def test_missing_protocol_file_is_advisory(ctx, records):
+    (ctx.workspace / SPEC).unlink()
+    findings = call(ctx, "event_semantics", {"from_records": True})
+    assert [item["code"] for item in findings] == ["validator_input_missing"]
+
+
+def test_event_findings_are_deduplicated_across_receipt_formats(ctx):
+    audit = {
+        "rrt": {
+            "event_time_before_origin_n": 10,
+            "findings": ["event_time_before_origin"],
+        }
+    }
+    args = {"summary": {"observation_semantics_audit": audit}}
+    findings = call(ctx, "event_semantics", args)
+    assert [item["code"] for item in findings] == ["event_time_before_origin"]
+    del audit["rrt"]["findings"]
+    assert call(ctx, "event_semantics", args) == findings
+
+
 def test_literature_completeness(ctx, records, monkeypatch):
     citation = CitationRecord(
         key="example", title="An audit of marker definitions", year="unknown"

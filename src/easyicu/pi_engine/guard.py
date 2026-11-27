@@ -20,20 +20,69 @@ from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
 
-_COUNTS = frozenset({
-    "n", "count", "counts", "denominator", "numerator", "events", "excluded",
-    "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
-    "at_risk", "group_size", "cohort_size", "stays", "patients",
-})
+_COUNTS = frozenset(
+    {
+        "n",
+        "count",
+        "counts",
+        "denominator",
+        "numerator",
+        "events",
+        "excluded",
+        "missing",
+        "non_missing",
+        "nonmissing",
+        "sample_size",
+        "total_n",
+        "total_count",
+        "at_risk",
+        "group_size",
+        "cohort_size",
+        "stays",
+        "patients",
+    }
+)
 _DENOMINATORS = frozenset(
     "n count denominator sample_size n_rows n_total total_n total_count cohort_size group_size stays patients".split()
 )
-_LABELS = frozenset({"label", "group", "name", "step", "key", "term", "variable", "column", "dtype", "title"})
-_STATS = frozenset({
-    "mean", "median", "sd", "variance", "rate", "percent", "proportion", "estimate",
-    "lower", "upper", "ci_low", "ci_high", "p_value", "q25", "q75", "iqr", "se",
-    "odds_ratio", "risk_difference", "hazard_ratio",
-})
+_LABELS = frozenset(
+    {
+        "label",
+        "group",
+        "name",
+        "step",
+        "key",
+        "term",
+        "variable",
+        "column",
+        "dtype",
+        "title",
+    }
+)
+_STATS = frozenset(
+    {
+        "mean",
+        "median",
+        "sd",
+        "variance",
+        "rate",
+        "percent",
+        "proportion",
+        "estimate",
+        "lower",
+        "upper",
+        "ci_low",
+        "ci_high",
+        "p_value",
+        "q25",
+        "q75",
+        "iqr",
+        "se",
+        "odds_ratio",
+        "risk_difference",
+        "hazard_ratio",
+    }
+)
 _INTERVALS = frozenset({"ci", "confidence_interval", "bounds"})
 _IDENTIFIER = re.compile(
     r"(?:^|_)(?:patient(?:_?unit_?stay|_?health_?system_?stay)?|subject|person|"
@@ -43,13 +92,20 @@ _IDENTIFIER = re.compile(
     r"patient_name|medical_record_number)(?:_|$)",
 )
 _HEX = re.compile(r"[\da-fA-F]{20,}")
-_TIME_KEY = re.compile(r"(?:^|_)(?:(?:admit|disch(?:arge)?|in|out|chart|store|start|end|enter|death)_?time|(?:chart|birth|death)_?date|time|date|date_?time|dttm|time_?stamp|ts|dob|dod)(?:_|$)")
-_TIME_OK = re.compile(r"^(?:time(?:_(?:origin|columns|zero|anchor|basis|unit|varying|to_event.*))?|date_range|zero_time_event_convention|window_.*_time)$|_(?:hours|h|days|d|minutes|min|kind|origin|columns|scale|n|count)$")
+_TIME_KEY = re.compile(
+    r"(?:^|_)(?:(?:admit|disch(?:arge)?|in|out|chart|store|start|end|enter|death)_?time|(?:chart|birth|death)_?date|time|date|date_?time|dttm|time_?stamp|ts|dob|dod)(?:_|$)"
+)
+_TIME_OK = re.compile(
+    r"^(?:time(?:_(?:origin|columns|zero|anchor|basis|unit|varying|to_event.*))?|date_range|zero_time_event_convention|window_.*_time)$|_(?:hours|h|days|d|minutes|min|kind|origin|columns|scale|n|count)$"
+)
 _TIME_VAL = re.compile(
     r"(?<!\d)(?<!\d\.)(?:\d{4}([-/._])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])([-/._])(?:0?[1-9]|[12]\d|3[01])\2\d{4}|(?:0?[1-9]|[12]\d|3[01])[\s-]+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s-]+\d{4}|\d{4}[\s-]+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s-]+(?:0?[1-9]|[12]\d|3[01])|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s-]+(?:0?[1-9]|[12]\d|3[01])(?:,\s*|\s+|\s*-\s*)\d{4})(?!\d)(?!\.\d)",
     re.I,
 )
-_SMALL_TEXT = re.compile(r"\b(?:(?:[a-z0-9_]+_)?(?:n|counts?|events|records|excluded|cases|subjects|patients|stays|denominator|numerator|missing)|n_[a-z0-9_]+|at_risk|group_size|cohort_size|sample_size|non_?missing)\s*[:=]\s*(\d+)\b|\b(\d+)\s+(?:patients?|subjects?|stays?|observations?|rows?|records?|events?|cases?)\b", re.I)
+_SMALL_TEXT = re.compile(
+    r"\b(?:(?:[a-z0-9_]+_)?(?:n|counts?|events|records|excluded|cases|subjects|patients|stays|denominator|numerator|missing)|n_[a-z0-9_]+|at_risk|group_size|cohort_size|sample_size|non_?missing)\s*[:=]\s*(\d+)\b|\b(\d+)\s+(?:patients?|subjects?|stays?|observations?|rows?|records?|events?|cases?)\b",
+    re.I,
+)
 _ID_TOKEN = re.compile(r"(?<![\d.])\d{6,}(?!\d)")
 _DC_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]\d\d:?\d\d)?")
 _PDF_DT = re.compile(r"D:\d{14}(?:Z|[+-]\d\d(?:'\d\d'?)?)?")
@@ -59,14 +115,26 @@ _S = "summary total totals overall cohort pooled all population combined full ba
 _META_DATE = frozenset({"description", "definition", "model_version", "citation"})
 # Ids of the tool's own artifacts (estimates, models, tables, figures). Their values are short labels that begin
 # with a letter; a numeric, long or blob-like value stays a possible person identifier and is withheld.
-_ARTIFACT_ID_KEYS = frozenset({
-    "id", "model_id", "estimate_id", "table_id", "figure_id", "analysis_id", "term_id", "variant_id",
-    "definition_id", "concept_id",
-})
+_ARTIFACT_ID_KEYS = frozenset(
+    {
+        "id",
+        "model_id",
+        "estimate_id",
+        "table_id",
+        "figure_id",
+        "analysis_id",
+        "term_id",
+        "variant_id",
+        "definition_id",
+        "concept_id",
+    }
+)
 _ARTIFACT_ID_VALUE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
 _BASE64 = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
 _WORD = r"(?:[A-Z]{2,6}|[A-Za-z][a-z]{1,30})"
-_WORD_LIST = re.compile(rf"{_WORD}(?:/{_WORD})+")  # e.g. "IABP/LVAD/Impella", "warfarin/phenprocoumon"
+_WORD_LIST = re.compile(
+    rf"{_WORD}(?:/{_WORD})+"
+)  # e.g. "IABP/LVAD/Impella", "warfarin/phenprocoumon"
 _INLINE_COUNT = re.compile(
     r"\b(?:n|count|events|excluded)\s*[:=]\s*\d|"
     r"\b\d[\d,.]*\s+(?:patients?|subjects?|stays?|observations?|rows?|records?|events?)\b",
@@ -80,18 +148,36 @@ _SANDBOX_DIRECTORY = re.compile(r"sandbox-[a-f0-9]{32}\Z")
 _LABEL = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}\Z")
 _ERROR_CODE = re.compile(r"[a-z][a-z_]{0,63}\Z")
 _SANDBOX_BLOCKS = frozenset({"sandbox_output_blocked", "sandbox_artifact_blocked"})
-_SANDBOX_REJECTIONS = frozenset({
-    "unsafe_stream", "invalid_aggregate_shape", "invalid_aggregate_label", "invalid_count", "invalid_statistic",
-})
-_REASONS = frozenset({
-    "small_cell", "rounded_count", "identifier_key", "row_like", "unsafe_text",
-    "unsafe_stream", "unsafe_artifact", "output_blocked", "output_redacted", "timestamp_blocked",
-})
+_SANDBOX_REJECTIONS = frozenset(
+    {
+        "unsafe_stream",
+        "invalid_aggregate_shape",
+        "invalid_aggregate_label",
+        "invalid_count",
+        "invalid_statistic",
+    }
+)
+_REASONS = frozenset(
+    {
+        "small_cell",
+        "rounded_count",
+        "identifier_key",
+        "row_like",
+        "unsafe_text",
+        "unsafe_stream",
+        "unsafe_artifact",
+        "output_blocked",
+        "output_redacted",
+        "timestamp_blocked",
+    }
+)
 
 
 def _normalize(key: str) -> str:
     key = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
-    return re.sub(r"[^a-z0-9]+", "_", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()).strip("_")
+    return re.sub(
+        r"[^a-z0-9]+", "_", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()
+    ).strip("_")
 
 
 def _identifier(key: str) -> bool:
@@ -120,9 +206,11 @@ def _time_val(v: Any, name: str = "") -> bool:
 
 def _artifact_id(key: str, value: Any) -> bool:
     return (
-        _normalize(key) in _ARTIFACT_ID_KEYS and isinstance(value, str)
+        _normalize(key) in _ARTIFACT_ID_KEYS
+        and isinstance(value, str)
         and _ARTIFACT_ID_VALUE.fullmatch(value) is not None
-        and not (_blob(value) or _time_val(value)) and re.search(r"\d{5,}", value) is None
+        and not (_blob(value) or _time_val(value))
+        and re.search(r"\d{5,}", value) is None
     )
 
 
@@ -130,9 +218,14 @@ def _blob(value: str) -> bool:
     if _HEX.search(value):
         return True
     return any(
-        len(token) >= 64 or any(char.isdigit() or char in "+/=" for char in token)
-        or (any(char.islower() for char in token) and sum(char.isupper() for char in token) >= 4)
-        for token in _BASE64.findall(value) if not _WORD_LIST.fullmatch(token)
+        len(token) >= 64
+        or any(char.isdigit() or char in "+/=" for char in token)
+        or (
+            any(char.islower() for char in token)
+            and sum(char.isupper() for char in token) >= 4
+        )
+        for token in _BASE64.findall(value)
+        if not _WORD_LIST.fullmatch(token)
     )
 
 
@@ -210,7 +303,9 @@ def _count(value: Any, minimum: int | tuple[int, int], step: int) -> int | str |
 
 
 def _number(value: Any) -> bool:
-    return (type(value) is int and value.bit_length() < 100) or (type(value) is float and math.isfinite(value))
+    return (type(value) is int and value.bit_length() < 100) or (
+        type(value) is float and math.isfinite(value)
+    )
 
 
 def _aggregate_record(value: Any) -> bool:
@@ -254,7 +349,9 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
                     hi.add((i, k))
                     flg.add(i)
     for i in flg:
-        proj[i] = {k: v for k, v in proj[i].items() if _is_count(n(k)) or n(k) in _LABELS}
+        proj[i] = {
+            k: v for k, v in proj[i].items() if _is_count(n(k)) or n(k) in _LABELS
+        }
     return proj
 
 
@@ -264,7 +361,9 @@ def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
     raw_rows, proj = [], []
     for row in rows:
         metrics = dict(zip(columns, row, strict=True))
-        if len(metrics) != len(columns) or any(isinstance(c, (dict, list)) for c in row):
+        if len(metrics) != len(columns) or any(
+            isinstance(c, (dict, list)) for c in row
+        ):
             raise ValueError("row_like")
         raw_rows.append(metrics)
         proj.append(_project(metrics, minimum, step, depth=depth))
@@ -300,50 +399,85 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         raise ValueError("row_like")
     if _time_val(value, name):
         raise ValueError("timestamp_blocked")
-    if isinstance(value, dict) and (t := _table(value, minimum, step, depth, pc)) is not None:
+    if (
+        isinstance(value, dict)
+        and (t := _table(value, minimum, step, depth, pc)) is not None
+    ):
         return t
     if isinstance(value, dict):
         result, counts, raw_c = {}, {}, {}
-        builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
+        zero_counts = name == "registered_exact_zero_counts"
+        builder = (
+            depth == 0
+            and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
+        )
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
-            if isinstance(key, str) and _artifact_id(key, item):
+            if not zero_counts and isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
                 continue
             if isinstance(key, str) and (_time_key(key) or _time_val(key)):
                 raise ValueError("timestamp_blocked")
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
-            if depth == 0 and key == "absence_semantics" and (
-                not isinstance(item, dict) or any(kind not in get_args(AbsenceSemantics) for kind in item.values())
+            if (
+                depth == 0
+                and key == "absence_semantics"
+                and (
+                    not isinstance(item, dict)
+                    or any(
+                        kind not in get_args(AbsenceSemantics) for kind in item.values()
+                    )
+                )
             ):
                 raise ValueError("unsafe_text")
             normalized = _normalize(key)
             if builder and key == "definitions":
-                if not isinstance(item, list) or not item or not all(map(is_definition_record, item)):
+                if (
+                    not isinstance(item, list)
+                    or not item
+                    or not all(map(is_definition_record, item))
+                ):
                     raise ValueError("row_like")
-                result[key] = [_project(r, minimum, step, depth=depth + 1, p=False) for r in item]
+                result[key] = [
+                    _project(r, minimum, step, depth=depth + 1, p=False) for r in item
+                ]
             elif builder and key == "population_context":
                 if (context := population_context_from_build(value)) is None:
                     raise ValueError("invalid_population_context")
                 pop = context["population"]
                 rules = {f"rule_{i}": row for i, row in enumerate(pop["criteria"])}
-                projected = _project(context | {"population": pop | {"criteria": rules}}, minimum, step, name="population_context")
-                for row, cells in zip(pop["criteria"], projected["population"]["criteria"].values()):
+                projected = _project(
+                    context | {"population": pop | {"criteria": rules}},
+                    minimum,
+                    step,
+                    name="population_context",
+                )
+                for row, cells in zip(
+                    pop["criteria"], projected["population"]["criteria"].values()
+                ):
                     row.update(cells)
                 if isinstance((size := projected["cohort_size"])["rounded_n"], str):
                     size.update(rounded_n=None, suppressed=True)
                 context["cohort_size"] = size
                 result[key] = context
             elif name == "population_context" and key == "cohort_size":
-                result[key] = _project(item, minimum, step, name=key, depth=depth + 1, pc=pc, p=p)
+                result[key] = _project(
+                    item, minimum, step, name=key, depth=depth + 1, pc=pc, p=p
+                )
+            elif zero_counts:
+                result[key] = _project(_count(item, minimum, step), minimum, step)
             elif _is_count(normalized):
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
                     raw_c[key] = item
             else:
-                cp = p and not (builder and key == "cohort_flow")
-                result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
+                cp = p and not (
+                    builder and key in {"cohort_flow", "observation_semantics_audit"}
+                )
+                result[key] = _project(
+                    item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp
+                )
         ds = [k for k in result if isinstance(result[k], dict)]
         if len(ds) > 1:
             rk, pk = [value[k] for k in ds], [result[k] for k in ds]
@@ -373,7 +507,9 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 for key, item in result.items()
                 if (_normalize(key) in _LABELS and isinstance(item, str))
                 or (depth == 0 and key == "absence_semantics")
-                or (builder and key in {"definitions", "columns", "cohort_flow", "path"})
+                or (
+                    builder and key in {"definitions", "columns", "cohort_flow", "path"}
+                )
                 or (builder and key == "population_context")
                 or key in landmark_fields
             }
@@ -384,12 +520,24 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 counts |= {k: "suppressed" for k, v in vis.items() if v != top}
         return {**result, **counts}
     if isinstance(value, list):
+        if name == "ordinal_levels" and all(
+            type(i) is int and 0 <= i <= 100 for i in value
+        ):
+            return value
         if name in _INTERVALS and len(value) == 2 and all(_number(i) for i in value):
             if any(_time_val(i) for i in value):
                 raise ValueError("timestamp_blocked")
             return value
-        tables = all(isinstance(item, dict) and _table(item, minimum, step, depth, pc) is not None for item in value)
-        if not (all(isinstance(item, str) for item in value) or all(map(_aggregate_record, value)) or tables):
+        tables = all(
+            isinstance(item, dict)
+            and _table(item, minimum, step, depth, pc) is not None
+            for item in value
+        )
+        if not (
+            all(isinstance(item, str) for item in value)
+            or all(map(_aggregate_record, value))
+            or tables
+        ):
             raise ValueError("row_like")
         proj = [_project(i, minimum, step, depth=depth + 1, pc=pc, p=p) for i in value]
         if value and not tables and _aggregate_record(value[0]):
@@ -405,20 +553,31 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
 def _landmark_build_fields(data: dict) -> tuple[str, ...]:
     landmark, flow = data.get("landmark"), data.get("cohort_flow")
     if not (
-        isinstance(landmark, dict) and landmark.keys() == {"hours", "time_origin", "time_columns", "icu_death_time_kind"}
-        and _number(landmark["hours"]) and landmark["hours"] > 0 and landmark["time_origin"] == "icu_landmark"
-        and landmark["icu_death_time_kind"] in (None, "recorded", "icu_discharge_proxy", "last_observation_proxy")
+        isinstance(landmark, dict)
+        and landmark.keys()
+        == {"hours", "time_origin", "time_columns", "icu_death_time_kind"}
+        and _number(landmark["hours"])
+        and landmark["hours"] > 0
+        and landmark["time_origin"] == "icu_landmark"
+        and landmark["icu_death_time_kind"]
+        in (None, "recorded", "icu_discharge_proxy", "last_observation_proxy")
         and isinstance(landmark["time_columns"], dict)
         and all(unit in ("hours", "days") for unit in landmark["time_columns"].values())
-        and isinstance(flow, dict) and "landmark" in flow
-        and all(isinstance(counts, dict) and {"n"} <= counts.keys() <= {"n", "excluded", "n_unidentifiable"}
-                for counts in flow.values())
+        and isinstance(flow, dict)
+        and "landmark" in flow
+        and all(
+            isinstance(counts, dict)
+            and {"n"} <= counts.keys() <= {"n", "excluded", "n_unidentifiable"}
+            for counts in flow.values()
+        )
     ):
         return ()
     return "landmark", "cohort_flow"
 
 
-def _blocked(code: str = "privacy_blocked", files: list[str] | None = None) -> tuple[dict, GuardStatus]:
+def _blocked(
+    code: str = "privacy_blocked", files: list[str] | None = None
+) -> tuple[dict, GuardStatus]:
     return {
         "status": "error",
         "summary": "Tool output was blocked by the privacy guard.",
@@ -439,7 +598,9 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     changed, ids, raw_e, proj_e = False, [], [], []
     for item in estimates:
         mid, eid = item.get("model_id", ""), item.get("id", "")
-        if not _artifact_id("model_id", mid) or not re.fullmatch(f"{re.escape(mid)}_[a-z][a-z0-9_]{{0,63}}", eid):
+        if not _artifact_id("model_id", mid) or not re.fullmatch(
+            f"{re.escape(mid)}_[a-z][a-z0-9_]{{0,63}}", eid
+        ):
             raise ValueError("identifier_key")
         m = {k: v for k, v in item.items() if k not in {"id", "model_id"}}
         ids.append((eid, mid))
@@ -454,7 +615,9 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     for table in tables:
         if _time_val(table.get("id")):
             raise ValueError("timestamp_blocked")
-        if table.keys() != {"id", "title", "columns", "rows"} or not safe_file_part(table["id"]):
+        if table.keys() != {"id", "title", "columns", "rows"} or not safe_file_part(
+            table["id"]
+        ):
             raise ValueError("identifier_key")
         cols = table["columns"]
         meta = _project({"title": table["title"], "columns": cols}, minimum, step)
@@ -464,14 +627,20 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     return projected, changed
 
 
-def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, Any], GuardStatus]:
+def guard_output(
+    payload: dict[str, Any], ctx: ToolContext
+) -> tuple[dict[str, Any], GuardStatus]:
     minimum, step = ctx.config.min_cell, ctx.config.round_to
     if type(minimum) is not int or minimum < 10 or step < 1:
         return _blocked()
     data = payload.get("data", {})
     files = payload.get("files", [])
     status = payload.get("status", "error")
-    if status not in ("ok", "error") or not isinstance(data, dict) or not _safe_files(files):
+    if (
+        status not in ("ok", "error")
+        or not isinstance(data, dict)
+        or not _safe_files(files)
+    ):
         return _blocked()
     code = payload.get("error_code")
     if status == "error" and isinstance(code, str) and code in _SANDBOX_BLOCKS:
@@ -480,7 +649,9 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         blocked, decision = _blocked(code)
         reason = data.get("reason")
         blocked["data"] = {
-            "reason": reason if isinstance(reason, str) and reason in _SANDBOX_REJECTIONS else "invalid_aggregate_shape",
+            "reason": reason
+            if isinstance(reason, str) and reason in _SANDBOX_REJECTIONS
+            else "invalid_aggregate_shape",
         }
         return blocked, decision
     try:
@@ -499,12 +670,25 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
         return _blocked("timestamp_blocked" if is_ts else "privacy_blocked")
 
     summary = payload.get("summary", "")
-    if (not isinstance(summary, str) or _unsafe_text(summary) or re.search(r"\d", summary)
-            or (redacted and status == "ok")):
-        summary = "Tool results were privacy-filtered." if status == "ok" else "Tool execution failed."
+    if (
+        not isinstance(summary, str)
+        or _unsafe_text(summary)
+        or re.search(r"\d", summary)
+        or (redacted and status == "ok")
+    ):
+        summary = (
+            "Tool results were privacy-filtered."
+            if status == "ok"
+            else "Tool execution failed."
+        )
         redacted = True
     output = {"status": status, "summary": summary, "data": projected, "files": files}
-    if status == "error" and isinstance(code, str) and _ERROR_CODE.fullmatch(code) and not _blob(code):
+    if (
+        status == "error"
+        and isinstance(code, str)
+        and _ERROR_CODE.fullmatch(code)
+        and not _blob(code)
+    ):
         output["error_code"] = code
     return output, "redacted" if redacted else "passed"
 
@@ -534,11 +718,17 @@ def parse_sandbox_streams(stdout: bytes, stderr: bytes) -> dict[str, Any]:
         return {}
     try:
         body = json.loads(
-            stdout.decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_reject_constant,
+            stdout.decode("utf-8"),
+            object_pairs_hook=_unique_pairs,
+            parse_constant=_reject_constant,
         )
     except (ValueError, RecursionError) as exc:
         raise ValueError("invalid_aggregate_shape") from exc
-    if not isinstance(body, dict) or body.keys() != {"aggregates"} or not isinstance(body["aggregates"], dict):
+    if (
+        not isinstance(body, dict)
+        or body.keys() != {"aggregates"}
+        or not isinstance(body["aggregates"], dict)
+    ):
         raise ValueError("invalid_aggregate_shape")
     for label, group in body["aggregates"].items():
         if not _LABEL.fullmatch(label) or _identifier(label) or _blob(label):
@@ -554,17 +744,33 @@ def parse_sandbox_streams(stdout: bytes, stderr: bytes) -> dict[str, Any]:
     return body
 
 
-def log_guard(ctx: ToolContext, tool: str, status: GuardStatus, detail: Any = None) -> None:
+def log_guard(
+    ctx: ToolContext, tool: str, status: GuardStatus, detail: Any = None
+) -> None:
     if isinstance(detail, dict):
         detail = detail.get("reasons")
     if isinstance(detail, str):
         detail = [detail]
-    reasons = sorted({
-        reason for reason in detail if isinstance(reason, str) and reason in _REASONS
-    }) if isinstance(detail, (list, tuple)) else []
+    reasons = (
+        sorted(
+            {
+                reason
+                for reason in detail
+                if isinstance(reason, str) and reason in _REASONS
+            }
+        )
+        if isinstance(detail, (list, tuple))
+        else []
+    )
     if not reasons and status != "passed":
         reasons = ["output_blocked" if status == "blocked" else "output_redacted"]
-    record = {"ts": time.time(), "run_id": ctx.run_id, "tool": tool, "status": status, "reasons": reasons}
+    record = {
+        "ts": time.time(),
+        "run_id": ctx.run_id,
+        "tool": tool,
+        "status": status,
+        "reasons": reasons,
+    }
     ctx.guard_log.parent.mkdir(parents=True, exist_ok=True)
     with ctx.guard_log.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record) + "\n")

@@ -116,7 +116,7 @@ def env(tmp_path, monkeypatch):
             "_select_stays",
             lambda *_: (STAYS, {"source_icu_stays": {"n": 20}}),
         ),
-        (tools_data, "_screen_dialysis", lambda *_: (STAYS, {"status": "not_used"})),
+        (tools_data, "_screen_dialysis", lambda *_: (STAYS, {"status": "disabled"})),
         (tools_data, "registered_definition", reg),
         (builder_definitions, "registered_definition", reg),
         (tools_data, "concept_declares_event_status", lambda k, _d: k == "syn_tx"),
@@ -158,9 +158,7 @@ def _build(ctx, name, concepts):
         "pe_data_build_table", {"name": name, "concepts": concepts}, ctx
     )
     assert res["status"] == "ok", res
-    assert res["guard"] == "passed" or (
-        res["guard"] == "redacted" and res["data"]["observation_semantics_audit"]
-    ), res
+    assert res["guard"] == "passed", res
     return {d["key"]: d for d in res["data"]["definitions"]}
 
 
@@ -196,7 +194,7 @@ def test_empty_build_skips_missing_producer_declarations(env, monkeypatch):
     monkeypatch.setattr(
         tools_data,
         "_screen_dialysis",
-        lambda stays, *_: (stays, {"status": "not_used"}),
+        lambda stays, *_: (stays, {"status": "disabled"}),
     )
     concept = dict(
         key="syn_lab_full", window=FULL, aggregation="max", absence="as_recorded"

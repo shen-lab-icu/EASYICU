@@ -1,6 +1,6 @@
 from typing import Literal
 
-from easyicu.research_agent.icu_rules import classify_variable
+from easyicu.research_agent.icu_rules import aggregation_rule_for, classify_variable
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import Annotated, NotRequired, TypedDict
@@ -52,6 +52,7 @@ class CohortSize(TypedDict):
 class VariableDescriptor(TypedDict):
     dtype: str
     role: str
+    description: NotRequired[str]
     is_ordinal: NotRequired[bool]
     ordinal_levels: NotRequired[list[int]]
     source_concept: NotRequired[str]
@@ -89,7 +90,9 @@ def population_context_from_build(build) -> PopulationContextRecord | None:
     hour = zero["time_zero_hours"]
     if record != raw or size["suppressed"] != (size["rounded_n"] is None):
         return None
-    if not (hour == 0 if zero["anchor"] == "icu_admission" else 1 <= hour <= 72):
+    earliest = int(zero["anchor"] == "icu_landmark")
+    latest = 0 if zero["anchor"] == "icu_admission" else 72
+    if not earliest <= hour <= latest:
         return None
     bound = zero["anchor"] == "first_eligible_event"
     if bound != bool(zero.get("event_concept")) or bound == (
@@ -116,8 +119,6 @@ def population_context_from_build(build) -> PopulationContextRecord | None:
 def builder_context_fields(database, params, data, generation, event):
     """Project the guarded builder metadata in the applied flow order."""
     rules = data["definitions"][0].get("population_rules")
-    if not (params.landmark_hours or params.population.model_fields_set):
-        return {}
     flow = data["cohort_flow"]
     predicates, criteria = rules.get("criteria", {}), []
     before = flow.get("source_icu_stays", {}).get("n", data["n_rows"])
@@ -164,6 +165,18 @@ def builder_context_fields(database, params, data, generation, event):
         variable = variables[row["key"]]
         hint = classify_variable(row["key"], variable["dtype"])
         variable.update({key: row[key] for key in fields if row.get(key)})
+        disclosures = row.get("rule_elements", {}).values()
+        descriptions = (r["disclosure"] for r in disclosures if r["applied"])
+        if description := next(filter(None, descriptions), None):
+            variable["description"] = description
+        recorded_unit = row.get("units")
+        if unit := recorded_unit if isinstance(recorded_unit, str) else hint.unit:
+            variable.update(unit=unit, unit_normalization="as_recorded")
+        variable["allowed_aggregations"] = [
+            rule.value for rule in aggregation_rule_for(hint.role, hint.kind)
+        ]
+        if hint.ordinal_levels:
+            variable["ordinal_levels"] = list(hint.ordinal_levels)
         if hint.is_ordinal:
             variable.update(
                 is_ordinal=True,
@@ -194,6 +207,7 @@ def to_research_context(record, path, protocol, question):
     outcome = protocol.outcome.key
     variables = []
     for name, item in record["variables"].items():
+        hint = classify_variable(name, item["dtype"])
         fields = {
             key: value
             for key, value in item.items()
@@ -201,6 +215,8 @@ def to_research_context(record, path, protocol, question):
         }
         fields.update(
             name=name,
+            valid_range=list(hint.valid_range) if hint.valid_range else None,
+            aggregation_default=hint.aggregation_default.value,
             role="outcome"
             if name == outcome
             else item["role"].replace("concept", "other"),

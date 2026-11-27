@@ -1,13 +1,17 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
-from easyicu.pi_engine import receipts, tools_data, tools_results
+from easyicu.pi_engine import guard, receipts, tools_data, tools_results
+from easyicu.pi_engine.contracts import EngineConfig
 from test_g4bb1_population_context import synthetic as _synthetic
+from test_s732_rvx1_defaults import _tbl
 
 
 synthetic = _synthetic
+NATIVE_LOAD = tools_data._load_column
 
 
 def attach_context(ctx, build, variables, n=None):
@@ -45,7 +49,16 @@ def call(ctx, tool, **args):
 
 @pytest.fixture
 def build_events(synthetic, monkeypatch):  # noqa: F811
-    def build(*, before=False, bound=False, missing=False, absent=False, zero=True):
+    def build(
+        *,
+        before=False,
+        bound=False,
+        missing=False,
+        absent=False,
+        zero=True,
+        native_hour=None,
+    ):
+        landmark = None if native_hour == 0 else 6
         if bound:
             monkeypatch.setattr(
                 "easyicu.pi_engine.discovery_safeguards.latest_protocol",
@@ -54,6 +67,13 @@ def build_events(synthetic, monkeypatch):  # noqa: F811
 
         def load(column, database, source, id_col, selected, **kwargs):
             key = column.key
+            if key == "rrt" and native_hour is not None:
+                native = NATIVE_LOAD(
+                    column, database, source, id_col, selected, **kwargs
+                )
+                event_hours = native[0].attrs["pi_definition"]["event_hours"]
+                assert event_hours.empty == (native_hour == 6)
+                return native
             values = pd.DataFrame(
                 {id_col: selected, key: 0.0 if key == "crea" else not absent}
             )
@@ -64,10 +84,16 @@ def build_events(synthetic, monkeypatch):  # noqa: F811
                     times.iloc[:10] = float("nan")
                 values.attrs["pi_definition"] = {
                     "event_hours": times,
-                    "binding_hours": times,
                 }
             return values, None
 
+        if native_hour is not None:
+            rows = {"stay_id": range(60), "t": native_hour, "rrt": 1}
+            monkeypatch.setattr(
+                tools_data.api,
+                "load_concepts",
+                lambda *a, **kw: {"rrt": _tbl(rows, "rrt", "t")},
+            )
         monkeypatch.setattr(tools_data, "_load_column", load)
         monkeypatch.setattr(
             tools_data,
@@ -85,12 +111,12 @@ def build_events(synthetic, monkeypatch):  # noqa: F811
                 },
                 {"key": "crea" if zero else "map"},
             ],
-            landmark_hours=6,
+            landmark_hours=landmark,
         )
         protocol = SimpleNamespace(
             population=tools_data.Population(),
             target_trial=SimpleNamespace(
-                time_zero=SimpleNamespace(hours_after_icu_admission=6),
+                time_zero=SimpleNamespace(hours_after_icu_admission=landmark or 0),
                 treatment=SimpleNamespace(concepts=("rrt",)),
             ),
             method=SimpleNamespace(arguments={"table_path": "tables/events.parquet"}),
@@ -136,6 +162,13 @@ def test_pre_origin_and_registered_zeros_are_read_from_native_receipt(
         "findings"
     ]
     assert {item["code"] for item in findings} == {"registered_physiologic_exact_zero"}
+    (synthetic.workspace / "tables/events.parquet").unlink()
+    assert (
+        call(synthetic, "validators_physiologic_zeros", from_records=True)["findings"][
+            0
+        ]["code"]
+        == "validator_input_missing"
+    )
 
 
 def test_results_flow_refreshes_and_owns_typed_order(synthetic, build_events):  # noqa: F811
@@ -172,7 +205,30 @@ def test_audited_empty_and_missing_timing_are_nonblocking(synthetic, build_event
         call(synthetic, "validators_physiologic_zeros", from_records=True)["findings"]
         == []
     )
+
     assert (
         call(synthetic, "validators_event_semantics", from_records=True)["findings"]
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "time,anchor",
+    [(6.0, "icu_landmark"), (3.0, "icu_landmark"), (0.0, "first_eligible_event")],
+)
+def test_event_clock_uses_native_window(build_events, time, anchor):
+    data = build_events(bound=True, native_hour=time)
+    assert data["population_context"]["time_zero"]["anchor"] == anchor
+    assert data["population_context"]["variables"]["rrt"]["description"]
+    audit = data["observation_semantics_audit"]["rrt"]
+    assert audit["partition"]["eligible_event_n"] == ("<10" if time == 6 else 60)
+    assert audit["findings"] == (["event_time_before_origin"] if time == 3 else [])
+
+
+@pytest.mark.parametrize("minimum", [10, 50])
+def test_exact_zero_counts_are_self_guarded(synthetic, minimum):
+    expected = {"crea": 10 if minimum == 10 else "<50", "map": f"<{minimum}"}
+    ctx = replace(synthetic, config=EngineConfig(engine="pi", min_cell=minimum))
+    data = {"registered_exact_zero_counts": {"crea": 10, "map": 3}}
+    projected, _ = guard.guard_output({"status": "ok", "data": data}, ctx)
+    assert projected["data"]["registered_exact_zero_counts"] == expected
